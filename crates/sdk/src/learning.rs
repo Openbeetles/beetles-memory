@@ -430,7 +430,7 @@ pub trait GovernanceExecutionOperation {
     ) -> Result<()>;
 }
 
-pub trait GovernanceExecutionPort: Send {
+pub trait GovernanceExecutionPort {
     fn execute(
         &mut self,
         envelope: &AuthorizedGovernanceEnvelope,

@@ -711,3 +711,68 @@ fn embedded_sdk_anthropic_binding_recover_and_verified_archive_roundtrip() {
         "verified MemorySpaceArchive bytes must round-trip into a fresh runtime"
     );
 }
+
+#[test]
+fn governance_execution_port_allows_non_send_thread_local_http_borrows() {
+    use bm_sdk::{
+        AuthorizedGovernanceEnvelope, GovernanceEgressAuthority, GovernanceExecutionOperation,
+        GovernanceExecutionPort, GovernanceExecutionPortFailure,
+        ImmutableGovernanceExecutionBinding, LlmHttpClient, MemoryLearningCycleOutcome,
+        MemoryLearningCycleRequest, MemoryLearningEngine,
+    };
+    use std::rc::Rc;
+
+    struct NonSendBorrowPort<'a> {
+        http: &'a mut dyn LlmHttpClient,
+        _thread_local_marker: Rc<()>,
+    }
+
+    impl GovernanceExecutionPort for NonSendBorrowPort<'_> {
+        fn execute(
+            &mut self,
+            _envelope: &AuthorizedGovernanceEnvelope,
+            _binding: &ImmutableGovernanceExecutionBinding,
+            egress: &GovernanceEgressAuthority,
+            operation: &mut dyn GovernanceExecutionOperation,
+        ) -> std::result::Result<(), GovernanceExecutionPortFailure> {
+            egress
+                .revalidate_before_egress()
+                .map_err(GovernanceExecutionPortFailure::Other)?;
+            let llm = support::StaticLlmClient::summary_response("{}");
+            operation
+                .run(self.http, &llm)
+                .map_err(GovernanceExecutionPortFailure::Other)
+        }
+    }
+
+    let store = support::open_memory_store(
+        StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk).unwrap(),
+    )
+    .unwrap();
+    let runtime = Arc::new(
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("esp-agent", "owner-port").unwrap())
+            .scope(MemoryScope::new("device", "chat-port").unwrap())
+            .store(store)
+            .clock(Arc::new(FixedMemoryClock::new(1_800_005_000)))
+            .build()
+            .unwrap(),
+    );
+    let engine = MemoryLearningEngine::attach(Arc::clone(&runtime)).unwrap();
+    let mut raw_http = support::StaticHttpClient;
+    let http_ref: &mut dyn LlmHttpClient = &mut raw_http;
+    let mut port = NonSendBorrowPort {
+        http: http_ref,
+        _thread_local_marker: Rc::new(()),
+    };
+    let outcome = engine
+        .run_due_cycle(
+            MemoryLearningCycleRequest {
+                lease_owner: "beetle-core1-loop".to_string(),
+                lease_duration_secs: 30,
+            },
+            &mut port,
+        )
+        .unwrap();
+    assert!(matches!(outcome, MemoryLearningCycleOutcome::Idle { .. }));
+}
