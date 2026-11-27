@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 pub mod soul_kernel;
 pub use soul_kernel::{
-    SoulKernelPromptProjection, SoulKernelRecoveryPlan, SoulKernelRecoveryReport, SoulKernelStatus,
+    SoulKernelLayerStatus, SoulKernelPromptProjection, SoulKernelRecoveryAction,
+    SoulKernelRecoveryPlan, SoulKernelRecoveryReport, SoulKernelRuntimeBundleStatus,
+    SoulKernelStatus,
 };
 
 pub mod lifecycle;

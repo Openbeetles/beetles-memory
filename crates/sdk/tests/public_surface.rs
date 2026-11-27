@@ -605,3 +605,120 @@ fn next_gen_builders_are_sdk_public_without_adapter_ownership() {
     );
     assert!(preflight.passed);
 }
+
+#[test]
+fn operator_surface_inspection_and_long_term_field_types_are_sdk_public() {
+    use bm_sdk::{
+        render_memory_operator_surface_text, ArchivePromptSelectionReport, ArchiveSearchHit,
+        ArchiveSearchQueryReport, ContinuityCapsule, ContinuityCapsuleKind,
+        ContinuityCapsuleOperatorSummary, ContinuityCapsuleScopeKind, ContinuityCapsuleSource,
+        ContinuityCapsuleStatus, ContinuitySnapshotKindCount, ContinuitySnapshotManifest,
+        CoreRevisionConflictClass, CoreRevisionCorrectionKind, CoreRevisionGovernanceDigest,
+        CoreRevisionOutcome, CoreRevisionTimelineEntry, CrossPlanePlaneSignal,
+        CrossPlaneRerankCandidate, CrossPlaneRerankResult, IdleMemoryForgeAdjudicationState,
+        IntelligenceReplayAlert, IntelligenceReplayAlertCode, IntelligenceReplayTurnDigest,
+        LongTermMemoryConfidence, LongTermMemoryEvidenceState, LongTermMemoryFreshness,
+        LongTermMemoryStaleHint, MemoryOperatorDiffView, MemoryOperatorForgeView,
+        MemoryOperatorInspectView, MemoryOperatorInspectionTarget, MemoryOperatorPolicyView,
+        MemoryOperatorProgramMemoryView, MemoryOperatorRecallTrace,
+        MemoryOperatorRelationshipTarget, MemoryOperatorRepairView,
+        MemoryOperatorSoulGovernanceView, MemoryOperatorSurfaceSummary, MemoryOperatorTraceView,
+        PersonalityClosureReport, PersonalityGovernanceEvent, PersonalityGovernanceInspection,
+        PersonalityGovernanceRepairAction, PersonalityGovernanceRepairPlan,
+        PersonalityRelationshipApplicability, PersonalityRuntimeGovernanceGate,
+        RelationshipConstitutionAudit, SharedFactualPlaneObservation, SharedFactualPlaneSnapshot,
+        SharedFactualReconcileAction, SoulKernelLayerStatus, SoulKernelRecoveryAction,
+        SoulKernelRecoveryReport, SoulKernelRuntimeBundleStatus, SoulKernelStatus,
+    };
+
+    #[allow(clippy::too_many_arguments)]
+    fn assert_nameable(
+        _ltm: (
+            LongTermMemoryConfidence,
+            LongTermMemoryFreshness,
+            LongTermMemoryStaleHint,
+            LongTermMemoryEvidenceState,
+        ),
+        _capsule: (
+            ContinuityCapsule,
+            ContinuityCapsuleKind,
+            ContinuityCapsuleScopeKind,
+            ContinuityCapsuleSource,
+            ContinuityCapsuleStatus,
+            ContinuityCapsuleOperatorSummary,
+        ),
+        _persona: (
+            PersonalityGovernanceInspection,
+            PersonalityRuntimeGovernanceGate,
+            PersonalityClosureReport,
+            PersonalityGovernanceRepairPlan,
+            PersonalityGovernanceRepairAction,
+            PersonalityRelationshipApplicability,
+            PersonalityGovernanceEvent,
+            CoreRevisionGovernanceDigest,
+            CoreRevisionTimelineEntry,
+            CoreRevisionOutcome,
+            CoreRevisionCorrectionKind,
+            CoreRevisionConflictClass,
+            RelationshipConstitutionAudit,
+        ),
+        _replay: (
+            IntelligenceReplayAlert,
+            IntelligenceReplayAlertCode,
+            IntelligenceReplayTurnDigest,
+        ),
+        _operator: (
+            MemoryOperatorProgramMemoryView,
+            MemoryOperatorSoulGovernanceView,
+            MemoryOperatorInspectView,
+            MemoryOperatorTraceView,
+            MemoryOperatorDiffView,
+            MemoryOperatorRepairView,
+            MemoryOperatorForgeView,
+            MemoryOperatorPolicyView,
+            MemoryOperatorRelationshipTarget,
+            MemoryOperatorInspectionTarget,
+            MemoryOperatorRecallTrace,
+            IdleMemoryForgeAdjudicationState,
+        ),
+        _recall_nested: (
+            ContinuitySnapshotManifest,
+            ContinuitySnapshotKindCount,
+            CrossPlaneRerankResult,
+            CrossPlanePlaneSignal,
+            CrossPlaneRerankCandidate,
+            SharedFactualPlaneSnapshot,
+            SharedFactualPlaneObservation,
+            SharedFactualReconcileAction,
+            ArchiveSearchQueryReport,
+            ArchivePromptSelectionReport,
+            ArchiveSearchHit,
+        ),
+        _soul_kernel: (
+            SoulKernelStatus,
+            SoulKernelRecoveryReport,
+            SoulKernelLayerStatus,
+            SoulKernelRecoveryAction,
+            SoulKernelRuntimeBundleStatus,
+        ),
+    ) {
+    }
+    let _ = assert_nameable;
+
+    assert_eq!(LongTermMemoryConfidence::High.label(), "confidence=high");
+    assert_eq!(LongTermMemoryFreshness::Stable.label(), "stable");
+    assert_eq!(
+        LongTermMemoryStaleHint::ReviewBeforeUse.label(),
+        Some("review")
+    );
+    assert_eq!(ContinuityCapsuleStatus::Active.label(), "active");
+    assert_eq!(
+        SoulKernelRecoveryAction::default(),
+        SoulKernelRecoveryAction::NotNeeded
+    );
+
+    let summary = MemoryOperatorSurfaceSummary::default();
+    let rendered = render_memory_operator_surface_text(&summary);
+    assert!(rendered.contains("memory_operator_program_memory:"));
+    assert!(rendered.contains("memory_operator_soul_governance:"));
+}

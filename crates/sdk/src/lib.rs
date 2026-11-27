@@ -255,15 +255,28 @@ pub use bm_core::memory::{
     inspect_runtime_skill_recall, inspect_shared_factual_recall, inspect_task_recall,
     inspect_working_recall, load_prompt_memory_context, recall_long_term_memory_block,
     run_post_reply_memory_maintenance, search_archive_records_detailed,
-    ContinuityCapsuleMaintenanceOutcome, IngressKind, IntelligenceReplayInspection,
-    LongTermMemoryDraft, LongTermMemoryEntry, LongTermMemoryKind, LongTermMemoryProvenance,
-    LongTermMemoryQuery, LongTermMemorySlot, LongTermMemorySourceScope, LongTermMemorySourceType,
+    ArchivePromptSelectionReport, ArchiveSearchHit, ArchiveSearchQueryReport, ContinuityCapsule,
+    ContinuityCapsuleKind, ContinuityCapsuleMaintenanceOutcome, ContinuityCapsuleOperatorSummary,
+    ContinuityCapsuleScopeKind, ContinuityCapsuleSource, ContinuityCapsuleStatus,
+    ContinuitySnapshotKindCount, ContinuitySnapshotManifest, CoreRevisionConflictClass,
+    CoreRevisionCorrectionKind, CoreRevisionGovernanceDigest, CoreRevisionOutcome,
+    CoreRevisionTimelineEntry, CrossPlanePlaneSignal, CrossPlaneRerankCandidate,
+    CrossPlaneRerankResult, IngressKind, IntelligenceReplayAlert, IntelligenceReplayAlertCode,
+    IntelligenceReplayInspection, IntelligenceReplayTurnDigest, LongTermMemoryConfidence,
+    LongTermMemoryDraft, LongTermMemoryEntry, LongTermMemoryEvidenceState, LongTermMemoryFreshness,
+    LongTermMemoryKind, LongTermMemoryProvenance, LongTermMemoryQuery, LongTermMemorySlot,
+    LongTermMemorySourceScope, LongTermMemorySourceType, LongTermMemoryStaleHint,
     MemoryHygieneInspection, MemoryProfile, MemorySystemKind as MemoryRuntimeSystemKind,
-    ParsedLongTermMemoryExtraction, PostReplyMemoryMaintenanceContext,
+    ParsedLongTermMemoryExtraction, PersonalityClosureReport, PersonalityGovernanceEvent,
+    PersonalityGovernanceInspection, PersonalityGovernanceRepairAction,
+    PersonalityGovernanceRepairPlan, PersonalityRelationshipApplicability,
+    PersonalityRuntimeGovernanceGate, PostReplyMemoryMaintenanceContext,
     PostReplyMemoryMaintenanceInput, PostReplyMemoryMaintenanceOutcome, ProjectionSourceAuthority,
     PromptMemoryContext, PromptMemoryContextParams, PromptParticipationPlan,
     PromptProjectionSource, PromptProjectionSurfaceRole, PromptRecallIntent, RecallCandidate,
-    RecallPlane, RecallQuery, RecallSelectionReport, WorkingRecallInspection,
+    RecallPlane, RecallQuery, RecallSelectionReport, RelationshipConstitutionAudit,
+    SharedFactualPlaneObservation, SharedFactualPlaneSnapshot, SharedFactualReconcileAction,
+    WorkingRecallInspection,
 };
 pub use bm_core::memory::{
     compile_subject_soul_founding_core, default_agent_subject_id, default_memory_space_id,
@@ -377,7 +390,13 @@ pub use bm_core::metrics::{
 };
 pub use bm_core::orchestrator::PressureLevel;
 pub use bm_core::platform::build_memory_operator_surface as build_operator_surface;
-pub use bm_core::platform::{MemoryOperatorSurfaceSummary, ResponseBody};
+pub use bm_core::platform::{
+    render_memory_operator_surface_text, MemoryOperatorDiffView, MemoryOperatorForgeView,
+    MemoryOperatorInspectView, MemoryOperatorInspectionTarget, MemoryOperatorPolicyView,
+    MemoryOperatorProgramMemoryView, MemoryOperatorRecallTrace, MemoryOperatorRelationshipTarget,
+    MemoryOperatorRepairView, MemoryOperatorSoulGovernanceView, MemoryOperatorSurfaceSummary,
+    MemoryOperatorTraceView, ResponseBody,
+};
 pub use bm_core::resource::{
     RuntimeResourceObservation, RuntimeResourceProbe, RuntimeResourceProbeSource,
     RuntimeResourceSnapshot, RuntimeResourceUnavailableReason,
@@ -386,7 +405,8 @@ pub use bm_core::runtime::{
     RuntimeForegroundSource, RuntimeLifecycleAdmission, RuntimeLifecycleDiagnosisReport,
     RuntimeLifecycleDisposition, RuntimeLifecycleModeInput, RuntimeLifecycleOperation,
     RuntimeLifecycleReport, RuntimeLifecycleTrigger, RuntimeModeSnapshot, RuntimeObservation,
-    SoulKernelRecoveryReport, SoulKernelStatus,
+    SoulKernelLayerStatus, SoulKernelRecoveryAction, SoulKernelRecoveryReport,
+    SoulKernelRuntimeBundleStatus, SoulKernelStatus,
 };
 pub use bm_core::skills::{
     canonical_runtime_skill_owner_id, fingerprint_agent_tool_registry, AgentSkillAccess,
@@ -415,6 +435,7 @@ pub use bm_core::skills::{
     RUNTIME_SKILL_GOVERNED_CONTRACT_SCHEMA_VERSION,
 };
 pub use bm_core::task::{TaskItem, TaskPriority, TaskQuery, TaskStatus};
+pub use bm_core::IdleMemoryForgeAdjudicationState;
 pub use bm_core::{Error, ErrorClass, Result};
 pub use capability::{
     resolve_memory_capabilities, AdapterTransportVisibility, GovernedStateMemoryCapability,

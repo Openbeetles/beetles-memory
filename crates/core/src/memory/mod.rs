@@ -666,10 +666,9 @@ pub use recall_inspection::{
 };
 pub(crate) use recall_rerank::{
     build_cross_plane_rerank_result, build_cross_plane_router_signal_result, plane_signal_score,
-    CrossPlaneRerankInput, CrossPlaneRerankResult,
+    CrossPlaneRerankInput,
 };
-#[cfg(test)]
-pub(crate) use recall_rerank::{CrossPlanePlaneSignal, CrossPlaneRerankCandidate};
+pub use recall_rerank::{CrossPlanePlaneSignal, CrossPlaneRerankCandidate, CrossPlaneRerankResult};
 pub use recall_router::PromptRecallIntent;
 pub(crate) use recall_router::{
     build_continuity_recall_query, decide_prompt_recall_route, PromptRecallRouterDecision,
@@ -752,7 +751,9 @@ pub(crate) use session_summary_refresh::{
 pub(crate) use shared_factual_plane::{
     build_archive_reconcile_drafts, build_shared_factual_plane_snapshot,
     render_private_memory_boundary_block, render_shared_factual_plane_block,
-    SharedFactualPlaneSnapshot, SharedFactualReconcileAction,
+};
+pub use shared_factual_plane::{
+    SharedFactualPlaneObservation, SharedFactualPlaneSnapshot, SharedFactualReconcileAction,
 };
 pub use shared_memory_governance::{
     plan_governed_shared_memory, plan_governed_shared_memory_in_space,
