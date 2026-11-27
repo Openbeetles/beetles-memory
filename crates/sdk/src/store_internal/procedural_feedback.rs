@@ -4733,19 +4733,21 @@ pub(crate) fn validate_procedural_feedback_store_image(
     state: &BackendTransactionState,
     stage: &'static str,
 ) -> Result<()> {
-    let mut jobs = BTreeMap::<String, ProceduralFeedbackJobV2>::new();
-    let mut indexes = BTreeMap::<String, ProceduralFeedbackScopeIndexV2>::new();
-    let mut subject_roots = BTreeMap::<String, ProceduralSubjectValidityRootV1>::new();
-    let mut initializations = BTreeMap::<String, ProceduralSubjectInitializationV1>::new();
-    let mut producer_heads = BTreeMap::<String, bm_core::memory::ProceduralProducerHeadV1>::new();
+    let mut jobs = BTreeMap::<String, Box<ProceduralFeedbackJobV2>>::new();
+    let mut indexes = BTreeMap::<String, Box<ProceduralFeedbackScopeIndexV2>>::new();
+    let mut subject_roots = BTreeMap::<String, Box<ProceduralSubjectValidityRootV1>>::new();
+    let mut initializations = BTreeMap::<String, Box<ProceduralSubjectInitializationV1>>::new();
+    let mut producer_heads =
+        BTreeMap::<String, Box<bm_core::memory::ProceduralProducerHeadV1>>::new();
     let mut producer_materials =
-        BTreeMap::<String, bm_core::memory::ProceduralProducerBindingV1>::new();
-    let mut ledgers = BTreeMap::<String, ProceduralFeedbackApplicationLedgerV3>::new();
-    let mut experience_heads = BTreeMap::new();
-    let mut experience_materials = BTreeMap::new();
+        BTreeMap::<String, Box<bm_core::memory::ProceduralProducerBindingV1>>::new();
+    let mut ledgers = BTreeMap::<String, Box<ProceduralFeedbackApplicationLedgerV3>>::new();
+    let mut experience_heads = BTreeMap::<String, Box<AgentToolExperienceOwnerHeadV3>>::new();
+    let mut experience_materials =
+        BTreeMap::<String, Box<AgentToolExperienceRevisionMaterialV4>>::new();
     let mut runtime_owners = Vec::new();
     let mut mutation_receipts = Vec::new();
-    let mut mutation_audits = BTreeMap::new();
+    let mut mutation_audits = BTreeMap::<String, Box<MemoryMutationAuditRecord>>::new();
     for ((namespace, key), value) in &state.json {
         match namespace.as_str() {
             PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE => {
@@ -4757,7 +4759,7 @@ pub(crate) fn validate_procedural_feedback_store_image(
                         "subject initialization physical key differs",
                     ));
                 }
-                initializations.insert(key.clone(), material);
+                initializations.insert(key.clone(), Box::new(material));
             }
             PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE => {
                 let root: ProceduralSubjectValidityRootV1 = decode(value.clone(), stage)?;
@@ -4768,7 +4770,7 @@ pub(crate) fn validate_procedural_feedback_store_image(
                         "subject validity physical key differs",
                     ));
                 }
-                subject_roots.insert(key.clone(), root);
+                subject_roots.insert(key.clone(), Box::new(root));
             }
             super::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE => {
                 let binding: bm_core::memory::ProceduralProducerBindingV1 =
@@ -4776,21 +4778,21 @@ pub(crate) fn validate_procedural_feedback_store_image(
                 if !binding.validate_contract() || binding.revision_ref()?.material_key() != *key {
                     return Err(Error::config(stage, "invalid producer revision material"));
                 }
-                producer_materials.insert(key.clone(), binding);
+                producer_materials.insert(key.clone(), Box::new(binding));
             }
             super::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE => {
                 let head: bm_core::memory::ProceduralProducerHeadV1 = decode(value.clone(), stage)?;
                 if !head.validate_contract() || head.binding_key != *key {
                     return Err(Error::config(stage, "invalid producer head"));
                 }
-                producer_heads.insert(key.clone(), head);
+                producer_heads.insert(key.clone(), Box::new(head));
             }
             PROCEDURAL_FEEDBACK_JOB_NAMESPACE => {
                 let job: ProceduralFeedbackJobV2 = decode(value.clone(), stage)?;
                 if job.job_id != *key || job.validate().is_err() {
                     return Err(Error::config(stage, "invalid procedural feedback job"));
                 }
-                jobs.insert(key.clone(), job);
+                jobs.insert(key.clone(), Box::new(job));
             }
             PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE => {
                 let index: ProceduralFeedbackScopeIndexV2 = decode(value.clone(), stage)?;
@@ -4800,7 +4802,7 @@ pub(crate) fn validate_procedural_feedback_store_image(
                         "invalid procedural feedback scope index",
                     ));
                 }
-                indexes.insert(key.clone(), index);
+                indexes.insert(key.clone(), Box::new(index));
             }
             PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE => {
                 let ledger: ProceduralFeedbackApplicationLedgerV3 = decode(value.clone(), stage)?;
@@ -4810,15 +4812,15 @@ pub(crate) fn validate_procedural_feedback_store_image(
                         "invalid procedural feedback application ledger",
                     ));
                 }
-                ledgers.insert(key.clone(), ledger);
+                ledgers.insert(key.clone(), Box::new(ledger));
             }
             AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE => {
                 let head: AgentToolExperienceOwnerHeadV3 = decode(value.clone(), stage)?;
-                experience_heads.insert(key.clone(), head);
+                experience_heads.insert(key.clone(), Box::new(head));
             }
             AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
                 let material: AgentToolExperienceRevisionMaterialV4 = decode(value.clone(), stage)?;
-                experience_materials.insert(key.clone(), material);
+                experience_materials.insert(key.clone(), Box::new(material));
             }
             super::schema::RUNTIME_SKILL_RECORD_NAMESPACE => {
                 let owner: bm_core::skills::RuntimeSkillOwnerRecord = decode(value.clone(), stage)?;
@@ -4838,7 +4840,7 @@ pub(crate) fn validate_procedural_feedback_store_image(
             bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE => {
                 let audit: MemoryMutationAuditRecord = decode(value.clone(), stage)?;
                 audit.validate_contract()?;
-                mutation_audits.insert(key.clone(), audit);
+                mutation_audits.insert(key.clone(), Box::new(audit));
             }
             _ => {}
         }
@@ -4972,7 +4974,7 @@ pub(crate) fn validate_procedural_feedback_store_image(
                     }
                     producer_materials
                         .get(&key)
-                        .cloned()
+                        .map(|v| (**v).clone())
                         .ok_or_else(|| Error::config(stage, "producer revision is missing"))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -5229,8 +5231,8 @@ pub(crate) fn validate_procedural_feedback_store_image(
 /// creation source, including task skills that later receive usage feedback.
 fn validate_runtime_usage_store_sources(
     owner: &bm_core::skills::RuntimeSkillOwnerRecord,
-    jobs: &BTreeMap<String, ProceduralFeedbackJobV2>,
-    ledgers: &BTreeMap<String, ProceduralFeedbackApplicationLedgerV3>,
+    jobs: &BTreeMap<String, Box<ProceduralFeedbackJobV2>>,
+    ledgers: &BTreeMap<String, Box<ProceduralFeedbackApplicationLedgerV3>>,
     stage: &'static str,
 ) -> Result<()> {
     let summary = &owner.lifecycle.usage_outcome;
@@ -5331,8 +5333,8 @@ fn validate_runtime_usage_store_sources(
 fn validate_runtime_promotion_store_sources(
     owner: &bm_core::skills::RuntimeSkillOwnerRecord,
     state: &BackendTransactionState,
-    jobs: &BTreeMap<String, ProceduralFeedbackJobV2>,
-    ledgers: &BTreeMap<String, ProceduralFeedbackApplicationLedgerV3>,
+    jobs: &BTreeMap<String, Box<ProceduralFeedbackJobV2>>,
+    ledgers: &BTreeMap<String, Box<ProceduralFeedbackApplicationLedgerV3>>,
     stage: &'static str,
 ) -> Result<()> {
     use bm_core::skills::{

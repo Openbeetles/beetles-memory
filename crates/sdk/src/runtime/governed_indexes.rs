@@ -7,7 +7,7 @@ use crate::store_internal::perception::{
 pub(crate) fn plan_governed_owner_facet_index_changes(
     store_platform: &dyn RuntimeKnownJsonRead,
     memory_space_id: &str,
-    mut changes: BTreeMap<GovernedMemoryOwnerRef, Option<MemoryFacetIndexDoc>>,
+    mut changes: BTreeMap<GovernedMemoryOwnerRef, Option<Box<MemoryFacetIndexDoc>>>,
     facet_scope_id: &str,
 ) -> Result<MemoryStoreMutationPlan> {
     if changes.is_empty() {
@@ -82,7 +82,7 @@ pub(crate) fn plan_governed_owner_facet_index_changes(
         .into_iter()
         .map(|doc| {
             serde_json::from_value::<MemoryFacetIndexDoc>(doc.value)
-                .map(|facet| (facet.owner_ref.clone(), facet))
+                .map(|facet| (facet.owner_ref.clone(), Box::new(facet)))
                 .map_err(|error| Error::config("memory_facet_posting_plan", error.to_string()))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
@@ -545,7 +545,7 @@ pub(crate) fn plan_transcript_factual_source_withdrawal_excluding(
         let facet = if projected.content.is_empty() {
             None
         } else {
-            Some(
+            Some(Box::new(
                 build_long_term_memory_facet_index_doc(
                     &projected,
                     space.to_string(),
@@ -555,7 +555,7 @@ pub(crate) fn plan_transcript_factual_source_withdrawal_excluding(
                 .map_err(|error| {
                     Error::config("transcript_factual_source_facet", error.to_string())
                 })?,
-            )
+            ))
         };
         changes.insert(
             GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, entry.id),

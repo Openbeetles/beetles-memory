@@ -21,7 +21,7 @@ fn parse<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> Result<T>
 fn changed(
     before: &Json,
     after: &Json,
-) -> Result<BTreeMap<(String, String), (TranscriptTurnRecord, TranscriptTurnRecord)>> {
+) -> Result<BTreeMap<(String, String), Box<(TranscriptTurnRecord, TranscriptTurnRecord)>>> {
     let mut groups = BTreeMap::new();
     for ((namespace, key), value) in before {
         if namespace != "conversation_transcript"
@@ -66,7 +66,7 @@ fn changed(
         // every owner of this subject, so it covers all withdrawn turns in batch.
         groups
             .entry((old.key.memory_space_id.clone(), old.subject.clone()))
-            .or_insert((old, new));
+            .or_insert_with(|| Box::new((old, new)));
     }
     Ok(groups)
 }
@@ -176,7 +176,8 @@ pub(crate) fn append(
     }
     let groups = changed(&before, &after)?;
     let mut additions = Vec::new();
-    for ((memory_space_id, mounted_subject_id), (old_turn, new_turn)) in groups {
+    for ((memory_space_id, mounted_subject_id), pair) in groups {
+        let (old_turn, new_turn) = *pair;
         let scope = ProceduralSubjectScopeV1 {
             memory_space_id,
             mounted_subject_id,
@@ -257,7 +258,8 @@ pub(crate) fn validate_transition(
         return Err(repair());
     }
     let mut fences = BTreeSet::new();
-    for ((memory_space_id, mounted_subject_id), (old, new)) in groups {
+    for ((memory_space_id, mounted_subject_id), pair) in groups {
+        let (old, new) = *pair;
         let scope = ProceduralSubjectScopeV1 {
             memory_space_id,
             mounted_subject_id,

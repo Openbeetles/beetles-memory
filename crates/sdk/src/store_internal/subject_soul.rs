@@ -1535,8 +1535,8 @@ fn decode_value<T: DeserializeOwned>(value: &Value) -> Result<T> {
 }
 
 struct VerifiedRelationshipRoots {
-    sources: BTreeMap<String, RelationshipSourceConstitutionV1>,
-    manifests: BTreeMap<String, RelationshipSourceScopeManifestV1>,
+    sources: BTreeMap<String, Box<RelationshipSourceConstitutionV1>>,
+    manifests: BTreeMap<String, Box<RelationshipSourceScopeManifestV1>>,
 }
 
 fn relationship_roots_from_closure(
@@ -1557,7 +1557,7 @@ fn relationship_roots_from_closure(
             .validate_contract()
             .map_err(SubjectSoulStoreFailure::contract)?;
         if manifests
-            .insert(manifest.relationship_id.clone(), manifest)
+            .insert(manifest.relationship_id.clone(), Box::new(manifest))
             .is_some()
         {
             return Err(SubjectSoulStoreFailure::repair(
@@ -1602,7 +1602,7 @@ fn relationship_roots_from_closure(
                 "current relationship source differs from its exact manifest root",
             ));
         }
-        sources.insert(relationship_id.clone(), source);
+        sources.insert(relationship_id.clone(), Box::new(source));
     }
     Ok(VerifiedRelationshipRoots { sources, manifests })
 }
@@ -1618,8 +1618,8 @@ pub(crate) struct SubjectSoulVerifiedStoreRead {
     pub(crate) current_ledger: Option<CoreRevisionLedger>,
     pub(crate) current_ledger_document: Option<SubjectSoulOwnedDocumentV1>,
     pub(crate) closure_documents: Vec<((String, String), Value)>,
-    relationship_sources: BTreeMap<String, RelationshipSourceConstitutionV1>,
-    relationship_source_manifests: BTreeMap<String, RelationshipSourceScopeManifestV1>,
+    relationship_sources: BTreeMap<String, Box<RelationshipSourceConstitutionV1>>,
+    relationship_source_manifests: BTreeMap<String, Box<RelationshipSourceScopeManifestV1>>,
     pub(crate) receipt: StoreReadReceipt,
 }
 
@@ -1718,7 +1718,10 @@ impl SubjectSoulVerifiedStoreRead {
         relationship_id: &str,
     ) -> std::result::Result<Option<RelationshipSourceConstitutionV1>, SubjectSoulStoreFailure>
     {
-        let source = self.relationship_sources.get(relationship_id).cloned();
+        let source = self
+            .relationship_sources
+            .get(relationship_id)
+            .map(|v| (**v).clone());
         if let Some(source) = &source {
             source
                 .validate_contract()
@@ -2950,9 +2953,9 @@ pub(crate) fn read_verified_subject_soul_with_relationship_in_session(
                     ),
                 ]);
                 soul.relationship_sources
-                    .insert(relationship_id.to_string(), source);
+                    .insert(relationship_id.to_string(), Box::new(source));
                 soul.relationship_source_manifests
-                    .insert(relationship_id.to_string(), manifest);
+                    .insert(relationship_id.to_string(), Box::new(manifest));
             }
         }
     }

@@ -103,7 +103,7 @@ impl MaterializedProceduralReadAuthority {
 #[derive(Clone, Debug)]
 pub(crate) struct MaterializedLongTermOwnerClosure {
     scope_manifest: Arc<LongTermMemoryVersionScopeManifest>,
-    head: LongTermMemoryHeadManifest,
+    head: Box<LongTermMemoryHeadManifest>,
     owner_materials: Vec<LongTermMemoryVersionMaterial>,
     dependency_heads: Vec<LongTermMemoryHeadManifest>,
     dependency_materials: Vec<LongTermMemoryVersionMaterial>,
@@ -114,7 +114,7 @@ pub(crate) struct MaterializedLongTermOwnerClosure {
 pub(crate) struct MaterializedRuntimeSkillScopeClosure {
     memory_space_id: String,
     owning_scope: RuntimeSkillOwningScope,
-    manifest: Option<RuntimeSkillScopeManifest>,
+    manifest: Option<Box<RuntimeSkillScopeManifest>>,
     records: Vec<RuntimeSkillOwnerRecord>,
     read_availability: ProceduralLearningReadAvailabilityV1,
 }
@@ -136,7 +136,7 @@ impl MaterializedRuntimeSkillScopeClosure {
     }
 
     pub(crate) fn manifest(&self) -> Option<&RuntimeSkillScopeManifest> {
-        self.manifest.as_ref()
+        self.manifest.as_deref()
     }
 
     pub(crate) fn records(&self) -> &[RuntimeSkillOwnerRecord] {
@@ -972,7 +972,7 @@ impl<'a> RecallImmutableReadContext<'a> {
                                 "cross-owner successor head is missing",
                             )
                         })?;
-                    dependency_heads.insert(successor.owner_ref.clone(), successor_head);
+                    dependency_heads.insert(successor.owner_ref.clone(), Box::new(successor_head));
                     dependency_materials.push(successor_material);
                 }
             }
@@ -1023,9 +1023,9 @@ impl<'a> RecallImmutableReadContext<'a> {
         }
         let closure = MaterializedLongTermOwnerClosure {
             scope_manifest: root,
-            head,
+            head: Box::new(head),
             owner_materials,
-            dependency_heads: dependency_heads.into_values().collect(),
+            dependency_heads: dependency_heads.into_values().map(|v| *v).collect(),
             dependency_materials,
             control_revisions,
         };
@@ -1949,7 +1949,7 @@ impl<'a> RecallImmutableReadContext<'a> {
                 read_availability: fence.unwrap_or(ProceduralLearningReadAvailabilityV1::Ready),
                 memory_space_id: memory_space_id.to_string(),
                 owning_scope: owning_scope.clone(),
-                manifest: Some(manifest),
+                manifest: Some(Box::new(manifest)),
                 records: records.clone(),
             },
         );
@@ -2565,9 +2565,9 @@ impl RecallReadView {
         )>,
     > {
         let mut materials =
-            BTreeMap::<GovernedOwnerRevisionRef, LongTermMemoryVersionMaterial>::new();
+            BTreeMap::<GovernedOwnerRevisionRef, Box<LongTermMemoryVersionMaterial>>::new();
         let mut controls =
-            BTreeMap::<GovernedOwnerRevisionRef, LongTermMemoryControlRevision>::new();
+            BTreeMap::<GovernedOwnerRevisionRef, Box<LongTermMemoryControlRevision>>::new();
         for closure in self.long_term_owner_closures.values() {
             for material in closure
                 .owner_materials
@@ -2577,7 +2577,7 @@ impl RecallReadView {
                 insert_exact(
                     &mut materials,
                     material.owner_revision_ref(),
-                    material.clone(),
+                    Box::new(material.clone()),
                     "P8 retained material",
                 )?;
             }
@@ -2585,7 +2585,7 @@ impl RecallReadView {
                 insert_exact(
                     &mut controls,
                     control.transition.predecessor.clone(),
-                    control.clone(),
+                    Box::new(control.clone()),
                     "P8 retained control revision",
                 )?;
             }
@@ -2593,8 +2593,8 @@ impl RecallReadView {
         Ok(materials
             .into_iter()
             .map(|(revision_ref, material)| {
-                let control = controls.remove(&revision_ref);
-                (material, control)
+                let control = controls.remove(&revision_ref).map(|value| *value);
+                (*material, control)
             })
             .collect())
     }
@@ -2654,7 +2654,7 @@ impl RecallReadView {
     pub(crate) fn current_long_term_projections(
         &self,
         max_retained_revisions_per_owner: usize,
-    ) -> Result<BTreeMap<GovernedMemoryOwnerRef, LongTermCurrentRecallAuthority>> {
+    ) -> Result<BTreeMap<GovernedMemoryOwnerRef, Box<LongTermCurrentRecallAuthority>>> {
         self.long_term_owner_closures
             .iter()
             .map(|(owner_ref, closure)| {
@@ -2667,7 +2667,7 @@ impl RecallReadView {
                     &closure.control_revisions,
                     max_retained_revisions_per_owner,
                 )?;
-                Ok((owner_ref.clone(), authority))
+                Ok((owner_ref.clone(), Box::new(authority)))
             })
             .collect()
     }
@@ -2678,7 +2678,7 @@ impl RecallReadView {
         max_retained_revisions_per_owner: usize,
         max_lineage_depth: usize,
         max_as_of_candidates: usize,
-    ) -> Result<BTreeMap<GovernedMemoryOwnerRef, LongTermHistoricalRecallAuthority>> {
+    ) -> Result<BTreeMap<GovernedMemoryOwnerRef, Box<LongTermHistoricalRecallAuthority>>> {
         if as_of_time == 0
             || max_retained_revisions_per_owner == 0
             || max_lineage_depth == 0
@@ -2718,17 +2718,17 @@ impl RecallReadView {
             ));
         }
 
-        let mut heads = BTreeMap::<GovernedMemoryOwnerRef, LongTermMemoryHeadManifest>::new();
+        let mut heads = BTreeMap::<GovernedMemoryOwnerRef, Box<LongTermMemoryHeadManifest>>::new();
         let mut materials =
-            BTreeMap::<GovernedOwnerRevisionRef, LongTermMemoryVersionMaterial>::new();
+            BTreeMap::<GovernedOwnerRevisionRef, Box<LongTermMemoryVersionMaterial>>::new();
         let mut control_revisions =
-            BTreeMap::<GovernedOwnerRevisionRef, LongTermMemoryControlRevision>::new();
+            BTreeMap::<GovernedOwnerRevisionRef, Box<LongTermMemoryControlRevision>>::new();
         for closure in self.long_term_owner_closures.values() {
-            for head in std::iter::once(&closure.head).chain(&closure.dependency_heads) {
+            for head in std::iter::once(closure.head.as_ref()).chain(&closure.dependency_heads) {
                 insert_exact(
                     &mut heads,
                     head.owner_ref.clone(),
-                    head.clone(),
+                    Box::new(head.clone()),
                     "historical head",
                 )?;
             }
@@ -2740,7 +2740,7 @@ impl RecallReadView {
                 insert_exact(
                     &mut materials,
                     material.owner_revision_ref(),
-                    material.clone(),
+                    Box::new(material.clone()),
                     "historical material",
                 )?;
             }
@@ -2748,7 +2748,7 @@ impl RecallReadView {
                 insert_exact(
                     &mut control_revisions,
                     revision.transition.predecessor.clone(),
-                    revision.clone(),
+                    Box::new(revision.clone()),
                     "historical control revision",
                 )?;
             }
@@ -2759,9 +2759,12 @@ impl RecallReadView {
                 "historical head closure differs from the exact pinned scope root",
             ));
         }
-        let heads = heads.into_values().collect::<Vec<_>>();
-        let materials = materials.into_values().collect::<Vec<_>>();
-        let control_revisions = control_revisions.into_values().collect::<Vec<_>>();
+        let heads = heads.into_values().map(|v| *v).collect::<Vec<_>>();
+        let materials = materials.into_values().map(|v| *v).collect::<Vec<_>>();
+        let control_revisions = control_revisions
+            .into_values()
+            .map(|v| *v)
+            .collect::<Vec<_>>();
         let mut authorities = BTreeMap::new();
         for owner_ref in expected_owner_refs {
             if let Some(authority) = build_long_term_historical_recall_authority(
@@ -2774,7 +2777,7 @@ impl RecallReadView {
                 max_retained_revisions_per_owner,
                 max_lineage_depth,
             )? {
-                authorities.insert(owner_ref, authority);
+                authorities.insert(owner_ref, Box::new(authority));
             }
         }
         if authorities.len() > max_as_of_candidates {

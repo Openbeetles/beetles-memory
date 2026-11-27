@@ -2830,11 +2830,11 @@ impl PlanningPrivateGardenStore<'_> {
     fn materialize(
         &self,
         mounted_subject_id: &str,
-    ) -> Result<std::collections::BTreeMap<String, crate::memory::PrivateGardenDoc>> {
+    ) -> Result<std::collections::BTreeMap<String, Box<crate::memory::PrivateGardenDoc>>> {
         let mut docs = std::collections::BTreeMap::new();
         for record in self.base.list(mounted_subject_id, usize::MAX)? {
             if let Some(doc) = self.base.read(mounted_subject_id, &record.path)? {
-                docs.insert(record.path, doc);
+                docs.insert(record.path, Box::new(doc));
             }
         }
         for effect in self.journal.snapshot() {
@@ -2843,7 +2843,7 @@ impl PlanningPrivateGardenStore<'_> {
                     subject_id,
                     document,
                 } if subject_id == mounted_subject_id => {
-                    docs.insert(document.path.clone(), document);
+                    docs.insert(document.path.clone(), Box::new(document));
                 }
                 SelfRuntimePlannedEffectV1::DeletePrivateGardenDoc {
                     subject_id,
@@ -2890,7 +2890,10 @@ impl PrivateGardenStore for PlanningPrivateGardenStore<'_> {
         mounted_subject_id: &str,
         doc_path: &str,
     ) -> Result<Option<crate::memory::PrivateGardenDoc>> {
-        Ok(self.materialize(mounted_subject_id)?.remove(doc_path))
+        Ok(self
+            .materialize(mounted_subject_id)?
+            .remove(doc_path)
+            .map(|doc| *doc))
     }
 
     fn write(
@@ -3040,14 +3043,14 @@ impl PlanningTaskLearningStore<'_> {
     fn merge(&self, records: Vec<TaskLearningRecord>) -> Vec<TaskLearningRecord> {
         let mut by_id = records
             .into_iter()
-            .map(|record| (record.learning_id.clone(), record))
+            .map(|record| (record.learning_id.clone(), Box::new(record)))
             .collect::<std::collections::BTreeMap<_, _>>();
         for effect in self.journal.snapshot() {
             if let SelfRuntimePlannedEffectV1::UpsertTaskLearning { record } = effect {
-                by_id.insert(record.learning_id.clone(), record);
+                by_id.insert(record.learning_id.clone(), Box::new(record));
             }
         }
-        by_id.into_values().collect()
+        by_id.into_values().map(|record| *record).collect()
     }
 }
 
@@ -3120,14 +3123,14 @@ impl TaskArtifactStore for PlanningTaskArtifactStore<'_> {
             .base
             .list_for_run(run_id, usize::MAX)?
             .into_iter()
-            .map(|record| (record.artifact.artifact_id.clone(), record))
+            .map(|record| (record.artifact.artifact_id.clone(), Box::new(record)))
             .collect::<std::collections::BTreeMap<_, _>>();
         for effect in self.journal.snapshot() {
             match effect {
                 SelfRuntimePlannedEffectV1::PutTaskArtifact { record }
                     if record.artifact.run_id == run_id =>
                 {
-                    records.insert(record.artifact.artifact_id.clone(), record);
+                    records.insert(record.artifact.artifact_id.clone(), Box::new(record));
                 }
                 SelfRuntimePlannedEffectV1::DeleteTaskArtifact {
                     run_id: candidate,
@@ -3138,7 +3141,10 @@ impl TaskArtifactStore for PlanningTaskArtifactStore<'_> {
                 _ => {}
             }
         }
-        let mut records = records.into_values().collect::<Vec<_>>();
+        let mut records = records
+            .into_values()
+            .map(|record| *record)
+            .collect::<Vec<_>>();
         records.truncate(limit);
         Ok(records)
     }

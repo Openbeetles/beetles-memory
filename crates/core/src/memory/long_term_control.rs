@@ -2076,7 +2076,7 @@ pub(crate) trait LongTermMemoryControlStore: LongTermMemoryControlReadStore {
 
 struct PlanningLongTermMemoryStore<'a> {
     inner: &'a dyn LongTermMemoryReadStore,
-    overlay: Mutex<BTreeMap<String, Option<LongTermMemoryEntry>>>,
+    overlay: Mutex<BTreeMap<String, Option<Box<LongTermMemoryEntry>>>>,
     writes: Mutex<Vec<LongTermMemoryOwnerWrite>>,
 }
 
@@ -2108,7 +2108,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
                     self.overlay
                         .lock()
                         .expect("owner overlay lock")
-                        .insert(record_id, Some(entry.clone()));
+                        .insert(record_id, Some(Box::new(entry.clone())));
                     self.writes
                         .lock()
                         .expect("owner writes lock")
@@ -2137,7 +2137,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
         self.overlay
             .lock()
             .expect("owner overlay lock")
-            .insert(entry.id.clone(), Some(entry.clone()));
+            .insert(entry.id.clone(), Some(Box::new(entry.clone())));
         self.writes
             .lock()
             .expect("owner writes lock")
@@ -2162,7 +2162,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
             .get(id)
             .cloned()
         {
-            return Ok(entry);
+            return Ok(entry.map(|value| *value));
         }
         self.inner.get(id)
     }
@@ -2186,7 +2186,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
             self.overlay
                 .lock()
                 .expect("owner overlay lock")
-                .insert(id.to_string(), Some(entry.clone()));
+                .insert(id.to_string(), Some(Box::new(entry.clone())));
             self.writes
                 .lock()
                 .expect("owner writes lock")
@@ -2200,7 +2200,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
             .inner
             .list(usize::MAX)?
             .into_iter()
-            .map(|entry| (entry.id.clone(), entry))
+            .map(|entry| (entry.id.clone(), Box::new(entry)))
             .collect::<BTreeMap<_, _>>();
         for (record_id, entry) in self.overlay.lock().expect("owner overlay lock").iter() {
             match entry {
@@ -2212,7 +2212,10 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
                 }
             }
         }
-        let mut entries = entries.into_values().collect::<Vec<_>>();
+        let mut entries = entries
+            .into_values()
+            .map(|entry| *entry)
+            .collect::<Vec<_>>();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
         entries.truncate(limit);
         Ok(entries)

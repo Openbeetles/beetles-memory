@@ -1616,10 +1616,10 @@ impl LongTermMemoryReadStore for GovernedLongTermMemoryReadView<'_> {
 
 #[derive(Clone)]
 struct MaterializedLongTermRecallState {
-    projection: LongTermMemoryVersionReadProjection,
-    dynamic_state_resolution: DynamicStateResolutionReport,
-    lineage_report: Option<MemoryUpdateLineageReport>,
-    selected_decision: GovernedRecallEligibilityDecision,
+    projection: Box<LongTermMemoryVersionReadProjection>,
+    dynamic_state_resolution: Box<DynamicStateResolutionReport>,
+    lineage_report: Option<Box<MemoryUpdateLineageReport>>,
+    selected_decision: Box<GovernedRecallEligibilityDecision>,
 }
 
 struct MaterializedLongTermRecallClosure {
@@ -2986,7 +2986,7 @@ fn validate_materialized_long_term_recall_closure(
                 if closure.eligibility_report.as_of_time.is_some()
                     || state.lineage_report.is_some()
                     || state.dynamic_state_resolution.as_of_decision.is_some()
-                    || state.selected_decision != state.dynamic_state_resolution.current_decision
+                    || *state.selected_decision != state.dynamic_state_resolution.current_decision
                     || !matches!(
                         state.selected_decision.eligibility,
                         GovernedRecallEligibility::EligibleCurrent
@@ -3010,7 +3010,7 @@ fn validate_materialized_long_term_recall_closure(
                     || !lineage_report.validate_contract().accepted
                     || !lineage_report.complete
                     || state.dynamic_state_resolution.as_of_decision.as_ref()
-                        != Some(&state.selected_decision)
+                        != Some(state.selected_decision.as_ref())
                     || state.selected_decision.effective_time != as_of_time
                     || !matches!(
                         state.selected_decision.eligibility,
@@ -9174,8 +9174,8 @@ impl MemoryRuntime {
                             .map_err(|error| {
                                 Error::config("evidence_document_facet_plan", error.to_string())
                             })?;
-                            facet_changes.insert(owner_ref.clone(), Some(facet));
-                            owner_changes.insert(owner_ref, Some(document));
+                            facet_changes.insert(owner_ref.clone(), Some(Box::new(facet)));
+                            owner_changes.insert(owner_ref, Some(Box::new(document)));
                         }
                         GovernedEvidenceDocumentPlan::Updated(document) => {
                             let old_source_ref_key = existing_source_ref_key_by_id
@@ -9252,8 +9252,8 @@ impl MemoryRuntime {
                             .map_err(|error| {
                                 Error::config("evidence_document_facet_plan", error.to_string())
                             })?;
-                            facet_changes.insert(owner_ref.clone(), Some(facet));
-                            owner_changes.insert(owner_ref, Some(document));
+                            facet_changes.insert(owner_ref.clone(), Some(Box::new(facet)));
+                            owner_changes.insert(owner_ref, Some(Box::new(document)));
                         }
                         GovernedEvidenceDocumentPlan::Noop => {
                             summary.unchanged = summary.unchanged.saturating_add(1);
@@ -9833,7 +9833,7 @@ impl MemoryRuntime {
                     ));
                 }
                 let query_time = select_long_term_current_recall_query_time(
-                    projections.values(),
+                    projections.values().map(Box::as_ref),
                     operation_time,
                 )?;
                 let temporal_query = GovernedRecallTemporalQuery::Current { query_time };
@@ -9896,16 +9896,18 @@ impl MemoryRuntime {
                         Ok((
                             owner_ref,
                             MaterializedLongTermRecallState {
-                                projection,
-                                dynamic_state_resolution,
+                                projection: Box::new(projection),
+                                dynamic_state_resolution: Box::new(dynamic_state_resolution),
                                 lineage_report: None,
-                                selected_decision,
+                                selected_decision: Box::new(selected_decision),
                             },
                         ))
                     })
                     .collect::<Result<BTreeMap<_, _>>>()?;
                 let eligibility_report = build_governed_recall_eligibility_report(
-                    states.values().map(|state| state.selected_decision.clone()),
+                    states
+                        .values()
+                        .map(|state| (*state.selected_decision).clone()),
                     temporal_query,
                     budget.max_validity_joins,
                 )?;
@@ -9931,7 +9933,7 @@ impl MemoryRuntime {
                     ));
                 }
                 let query_time = select_long_term_historical_recall_query_time(
-                    authorities.values(),
+                    authorities.values().map(Box::as_ref),
                     operation_time,
                 )?;
                 if as_of_time > query_time {
@@ -10013,10 +10015,10 @@ impl MemoryRuntime {
                         Ok((
                             owner_ref,
                             MaterializedLongTermRecallState {
-                                projection,
-                                dynamic_state_resolution,
-                                lineage_report: Some(lineage_report),
-                                selected_decision,
+                                projection: Box::new(projection),
+                                dynamic_state_resolution: Box::new(dynamic_state_resolution),
+                                lineage_report: Some(Box::new(lineage_report)),
+                                selected_decision: Box::new(selected_decision),
                             },
                         ))
                     })
@@ -10028,7 +10030,9 @@ impl MemoryRuntime {
                     budget.max_obsolete_decisions,
                 )?;
                 let eligibility_report = build_governed_recall_eligibility_report(
-                    states.values().map(|state| state.selected_decision.clone()),
+                    states
+                        .values()
+                        .map(|state| (*state.selected_decision).clone()),
                     temporal_query,
                     budget.max_as_of_candidates,
                 )?;
@@ -10155,7 +10159,7 @@ impl MemoryRuntime {
 
     fn plan_governed_owner_facet_index_changes(
         &self,
-        changes: BTreeMap<GovernedMemoryOwnerRef, Option<MemoryFacetIndexDoc>>,
+        changes: BTreeMap<GovernedMemoryOwnerRef, Option<Box<MemoryFacetIndexDoc>>>,
         facet_scope_id: &str,
     ) -> Result<MemoryStoreMutationPlan> {
         let platform = self.config.store_platform.as_ref().ok_or_else(|| {
@@ -10191,7 +10195,7 @@ impl MemoryRuntime {
                             GovernedMemoryOwnerPlane::LongTerm,
                             entry.id.clone(),
                         ),
-                        Some(self.long_term_facet_index_doc(&entry)?),
+                        Some(Box::new(self.long_term_facet_index_doc(&entry)?)),
                     );
                 }
                 StoreMutation::PutJson {
@@ -10205,7 +10209,7 @@ impl MemoryRuntime {
                     let entry = material.to_current_projection()?;
                     changes.insert(
                         material.owner_ref,
-                        Some(self.long_term_facet_index_doc(&entry)?),
+                        Some(Box::new(self.long_term_facet_index_doc(&entry)?)),
                     );
                 }
                 StoreMutation::DeleteJson {
@@ -15588,7 +15592,7 @@ impl MemoryRuntime {
 
     fn plan_evidence_document_graph_changes(
         &self,
-        changes: &BTreeMap<GovernedMemoryOwnerRef, Option<GovernedEvidenceDocument>>,
+        changes: &BTreeMap<GovernedMemoryOwnerRef, Option<Box<GovernedEvidenceDocument>>>,
     ) -> Result<MemoryStoreMutationPlan> {
         if changes.is_empty() {
             return Ok(MemoryStoreMutationPlan::default());
@@ -15758,7 +15762,7 @@ impl MemoryRuntime {
                 GovernedMemoryOwnerPlane::EvidenceDocument => {
                     let document = changes
                         .get(owner_ref)
-                        .and_then(Option::as_ref)
+                        .and_then(Option::as_deref)
                         .cloned()
                         .or(self.read_evidence_document_from_store(owner_ref.owner_id.as_str())?)
                         .ok_or_else(|| {
@@ -30453,16 +30457,16 @@ struct LongTermMemoryRefreshTransactionContext<'a> {
 #[derive(Clone)]
 enum PlanningLongTermVersionIntent {
     Create {
-        after: LongTermMemoryEntry,
+        after: Box<LongTermMemoryEntry>,
     },
     Advance {
-        before: LongTermMemoryEntry,
+        before: Box<LongTermMemoryEntry>,
         after: Box<LongTermMemoryEntry>,
-        transition: PlanningLongTermTransitionIntent,
+        transition: Box<PlanningLongTermTransitionIntent>,
     },
     Terminal {
-        before: LongTermMemoryEntry,
-        transition: PlanningLongTermTransitionIntent,
+        before: Box<LongTermMemoryEntry>,
+        transition: Box<PlanningLongTermTransitionIntent>,
     },
 }
 
@@ -30685,8 +30689,7 @@ impl PlanningLongTermTransitionIntent {
 impl PlanningLongTermVersionIntent {
     fn current_projection(&self) -> Option<&LongTermMemoryEntry> {
         match self {
-            Self::Create { after } => Some(after),
-            Self::Advance { after, .. } => Some(after.as_ref()),
+            Self::Create { after } | Self::Advance { after, .. } => Some(after.as_ref()),
             Self::Terminal { .. } => None,
         }
     }
@@ -30749,6 +30752,33 @@ mod persisted_revision_tests {
         .expect_err("a nonempty different actor must fail closed");
         assert_eq!(error.stage(), "long_term_version_plan");
     }
+
+    #[test]
+    fn btree_map_value_sizes_stay_within_xtensa_node_offset_budget() {
+        use std::mem::size_of;
+
+        use super::{
+            GovernedEvidenceDocument, LongTermMemoryEntry, MaterializedLongTermRecallState,
+            MemoryFacetIndexDoc, PlanningLongTermVersionIntent,
+        };
+        use crate::store_internal::recall_read::{
+            MaterializedAgentToolExperienceScopeClosure, MaterializedLongTermOwnerClosure,
+            MaterializedRuntimeSkillScopeClosure,
+        };
+
+        // Xtensa 12-bit movi signed immediate ceiling is 2047 bytes; BTreeMap
+        // InternalNode packs 11 keys + 11 values inline before `edges`, so
+        // keeping `size_of::<V>() <= 128` guarantees node offsets stay well
+        // below 2048 bytes on both 32-bit and 64-bit targets.
+        assert!(size_of::<PlanningLongTermVersionIntent>() <= 32);
+        assert!(size_of::<Option<Box<LongTermMemoryEntry>>>() <= 16);
+        assert!(size_of::<MaterializedLongTermRecallState>() <= 32);
+        assert!(size_of::<Option<Box<MemoryFacetIndexDoc>>>() <= 16);
+        assert!(size_of::<Option<Box<GovernedEvidenceDocument>>>() <= 16);
+        assert!(size_of::<MaterializedLongTermOwnerClosure>() <= 128);
+        assert!(size_of::<MaterializedRuntimeSkillScopeClosure>() <= 128);
+        assert!(size_of::<MaterializedAgentToolExperienceScopeClosure>() <= 128);
+    }
 }
 
 struct PlanningLongTermMemoryStore<'a> {
@@ -30758,7 +30788,7 @@ struct PlanningLongTermMemoryStore<'a> {
     source_preconditions: Mutex<Vec<StoreJsonPrecondition>>,
     factual_authorities: Mutex<BTreeMap<String, Vec<TranscriptEvidenceRef>>>,
     changes: Mutex<BTreeMap<String, PlanningLongTermVersionIntent>>,
-    read_set: Mutex<BTreeMap<String, Option<LongTermMemoryEntry>>>,
+    read_set: Mutex<BTreeMap<String, Option<Box<LongTermMemoryEntry>>>>,
     complete_snapshot_read: Mutex<bool>,
 }
 
@@ -30813,17 +30843,17 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
             {
                 Some(PlanningLongTermVersionIntent::Create { .. }) => {
                     PlanningLongTermVersionIntent::Create {
-                        after: entry.clone(),
+                        after: Box::new(entry.clone()),
                     }
                 }
                 Some(PlanningLongTermVersionIntent::Advance { before, .. }) => {
                     PlanningLongTermVersionIntent::Advance {
-                        transition: PlanningLongTermTransitionIntent::refresh(
+                        transition: Box::new(PlanningLongTermTransitionIntent::refresh(
                             &before,
                             entry,
                             "governed long-term refresh",
                             &actor_subject_id,
-                        ),
+                        )),
                         before,
                         after: Box::new(entry.clone()),
                     }
@@ -30836,17 +30866,17 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                 }
                 None => match prior {
                     Some(before) => PlanningLongTermVersionIntent::Advance {
-                        transition: PlanningLongTermTransitionIntent::refresh(
+                        transition: Box::new(PlanningLongTermTransitionIntent::refresh(
                             &before,
                             entry,
                             "governed long-term refresh",
                             &actor_subject_id,
-                        ),
-                        before,
+                        )),
+                        before: Box::new(before),
                         after: Box::new(entry.clone()),
                     },
                     None => PlanningLongTermVersionIntent::Create {
-                        after: entry.clone(),
+                        after: Box::new(entry.clone()),
                     },
                 },
             };
@@ -30866,7 +30896,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
             .get(id)
             .cloned()
         {
-            return Ok(prior);
+            return Ok(prior.map(|entry| *entry));
         }
         let prior = if *self
             .complete_snapshot_read
@@ -30880,7 +30910,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
         self.read_set
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(id.to_string(), prior.clone());
+            .insert(id.to_string(), prior.clone().map(Box::new));
         Ok(prior)
     }
 
@@ -31180,7 +31210,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                 };
             }
             let prior = if let Some(prior) = read_set.get(&id) {
-                prior.clone()
+                prior.as_deref().cloned()
             } else if complete_snapshot_read {
                 None
             } else {
@@ -31202,7 +31232,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                             memory_space_id: memory_space_id.to_string(),
                             factual_owner_id: factual_owner_id.to_string(),
                             requested_at: entry.updated_at,
-                            projection: entry,
+                            projection: *entry,
                             governed_evidence_refs: Vec::new(),
                         },
                         bm_core::memory::LongTermVersionRetentionLease::try_new(
@@ -31263,7 +31293,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                     after,
                     transition,
                 } => {
-                    if prior.as_ref() != Some(&before) {
+                    if prior.as_ref() != Some(before.as_ref()) {
                         return Err(Error::config(
                             "long_term_version_plan",
                             "advance intent does not match the exact planning read",
@@ -31322,7 +31352,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                                     "supersede predecessor material is missing",
                                 )
                             })?;
-                        if predecessor.to_current_projection()? != before {
+                        if predecessor.to_current_projection()? != *before {
                             return Err(Error::config(
                                 "long_term_version_plan",
                                 "supersede planning read differs from current material",
@@ -31527,7 +31557,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                             )
                         })?;
                     let predecessor = materials[predecessor_index].clone();
-                    if predecessor.to_current_projection()? != before {
+                    if predecessor.to_current_projection()? != *before {
                         return Err(Error::config(
                             "long_term_version_plan",
                             "planning read differs from the typed current material",
@@ -31653,7 +31683,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                     )?);
                 }
                 PlanningLongTermVersionIntent::Terminal { before, transition } => {
-                    if prior.as_ref() != Some(&before) {
+                    if prior.as_ref() != Some(before.as_ref()) {
                         return Err(Error::config(
                             "long_term_version_plan",
                             "terminal intent does not match the exact planning read",
@@ -31686,7 +31716,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                                 "terminal owner is missing its current material",
                             )
                         })?;
-                    if predecessor.to_current_projection()? != before {
+                    if predecessor.to_current_projection()? != *before {
                         return Err(Error::config(
                             "long_term_version_plan",
                             "terminal planning read differs from current material",
@@ -32068,7 +32098,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .entry(id.to_string())
-            .or_insert_with(|| value.clone());
+            .or_insert_with(|| value.clone().map(Box::new));
         Ok(value)
     }
 
@@ -32082,7 +32112,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
             for entry in &base_entries {
                 read_set
                     .entry(entry.id.clone())
-                    .or_insert_with(|| Some(entry.clone()));
+                    .or_insert_with(|| Some(Box::new(entry.clone())));
             }
         }
         *self
@@ -32091,7 +32121,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
             .unwrap_or_else(|error| error.into_inner()) = true;
         let mut map = base_entries
             .into_iter()
-            .map(|entry| (entry.id.clone(), entry))
+            .map(|entry| (entry.id.clone(), Box::new(entry)))
             .collect::<BTreeMap<_, _>>();
         for (id, value) in self
             .changes
@@ -32101,14 +32131,14 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
         {
             match value.current_projection() {
                 Some(entry) => {
-                    map.insert(id.clone(), entry.clone());
+                    map.insert(id.clone(), Box::new(entry.clone()));
                 }
                 None => {
                     map.remove(id);
                 }
             }
         }
-        let mut entries = map.into_values().collect::<Vec<_>>();
+        let mut entries = map.into_values().map(|entry| *entry).collect::<Vec<_>>();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
         if limit > 0 {
             entries.truncate(limit);
@@ -32149,11 +32179,11 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
                 changes.insert(
                     id.to_string(),
                     PlanningLongTermVersionIntent::Terminal {
-                        transition: PlanningLongTermTransitionIntent::delete(
+                        transition: Box::new(PlanningLongTermTransitionIntent::delete(
                             &before,
                             "governed long-term deletion",
                             &actor_subject_id,
-                        ),
+                        )),
                         before,
                     },
                 );
@@ -32163,12 +32193,12 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
                 changes.insert(
                     id.to_string(),
                     PlanningLongTermVersionIntent::Terminal {
-                        transition: PlanningLongTermTransitionIntent::delete(
+                        transition: Box::new(PlanningLongTermTransitionIntent::delete(
                             &current,
                             "governed long-term deletion",
                             &actor_subject_id,
-                        ),
-                        before: current,
+                        )),
+                        before: Box::new(current),
                     },
                 );
             }
@@ -32225,7 +32255,7 @@ fn plan_owner_writes(
     for write in owner_writes {
         match write {
             LongTermMemoryOwnerWrite::Put(entry) => {
-                if puts.insert(entry.id.clone(), *entry).is_some() {
+                if puts.insert(entry.id.clone(), entry).is_some() {
                     return Err(Error::config(
                         "long_term_control_plan",
                         "control plan contains duplicate owner puts",
@@ -32294,9 +32324,9 @@ fn plan_owner_writes(
                 }
                 deletes.remove(&predecessor_id);
                 PlanningLongTermVersionIntent::Advance {
-                    before: before.clone(),
-                    after: Box::new(after),
-                    transition,
+                    before: Box::new(before.clone()),
+                    after,
+                    transition: Box::new(transition),
                 }
             }
             None => {
@@ -32314,8 +32344,8 @@ fn plan_owner_writes(
                     ));
                 }
                 PlanningLongTermVersionIntent::Terminal {
-                    before: before.clone(),
-                    transition,
+                    before: Box::new(before.clone()),
+                    transition: Box::new(transition),
                 }
             }
         };
@@ -32325,7 +32355,7 @@ fn plan_owner_writes(
                 "one transaction contains multiple transitions for one predecessor",
             ));
         }
-        read_set.insert(predecessor_id, Some(before));
+        read_set.insert(predecessor_id, Some(Box::new(before)));
     }
     if !puts.is_empty()
         || !deletes.is_empty()
@@ -36513,7 +36543,7 @@ mod projection_budget_truncation_tests {
                         GovernedMemoryOwnerPlane::LongTerm,
                         owner.id.clone(),
                     ),
-                    Some(runtime.long_term_facet_index_doc(&owner).unwrap()),
+                    Some(Box::new(runtime.long_term_facet_index_doc(&owner).unwrap())),
                 )]),
                 runtime.memory_space_id(),
             )
