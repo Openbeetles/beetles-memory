@@ -234,24 +234,26 @@ pub(crate) fn acquire_runtime_metric_events(
     let primary_capacity = accumulator.remaining_source_capacity(capacity)?;
     accumulator.admit_source(platform.read_metric_events(primary_capacity)?)?;
 
-    let primary_root = platform
-        .config()
-        .data_path()
-        .map(canonical_metric_root)
-        .transpose()?;
-    let mut admitted_roots = BTreeSet::new();
-    for root in external_file_store_roots {
-        let canonical_root = canonical_metric_root(root)?;
-        if primary_root.as_ref() == Some(&canonical_root)
-            || !admitted_roots.insert(canonical_root.clone())
-        {
-            continue;
+    if !external_file_store_roots.is_empty() {
+        let primary_root = platform
+            .config()
+            .data_path()
+            .map(canonical_metric_root)
+            .transpose()?;
+        let mut admitted_roots = BTreeSet::new();
+        for root in external_file_store_roots {
+            let canonical_root = canonical_metric_root(root)?;
+            if primary_root.as_ref() == Some(&canonical_root)
+                || !admitted_roots.insert(canonical_root.clone())
+            {
+                continue;
+            }
+            let source_capacity = accumulator.remaining_source_capacity(capacity)?;
+            accumulator.admit_source(StorePlatform::read_file_metric_events(
+                &canonical_root,
+                source_capacity,
+            )?)?;
         }
-        let source_capacity = accumulator.remaining_source_capacity(capacity)?;
-        accumulator.admit_source(StorePlatform::read_file_metric_events(
-            &canonical_root,
-            source_capacity,
-        )?)?;
     }
     accumulator.finish()
 }

@@ -907,14 +907,28 @@ impl StorePlatform {
                     StoreRepairReport::clean(),
                     StoreSchemaManifest::new(config.backend, config.profile, now_secs),
                 ),
-                StoreBackendKind::Embedded => (
-                    Arc::new(EmbeddedStoreEngine::new_with_admission_authority(
-                        capacity,
-                        admission_authority.clone(),
-                    )),
-                    StoreRepairReport::clean(),
-                    StoreSchemaManifest::new(config.backend, config.profile, now_secs),
-                ),
+                StoreBackendKind::Embedded => {
+                    if config.data_path.is_some() {
+                        let (engine, repair, manifest) =
+                            EmbeddedStoreEngine::open_with_capacity_and_authority(
+                                &config,
+                                capacity,
+                                admission_authority.clone(),
+                                Some(&open_preflight),
+                                now_secs,
+                            )?;
+                        (Arc::new(engine), repair, manifest)
+                    } else {
+                        (
+                            Arc::new(EmbeddedStoreEngine::new_with_admission_authority(
+                                capacity,
+                                admission_authority.clone(),
+                            )),
+                            StoreRepairReport::clean(),
+                            StoreSchemaManifest::new(config.backend, config.profile, now_secs),
+                        )
+                    }
+                }
                 StoreBackendKind::File => {
                     let (engine, repair, manifest) =
                         FileStoreEngine::open_with_capacity_and_authority(
@@ -1116,17 +1130,15 @@ impl StorePlatform {
     }
 
     pub(crate) fn learning_store_authority_digest(&self) -> String {
-        let backend_identity = match self.config.backend {
-            StoreBackendKind::InMemory | StoreBackendKind::Embedded => {
+        let backend_identity = match (self.config.backend, self.config.data_path.as_deref()) {
+            (_, Some(path)) => {
+                let bytes = path.as_os_str().as_encoded_bytes();
+                format!("path:sha256:{:x}", Sha256::digest(bytes))
+            }
+            (StoreBackendKind::InMemory | StoreBackendKind::Embedded, None) => {
                 format!("process:{:p}", Arc::as_ptr(&self.engine))
             }
-            StoreBackendKind::File | StoreBackendKind::Sqlite => self
-                .config
-                .data_path
-                .as_deref()
-                .map(|path| path.as_os_str().as_encoded_bytes().to_vec())
-                .map(|bytes| format!("path:sha256:{:x}", Sha256::digest(bytes)))
-                .unwrap_or_else(|| "path:missing".to_string()),
+            (StoreBackendKind::File | StoreBackendKind::Sqlite, None) => "path:missing".to_string(),
         };
         format!(
             "sha256:{:x}",

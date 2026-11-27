@@ -1,6 +1,6 @@
 # 集成文档
 
-本文描述 0.15.0 macOS `bm-sdk` 源码合同：第一人称主体投影、视觉感知、受治理视觉记忆与后台治理故障恢复。`v0.15.0` 须在 Git tag 完成验证后才能作为发布身份。当前 Store 拒绝读取 v0.14.0 写入的数据，不提供自动迁移。
+本文描述 0.15.1 `bm-sdk` 源码合同：第一人称主体投影、视觉感知、受治理视觉记忆、后台治理故障恢复与嵌入式硬件 SDK 集成。`v0.15.1` 须在 Git tag 完成验证后才能作为发布身份。当前 Store 拒绝读取 v0.14.0 写入的数据，不提供自动迁移。
 
 [API 变更](api.md#runtime-操作)所述历史 0.11.2 长期记忆控制合同使用 material v6 / control revision v4；0.12.0 源码保留这些合同，同时改变 transcript 回合输入和 Store schema。历史 v0.10.0 tag 不变。
 
@@ -14,7 +14,8 @@
 | macOS Rust desktop host | `profile-desktop-macos-embedded-sdk` | `ProfileId::DesktopMacosEmbeddedSdk` |
 | Windows Rust desktop host | `profile-desktop-windows-embedded-sdk` | `ProfileId::DesktopWindowsEmbeddedSdk` |
 | Linux Rust desktop host | `profile-desktop-linux-embedded-sdk` | `ProfileId::DesktopLinuxEmbeddedSdk` |
-| Linux 硬件设备 runtime | `profile-linux-device-standalone-memory` | `ProfileId::LinuxDeviceStandaloneMemory` |
+| Linux 硬件板端 embedded SDK host | `profile-linux-device-embedded-sdk` | `ProfileId::LinuxDeviceEmbeddedSdk` |
+| Linux 硬件设备 standalone runtime | `profile-linux-device-standalone-memory` | `ProfileId::LinuxDeviceStandaloneMemory` |
 | Linux server memory gateway | `profile-server-linux-memory-gateway` | `ProfileId::ServerLinuxMemoryGateway` |
 | ESP embedded SDK host | `profile-esp-embedded-sdk` | `ProfileId::EspEmbeddedSdk` |
 | ESP standalone memory runtime | `profile-esp-standalone-memory` | `ProfileId::EspStandaloneMemory` |
@@ -28,11 +29,11 @@
 bm-sdk = { path = "crates/sdk", features = ["profile-desktop-macos-embedded-sdk"] }
 ```
 
-所有 Beetle crate 必须来自同一源码 tag。源码发布不代表 crates.io 上传；只有 `v0.15.0` 发布并完成远端回读后，外部 macOS SDK 消费者才可这样接入：
+所有 Beetle crate 必须来自同一源码 tag。源码发布不代表 crates.io 上传；只有 `v0.15.1` 发布并完成远端回读后，外部 SDK 消费者才可这样接入：
 
 ```toml
 [dependencies]
-bm-sdk = { version = "0.15.0", git = "https://github.com/Openbeetles/beetles-memory", tag = "v0.15.0", features = ["profile-desktop-macos-embedded-sdk"] }
+bm-sdk = { version = "0.15.1", git = "https://github.com/Openbeetles/beetles-memory", tag = "v0.15.1", features = ["profile-desktop-macos-embedded-sdk"] }
 ```
 
 每次构建只使用一个 profile feature。Linux desktop、Linux device 与 Linux server 是三个不同部署目标，禁止相互替代。
@@ -66,7 +67,14 @@ let store = MemoryStoreHandle::open(StoreBackendConfig::sqlite(
 )?)?;
 ```
 
-ESP profile 应使用 `StoreBackendConfig::embedded(profile)` 或 `in_memory(profile)`。
+ESP 持久化固件（如挂载在 `/storage` 的 ESP-IDF LittleFS）应使用 `StoreBackendConfig::embedded_persistent(root, profile)` 并注册真实固件资源探针；仅在测试或无需断电保留时使用 `embedded(profile)` 或 `in_memory(profile)`：
+
+```rust
+let store = MemoryStoreHandle::open_with_firmware_resource_probe(
+    StoreBackendConfig::embedded_persistent("/storage/bm", ProfileId::EspEmbeddedSdk)?,
+    firmware_probe,
+)?;
+```
 
 ## 4. 构建 Runtime
 

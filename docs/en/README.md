@@ -15,6 +15,7 @@ Beetle Memory is integrated through `bm-sdk` or deployed through `bm-entry` plus
 - [Replay and Archive](replay-and-archive.md)
 - [Operator Guide](operator-guide.md)
 - [Release Checklist](release-checklist.md)
+- [0.15.1 Source Release Notes](release-notes-0.15.1.md)
 - [0.15.0 macOS SDK Source Release Notes](release-notes-0.15.0.md)
 - [0.14.0 macOS SDK Source Release Notes](release-notes-0.14.0.md)
 - [0.13.0 Source Release Notes](release-notes-0.13.0.md)

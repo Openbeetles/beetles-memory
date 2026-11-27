@@ -1,6 +1,6 @@
 [package]
 name = "bm-http"
-version = "0.15.0"
+version = "0.15.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -38,6 +38,10 @@ profile-linux-device-standalone-memory = [
     "bm-adapter/profile-linux-device-standalone-memory",
     "bm-entry?/profile-linux-device-standalone-memory",
 ]
+profile-linux-device-embedded-sdk = [
+    "bm-adapter/profile-linux-device-embedded-sdk",
+    "bm-entry?/profile-linux-device-embedded-sdk",
+]
 profile-desktop-macos-embedded-sdk = [
     "bm-adapter/profile-desktop-macos-embedded-sdk",
     "bm-entry?/profile-desktop-macos-embedded-sdk",
@@ -73,7 +77,7 @@ profile-server-linux-dev-full = [
 
 [dependencies]
 bm-adapter.workspace = true
-bm-entry = { version = "0.15.0", path = "../entry", optional = true }
+bm-entry = { version = "0.15.1", path = "../entry", optional = true }
 bm-ollama-transparent = { workspace = true, optional = true }
 bm-sdk.workspace = true
 serde.workspace = true

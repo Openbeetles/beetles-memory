@@ -1195,6 +1195,7 @@ fn runtime_shape(
         profile: runtime_budget.profile.as_str().to_string(),
         name: match runtime_budget.profile {
             bm_sdk::ProfileId::LinuxDeviceStandaloneMemory => "Linux device standalone".to_string(),
+            bm_sdk::ProfileId::LinuxDeviceEmbeddedSdk => "Linux device embedded SDK".to_string(),
             bm_sdk::ProfileId::DesktopMacosStandaloneMemory => {
                 "macOS desktop standalone".to_string()
             }

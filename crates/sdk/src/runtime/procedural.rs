@@ -1133,13 +1133,18 @@ impl MemoryRuntime {
         producer: Option<&ProceduralSubmissionContext>,
     ) -> Result<PostTurnLearningEvidenceV3> {
         let learning = &request.learning;
-        let has_feedback = learning.has_signed_turn_context() || learning.has_authorized_content();
-        if (has_feedback
+        if (learning.has_signed_turn_context()
             && !self
                 .capabilities
                 .procedural_learning
-                .finalize_feedback
+                .selection_receipt
                 .visible)
+            || (learning.has_authorized_content()
+                && !self
+                    .capabilities
+                    .procedural_learning
+                    .finalize_feedback
+                    .visible)
             || (!learning.agent_tool_feedback.is_empty()
                 && !self
                     .capabilities

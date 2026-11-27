@@ -18,10 +18,11 @@ use bm_core::resource::{
 };
 use bm_core::EvidenceDocumentRuntimeBudget;
 
-const PROFILES: [ProfileId; 11] = [
+const PROFILES: [ProfileId; 12] = [
     ProfileId::EspStandaloneMemory,
     ProfileId::EspEmbeddedSdk,
     ProfileId::LinuxDeviceStandaloneMemory,
+    ProfileId::LinuxDeviceEmbeddedSdk,
     ProfileId::DesktopMacosStandaloneMemory,
     ProfileId::DesktopMacosEmbeddedSdk,
     ProfileId::DesktopMacosDevFull,

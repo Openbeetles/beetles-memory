@@ -6,9 +6,10 @@ Profile 把目标平台和运行角色绑定在一起。它控制 feature select
 
 | Profile feature | 目标 | 角色 | Store 姿态 | Adapter 姿态 |
 | --- | --- | --- | --- | --- |
-| `profile-esp-standalone-memory` | ESP | standalone memory | embedded 或 in-memory | capability policy 允许的 compact entry surface 和本地/client transport |
-| `profile-esp-embedded-sdk` | ESP | embedded SDK | embedded 或 in-memory | 默认 in-process SDK |
+| `profile-esp-standalone-memory` | ESP | standalone memory | embedded（含 `embedded_persistent`）或 in-memory | capability policy 允许的 compact entry surface 和本地/client transport |
+| `profile-esp-embedded-sdk` | ESP | embedded SDK | embedded（含 `embedded_persistent`）或 in-memory | 默认 in-process SDK |
 | `profile-linux-device-standalone-memory` | Linux device | standalone memory | file 或 sqlite | 本地/device entry surface |
+| `profile-linux-device-embedded-sdk` | Linux device | embedded SDK | file、sqlite 或 in-memory | 默认 in-process SDK；不读取宿主系统时区，由宿主按需注入 `UserLocalTimeProvider` |
 | `profile-desktop-macos-standalone-memory` | macOS | standalone desktop app | file 或 sqlite | in-process Tauri command、可选本地 transport，以及透明 Ollama 使用的 loopback LLM Gateway |
 | `profile-desktop-macos-embedded-sdk` | macOS | embedded SDK | file、sqlite 或 in-memory | in-process SDK 加本地 entry surface |
 | `profile-desktop-macos-dev-full` | macOS | nonproduction development full | sqlite、file 或 in-memory | 完整 adapter、LLM gateway、replay 与 benchmark validation surface |

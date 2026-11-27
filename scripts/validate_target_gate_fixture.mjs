@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const SCHEMA = "beetle-memory.platform.target-gates.v3";
+const SCHEMA = "beetle-memory.platform.target-gates.v4";
 
 const EXPECTED_ROWS = [
   {
@@ -23,10 +23,82 @@ const EXPECTED_ROWS = [
     gateway_check: false,
   },
   {
+    profile: "profile-esp-standalone-memory",
+    target: "riscv32imafc-esp-espidf",
+    package: "bm-sdk",
+    features: ["profile-esp-standalone-memory"],
+    replay_all_targets: false,
+    gateway_check: false,
+  },
+  {
+    profile: "profile-esp-embedded-sdk",
+    target: "riscv32imafc-esp-espidf",
+    package: "bm-sdk",
+    features: ["profile-esp-embedded-sdk"],
+    replay_all_targets: false,
+    gateway_check: false,
+  },
+  {
+    profile: "profile-esp-standalone-memory",
+    target: "riscv32imc-esp-espidf",
+    package: "bm-sdk",
+    features: ["profile-esp-standalone-memory"],
+    replay_all_targets: false,
+    gateway_check: false,
+  },
+  {
+    profile: "profile-esp-embedded-sdk",
+    target: "riscv32imc-esp-espidf",
+    package: "bm-sdk",
+    features: ["profile-esp-embedded-sdk"],
+    replay_all_targets: false,
+    gateway_check: false,
+  },
+  {
     profile: "profile-linux-device-standalone-memory",
     target: "aarch64-unknown-linux-gnu",
     package: "bm-sdk",
     features: ["profile-linux-device-standalone-memory"],
+    replay_all_targets: false,
+    gateway_check: false,
+  },
+  {
+    profile: "profile-linux-device-standalone-memory",
+    target: "aarch64-unknown-linux-musl",
+    package: "bm-sdk",
+    features: ["profile-linux-device-standalone-memory"],
+    replay_all_targets: false,
+    gateway_check: false,
+  },
+  {
+    profile: "profile-linux-device-standalone-memory",
+    target: "armv7-unknown-linux-musleabihf",
+    package: "bm-sdk",
+    features: ["profile-linux-device-standalone-memory"],
+    replay_all_targets: false,
+    gateway_check: false,
+  },
+  {
+    profile: "profile-linux-device-embedded-sdk",
+    target: "aarch64-unknown-linux-musl",
+    package: "bm-sdk",
+    features: ["profile-linux-device-embedded-sdk"],
+    replay_all_targets: false,
+    gateway_check: false,
+  },
+  {
+    profile: "profile-linux-device-embedded-sdk",
+    target: "armv7-unknown-linux-musleabihf",
+    package: "bm-sdk",
+    features: ["profile-linux-device-embedded-sdk"],
+    replay_all_targets: false,
+    gateway_check: false,
+  },
+  {
+    profile: "profile-linux-device-embedded-sdk",
+    target: "x86_64-unknown-linux-musl",
+    package: "bm-sdk",
+    features: ["profile-linux-device-embedded-sdk"],
     replay_all_targets: false,
     gateway_check: false,
   },
@@ -65,6 +137,14 @@ const EXPECTED_ROWS = [
   {
     profile: "profile-server-linux-memory-gateway",
     target: "x86_64-unknown-linux-gnu",
+    package: "bm-sdk",
+    features: ["profile-server-linux-memory-gateway"],
+    replay_all_targets: false,
+    gateway_check: true,
+  },
+  {
+    profile: "profile-server-linux-memory-gateway",
+    target: "x86_64-unknown-linux-musl",
     package: "bm-sdk",
     features: ["profile-server-linux-memory-gateway"],
     replay_all_targets: false,
@@ -171,7 +251,7 @@ export function validateTargetGateFixture(gates) {
       !Array.isArray(gate.build_std) ||
       gate.build_std.some((part) => !safeScalar(part)) ||
       !["cargo", "cargo_xwin"].includes(gate.executor_kind) ||
-      !["none", "gnu_glibc", "xwin_msvc"].includes(gate.c_toolchain_kind)
+      !["none", "gnu_glibc", "musl_gcc", "xwin_msvc"].includes(gate.c_toolchain_kind)
     ) {
       throw new Error(`target gate ${gate.profile} has an invalid typed contract`);
     }
@@ -190,13 +270,16 @@ export function validateTargetGateFixture(gates) {
           `target gate ${gate.profile} has inconsistent no-C-toolchain fields`,
         );
       }
-    } else if (gate.c_toolchain_kind === "gnu_glibc") {
+    } else if (
+      gate.c_toolchain_kind === "gnu_glibc" ||
+      gate.c_toolchain_kind === "musl_gcc"
+    ) {
       if (
         gate.executor_kind !== "cargo" ||
         tools.some((tool) => !safeScalar(tool))
       ) {
         throw new Error(
-          `target gate ${gate.profile} has inconsistent GNU toolchain fields`,
+          `target gate ${gate.profile} has inconsistent GNU/musl toolchain fields`,
         );
       }
     } else if (
@@ -292,7 +375,7 @@ export function renderMissingTargetReport({
   );
 
   return JSON.stringify({
-    schema: "beetle-memory.platform.target-gate.v3",
+    schema: "beetle-memory.platform.target-gate.v4",
     status: "missing_toolchain",
     reason,
     target,

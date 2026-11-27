@@ -1,6 +1,6 @@
 [package]
 name = "bm-entry"
-version = "0.15.0"
+version = "0.15.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -22,6 +22,7 @@ nonproduction-replay-harness = [
 profile-esp-standalone-memory = ["bm-adapter/profile-esp-standalone-memory"]
 profile-esp-embedded-sdk = ["bm-adapter/profile-esp-embedded-sdk"]
 profile-linux-device-standalone-memory = ["bm-adapter/profile-linux-device-standalone-memory"]
+profile-linux-device-embedded-sdk = ["bm-adapter/profile-linux-device-embedded-sdk"]
 profile-desktop-macos-standalone-memory = ["bm-adapter/profile-desktop-macos-standalone-memory"]
 profile-desktop-macos-embedded-sdk = ["bm-adapter/profile-desktop-macos-embedded-sdk"]
 profile-desktop-linux-embedded-sdk = ["bm-adapter/profile-desktop-linux-embedded-sdk"]

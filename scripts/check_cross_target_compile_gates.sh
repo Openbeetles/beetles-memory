@@ -81,7 +81,7 @@ c_toolchain_available() {
     none)
       return 0
       ;;
-    gnu_glibc)
+    gnu_glibc|musl_gcc)
       command -v "$compiler" >/dev/null 2>&1 || return 1
       command -v "$archiver" >/dev/null 2>&1 || return 1
       command -v "$linker" >/dev/null 2>&1 || return 1
@@ -90,8 +90,10 @@ c_toolchain_available() {
       [[ -n "$sysroot" && -d "$sysroot" ]] || return 1
       local machine
       machine="$("$compiler" -dumpmachine 2>/dev/null)" || return 1
-      case "$target:$machine" in
-        aarch64-unknown-linux-gnu:aarch64*-linux-gnu*|x86_64-unknown-linux-gnu:x86_64*-linux-gnu*)
+      case "$kind:$target:$machine" in
+        gnu_glibc:aarch64-unknown-linux-gnu:aarch64*-linux-gnu*|gnu_glibc:x86_64-unknown-linux-gnu:x86_64*-linux-gnu*)
+          ;;
+        musl_gcc:aarch64-unknown-linux-musl:aarch64*-linux-musl*|musl_gcc:armv7-unknown-linux-musleabihf:arm*-linux-musleabihf*|musl_gcc:x86_64-unknown-linux-musl:x86_64*-linux-musl*)
           ;;
         *)
           return 1
@@ -176,7 +178,7 @@ run_target_gate() (
   local c_archiver="${11}"
   local c_linker="${12}"
 
-  if [[ "$c_toolchain_kind" == "gnu_glibc" ]]; then
+  if [[ "$c_toolchain_kind" == "gnu_glibc" || "$c_toolchain_kind" == "musl_gcc" ]]; then
     local target_key="${target//-/_}"
     export "CC_${target_key}=$c_compiler"
     export "AR_${target_key}=$c_archiver"
@@ -220,7 +222,7 @@ run_replay_gate() (
   local c_archiver="$6"
   local c_linker="$7"
 
-  if [[ "$c_toolchain_kind" == "gnu_glibc" ]]; then
+  if [[ "$c_toolchain_kind" == "gnu_glibc" || "$c_toolchain_kind" == "musl_gcc" ]]; then
     local target_key="${target//-/_}"
     export "CC_${target_key}=$c_compiler"
     export "AR_${target_key}=$c_archiver"
@@ -284,7 +286,14 @@ if [[ "$mode" == "--preflight" || "$mode" == "--strict" ]]; then
   fi
 fi
 
+seen_host_profiles="|"
 while IFS=$'\t' read -r profile _target package features _rust_toolchain _target_std_mode _build_std _executor_kind _c_toolchain_kind _c_compiler _c_archiver _c_linker _replay_all_targets gateway_check; do
+  [[ -n "$profile" ]] || continue
+  host_key="$profile:$package:$features:$gateway_check"
+  if [[ "$seen_host_profiles" == *"|$host_key|"* ]]; then
+    continue
+  fi
+  seen_host_profiles="${seen_host_profiles}${host_key}|"
   cargo check -p "$package" --no-default-features --features "$features"
   if [[ "$gateway_check" == "true" ]]; then
     cargo check -p bm-llm-gateway --no-default-features --features "$profile"

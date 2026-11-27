@@ -8,6 +8,7 @@
 pub(crate) mod agent_tool_experience;
 mod config;
 mod embedded;
+mod embedded_flash;
 mod engine;
 #[cfg(all(test, feature = "nonproduction-replay-harness"))]
 pub(crate) use engine::StoreScopedVisualMediaProjection;

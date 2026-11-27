@@ -1,6 +1,6 @@
 [package]
 name = "bm-sdk"
-version = "0.15.0"
+version = "0.15.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -14,7 +14,8 @@ path = "src/lib.rs"
 
 [features]
 default = []
-nonproduction-replay-harness = ["bm-core/nonproduction-replay-harness"]
+nonproduction-replay-harness = ["bm-core/nonproduction-replay-harness", "desktop-system-time"]
+desktop-system-time = ["dep:iana-time-zone", "dep:jiff"]
 sqlite-index = ["bm-core/sqlite-index"]
 sqlite-store = ["dep:rusqlite", "dep:windows-sys"]
 embedded-store = []
@@ -31,37 +32,48 @@ profile-linux-device-standalone-memory = [
     "bm-core/sqlite-index",
     "sqlite-store",
 ]
+profile-linux-device-embedded-sdk = [
+    "bm-core/profile-linux-device-embedded-sdk",
+    "bm-core/sqlite-index",
+    "sqlite-store",
+]
 profile-desktop-macos-standalone-memory = [
     "bm-core/profile-desktop-macos-standalone-memory",
     "bm-core/sqlite-index",
     "sqlite-store",
+    "desktop-system-time",
 ]
 profile-desktop-macos-embedded-sdk = [
     "bm-core/profile-desktop-macos-embedded-sdk",
     "bm-core/sqlite-index",
     "sqlite-store",
+    "desktop-system-time",
 ]
 profile-desktop-linux-embedded-sdk = [
     "bm-core/profile-desktop-linux-embedded-sdk",
     "bm-core/sqlite-index",
     "sqlite-store",
+    "desktop-system-time",
 ]
 profile-desktop-windows-embedded-sdk = [
     "bm-core/profile-desktop-windows-embedded-sdk",
     "bm-core/sqlite-index",
     "sqlite-store",
+    "desktop-system-time",
 ]
 profile-desktop-macos-dev-full = [
     "bm-core/profile-desktop-macos-dev-full",
     "bm-core/nonproduction-replay-harness",
     "bm-core/sqlite-index",
     "sqlite-store",
+    "desktop-system-time",
 ]
 profile-desktop-windows-dev-full = [
     "bm-core/profile-desktop-windows-dev-full",
     "bm-core/nonproduction-replay-harness",
     "bm-core/sqlite-index",
     "sqlite-store",
+    "desktop-system-time",
 ]
 profile-server-linux-memory-gateway = [
     "bm-core/profile-server-linux-memory-gateway",
@@ -121,5 +133,5 @@ path = "tests/runtime_metrics_contract.rs"
 required-features = ["nonproduction-replay-harness"]
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
-iana-time-zone = "0.1.65"
-jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+iana-time-zone = { version = "0.1.65", optional = true }
+jiff = { version = "0.2.38", optional = true, default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }

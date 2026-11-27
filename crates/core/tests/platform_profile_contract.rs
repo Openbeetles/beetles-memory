@@ -26,6 +26,7 @@ fn every_first_class_profile_has_a_catalog_entry() {
         ProfileId::EspStandaloneMemory,
         ProfileId::EspEmbeddedSdk,
         ProfileId::LinuxDeviceStandaloneMemory,
+        ProfileId::LinuxDeviceEmbeddedSdk,
         ProfileId::DesktopMacosStandaloneMemory,
         ProfileId::DesktopMacosEmbeddedSdk,
         ProfileId::DesktopMacosDevFull,
@@ -54,6 +55,12 @@ fn profile_identity_exposes_canonical_target_and_role() {
             "target-desktop-macos+role-dev-full",
             TargetFeature::DesktopMacos,
             RoleFeature::DevFull,
+        ),
+        (
+            ProfileId::LinuxDeviceEmbeddedSdk,
+            "target-linux-device+role-embedded-sdk",
+            TargetFeature::LinuxDevice,
+            RoleFeature::EmbeddedSdk,
         ),
         (
             ProfileId::DesktopLinuxEmbeddedSdk,

@@ -11,6 +11,7 @@ fn governed_state_and_benchmark_profile_participation_totals_are_exact() {
         ProfileId::EspStandaloneMemory,
         ProfileId::EspEmbeddedSdk,
         ProfileId::LinuxDeviceStandaloneMemory,
+        ProfileId::LinuxDeviceEmbeddedSdk,
         ProfileId::DesktopMacosStandaloneMemory,
         ProfileId::DesktopMacosEmbeddedSdk,
         ProfileId::DesktopMacosDevFull,
@@ -25,13 +26,13 @@ fn governed_state_and_benchmark_profile_participation_totals_are_exact() {
         resolve_memory_capabilities(profile, &policy, &privacy).expect("profile catalog")
     })
     .collect::<Vec<_>>();
-    assert_eq!(catalogs.len(), 11);
+    assert_eq!(catalogs.len(), 12);
     assert_eq!(
         catalogs
             .iter()
             .filter(|catalog| catalog.governed_state.dynamic_state_recall.profile_allowed)
             .count(),
-        11
+        12
     );
     assert_eq!(
         catalogs
@@ -48,7 +49,7 @@ fn governed_state_and_benchmark_profile_participation_totals_are_exact() {
             .iter()
             .filter(|catalog| catalog.governed_state.procedural_recall.profile_allowed)
             .count(),
-        11
+        12
     );
     assert_eq!(
         catalogs
@@ -58,7 +59,7 @@ fn governed_state_and_benchmark_profile_participation_totals_are_exact() {
                 .environment_premise_evaluation
                 .profile_allowed)
             .count(),
-        11
+        12
     );
     assert_eq!(
         catalogs
@@ -68,7 +69,7 @@ fn governed_state_and_benchmark_profile_participation_totals_are_exact() {
                 .update_lineage_inspection
                 .profile_allowed)
             .count(),
-        9
+        10
     );
     assert_eq!(
         catalogs
@@ -87,6 +88,7 @@ fn procedural_learning_capability_snapshot_is_explicit_per_profile() {
         (ProfileId::EspStandaloneMemory, false),
         (ProfileId::EspEmbeddedSdk, false),
         (ProfileId::LinuxDeviceStandaloneMemory, true),
+        (ProfileId::LinuxDeviceEmbeddedSdk, true),
         (ProfileId::DesktopMacosStandaloneMemory, true),
         (ProfileId::DesktopMacosEmbeddedSdk, true),
         (ProfileId::DesktopMacosDevFull, true),
@@ -100,13 +102,25 @@ fn procedural_learning_capability_snapshot_is_explicit_per_profile() {
     for (profile, full_learning_allowed) in expectations {
         let catalog = resolve_memory_capabilities(profile, &policy, &privacy).expect("catalog");
         let procedural = catalog.procedural_learning;
+        let is_esp = matches!(
+            profile,
+            ProfileId::EspStandaloneMemory | ProfileId::EspEmbeddedSdk
+        );
+        assert_eq!(
+            procedural.standard_agent_skill_mount.profile_allowed,
+            full_learning_allowed || is_esp,
+            "{profile:?} standard_agent_skill_mount drifted"
+        );
+        assert_eq!(
+            procedural.selection_receipt.profile_allowed,
+            full_learning_allowed || is_esp,
+            "{profile:?} selection_receipt drifted"
+        );
         for operation in [
-            procedural.standard_agent_skill_mount,
             procedural.agent_tool_registry,
             procedural.agent_tool_experience_read,
             procedural.agent_tool_hint,
             procedural.agent_tool_learning,
-            procedural.selection_receipt,
             procedural.finalize_feedback,
             procedural.worker,
         ] {
@@ -115,10 +129,7 @@ fn procedural_learning_capability_snapshot_is_explicit_per_profile() {
                 "{profile:?} profile matrix drifted"
             );
         }
-        if matches!(
-            profile,
-            ProfileId::EspStandaloneMemory | ProfileId::EspEmbeddedSdk
-        ) {
+        if is_esp {
             assert!(catalog.governed_state.procedural_recall.profile_allowed);
         }
     }
@@ -188,6 +199,7 @@ fn governed_state_profile_participation_matrix_is_typed_and_not_yet_advertised()
         (ProfileId::EspStandaloneMemory, false, false, true),
         (ProfileId::EspEmbeddedSdk, false, false, true),
         (ProfileId::LinuxDeviceStandaloneMemory, false, true, true),
+        (ProfileId::LinuxDeviceEmbeddedSdk, false, true, true),
         (ProfileId::DesktopMacosStandaloneMemory, true, true, true),
         (ProfileId::DesktopMacosEmbeddedSdk, true, true, true),
         (ProfileId::DesktopMacosDevFull, true, true, true),
@@ -247,7 +259,7 @@ fn governed_state_profile_participation_matrix_is_typed_and_not_yet_advertised()
         );
     }
     assert_eq!(historical_allowed_count, 8);
-    assert_eq!(historical_blocked_count, 3);
+    assert_eq!(historical_blocked_count, 4);
 }
 
 #[test]
@@ -290,10 +302,10 @@ fn esp_standalone_and_embedded_sdk_have_distinct_visible_catalogs() {
     assert!(embedded.write.visible);
     assert!(embedded.recall.visible);
     assert!(embedded.projection.visible);
-    assert!(!embedded.maintenance.visible);
+    assert!(embedded.maintenance.visible);
     assert!(!embedded.lifecycle.recover.visible);
     assert!(!embedded.lifecycle.maintain_full.visible);
-    assert!(!embedded.lifecycle.maintain_lightweight.visible);
+    assert!(embedded.lifecycle.maintain_lightweight.visible);
     assert!(embedded.lifecycle.operator_diagnosis.visible);
     assert!(embedded.transcript_replay.visible);
     assert!(!embedded.replay.visible);
@@ -362,6 +374,7 @@ fn indexed_transcript_search_and_activity_are_explicit_profile_capabilities() {
         ProfileId::EspStandaloneMemory,
         ProfileId::EspEmbeddedSdk,
         ProfileId::LinuxDeviceStandaloneMemory,
+        ProfileId::LinuxDeviceEmbeddedSdk,
     ] {
         let catalog = resolve_memory_capabilities(profile, &policy, &privacy).expect("catalog");
         assert!(!catalog.transcript_search.visible, "{}", profile.as_str());
@@ -431,9 +444,9 @@ fn desktop_embedded_profiles_expose_host_triggered_maintenance_and_transcript_ex
 
     let esp = resolve_memory_capabilities(ProfileId::EspEmbeddedSdk, &policy, &privacy)
         .expect("esp embedded catalog");
-    assert!(!esp.maintenance.visible);
+    assert!(esp.maintenance.visible);
     assert!(!esp.lifecycle.maintain_full.visible);
-    assert!(!esp.lifecycle.maintain_lightweight.visible);
+    assert!(esp.lifecycle.maintain_lightweight.visible);
     assert!(!esp.transcript_export.visible);
 }
 
@@ -477,6 +490,7 @@ fn long_term_control_capabilities_follow_profile_and_policy_boundaries() {
         ProfileId::EspStandaloneMemory,
         ProfileId::EspEmbeddedSdk,
         ProfileId::LinuxDeviceStandaloneMemory,
+        ProfileId::LinuxDeviceEmbeddedSdk,
     ] {
         let catalog =
             resolve_memory_capabilities(profile, &policy, &privacy).expect("compact catalog");
@@ -583,6 +597,7 @@ fn llm_gateway_entry_is_limited_to_server_profiles() {
         ProfileId::EspStandaloneMemory,
         ProfileId::EspEmbeddedSdk,
         ProfileId::LinuxDeviceStandaloneMemory,
+        ProfileId::LinuxDeviceEmbeddedSdk,
         ProfileId::DesktopMacosEmbeddedSdk,
         ProfileId::DesktopLinuxEmbeddedSdk,
         ProfileId::DesktopWindowsEmbeddedSdk,

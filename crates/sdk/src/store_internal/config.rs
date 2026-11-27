@@ -279,10 +279,12 @@ impl StoreBackendConfig {
             (StoreBackendKind::InMemory, None) => Self::in_memory(profile),
             (StoreBackendKind::File, Some(path)) => Self::file(path, profile),
             (StoreBackendKind::Sqlite, Some(path)) => Self::sqlite(path, profile),
+            (StoreBackendKind::Embedded, Some(path)) => Self::embedded_persistent(path, profile),
             (StoreBackendKind::Embedded, None) => Self::embedded(profile),
-            (StoreBackendKind::InMemory | StoreBackendKind::Embedded, Some(_)) => Err(
-                Error::config("store_backend_config", "backend_rejects_data_path"),
-            ),
+            (StoreBackendKind::InMemory, Some(_)) => Err(Error::config(
+                "store_backend_config",
+                "backend_rejects_data_path",
+            )),
             (StoreBackendKind::File | StoreBackendKind::Sqlite, None) => Err(Error::config(
                 "store_backend_config",
                 "persistent_backend_requires_data_path",
@@ -304,6 +306,10 @@ impl StoreBackendConfig {
 
     pub fn embedded(profile: ProfileId) -> Result<Self> {
         Self::new(StoreBackendKind::Embedded, profile, None)
+    }
+
+    pub fn embedded_persistent(root: impl Into<PathBuf>, profile: ProfileId) -> Result<Self> {
+        Self::new(StoreBackendKind::Embedded, profile, Some(root.into()))
     }
 
     pub const fn backend(&self) -> StoreBackendKind {
@@ -422,11 +428,34 @@ fn validate_data_path(
     data_path: Option<&std::path::Path>,
 ) -> Result<()> {
     match (backend, data_path) {
-        (StoreBackendKind::File | StoreBackendKind::Sqlite, Some(path)) if !path.is_absolute() => {
-            Err(Error::config(
-                "store_backend_config",
-                "persistent store data_path must be absolute",
-            ))
+        (
+            StoreBackendKind::File | StoreBackendKind::Sqlite | StoreBackendKind::Embedded,
+            Some(path),
+        ) if !path.is_absolute() => Err(Error::config(
+            "store_backend_config",
+            "persistent store data_path must be absolute",
+        )),
+        (StoreBackendKind::Embedded, Some(path)) => {
+            let Some(raw) = path.to_str() else {
+                return Err(Error::config(
+                    "store_backend_config",
+                    "embedded persistent store data_path must be valid UTF-8",
+                ));
+            };
+            if raw == "/"
+                || path.components().any(|component| {
+                    matches!(
+                        component,
+                        std::path::Component::ParentDir | std::path::Component::CurDir
+                    )
+                })
+            {
+                return Err(Error::config(
+                    "store_backend_config",
+                    "embedded persistent store data_path must be normalized and non-root",
+                ));
+            }
+            Ok(())
         }
         _ => Ok(()),
     }
@@ -557,6 +586,7 @@ fn validate_backend_profile(backend: StoreBackendKind, profile: ProfileId) -> Re
 pub const fn profile_memory_system_kind(profile: ProfileId) -> MemorySystemKind {
     match profile {
         ProfileId::EspEmbeddedSdk
+        | ProfileId::LinuxDeviceEmbeddedSdk
         | ProfileId::DesktopMacosEmbeddedSdk
         | ProfileId::DesktopLinuxEmbeddedSdk
         | ProfileId::DesktopWindowsEmbeddedSdk => MemorySystemKind::SdkEmbedded,
@@ -582,7 +612,9 @@ pub const fn default_path_budget(profile: ProfileId) -> StorePathBudget {
         ProfileId::EspStandaloneMemory | ProfileId::EspEmbeddedSdk => {
             StorePathBudget::esp_compact()
         }
-        ProfileId::LinuxDeviceStandaloneMemory => StorePathBudget::linux_device(),
+        ProfileId::LinuxDeviceStandaloneMemory | ProfileId::LinuxDeviceEmbeddedSdk => {
+            StorePathBudget::linux_device()
+        }
         ProfileId::DesktopMacosStandaloneMemory
         | ProfileId::DesktopMacosEmbeddedSdk
         | ProfileId::DesktopMacosDevFull => StorePathBudget::desktop_macos(),

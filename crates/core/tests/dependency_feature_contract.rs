@@ -64,6 +64,10 @@ fn compiled_feature_report_names_target_role_and_profile_features() {
         cfg!(feature = "profile-linux-device-standalone-memory")
     );
     assert_eq!(
+        report.profile_linux_device_embedded_sdk,
+        cfg!(feature = "profile-linux-device-embedded-sdk")
+    );
+    assert_eq!(
         report.profile_desktop_macos_embedded_sdk,
         cfg!(feature = "profile-desktop-macos-embedded-sdk")
     );

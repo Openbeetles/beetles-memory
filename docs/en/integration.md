@@ -1,6 +1,6 @@
 # Integration Guide
 
-This guide describes the 0.15.0 macOS `bm-sdk` source contract: first-person subject projection, visual perception, governed visual memory, and governed learning recovery. `v0.15.0` is a release identity only after its Git tag has been verified. The current Store rejects data written by v0.14.0; there is no automatic migration.
+This guide describes the 0.15.1 `bm-sdk` source contract: first-person subject projection, visual perception, governed visual memory, governed learning recovery, and embedded hardware SDK integration. `v0.15.1` is a release identity only after its Git tag has been verified. The current Store rejects data written by v0.14.0; there is no automatic migration.
 
 The historical 0.11.2 long-term control contract described in [API changes](api.md#runtime-operations) uses material v6 and control revision v4. The 0.12.0 source retains those contracts while changing transcript turn input and Store schema. The historical v0.10.0 tag remains unchanged.
 
@@ -14,7 +14,8 @@ Choose the profile that matches the deployment target and runtime role:
 | Rust desktop host on macOS | `profile-desktop-macos-embedded-sdk` | `ProfileId::DesktopMacosEmbeddedSdk` |
 | Rust desktop host on Windows | `profile-desktop-windows-embedded-sdk` | `ProfileId::DesktopWindowsEmbeddedSdk` |
 | Rust desktop host on Linux | `profile-desktop-linux-embedded-sdk` | `ProfileId::DesktopLinuxEmbeddedSdk` |
-| Linux hardware device runtime | `profile-linux-device-standalone-memory` | `ProfileId::LinuxDeviceStandaloneMemory` |
+| Embedded Linux board SDK host | `profile-linux-device-embedded-sdk` | `ProfileId::LinuxDeviceEmbeddedSdk` |
+| Linux hardware device standalone runtime | `profile-linux-device-standalone-memory` | `ProfileId::LinuxDeviceStandaloneMemory` |
 | Linux server memory gateway | `profile-server-linux-memory-gateway` | `ProfileId::ServerLinuxMemoryGateway` |
 | ESP embedded SDK host | `profile-esp-embedded-sdk` | `ProfileId::EspEmbeddedSdk` |
 | ESP standalone memory runtime | `profile-esp-standalone-memory` | `ProfileId::EspStandaloneMemory` |
@@ -28,11 +29,11 @@ From this repository:
 bm-sdk = { path = "crates/sdk", features = ["profile-desktop-macos-embedded-sdk"] }
 ```
 
-Use the same source tag for every Beetle crate. Source release does not mean crates.io publication. Only after `v0.15.0` is published and verified by remote readback can an external macOS SDK consumer use:
+Use the same source tag for every Beetle crate. Source release does not mean crates.io publication. Only after `v0.15.1` is published and verified by remote readback can an external SDK consumer use:
 
 ```toml
 [dependencies]
-bm-sdk = { version = "0.15.0", git = "https://github.com/Openbeetles/beetles-memory", tag = "v0.15.0", features = ["profile-desktop-macos-embedded-sdk"] }
+bm-sdk = { version = "0.15.1", git = "https://github.com/Openbeetles/beetles-memory", tag = "v0.15.1", features = ["profile-desktop-macos-embedded-sdk"] }
 ```
 
 Use exactly one profile feature for a build. Linux desktop, Linux device, and Linux server are distinct deployment targets; do not substitute one for another.
@@ -66,7 +67,14 @@ let store = MemoryStoreHandle::open(StoreBackendConfig::sqlite(
 )?)?;
 ```
 
-ESP profiles should use `StoreBackendConfig::embedded(profile)` or `in_memory(profile)`.
+Durable ESP firmware deployments (for example ESP-IDF LittleFS mounted at `/storage`) should use `StoreBackendConfig::embedded_persistent(root, profile)` together with a firmware resource probe; use `embedded(profile)` or `in_memory(profile)` only for volatile sessions or tests:
+
+```rust
+let store = MemoryStoreHandle::open_with_firmware_resource_probe(
+    StoreBackendConfig::embedded_persistent("/storage/bm", ProfileId::EspEmbeddedSdk)?,
+    firmware_probe,
+)?;
+```
 
 ## 4. Build The Runtime
 

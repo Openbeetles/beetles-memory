@@ -8,8 +8,9 @@
 | --- | --- | --- | --- |
 | In-memory | `StoreBackendConfig::in_memory(profile)` | 测试、示例、短生命周期宿主、ESP compact smoke 路径 | 进程内易失状态 |
 | File | `StoreBackendConfig::file(root, profile)` | Linux device、desktop host、轻量 standalone deployment | ESP profile 拒绝 |
-| SQLite | `StoreBackendConfig::sqlite(path, profile)` | 需要持久化 indexed storage 的 desktop/server host | 需要 sqlite-capable profile/store feature；ESP profile 拒绝 |
-| Embedded | `StoreBackendConfig::embedded(profile)` | ESP 和小容量设备 | 使用 embedded capacity budgets |
+| SQLite | `StoreBackendConfig::sqlite(path, profile)` | 需要持久化 indexed storage 的 Linux device/desktop/server host | 需要 sqlite-capable profile/store feature；ESP profile 拒绝 |
+| Embedded (易失) | `StoreBackendConfig::embedded(profile)` | ESP 和小容量设备的进程内易失模式 | 使用 embedded capacity budgets，断电不落盘 |
+| Embedded (Flash 持久化) | `StoreBackendConfig::embedded_persistent(root, profile)` | ESP LittleFS 等 MCU Flash VFS 持久化运行 | 遵循 31 字节相对路径预算，无 `canonicalize`/`flock`，blob 按需读盘、事件日志流式追加 |
 
 ## 打开 Store
 

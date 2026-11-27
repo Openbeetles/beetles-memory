@@ -1,6 +1,6 @@
 [package]
 name = "bm-core"
-version = "0.15.0"
+version = "0.15.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -30,6 +30,7 @@ role-dev-full = []
 profile-esp-standalone-memory = ["target-esp", "role-standalone-memory"]
 profile-esp-embedded-sdk = ["target-esp", "role-embedded-sdk"]
 profile-linux-device-standalone-memory = ["target-linux-device", "role-standalone-memory"]
+profile-linux-device-embedded-sdk = ["target-linux-device", "role-embedded-sdk"]
 profile-desktop-macos-standalone-memory = ["target-desktop-macos", "role-standalone-memory"]
 profile-desktop-macos-embedded-sdk = ["target-desktop-macos", "role-embedded-sdk"]
 profile-desktop-macos-dev-full = [

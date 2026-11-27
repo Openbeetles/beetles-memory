@@ -79,3 +79,469 @@ fn recall_reports_the_single_immutable_session_read_view_it_consumed() {
 
     assert!(recall.store_snapshot_consistent);
 }
+
+#[test]
+fn esp_embedded_sdk_persists_across_reboot_and_runs_host_driven_lightweight_maintenance() {
+    use bm_core::memory::{LongTermMemoryKind, LongTermMemoryQuery};
+    use bm_core::resource::{RuntimeResourceObservation, RuntimeResourceProbe};
+    use bm_sdk::{
+        primary_human_subject_id, IngressKind, LongTermMemoryDraft, LongTermMemoryProvenance,
+        MemoryEvidenceAuthority, MemoryLongTermControlView, MemoryLongTermListRequest,
+        MemoryMaintenanceRequest, MemoryPrivacyClass, MemoryProjectionRequest,
+        MemorySemanticJudgmentSource, MemoryStoreHandle, MemorySubjectVisibilityPolicy,
+        MemoryWriteRequest, ParsedLongTermMemoryExtraction, PressureLevel,
+        ProceduralProjectionBindingV1, RuntimeLifecycleModeInput, SubjectSoulFoundingCharterSeedV1,
+        SubjectSoulProvisionIntentV1,
+    };
+    use support::{StaticHttpClient, StaticLlmClient};
+
+    struct EspFirmwareProbe;
+    impl RuntimeResourceProbe for EspFirmwareProbe {
+        fn probe(&self, now_secs: u64) -> bm_sdk::Result<RuntimeResourceObservation> {
+            Ok(RuntimeResourceObservation {
+                observed_at_unix_secs: now_secs,
+                ttl_ms: 30_000,
+                stale: false,
+                pressure: PressureLevel::Normal,
+                available_parallelism: Some(1),
+                memory_total_bytes: None,
+                memory_available_bytes: None,
+                internal_heap_free_bytes: Some(180 * 1024),
+                internal_heap_minimum_free_bytes: Some(140 * 1024),
+                internal_heap_largest_block_bytes: Some(128 * 1024),
+                psram_total_bytes: Some(8 * 1024 * 1024),
+                psram_free_bytes: Some(6 * 1024 * 1024),
+                psram_largest_block_bytes: Some(4 * 1024 * 1024),
+                storage_total_bytes: Some(8 * 1024 * 1024),
+                storage_available_bytes: Some(7 * 1024 * 1024),
+                unavailable_reason: None,
+                unavailable_detail: None,
+            })
+        }
+    }
+
+    let mount = std::env::temp_dir().join(format!(
+        "bm-esp-public-sdk-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let flash_root = mount.join("bm");
+
+    {
+        let store = MemoryStoreHandle::open_with_firmware_resource_probe(
+            StoreBackendConfig::embedded_persistent(&flash_root, ProfileId::EspEmbeddedSdk)
+                .unwrap(),
+            Arc::new(EspFirmwareProbe),
+        )
+        .unwrap();
+        let runtime = MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("esp-agent", "owner-default").unwrap())
+            .scope(MemoryScope::new("device", "chat-esp").unwrap())
+            .store(store)
+            .clock(Arc::new(FixedMemoryClock::new(1_800_000_100)))
+            .build()
+            .unwrap();
+        assert!(runtime.capabilities().maintenance.visible);
+        assert!(
+            runtime
+                .capabilities()
+                .lifecycle
+                .maintain_lightweight
+                .visible
+        );
+        assert!(!runtime.capabilities().lifecycle.maintain_full.visible);
+
+        runtime
+            .provision_subject_soul(SubjectSoulProvisionIntentV1::Founding {
+                operation_id: "esp-flash-soul-seed".to_string(),
+                human_actor_subject_id: primary_human_subject_id("owner-default"),
+                charter: Box::new(
+                    SubjectSoulFoundingCharterSeedV1 {
+                        identity_anchor: Some("ESP hardware companion".to_string()),
+                        character_tendencies: vec!["concise hardware-first reply".to_string()],
+                        priority_constitution: vec!["preserve safety and accuracy".to_string()],
+                        non_negotiables: vec!["protect private inner material".to_string()],
+                        default_response_mode: Some("concise hardware-first reply".to_string()),
+                        default_initiative_posture: None,
+                        default_relationship_posture: Some("trusted device".to_string()),
+                        boundary_doctrine: None,
+                        truth_seeking_commitment: None,
+                        self_preservation_doctrine: Some(
+                            "protect private inner material".to_string(),
+                        ),
+                        repair_doctrine: None,
+                        change_principle: None,
+                    }
+                    .canonicalize()
+                    .unwrap(),
+                ),
+                source_asserted_at: Some(1_800_000_050),
+            })
+            .unwrap();
+
+        runtime
+            .write(MemoryWriteRequest::LongTermExtraction {
+                extraction: ParsedLongTermMemoryExtraction {
+                    upserts: vec![LongTermMemoryDraft {
+                        kind: LongTermMemoryKind::Fact,
+                        topic: "board wifi".to_string(),
+                        content: "ESP32 lab Wi-Fi SSID is beetle-esp-ap.".to_string(),
+                        keywords: vec!["wifi".to_string(), "ssid".to_string()],
+                        privacy: MemoryPrivacyClass::SharedWithSubject,
+                        source_chat_id: Some("chat-esp".to_string()),
+                        source_type: None,
+                        source_scope: None,
+                        subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+                        provenance: LongTermMemoryProvenance {
+                            source_authority: MemoryEvidenceAuthority::ProgramMemoryCanonical,
+                            semantic_judgment_source: Some(
+                                MemorySemanticJudgmentSource::RuntimeGate,
+                            ),
+                        },
+                        confidence: None,
+                        freshness: None,
+                        stale_hint: None,
+                        supporting_citations: vec!["host:boot-1".to_string()],
+                        canonical_entities: Vec::new(),
+                        evidence_count: Some(1),
+                        observed_at: Some(1_800_000_100),
+                        source_revision: Some(1),
+                    }],
+                    deletes: Vec::new(),
+                    skill_writes: Vec::new(),
+                },
+            })
+            .unwrap();
+
+        let mut http = StaticHttpClient;
+        let llm = StaticLlmClient::summary_response("null");
+        let maint = runtime
+            .maintain(
+                &mut http,
+                &llm,
+                MemoryMaintenanceRequest {
+                    ingress: IngressKind::User,
+                    user_content: "remember the lab Wi-Fi SSID".to_string(),
+                    reply_content: "Noted: beetle-esp-ap.".to_string(),
+                    tool_calls: 0,
+                    external_content_used: false,
+                    pressure: PressureLevel::Normal,
+                    mode_input: RuntimeLifecycleModeInput::default(),
+                },
+            )
+            .unwrap();
+        assert!(maint.report.is_some());
+    }
+
+    let reopened_store = MemoryStoreHandle::open_with_firmware_resource_probe(
+        StoreBackendConfig::embedded_persistent(&flash_root, ProfileId::EspEmbeddedSdk).unwrap(),
+        Arc::new(EspFirmwareProbe),
+    )
+    .unwrap();
+    let reopened = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("esp-agent", "owner-default").unwrap())
+        .scope(MemoryScope::new("device", "chat-esp").unwrap())
+        .store(reopened_store)
+        .clock(Arc::new(FixedMemoryClock::new(1_800_000_200)))
+        .build()
+        .unwrap();
+    let listed = reopened
+        .list_long_term_memory(MemoryLongTermListRequest {
+            query: LongTermMemoryQuery::default(),
+            cursor: None,
+            limit: 8,
+            view: MemoryLongTermControlView::HostUi,
+        })
+        .unwrap();
+    assert!(
+        listed
+            .records
+            .iter()
+            .any(|item| item.record.content.contains("beetle-esp-ap")),
+        "long-term memory catalog must survive ESP flash power cycle"
+    );
+    let projected = reopened
+        .project(MemoryProjectionRequest {
+            binding: ProceduralProjectionBindingV1::Preview,
+            temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+            user_query: "what is the wifi ssid?".to_string(),
+            system_max_len: 2048,
+            recent_messages_limit: 4,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    assert!(
+        projected
+            .provider_payload()
+            .system_memory_block()
+            .contains("ESP hardware companion"),
+        "Subject Soul founding state must survive ESP flash power cycle"
+    );
+
+    let _ = std::fs::remove_dir_all(&mount);
+}
+
+#[test]
+fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_mount() {
+    use crate::support::StaticHttpClient;
+    use bm_sdk::{
+        AgentSkillDirConfig, AuthorizedGovernanceEnvelope, CanonicalTurnDelta, ConversationScope,
+        GovernanceEgressAuthority, GovernanceExecutionOperation, GovernanceExecutionPort,
+        GovernanceExecutionPortFailure, ImmutableGovernanceExecutionBinding, IngressKind,
+        LlmClient, LlmHttpClient, LlmResponse, MemoryGovernanceBindingInstallRequest,
+        MemoryLearningCycleOutcome, MemoryLearningCycleRequest, MemoryLearningEngine,
+        MemoryProjectionRequest, MemoryStoreHandle, MemoryTurnDeliveryStatus,
+        MemoryTurnFinalizeRequest, MemoryTurnProtocol, MemoryTurnSource, Message,
+        PostTurnGovernanceProviderProtocolV1, PostTurnLearningInputV3, PressureLevel,
+        ProceduralProjectionBindingV1, RuntimeLifecycleModeInput, RuntimeResourceObservation,
+        RuntimeResourceProbe, StopReason, SubjectSoulFoundingCharterSeedV1,
+        SubjectSoulProvisionIntentV1, ToolChoicePolicy, ToolSpec, TranscriptAssistantMessage,
+        TranscriptInputMessage,
+    };
+
+    struct EspProbe;
+    impl RuntimeResourceProbe for EspProbe {
+        fn probe(&self, now_secs: u64) -> bm_sdk::Result<RuntimeResourceObservation> {
+            Ok(RuntimeResourceObservation {
+                observed_at_unix_secs: now_secs,
+                ttl_ms: 30_000,
+                stale: false,
+                pressure: PressureLevel::Normal,
+                available_parallelism: Some(1),
+                memory_total_bytes: None,
+                memory_available_bytes: None,
+                internal_heap_free_bytes: Some(180 * 1024),
+                internal_heap_minimum_free_bytes: Some(140 * 1024),
+                internal_heap_largest_block_bytes: Some(128 * 1024),
+                psram_total_bytes: Some(8 * 1024 * 1024),
+                psram_free_bytes: Some(6 * 1024 * 1024),
+                psram_largest_block_bytes: Some(4 * 1024 * 1024),
+                storage_total_bytes: Some(8 * 1024 * 1024),
+                storage_available_bytes: Some(7 * 1024 * 1024),
+                unavailable_reason: None,
+                unavailable_detail: None,
+            })
+        }
+    }
+
+    struct PlaneAwareEspLlm;
+    impl LlmClient for PlaneAwareEspLlm {
+        fn chat(
+            &self,
+            _http: &mut dyn LlmHttpClient,
+            system: &str,
+            _messages: &[Message],
+            _tools: Option<&[ToolSpec]>,
+            _tool_choice: ToolChoicePolicy,
+        ) -> bm_sdk::Result<LlmResponse> {
+            let content = if system.contains("persona interpretation") {
+                r#"{"decision":"no_change"}"#.to_string()
+            } else if system.contains("private garden") {
+                "null".to_string()
+            } else if system.contains("inward autonomy runtime") {
+                "{}".to_string()
+            } else {
+                "[]".to_string()
+            };
+            Ok(LlmResponse {
+                content,
+                stop_reason: StopReason::EndTurn,
+                tool_calls: None,
+            })
+        }
+    }
+
+    struct LocalLearningPort<'a> {
+        http: &'a mut StaticHttpClient,
+        llm: &'a PlaneAwareEspLlm,
+    }
+    impl GovernanceExecutionPort for LocalLearningPort<'_> {
+        fn execute(
+            &mut self,
+            _envelope: &AuthorizedGovernanceEnvelope,
+            _binding: &ImmutableGovernanceExecutionBinding,
+            egress: &GovernanceEgressAuthority,
+            operation: &mut dyn GovernanceExecutionOperation,
+        ) -> std::result::Result<(), GovernanceExecutionPortFailure> {
+            egress
+                .revalidate_before_egress()
+                .map_err(GovernanceExecutionPortFailure::Other)?;
+            operation
+                .run(self.http, self.llm)
+                .map_err(GovernanceExecutionPortFailure::Other)
+        }
+    }
+
+    let base = std::env::temp_dir().join(format!("bm-esp-turn-soul-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let flash_root = base.join("storage").join("bm");
+    let skills_root = base.join("storage").join("skills");
+    std::fs::create_dir_all(skills_root.join("ble-pair")).unwrap();
+    std::fs::write(
+        skills_root.join("ble-pair").join("SKILL.md"),
+        "---\nname: ble-pair\ndescription: \"Pair BLE sensor peripherals on ESP32.\"\n---\n# BLE Pair\nScan advertisement frames and bond.\n",
+    )
+    .unwrap();
+
+    let store = MemoryStoreHandle::open_with_firmware_resource_probe(
+        StoreBackendConfig::embedded_persistent(&flash_root, ProfileId::EspEmbeddedSdk).unwrap(),
+        Arc::new(EspProbe),
+    )
+    .unwrap();
+    let runtime = Arc::new(
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("esp-agent", "owner-default").unwrap())
+            .scope(MemoryScope::new("device", "chat-esp").unwrap())
+            .store(store)
+            .add_agent_skill_dir(AgentSkillDirConfig::read_only(&skills_root, "board-skills"))
+            .clock(Arc::new(FixedMemoryClock::new(1_800_000_100)))
+            .build()
+            .unwrap(),
+    );
+    runtime
+        .provision_subject_soul(SubjectSoulProvisionIntentV1::Founding {
+            operation_id: "esp-soul-turn-1".to_string(),
+            human_actor_subject_id: bm_sdk::primary_human_subject_id("owner-default"),
+            charter: Box::new(
+                SubjectSoulFoundingCharterSeedV1 {
+                    identity_anchor: Some("ESP BLE field assistant".to_string()),
+                    character_tendencies: vec!["calm".to_string()],
+                    priority_constitution: vec!["hardware safety".to_string()],
+                    non_negotiables: vec!["no fabricated readings".to_string()],
+                    default_response_mode: None,
+                    default_initiative_posture: None,
+                    default_relationship_posture: None,
+                    boundary_doctrine: None,
+                    truth_seeking_commitment: None,
+                    self_preservation_doctrine: None,
+                    repair_doctrine: None,
+                    change_principle: None,
+                }
+                .canonicalize()
+                .unwrap(),
+            ),
+            source_asserted_at: Some(1_800_000_050),
+        })
+        .unwrap();
+    runtime
+        .install_governance_binding(MemoryGovernanceBindingInstallRequest {
+            source_owner_id: "beetle-esp-host".to_string(),
+            source_config_id: "esp-llm".to_string(),
+            source_revision: 1,
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+            endpoint: "https://api.example.invalid/v1".to_string(),
+            model_id: "compact-model".to_string(),
+            credential_reference: None,
+            request_timeout_ms: 15_000,
+            max_input_tokens: 2048,
+            max_output_tokens: 512,
+            provider_permission_generation: 1,
+        })
+        .unwrap();
+
+    let projected = runtime
+        .project(MemoryProjectionRequest {
+            binding: ProceduralProjectionBindingV1::Turn {
+                turn_id: "esp-turn-1".to_string(),
+            },
+            temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+            user_query: "Pair BLE sensor peripherals on ESP32".to_string(),
+            system_max_len: 2048,
+            recent_messages_limit: 4,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    let receipt = projected
+        .report()
+        .selection_receipt()
+        .expect("EspEmbeddedSdk Turn projection must issue signed selection_receipt")
+        .clone();
+    assert!(receipt.soul_source_admission.is_some());
+    assert!(
+        !receipt.standard_agent_skills.is_empty(),
+        "mounted read-only standard_agent_skill_mount package must participate in ESP projection"
+    );
+
+    let mut learning = PostTurnLearningInputV3::empty();
+    learning.selection_receipt = Some(receipt);
+    runtime
+        .finalize_turn(MemoryTurnFinalizeRequest {
+            turn: CanonicalTurnDelta {
+                turn_id: "esp-turn-1".to_string(),
+                conversation: ConversationScope {
+                    channel: "device".to_string(),
+                    chat_id: "chat-esp".to_string(),
+                    conversation_id: Some("chat-esp".to_string()),
+                },
+                subject: runtime.subject_id().to_string(),
+                delivery_status: MemoryTurnDeliveryStatus::Delivered,
+                source: MemoryTurnSource {
+                    ingress: IngressKind::User,
+                    channel: "device".to_string(),
+                    provider: None,
+                    protocol: MemoryTurnProtocol::Native,
+                    endpoint: None,
+                    model_alias: None,
+                    model_resolved: None,
+                    request_id: None,
+                    client_conversation_hint: None,
+                },
+                actor: None,
+                input_messages: vec![TranscriptInputMessage::user(
+                    "Pair BLE sensor peripherals on ESP32",
+                )],
+                assistant_messages: vec![TranscriptAssistantMessage::complete(
+                    TranscriptInputMessage::assistant("Scanning BLE advertisements and bonding."),
+                )],
+                tool_observations: Vec::new(),
+                external_content_used: false,
+                candidate_ids: Vec::new(),
+            },
+            learning,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .expect("EspEmbeddedSdk finalize_turn must accept signed Turn selection_receipt");
+
+    let engine = MemoryLearningEngine::attach(Arc::clone(&runtime)).unwrap();
+    let mut http = StaticHttpClient;
+    let llm = PlaneAwareEspLlm;
+    let mut port = LocalLearningPort {
+        http: &mut http,
+        llm: &llm,
+    };
+    let outcome = engine
+        .run_due_cycle(
+            MemoryLearningCycleRequest {
+                lease_owner: "esp-main-loop".to_string(),
+                lease_duration_secs: 30,
+            },
+            &mut port,
+        )
+        .unwrap();
+    let MemoryLearningCycleOutcome::Completed(completed) = outcome else {
+        panic!(
+            "expected semantic post-turn learning completion on EspEmbeddedSdk, got {outcome:?}"
+        );
+    };
+    assert_ne!(
+        completed.private_garden_self_work.skipped_reason.as_deref(),
+        Some("soul_source_not_current"),
+        "signed Turn receipt on EspEmbeddedSdk must admit SubjectSoul post-turn learning"
+    );
+    assert!(
+        completed.private_garden_self_work.attempted,
+        "PrivateGarden governance must actually attempt execution when Soul source is admitted"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

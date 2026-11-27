@@ -42,8 +42,14 @@ for tool in \
   rustc \
   aarch64-linux-gnu-gcc \
   aarch64-linux-gnu-ar \
+  aarch64-linux-musl-gcc \
+  aarch64-linux-musl-ar \
+  arm-linux-musleabihf-gcc \
+  arm-linux-musleabihf-ar \
   x86_64-linux-gnu-gcc \
   x86_64-linux-gnu-ar \
+  x86_64-linux-musl-gcc \
+  x86_64-linux-musl-ar \
   cargo-xwin \
   clang-cl \
   llvm-lib \
@@ -58,14 +64,19 @@ XWIN_CACHE_DIR="$fake_xwin_cache" \
 PATH="$fake_bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" \
   bash scripts/check_cross_target_compile_gates.sh --strict >"$output"
 
-[[ "$(grep -c '^FAKE_CARGO' "$output")" -eq 26 ]]
+[[ "$(grep -c '^FAKE_CARGO' "$output")" -eq 33 ]]
 [[ "$(grep -c $'^FAKE_CARGO\t--locked check -p bm-sdk' "$output")" -eq 11 ]]
 [[ "$(grep -c $'^FAKE_CARGO\t--locked check -p bm-llm-gateway' "$output")" -eq 3 ]]
 [[ "$(grep -c 'xwin check --locked -p bm-sdk' "$output")" -eq 2 ]]
 [[ "$(grep -c 'xwin check --locked -p bm-replay' "$output")" -eq 1 ]]
 [[ "$(grep -c -- '--target x86_64-unknown-linux-gnu' "$output")" -eq 4 ]]
+[[ "$(grep -c -- '--target x86_64-unknown-linux-musl' "$output")" -eq 1 ]]
 [[ "$(grep -c -- '--target aarch64-unknown-linux-gnu' "$output")" -eq 1 ]]
+[[ "$(grep -c -- '--target aarch64-unknown-linux-musl' "$output")" -eq 1 ]]
+[[ "$(grep -c -- '--target armv7-unknown-linux-musleabihf' "$output")" -eq 1 ]]
 [[ "$(grep -c -- '--target xtensa-esp32s3-espidf' "$output")" -eq 2 ]]
+[[ "$(grep -c -- '--target riscv32imafc-esp-espidf' "$output")" -eq 2 ]]
+[[ "$(grep -c -- '--target riscv32imc-esp-espidf' "$output")" -eq 2 ]]
 grep -Fx 'OK: strict target platform compile gates passed' "$output" >/dev/null
 if grep -F 'WindowsSdkDir' "$output" >/dev/null; then
   echo "fake dispatch must not consume WindowsSdkDir" >&2

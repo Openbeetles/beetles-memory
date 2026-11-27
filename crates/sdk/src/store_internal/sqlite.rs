@@ -346,7 +346,7 @@ fn validate_existing_sqlite_schema_connection(
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
                 [],
-                |row| row.get(0),
+                |row| row_get_usize(row, 0),
             )
             .map_err(|error| Error::storage("sqlite_store_schema", error))?;
         if table_count == 0 {
@@ -532,6 +532,17 @@ fn validate_sqlite_schema_inventory(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn row_get_usize(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<usize> {
+    let raw: i64 = row.get(index)?;
+    usize::try_from(raw).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Integer,
+            Box::new(error),
+        )
+    })
+}
+
 fn sqlite_bounded_row_count(
     connection: &Connection,
     query: &'static str,
@@ -540,7 +551,7 @@ fn sqlite_bounded_row_count(
 ) -> Result<usize> {
     let probe_limit = i64::try_from(capacity.saturating_add(1)).unwrap_or(i64::MAX);
     let count = connection
-        .query_row(query, params![probe_limit], |row| row.get::<_, usize>(0))
+        .query_row(query, params![probe_limit], |row| row_get_usize(row, 0))
         .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
     if count > capacity {
         return Err(store_budget_error(format!(
@@ -681,8 +692,7 @@ fn read_existing_sqlite_snapshot_read_only(
         let key = row
             .get::<_, String>(1)
             .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        let raw_len = row
-            .get::<_, usize>(2)
+        let raw_len = row_get_usize(row, 2)
             .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
         if raw_len > capacity.snapshot_max_bytes.saturating_sub(json_bytes) {
             return Err(store_budget_error(
@@ -739,8 +749,7 @@ fn read_existing_sqlite_snapshot_read_only(
         let key = row
             .get::<_, String>(1)
             .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        let value_len = row
-            .get::<_, usize>(2)
+        let value_len = row_get_usize(row, 2)
             .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
         if value_len > capacity.blob_max_bytes.saturating_sub(blob_bytes) {
             return Err(store_budget_error(
@@ -791,8 +800,7 @@ fn read_existing_sqlite_snapshot_read_only(
         let event_id = row
             .get::<_, String>(0)
             .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        let raw_len = row
-            .get::<_, usize>(1)
+        let raw_len = row_get_usize(row, 1)
             .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
         if raw_len > capacity.snapshot_max_bytes.saturating_sub(json_bytes) {
             return Err(store_budget_error(
@@ -1251,7 +1259,9 @@ impl SqliteStoreEngine {
             return Err(Error::config("store_event_log", "duplicate event id"));
         }
         let count: usize = connection
-            .query_row("SELECT COUNT(*) FROM bm_event_log", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM bm_event_log", [], |row| {
+                row_get_usize(row, 0)
+            })
             .map_err(|error| Error::storage("store_event_log", error))?;
         if count >= capacity.event_log_max_items {
             return Err(store_budget_error(format!(
@@ -1283,7 +1293,9 @@ impl SqliteStoreEngine {
             return Ok(());
         }
         let count: usize = connection
-            .query_row("SELECT COUNT(*) FROM bm_kv", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM bm_kv", [], |row| {
+                row_get_usize(row, 0)
+            })
             .map_err(|error| Error::storage("sqlite_store_json_write", error))?;
         if count >= capacity.kv_max_entries {
             return Err(store_budget_error(format!(
@@ -1308,7 +1320,7 @@ impl SqliteStoreEngine {
             .query_row(
                 "SELECT length(value_blob) FROM bm_blob WHERE namespace = ?1 AND key = ?2",
                 params![namespace, key],
-                |row| row.get(0),
+                |row| row_get_usize(row, 0),
             )
             .optional()
             .map_err(|error| Error::storage("sqlite_store_blob_write", error))?;
@@ -1316,7 +1328,7 @@ impl SqliteStoreEngine {
             .query_row(
                 "SELECT COALESCE(SUM(length(value_blob)), 0) FROM bm_blob",
                 [],
-                |row| row.get(0),
+                |row| row_get_usize(row, 0),
             )
             .map_err(|error| Error::storage("sqlite_store_blob_write", error))?;
         let next = current
@@ -1344,7 +1356,7 @@ impl SqliteStoreEngine {
                 .query_row(
                     "SELECT length(value_json), value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
                     params![namespace, key],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row_get_usize(row, 0)?, row.get(1)?)),
                 )
                 .optional()
                 .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
@@ -1385,8 +1397,7 @@ impl SqliteStoreEngine {
                 if touched.json.contains_key(&(namespace.clone(), key.clone())) {
                     continue;
                 }
-                let bytes: usize = row
-                    .get(1)
+                let bytes: usize = row_get_usize(row, 1)
                     .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
                 let raw: String = row
                     .get(2)
@@ -1414,7 +1425,7 @@ impl SqliteStoreEngine {
                 let row: Option<(usize, String)> = connection.query_row(
                     "SELECT length(CAST(value_json AS BLOB)), value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
                     params![namespace, key],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row_get_usize(row, 0)?, row.get(1)?)),
                 ).optional().map_err(|error| map_transaction_error("memory_write_transaction", error))?;
                 row.map(|(bytes, raw)| {
                     if bytes > remaining {
@@ -1436,7 +1447,7 @@ impl SqliteStoreEngine {
                 .query_row(
                     "SELECT length(value_blob), value_blob FROM bm_blob WHERE namespace = ?1 AND key = ?2",
                     params![namespace, key],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row_get_usize(row, 0)?, row.get(1)?)),
                 )
                 .optional()
                 .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
@@ -1477,18 +1488,20 @@ impl SqliteStoreEngine {
                 .query_row(
                     "SELECT (SELECT COUNT(*) FROM bm_kv) + (SELECT COUNT(*) FROM bm_blob)",
                     [],
-                    |row| row.get(0),
+                    |row| row_get_usize(row, 0),
                 )
                 .map_err(|error| map_transaction_error("memory_write_transaction", error))?,
             blob_bytes: connection
                 .query_row(
                     "SELECT COALESCE(SUM(length(value_blob)), 0) FROM bm_blob",
                     [],
-                    |row| row.get(0),
+                    |row| row_get_usize(row, 0),
                 )
                 .map_err(|error| map_transaction_error("memory_write_transaction", error))?,
             event_count: connection
-                .query_row("SELECT COUNT(*) FROM bm_event_log", [], |row| row.get(0))
+                .query_row("SELECT COUNT(*) FROM bm_event_log", [], |row| {
+                    row_get_usize(row, 0)
+                })
                 .map_err(|error| map_transaction_error("memory_write_transaction", error))?,
         };
         Ok(StoreTransactionContext {
@@ -1531,7 +1544,9 @@ impl StoreEventLog for SqliteStoreEngine {
             .lock()
             .map_err(|error| Error::config("store_event_log", error.to_string()))?;
         let count: usize = connection
-            .query_row("SELECT COUNT(*) FROM bm_event_log", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM bm_event_log", [], |row| {
+                row_get_usize(row, 0)
+            })
             .map_err(|error| Error::storage("store_event_log", error))?;
         if count > self.capacity.event_log_max_items {
             return Err(store_budget_error(format!(
@@ -1824,7 +1839,7 @@ impl StoreEngine for SqliteStoreEngine {
                 .query_row(
                     "SELECT length(value_json) FROM bm_kv WHERE namespace = ?1 AND key = ?2",
                     params![namespace, key],
-                    |row| row.get(0),
+                    |row| row_get_usize(row, 0),
                 )
                 .optional()
                 .map_err(|error| map_transaction_error("store_consistent_read", error))?;
@@ -1860,7 +1875,7 @@ impl StoreEngine for SqliteStoreEngine {
                 .query_row(
                     "SELECT length(value_blob) FROM bm_blob WHERE namespace = ?1 AND key = ?2",
                     params![namespace, key],
-                    |row| row.get(0),
+                    |row| row_get_usize(row, 0),
                 )
                 .optional()
                 .map_err(|error| map_transaction_error("store_consistent_read", error))?;
@@ -1889,7 +1904,7 @@ impl StoreEngine for SqliteStoreEngine {
                 .query_row(
                     "SELECT COUNT(*), COALESCE(SUM(length(event_json)), 0) FROM bm_event_log",
                     [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row_get_usize(row, 0)?, row_get_usize(row, 1)?)),
                 )
                 .map_err(|error| map_transaction_error("store_consistent_read", error))?;
             if event_count > capacity.event_log_max_items
@@ -2440,7 +2455,7 @@ fn retained_blob_lengths(
         .map_err(|error| Error::storage(stage, error))?;
     let rows = statement
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?))
+            Ok((row.get::<_, String>(0)?, row_get_usize(row, 1)?))
         })
         .map_err(|error| Error::storage(stage, error))?;
     let mut lengths = Vec::new();
@@ -2598,7 +2613,7 @@ impl SqliteStoreEngine {
                     .query_row(
                         "SELECT length(value_blob) FROM bm_blob WHERE namespace = ?1 AND key = ?2",
                         params![super::perception::PERCEPTION_MEDIA_NAMESPACE, key],
-                        |row| row.get(0),
+                        |row| row_get_usize(row, 0),
                     )
                     .optional()
                     .map_err(|error| map_transaction_error("store_scoped_visual_media", error))?;
@@ -2842,7 +2857,13 @@ impl SqliteStoreEngine {
             .query_row(
                 "SELECT (SELECT COUNT(*) FROM bm_kv) + (SELECT COUNT(*) FROM bm_blob), COALESCE((SELECT SUM(length(value_blob)) FROM bm_blob), 0), (SELECT COUNT(*) FROM bm_event_log)",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    Ok((
+                        row_get_usize(row, 0)?,
+                        row_get_usize(row, 1)?,
+                        row_get_usize(row, 2)?,
+                    ))
+                },
             )
             .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
         validate_scoped_projection_post_image(
@@ -2902,7 +2923,7 @@ impl SqliteStoreEngine {
                         },
                         request.scope.mounted_subject_id(),
                     ],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row_get_usize(row, 0)?, row_get_usize(row, 1)?)),
                 )
                 .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
             if count > capacity.event_log_max_items
@@ -2966,7 +2987,7 @@ impl SqliteStoreEngine {
                         .query_row(
                             "SELECT length(value_blob) FROM bm_blob WHERE namespace = ?1 AND key = ?2",
                             params![super::perception::PERCEPTION_MEDIA_NAMESPACE, key],
-                            |row| row.get(0),
+                            |row| row_get_usize(row, 0),
                         )
                         .optional()
                         .map_err(|error| map_transaction_error("store_scoped_visual_media", error))?;

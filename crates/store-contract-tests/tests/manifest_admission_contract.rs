@@ -872,10 +872,10 @@ fn sqlite_store_rejects_missing_schema_when_any_persistent_state_exists_without_
         assert_eq!(directory_bytes(&root), before, "state={state:?}");
 
         let connection = rusqlite::Connection::open(&path).expect("reopen sqlite fixture");
-        let schema_rows: usize = connection
+        let schema_rows: i64 = connection
             .query_row("SELECT COUNT(*) FROM bm_schema", [], |row| row.get(0))
             .expect("count schema rows");
-        let state_rows: usize = connection
+        let state_rows: i64 = connection
             .query_row(
                 r#"
                 SELECT

@@ -1023,9 +1023,9 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
         },
         ProfileId::EspEmbeddedSdk => ProfileOperationDefaults {
             recover_allowed: false,
-            maintenance_allowed: false,
+            maintenance_allowed: true,
             maintenance_full_allowed: false,
-            maintenance_lightweight_allowed: false,
+            maintenance_lightweight_allowed: true,
             inspection_allowed: true,
             transcript_replay_allowed: true,
             transcript_search_allowed: false,
@@ -1047,7 +1047,8 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
             full_proposal_sandbox_allowed: false,
             proposal_submission_allowed: false,
         },
-        ProfileId::DesktopMacosEmbeddedSdk
+        ProfileId::LinuxDeviceEmbeddedSdk
+        | ProfileId::DesktopMacosEmbeddedSdk
         | ProfileId::DesktopLinuxEmbeddedSdk
         | ProfileId::DesktopWindowsEmbeddedSdk => ProfileOperationDefaults {
             recover_allowed: false,
@@ -1056,8 +1057,8 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
             maintenance_lightweight_allowed: true,
             inspection_allowed: true,
             transcript_replay_allowed: true,
-            transcript_search_allowed: true,
-            transcript_activity_allowed: true,
+            transcript_search_allowed: !matches!(profile, ProfileId::LinuxDeviceEmbeddedSdk),
+            transcript_activity_allowed: !matches!(profile, ProfileId::LinuxDeviceEmbeddedSdk),
             transcript_export_allowed: true,
             replay_allowed: false,
             export_allowed: false,
@@ -1065,7 +1066,10 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
             long_term_control_inspect_allowed: true,
             long_term_control_mutation_allowed: true,
             long_term_control_policy_allowed: true,
-            long_term_control_bulk_forget_allowed: true,
+            long_term_control_bulk_forget_allowed: !matches!(
+                profile,
+                ProfileId::LinuxDeviceEmbeddedSdk
+            ),
             compact_replay_fixture_allowed: false,
             memory_harness_allowed: false,
             full_replay_suite_allowed: false,

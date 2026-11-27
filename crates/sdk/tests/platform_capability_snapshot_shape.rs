@@ -11,6 +11,10 @@ fn snapshot_uses_cargo_profile_feature_ids_not_internal_display_strings() {
         "profile-linux-device-standalone-memory"
     );
     assert_eq!(
+        platform_profile_feature_id(ProfileId::LinuxDeviceEmbeddedSdk),
+        "profile-linux-device-embedded-sdk"
+    );
+    assert_eq!(
         platform_capability_snapshot_file_name(ProfileId::ServerLinuxMemoryGateway),
         "profile-server-linux-memory-gateway"
     );
@@ -63,7 +67,7 @@ fn snapshot_shape_is_stable_and_reviewable() {
     );
     assert_eq!(
         value["procedural_learning"]["selection_receipt"]["profile_allowed"],
-        false
+        true
     );
     assert_eq!(
         value["procedural_learning"]["worker"]["profile_allowed"],

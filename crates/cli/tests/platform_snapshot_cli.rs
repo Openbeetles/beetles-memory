@@ -25,7 +25,11 @@ fn cli_renders_platform_capability_snapshot_for_requested_profile() {
     assert_eq!(value["adapter"]["wss"]["client_allowed"], true);
     assert_eq!(
         value["procedural_learning"]["standard_agent_skill_mount"]["profile_allowed"],
-        false
+        true
+    );
+    assert_eq!(
+        value["procedural_learning"]["selection_receipt"]["profile_allowed"],
+        true
     );
     assert_eq!(
         value["procedural_learning"]["agent_tool_registry"]["profile_allowed"],

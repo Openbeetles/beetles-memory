@@ -137,3 +137,39 @@ fn esp_standalone_and_embedded_sdk_have_different_store_budgets() {
     assert!(standalone.capacity().snapshot_max_bytes > embedded.capacity().snapshot_max_bytes);
     assert!(standalone.capacity().kv_max_entries > embedded.capacity().kv_max_entries);
 }
+
+#[test]
+fn embedded_persistent_backend_accepts_normalized_flash_root_and_rejects_bad_paths() {
+    let mount = temp_root("esp-flash").join("bm");
+    let persistent = StoreBackendConfig::embedded_persistent(&mount, ProfileId::EspEmbeddedSdk)
+        .expect("esp embedded sdk should accept persistent flash root");
+    assert_eq!(persistent.backend(), StoreBackendKind::Embedded);
+    assert_eq!(persistent.data_path(), Some(mount.as_path()));
+
+    let via_dispatch = StoreBackendConfig::for_backend(
+        StoreBackendKind::Embedded,
+        Some(mount.clone()),
+        ProfileId::EspStandaloneMemory,
+    )
+    .expect("for_backend should route embedded + path to embedded_persistent");
+    assert_eq!(via_dispatch.data_path(), Some(mount.as_path()));
+
+    let rel_err = StoreBackendConfig::embedded_persistent("relative/bm", ProfileId::EspEmbeddedSdk)
+        .expect_err("relative flash path must be rejected");
+    assert_eq!(rel_err.stage(), "store_backend_config");
+
+    let parent_err = StoreBackendConfig::embedded_persistent(
+        mount.join("..").join("bm"),
+        ProfileId::EspEmbeddedSdk,
+    )
+    .expect_err("non-normalized flash path with .. must be rejected");
+    assert_eq!(parent_err.stage(), "store_backend_config");
+
+    let in_mem_err = StoreBackendConfig::for_backend(
+        StoreBackendKind::InMemory,
+        Some(mount),
+        ProfileId::EspEmbeddedSdk,
+    )
+    .expect_err("in-memory backend must still reject data_path");
+    assert_eq!(in_mem_err.stage(), "store_backend_config");
+}

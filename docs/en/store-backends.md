@@ -8,8 +8,9 @@ The private `bm-sdk` persistence kernel owns memory persistence. Integrators sel
 | --- | --- | --- | --- |
 | In-memory | `StoreBackendConfig::in_memory(profile)` | Tests, examples, short-lived hosts, compact ESP smoke paths | Volatile process-local state |
 | File | `StoreBackendConfig::file(root, profile)` | Linux devices, desktop hosts, lightweight standalone deployments | Rejected by ESP profiles |
-| SQLite | `StoreBackendConfig::sqlite(path, profile)` | Desktop/server hosts that need durable indexed storage | Requires sqlite-capable profile/store features; rejected by ESP profiles |
-| Embedded | `StoreBackendConfig::embedded(profile)` | ESP and small devices | Uses embedded capacity budgets |
+| SQLite | `StoreBackendConfig::sqlite(path, profile)` | Linux device, desktop, and server hosts that need durable indexed storage | Requires sqlite-capable profile/store features; rejected by ESP profiles |
+| Embedded (volatile) | `StoreBackendConfig::embedded(profile)` | Volatile in-process mode for ESP and small devices | Uses embedded capacity budgets; not persisted across power cycles |
+| Embedded (Flash persistent) | `StoreBackendConfig::embedded_persistent(root, profile)` | Durable MCU Flash VFS deployments (such as ESP-IDF LittleFS) | Fits within 31-byte relative path limits without `canonicalize`/`flock`; streams event appends and reads blobs on demand |
 
 ## Opening A Store
 

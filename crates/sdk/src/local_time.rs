@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(all(
+    feature = "desktop-system-time",
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
 use crate::Error;
 use crate::{ProfileId, Result, UserLocalTimeContext};
 
@@ -30,7 +33,10 @@ pub struct SystemUserLocalTimeProvider;
 
 impl UserLocalTimeProvider for SystemUserLocalTimeProvider {
     fn local_time_at(&self, unix_secs: u64) -> Result<Option<UserLocalTimeContext>> {
-        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        #[cfg(all(
+            feature = "desktop-system-time",
+            any(target_os = "macos", target_os = "linux", target_os = "windows")
+        ))]
         {
             let seconds = i64::try_from(unix_secs)
                 .map_err(|_| Error::config("user_local_time", "invalid presentation instant"))?;
@@ -50,7 +56,10 @@ impl UserLocalTimeProvider for SystemUserLocalTimeProvider {
             }
             UserLocalTimeContext::new(unix_secs, zone.to_offset(instant).seconds(), name).map(Some)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        #[cfg(not(all(
+            feature = "desktop-system-time",
+            any(target_os = "macos", target_os = "linux", target_os = "windows")
+        )))]
         {
             let _ = unix_secs;
             Ok(None)
@@ -69,6 +78,7 @@ pub(crate) fn default_provider(profile: ProfileId) -> Arc<dyn UserLocalTimeProvi
         ProfileId::EspStandaloneMemory
         | ProfileId::EspEmbeddedSdk
         | ProfileId::LinuxDeviceStandaloneMemory
+        | ProfileId::LinuxDeviceEmbeddedSdk
         | ProfileId::ServerLinuxMemoryGateway
         | ProfileId::ServerLinuxDevFull => Arc::new(UnavailableUserLocalTimeProvider),
     }
@@ -104,6 +114,7 @@ mod tests {
             ProfileId::EspEmbeddedSdk,
             ProfileId::EspStandaloneMemory,
             ProfileId::LinuxDeviceStandaloneMemory,
+            ProfileId::LinuxDeviceEmbeddedSdk,
         ] {
             assert_eq!(
                 resolve(default_provider(profile).as_ref(), 1_700_000_000).unwrap(),
@@ -117,7 +128,10 @@ mod tests {
         assert!(resolve(&WrongInstant, 1_700_000_000).is_err());
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    #[cfg(all(
+        feature = "desktop-system-time",
+        any(target_os = "macos", target_os = "linux", target_os = "windows")
+    ))]
     #[test]
     fn desktop_default_uses_actual_environment_offset_for_each_instant() {
         let detected = iana_time_zone::get_timezone().ok().and_then(|name| {

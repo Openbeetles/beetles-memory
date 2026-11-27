@@ -5,11 +5,12 @@ use bm_sdk::{
 };
 use std::path::PathBuf;
 
-fn profiles() -> [ProfileId; 9] {
+fn profiles() -> [ProfileId; 10] {
     [
         ProfileId::EspStandaloneMemory,
         ProfileId::EspEmbeddedSdk,
         ProfileId::LinuxDeviceStandaloneMemory,
+        ProfileId::LinuxDeviceEmbeddedSdk,
         ProfileId::DesktopMacosStandaloneMemory,
         ProfileId::DesktopMacosEmbeddedSdk,
         ProfileId::DesktopLinuxEmbeddedSdk,
@@ -34,6 +35,8 @@ fn active_profile_feature() -> Option<ProfileId> {
         Some(ProfileId::EspEmbeddedSdk)
     } else if cfg!(feature = "profile-linux-device-standalone-memory") {
         Some(ProfileId::LinuxDeviceStandaloneMemory)
+    } else if cfg!(feature = "profile-linux-device-embedded-sdk") {
+        Some(ProfileId::LinuxDeviceEmbeddedSdk)
     } else if cfg!(feature = "profile-desktop-macos-standalone-memory") {
         Some(ProfileId::DesktopMacosStandaloneMemory)
     } else if cfg!(feature = "profile-desktop-macos-embedded-sdk") {

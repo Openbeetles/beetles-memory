@@ -897,6 +897,13 @@ pub fn compile_runtime_budget(input: RuntimeBudgetInput) -> RuntimeBudgetReport 
         limited_by.push(format!("resource_pressure:{}", pressure.as_str()));
     }
     let memory_scale = memory_scale(&input.resource_snapshot, &input.static_platform_manifest);
+    if input.static_platform_manifest.deployment_target == TargetFeature::Esp
+        && input.resource_snapshot.memory_available_bytes.is_none()
+        && input.resource_snapshot.internal_heap_free_bytes.is_some()
+        && input.resource_snapshot.psram_total_bytes.is_none()
+    {
+        limited_by.push("esp_no_psram".to_string());
+    }
     if memory_scale < 100 {
         limited_by.push(format!("memory_scale:{memory_scale}"));
     }
@@ -2073,10 +2080,26 @@ fn pressure_scale(pressure: PressureLevel) -> u32 {
 }
 
 fn memory_scale(snapshot: &RuntimeResourceSnapshot, manifest: &StaticPlatformManifest) -> u32 {
+    if manifest.deployment_target == TargetFeature::Esp && snapshot.memory_available_bytes.is_none()
+    {
+        let Some(internal_free) = snapshot.internal_heap_free_bytes else {
+            return 50;
+        };
+        if let Some(psram_free) = snapshot.psram_free_bytes {
+            if internal_free < 96 * 1024 || psram_free <= manifest.memory_floor_bytes {
+                return 50;
+            }
+            if psram_free <= manifest.memory_floor_bytes.saturating_mul(2) {
+                return 75;
+            }
+            return 100;
+        }
+        return if internal_free <= 128 * 1024 { 25 } else { 35 };
+    }
     let Some(available) = snapshot
         .memory_available_bytes
-        .or(snapshot.internal_heap_free_bytes)
         .or(snapshot.psram_free_bytes)
+        .or(snapshot.internal_heap_free_bytes)
     else {
         return 50;
     };
@@ -2135,8 +2158,8 @@ struct ProfileBudgetCeiling {
 const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetCeiling {
     match profile {
         ProfileId::EspEmbeddedSdk => profile_budget(ProfileBudgetSpec {
-            memory_floor_bytes: 128 * MB,
-            storage_floor_bytes: 8 * MB,
+            memory_floor_bytes: 2 * MB,
+            storage_floor_bytes: 4 * MB,
             records: 512,
             retained_long_term_revisions_per_owner: 4,
             retained_runtime_skill_owners_per_scope: 16,
@@ -2157,8 +2180,8 @@ const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetCeiling {
             graph_eval_recall_multi_hop_allowed: false,
         }),
         ProfileId::EspStandaloneMemory => profile_budget(ProfileBudgetSpec {
-            memory_floor_bytes: 256 * MB,
-            storage_floor_bytes: 16 * MB,
+            memory_floor_bytes: 4 * MB,
+            storage_floor_bytes: 8 * MB,
             records: 4096,
             retained_long_term_revisions_per_owner: 4,
             retained_runtime_skill_owners_per_scope: 64,
@@ -2172,6 +2195,28 @@ const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetCeiling {
             source_chars: 2048,
             render_chars: 4096,
             maintenance_chars: 2048,
+            runtime_cache_max_runtimes: 16,
+            wss_subscriptions: 8,
+            graph_max_hops: 1,
+            graph_default_recall_multi_hop_allowed: false,
+            graph_eval_recall_multi_hop_allowed: false,
+        }),
+        ProfileId::LinuxDeviceEmbeddedSdk => profile_budget(ProfileBudgetSpec {
+            memory_floor_bytes: 256 * MB,
+            storage_floor_bytes: 128 * MB,
+            records: 4096,
+            retained_long_term_revisions_per_owner: 8,
+            retained_runtime_skill_owners_per_scope: 128,
+            runtime_skill_lineage_depth: 8,
+            events: 2048,
+            metric_source_max_items: 2,
+            blob_max_bytes: 8 * 1024 * 1024,
+            snapshot_max_bytes: 2 * 1024 * 1024,
+            http_body_max_bytes: 32 * 1024,
+            llm_response_max_bytes: 512 * 1024,
+            source_chars: 4096,
+            render_chars: 8192,
+            maintenance_chars: 4096,
             runtime_cache_max_runtimes: 16,
             wss_subscriptions: 8,
             graph_max_hops: 1,
@@ -2638,6 +2683,7 @@ mod tests {
             ProfileId::EspStandaloneMemory,
             ProfileId::EspEmbeddedSdk,
             ProfileId::LinuxDeviceStandaloneMemory,
+            ProfileId::LinuxDeviceEmbeddedSdk,
             ProfileId::DesktopMacosStandaloneMemory,
             ProfileId::DesktopMacosEmbeddedSdk,
             ProfileId::DesktopMacosDevFull,
@@ -2681,6 +2727,7 @@ mod tests {
             (ProfileId::EspEmbeddedSdk, 1),
             (ProfileId::EspStandaloneMemory, 1),
             (ProfileId::LinuxDeviceStandaloneMemory, 2),
+            (ProfileId::LinuxDeviceEmbeddedSdk, 2),
             (ProfileId::DesktopMacosEmbeddedSdk, 2),
             (ProfileId::DesktopLinuxEmbeddedSdk, 2),
             (ProfileId::DesktopWindowsEmbeddedSdk, 2),
@@ -2706,6 +2753,7 @@ mod tests {
             (ProfileId::EspStandaloneMemory, 4),
             (ProfileId::EspEmbeddedSdk, 4),
             (ProfileId::LinuxDeviceStandaloneMemory, 8),
+            (ProfileId::LinuxDeviceEmbeddedSdk, 8),
             (ProfileId::DesktopMacosStandaloneMemory, 16),
             (ProfileId::DesktopMacosEmbeddedSdk, 8),
             (ProfileId::DesktopLinuxEmbeddedSdk, 8),
@@ -2736,6 +2784,7 @@ mod tests {
             (ProfileId::EspStandaloneMemory, 64, 4),
             (ProfileId::EspEmbeddedSdk, 16, 4),
             (ProfileId::LinuxDeviceStandaloneMemory, 256, 8),
+            (ProfileId::LinuxDeviceEmbeddedSdk, 128, 8),
             (ProfileId::DesktopMacosStandaloneMemory, 512, 16),
             (ProfileId::DesktopMacosEmbeddedSdk, 128, 8),
             (ProfileId::DesktopLinuxEmbeddedSdk, 128, 8),
@@ -2856,6 +2905,10 @@ mod tests {
                 (46, 16, 8, 256, 8, 23, 46, 16, 4, 8, 8),
             ),
             (
+                ProfileId::LinuxDeviceEmbeddedSdk,
+                (16, 16, 8, 128, 8, 8, 16, 16, 4, 8, 8),
+            ),
+            (
                 ProfileId::DesktopMacosStandaloneMemory,
                 (78, 16, 16, 512, 16, 39, 78, 32, 8, 16, 8),
             ),
@@ -2950,5 +3003,75 @@ mod tests {
         assert!(compact.max_attrs_per_message < server.max_attrs_per_message);
         assert!(compact.derived_refs_per_report < server.derived_refs_per_report);
         assert!(compact.repair_issues_per_report < server.repair_issues_per_report);
+    }
+
+    #[test]
+    fn esp_firmware_without_psram_tightens_store_and_core_budgets() {
+        let manifest = StaticPlatformManifest::for_profile(
+            ProfileId::EspEmbeddedSdk,
+            RuntimeStoreMedium::EmbeddedFlash,
+        );
+        let no_psram = compile_runtime_budget(RuntimeBudgetInput {
+            profile: ProfileId::EspEmbeddedSdk,
+            resource_snapshot: RuntimeResourceSnapshot::from_observation(
+                RuntimeResourceProbeSource::EspFirmware,
+                RuntimeResourceObservation {
+                    observed_at_unix_secs: 10,
+                    ttl_ms: 30_000,
+                    stale: false,
+                    pressure: PressureLevel::Normal,
+                    available_parallelism: Some(1),
+                    memory_total_bytes: None,
+                    memory_available_bytes: None,
+                    internal_heap_free_bytes: Some(112 * 1024),
+                    internal_heap_minimum_free_bytes: Some(88 * 1024),
+                    internal_heap_largest_block_bytes: Some(64 * 1024),
+                    psram_total_bytes: None,
+                    psram_free_bytes: None,
+                    psram_largest_block_bytes: None,
+                    storage_total_bytes: Some(8 * MB),
+                    storage_available_bytes: Some(6 * MB),
+                    unavailable_reason: None,
+                    unavailable_detail: None,
+                },
+            ),
+            static_platform_manifest: manifest.clone(),
+            provider_model_context_limit: None,
+        });
+        let with_psram = compile_runtime_budget(RuntimeBudgetInput {
+            profile: ProfileId::EspEmbeddedSdk,
+            resource_snapshot: RuntimeResourceSnapshot::from_observation(
+                RuntimeResourceProbeSource::EspFirmware,
+                RuntimeResourceObservation {
+                    observed_at_unix_secs: 10,
+                    ttl_ms: 30_000,
+                    stale: false,
+                    pressure: PressureLevel::Normal,
+                    available_parallelism: Some(2),
+                    memory_total_bytes: None,
+                    memory_available_bytes: None,
+                    internal_heap_free_bytes: Some(180 * 1024),
+                    internal_heap_minimum_free_bytes: Some(140 * 1024),
+                    internal_heap_largest_block_bytes: Some(128 * 1024),
+                    psram_total_bytes: Some(8 * MB),
+                    psram_free_bytes: Some(6 * MB),
+                    psram_largest_block_bytes: Some(4 * MB),
+                    storage_total_bytes: Some(16 * MB),
+                    storage_available_bytes: Some(12 * MB),
+                    unavailable_reason: None,
+                    unavailable_detail: None,
+                },
+            ),
+            static_platform_manifest: manifest,
+            provider_model_context_limit: None,
+        });
+
+        assert!(no_psram.limited_by.contains(&"esp_no_psram".to_string()));
+        assert!(no_psram.limited_by.contains(&"memory_scale:25".to_string()));
+        assert!(no_psram.store_budget.kv_max_entries < with_psram.store_budget.kv_max_entries);
+        assert!(
+            no_psram.store_budget.snapshot_max_bytes < with_psram.store_budget.snapshot_max_bytes
+        );
+        assert_eq!(with_psram.store_budget.kv_max_entries, 512);
     }
 }

@@ -1,12 +1,13 @@
 use bm_core::feature_gate::{profile_capability_catalog, ProfileId};
 
 #[test]
-fn historical_as_of_profile_participation_is_exactly_eight_allowed_and_three_blocked() {
+fn historical_as_of_profile_participation_is_exactly_eight_allowed_and_four_blocked() {
     let catalog = profile_capability_catalog();
     let expectations = [
         (ProfileId::EspStandaloneMemory, false),
         (ProfileId::EspEmbeddedSdk, false),
         (ProfileId::LinuxDeviceStandaloneMemory, false),
+        (ProfileId::LinuxDeviceEmbeddedSdk, false),
         (ProfileId::DesktopMacosStandaloneMemory, true),
         (ProfileId::DesktopMacosEmbeddedSdk, true),
         (ProfileId::DesktopLinuxEmbeddedSdk, true),
@@ -41,21 +42,21 @@ fn historical_as_of_profile_participation_is_exactly_eight_allowed_and_three_blo
             .iter()
             .filter(|entry| !entry.historical_as_of_recall_allowed)
             .count(),
-        3
+        4
     );
 }
 
 #[test]
 fn procedural_and_premise_participation_cover_all_profiles() {
     let catalog = profile_capability_catalog();
-    assert_eq!(catalog.len(), 11);
+    assert_eq!(catalog.len(), 12);
     assert!(catalog.iter().all(|entry| entry.procedural_recall_allowed));
     assert_eq!(
         catalog
             .iter()
             .filter(|entry| entry.environment_premise_evaluation_allowed)
             .count(),
-        11
+        12
     );
     assert!(catalog
         .iter()
@@ -69,6 +70,7 @@ fn procedural_learning_profile_matrix_is_explicit_and_keeps_esp_recall_only() {
         (ProfileId::EspStandaloneMemory, false),
         (ProfileId::EspEmbeddedSdk, false),
         (ProfileId::LinuxDeviceStandaloneMemory, true),
+        (ProfileId::LinuxDeviceEmbeddedSdk, true),
         (ProfileId::DesktopMacosStandaloneMemory, true),
         (ProfileId::DesktopMacosEmbeddedSdk, true),
         (ProfileId::DesktopMacosDevFull, true),
@@ -86,22 +88,31 @@ fn procedural_learning_profile_matrix_is_explicit_and_keeps_esp_recall_only() {
             .find(|entry| entry.profile == profile)
             .expect("profile catalog entry");
         let procedural = entry.procedural_learning;
-        for allowed in [
+        let is_esp = matches!(
+            profile,
+            ProfileId::EspStandaloneMemory | ProfileId::EspEmbeddedSdk
+        );
+        assert_eq!(
             procedural.standard_agent_skill_mount,
+            full_learning_allowed || is_esp,
+            "{profile:?} standard_agent_skill_mount drifted"
+        );
+        assert_eq!(
+            procedural.selection_receipt,
+            full_learning_allowed || is_esp,
+            "{profile:?} selection_receipt drifted"
+        );
+        for allowed in [
             procedural.agent_tool_registry,
             procedural.agent_tool_experience_read,
             procedural.agent_tool_hint,
             procedural.agent_tool_learning,
-            procedural.selection_receipt,
             procedural.finalize_feedback,
             procedural.worker,
         ] {
             assert_eq!(allowed, full_learning_allowed, "{profile:?} matrix drifted");
         }
-        if matches!(
-            profile,
-            ProfileId::EspStandaloneMemory | ProfileId::EspEmbeddedSdk
-        ) {
+        if is_esp {
             assert!(
                 entry.procedural_recall_allowed,
                 "ESP keeps compact Runtime Skill recall without advertising full learning"

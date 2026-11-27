@@ -569,11 +569,12 @@ mod historical_as_of_profile_admission_tests {
     }
 
     #[test]
-    fn all_three_nonparticipating_profiles_fail_the_runtime_gate() {
+    fn all_four_nonparticipating_profiles_fail_the_runtime_gate() {
         for profile in [
             ProfileId::EspStandaloneMemory,
             ProfileId::EspEmbeddedSdk,
             ProfileId::LinuxDeviceStandaloneMemory,
+            ProfileId::LinuxDeviceEmbeddedSdk,
         ] {
             let error = ensure_historical_as_of_profile_participation(profile)
                 .expect_err("nonparticipating historical profile must fail closed");
@@ -2068,6 +2069,10 @@ mod runtime_skill_materializer_resolver_contract_tests {
             ),
             (
                 ProfileId::LinuxDeviceStandaloneMemory,
+                crate::RuntimeSkillRecallTransport::IndexedSqlite,
+            ),
+            (
+                ProfileId::LinuxDeviceEmbeddedSdk,
                 crate::RuntimeSkillRecallTransport::IndexedSqlite,
             ),
             (
@@ -23170,6 +23175,7 @@ impl MemoryRuntime {
         match self.config.profile {
             ProfileId::EspStandaloneMemory | ProfileId::EspEmbeddedSdk => MemoryProfile::Embedded,
             ProfileId::LinuxDeviceStandaloneMemory
+            | ProfileId::LinuxDeviceEmbeddedSdk
             | ProfileId::DesktopMacosStandaloneMemory
             | ProfileId::DesktopMacosEmbeddedSdk
             | ProfileId::DesktopMacosDevFull
@@ -29078,6 +29084,7 @@ fn runtime_awareness_profile_label(profile: ProfileId) -> &'static str {
         ProfileId::EspStandaloneMemory => "embedded standalone memory",
         ProfileId::EspEmbeddedSdk => "embedded SDK memory",
         ProfileId::LinuxDeviceStandaloneMemory => "Linux device standalone memory",
+        ProfileId::LinuxDeviceEmbeddedSdk => "Linux device SDK memory",
         ProfileId::DesktopMacosStandaloneMemory => "macOS desktop standalone memory",
         ProfileId::DesktopMacosEmbeddedSdk => "macOS desktop SDK memory",
         ProfileId::DesktopMacosDevFull => "macOS development runtime",

@@ -22,7 +22,7 @@
     "write": true,
     "recall": true,
     "projection": true,
-    "maintenance": false,
+    "maintenance": true,
     "inspection": true,
     "transcript_replay": true,
     "transcript_search": false,
@@ -39,7 +39,7 @@
   "lifecycle": {
     "recover": false,
     "maintain_full": false,
-    "maintain_lightweight": false,
+    "maintain_lightweight": true,
     "operator_diagnosis": true,
     "export_snapshot": false,
     "import_snapshot": false,
@@ -167,9 +167,9 @@
   },
   "procedural_learning": {
     "standard_agent_skill_mount": {
-      "profile_allowed": false,
+      "profile_allowed": true,
       "compiled": true,
-      "visible": false
+      "visible": true
     },
     "agent_tool_registry": {
       "profile_allowed": false,
@@ -192,9 +192,9 @@
       "visible": false
     },
     "selection_receipt": {
-      "profile_allowed": false,
+      "profile_allowed": true,
       "compiled": true,
-      "visible": false
+      "visible": true
     },
     "finalize_feedback": {
       "profile_allowed": false,

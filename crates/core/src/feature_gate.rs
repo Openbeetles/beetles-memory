@@ -104,6 +104,8 @@ pub enum ProfileId {
     EspEmbeddedSdk,
     #[serde(rename = "target-linux-device+role-standalone-memory")]
     LinuxDeviceStandaloneMemory,
+    #[serde(rename = "target-linux-device+role-embedded-sdk")]
+    LinuxDeviceEmbeddedSdk,
     #[serde(rename = "target-desktop-macos+role-standalone-memory")]
     DesktopMacosStandaloneMemory,
     #[serde(rename = "target-desktop-macos+role-embedded-sdk")]
@@ -128,6 +130,7 @@ impl ProfileId {
             Self::EspStandaloneMemory => "target-esp+role-standalone-memory",
             Self::EspEmbeddedSdk => "target-esp+role-embedded-sdk",
             Self::LinuxDeviceStandaloneMemory => "target-linux-device+role-standalone-memory",
+            Self::LinuxDeviceEmbeddedSdk => "target-linux-device+role-embedded-sdk",
             Self::DesktopMacosStandaloneMemory => "target-desktop-macos+role-standalone-memory",
             Self::DesktopMacosEmbeddedSdk => "target-desktop-macos+role-embedded-sdk",
             Self::DesktopMacosDevFull => "target-desktop-macos+role-dev-full",
@@ -142,7 +145,9 @@ impl ProfileId {
     pub const fn target(self) -> TargetFeature {
         match self {
             Self::EspStandaloneMemory | Self::EspEmbeddedSdk => TargetFeature::Esp,
-            Self::LinuxDeviceStandaloneMemory => TargetFeature::LinuxDevice,
+            Self::LinuxDeviceStandaloneMemory | Self::LinuxDeviceEmbeddedSdk => {
+                TargetFeature::LinuxDevice
+            }
             Self::DesktopMacosStandaloneMemory
             | Self::DesktopMacosEmbeddedSdk
             | Self::DesktopMacosDevFull => TargetFeature::DesktopMacos,
@@ -160,6 +165,7 @@ impl ProfileId {
             | Self::LinuxDeviceStandaloneMemory
             | Self::DesktopMacosStandaloneMemory => RoleFeature::StandaloneMemory,
             Self::EspEmbeddedSdk
+            | Self::LinuxDeviceEmbeddedSdk
             | Self::DesktopMacosEmbeddedSdk
             | Self::DesktopLinuxEmbeddedSdk
             | Self::DesktopWindowsEmbeddedSdk => RoleFeature::EmbeddedSdk,
@@ -240,6 +246,19 @@ impl ProfileProceduralLearningCapabilityCatalog {
             agent_tool_hint: false,
             agent_tool_learning: false,
             selection_receipt: false,
+            finalize_feedback: false,
+            worker: false,
+        }
+    }
+
+    pub const fn compact_esp() -> Self {
+        Self {
+            standard_agent_skill_mount: true,
+            agent_tool_registry: false,
+            agent_tool_experience_read: false,
+            agent_tool_hint: false,
+            agent_tool_learning: false,
+            selection_receipt: true,
             finalize_feedback: false,
             worker: false,
         }
@@ -338,6 +357,7 @@ pub struct CompiledFeatureReport {
     pub profile_esp_standalone_memory: bool,
     pub profile_esp_embedded_sdk: bool,
     pub profile_linux_device_standalone_memory: bool,
+    pub profile_linux_device_embedded_sdk: bool,
     pub profile_desktop_macos_standalone_memory: bool,
     pub profile_desktop_macos_embedded_sdk: bool,
     pub profile_desktop_macos_dev_full: bool,
@@ -357,6 +377,7 @@ impl CompiledFeatureReport {
             ProfileId::EspStandaloneMemory => self.profile_esp_standalone_memory,
             ProfileId::EspEmbeddedSdk => self.profile_esp_embedded_sdk,
             ProfileId::LinuxDeviceStandaloneMemory => self.profile_linux_device_standalone_memory,
+            ProfileId::LinuxDeviceEmbeddedSdk => self.profile_linux_device_embedded_sdk,
             ProfileId::DesktopMacosStandaloneMemory => self.profile_desktop_macos_standalone_memory,
             ProfileId::DesktopMacosEmbeddedSdk => self.profile_desktop_macos_embedded_sdk,
             ProfileId::DesktopMacosDevFull => self.profile_desktop_macos_dev_full,
@@ -386,6 +407,7 @@ pub const fn compiled_feature_report() -> CompiledFeatureReport {
         profile_linux_device_standalone_memory: cfg!(
             feature = "profile-linux-device-standalone-memory"
         ),
+        profile_linux_device_embedded_sdk: cfg!(feature = "profile-linux-device-embedded-sdk"),
         profile_desktop_macos_standalone_memory: cfg!(
             feature = "profile-desktop-macos-standalone-memory"
         ),
@@ -416,7 +438,7 @@ pub const fn profile_capability_catalog() -> &'static [ProfileCapabilityCatalogE
     &PROFILE_CAPABILITY_CATALOG
 }
 
-const PROFILE_CAPABILITY_CATALOG: [ProfileCapabilityCatalogEntry; 11] = [
+const PROFILE_CAPABILITY_CATALOG: [ProfileCapabilityCatalogEntry; 12] = [
     ProfileCapabilityCatalogEntry {
         profile: ProfileId::EspStandaloneMemory,
         target: TargetFeature::Esp,
@@ -436,7 +458,7 @@ const PROFILE_CAPABILITY_CATALOG: [ProfileCapabilityCatalogEntry; 11] = [
         indexed_task_learning_recall_allowed: false,
         communication_adapter_allowed: true,
         llm_gateway_server_allowed: false,
-        procedural_learning: ProfileProceduralLearningCapabilityCatalog::forbidden(),
+        procedural_learning: ProfileProceduralLearningCapabilityCatalog::compact_esp(),
         adapter: ProfileAdapterCapabilityCatalog {
             cli: ProfileAdapterTransportCapability::local(false),
             http: ProfileAdapterTransportCapability::forbidden(),
@@ -464,7 +486,7 @@ const PROFILE_CAPABILITY_CATALOG: [ProfileCapabilityCatalogEntry; 11] = [
         indexed_task_learning_recall_allowed: false,
         communication_adapter_allowed: false,
         llm_gateway_server_allowed: false,
-        procedural_learning: ProfileProceduralLearningCapabilityCatalog::forbidden(),
+        procedural_learning: ProfileProceduralLearningCapabilityCatalog::compact_esp(),
         adapter: ProfileAdapterCapabilityCatalog {
             cli: ProfileAdapterTransportCapability::forbidden(),
             http: ProfileAdapterTransportCapability::forbidden(),
@@ -497,6 +519,34 @@ const PROFILE_CAPABILITY_CATALOG: [ProfileCapabilityCatalogEntry; 11] = [
             cli: ProfileAdapterTransportCapability::local(false),
             http: ProfileAdapterTransportCapability::server(false),
             wss: ProfileAdapterTransportCapability::bidirectional(false),
+            mcp: ProfileAdapterTransportCapability::forbidden(),
+            a2a: ProfileAdapterTransportCapability::forbidden(),
+        },
+    },
+    ProfileCapabilityCatalogEntry {
+        profile: ProfileId::LinuxDeviceEmbeddedSdk,
+        target: TargetFeature::LinuxDevice,
+        role: RoleFeature::EmbeddedSdk,
+        sqlite_index_allowed: true,
+        lexical_archive_recall: true,
+        compact_runtime_skill_recall_allowed: false,
+        dynamic_state_recall_allowed: true,
+        historical_as_of_recall_allowed: false,
+        procedural_recall_allowed: true,
+        environment_premise_evaluation_allowed: true,
+        update_lineage_inspection_allowed: true,
+        heuristic_task_learning_recall: true,
+        indexed_archive_recall_allowed: true,
+        indexed_continuity_capsule_recall_allowed: true,
+        indexed_runtime_skill_recall_allowed: true,
+        indexed_task_learning_recall_allowed: true,
+        communication_adapter_allowed: false,
+        llm_gateway_server_allowed: false,
+        procedural_learning: ProfileProceduralLearningCapabilityCatalog::full(),
+        adapter: ProfileAdapterCapabilityCatalog {
+            cli: ProfileAdapterTransportCapability::forbidden(),
+            http: ProfileAdapterTransportCapability::forbidden(),
+            wss: ProfileAdapterTransportCapability::forbidden(),
             mcp: ProfileAdapterTransportCapability::forbidden(),
             a2a: ProfileAdapterTransportCapability::forbidden(),
         },

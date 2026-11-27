@@ -137,6 +137,7 @@ fn put_graph_json(namespace: &str, key: &str) -> StoreMutation {
 fn graph_owner_for(owner_id: &str) -> LongTermMemoryEntry {
     LongTermMemoryEntry {
         transcript_sources: Vec::new(),
+        perception_sources: Vec::new(),
         control_barrier_scope_revision: None,
 
         id: owner_id.to_string(),
@@ -1044,6 +1045,7 @@ fn forged_confirmation_material() -> LongTermMemoryVersionMaterial {
         owner_revision: 2,
         governed_content: LongTermMemoryGovernedContent {
             transcript_sources: Vec::new(),
+            perception_sources: Vec::new(),
             control_barrier_scope_revision: None,
             kind: LongTermMemoryKind::Fact,
             topic: "forged confirmation".to_string(),

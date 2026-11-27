@@ -3,7 +3,37 @@ use crate::feature_gate::ProfileId;
 use crate::util::truncate_content_to_max;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+fn resolve_agent_skill_root_lexical_fallback(path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => return None,
+            Component::CurDir => {}
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return None;
+    }
+    let meta = fs::symlink_metadata(&normalized).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn resolve_agent_skill_root(path: &Path) -> Option<PathBuf> {
+    match path.canonicalize() {
+        Ok(root) if root.is_dir() => Some(root),
+        Ok(_) => None,
+        Err(_) => resolve_agent_skill_root_lexical_fallback(path),
+    }
+}
 
 const DEFAULT_MAX_SKILL_COUNT: usize = 256;
 const DEFAULT_MAX_SKILL_DOC_BYTES: usize = 24 * 1024;
@@ -491,9 +521,9 @@ fn scan_agent_skill_dir(
         return;
     }
 
-    let root = match config.root.canonicalize() {
-        Ok(root) if root.is_dir() => root,
-        _ => {
+    let root = match resolve_agent_skill_root(&config.root) {
+        Some(root) => root,
+        None => {
             dir_warnings.push(AgentSkillDirectoryWarning {
                 namespace: namespace.clone(),
                 root_redacted: redact_path(&config.root),
@@ -1164,5 +1194,38 @@ Run release gates.
             fingerprint_dir_records(&snapshot.packages),
             fingerprint_dir_records(&reversed)
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lexical_root_fallback_accepts_plain_vfs_dir_and_rejects_parent_traversal() {
+        let root = temp_root("esp-vfs-lexical-fallback");
+        write_skill(
+            &root,
+            "esp-wifi-diag",
+            r#"---
+name: esp-wifi-diag
+description: "Use when diagnosing ESP32 Wi-Fi reconnect loops."
+---
+# ESP Wi-Fi Diagnostics
+Check RSSI and DHCP lease renewal.
+"#,
+        );
+        let lexical = resolve_agent_skill_root_lexical_fallback(&root.join("."))
+            .expect("plain directory without canonicalize must resolve");
+        assert_eq!(lexical, root);
+        assert!(
+            resolve_agent_skill_root_lexical_fallback(&root.join("..").join("escaped")).is_none(),
+            "parent traversal must be rejected without canonicalize"
+        );
+        let snapshot = build_agent_skill_registry_snapshot(
+            ProfileId::EspEmbeddedSdk,
+            &[AgentSkillDirConfig::read_only(&root, "esp-host")],
+            10,
+        )
+        .expect("EspEmbeddedSdk must permit read-only standard_agent_skill_mount");
+        assert_eq!(snapshot.packages.len(), 1);
+        assert_eq!(snapshot.packages[0].name, "esp-wifi-diag");
+        fs::remove_dir_all(root).unwrap();
     }
 }

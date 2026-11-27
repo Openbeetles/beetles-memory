@@ -47,7 +47,7 @@ assert_no_heavy_deps "bm-llm-gateway server memory gateway profile" "$(cargo tre
 assert_no_heavy_deps "bm-llm-gateway macOS standalone profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-desktop-macos-standalone-memory)"
 assert_no_heavy_deps "bm-llm-gateway server dev full profile" "$(cargo tree --locked -p bm-llm-gateway --no-default-features --features profile-server-linux-dev-full)"
 
-if rg -n 'profile-esp-|profile-desktop-(macos|linux|windows)-embedded-sdk|profile-linux-device-standalone-memory' crates/llm-gateway/Cargo.toml >/tmp/bm-llm-gateway-profile-hit.$$; then
+if rg -n 'profile-esp-|profile-desktop-(macos|linux|windows)-embedded-sdk|profile-linux-device-' crates/llm-gateway/Cargo.toml >/tmp/bm-llm-gateway-profile-hit.$$; then
   cat /tmp/bm-llm-gateway-profile-hit.$$ >&2
   rm -f /tmp/bm-llm-gateway-profile-hit.$$
   fail "bm-llm-gateway must not expose compact/device/desktop embedded profile features"

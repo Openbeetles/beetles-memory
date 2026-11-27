@@ -8,6 +8,11 @@ use serde_json::Value;
 use crate::enforce_event_key_budget;
 #[cfg(feature = "nonproduction-replay-harness")]
 use crate::store_budget_error;
+use crate::store_internal::embedded_flash::{
+    EmbeddedFlashStore, EmbeddedJournalBlobEntry, EmbeddedJournalEventsImage,
+    EmbeddedJournalJsonEntry, EmbeddedTransactionImage, EmbeddedTransactionJournal,
+};
+use crate::store_internal::platform::StoreOpenPreflight;
 use crate::store_internal::snapshot::StoreSnapshotBlob;
 #[cfg(feature = "nonproduction-replay-harness")]
 use crate::store_internal::transaction::{
@@ -23,8 +28,9 @@ use crate::{
         StoreImmutableReadSession, StoreReadReceipt, StoreReadSessionState,
         StoreTransactionAdmission, StoreTransactionContext,
     },
-    MemoryStoreEvent, StoreCapacityBudget, StoreEngine, StoreEventLog, StoreMetricEventSourceRead,
-    StoreTransactionReport, StoreTransactionRequest,
+    MemoryStoreEvent, StoreBackendConfig, StoreCapacityBudget, StoreEngine, StoreEventLog,
+    StoreMetricEventSourceRead, StoreRepairReport, StoreSchemaManifest, StoreTransactionReport,
+    StoreTransactionRequest,
 };
 #[cfg(feature = "nonproduction-replay-harness")]
 use crate::{
@@ -35,18 +41,39 @@ use crate::{
 pub struct EmbeddedStoreEngine {
     capacity: StoreCapacityBudget,
     admission_authority: StoreAdmissionAuthority,
+    flash: Option<EmbeddedFlashStore>,
     state: Mutex<EmbeddedStoreState>,
 }
 
 #[derive(Default)]
 struct EmbeddedStoreState {
     json: BTreeMap<(String, String), Value>,
-    blobs: BTreeMap<(String, String), Vec<u8>>,
+    blob_lengths: BTreeMap<(String, String), usize>,
+    volatile_blobs: BTreeMap<(String, String), Vec<u8>>,
     events: Vec<MemoryStoreEvent>,
     event_ids: BTreeSet<String>,
 }
 
+fn read_blob_bytes(
+    flash: Option<&EmbeddedFlashStore>,
+    state: &EmbeddedStoreState,
+    namespace: &str,
+    key: &str,
+    stage: &'static str,
+) -> Result<Option<Vec<u8>>> {
+    let address = (namespace.to_string(), key.to_string());
+    if !state.blob_lengths.contains_key(&address) {
+        return Ok(None);
+    }
+    if let Some(flash) = flash {
+        flash.read_blob_entry(namespace, key, stage)
+    } else {
+        Ok(state.volatile_blobs.get(&address).cloned())
+    }
+}
+
 struct EmbeddedImmutableReadSession<'a> {
+    flash: Option<&'a EmbeddedFlashStore>,
     state: MutexGuard<'a, EmbeddedStoreState>,
     read: StoreReadSessionState,
 }
@@ -78,14 +105,14 @@ impl StoreImmutableReadSession for EmbeddedImmutableReadSession<'_> {
         addresses
             .iter()
             .map(|(namespace, key)| {
-                self.read.record_blob(
+                let bytes = read_blob_bytes(
+                    self.flash,
+                    &self.state,
                     namespace,
                     key,
-                    self.state
-                        .blobs
-                        .get(&(namespace.clone(), key.clone()))
-                        .cloned(),
-                )
+                    "embedded_store_blob_read",
+                )?;
+                self.read.record_blob(namespace, key, bytes)
             })
             .collect()
     }
@@ -116,13 +143,136 @@ impl EmbeddedStoreEngine {
         Self {
             capacity,
             admission_authority,
+            flash: None,
             state: Mutex::new(EmbeddedStoreState::default()),
         }
     }
+
+    pub(crate) fn open_with_capacity_and_authority(
+        config: &StoreBackendConfig,
+        capacity: StoreCapacityBudget,
+        admission_authority: StoreAdmissionAuthority,
+        open_preflight: Option<&StoreOpenPreflight>,
+        now_secs: u64,
+    ) -> Result<(Self, StoreRepairReport, StoreSchemaManifest)> {
+        let (flash, loaded, repair, manifest) =
+            EmbeddedFlashStore::open(config, capacity, open_preflight, now_secs)?;
+        Ok((
+            Self {
+                capacity,
+                admission_authority,
+                flash: Some(flash),
+                state: Mutex::new(EmbeddedStoreState {
+                    json: loaded.json,
+                    blob_lengths: loaded.blob_lengths,
+                    volatile_blobs: BTreeMap::new(),
+                    events: loaded.events,
+                    event_ids: loaded.event_ids,
+                }),
+            },
+            repair,
+            manifest,
+        ))
+    }
+}
+
+fn build_journal_for_mutations(
+    transaction_id: &str,
+    flash: &EmbeddedFlashStore,
+    state: &EmbeddedStoreState,
+    mutations: &[crate::StoreEngineMutation],
+) -> Result<EmbeddedTransactionJournal> {
+    let mut json_after: BTreeMap<(String, String), Option<Value>> = BTreeMap::new();
+    let mut blob_after: BTreeMap<(String, String), Option<Vec<u8>>> = BTreeMap::new();
+    let mut appended_events = Vec::new();
+    for mutation in mutations {
+        match mutation {
+            crate::StoreEngineMutation::PutJson {
+                namespace,
+                key,
+                value,
+            } => {
+                json_after.insert((namespace.clone(), key.clone()), Some(value.clone()));
+            }
+            crate::StoreEngineMutation::DeleteJson { namespace, key } => {
+                json_after.insert((namespace.clone(), key.clone()), None);
+            }
+            crate::StoreEngineMutation::PutBlob {
+                namespace,
+                key,
+                value,
+            } => {
+                blob_after.insert((namespace.clone(), key.clone()), Some(value.clone()));
+            }
+            crate::StoreEngineMutation::DeleteBlob { namespace, key } => {
+                blob_after.insert((namespace.clone(), key.clone()), None);
+            }
+            crate::StoreEngineMutation::AppendEvent { event } => {
+                appended_events.push((**event).clone());
+            }
+            crate::StoreEngineMutation::DeleteJsonIfPresent { .. }
+            | crate::StoreEngineMutation::DeleteBlobIfPresent { .. } => {
+                return Err(Error::config(
+                    "memory_write_transaction",
+                    "conditional mutation reached embedded primitive execution",
+                ));
+            }
+        }
+    }
+    let blobs_before = blob_after
+        .keys()
+        .map(|(ns, key)| {
+            let value = read_blob_bytes(Some(flash), state, ns, key, "memory_write_transaction")?;
+            Ok(EmbeddedJournalBlobEntry {
+                namespace: ns.clone(),
+                key: key.clone(),
+                value,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let before = EmbeddedTransactionImage {
+        json: json_after
+            .keys()
+            .map(|(ns, key)| EmbeddedJournalJsonEntry {
+                namespace: ns.clone(),
+                key: key.clone(),
+                value: state.json.get(&(ns.clone(), key.clone())).cloned(),
+            })
+            .collect(),
+        blobs: blobs_before,
+        events: EmbeddedJournalEventsImage::Append {
+            prefix_len: state.events.len(),
+            events: Vec::new(),
+        },
+    };
+    let after = EmbeddedTransactionImage {
+        json: json_after
+            .into_iter()
+            .map(|((namespace, key), value)| EmbeddedJournalJsonEntry {
+                namespace,
+                key,
+                value,
+            })
+            .collect(),
+        blobs: blob_after
+            .into_iter()
+            .map(|((namespace, key), value)| EmbeddedJournalBlobEntry {
+                namespace,
+                key,
+                value,
+            })
+            .collect(),
+        events: EmbeddedJournalEventsImage::Append {
+            prefix_len: state.events.len(),
+            events: appended_events,
+        },
+    };
+    EmbeddedTransactionJournal::new(transaction_id.to_string(), before, after)
 }
 
 fn apply_embedded_transaction_plan(
     state: &mut EmbeddedStoreState,
+    is_persistent: bool,
     mutations: &[crate::StoreEngineMutation],
 ) -> Result<()> {
     for mutation in mutations {
@@ -144,12 +294,16 @@ fn apply_embedded_transaction_plan(
                 key,
                 value,
             } => {
-                state
-                    .blobs
-                    .insert((namespace.clone(), key.clone()), value.clone());
+                let address = (namespace.clone(), key.clone());
+                state.blob_lengths.insert(address.clone(), value.len());
+                if !is_persistent {
+                    state.volatile_blobs.insert(address, value.clone());
+                }
             }
             crate::StoreEngineMutation::DeleteBlob { namespace, key } => {
-                state.blobs.remove(&(namespace.clone(), key.clone()));
+                let address = (namespace.clone(), key.clone());
+                state.blob_lengths.remove(&address);
+                state.volatile_blobs.remove(&address);
             }
             crate::StoreEngineMutation::AppendEvent { event } => {
                 state.event_ids.insert(event.event_id.clone());
@@ -184,6 +338,9 @@ impl StoreEventLog for EmbeddedStoreEngine {
                 state.event_ids.remove(&removed_id);
             }
             state.events.remove(0);
+        }
+        if let Some(flash) = &self.flash {
+            flash.rewrite_events_direct(&state.events)?;
         }
         Ok(())
     }
@@ -224,6 +381,22 @@ impl StoreEngine for EmbeddedStoreEngine {
     ) -> Result<StoreTransactionReport> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
+        let touched_blobs = request
+            .read_set()
+            .blobs
+            .iter()
+            .filter_map(|address| {
+                read_blob_bytes(
+                    self.flash.as_ref(),
+                    &state,
+                    &address.0,
+                    &address.1,
+                    "memory_write_transaction",
+                )
+                .transpose()
+                .map(|res| res.map(|value| (address.clone(), value)))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
         let mut touched = BackendTransactionState {
             json: request
                 .read_set()
@@ -237,18 +410,7 @@ impl StoreEngine for EmbeddedStoreEngine {
                         .map(|value| (address.clone(), value))
                 })
                 .collect(),
-            blobs: request
-                .read_set()
-                .blobs
-                .iter()
-                .filter_map(|address| {
-                    state
-                        .blobs
-                        .get(address)
-                        .cloned()
-                        .map(|value| (address.clone(), value))
-                })
-                .collect(),
+            blobs: touched_blobs,
             events: Vec::new(),
         };
         for (namespace, prefix) in &request.read_set().json_prefixes {
@@ -286,14 +448,33 @@ impl StoreEngine for EmbeddedStoreEngine {
             &StoreTransactionContext {
                 touched,
                 usage: StoreBackendUsage {
-                    kv_entries: state.json.len().saturating_add(state.blobs.len()),
-                    blob_bytes: state.blobs.values().map(Vec::len).sum(),
+                    kv_entries: state.json.len().saturating_add(state.blob_lengths.len()),
+                    blob_bytes: state.blob_lengths.values().copied().sum(),
                     event_count: state.events.len(),
                 },
                 existing_event_ids,
             },
         )?;
-        apply_embedded_transaction_plan(&mut state, &plan.effective_request.mutations)?;
+        if let Some(flash) = &self.flash {
+            let journal = build_journal_for_mutations(
+                &request.transaction_id,
+                flash,
+                &state,
+                &plan.effective_request.mutations,
+            )?;
+            flash.commit_journal(&journal)?;
+        }
+        apply_embedded_transaction_plan(
+            &mut state,
+            self.flash.is_some(),
+            &plan.effective_request.mutations,
+        )?;
+        while state.events.len() > self.capacity.event_log_max_items {
+            if let Some(removed_id) = state.events.first().map(|event| event.event_id.clone()) {
+                state.event_ids.remove(&removed_id);
+            }
+            state.events.remove(0);
+        }
         Ok(plan.report)
     }
 
@@ -303,11 +484,23 @@ impl StoreEngine for EmbeddedStoreEngine {
         request: &StoreConsistentReadRequest,
     ) -> Result<StoreConsistentReadResult> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut blobs = BTreeMap::new();
+        for (namespace, key) in state.blob_lengths.keys() {
+            if let Some(bytes) = read_blob_bytes(
+                self.flash.as_ref(),
+                &state,
+                namespace,
+                key,
+                "embedded_store_consistent_read",
+            )? {
+                blobs.insert((namespace.clone(), key.clone()), bytes);
+            }
+        }
         Ok(read_consistent_from_state(
             request,
             &BackendTransactionState {
                 json: state.json.clone(),
-                blobs: state.blobs.clone(),
+                blobs,
                 events: state.events.clone(),
             },
         ))
@@ -321,13 +514,25 @@ impl StoreEngine for EmbeddedStoreEngine {
         capacity: StoreCapacityBudget,
     ) -> Result<StoreBoundedKnownKeyReadResult> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut requested_blobs = BTreeMap::new();
+        for (namespace, key) in blob_keys {
+            if let Some(bytes) = read_blob_bytes(
+                self.flash.as_ref(),
+                &state,
+                namespace,
+                key,
+                "embedded_store_blob_read",
+            )? {
+                requested_blobs.insert((namespace.clone(), key.clone()), bytes);
+            }
+        }
         read_bounded_known_keys_from_parts(
             json_keys,
             blob_keys,
             include_events,
             capacity,
             &state.json,
-            &state.blobs,
+            &requested_blobs,
             &state.events,
         )
     }
@@ -338,6 +543,7 @@ impl StoreEngine for EmbeddedStoreEngine {
     ) -> Result<Box<dyn StoreImmutableReadSession + 'a>> {
         validate_immutable_read_session_capacity(self.capacity, capacity)?;
         Ok(Box::new(EmbeddedImmutableReadSession {
+            flash: self.flash.as_ref(),
             state: self.state.lock().unwrap_or_else(|error| error.into_inner()),
             read: StoreReadSessionState::new(capacity),
         }))
@@ -364,13 +570,13 @@ impl StoreEngine for EmbeddedStoreEngine {
             projection,
             capacity,
             |key, _remaining| {
-                Ok(state
-                    .blobs
-                    .get(&(
-                        super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                        key.into(),
-                    ))
-                    .cloned())
+                read_blob_bytes(
+                    self.flash.as_ref(),
+                    &state,
+                    super::perception::PERCEPTION_MEDIA_NAMESPACE,
+                    key,
+                    "store_scoped_visual_media",
+                )
             },
         )
     }
@@ -417,6 +623,9 @@ impl StoreEngine for EmbeddedStoreEngine {
                 self.capacity.kv_max_entries
             )));
         }
+        if let Some(flash) = &self.flash {
+            flash.write_json_direct(namespace, key, Some(&value))?;
+        }
         state.json.insert(storage_key, value);
         Ok(())
     }
@@ -424,13 +633,17 @@ impl StoreEngine for EmbeddedStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
     fn delete_json_value(&self, namespace: &str, key: &str) -> Result<bool> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_json_delete")?;
-        Ok(self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let removed = state
             .json
             .remove(&(namespace.to_string(), key.to_string()))
-            .is_some())
+            .is_some();
+        if removed {
+            if let Some(flash) = &self.flash {
+                flash.write_json_direct(namespace, key, None)?;
+            }
+        }
+        Ok(removed)
     }
 
     fn list_json_keys(&self, namespace: &str) -> Result<Vec<String>> {
@@ -450,25 +663,23 @@ impl StoreEngine for EmbeddedStoreEngine {
 
     fn get_blob(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_blob_read")?;
-        Ok(self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .blobs
-            .get(&(namespace.to_string(), key.to_string()))
-            .cloned())
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        read_blob_bytes(
+            self.flash.as_ref(),
+            &state,
+            namespace,
+            key,
+            "embedded_store_blob_read",
+        )
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
     fn put_blob(&self, namespace: &str, key: &str, value: &[u8]) -> Result<()> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_blob_write")?;
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let current_bytes = state.blobs.values().map(Vec::len).sum::<usize>();
-        let previous = state
-            .blobs
-            .get(&(namespace.to_string(), key.to_string()))
-            .map(Vec::len)
-            .unwrap_or(0);
+        let address = (namespace.to_string(), key.to_string());
+        let current_bytes = state.blob_lengths.values().copied().sum::<usize>();
+        let previous = state.blob_lengths.get(&address).copied().unwrap_or(0);
         let next_bytes = current_bytes
             .saturating_sub(previous)
             .saturating_add(value.len());
@@ -478,22 +689,28 @@ impl StoreEngine for EmbeddedStoreEngine {
                 next_bytes, self.capacity.blob_max_bytes
             )));
         }
-        state
-            .blobs
-            .insert((namespace.to_string(), key.to_string()), value.to_vec());
+        if let Some(flash) = &self.flash {
+            flash.write_blob_direct(namespace, key, Some(value))?;
+        } else {
+            state.volatile_blobs.insert(address.clone(), value.to_vec());
+        }
+        state.blob_lengths.insert(address, value.len());
         Ok(())
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
     fn delete_blob(&self, namespace: &str, key: &str) -> Result<bool> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_blob_delete")?;
-        Ok(self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .blobs
-            .remove(&(namespace.to_string(), key.to_string()))
-            .is_some())
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let address = (namespace.to_string(), key.to_string());
+        let removed = state.blob_lengths.remove(&address).is_some();
+        state.volatile_blobs.remove(&address);
+        if removed {
+            if let Some(flash) = &self.flash {
+                flash.write_blob_direct(namespace, key, None)?;
+            }
+        }
+        Ok(removed)
     }
 
     fn list_blob_keys(&self, namespace: &str) -> Result<Vec<String>> {
@@ -502,7 +719,7 @@ impl StoreEngine for EmbeddedStoreEngine {
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .blobs
+            .blob_lengths
             .keys()
             .filter(|(candidate_namespace, _key)| candidate_namespace == namespace)
             .map(|(_candidate_namespace, key)| key.clone())
@@ -581,12 +798,12 @@ impl StoreEngine for EmbeddedStoreEngine {
         validate_restore_post_image_blob_bytes(
             self.capacity,
             state
-                .blobs
+                .blob_lengths
                 .iter()
-                .filter(|((namespace, _key), _value)| {
+                .filter(|((namespace, _key), _len)| {
                     !blob_namespace_set.contains(namespace.as_str())
                 })
-                .map(|(_key, value)| value.len()),
+                .map(|(_key, len)| *len),
             blobs.iter().map(|blob| blob.value.len()),
         )?;
 
@@ -599,7 +816,7 @@ impl StoreEngine for EmbeddedStoreEngine {
             })
             .count();
         let blobs_deleted = state
-            .blobs
+            .blob_lengths
             .keys()
             .filter(|(namespace, key)| {
                 blob_namespace_set.contains(namespace.as_str())
@@ -607,11 +824,33 @@ impl StoreEngine for EmbeddedStoreEngine {
             })
             .count();
 
+        let mut retained_flash_blobs = BTreeMap::new();
+        if let Some(flash) = &self.flash {
+            for (ns, key) in state.blob_lengths.keys() {
+                if !blob_namespace_set.contains(ns.as_str()) {
+                    if let Some(bytes) =
+                        flash.read_blob_entry(ns, key, "embedded_store_snapshot_import")?
+                    {
+                        retained_flash_blobs.insert((ns.clone(), key.clone()), bytes);
+                    }
+                }
+            }
+            for blob in blobs {
+                retained_flash_blobs.insert(
+                    (blob.namespace.clone(), blob.key.clone()),
+                    blob.value.clone(),
+                );
+            }
+        }
+
         state
             .json
             .retain(|(namespace, _key), _value| !json_namespace_set.contains(namespace.as_str()));
         state
-            .blobs
+            .blob_lengths
+            .retain(|(namespace, _key), _len| !blob_namespace_set.contains(namespace.as_str()));
+        state
+            .volatile_blobs
             .retain(|(namespace, _key), _value| !blob_namespace_set.contains(namespace.as_str()));
         for doc in json_docs {
             state
@@ -619,13 +858,17 @@ impl StoreEngine for EmbeddedStoreEngine {
                 .insert((doc.namespace.clone(), doc.key.clone()), doc.value.clone());
         }
         for blob in blobs {
-            state.blobs.insert(
-                (blob.namespace.clone(), blob.key.clone()),
-                blob.value.clone(),
-            );
+            let address = (blob.namespace.clone(), blob.key.clone());
+            state.blob_lengths.insert(address.clone(), blob.value.len());
+            if self.flash.is_none() {
+                state.volatile_blobs.insert(address, blob.value.clone());
+            }
         }
         state.events = events.to_vec();
         state.event_ids = event_ids;
+        if let Some(flash) = &self.flash {
+            flash.replace_all_direct(&state.json, &retained_flash_blobs, &state.events)?;
+        }
 
         Ok(StoreSnapshotReplaceReport {
             json_deleted,
@@ -722,24 +965,24 @@ impl EmbeddedStoreEngine {
                 let old_blobs = owners
                     .keys()
                     .map(|key| {
-                        state
-                            .blobs
-                            .get(&(
-                                super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                                key.clone(),
-                            ))
-                            .cloned()
-                            .map(|value| StoreSnapshotBlob {
-                                namespace: super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                                key: key.clone(),
-                                value,
-                            })
-                            .ok_or_else(|| {
-                                Error::config(
-                                    "store_scoped_visual_media",
-                                    "old media owner has no blob",
-                                )
-                            })
+                        read_blob_bytes(
+                            self.flash.as_ref(),
+                            &state,
+                            super::perception::PERCEPTION_MEDIA_NAMESPACE,
+                            key,
+                            "store_scoped_visual_media",
+                        )?
+                        .map(|value| StoreSnapshotBlob {
+                            namespace: super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
+                            key: key.clone(),
+                            value,
+                        })
+                        .ok_or_else(|| {
+                            Error::config(
+                                "store_scoped_visual_media",
+                                "old media owner has no blob",
+                            )
+                        })
                     })
                     .collect::<Result<Vec<_>>>()?;
                 super::engine::validate_scoped_visual_media_blobs(
@@ -749,7 +992,7 @@ impl EmbeddedStoreEngine {
                 )?;
                 for blob in blobs {
                     if state
-                        .blobs
+                        .blob_lengths
                         .contains_key(&(blob.namespace.clone(), blob.key.clone()))
                         && !plan.deleted_keys.contains(&blob.key)
                     {
@@ -774,7 +1017,7 @@ impl EmbeddedStoreEngine {
         let next_entries = state
             .json
             .len()
-            .saturating_add(state.blobs.len())
+            .saturating_add(state.blob_lengths.len())
             .saturating_sub(deleted_json.len())
             .saturating_add(request.json_docs.len())
             .saturating_add(source_closure.added_entries())
@@ -827,46 +1070,145 @@ impl EmbeddedStoreEngine {
             admission,
             request,
             next_entries,
-            state.blobs.iter().filter_map(|((namespace, key), value)| {
-                (!visual_plan.as_ref().is_some_and(|plan| {
-                    namespace == super::perception::PERCEPTION_MEDIA_NAMESPACE
-                        && plan.deleted_keys.contains(key)
-                }))
-                .then_some(value.len())
-            }),
+            state
+                .blob_lengths
+                .iter()
+                .filter_map(|((namespace, key), len)| {
+                    (!visual_plan.as_ref().is_some_and(|plan| {
+                        namespace == super::perception::PERCEPTION_MEDIA_NAMESPACE
+                            && plan.deleted_keys.contains(key)
+                    }))
+                    .then_some(*len)
+                }),
             media_blobs
                 .into_iter()
                 .flatten()
                 .map(|blob| blob.value.len()),
             next_events,
         )?;
+        let mut next_event_vec: Vec<MemoryStoreEvent> = state
+            .events
+            .iter()
+            .filter(|event| {
+                !crate::store_internal::engine::event_is_replaced_by_scoped_projection(
+                    event, request,
+                )
+            })
+            .cloned()
+            .collect();
+        next_event_vec.extend(request.events.iter().cloned());
+        next_event_vec.extend(source_closure.events.iter().cloned());
+
+        if let Some(flash) = &self.flash {
+            let mut json_after: BTreeMap<(String, String), Option<Value>> = deleted_json
+                .iter()
+                .map(|addr| (addr.clone(), None))
+                .collect();
+            for doc in request.json_docs.iter().chain(&source_closure.documents) {
+                json_after.insert(
+                    (doc.namespace.clone(), doc.key.clone()),
+                    Some(doc.value.clone()),
+                );
+            }
+            let mut blob_after: BTreeMap<(String, String), Option<Vec<u8>>> = BTreeMap::new();
+            if let Some(plan) = &visual_plan {
+                for key in &plan.deleted_keys {
+                    blob_after.insert(
+                        (
+                            super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
+                            key.clone(),
+                        ),
+                        None,
+                    );
+                }
+                for blob in media_blobs.into_iter().flatten() {
+                    blob_after.insert(
+                        (blob.namespace.clone(), blob.key.clone()),
+                        Some(blob.value.clone()),
+                    );
+                }
+            }
+            let blobs_before = blob_after
+                .keys()
+                .map(|(ns, key)| {
+                    let value =
+                        read_blob_bytes(Some(flash), &state, ns, key, "store_scoped_visual_media")?;
+                    Ok(EmbeddedJournalBlobEntry {
+                        namespace: ns.clone(),
+                        key: key.clone(),
+                        value,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let before = EmbeddedTransactionImage {
+                json: json_after
+                    .keys()
+                    .map(|(ns, key)| EmbeddedJournalJsonEntry {
+                        namespace: ns.clone(),
+                        key: key.clone(),
+                        value: state.json.get(&(ns.clone(), key.clone())).cloned(),
+                    })
+                    .collect(),
+                blobs: blobs_before,
+                events: EmbeddedJournalEventsImage::Replace {
+                    events: state.events.clone(),
+                },
+            };
+            let after = EmbeddedTransactionImage {
+                json: json_after
+                    .into_iter()
+                    .map(|((namespace, key), value)| EmbeddedJournalJsonEntry {
+                        namespace,
+                        key,
+                        value,
+                    })
+                    .collect(),
+                blobs: blob_after
+                    .into_iter()
+                    .map(|((namespace, key), value)| EmbeddedJournalBlobEntry {
+                        namespace,
+                        key,
+                        value,
+                    })
+                    .collect(),
+                events: EmbeddedJournalEventsImage::Replace {
+                    events: next_event_vec.clone(),
+                },
+            };
+            let journal = EmbeddedTransactionJournal::new(
+                format!("scoped_replace:{}", admission.report_id()),
+                before,
+                after,
+            )?;
+            flash.commit_journal(&journal)?;
+        }
+
         if let Some(plan) = &visual_plan {
             for key in &plan.deleted_keys {
-                state.blobs.remove(&(
+                let address = (
                     super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
                     key.clone(),
-                ));
+                );
+                state.blob_lengths.remove(&address);
+                state.volatile_blobs.remove(&address);
             }
             for blob in media_blobs.into_iter().flatten() {
-                state.blobs.insert(
-                    (blob.namespace.clone(), blob.key.clone()),
-                    blob.value.clone(),
-                );
+                let address = (blob.namespace.clone(), blob.key.clone());
+                state.blob_lengths.insert(address.clone(), blob.value.len());
+                if self.flash.is_none() {
+                    state.volatile_blobs.insert(address, blob.value.clone());
+                }
             }
         }
         for address in &deleted_json {
             state.json.remove(address);
         }
-        state.events.retain(|event| {
-            !crate::store_internal::engine::event_is_replaced_by_scoped_projection(event, request)
-        });
         for doc in request.json_docs.iter().chain(&source_closure.documents) {
             state
                 .json
                 .insert((doc.namespace.clone(), doc.key.clone()), doc.value.clone());
         }
-        state.events.extend(request.events.iter().cloned());
-        state.events.extend(source_closure.events);
+        state.events = next_event_vec;
         state.event_ids = state
             .events
             .iter()

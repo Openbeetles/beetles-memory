@@ -1158,14 +1158,14 @@ fn pfi2_runtime_usage_requires_its_exact_retained_application_on_reopen() {
         1,
         "remove only the synthetic usage proof, not its promotion sources or owner"
     );
-    let before: u64 = connection
+    let before: i64 = connection
         .query_row("SELECT COUNT(*) FROM bm_kv", [], |row| row.get(0))
         .unwrap();
     drop(connection);
     let result = support::open_memory_store(config);
     assert!(result.is_err(), "a retained positive usage summary without its exact application must fail closed on Store-open");
     let connection = rusqlite::Connection::open(&database).unwrap();
-    let after: u64 = connection
+    let after: i64 = connection
         .query_row("SELECT COUNT(*) FROM bm_kv", [], |row| row.get(0))
         .unwrap();
     assert_eq!(
@@ -1900,7 +1900,7 @@ fn checkpoint_proof_attack(attack: &str) {
             .unwrap()
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
-        let events: u64 = connection
+        let events: i64 = connection
             .query_row("SELECT COUNT(*) FROM bm_event_log", [], |row| row.get(0))
             .unwrap();
         (docs, events)

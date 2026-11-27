@@ -44,6 +44,7 @@ fn build_long_term_memory_facet_index_doc(
 fn owner_entry(id: &str, owner_revision: u64) -> LongTermMemoryEntry {
     LongTermMemoryEntry {
         transcript_sources: Vec::new(),
+        perception_sources: Vec::new(),
         control_barrier_scope_revision: None,
 
         id: id.to_string(),

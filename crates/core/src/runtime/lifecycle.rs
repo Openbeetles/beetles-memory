@@ -588,6 +588,7 @@ fn is_embedded_profile(profile: ProfileId) -> bool {
     matches!(
         profile,
         ProfileId::EspEmbeddedSdk
+            | ProfileId::LinuxDeviceEmbeddedSdk
             | ProfileId::DesktopMacosEmbeddedSdk
             | ProfileId::DesktopLinuxEmbeddedSdk
             | ProfileId::DesktopWindowsEmbeddedSdk

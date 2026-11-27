@@ -6,9 +6,10 @@ Profiles bind a target platform to a runtime role. They control feature selectio
 
 | Profile feature | Target | Role | Store posture | Adapter posture |
 | --- | --- | --- | --- | --- |
-| `profile-esp-standalone-memory` | ESP | standalone memory | embedded or in-memory | compact entry surface plus local/client transports allowed by capability policy |
-| `profile-esp-embedded-sdk` | ESP | embedded SDK | embedded or in-memory | in-process SDK by default |
+| `profile-esp-standalone-memory` | ESP | standalone memory | embedded (including `embedded_persistent`) or in-memory | compact entry surface plus local/client transports allowed by capability policy |
+| `profile-esp-embedded-sdk` | ESP | embedded SDK | embedded (including `embedded_persistent`) or in-memory | in-process SDK by default |
 | `profile-linux-device-standalone-memory` | Linux device | standalone memory | file or sqlite | local/device entry surface |
+| `profile-linux-device-embedded-sdk` | Linux device | embedded SDK | file, sqlite, or in-memory | in-process SDK by default; never inherits board OS time zone unless injected via `UserLocalTimeProvider` |
 | `profile-desktop-macos-standalone-memory` | macOS | standalone desktop app | file or sqlite | in-process Tauri commands, optional local transports, and the loopback LLM Gateway used by transparent Ollama |
 | `profile-desktop-macos-embedded-sdk` | macOS | embedded SDK | file, sqlite, or in-memory | in-process SDK plus local entry surface |
 | `profile-desktop-macos-dev-full` | macOS | nonproduction development full | sqlite, file, or in-memory | full adapter, LLM gateway, replay, and benchmark validation surfaces |

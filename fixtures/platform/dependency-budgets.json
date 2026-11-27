@@ -50,7 +50,9 @@
       ],
       "forbidden_tree_needles": [
         "esp-idf-svc",
-        "embedded-svc"
+        "embedded-svc",
+        "iana-time-zone",
+        "jiff"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -60,6 +62,31 @@
       "store_backend": "sqlite-store",
       "sqlite_allowed": true,
       "server_listener_allowed": true
+    },
+    "profile-linux-device-embedded-sdk": {
+      "package": "bm-sdk",
+      "features": [
+        "profile-linux-device-embedded-sdk"
+      ],
+      "forbidden_tree_needles": [
+        "esp-idf-svc",
+        "embedded-svc",
+        "iana-time-zone",
+        "jiff",
+        "tokio",
+        "hyper",
+        "axum",
+        "warp",
+        "tungstenite"
+      ],
+      "required_tree_needles": [
+        "bm-core",
+        "bm-sdk",
+        "rusqlite"
+      ],
+      "store_backend": "sqlite-store",
+      "sqlite_allowed": true,
+      "server_listener_allowed": false
     },
     "profile-desktop-macos-standalone-memory": {
       "package": "bm-sdk",

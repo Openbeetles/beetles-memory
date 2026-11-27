@@ -109,6 +109,7 @@ fn predecessor_material() -> LongTermMemoryVersionMaterial {
         owner_revision: 1,
         governed_content: LongTermMemoryGovernedContent {
             transcript_sources: Vec::new(),
+            perception_sources: Vec::new(),
             control_barrier_scope_revision: None,
             kind: LongTermMemoryKind::Fact,
             topic: "deployment".into(),

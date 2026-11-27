@@ -33,6 +33,7 @@ profiles=(
   profile-esp-standalone-memory
   profile-esp-embedded-sdk
   profile-linux-device-standalone-memory
+  profile-linux-device-embedded-sdk
   profile-desktop-macos-standalone-memory
   profile-desktop-macos-embedded-sdk
   profile-desktop-macos-dev-full

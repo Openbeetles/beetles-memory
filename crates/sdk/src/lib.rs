@@ -133,6 +133,7 @@
         feature = "profile-esp-standalone-memory",
         feature = "profile-esp-embedded-sdk",
         feature = "profile-linux-device-standalone-memory",
+        feature = "profile-linux-device-embedded-sdk",
         feature = "profile-desktop-macos-standalone-memory",
         feature = "profile-desktop-macos-embedded-sdk",
         feature = "profile-desktop-linux-embedded-sdk",
