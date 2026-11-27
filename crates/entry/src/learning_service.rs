@@ -113,6 +113,9 @@ impl GovernanceProviderBinding {
                 EntryGovernanceModelProtocol::OllamaNative => {
                     PostTurnGovernanceProviderProtocolV1::OllamaNative
                 }
+                EntryGovernanceModelProtocol::AnthropicMessages => {
+                    PostTurnGovernanceProviderProtocolV1::AnthropicMessages
+                }
             },
             endpoint: self.endpoint.clone(),
             model_id: self.model_id.clone(),
@@ -136,6 +139,9 @@ impl GovernanceProviderBinding {
                 }
                 PostTurnGovernanceProviderProtocolV1::OllamaNative => {
                     EntryGovernanceModelProtocol::OllamaNative
+                }
+                PostTurnGovernanceProviderProtocolV1::AnthropicMessages => {
+                    EntryGovernanceModelProtocol::AnthropicMessages
                 }
             },
             endpoint: binding.endpoint.clone(),

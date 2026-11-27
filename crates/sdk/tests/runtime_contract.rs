@@ -545,3 +545,169 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn embedded_sdk_anthropic_binding_recover_and_verified_archive_roundtrip() {
+    use bm_core::memory::{
+        MemoryCandidateContent, MemoryCandidateSemanticDecision, MemoryCandidateSemanticJudgment,
+        MemoryCandidateTarget, MemoryWriteCandidate,
+    };
+    use bm_sdk::{
+        LongTermMemoryKind, LongTermMemoryQuery, MemoryArchiveScope, MemoryEvidenceAuthority,
+        MemoryGovernanceBindingInstallRequest, MemoryLongTermControlView,
+        MemoryLongTermListRequest, MemoryPrivacyClass, MemoryRecoverRequest,
+        MemorySemanticJudgmentSource, MemorySpaceArchive, MemorySpaceExportRequest,
+        MemorySpaceImportRequest, MemorySpacePrivateMaterialPolicy, MemorySubjectVisibilityPolicy,
+        MemoryWriteRequest, PostTurnGovernanceProviderProtocolV1, RuntimeLifecycleModeInput,
+        RuntimeLifecycleTrigger,
+    };
+
+    let src_store = support::open_memory_store(
+        StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk).unwrap(),
+    )
+    .unwrap();
+    let runtime = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("esp-agent", "owner-archive").unwrap())
+        .scope(MemoryScope::new("device", "chat-archive").unwrap())
+        .store(src_store)
+        .clock(Arc::new(FixedMemoryClock::new(1_800_001_000)))
+        .build()
+        .unwrap();
+
+    // 1. AnthropicMessages protocol binding has a distinct canonical digest.
+    let anthropic = runtime
+        .install_governance_binding(MemoryGovernanceBindingInstallRequest {
+            source_owner_id: "beetle-host".to_string(),
+            source_config_id: "primary-claude".to_string(),
+            source_revision: 1,
+            protocol: PostTurnGovernanceProviderProtocolV1::AnthropicMessages,
+            endpoint: "https://api.anthropic.com/v1".to_string(),
+            model_id: "claude-sonnet-4-20250514".to_string(),
+            credential_reference: Some("ANTHROPIC_API_KEY".to_string()),
+            request_timeout_ms: 20_000,
+            max_input_tokens: 4096,
+            max_output_tokens: 1024,
+            provider_permission_generation: 1,
+        })
+        .unwrap();
+    let openai = runtime
+        .install_governance_binding(MemoryGovernanceBindingInstallRequest {
+            source_owner_id: "beetle-host".to_string(),
+            source_config_id: "primary-claude".to_string(),
+            source_revision: 2,
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+            endpoint: "https://api.anthropic.com/v1".to_string(),
+            model_id: "claude-sonnet-4-20250514".to_string(),
+            credential_reference: Some("ANTHROPIC_API_KEY".to_string()),
+            request_timeout_ms: 20_000,
+            max_input_tokens: 4096,
+            max_output_tokens: 1024,
+            provider_permission_generation: 1,
+        })
+        .unwrap();
+    assert_eq!(
+        anthropic.binding.protocol,
+        PostTurnGovernanceProviderProtocolV1::AnthropicMessages
+    );
+    assert_ne!(
+        anthropic.binding.canonical_digest,
+        openai.binding.canonical_digest
+    );
+
+    // 2. EmbeddedSdk allows host-driven boot/operator recover.
+    let recovered = runtime
+        .recover(MemoryRecoverRequest {
+            trigger: RuntimeLifecycleTrigger::BootRecovery,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .unwrap();
+    assert!(recovered.lifecycle_report.success);
+
+    // 3. Seed governed long-term memory, export archive to verified bytes, test tamper rejection, and import across restart.
+    let target = MemoryCandidateTarget::LongTermMemory {
+        kind: LongTermMemoryKind::Fact,
+        topic: "calibration".to_string(),
+    };
+    runtime
+        .write(MemoryWriteRequest::Candidates {
+            candidates: vec![MemoryWriteCandidate {
+                candidate_id: "cal-candidate-1".to_string(),
+                authority: MemoryEvidenceAuthority::UserAsserted,
+                target: target.clone(),
+                long_term_subject_visibility: Some(MemorySubjectVisibilityPolicy::AllSubjects),
+                privacy: MemoryPrivacyClass::SharedWithSubject,
+                content: MemoryCandidateContent::Text {
+                    topic: "calibration".to_string(),
+                    body: "IMU gyro bias is -0.014 rad/s.".to_string(),
+                    keywords: vec!["imu".to_string(), "gyro".to_string()],
+                },
+                evidence_refs: vec!["cal:1".to_string()],
+                canonical_entities: Vec::new(),
+                semantic_judgment: Some(MemoryCandidateSemanticJudgment {
+                    source: MemorySemanticJudgmentSource::LlmGovernance,
+                    decision: MemoryCandidateSemanticDecision::Accept,
+                    governed_target: Some(target),
+                    reason: "llm_semantic_judgment".to_string(),
+                }),
+            }],
+        })
+        .unwrap();
+
+    let scope =
+        MemoryArchiveScope::subject(runtime.memory_space_id(), runtime.subject_id()).unwrap();
+    let exported = runtime
+        .export_memory_space(MemorySpaceExportRequest {
+            scope: scope.clone(),
+            private_material_policy: MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+        })
+        .unwrap();
+    let bytes = exported.archive.to_verified_bytes().unwrap();
+
+    // Tampering with payload or closure_sha256 must fail closed on decode.
+    let mut tampered_value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    tampered_value["root"]["closure_sha256"] = serde_json::Value::String("0".repeat(64));
+    let tampered_bytes = serde_json::to_vec(&tampered_value).unwrap();
+    assert!(
+        MemorySpaceArchive::from_verified_bytes(&tampered_bytes).is_err(),
+        "tampered closure_sha256 must fail closed"
+    );
+
+    let decoded = MemorySpaceArchive::from_verified_bytes(&bytes).unwrap();
+    assert_eq!(decoded.root(), exported.archive.root());
+
+    let dst_store = support::open_memory_store(
+        StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk).unwrap(),
+    )
+    .unwrap();
+    let dst_runtime = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("esp-agent", "owner-archive").unwrap())
+        .scope(MemoryScope::new("device", "chat-archive").unwrap())
+        .store(dst_store)
+        .clock(Arc::new(FixedMemoryClock::new(1_800_002_000)))
+        .build()
+        .unwrap();
+    let import_report = dst_runtime
+        .import_memory_space(MemorySpaceImportRequest {
+            scope,
+            expected_private_material_policy: MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+            archive: decoded,
+        })
+        .unwrap();
+    assert!(import_report.inserted_json_docs > 0);
+
+    let listed = dst_runtime
+        .list_long_term_memory(MemoryLongTermListRequest {
+            query: LongTermMemoryQuery::default(),
+            cursor: None,
+            limit: 8,
+            view: MemoryLongTermControlView::HostUi,
+        })
+        .unwrap();
+    assert!(
+        listed
+            .records
+            .iter()
+            .any(|row| row.record.content.contains("-0.014 rad/s")),
+        "verified MemorySpaceArchive bytes must round-trip into a fresh runtime"
+    );
+}

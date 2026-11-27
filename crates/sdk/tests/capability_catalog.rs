@@ -303,10 +303,12 @@ fn esp_standalone_and_embedded_sdk_have_distinct_visible_catalogs() {
     assert!(embedded.recall.visible);
     assert!(embedded.projection.visible);
     assert!(embedded.maintenance.visible);
-    assert!(!embedded.lifecycle.recover.visible);
+    assert!(embedded.lifecycle.recover.visible);
     assert!(!embedded.lifecycle.maintain_full.visible);
     assert!(embedded.lifecycle.maintain_lightweight.visible);
     assert!(embedded.lifecycle.operator_diagnosis.visible);
+    assert!(embedded.export.visible);
+    assert!(embedded.import.visible);
     assert!(embedded.transcript_replay.visible);
     assert!(!embedded.replay.visible);
     assert!(!embedded.sqlite_index_recall.archive.visible);
@@ -356,6 +358,7 @@ fn indexed_transcript_search_and_activity_are_explicit_profile_capabilities() {
     let privacy = MemoryPrivacyPolicy::standard_private_boundary();
 
     for profile in [
+        ProfileId::LinuxDeviceEmbeddedSdk,
         ProfileId::DesktopMacosStandaloneMemory,
         ProfileId::DesktopMacosEmbeddedSdk,
         ProfileId::DesktopLinuxEmbeddedSdk,
@@ -374,7 +377,6 @@ fn indexed_transcript_search_and_activity_are_explicit_profile_capabilities() {
         ProfileId::EspStandaloneMemory,
         ProfileId::EspEmbeddedSdk,
         ProfileId::LinuxDeviceStandaloneMemory,
-        ProfileId::LinuxDeviceEmbeddedSdk,
     ] {
         let catalog = resolve_memory_capabilities(profile, &policy, &privacy).expect("catalog");
         assert!(!catalog.transcript_search.visible, "{}", profile.as_str());
@@ -405,18 +407,20 @@ fn indexed_transcript_search_and_activity_are_explicit_profile_capabilities() {
 }
 
 #[test]
-fn desktop_embedded_profiles_expose_host_triggered_maintenance_and_transcript_export_only() {
+fn embedded_sdk_profiles_expose_host_triggered_maintenance_recover_and_scoped_archive() {
     let policy = MemoryCapabilityPolicy::strict_profile();
     let privacy = MemoryPrivacyPolicy::standard_private_boundary();
 
     for profile in [
+        ProfileId::LinuxDeviceEmbeddedSdk,
         ProfileId::DesktopMacosEmbeddedSdk,
         ProfileId::DesktopLinuxEmbeddedSdk,
         ProfileId::DesktopWindowsEmbeddedSdk,
     ] {
         let catalog =
-            resolve_memory_capabilities(profile, &policy, &privacy).expect("desktop catalog");
+            resolve_memory_capabilities(profile, &policy, &privacy).expect("embedded catalog");
         assert!(catalog.maintenance.visible, "{}", profile.as_str());
+        assert!(catalog.lifecycle.recover.visible, "{}", profile.as_str());
         assert!(
             catalog.lifecycle.maintain_full.visible,
             "{}",
@@ -428,15 +432,15 @@ fn desktop_embedded_profiles_expose_host_triggered_maintenance_and_transcript_ex
             profile.as_str()
         );
         assert!(catalog.transcript_export.visible, "{}", profile.as_str());
-        assert!(!catalog.export.visible, "{}", profile.as_str());
-        assert!(!catalog.import.visible, "{}", profile.as_str());
+        assert!(catalog.export.visible, "{}", profile.as_str());
+        assert!(catalog.import.visible, "{}", profile.as_str());
         assert!(
-            !catalog.lifecycle.export_snapshot.visible,
+            catalog.lifecycle.export_snapshot.visible,
             "{}",
             profile.as_str()
         );
         assert!(
-            !catalog.lifecycle.import_snapshot.visible,
+            catalog.lifecycle.import_snapshot.visible,
             "{}",
             profile.as_str()
         );
@@ -445,8 +449,11 @@ fn desktop_embedded_profiles_expose_host_triggered_maintenance_and_transcript_ex
     let esp = resolve_memory_capabilities(ProfileId::EspEmbeddedSdk, &policy, &privacy)
         .expect("esp embedded catalog");
     assert!(esp.maintenance.visible);
+    assert!(esp.lifecycle.recover.visible);
     assert!(!esp.lifecycle.maintain_full.visible);
     assert!(esp.lifecycle.maintain_lightweight.visible);
+    assert!(esp.export.visible);
+    assert!(esp.import.visible);
     assert!(!esp.transcript_export.visible);
 }
 

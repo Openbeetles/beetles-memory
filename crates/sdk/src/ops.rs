@@ -2663,6 +2663,14 @@ impl MemorySpaceArchive {
         &self.root
     }
 
+    pub fn to_verified_bytes(&self) -> Result<Vec<u8>> {
+        crate::encode_verified_memory_space_archive(self)
+    }
+
+    pub fn from_verified_bytes(bytes: &[u8]) -> Result<Self> {
+        crate::decode_verified_memory_space_archive(bytes)
+    }
+
     #[cfg(feature = "nonproduction-replay-harness")]
     pub fn with_replaced_root_for_nonproduction_harness(
         &self,

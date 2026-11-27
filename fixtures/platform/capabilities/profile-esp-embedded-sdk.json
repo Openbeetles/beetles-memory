@@ -29,20 +29,20 @@
     "transcript_activity": false,
     "transcript_export": false,
     "replay": false,
-    "export": false,
-    "import": false,
+    "export": true,
+    "import": true,
     "long_term_control_inspect": true,
     "long_term_control_mutation": true,
     "long_term_control_policy": true,
     "long_term_control_bulk_forget": false
   },
   "lifecycle": {
-    "recover": false,
+    "recover": true,
     "maintain_full": false,
     "maintain_lightweight": true,
     "operator_diagnosis": true,
-    "export_snapshot": false,
-    "import_snapshot": false,
+    "export_snapshot": true,
+    "import_snapshot": true,
     "replay_inspection": false
   },
   "validation": {

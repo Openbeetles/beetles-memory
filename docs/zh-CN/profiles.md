@@ -38,7 +38,7 @@ cargo run --locked -p bm-cli --bin bm --no-default-features \
 - ESP profile 可以使用 `embedded` 或 `in-memory` store backend。
 - ESP profile 会拒绝 `file` 和 `sqlite` store backend。
 - Linux device、desktop 和 server profile 在启用对应 profile/store feature 后可以使用 sqlite。
-- Desktop embedded SDK profile 对宿主开放 host-triggered maintenance 与 transcript export；snapshot/archive export 和 import 继续隐藏，SDK 不会自行启动后台 worker。
+- Embedded SDK profile 对进程内宿主开放 host-triggered maintenance、recover 与受治理 scoped `MemorySpaceArchive` 导出/导入（含 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes` 验签持久化编解码）；SDK 不会自行启动后台 worker。
 - Desktop embedded SDK profile 的 event log 上限为 8,192 项。Transcript replay/export 仍按 cursor 分页；提高上限是为了支撑长会话，不会把日志改成无界存储。
 - 所有 `*-dev-full` 都会编译 nonproduction replay harness，只能匹配当前真实 host target，不能成为生产或嵌入式默认 profile。
 - `llm_gateway_server` 属于 server Linux memory gateway、承载本机透明 Ollama 的 macOS standalone-memory profile 与三种 dev-full profile。ESP、device 与 desktop embedded SDK profile 不暴露这个 entry surface。Gateway 启动绑定前仍必须执行 runtime capability view；仅有 catalog 许可不构成启动授权。

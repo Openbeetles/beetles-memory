@@ -751,6 +751,87 @@ pub(crate) fn import_memory_space_from_platform_with_budget(
     })
 }
 
+const MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_ID: &str = "beetle-memory.memory-space-archive.v1";
+const MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_VERSION: u32 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VerifiedMemorySpaceArchiveEnvelopeV1 {
+    envelope_schema_id: String,
+    envelope_schema_version: u32,
+    root: GovernedScopeArchiveRootV2,
+    snapshot: StoreSnapshot,
+}
+
+fn verify_memory_space_archive_closure(
+    root: &GovernedScopeArchiveRootV2,
+    snapshot: &StoreSnapshot,
+) -> Result<()> {
+    if root.schema_version != GOVERNED_SCOPE_ARCHIVE_ROOT_SCHEMA_VERSION
+        || root.store_schema_id != store_internal::STORE_SCHEMA_ID
+        || root.store_schema_version != store_internal::STORE_SCHEMA_VERSION
+        || snapshot.schema_id != store_internal::STORE_SCHEMA_ID
+        || snapshot.schema_manifest.schema_id != store_internal::STORE_SCHEMA_ID
+        || snapshot.schema_manifest.schema_version != store_internal::STORE_SCHEMA_VERSION
+    {
+        return Err(Error::config(
+            "memory_space_archive_codec",
+            "archive schema identity or version does not match current clean-break contract",
+        ));
+    }
+    root.scope.validate()?;
+    validate_public_procedural_archive_boundary(snapshot)?;
+    ensure_archive_memory_space_identity_and_policy(
+        snapshot,
+        &root.scope,
+        root.private_material_policy,
+    )?;
+    let recomputed_root = governed_scope_archive_root_from_snapshot(
+        snapshot,
+        root.scope.clone(),
+        root.private_material_policy,
+    )?;
+    if &recomputed_root != root {
+        return Err(Error::config(
+            "memory_space_archive_codec",
+            "archive root does not match its canonical payload closure",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn encode_verified_memory_space_archive(
+    archive: &MemorySpaceArchive,
+) -> Result<Vec<u8>> {
+    verify_memory_space_archive_closure(archive.root(), archive.snapshot())?;
+    let envelope = VerifiedMemorySpaceArchiveEnvelopeV1 {
+        envelope_schema_id: MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_ID.to_string(),
+        envelope_schema_version: MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_VERSION,
+        root: archive.root().clone(),
+        snapshot: archive.snapshot().clone(),
+    };
+    serde_json::to_vec(&envelope)
+        .map_err(|error| Error::config("memory_space_archive_codec", error.to_string()))
+}
+
+pub(crate) fn decode_verified_memory_space_archive(bytes: &[u8]) -> Result<MemorySpaceArchive> {
+    let envelope: VerifiedMemorySpaceArchiveEnvelopeV1 = serde_json::from_slice(bytes)
+        .map_err(|error| Error::config("memory_space_archive_codec", error.to_string()))?;
+    if envelope.envelope_schema_id != MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_ID
+        || envelope.envelope_schema_version != MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_VERSION
+    {
+        return Err(Error::config(
+            "memory_space_archive_codec",
+            "unsupported memory space archive envelope schema",
+        ));
+    }
+    verify_memory_space_archive_closure(&envelope.root, &envelope.snapshot)?;
+    Ok(MemorySpaceArchive::from_snapshot(
+        envelope.root,
+        envelope.snapshot,
+    ))
+}
+
 fn store_scoped_projection_scope(
     scope: &MemoryArchiveScope,
 ) -> Result<store_internal::StoreScopedProjectionScope> {

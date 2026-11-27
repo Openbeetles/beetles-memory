@@ -1,6 +1,6 @@
 # Getting Started
 
-Use this guide when embedding the 0.15.1 SDK source contract into a Rust host. [0.15.1 source notes](release-notes-0.15.1.md) cover embedded persistence and cross-platform SDK contracts; [0.15.0 source notes](release-notes-0.15.0.md) cover governed learning recovery; the [0.14.0 notes](release-notes-0.14.0.md) cover perception. The `v0.15.1` Git tag must be verified before treating it as published. For protocol deployment, start here and then read [Adapters](adapters.md).
+Use this guide when embedding the 0.15.2 SDK source contract into a Rust host. [0.15.2 source notes](release-notes-0.15.2.md) cover Anthropic governance protocol bindings, in-process recovery/archive capabilities, and verified archive byte persistence; [0.15.1 source notes](release-notes-0.15.1.md) cover embedded persistence and cross-platform SDK contracts; [0.15.0 source notes](release-notes-0.15.0.md) cover governed learning recovery; the [0.14.0 notes](release-notes-0.14.0.md) cover perception. The `v0.15.2` Git tag must be verified before treating it as published. For protocol deployment, start here and then read [Adapters](adapters.md).
 
 ## Dependency
 
@@ -11,11 +11,11 @@ From this repository:
 bm-sdk = { path = "crates/sdk", features = ["profile-desktop-macos-embedded-sdk"] }
 ```
 
-Only after `v0.15.1` has been published and verified can an external repository use the source tag (a crates.io publication is separate):
+Only after `v0.15.2` has been published and verified can an external repository use the source tag (a crates.io publication is separate):
 
 ```toml
 [dependencies]
-bm-sdk = { version = "0.15.1", git = "https://github.com/Openbeetles/beetles-memory", tag = "v0.15.1", features = ["profile-desktop-macos-embedded-sdk"] }
+bm-sdk = { version = "0.15.2", git = "https://github.com/Openbeetles/beetles-memory", tag = "v0.15.2", features = ["profile-desktop-macos-embedded-sdk"] }
 ```
 
 Select exactly one desktop embedded feature for the host OS: `profile-desktop-macos-embedded-sdk`, `profile-desktop-windows-embedded-sdk`, or `profile-desktop-linux-embedded-sdk`. Linux desktop hosts must not use a server or dev-full profile.

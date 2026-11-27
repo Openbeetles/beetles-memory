@@ -2,9 +2,9 @@
 
 The SDK API is the primary entry point. Host projects should enter through `bm-sdk` or through `bm-entry` plus a protocol adapter. They should not implement their own memory schema, store envelope, replay format, or adapter dispatch rules.
 
-## 0.15.1 SDK governed learning and embedded contracts
+## 0.15.2 SDK governed learning and embedded contracts
 
-`bm-sdk` 0.15.1 keeps the official bounded governance retry owner. A response body read failure or a complete but malformed model response enters retry; trusted input and configuration contract failures remain terminal. `PostTurnGovernanceJob` and `DeferredGovernanceJobSummary` expose fixed `PostTurnGovernanceFailureStage` and `PostTurnGovernanceFailureCode` diagnostics without raw response text. The current Store rejects data written by v0.14.0 and does not migrate it. See the [0.15.1 source notes](release-notes-0.15.1.md) and [0.15.0 source notes](release-notes-0.15.0.md).
+`bm-sdk` 0.15.2 keeps the official bounded governance retry owner while adding `PostTurnGovernanceProviderProtocolV1::AnthropicMessages` (`/v1/messages`) bindings, in-process `recover` / `export_memory_space` / `import_memory_space` across `*-embedded-sdk` profiles, and `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes` verified archive persistence. A response body read failure or a complete but malformed model response enters retry; trusted input and configuration contract failures remain terminal. `PostTurnGovernanceJob` and `DeferredGovernanceJobSummary` expose fixed `PostTurnGovernanceFailureStage` and `PostTurnGovernanceFailureCode` (including `AnthropicContentMissing`) diagnostics without raw response text. The current Store rejects data written by v0.14.0 and does not migrate it. See the [0.15.2 source notes](release-notes-0.15.2.md), [0.15.1 source notes](release-notes-0.15.1.md), and [0.15.0 source notes](release-notes-0.15.0.md).
 
 ## 0.14.0 Visual Perception macOS SDK
 

@@ -24,6 +24,7 @@ const PENDING_FILE: &str = ".revision.pending";
 pub enum EntryGovernanceModelProtocol {
     OpenAiCompatible,
     OllamaNative,
+    AnthropicMessages,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +299,15 @@ impl EntryGovernanceModelStore {
                     "stream": false,
                     "think": false,
                     "options": {"num_predict": 8}
+                }),
+            ),
+            EntryGovernanceModelProtocol::AnthropicMessages => (
+                "messages",
+                json!({
+                    "model": binding.model,
+                    "messages": [{"role": "user", "content": "Reply with OK."}],
+                    "stream": false,
+                    "max_tokens": 8
                 }),
             ),
         };

@@ -36,7 +36,7 @@ impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
             plan.request_timeout_ms,
             plan.response_max_bytes,
         )?;
-        let bearer = match &plan.auth_mode {
+        let token = match &plan.auth_mode {
             EntryGovernanceModelAuthMode::CredentialEnv { credential_env } => {
                 let token = std::env::var(credential_env).map_err(|_| {
                     bm_sdk::Error::config(
@@ -44,13 +44,20 @@ impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
                         format!("credential environment variable is unset: {credential_env}"),
                     )
                 })?;
-                Some(format!("Bearer {token}"))
+                Some(token)
             }
             EntryGovernanceModelAuthMode::LocalUnauthenticated => None,
         };
+        let bearer;
         let mut headers = vec![("content-type", "application/json")];
-        if let Some(bearer) = bearer.as_deref() {
-            headers.push(("authorization", bearer));
+        if plan.protocol == EntryGovernanceModelProtocol::AnthropicMessages {
+            headers.push(("anthropic-version", "2023-06-01"));
+            if let Some(token) = token.as_deref() {
+                headers.push(("x-api-key", token));
+            }
+        } else if let Some(token) = token.as_deref() {
+            bearer = format!("Bearer {token}");
+            headers.push(("authorization", bearer.as_str()));
         }
         let (status, response) =
             bm_sdk::LlmHttpClient::do_post(&mut http, &plan.url, &headers, &plan.body)?;
@@ -72,6 +79,7 @@ impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
                 .get("message")
                 .and_then(|message| message.get("content"))
                 .and_then(serde_json::Value::as_str),
+            EntryGovernanceModelProtocol::AnthropicMessages => extract_anthropic_text(&value),
         };
         if content.is_none() {
             return Err(bm_sdk::Error::config(
@@ -83,7 +91,7 @@ impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
             status: "ready".to_string(),
             protocol: plan.protocol,
             model: plan.model.clone(),
-            credential_used: bearer.is_some(),
+            credential_used: token.is_some(),
             response_bytes: bytes.len(),
             duration_ms: started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
             reason: "model_protocol_probe_succeeded".to_string(),
@@ -310,20 +318,52 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
                     "options": {"num_predict": self.binding.max_output_tokens},
                 }),
             ),
+            EntryGovernanceModelProtocol::AnthropicMessages => {
+                let anthropic_messages = messages
+                    .iter()
+                    .map(|message| {
+                        serde_json::json!({
+                            "role": message.role.as_ref(),
+                            "content": message.content,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let mut payload = serde_json::json!({
+                    "model": self.binding.model,
+                    "messages": anthropic_messages,
+                    "stream": false,
+                    "max_tokens": self.binding.max_output_tokens,
+                });
+                if !system.trim().is_empty() {
+                    payload["system"] = serde_json::Value::String(system.to_string());
+                }
+                (
+                    format!("{}/messages", self.binding.endpoint.trim_end_matches('/')),
+                    payload,
+                )
+            }
         };
+        let token;
         let bearer;
         let mut headers = vec![("content-type", "application/json")];
+        if self.binding.protocol == EntryGovernanceModelProtocol::AnthropicMessages {
+            headers.push(("anthropic-version", "2023-06-01"));
+        }
         if let EntryGovernanceModelAuthMode::CredentialEnv { credential_env } =
             &self.binding.auth_mode
         {
-            let token = std::env::var(credential_env).map_err(|_| {
+            token = std::env::var(credential_env).map_err(|_| {
                 bm_sdk::Error::config(
                     "governance_model_credential",
                     "credential environment variable is unset",
                 )
             })?;
-            bearer = format!("Bearer {token}");
-            headers.push(("authorization", bearer.as_str()));
+            if self.binding.protocol == EntryGovernanceModelProtocol::AnthropicMessages {
+                headers.push(("x-api-key", token.as_str()));
+            } else {
+                bearer = format!("Bearer {token}");
+                headers.push(("authorization", bearer.as_str()));
+            }
         }
         let body = serde_json::to_vec(&body).map_err(|error| {
             bm_sdk::Error::config("governance_model_request", error.to_string())
@@ -390,6 +430,22 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
                 };
                 (content.to_string(), stop_reason)
             }
+            EntryGovernanceModelProtocol::AnthropicMessages => {
+                let content = extract_anthropic_text(&value).ok_or_else(|| {
+                    bm_sdk::Error::malformed_model_output(
+                        "governance_model_response",
+                        "anthropic_content_missing",
+                    )
+                })?;
+                let stop_reason = match value.get("stop_reason").and_then(serde_json::Value::as_str)
+                {
+                    Some("tool_use") => bm_sdk::StopReason::ToolUse,
+                    Some("max_tokens") => bm_sdk::StopReason::MaxTokens,
+                    Some("end_turn") | Some("stop_sequence") | None => bm_sdk::StopReason::EndTurn,
+                    Some(_) => bm_sdk::StopReason::Other,
+                };
+                (content.to_string(), stop_reason)
+            }
         };
         Ok(bm_sdk::LlmResponse {
             content,
@@ -397,4 +453,14 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
             tool_calls: None,
         })
     }
+}
+
+fn extract_anthropic_text(value: &serde_json::Value) -> Option<&str> {
+    value
+        .get("content")
+        .and_then(serde_json::Value::as_array)?
+        .iter()
+        .find(|block| block.get("type").and_then(serde_json::Value::as_str) == Some("text"))
+        .and_then(|block| block.get("text"))
+        .and_then(serde_json::Value::as_str)
 }

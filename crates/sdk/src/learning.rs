@@ -1248,6 +1248,7 @@ fn classify_model_output_code(reason_code: &str) -> PostTurnGovernanceFailureCod
         "openai_choices_missing" => R::OpenaiChoicesMissing,
         "openai_content_missing" => R::OpenaiContentMissing,
         "ollama_content_missing" => R::OllamaContentMissing,
+        "anthropic_content_missing" => R::AnthropicContentMissing,
         "output_too_large" => R::OutputTooLarge,
         "invalid_json_or_shape" => R::InvalidJsonOrShape,
         "invalid_semantic_shape" => R::InvalidSemanticShape,

@@ -509,6 +509,7 @@ pub enum PostTurnGovernanceFailureCode {
     OpenaiChoicesMissing,
     OpenaiContentMissing,
     OllamaContentMissing,
+    AnthropicContentMissing,
     OutputTooLarge,
     InvalidJsonOrShape,
     InvalidSemanticShape,
@@ -598,6 +599,7 @@ pub const MAX_POST_TURN_GOVERNANCE_BINDING_REVISIONS: usize = 256;
 pub enum PostTurnGovernanceProviderProtocolV1 {
     OpenAiCompatible,
     OllamaNative,
+    AnthropicMessages,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -722,6 +724,7 @@ impl PostTurnGovernanceBindingSnapshotV1 {
         payload.push(match self.protocol {
             PostTurnGovernanceProviderProtocolV1::OpenAiCompatible => 1,
             PostTurnGovernanceProviderProtocolV1::OllamaNative => 2,
+            PostTurnGovernanceProviderProtocolV1::AnthropicMessages => 3,
         });
         payload.extend_from_slice(&self.request_timeout_ms.to_be_bytes());
         payload.extend_from_slice(&self.max_input_tokens.to_be_bytes());

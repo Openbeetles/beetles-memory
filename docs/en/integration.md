@@ -1,6 +1,6 @@
 # Integration Guide
 
-This guide describes the 0.15.1 `bm-sdk` source contract: first-person subject projection, visual perception, governed visual memory, governed learning recovery, and embedded hardware SDK integration. `v0.15.1` is a release identity only after its Git tag has been verified. The current Store rejects data written by v0.14.0; there is no automatic migration.
+This guide describes the 0.15.2 `bm-sdk` source contract: first-person subject projection, visual perception, governed visual memory, governed learning recovery, and embedded hardware SDK integration. `v0.15.2` is a release identity only after its Git tag has been verified. The current Store rejects data written by v0.14.0; there is no automatic migration.
 
 The historical 0.11.2 long-term control contract described in [API changes](api.md#runtime-operations) uses material v6 and control revision v4. The 0.12.0 source retains those contracts while changing transcript turn input and Store schema. The historical v0.10.0 tag remains unchanged.
 
@@ -29,11 +29,11 @@ From this repository:
 bm-sdk = { path = "crates/sdk", features = ["profile-desktop-macos-embedded-sdk"] }
 ```
 
-Use the same source tag for every Beetle crate. Source release does not mean crates.io publication. Only after `v0.15.1` is published and verified by remote readback can an external SDK consumer use:
+Use the same source tag for every Beetle crate. Source release does not mean crates.io publication. Only after `v0.15.2` is published and verified by remote readback can an external SDK consumer use:
 
 ```toml
 [dependencies]
-bm-sdk = { version = "0.15.1", git = "https://github.com/Openbeetles/beetles-memory", tag = "v0.15.1", features = ["profile-desktop-macos-embedded-sdk"] }
+bm-sdk = { version = "0.15.2", git = "https://github.com/Openbeetles/beetles-memory", tag = "v0.15.2", features = ["profile-desktop-macos-embedded-sdk"] }
 ```
 
 Use exactly one profile feature for a build. Linux desktop, Linux device, and Linux server are distinct deployment targets; do not substitute one for another.

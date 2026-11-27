@@ -773,18 +773,35 @@ fn runtime_recover_budget_failure_leaves_owner_facet_and_events_unchanged() {
 }
 
 #[test]
-fn runtime_lifecycle_recover_respects_profile_capability() {
+fn runtime_lifecycle_recover_respects_profile_and_policy_capability() {
     let platform = empty_store_platform(ProfileId::EspEmbeddedSdk);
-    let runtime = test_runtime(platform, ProfileId::EspEmbeddedSdk);
+    let default_runtime = test_runtime(platform.clone(), ProfileId::EspEmbeddedSdk);
+    assert!(default_runtime.capabilities().lifecycle.recover.visible);
+    assert!(default_runtime
+        .recover(MemoryRecoverRequest {
+            trigger: RuntimeLifecycleTrigger::BootRecovery,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .is_ok());
 
-    let error = match runtime.recover(MemoryRecoverRequest {
+    let mut policy = bm_sdk::MemoryCapabilityPolicy::strict_profile();
+    policy.recover_enabled = false;
+    let disabled_runtime = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-main", "owner-default").expect("identity"))
+        .scope(MemoryScope::new("local", "chat-1").expect("scope"))
+        .store(platform)
+        .capability_policy(policy)
+        .build()
+        .expect("runtime");
+
+    let error = match disabled_runtime.recover(MemoryRecoverRequest {
         trigger: RuntimeLifecycleTrigger::BootRecovery,
         mode_input: RuntimeLifecycleModeInput::default(),
     }) {
-        Ok(_) => panic!("embedded SDK profile does not expose recover"),
+        Ok(_) => panic!("policy-disabled recover must fail closed"),
         Err(error) => error,
     };
 
     assert_eq!(error.stage(), "memory_runtime_operation");
-    assert!(!runtime.capabilities().lifecycle.recover.visible);
+    assert!(!disabled_runtime.capabilities().lifecycle.recover.visible);
 }

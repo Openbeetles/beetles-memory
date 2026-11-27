@@ -53,6 +53,7 @@ required_docs=(
   "docs/en/adapters.md"
   "docs/en/operator-guide.md"
   "docs/en/release-checklist.md"
+  "docs/en/release-notes-0.15.2.md"
   "docs/en/release-notes-0.15.1.md"
   "docs/en/release-notes-0.15.0.md"
   "docs/en/release-notes-0.14.0.md"
@@ -80,6 +81,7 @@ required_docs=(
   "docs/zh-CN/adapters.md"
   "docs/zh-CN/operator-guide.md"
   "docs/zh-CN/release-checklist.md"
+  "docs/zh-CN/release-notes-0.15.2.md"
   "docs/zh-CN/release-notes-0.15.1.md"
   "docs/zh-CN/release-notes-0.15.0.md"
   "docs/zh-CN/release-notes-0.14.0.md"
@@ -112,7 +114,7 @@ for doc in "${required_docs[@]}"; do
   fi
 done
 
-release_version="0.15.1"
+release_version="0.15.2"
 version_manifests=(
   "crates/core/Cargo.toml"
   "crates/store-contract-tests/Cargo.toml"
