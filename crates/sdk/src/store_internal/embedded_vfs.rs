@@ -12,8 +12,12 @@
 //! 4. Treats `NotFound` on lane `read_dir` as an empty directory, and attaches exact
 //!    `op(path)` context to every `Error::Io` without altering `bm_core::Error` variant shapes.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+#[cfg(not(target_os = "espidf"))]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
+#[cfg(not(target_os = "espidf"))]
+use std::io::Write;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use bm_core::{Error, Result};
@@ -165,19 +169,26 @@ pub(crate) fn write_vfs_file_durable(
     stage: &'static str,
 ) -> Result<()> {
     ensure_parent_vfs_dir(path, stage)?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)
-        .map_err(|e| io_path_err(stage, "open_write", path, e))?;
-    file.write_all(data)
-        .map_err(|e| io_path_err(stage, "write_all", path, e))?;
-    if fsync {
-        file.sync_all()
-            .map_err(|e| io_path_err(stage, "fsync", path, e))?;
+    #[cfg(target_os = "espidf")]
+    {
+        c_stdio_io::write_with_mode(path, data, b"wb\0", "fopen_wb", "fwrite", fsync, stage)
     }
-    Ok(())
+    #[cfg(not(target_os = "espidf"))]
+    {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(path)
+            .map_err(|e| io_path_err(stage, "open_write", path, e))?;
+        file.write_all(data)
+            .map_err(|e| io_path_err(stage, "write_all", path, e))?;
+        if fsync {
+            file.sync_all()
+                .map_err(|e| io_path_err(stage, "fsync", path, e))?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn append_vfs_file_durable(
@@ -187,16 +198,250 @@ pub(crate) fn append_vfs_file_durable(
     stage: &'static str,
 ) -> Result<()> {
     ensure_parent_vfs_dir(path, stage)?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|e| io_path_err(stage, "open_append", path, e))?;
-    file.write_all(data)
-        .map_err(|e| io_path_err(stage, "write_append", path, e))?;
-    if fsync {
-        file.sync_all()
-            .map_err(|e| io_path_err(stage, "fsync", path, e))?;
+    #[cfg(target_os = "espidf")]
+    {
+        c_stdio_io::write_with_mode(
+            path,
+            data,
+            b"ab\0",
+            "fopen_ab",
+            "fwrite_append",
+            fsync,
+            stage,
+        )
     }
-    Ok(())
+    #[cfg(not(target_os = "espidf"))]
+    {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| io_path_err(stage, "open_append", path, e))?;
+        file.write_all(data)
+            .map_err(|e| io_path_err(stage, "write_append", path, e))?;
+        if fsync {
+            file.sync_all()
+                .map_err(|e| io_path_err(stage, "fsync", path, e))?;
+        }
+        Ok(())
+    }
+}
+
+/// Standard C stdio (`fopen` `"wb"` / `"ab"`) write/append path for `target_os = "espidf"`.
+///
+/// ESP-IDF v6.x (Picolibc) defines `O_CREAT=0x0040`, `O_TRUNC=0x0200`, `O_APPEND=0x0400`, whereas
+/// Rust's `libc` for `espidf` hardcodes legacy Newlib values (`O_CREAT=0x0200`, `O_TRUNC=0x0400`,
+/// `O_APPEND=0x0008`), causing `std::fs::OpenOptions` to omit `O_CREAT` and mis-map `O_APPEND`.
+/// Calling ESP-IDF's own C `fopen("wb" / "ab")` resolves the exact C-library `O_*` flags natively.
+#[cfg(any(target_os = "espidf", test))]
+mod c_stdio_io {
+    use core::ffi::{c_char, c_int, c_void};
+    use std::ffi::CString;
+    use std::io;
+    use std::path::Path;
+
+    use bm_core::Result;
+
+    use super::io_path_err;
+
+    extern "C" {
+        fn fopen(pathname: *const c_char, mode: *const c_char) -> *mut c_void;
+        fn fwrite(ptr: *const c_void, size: usize, nmemb: usize, stream: *mut c_void) -> usize;
+        fn fflush(stream: *mut c_void) -> c_int;
+        fn fileno(stream: *mut c_void) -> c_int;
+        fn fsync(fd: c_int) -> c_int;
+        fn fclose(stream: *mut c_void) -> c_int;
+    }
+
+    struct CStreamGuard(*mut c_void);
+
+    impl Drop for CStreamGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = fclose(self.0);
+                }
+            }
+        }
+    }
+
+    fn path_to_cstring(path: &Path, op: &'static str, stage: &'static str) -> Result<CString> {
+        #[cfg(unix)]
+        let bytes = {
+            use std::os::unix::ffi::OsStrExt;
+            path.as_os_str().as_bytes()
+        };
+        #[cfg(not(unix))]
+        let bytes = path
+            .to_str()
+            .ok_or_else(|| {
+                io_path_err(
+                    stage,
+                    op,
+                    path,
+                    io::Error::new(io::ErrorKind::InvalidInput, "non-UTF8 VFS path"),
+                )
+            })?
+            .as_bytes();
+
+        CString::new(bytes).map_err(|_| {
+            io_path_err(
+                stage,
+                op,
+                path,
+                io::Error::new(io::ErrorKind::InvalidInput, "interior NUL in VFS path"),
+            )
+        })
+    }
+
+    pub(super) fn write_with_mode(
+        path: &Path,
+        data: &[u8],
+        mode: &[u8; 3],
+        open_op: &'static str,
+        write_op: &'static str,
+        sync: bool,
+        stage: &'static str,
+    ) -> Result<()> {
+        let c_path = path_to_cstring(path, open_op, stage)?;
+        let raw_fp = unsafe { fopen(c_path.as_ptr(), mode.as_ptr().cast::<c_char>()) };
+        if raw_fp.is_null() {
+            return Err(io_path_err(
+                stage,
+                open_op,
+                path,
+                io::Error::last_os_error(),
+            ));
+        }
+        let mut guard = CStreamGuard(raw_fp);
+
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let remaining = data.len() - offset;
+            let written = unsafe {
+                fwrite(
+                    data[offset..].as_ptr().cast::<c_void>(),
+                    1,
+                    remaining,
+                    guard.0,
+                )
+            };
+            if written == 0 {
+                return Err(io_path_err(
+                    stage,
+                    write_op,
+                    path,
+                    io::Error::last_os_error(),
+                ));
+            }
+            offset += written;
+        }
+
+        if unsafe { fflush(guard.0) } != 0 {
+            return Err(io_path_err(
+                stage,
+                "fflush",
+                path,
+                io::Error::last_os_error(),
+            ));
+        }
+
+        if sync {
+            let fd = unsafe { fileno(guard.0) };
+            if fd < 0 {
+                return Err(io_path_err(
+                    stage,
+                    "fileno",
+                    path,
+                    io::Error::last_os_error(),
+                ));
+            }
+            if unsafe { fsync(fd) } != 0 {
+                return Err(io_path_err(
+                    stage,
+                    "fsync",
+                    path,
+                    io::Error::last_os_error(),
+                ));
+            }
+        }
+
+        let fp = core::mem::replace(&mut guard.0, core::ptr::null_mut());
+        if unsafe { fclose(fp) } != 0 {
+            return Err(io_path_err(
+                stage,
+                "fclose",
+                path,
+                io::Error::last_os_error(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c_stdio_wb_and_ab_roundtrip_truncate_append_and_report_open_errors() {
+        let dir = std::env::temp_dir().join(format!(
+            "bm-c-stdio-vfs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mf.t");
+
+        c_stdio_io::write_with_mode(
+            &file,
+            b"initial-long-payload",
+            b"wb\0",
+            "fopen_wb",
+            "fwrite",
+            true,
+            "test",
+        )
+        .unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"initial-long-payload");
+
+        // Overwrite with shorter payload must truncate cleanly via `"wb"`.
+        c_stdio_io::write_with_mode(&file, b"short", b"wb\0", "fopen_wb", "fwrite", true, "test")
+            .unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"short");
+
+        // Append via `"ab"` must preserve prefix and append suffix.
+        c_stdio_io::write_with_mode(
+            &file,
+            b"-tail",
+            b"ab\0",
+            "fopen_ab",
+            "fwrite_append",
+            true,
+            "test",
+        )
+        .unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"short-tail");
+
+        // Directory collision must report `fopen_wb(<path>)` with stage preserved.
+        let collide = dir.join("dir_collide");
+        fs::create_dir(&collide).unwrap();
+        let err = c_stdio_io::write_with_mode(
+            &collide,
+            b"x",
+            b"wb\0",
+            "fopen_wb",
+            "fwrite",
+            true,
+            "embedded_store_manifest",
+        )
+        .unwrap_err();
+        assert_eq!(err.stage(), "embedded_store_manifest");
+        assert!(err.to_string().contains("fopen_wb("));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
