@@ -11,6 +11,7 @@ pub mod skills;
 
 pub mod agent;
 pub mod budget;
+pub mod compact_runtime;
 mod constants;
 pub mod error;
 pub mod feature_gate;

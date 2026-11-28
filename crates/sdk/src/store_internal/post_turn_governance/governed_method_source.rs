@@ -3,6 +3,8 @@
 use super::super::procedural_feedback::source_dependents;
 use super::super::schema::*;
 use super::super::{GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE, GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE};
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
 use bm_core::memory::*;
 use bm_core::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,7 +43,7 @@ impl<F: FnMut(&str, &str) -> Result<serde_json::Value>> SourceRead<'_, F> {
                 value
             }
         };
-        serde_json::from_value(value)
+        bm_core::compact_runtime::json::from_value(value)
             .map(Some)
             .map_err(|_| invalid())
     }
@@ -182,7 +184,7 @@ fn long_term_source<F: FnMut(&str, &str) -> Result<serde_json::Value>>(
                 || head.terminal_transition_ref.as_ref() == Some(&value.owner_revision_ref())
         })
         .map(LongTermMemoryVersionMaterial::owner_revision_ref)
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     let bindings = scope
         .transition_bindings
         .iter()

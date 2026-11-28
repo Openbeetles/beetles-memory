@@ -1,6 +1,8 @@
 //! Board-to-relationship constitutional contract.
 //! 板级主体宪制到关系覆盖层的正式执行合同。
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::Result;
 use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
@@ -909,6 +911,12 @@ pub(crate) fn render_relationship_constitution_subject_constraints(
             clauses.push(format!("{prefix}{}", render_subject_floor(floor)));
         }
     }
+    if !constitution.inherited_priority_constitution.is_empty() {
+        clauses.push(format!(
+            "I keep these constitutional priorities in order: {}.",
+            constitution.inherited_priority_constitution.join(" > ")
+        ));
+    }
     if constitution.must_realign {
         clauses.push("I need to return to our established boundaries.".to_string());
     }
@@ -1074,7 +1082,7 @@ pub fn audit_relationship_constitution(
         audit.drift_flags.push("erosion_risk_elevated".to_string());
         audit.drift_score = audit.drift_score.saturating_add(6);
     }
-    audit.drift_flags.sort();
+    audit.drift_flags.compact_sort();
     audit.drift_flags.dedup();
     audit.drift_score = audit.drift_score.min(100);
     audit
@@ -1617,6 +1625,9 @@ mod tests {
     #[test]
     fn subject_constraints_keep_every_floor_or_fail_closed() {
         let constitution = RelationshipConstitution {
+            scope_id: "space-a".to_string(),
+            channel: "sdk.direct".to_string(),
+            chat_id: "chat-1".to_string(),
             truth_floor: "Say only what I can ground.".to_string(),
             boundary_floor: "Do not quote private memories.".to_string(),
             self_preservation_floor: "noprivateraw; noidentitymutation".to_string(),

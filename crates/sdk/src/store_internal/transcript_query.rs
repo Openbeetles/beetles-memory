@@ -396,6 +396,7 @@ pub(crate) struct TranscriptMessageSearchManifestV1 {
 }
 
 impl TranscriptMessageSearchManifestV1 {
+    #[cfg_attr(feature = "target-esp", allow(dead_code))]
     pub(crate) fn validate(&self) -> Result<()> {
         if self.locator.turn_id.is_empty()
             || self.locator.message_id.as_deref().is_none_or(str::is_empty)
@@ -567,7 +568,7 @@ pub(crate) fn encode_cursor(
             "cursor claims do not match the active signing authority",
         ));
     }
-    let payload = serde_json::to_vec(claims).map_err(|error| {
+    let payload = bm_core::compact_runtime::json::to_vec(claims).map_err(|error| {
         Error::config("conversation_transcript_query_cursor", error.to_string())
     })?;
     bm_core::memory::TranscriptQueryCursor::try_from_encoded(format!(
@@ -599,9 +600,10 @@ pub(crate) fn decode_cursor(
     })?;
     let payload = hex_decode(payload_hex)?;
     let claims =
-        serde_json::from_slice::<TranscriptQueryCursorClaimsV1>(&payload).map_err(|error| {
-            Error::config("conversation_transcript_query_cursor", error.to_string())
-        })?;
+        bm_core::compact_runtime::json::from_slice::<TranscriptQueryCursorClaimsV1>(&payload)
+            .map_err(|error| {
+                Error::config("conversation_transcript_query_cursor", error.to_string())
+            })?;
     let key = if claims.key_id == keyring.current.key_id {
         &keyring.current
     } else {

@@ -1,6 +1,8 @@
 //! Deterministic recall-contract benchmark and ground-truth evaluation.
 //! 统一 recall 合同基准：用稳定 ground truth 验证 recall@k / precision@k / MRR / nDCG。
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use std::collections::HashSet;
 
 use super::{RecallPlane, RecallSelectionReport};
@@ -232,7 +234,7 @@ mod tests {
                 .keys()
                 .cloned()
                 .collect::<Vec<_>>();
-            names.sort_by(|a, b| b.cmp(a));
+            names.compact_sort_by(|a, b| b.cmp(a));
             names.truncate(recent_n);
             Ok(names)
         }

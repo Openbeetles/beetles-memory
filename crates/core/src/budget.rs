@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::feature_gate::{ProfileId, RoleFeature, TargetFeature};
 use crate::memory::{
     MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS, MAX_GOVERNED_EVIDENCE_DOCUMENT_BODY_BYTES,
@@ -474,7 +476,7 @@ pub struct RuntimeBudgetAuthority {
 #[derive(Debug)]
 struct RuntimeBudgetAuthorityState {
     resource_cache: RuntimeResourceSnapshotCache,
-    report: RuntimeBudgetReport,
+    report: Box<RuntimeBudgetReport>,
 }
 
 #[derive(Clone, Debug)]
@@ -656,7 +658,7 @@ impl RuntimeBudgetAuthority {
         {
             let state = self.state.read().unwrap_or_else(|error| error.into_inner());
             if !state.resource_cache.requires_refresh(now_secs) {
-                return state.report.clone();
+                return (*state.report).clone();
             }
         }
 
@@ -667,7 +669,7 @@ impl RuntimeBudgetAuthority {
         {
             let state = self.state.read().unwrap_or_else(|error| error.into_inner());
             if !state.resource_cache.requires_refresh(now_secs) {
-                return state.report.clone();
+                return (*state.report).clone();
             }
         }
 
@@ -692,17 +694,24 @@ impl RuntimeBudgetAuthority {
                 )
                 .with_unavailable_detail(format!("automatic_refresh_failed:{error}"))
             });
-        let report = self.compile_report(snapshot.clone());
+        let report = self.compile_report_boxed(snapshot.clone());
+        let out = (*report).clone();
         let mut state = self
             .state
             .write()
             .unwrap_or_else(|error| error.into_inner());
         state.resource_cache.replace(snapshot);
-        state.report = report.clone();
-        report
+        state.report = report;
+        out
     }
 
     pub fn current_snapshot(&self, now_secs: u64) -> RuntimeResourceSnapshot {
+        {
+            let state = self.state.read().unwrap_or_else(|error| error.into_inner());
+            if !state.resource_cache.requires_refresh(now_secs) {
+                return state.report.resource_snapshot.clone();
+            }
+        }
         self.current_report(now_secs).resource_snapshot
     }
 
@@ -727,17 +736,19 @@ impl RuntimeBudgetAuthority {
             &snapshot,
             now_secs,
         )?;
-        let report = self.compile_report(snapshot.clone());
+        let report = self.compile_report_boxed(snapshot.clone());
+        let out = (*report).clone();
         let mut state = self
             .state
             .write()
             .unwrap_or_else(|error| error.into_inner());
         state.resource_cache.replace(snapshot);
-        state.report = report.clone();
-        Ok(report)
+        state.report = report;
+        Ok(out)
     }
 
-    fn compile_report(&self, snapshot: RuntimeResourceSnapshot) -> RuntimeBudgetReport {
+    #[inline(never)]
+    fn compile_report_boxed(&self, snapshot: RuntimeResourceSnapshot) -> Box<RuntimeBudgetReport> {
         compile_authority_report(
             self.profile,
             &self.static_platform_manifest,
@@ -881,7 +892,8 @@ impl RuntimeBudgetReport {
     }
 }
 
-pub fn compile_runtime_budget(input: RuntimeBudgetInput) -> RuntimeBudgetReport {
+#[inline(never)]
+fn compile_runtime_budget_inner_boxed(input: Box<RuntimeBudgetInput>) -> Box<RuntimeBudgetReport> {
     let ceiling = profile_budget_ceiling(input.profile);
     let mut limited_by = Vec::new();
     let mut unavailable_reasons = Vec::new();
@@ -1332,7 +1344,7 @@ pub fn compile_runtime_budget(input: RuntimeBudgetInput) -> RuntimeBudgetReport 
     };
     let evidence_document_budget =
         compile_evidence_document_budget(memory_core_budget, runtime_job_budget, store_budget);
-    finalize_runtime_budget_report_id(RuntimeBudgetReport {
+    let mut report = Box::new(RuntimeBudgetReport {
         report_id: String::new(),
         profile: input.profile,
         deployment_target: input.profile.target(),
@@ -1357,9 +1369,32 @@ pub fn compile_runtime_budget(input: RuntimeBudgetInput) -> RuntimeBudgetReport 
         transcript_governance_budget,
         limited_by,
         unavailable_reasons,
-    })
+    });
+    finalize_runtime_budget_report_id_in_place(&mut report);
+    report
 }
 
+pub fn compile_runtime_budget(input: RuntimeBudgetInput) -> RuntimeBudgetReport {
+    *compile_runtime_budget_inner_boxed(Box::new(input))
+}
+
+#[inline(never)]
+fn compile_runtime_budget_boxed(
+    profile: ProfileId,
+    static_platform_manifest: &StaticPlatformManifest,
+    provider_model_context_limit: Option<&ProviderModelContextLimit>,
+    resource_snapshot: RuntimeResourceSnapshot,
+) -> Box<RuntimeBudgetReport> {
+    let input = Box::new(RuntimeBudgetInput {
+        profile,
+        resource_snapshot,
+        static_platform_manifest: static_platform_manifest.clone(),
+        provider_model_context_limit: provider_model_context_limit.cloned(),
+    });
+    compile_runtime_budget_inner_boxed(input)
+}
+
+#[inline(never)]
 fn compile_authority_report(
     profile: ProfileId,
     static_platform_manifest: &StaticPlatformManifest,
@@ -1367,26 +1402,28 @@ fn compile_authority_report(
     compile_mode: &RuntimeBudgetCompileMode,
     resource_snapshot: RuntimeResourceSnapshot,
     admission_store_ceiling: Option<StoreRuntimeBudget>,
-) -> RuntimeBudgetReport {
-    let report = compile_runtime_budget(RuntimeBudgetInput {
+) -> Box<RuntimeBudgetReport> {
+    let mut report = compile_runtime_budget_boxed(
         profile,
+        static_platform_manifest,
+        provider_model_context_limit,
         resource_snapshot,
-        static_platform_manifest: static_platform_manifest.clone(),
-        provider_model_context_limit: provider_model_context_limit.cloned(),
-    });
-    let report = match compile_mode {
-        RuntimeBudgetCompileMode::Production => report,
+    );
+    match compile_mode {
+        RuntimeBudgetCompileMode::Production => {}
         #[cfg(feature = "nonproduction-replay-harness")]
         RuntimeBudgetCompileMode::Nonproduction(limits) => {
-            apply_nonproduction_runtime_budget_limits(report, limits)
+            *report = apply_nonproduction_runtime_budget_limits(*report, limits);
         }
-    };
-    match admission_store_ceiling {
-        Some(ceiling) => {
-            apply_store_budget_ceiling(report, ceiling, "runtime_store_admission_ceiling")
-        }
-        None => report,
     }
+    if let Some(ceiling) = admission_store_ceiling {
+        apply_store_budget_ceiling_in_place(
+            &mut report,
+            ceiling,
+            "runtime_store_admission_ceiling",
+        );
+    }
+    report
 }
 
 fn validate_authority_configuration(
@@ -1673,20 +1710,30 @@ fn host_storage_observation_for_medium(
     }
 }
 
+#[inline(never)]
+fn apply_store_budget_ceiling_in_place(
+    report: &mut RuntimeBudgetReport,
+    ceiling: StoreRuntimeBudget,
+    limited_by: &'static str,
+) {
+    let constrained = min_store_budget(report.store_budget, ceiling);
+    if constrained != report.store_budget {
+        report.store_budget = constrained;
+        report.limited_by.push(limited_by.to_string());
+        recompile_store_derived_budgets(report);
+        report.limited_by.compact_sort();
+        report.limited_by.dedup();
+        finalize_runtime_budget_report_id_in_place(report);
+    }
+}
+
+#[cfg(feature = "nonproduction-replay-harness")]
 fn apply_store_budget_ceiling(
     mut report: RuntimeBudgetReport,
     ceiling: StoreRuntimeBudget,
     limited_by: &'static str,
 ) -> RuntimeBudgetReport {
-    let constrained = min_store_budget(report.store_budget, ceiling);
-    if constrained != report.store_budget {
-        report.store_budget = constrained;
-        report.limited_by.push(limited_by.to_string());
-        recompile_store_derived_budgets(&mut report);
-        report.limited_by.sort();
-        report.limited_by.dedup();
-        return finalize_runtime_budget_report_id(report);
-    }
+    apply_store_budget_ceiling_in_place(&mut report, ceiling, limited_by);
     report
 }
 
@@ -1783,7 +1830,7 @@ fn apply_nonproduction_runtime_budget_limits(
         }
     }
     recompile_store_derived_budgets(&mut report);
-    report.limited_by.sort();
+    report.limited_by.compact_sort();
     report.limited_by.dedup();
     finalize_runtime_budget_report_id(report)
 }
@@ -1917,1161 +1964,51 @@ fn validate_graph_expansion_budget(budget: GraphExpansionRuntimeBudget) -> Resul
     Ok(())
 }
 
-#[cfg(feature = "nonproduction-replay-harness")]
-fn validate_facet_recall_budget(budget: FacetRecallRuntimeBudget) -> Result<()> {
-    if budget.max_query_facets == 0
-        || budget.max_facet_index_docs_read == 0
-        || budget.max_facet_anchor_candidates == 0
-        || budget.max_facet_expanded_candidates == 0
-    {
-        return Err(nonproduction_limits_error(
-            "facet_recall_budget_has_zero_field",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(feature = "nonproduction-replay-harness")]
-fn validate_recall_delivery_budget(budget: RecallDeliveryRuntimeBudget) -> Result<()> {
-    if budget.max_selected_candidates == 0
-        || budget.max_rendered_capsules == 0
-        || budget.max_capsule_chars == 0
-        || budget.max_loss_ledger_entries == 0
-    {
-        return Err(nonproduction_limits_error(
-            "recall_delivery_budget_has_zero_field",
-        ));
-    }
-    if budget.max_rendered_capsules > budget.max_selected_candidates {
-        return Err(nonproduction_limits_error(
-            "rendered_capsules_exceed_selected_candidates",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(feature = "nonproduction-replay-harness")]
-fn validate_transcript_governance_budget(budget: TranscriptGovernanceBudget) -> Result<()> {
-    if budget.transcript_page_size == 0
-        || budget.host_refs_per_turn == 0
-        || budget.max_attrs_per_turn == 0
-        || budget.max_attrs_per_message == 0
-        || budget.redaction_items_per_page == 0
-        || budget.derived_refs_per_report == 0
-        || budget.repair_issues_per_report == 0
-    {
-        return Err(nonproduction_limits_error(
-            "transcript_governance_budget_has_zero_field",
-        ));
-    }
-    if budget.max_attrs_per_message > budget.max_attrs_per_turn {
-        return Err(nonproduction_limits_error(
-            "message_attrs_exceed_turn_attrs",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(feature = "nonproduction-replay-harness")]
-fn validate_store_budget(budget: StoreRuntimeBudget, stage: &'static str) -> Result<()> {
-    if budget.metric_source_max_items == 0
-        || budget.event_log_max_items == 0
-        || budget.kv_max_entries == 0
-        || budget.blob_max_bytes == 0
-        || budget.snapshot_max_bytes < 2
-        || budget.logical_namespace_max_bytes == 0
-        || budget.logical_key_max_bytes == 0
-        || budget.event_record_key_max_bytes == 0
-        || budget.export_max_bytes == 0
-        || budget.import_max_bytes == 0
-    {
-        return Err(Error::config(
-            stage,
-            "store_budget_has_zero_or_invalid_field",
-        ));
-    }
-    if budget.logical_key_max_bytes < budget.logical_namespace_max_bytes
-        || budget.event_record_key_max_bytes < budget.logical_namespace_max_bytes
-    {
-        return Err(Error::config(
-            stage,
-            "store_key_budget_is_smaller_than_namespace_budget",
-        ));
-    }
-    if budget.kv_max_entries < EVIDENCE_DOCUMENT_KV_ENTRY_ENVELOPE_PER_DOCUMENT {
-        return Err(Error::config(
-            stage,
-            "store_kv_budget_cannot_hold_evidence_document_envelope",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(feature = "nonproduction-replay-harness")]
-fn nonproduction_limits_error(reason: &'static str) -> Error {
-    Error::config("runtime_budget_nonproduction_limits", reason)
-}
-
-#[cfg(feature = "nonproduction-replay-harness")]
-fn store_budget_is_at_least(candidate: StoreRuntimeBudget, floor: StoreRuntimeBudget) -> bool {
-    candidate.metric_source_max_items >= floor.metric_source_max_items
-        && candidate.event_log_max_items >= floor.event_log_max_items
-        && candidate.kv_max_entries >= floor.kv_max_entries
-        && candidate.blob_max_bytes >= floor.blob_max_bytes
-        && candidate.snapshot_max_bytes >= floor.snapshot_max_bytes
-        && candidate.logical_namespace_max_bytes >= floor.logical_namespace_max_bytes
-        && candidate.logical_key_max_bytes >= floor.logical_key_max_bytes
-        && candidate.event_record_key_max_bytes >= floor.event_record_key_max_bytes
-        && candidate.export_max_bytes >= floor.export_max_bytes
-        && candidate.import_max_bytes >= floor.import_max_bytes
-}
-
-fn compile_evidence_document_budget(
-    memory_core_budget: MemoryCoreBudget,
-    runtime_job_budget: RuntimeJobBudget,
-    store_budget: StoreRuntimeBudget,
-) -> EvidenceDocumentRuntimeBudget {
-    let max_total_bytes_per_transaction = store_budget.snapshot_max_bytes / 2;
-    let max_document_bytes =
-        max_total_bytes_per_transaction.min(MAX_GOVERNED_EVIDENCE_DOCUMENT_BYTES);
-    let max_document_body_bytes = max_document_bytes.min(MAX_GOVERNED_EVIDENCE_DOCUMENT_BODY_BYTES);
-    let max_documents_per_transaction = runtime_job_budget
-        .maintenance_batch_max_items
-        .min(store_budget.event_log_max_items)
-        .min(store_budget.kv_max_entries / EVIDENCE_DOCUMENT_KV_ENTRY_ENVELOPE_PER_DOCUMENT)
-        .max(1);
-    EvidenceDocumentRuntimeBudget {
-        max_document_bytes,
-        max_document_body_bytes,
-        max_chunk_bytes: max_document_body_bytes.min(MAX_GOVERNED_EVIDENCE_DOCUMENT_CHUNK_BYTES),
-        max_chunks_per_document: memory_core_budget
-            .recall_working_set_max_items
-            .min(MAX_GOVERNED_EVIDENCE_DOCUMENT_CHUNKS),
-        max_documents_per_transaction,
-        // Exact post-write closure verifies one admitted transaction through one
-        // immutable snapshot. Facet expansion keeps its own independent budget.
-        max_documents_per_read: max_documents_per_transaction,
-        max_total_bytes_per_transaction,
-    }
-}
-
-fn finalize_runtime_budget_report_id(mut report: RuntimeBudgetReport) -> RuntimeBudgetReport {
-    report.report_id.clear();
-    let payload = serde_json::to_vec(&report)
-        .expect("RuntimeBudgetReport serialization is a compiler invariant");
-    let mut hasher = Sha256::new();
-    hasher.update(b"beetle-memory:runtime-budget-report:v2");
-    hasher.update((payload.len() as u64).to_le_bytes());
-    hasher.update(payload);
-    report.report_id = format!("rtb-v2-{:x}", hasher.finalize());
-    report
-}
-
-fn scale_usize(value: usize, percent: u32) -> usize {
-    value.saturating_mul(percent as usize) / 100
-}
-
-fn pressure_scale(pressure: PressureLevel) -> u32 {
-    match pressure {
-        PressureLevel::Normal => 100,
-        PressureLevel::Cautious => 60,
-        PressureLevel::Critical => 35,
-    }
-}
-
-fn memory_scale(snapshot: &RuntimeResourceSnapshot, manifest: &StaticPlatformManifest) -> u32 {
-    if manifest.deployment_target == TargetFeature::Esp && snapshot.memory_available_bytes.is_none()
-    {
-        let Some(internal_free) = snapshot.internal_heap_free_bytes else {
-            return 50;
-        };
-        if let Some(psram_free) = snapshot.psram_free_bytes {
-            if internal_free < 96 * 1024 || psram_free <= manifest.memory_floor_bytes {
-                return 50;
-            }
-            if psram_free <= manifest.memory_floor_bytes.saturating_mul(2) {
-                return 75;
-            }
-            return 100;
-        }
-        return if internal_free <= 128 * 1024 { 25 } else { 35 };
-    }
-    let Some(available) = snapshot
-        .memory_available_bytes
-        .or(snapshot.psram_free_bytes)
-        .or(snapshot.internal_heap_free_bytes)
-    else {
-        return 50;
-    };
-    if available <= manifest.memory_floor_bytes {
-        return 50;
-    }
-    if available <= manifest.memory_floor_bytes.saturating_mul(2) {
-        return 75;
-    }
-    100
-}
-
-fn storage_scale(snapshot: &RuntimeResourceSnapshot, manifest: &StaticPlatformManifest) -> u32 {
-    let Some(available) = snapshot.storage_available_bytes else {
-        return 60;
-    };
-    if available <= manifest.storage_floor_bytes {
-        return 50;
-    }
-    if available <= manifest.storage_floor_bytes.saturating_mul(2) {
-        return 75;
-    }
-    100
-}
-
-#[derive(Clone, Copy)]
-struct ProfileBudgetCeiling {
-    memory_floor_bytes: u64,
-    storage_floor_bytes: u64,
-    memory_core_budget: MemoryCoreBudget,
-    graph_expansion_budget: GraphExpansionRuntimeBudget,
-    facet_recall_budget: FacetRecallRuntimeBudget,
-    recall_delivery_budget: RecallDeliveryRuntimeBudget,
-    governed_state_budget: GovernedStateRuntimeBudget,
-    store_budget: StoreRuntimeBudget,
-    adapter_budget: AdapterRuntimeBudget,
-    projection_source_budget: ProjectionSourceBudget,
-    projection_render_budget: ProjectionRenderBudget,
-    maintenance_budget: MaintenanceBudget,
-    runtime_job_budget: RuntimeJobBudget,
-    llm_gateway_budget: LlmGatewayBudget,
-    transcript_governance_budget: TranscriptGovernanceBudget,
-    p0_min_records: usize,
-    p0_min_recall_items: usize,
-    p0_min_events: usize,
-    p0_min_blob_bytes: usize,
-    p0_min_snapshot_bytes: usize,
-    p0_min_http_body_bytes: usize,
-    p0_min_wss_frame_bytes: usize,
-    p0_min_projection_source_chars: usize,
-    p0_min_projection_render_chars: usize,
-    p0_min_maintenance_chars: usize,
-    p0_min_maintenance_bytes: usize,
-}
-
-const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetCeiling {
-    match profile {
-        ProfileId::EspEmbeddedSdk => profile_budget(ProfileBudgetSpec {
-            memory_floor_bytes: 2 * MB,
-            storage_floor_bytes: 4 * MB,
-            records: 512,
-            retained_long_term_revisions_per_owner: 4,
-            retained_runtime_skill_owners_per_scope: 16,
-            runtime_skill_lineage_depth: 4,
-            events: 256,
-            metric_source_max_items: 1,
-            blob_max_bytes: 1024 * 1024,
-            snapshot_max_bytes: 256 * 1024,
-            http_body_max_bytes: 8 * 1024,
-            llm_response_max_bytes: 64 * 1024,
-            source_chars: 1024,
-            render_chars: 2048,
-            maintenance_chars: 1024,
-            runtime_cache_max_runtimes: 8,
-            wss_subscriptions: 4,
-            graph_max_hops: 1,
-            graph_default_recall_multi_hop_allowed: false,
-            graph_eval_recall_multi_hop_allowed: false,
-        }),
-        ProfileId::EspStandaloneMemory => profile_budget(ProfileBudgetSpec {
-            memory_floor_bytes: 4 * MB,
-            storage_floor_bytes: 8 * MB,
-            records: 4096,
-            retained_long_term_revisions_per_owner: 4,
-            retained_runtime_skill_owners_per_scope: 64,
-            runtime_skill_lineage_depth: 4,
-            events: 2048,
-            metric_source_max_items: 1,
-            blob_max_bytes: 4 * 1024 * 1024,
-            snapshot_max_bytes: 1024 * 1024,
-            http_body_max_bytes: 16 * 1024,
-            llm_response_max_bytes: 256 * 1024,
-            source_chars: 2048,
-            render_chars: 4096,
-            maintenance_chars: 2048,
-            runtime_cache_max_runtimes: 16,
-            wss_subscriptions: 8,
-            graph_max_hops: 1,
-            graph_default_recall_multi_hop_allowed: false,
-            graph_eval_recall_multi_hop_allowed: false,
-        }),
-        ProfileId::LinuxDeviceEmbeddedSdk => profile_budget(ProfileBudgetSpec {
-            memory_floor_bytes: 256 * MB,
-            storage_floor_bytes: 128 * MB,
-            records: 4096,
-            retained_long_term_revisions_per_owner: 8,
-            retained_runtime_skill_owners_per_scope: 128,
-            runtime_skill_lineage_depth: 8,
-            events: 2048,
-            metric_source_max_items: 2,
-            blob_max_bytes: 8 * 1024 * 1024,
-            snapshot_max_bytes: 2 * 1024 * 1024,
-            http_body_max_bytes: 32 * 1024,
-            llm_response_max_bytes: 512 * 1024,
-            source_chars: 4096,
-            render_chars: 8192,
-            maintenance_chars: 4096,
-            runtime_cache_max_runtimes: 16,
-            wss_subscriptions: 8,
-            graph_max_hops: 1,
-            graph_default_recall_multi_hop_allowed: false,
-            graph_eval_recall_multi_hop_allowed: false,
-        }),
-        ProfileId::LinuxDeviceStandaloneMemory => profile_budget(ProfileBudgetSpec {
-            memory_floor_bytes: 512 * MB,
-            storage_floor_bytes: 256 * MB,
-            records: 12_000,
-            retained_long_term_revisions_per_owner: 8,
-            retained_runtime_skill_owners_per_scope: 256,
-            runtime_skill_lineage_depth: 8,
-            events: 4096,
-            metric_source_max_items: 2,
-            blob_max_bytes: 16 * 1024 * 1024,
-            snapshot_max_bytes: 4 * 1024 * 1024,
-            http_body_max_bytes: 64 * 1024,
-            llm_response_max_bytes: 1024 * 1024,
-            source_chars: 4096,
-            render_chars: 8192,
-            maintenance_chars: 4096,
-            runtime_cache_max_runtimes: 32,
-            wss_subscriptions: 16,
-            graph_max_hops: 1,
-            graph_default_recall_multi_hop_allowed: false,
-            graph_eval_recall_multi_hop_allowed: false,
-        }),
-        ProfileId::DesktopMacosEmbeddedSdk
-        | ProfileId::DesktopLinuxEmbeddedSdk
-        | ProfileId::DesktopWindowsEmbeddedSdk => profile_budget(ProfileBudgetSpec {
-            memory_floor_bytes: 512 * MB,
-            storage_floor_bytes: 256 * MB,
-            records: 4096,
-            retained_long_term_revisions_per_owner: 8,
-            retained_runtime_skill_owners_per_scope: 128,
-            runtime_skill_lineage_depth: 8,
-            events: 8192,
-            metric_source_max_items: 2,
-            blob_max_bytes: 8 * 1024 * 1024,
-            snapshot_max_bytes: 2 * 1024 * 1024,
-            http_body_max_bytes: 32 * 1024,
-            llm_response_max_bytes: 512 * 1024,
-            source_chars: 2048,
-            render_chars: 4096,
-            maintenance_chars: 2048,
-            runtime_cache_max_runtimes: 16,
-            wss_subscriptions: 8,
-            graph_max_hops: 1,
-            graph_default_recall_multi_hop_allowed: false,
-            graph_eval_recall_multi_hop_allowed: false,
-        }),
-        ProfileId::DesktopMacosStandaloneMemory => profile_budget(ProfileBudgetSpec {
-            memory_floor_bytes: 1024 * MB,
-            storage_floor_bytes: 512 * MB,
-            records: 20_000,
-            retained_long_term_revisions_per_owner: 16,
-            retained_runtime_skill_owners_per_scope: 512,
-            runtime_skill_lineage_depth: 16,
-            events: 8192,
-            metric_source_max_items: 2,
-            blob_max_bytes: 32 * 1024 * 1024,
-            snapshot_max_bytes: 8 * 1024 * 1024,
-            http_body_max_bytes: 96 * 1024,
-            llm_response_max_bytes: 2 * 1024 * 1024,
-            source_chars: 8192,
-            render_chars: 12_288,
-            maintenance_chars: 8192,
-            runtime_cache_max_runtimes: 64,
-            wss_subscriptions: 32,
-            graph_max_hops: 1,
-            graph_default_recall_multi_hop_allowed: false,
-            graph_eval_recall_multi_hop_allowed: false,
-        }),
-        ProfileId::ServerLinuxMemoryGateway => profile_budget(ProfileBudgetSpec {
-            memory_floor_bytes: 1024 * MB,
-            storage_floor_bytes: 1024 * MB,
-            records: 40_000,
-            retained_long_term_revisions_per_owner: 32,
-            retained_runtime_skill_owners_per_scope: 1024,
-            runtime_skill_lineage_depth: 32,
-            events: 16_384,
-            metric_source_max_items: 2,
-            blob_max_bytes: 64 * 1024 * 1024,
-            snapshot_max_bytes: 16 * 1024 * 1024,
-            http_body_max_bytes: 128 * 1024,
-            llm_response_max_bytes: 8 * 1024 * 1024,
-            source_chars: 8192,
-            render_chars: 16_384,
-            maintenance_chars: 8192,
-            runtime_cache_max_runtimes: 128,
-            wss_subscriptions: 64,
-            graph_max_hops: 2,
-            graph_default_recall_multi_hop_allowed: true,
-            graph_eval_recall_multi_hop_allowed: true,
-        }),
-        ProfileId::DesktopMacosDevFull
-        | ProfileId::DesktopWindowsDevFull
-        | ProfileId::ServerLinuxDevFull => profile_budget(ProfileBudgetSpec {
-            memory_floor_bytes: 2048 * MB,
-            storage_floor_bytes: 2048 * MB,
-            records: 80_000,
-            retained_long_term_revisions_per_owner: 32,
-            retained_runtime_skill_owners_per_scope: 2048,
-            runtime_skill_lineage_depth: 32,
-            events: 32_768,
-            metric_source_max_items: 2,
-            blob_max_bytes: 128 * 1024 * 1024,
-            snapshot_max_bytes: 32 * 1024 * 1024,
-            http_body_max_bytes: 256 * 1024,
-            llm_response_max_bytes: 16 * 1024 * 1024,
-            source_chars: 16_384,
-            render_chars: 32_768,
-            maintenance_chars: 16_384,
-            runtime_cache_max_runtimes: 256,
-            wss_subscriptions: 128,
-            graph_max_hops: 2,
-            graph_default_recall_multi_hop_allowed: true,
-            graph_eval_recall_multi_hop_allowed: true,
-        }),
-    }
-}
-
-const MB: u64 = 1024 * 1024;
-
-struct ProfileBudgetSpec {
-    memory_floor_bytes: u64,
-    storage_floor_bytes: u64,
-    records: usize,
-    retained_long_term_revisions_per_owner: usize,
-    retained_runtime_skill_owners_per_scope: usize,
-    runtime_skill_lineage_depth: usize,
-    events: usize,
-    metric_source_max_items: usize,
-    blob_max_bytes: usize,
-    snapshot_max_bytes: usize,
-    http_body_max_bytes: usize,
-    llm_response_max_bytes: usize,
-    source_chars: usize,
-    render_chars: usize,
-    maintenance_chars: usize,
-    runtime_cache_max_runtimes: usize,
-    wss_subscriptions: usize,
-    graph_max_hops: u8,
-    graph_default_recall_multi_hop_allowed: bool,
-    graph_eval_recall_multi_hop_allowed: bool,
-}
-
-const fn profile_budget(spec: ProfileBudgetSpec) -> ProfileBudgetCeiling {
-    ProfileBudgetCeiling {
-        memory_floor_bytes: spec.memory_floor_bytes,
-        storage_floor_bytes: spec.storage_floor_bytes,
-        memory_core_budget: MemoryCoreBudget {
-            profile_max_records: spec.records,
-            recall_working_set_max_items: max_usize(spec.records / 16, 16),
-            long_term_scan_max_items: max_usize(spec.records / 8, 32),
-        },
-        graph_expansion_budget: GraphExpansionRuntimeBudget {
-            max_hops: spec.graph_max_hops,
-            max_seed_candidates: max_usize(spec.records / 64, 4),
-            max_expanded_candidates: max_usize(spec.records / 128, 8),
-            max_neighbors_per_candidate: max_usize(spec.records / 512, 2),
-            max_graph_nodes_loaded: max_usize(spec.records / 16, 16),
-            max_graph_edges_loaded: max_usize(spec.records / 8, 32),
-            max_backlinks_loaded: max_usize(spec.records / 8, 32),
-            compact_graph_node_limit: if spec.records >= 4096 { 32 } else { 16 },
-            compact_graph_edge_limit: if spec.records >= 4096 { 32 } else { 16 },
-            default_recall_multi_hop_allowed: spec.graph_default_recall_multi_hop_allowed,
-            eval_recall_multi_hop_allowed: spec.graph_eval_recall_multi_hop_allowed,
-        },
-        facet_recall_budget: FacetRecallRuntimeBudget {
-            max_query_facets: max_usize(spec.source_chars / 256, 4),
-            max_facet_index_docs_read: max_usize(spec.records / 8, 32),
-            max_facet_anchor_candidates: max_usize(spec.records / 128, 8),
-            max_facet_expanded_candidates: max_usize(spec.records / 256, 8),
-        },
-        recall_delivery_budget: RecallDeliveryRuntimeBudget {
-            max_selected_candidates: max_usize(spec.source_chars / 128, 8),
-            max_rendered_capsules: max_usize(spec.source_chars / 512, 2),
-            max_capsule_chars: max_usize(spec.render_chars / 3, 256),
-            max_loss_ledger_entries: max_usize(spec.source_chars / 256, 4),
-        },
-        governed_state_budget: GovernedStateRuntimeBudget {
-            max_validity_joins: max_usize(spec.records / 256, 2),
-            max_lineage_depth: if spec.records >= 4096 { 16 } else { 4 },
-            max_retained_long_term_revisions_per_owner: spec.retained_long_term_revisions_per_owner,
-            max_retained_runtime_skill_owners_per_scope: spec
-                .retained_runtime_skill_owners_per_scope,
-            max_runtime_skill_lineage_depth: spec.runtime_skill_lineage_depth,
-            max_agent_tool_experience_owners_per_subject: spec
-                .retained_runtime_skill_owners_per_scope,
-            max_agent_tool_experience_revisions_per_owner: spec.runtime_skill_lineage_depth,
-            max_agent_tool_experience_evidence_refs_per_owner: max_usize(
-                spec.source_chars / 128,
-                8,
-            ),
-            max_as_of_candidates: max_usize(spec.records / 512, 2),
-            max_obsolete_decisions: max_usize(spec.records / 256, 2),
-            max_procedural_candidates: max_usize(spec.source_chars / 256, 2),
-            max_premises_per_skill: max_usize(spec.source_chars / 1024, 2),
-            max_premise_evidence_reads: max_usize(spec.source_chars / 512, 2),
-            max_state_transitions_per_write: if spec.records >= 4096 { 8 } else { 2 },
-            max_subject_soul_manifest_entries: max_usize(spec.records / 16, 16),
-            max_subject_soul_revisions_per_generation: spec.retained_long_term_revisions_per_owner,
-            max_subject_soul_generation_tombstones: if spec.records >= 4096 { 8 } else { 2 },
-            max_subject_soul_transaction_mutations: max_usize(spec.records / 128, 16),
-        },
-        store_budget: StoreRuntimeBudget {
-            metric_source_max_items: spec.metric_source_max_items,
-            event_log_max_items: spec.events,
-            kv_max_entries: spec.records,
-            blob_max_bytes: spec.blob_max_bytes,
-            snapshot_max_bytes: spec.snapshot_max_bytes,
-            logical_namespace_max_bytes: 96,
-            logical_key_max_bytes: max_usize(spec.snapshot_max_bytes / 1024, 512),
-            event_record_key_max_bytes: max_usize(spec.snapshot_max_bytes / 1024, 512),
-            export_max_bytes: spec.snapshot_max_bytes,
-            import_max_bytes: spec.snapshot_max_bytes,
-        },
-        adapter_budget: AdapterRuntimeBudget {
-            http_header_max_bytes: 16 * 1024,
-            http_body_max_bytes: spec.http_body_max_bytes,
-            wss_frame_max_bytes: spec.http_body_max_bytes,
-            wss_max_subscriptions: spec.wss_subscriptions,
-            wss_session_max_frames: max_usize(spec.wss_subscriptions.saturating_mul(8), 8),
-        },
-        projection_source_budget: ProjectionSourceBudget {
-            context_assembly_max_chars: spec.source_chars,
-            recent_messages_limit: max_usize(spec.source_chars / 256, 4),
-            recall_candidate_max_items: max_usize(spec.source_chars / 256, 4),
-        },
-        projection_render_budget: ProjectionRenderBudget {
-            system_block_max_chars: spec.render_chars,
-            provider_prompt_max_chars: None,
-        },
-        maintenance_budget: MaintenanceBudget {
-            user_input_max_chars: spec.maintenance_chars,
-            user_input_max_bytes: spec.maintenance_chars * 2,
-            reply_input_max_chars: spec.maintenance_chars,
-            reply_input_max_bytes: spec.maintenance_chars * 2,
-        },
-        runtime_job_budget: RuntimeJobBudget {
-            max_concurrent_jobs: max_usize(spec.runtime_cache_max_runtimes / 4, 1),
-            max_background_jobs: max_usize(spec.runtime_cache_max_runtimes / 8, 1),
-            maintenance_batch_max_items: max_usize(spec.records / 64, 4),
-        },
-        llm_gateway_budget: LlmGatewayBudget {
-            runtime_cache_max_runtimes: spec.runtime_cache_max_runtimes,
-            projection_render_max_chars: spec.render_chars,
-            recent_messages_limit: max_usize(spec.source_chars / 256, 4),
-            maintenance_user_max_chars: spec.maintenance_chars,
-            maintenance_reply_max_chars: spec.maintenance_chars,
-            buffered_json_max_bytes: spec.llm_response_max_bytes,
-            stream_chunk_max_bytes: spec.http_body_max_bytes,
-            stream_event_max_bytes: spec.http_body_max_bytes,
-            stream_max_events: spec.events,
-            response_body_max_bytes: spec.llm_response_max_bytes,
-        },
-        transcript_governance_budget: TranscriptGovernanceBudget {
-            transcript_page_size: max_usize(spec.source_chars / 256, 4),
-            host_refs_per_turn: max_usize(spec.http_body_max_bytes / (8 * 1024), 1),
-            max_attrs_per_turn: max_usize(spec.source_chars / 512, 2),
-            max_attrs_per_message: max_usize(spec.source_chars / 512, 2),
-            redaction_items_per_page: max_usize(spec.source_chars / 128, 8),
-            derived_refs_per_report: max_usize(spec.records / 512, 4),
-            repair_issues_per_report: max_usize(spec.events / 512, 4),
-        },
-        p0_min_records: 64,
-        p0_min_recall_items: 4,
-        p0_min_events: 64,
-        p0_min_blob_bytes: 64 * 1024,
-        p0_min_snapshot_bytes: 64 * 1024,
-        p0_min_http_body_bytes: 4 * 1024,
-        p0_min_wss_frame_bytes: 4 * 1024,
-        p0_min_projection_source_chars: 1024,
-        p0_min_projection_render_chars: 512,
-        p0_min_maintenance_chars: 512,
-        p0_min_maintenance_bytes: 1024,
-    }
-}
-
-const fn max_usize(left: usize, right: usize) -> usize {
-    if left >= right {
-        left
-    } else {
-        right
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::resource::{RuntimeResourceObservation, RuntimeResourceUnavailableReason};
+mod tests;
 
-    fn compiler_fixture(profile: ProfileId) -> RuntimeBudgetInput {
-        let store_medium = if profile.target() == TargetFeature::Esp {
-            RuntimeStoreMedium::EmbeddedFlash
-        } else {
-            RuntimeStoreMedium::VolatileMemory
-        };
-        RuntimeBudgetInput {
-            profile,
-            resource_snapshot: RuntimeResourceSnapshot::unavailable(
-                10,
-                RuntimeResourceProbeSource::StaticManifest,
-                RuntimeResourceUnavailableReason::ProbeNotConfigured,
-            ),
-            static_platform_manifest: StaticPlatformManifest::for_profile(profile, store_medium),
-            provider_model_context_limit: None,
-        }
-    }
-
-    fn full_resource_compiler_fixture(profile: ProfileId) -> RuntimeBudgetInput {
-        let store_medium = if profile.target() == TargetFeature::Esp {
-            RuntimeStoreMedium::EmbeddedFlash
-        } else {
-            RuntimeStoreMedium::VolatileMemory
-        };
-        let manifest = StaticPlatformManifest::for_profile(profile, store_medium);
-        let observation = RuntimeResourceObservation {
-            observed_at_unix_secs: 10,
-            ttl_ms: 30_000,
-            stale: false,
-            pressure: PressureLevel::Normal,
-            available_parallelism: Some(16),
-            memory_total_bytes: Some(manifest.memory_floor_bytes.saturating_mul(4)),
-            memory_available_bytes: Some(manifest.memory_floor_bytes.saturating_mul(3)),
-            internal_heap_free_bytes: None,
-            internal_heap_minimum_free_bytes: None,
-            internal_heap_largest_block_bytes: None,
-            psram_total_bytes: None,
-            psram_free_bytes: None,
-            psram_largest_block_bytes: None,
-            storage_total_bytes: Some(manifest.storage_floor_bytes.saturating_mul(4)),
-            storage_available_bytes: Some(manifest.storage_floor_bytes.saturating_mul(3)),
-            unavailable_reason: None,
-            unavailable_detail: None,
-        };
-        RuntimeBudgetInput {
-            profile,
-            resource_snapshot: RuntimeResourceSnapshot::from_observation(
-                RuntimeResourceProbeSource::StaticManifest,
-                observation,
-            ),
-            static_platform_manifest: manifest,
-            provider_model_context_limit: None,
-        }
-    }
-
-    #[test]
-    fn provider_limit_only_caps_render_budget() {
-        let mut input = compiler_fixture(ProfileId::ServerLinuxMemoryGateway);
-        input.provider_model_context_limit = Some(ProviderModelContextLimit {
-            provider: Some("local".to_string()),
-            model: Some("qwen".to_string()),
-            max_context_tokens: None,
-            max_prompt_chars: Some(2048),
-        });
-        let report = compile_runtime_budget(input);
-        assert_eq!(report.projection_render_budget.system_block_max_chars, 2048);
-        assert!(report.projection_source_budget.context_assembly_max_chars > 2048);
-        assert!(report
-            .limited_by
-            .contains(&"provider_model_context_limit".to_string()));
-    }
-
-    #[test]
-    fn report_identity_covers_compiler_metadata_and_complete_payload() {
-        let report = compile_runtime_budget(compiler_fixture(ProfileId::ServerLinuxDevFull));
-        let mut changed = report.clone();
-        changed.report_id = "forged".to_string();
-        changed
-            .unavailable_reasons
-            .push("synthetic_unavailable_reason".to_string());
-        let changed = finalize_runtime_budget_report_id(changed);
-
-        assert!(report.report_id.starts_with("rtb-v2-"));
-        assert!(changed.report_id.starts_with("rtb-v2-"));
-        assert_ne!(report.report_id, changed.report_id);
-    }
-
-    #[test]
-    fn admission_rejects_stale_expired_and_payload_tampered_reports() {
-        let report = compile_runtime_budget(compiler_fixture(ProfileId::ServerLinuxDevFull));
-        assert!(report.validate_for_admission(10).is_ok());
-
-        let mut stale = report.clone();
-        stale.resource_snapshot = stale.resource_snapshot.mark_stale();
-        let stale = finalize_runtime_budget_report_id(stale);
-        for error in [
-            stale.validate_for_admission(10).unwrap_err(),
-            report.validate_for_admission(40).unwrap_err(),
-        ] {
-            let Error::Other { source, .. } = error else {
-                panic!("valid admission expiry needs a typed readmission reason");
-            };
-            assert_eq!(
-                source.downcast_ref::<RuntimeBudgetReadmissionRequired>(),
-                Some(&RuntimeBudgetReadmissionRequired::StaleOrExpired)
-            );
-        }
-        assert_eq!(
-            stale
-                .validate_for_admission(10)
-                .expect_err("stale report must not admit work")
-                .stage(),
-            "runtime_budget_admission"
-        );
-
-        assert_eq!(
-            report
-                .validate_for_admission(40)
-                .expect_err("expired report must not admit work")
-                .stage(),
-            "runtime_budget_admission"
-        );
-
-        let mut tampered = report;
-        tampered.store_budget.kv_max_entries =
-            tampered.store_budget.kv_max_entries.saturating_add(1);
-        assert!(tampered
-            .validate_for_admission(10)
-            .expect_err("report identity must cover admission capacity")
-            .to_string()
-            .contains("identity does not cover its payload"));
-        assert!(tampered
-            .validate_for_admission(40)
-            .expect_err("expiry cannot disguise payload tampering")
-            .to_string()
-            .contains("identity does not cover its payload"));
-    }
-
-    #[cfg(feature = "nonproduction-replay-harness")]
-    #[test]
-    fn nonproduction_store_ceiling_clamps_each_field_and_recompiles_derivatives() {
-        let input = compiler_fixture(ProfileId::ServerLinuxDevFull);
-        let compiled = compile_runtime_budget(input.clone()).store_budget;
-        let mut requested = compiled;
-        requested.event_log_max_items = 2;
-        requested.logical_namespace_max_bytes = compiled.logical_namespace_max_bytes + 32;
-        let limits = NonproductionRuntimeBudgetLimits::new()
-            .try_with_store_budget_limit(requested)
-            .unwrap();
-
-        let report = compile_nonproduction_runtime_budget(input, limits).unwrap();
-
-        assert_eq!(report.store_budget.event_log_max_items, 2);
-        assert_eq!(
-            report.store_budget.logical_namespace_max_bytes,
-            compiled.logical_namespace_max_bytes
-        );
-        assert_eq!(report.store_budget.kv_max_entries, compiled.kv_max_entries);
-        assert_eq!(
-            report
-                .evidence_document_budget
-                .max_documents_per_transaction,
-            2
-        );
-    }
-
-    #[test]
-    fn eleven_profiles_have_distinct_budget_reports() {
-        let profiles = [
-            ProfileId::EspStandaloneMemory,
-            ProfileId::EspEmbeddedSdk,
-            ProfileId::LinuxDeviceStandaloneMemory,
-            ProfileId::LinuxDeviceEmbeddedSdk,
-            ProfileId::DesktopMacosStandaloneMemory,
-            ProfileId::DesktopMacosEmbeddedSdk,
-            ProfileId::DesktopMacosDevFull,
-            ProfileId::DesktopLinuxEmbeddedSdk,
-            ProfileId::DesktopWindowsEmbeddedSdk,
-            ProfileId::DesktopWindowsDevFull,
-            ProfileId::ServerLinuxMemoryGateway,
-            ProfileId::ServerLinuxDevFull,
-        ];
-        let mut render_budgets = Vec::new();
-        for profile in profiles {
-            render_budgets.push(
-                compile_runtime_budget(compiler_fixture(profile))
-                    .projection_render_budget
-                    .system_block_max_chars,
-            );
-        }
-        render_budgets.sort_unstable();
-        render_budgets.dedup();
-        assert!(render_budgets.len() >= 6);
-    }
-
-    #[test]
-    fn desktop_embedded_sdks_share_an_exact_8192_event_ceiling() {
-        for profile in [
-            ProfileId::DesktopMacosEmbeddedSdk,
-            ProfileId::DesktopLinuxEmbeddedSdk,
-            ProfileId::DesktopWindowsEmbeddedSdk,
-        ] {
-            let report = compile_runtime_budget(full_resource_compiler_fixture(profile));
-            assert_eq!(report.store_budget.event_log_max_items, 8192, "{profile:?}");
-        }
-
-        let esp = compile_runtime_budget(full_resource_compiler_fixture(ProfileId::EspEmbeddedSdk));
-        assert_eq!(esp.store_budget.event_log_max_items, 256);
-    }
-
-    #[test]
-    fn metric_source_count_is_explicitly_owned_by_each_profile_budget() {
-        for (profile, expected) in [
-            (ProfileId::EspEmbeddedSdk, 1),
-            (ProfileId::EspStandaloneMemory, 1),
-            (ProfileId::LinuxDeviceStandaloneMemory, 2),
-            (ProfileId::LinuxDeviceEmbeddedSdk, 2),
-            (ProfileId::DesktopMacosEmbeddedSdk, 2),
-            (ProfileId::DesktopLinuxEmbeddedSdk, 2),
-            (ProfileId::DesktopWindowsEmbeddedSdk, 2),
-            (ProfileId::DesktopMacosStandaloneMemory, 2),
-            (ProfileId::ServerLinuxMemoryGateway, 2),
-            (ProfileId::DesktopMacosDevFull, 2),
-            (ProfileId::DesktopWindowsDevFull, 2),
-            (ProfileId::ServerLinuxDevFull, 2),
-        ] {
-            assert_eq!(
-                compile_runtime_budget(full_resource_compiler_fixture(profile))
-                    .store_budget
-                    .metric_source_max_items,
-                expected,
-                "{profile:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn retained_long_term_revision_cap_is_explicitly_profile_owned() {
-        for (profile, expected) in [
-            (ProfileId::EspStandaloneMemory, 4),
-            (ProfileId::EspEmbeddedSdk, 4),
-            (ProfileId::LinuxDeviceStandaloneMemory, 8),
-            (ProfileId::LinuxDeviceEmbeddedSdk, 8),
-            (ProfileId::DesktopMacosStandaloneMemory, 16),
-            (ProfileId::DesktopMacosEmbeddedSdk, 8),
-            (ProfileId::DesktopLinuxEmbeddedSdk, 8),
-            (ProfileId::DesktopMacosDevFull, 32),
-            (ProfileId::DesktopWindowsEmbeddedSdk, 8),
-            (ProfileId::DesktopWindowsDevFull, 32),
-            (ProfileId::ServerLinuxMemoryGateway, 32),
-            (ProfileId::ServerLinuxDevFull, 32),
-        ] {
-            let ceiling = profile_budget_ceiling(profile)
-                .governed_state_budget
-                .max_retained_long_term_revisions_per_owner;
-            assert_eq!(ceiling, expected, "{profile:?} retention ceiling drifted");
-            let compiled = compile_runtime_budget(compiler_fixture(profile))
-                .governed_state_budget
-                .max_retained_long_term_revisions_per_owner;
-            assert!(compiled > 0);
-            assert!(
-                compiled <= expected,
-                "{profile:?} compiled retention cap exceeded its profile ceiling"
-            );
-        }
-    }
-
-    #[test]
-    fn runtime_skill_scope_and_lineage_caps_are_explicitly_profile_owned() {
-        for (profile, expected_owners, expected_lineage) in [
-            (ProfileId::EspStandaloneMemory, 64, 4),
-            (ProfileId::EspEmbeddedSdk, 16, 4),
-            (ProfileId::LinuxDeviceStandaloneMemory, 256, 8),
-            (ProfileId::LinuxDeviceEmbeddedSdk, 128, 8),
-            (ProfileId::DesktopMacosStandaloneMemory, 512, 16),
-            (ProfileId::DesktopMacosEmbeddedSdk, 128, 8),
-            (ProfileId::DesktopLinuxEmbeddedSdk, 128, 8),
-            (ProfileId::DesktopMacosDevFull, 2048, 32),
-            (ProfileId::DesktopWindowsEmbeddedSdk, 128, 8),
-            (ProfileId::DesktopWindowsDevFull, 2048, 32),
-            (ProfileId::ServerLinuxMemoryGateway, 1024, 32),
-            (ProfileId::ServerLinuxDevFull, 2048, 32),
-        ] {
-            let ceiling = profile_budget_ceiling(profile).governed_state_budget;
-            assert_eq!(
-                ceiling.max_retained_runtime_skill_owners_per_scope, expected_owners,
-                "{profile:?} runtime skill owner ceiling drifted"
-            );
-            assert_eq!(
-                ceiling.max_runtime_skill_lineage_depth, expected_lineage,
-                "{profile:?} runtime skill lineage ceiling drifted"
-            );
-            assert_eq!(
-                ceiling.max_agent_tool_experience_owners_per_subject, expected_owners,
-                "{profile:?} Agent Tool experience owner ceiling drifted"
-            );
-            assert_eq!(
-                ceiling.max_agent_tool_experience_revisions_per_owner, expected_lineage,
-                "{profile:?} Agent Tool experience revision ceiling drifted"
-            );
-            assert!(ceiling.max_agent_tool_experience_evidence_refs_per_owner > 0);
-            let compiled = compile_runtime_budget(compiler_fixture(profile)).governed_state_budget;
-            assert!(compiled.max_retained_runtime_skill_owners_per_scope > 0);
-            assert!(
-                compiled.max_retained_runtime_skill_owners_per_scope <= expected_owners,
-                "{profile:?} compiled runtime skill owner cap exceeded its profile ceiling"
-            );
-            assert!(compiled.max_runtime_skill_lineage_depth > 0);
-            assert!(
-                compiled.max_runtime_skill_lineage_depth <= expected_lineage,
-                "{profile:?} compiled runtime skill lineage cap exceeded its profile ceiling"
-            );
-            assert!(compiled.max_agent_tool_experience_owners_per_subject > 0);
-            assert!(
-                compiled.max_agent_tool_experience_owners_per_subject <= expected_owners,
-                "{profile:?} compiled Agent Tool owner cap exceeded its profile ceiling"
-            );
-            assert!(compiled.max_agent_tool_experience_revisions_per_owner > 0);
-            assert!(
-                compiled.max_agent_tool_experience_revisions_per_owner <= expected_lineage,
-                "{profile:?} compiled Agent Tool revision cap exceeded its profile ceiling"
-            );
-            assert!(compiled.max_agent_tool_experience_evidence_refs_per_owner > 0);
-            assert!(
-                compiled.max_agent_tool_experience_evidence_refs_per_owner
-                    <= ceiling.max_agent_tool_experience_evidence_refs_per_owner
-            );
-        }
-    }
-
-    #[test]
-    fn subject_soul_lifecycle_caps_are_positive_and_profile_owned() {
-        for profile in [
-            ProfileId::EspStandaloneMemory,
-            ProfileId::EspEmbeddedSdk,
-            ProfileId::LinuxDeviceStandaloneMemory,
-            ProfileId::DesktopMacosStandaloneMemory,
-            ProfileId::DesktopMacosEmbeddedSdk,
-            ProfileId::DesktopLinuxEmbeddedSdk,
-            ProfileId::DesktopMacosDevFull,
-            ProfileId::DesktopWindowsEmbeddedSdk,
-            ProfileId::DesktopWindowsDevFull,
-            ProfileId::ServerLinuxMemoryGateway,
-            ProfileId::ServerLinuxDevFull,
-        ] {
-            let ceiling = profile_budget_ceiling(profile).governed_state_budget;
-            let compiled = compile_runtime_budget(compiler_fixture(profile)).governed_state_budget;
-            for (name, value, maximum) in [
-                (
-                    "manifest_entries",
-                    compiled.max_subject_soul_manifest_entries,
-                    ceiling.max_subject_soul_manifest_entries,
-                ),
-                (
-                    "revisions_per_generation",
-                    compiled.max_subject_soul_revisions_per_generation,
-                    ceiling.max_subject_soul_revisions_per_generation,
-                ),
-                (
-                    "generation_tombstones",
-                    compiled.max_subject_soul_generation_tombstones,
-                    ceiling.max_subject_soul_generation_tombstones,
-                ),
-                (
-                    "transaction_mutations",
-                    compiled.max_subject_soul_transaction_mutations,
-                    ceiling.max_subject_soul_transaction_mutations,
-                ),
-            ] {
-                assert!(value > 0, "{profile:?} {name} must be positive");
-                assert!(
-                    value <= maximum,
-                    "{profile:?} {name} exceeded its profile ceiling"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn governed_state_full_resource_budget_matrix_is_exact_for_all_profiles() {
-        for (profile, expected) in [
-            (
-                ProfileId::EspStandaloneMemory,
-                (16, 16, 4, 64, 4, 8, 16, 8, 2, 4, 8),
-            ),
-            (
-                ProfileId::EspEmbeddedSdk,
-                (2, 4, 4, 16, 4, 2, 2, 4, 2, 2, 2),
-            ),
-            (
-                ProfileId::LinuxDeviceStandaloneMemory,
-                (46, 16, 8, 256, 8, 23, 46, 16, 4, 8, 8),
-            ),
-            (
-                ProfileId::LinuxDeviceEmbeddedSdk,
-                (16, 16, 8, 128, 8, 8, 16, 16, 4, 8, 8),
-            ),
-            (
-                ProfileId::DesktopMacosStandaloneMemory,
-                (78, 16, 16, 512, 16, 39, 78, 32, 8, 16, 8),
-            ),
-            (
-                ProfileId::DesktopMacosEmbeddedSdk,
-                (16, 16, 8, 128, 8, 8, 16, 8, 2, 4, 8),
-            ),
-            (
-                ProfileId::DesktopMacosDevFull,
-                (312, 16, 32, 2048, 32, 156, 312, 64, 16, 32, 8),
-            ),
-            (
-                ProfileId::DesktopLinuxEmbeddedSdk,
-                (16, 16, 8, 128, 8, 8, 16, 8, 2, 4, 8),
-            ),
-            (
-                ProfileId::DesktopWindowsEmbeddedSdk,
-                (16, 16, 8, 128, 8, 8, 16, 8, 2, 4, 8),
-            ),
-            (
-                ProfileId::DesktopWindowsDevFull,
-                (312, 16, 32, 2048, 32, 156, 312, 64, 16, 32, 8),
-            ),
-            (
-                ProfileId::ServerLinuxMemoryGateway,
-                (156, 16, 32, 1024, 32, 78, 156, 32, 8, 16, 8),
-            ),
-            (
-                ProfileId::ServerLinuxDevFull,
-                (312, 16, 32, 2048, 32, 156, 312, 64, 16, 32, 8),
-            ),
-        ] {
-            let budget = compile_runtime_budget(full_resource_compiler_fixture(profile))
-                .governed_state_budget;
-            let actual = (
-                budget.max_validity_joins,
-                budget.max_lineage_depth,
-                budget.max_retained_long_term_revisions_per_owner,
-                budget.max_retained_runtime_skill_owners_per_scope,
-                budget.max_runtime_skill_lineage_depth,
-                budget.max_as_of_candidates,
-                budget.max_obsolete_decisions,
-                budget.max_procedural_candidates,
-                budget.max_premises_per_skill,
-                budget.max_premise_evidence_reads,
-                budget.max_state_transitions_per_write,
-            );
-            assert_eq!(actual, expected, "{profile:?} governed budget drifted");
-        }
-    }
-
-    #[test]
-    fn evidence_document_exact_read_closes_one_admitted_transaction() {
-        for profile in [
-            ProfileId::EspStandaloneMemory,
-            ProfileId::EspEmbeddedSdk,
-            ProfileId::LinuxDeviceStandaloneMemory,
-            ProfileId::DesktopMacosStandaloneMemory,
-            ProfileId::DesktopMacosEmbeddedSdk,
-            ProfileId::DesktopMacosDevFull,
-            ProfileId::DesktopLinuxEmbeddedSdk,
-            ProfileId::DesktopWindowsEmbeddedSdk,
-            ProfileId::DesktopWindowsDevFull,
-            ProfileId::ServerLinuxMemoryGateway,
-            ProfileId::ServerLinuxDevFull,
-        ] {
-            let budget = compile_runtime_budget(compiler_fixture(profile)).evidence_document_budget;
-            assert!(budget.max_documents_per_transaction > 0);
-            assert_eq!(
-                budget.max_documents_per_read, budget.max_documents_per_transaction,
-                "{profile:?} cannot close one admitted evidence transaction in one snapshot"
-            );
-        }
-    }
-
-    #[test]
-    fn transcript_governance_budget_is_profile_specific() {
-        let compact = compile_runtime_budget(compiler_fixture(ProfileId::EspEmbeddedSdk))
-            .transcript_governance_budget;
-        let server = compile_runtime_budget(compiler_fixture(ProfileId::ServerLinuxDevFull))
-            .transcript_governance_budget;
-
-        assert!(compact.transcript_page_size > 0);
-        assert!(compact.host_refs_per_turn > 0);
-        assert!(compact.max_attrs_per_turn > 0);
-        assert!(compact.max_attrs_per_message > 0);
-        assert!(compact.redaction_items_per_page > 0);
-        assert!(compact.derived_refs_per_report > 0);
-        assert!(compact.repair_issues_per_report > 0);
-        assert!(compact.transcript_page_size < server.transcript_page_size);
-        assert!(compact.max_attrs_per_turn < server.max_attrs_per_turn);
-        assert!(compact.max_attrs_per_message < server.max_attrs_per_message);
-        assert!(compact.derived_refs_per_report < server.derived_refs_per_report);
-        assert!(compact.repair_issues_per_report < server.repair_issues_per_report);
-    }
-
-    #[test]
-    fn esp_firmware_without_psram_tightens_store_and_core_budgets() {
-        let manifest = StaticPlatformManifest::for_profile(
-            ProfileId::EspEmbeddedSdk,
-            RuntimeStoreMedium::EmbeddedFlash,
-        );
-        let no_psram = compile_runtime_budget(RuntimeBudgetInput {
-            profile: ProfileId::EspEmbeddedSdk,
-            resource_snapshot: RuntimeResourceSnapshot::from_observation(
-                RuntimeResourceProbeSource::EspFirmware,
-                RuntimeResourceObservation {
-                    observed_at_unix_secs: 10,
-                    ttl_ms: 30_000,
-                    stale: false,
-                    pressure: PressureLevel::Normal,
-                    available_parallelism: Some(1),
-                    memory_total_bytes: None,
-                    memory_available_bytes: None,
-                    internal_heap_free_bytes: Some(112 * 1024),
-                    internal_heap_minimum_free_bytes: Some(88 * 1024),
-                    internal_heap_largest_block_bytes: Some(64 * 1024),
-                    psram_total_bytes: None,
-                    psram_free_bytes: None,
-                    psram_largest_block_bytes: None,
-                    storage_total_bytes: Some(8 * MB),
-                    storage_available_bytes: Some(6 * MB),
-                    unavailable_reason: None,
-                    unavailable_detail: None,
-                },
-            ),
-            static_platform_manifest: manifest.clone(),
-            provider_model_context_limit: None,
-        });
-        let with_psram = compile_runtime_budget(RuntimeBudgetInput {
-            profile: ProfileId::EspEmbeddedSdk,
-            resource_snapshot: RuntimeResourceSnapshot::from_observation(
-                RuntimeResourceProbeSource::EspFirmware,
-                RuntimeResourceObservation {
-                    observed_at_unix_secs: 10,
-                    ttl_ms: 30_000,
-                    stale: false,
-                    pressure: PressureLevel::Normal,
-                    available_parallelism: Some(2),
-                    memory_total_bytes: None,
-                    memory_available_bytes: None,
-                    internal_heap_free_bytes: Some(180 * 1024),
-                    internal_heap_minimum_free_bytes: Some(140 * 1024),
-                    internal_heap_largest_block_bytes: Some(128 * 1024),
-                    psram_total_bytes: Some(8 * MB),
-                    psram_free_bytes: Some(6 * MB),
-                    psram_largest_block_bytes: Some(4 * MB),
-                    storage_total_bytes: Some(16 * MB),
-                    storage_available_bytes: Some(12 * MB),
-                    unavailable_reason: None,
-                    unavailable_detail: None,
-                },
-            ),
-            static_platform_manifest: manifest,
-            provider_model_context_limit: None,
-        });
-
-        assert!(no_psram.limited_by.contains(&"esp_no_psram".to_string()));
-        assert!(no_psram.limited_by.contains(&"memory_scale:25".to_string()));
-        assert!(no_psram.store_budget.kv_max_entries < with_psram.store_budget.kv_max_entries);
-        assert!(
-            no_psram.store_budget.snapshot_max_bytes < with_psram.store_budget.snapshot_max_bytes
-        );
-        assert_eq!(with_psram.store_budget.kv_max_entries, 512);
-    }
-}
+mod profile_ceilings;
+#[allow(unused_imports)]
+use self::profile_ceilings::compile_evidence_document_budget;
+#[allow(unused_imports)]
+use self::profile_ceilings::finalize_runtime_budget_report_id;
+#[allow(unused_imports)]
+use self::profile_ceilings::finalize_runtime_budget_report_id_in_place;
+#[allow(unused_imports)]
+use self::profile_ceilings::max_usize;
+#[allow(unused_imports)]
+use self::profile_ceilings::memory_scale;
+#[cfg(feature = "nonproduction-replay-harness")]
+#[allow(unused_imports)]
+use self::profile_ceilings::nonproduction_limits_error;
+#[allow(unused_imports)]
+use self::profile_ceilings::pressure_scale;
+#[allow(unused_imports)]
+use self::profile_ceilings::profile_budget;
+#[allow(unused_imports)]
+use self::profile_ceilings::profile_budget_ceiling;
+#[allow(unused_imports)]
+use self::profile_ceilings::scale_usize;
+#[allow(unused_imports)]
+use self::profile_ceilings::storage_scale;
+#[cfg(feature = "nonproduction-replay-harness")]
+#[allow(unused_imports)]
+use self::profile_ceilings::store_budget_is_at_least;
+#[cfg(feature = "nonproduction-replay-harness")]
+#[allow(unused_imports)]
+use self::profile_ceilings::validate_facet_recall_budget;
+#[cfg(feature = "nonproduction-replay-harness")]
+#[allow(unused_imports)]
+use self::profile_ceilings::validate_recall_delivery_budget;
+#[cfg(feature = "nonproduction-replay-harness")]
+#[allow(unused_imports)]
+use self::profile_ceilings::validate_store_budget;
+#[cfg(feature = "nonproduction-replay-harness")]
+#[allow(unused_imports)]
+use self::profile_ceilings::validate_transcript_governance_budget;
+#[allow(unused_imports)]
+use self::profile_ceilings::ProfileBudgetCeiling;
+#[allow(unused_imports)]
+use self::profile_ceilings::ProfileBudgetSpec;
+#[allow(unused_imports)]
+use self::profile_ceilings::MB;

@@ -1,6 +1,8 @@
 //! 私有花园：LLM 自由组织的内部工作区，程序只做边界与轻量治理。
 //! Free-form internal garden for LLM-owned continuity work.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
 use crate::util::{normalize_state_rel_path, truncate_content_to_max};
 use serde::{Deserialize, Serialize};
@@ -175,7 +177,7 @@ pub fn summarize_private_garden_directories(
         entry.latest_updated_at = entry.latest_updated_at.max(doc.updated_at);
     }
     let mut summaries = dirs.into_values().collect::<Vec<_>>();
-    summaries.sort_by(|a, b| {
+    summaries.compact_sort_by(|a, b| {
         b.doc_count
             .cmp(&a.doc_count)
             .then_with(|| b.latest_updated_at.cmp(&a.latest_updated_at))
@@ -196,7 +198,7 @@ pub fn render_private_garden_block(
         .filter(|doc| !doc.path.trim().is_empty())
         .cloned()
         .collect::<Vec<_>>();
-    all_docs.sort_by(|a, b| {
+    all_docs.compact_sort_by(|a, b| {
         b.updated_at
             .cmp(&a.updated_at)
             .then_with(|| a.path.cmp(&b.path))

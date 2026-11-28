@@ -1,6 +1,7 @@
 //! Heuristic selector for archive evidence injection.
 
-use std::collections::HashMap;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 
 use super::{
     archive_search::normalize_archive_match_text, memory_capability_profile, ArchiveRecordSource,
@@ -185,7 +186,7 @@ pub(crate) fn select_archive_hits_for_prompt_with_report(
     let mut skipped_by_similarity = 0usize;
     let mut deferred_by_quota = 0usize;
     let mut relaxed_quota_selected = 0usize;
-    let mut per_source = HashMap::<ArchiveRecordSource, usize>::new();
+    let mut per_source = Vec::<(ArchiveRecordSource, usize)>::new();
     let mut similarity_keys = Vec::with_capacity(policy.max_items);
     let input_hits = prepared_hits.len();
 
@@ -197,7 +198,10 @@ pub(crate) fn select_archive_hits_for_prompt_with_report(
             skipped_by_chars = skipped_by_chars.saturating_add(1);
             continue;
         }
-        let used = per_source.get(&prepared.hit.source).copied().unwrap_or(0);
+        let used = per_source
+            .iter()
+            .find(|(src, _)| *src == prepared.hit.source)
+            .map_or(0, |(_, count)| *count);
         if used >= source_quota(policy, prepared.hit.source) {
             deferred_by_quota = deferred_by_quota.saturating_add(1);
             deferred.push(prepared);
@@ -208,7 +212,14 @@ pub(crate) fn select_archive_hits_for_prompt_with_report(
             continue;
         }
         used_chars = used_chars.saturating_add(prepared.prompt_line_len);
-        *per_source.entry(prepared.hit.source).or_insert(0) += 1;
+        if let Some((_, count)) = per_source
+            .iter_mut()
+            .find(|(src, _)| *src == prepared.hit.source)
+        {
+            *count += 1;
+        } else {
+            per_source.push((prepared.hit.source, 1));
+        }
         similarity_keys.push(prepared.similarity_key);
         let reason = primary_selector_reason(
             &prepared.hit,
@@ -248,7 +259,7 @@ pub(crate) fn select_archive_hits_for_prompt_with_report(
             },
         )
         .collect::<Vec<_>>();
-    source_stats.sort_by_key(|item| item.source.label());
+    source_stats.compact_sort_by_key(|item| item.source.label());
     let selection_note = if selected.is_empty() {
         Some("selector_kept_no_archive_hits".to_string())
     } else if relaxed_quota_selected > 0 {
@@ -274,7 +285,7 @@ pub(crate) fn select_archive_hits_for_prompt_with_report(
 }
 
 fn prepare_archive_prompt_hits(mut hits: Vec<ArchiveSearchHit>) -> Vec<PreparedArchivePromptHit> {
-    hits.sort_by(|a, b| {
+    hits.compact_sort_by(|a, b| {
         b.score
             .cmp(&a.score)
             .then_with(|| b.observed_at.cmp(&a.observed_at))

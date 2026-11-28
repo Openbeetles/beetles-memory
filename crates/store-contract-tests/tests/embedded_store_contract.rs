@@ -198,7 +198,7 @@ fn embedded_persistent_store_survives_power_cycle_within_littlefs_31_byte_path_l
 }
 
 #[test]
-fn embedded_persistent_store_recovers_prepared_and_committed_journals_and_rejects_tamper() {
+fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem_reboot() {
     use sha2::{Digest, Sha256};
 
     let base = std::env::temp_dir().join(format!(
@@ -219,7 +219,25 @@ fn embedded_persistent_store_recovers_prepared_and_committed_journals_and_reject
         platform.read_events().unwrap().len()
     };
 
-    // Simulate power loss mid-write during Prepared state: blob overwritten + torn event line.
+    // 1. Torn / truncated `wal.t` staging write before atomic rename MUST NOT brick open().
+    std::fs::write(bm_root.join("wal.t"), b"BMWAL\x02\x00\x05torn").unwrap();
+    let after_torn_staging = support::open_store(config.clone()).unwrap();
+    assert!(after_torn_staging.open_report().repair.repaired);
+    assert!(after_torn_staging
+        .open_report()
+        .repair
+        .findings
+        .contains(&"discarded_incomplete_staging_wal".to_string()));
+    assert_eq!(
+        after_torn_staging.state_fs().read("cfg/mode").unwrap(),
+        Some(b"v1".to_vec())
+    );
+    assert!(!bm_root.join("wal.t").exists());
+    let post_staging_events = after_torn_staging.read_events().unwrap().len();
+    assert!(post_staging_events >= baseline_event_count);
+    drop(after_torn_staging);
+
+    // 2. Power loss after `wal.b` activation with torn `.b` target file and torn `ev.jl` line.
     let mut blob_digest_hasher = Sha256::new();
     blob_digest_hasher.update(b"blob\0state_fs\0cfg/mode");
     let blob_hex = format!("{:x}", blob_digest_hasher.finalize());
@@ -235,155 +253,75 @@ fn embedded_persistent_store_recovers_prepared_and_committed_journals_and_reject
         ev.write_all(b"{\"event_id\":\"torn-half-line").unwrap();
     }
 
-    #[derive(serde::Serialize)]
-    struct TestBlobEntry<'a> {
-        namespace: &'a str,
-        key: &'a str,
-        value: Option<Vec<u8>>,
-    }
-    #[derive(serde::Serialize)]
-    #[serde(tag = "kind", rename_all = "snake_case")]
-    enum TestEventsImg {
-        Append {
-            prefix_len: usize,
-            events: Vec<serde_json::Value>,
-        },
-    }
-    #[derive(serde::Serialize)]
-    struct TestImg<'a> {
-        json: Vec<serde_json::Value>,
-        blobs: Vec<TestBlobEntry<'a>>,
-        events: TestEventsImg,
-    }
-    let before_img = TestImg {
-        json: Vec::new(),
-        blobs: vec![TestBlobEntry {
-            namespace: "state_fs",
-            key: "cfg/mode",
-            value: Some(b"v1".to_vec()),
-        }],
-        events: TestEventsImg::Append {
-            prefix_len: baseline_event_count,
-            events: Vec::new(),
-        },
+    let build_wal = |tx_id: &str, ns: &str, key: &str, val: &[u8], prefix_len: u32| -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"BMWAL\x02");
+        raw.extend_from_slice(&(tx_id.len() as u16).to_be_bytes());
+        raw.extend_from_slice(tx_id.as_bytes());
+        raw.extend_from_slice(&2u32.to_be_bytes()); // 2 records: PutBlob + AppendEvents(empty)
+        raw.push(0x03); // TAG_PUT_BLOB
+        raw.extend_from_slice(&(ns.len() as u16).to_be_bytes());
+        raw.extend_from_slice(&(key.len() as u16).to_be_bytes());
+        raw.extend_from_slice(&(val.len() as u32).to_be_bytes());
+        raw.extend_from_slice(ns.as_bytes());
+        raw.extend_from_slice(key.as_bytes());
+        raw.extend_from_slice(val);
+        raw.push(0x05); // TAG_APPEND_EVENTS
+        raw.extend_from_slice(&prefix_len.to_be_bytes());
+        raw.extend_from_slice(&2048u32.to_be_bytes());
+        raw.extend_from_slice(&0u32.to_be_bytes());
+        let digest: [u8; 32] = Sha256::digest(&raw).into();
+        raw.extend_from_slice(&digest);
+        raw
     };
-    let after_img = TestImg {
-        json: Vec::new(),
-        blobs: vec![TestBlobEntry {
-            namespace: "state_fs",
-            key: "cfg/mode",
-            value: Some(b"v2".to_vec()),
-        }],
-        events: TestEventsImg::Append {
-            prefix_len: baseline_event_count,
-            events: Vec::new(),
-        },
-    };
-    let checksum_payload = serde_json::to_vec(&(
-        "embedded_tx_journal_v1",
-        1u32,
-        "tx-crash-1",
-        &before_img,
-        &after_img,
-    ))
-    .unwrap();
-    let checksum = format!("sha256:{:x}", Sha256::digest(checksum_payload));
-    let journal = serde_json::json!({
-        "schema_version": 1,
-        "transaction_id": "tx-crash-1",
-        "before": before_img,
-        "after": after_img,
-        "checksum": checksum
-    });
-    std::fs::write(bm_root.join("tp.j"), serde_json::to_vec(&journal).unwrap()).unwrap();
 
-    let rolled_back = support::open_store(config.clone()).unwrap();
-    assert!(rolled_back.open_report().repair.repaired);
-    assert_eq!(
-        rolled_back.open_report().repair.findings,
-        vec!["rolled_back_prepared_journal"]
+    let valid_wal = build_wal(
+        "tx-commit-redo",
+        "state_fs",
+        "cfg/mode",
+        b"v2",
+        post_staging_events as u32,
     );
-    assert_eq!(
-        rolled_back.state_fs().read("cfg/mode").unwrap(),
-        Some(b"v1".to_vec())
-    );
-    assert!(!bm_root.join("tp.j").exists());
-    let post_rollback_events = rolled_back.read_events().unwrap().len();
-    drop(rolled_back);
-
-    // Simulate power loss after Commit marker `tc.j` landed, before cleanup.
-    let before_img2 = TestImg {
-        json: Vec::new(),
-        blobs: vec![TestBlobEntry {
-            namespace: "state_fs",
-            key: "cfg/mode",
-            value: Some(b"v1".to_vec()),
-        }],
-        events: TestEventsImg::Append {
-            prefix_len: post_rollback_events,
-            events: Vec::new(),
-        },
-    };
-    let after_img2 = TestImg {
-        json: Vec::new(),
-        blobs: vec![TestBlobEntry {
-            namespace: "state_fs",
-            key: "cfg/mode",
-            value: Some(b"v2".to_vec()),
-        }],
-        events: TestEventsImg::Append {
-            prefix_len: post_rollback_events,
-            events: Vec::new(),
-        },
-    };
-    let checksum2 = format!(
-        "sha256:{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&(
-                "embedded_tx_journal_v1",
-                1u32,
-                "tx-commit-2",
-                &before_img2,
-                &after_img2,
-            ))
-            .unwrap()
-        )
-    );
-    let journal2 = serde_json::json!({
-        "schema_version": 1,
-        "transaction_id": "tx-commit-2",
-        "before": before_img2,
-        "after": after_img2,
-        "checksum": checksum2
-    });
-    let marker2 = serde_json::json!({
-        "schema_version": 1,
-        "transaction_id": "tx-commit-2",
-        "journal_checksum": checksum2
-    });
-    std::fs::write(bm_root.join("tp.j"), serde_json::to_vec(&journal2).unwrap()).unwrap();
-    std::fs::write(bm_root.join("tc.j"), serde_json::to_vec(&marker2).unwrap()).unwrap();
+    std::fs::write(bm_root.join("wal.b"), &valid_wal).unwrap();
 
     let replayed = support::open_store(config.clone()).unwrap();
     assert!(replayed.open_report().repair.repaired);
-    assert_eq!(
-        replayed.open_report().repair.findings,
-        vec!["replayed_committed_journal"]
-    );
+    assert!(replayed
+        .open_report()
+        .repair
+        .findings
+        .contains(&"replayed_committed_redo_wal".to_string()));
     assert_eq!(
         replayed.state_fs().read("cfg/mode").unwrap(),
         Some(b"v2".to_vec())
     );
-    assert!(!bm_root.join("tp.j").exists());
-    assert!(!bm_root.join("tc.j").exists());
+    assert!(!bm_root.join("wal.b").exists());
     drop(replayed);
 
-    // Tampered checksum in `tp.j` must fail closed with repair_required stage.
-    let mut tampered = journal2;
-    tampered["checksum"] = serde_json::Value::String("sha256:bad".to_string());
-    std::fs::write(bm_root.join("tp.j"), serde_json::to_vec(&tampered).unwrap()).unwrap();
+    // 3. Low-memory contracted reboot must still open valid persisted historical data.
+    let mut low_mem_budget = support::open_store(config.clone())
+        .unwrap()
+        .capacity()
+        .into_runtime_budget();
+    low_mem_budget.event_log_max_items = 2;
+    let low_mem_cfg = config
+        .clone()
+        .try_with_nonproduction_store_budget_limit(low_mem_budget)
+        .unwrap();
+    let reopened_low_mem = support::open_store(low_mem_cfg).unwrap();
+    assert_eq!(
+        reopened_low_mem.state_fs().read("cfg/mode").unwrap(),
+        Some(b"v2".to_vec())
+    );
+    drop(reopened_low_mem);
+
+    // 4. Tampered SHA-256 trailer in `wal.b` must fail closed with repair_required stage.
+    let mut tampered = valid_wal;
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0xff;
+    std::fs::write(bm_root.join("wal.b"), &tampered).unwrap();
     let err = match support::open_store(config) {
-        Ok(_) => panic!("tampered journal checksum must fail closed"),
+        Ok(_) => panic!("tampered committed WAL digest must fail closed"),
         Err(err) => err,
     };
     assert_eq!(err.stage(), "memory_write_transaction_repair_required");

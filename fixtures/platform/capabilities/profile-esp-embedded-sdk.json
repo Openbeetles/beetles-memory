@@ -29,11 +29,11 @@
     "transcript_activity": false,
     "transcript_export": false,
     "replay": false,
-    "export": true,
-    "import": true,
+    "export": false,
+    "import": false,
     "long_term_control_inspect": true,
     "long_term_control_mutation": true,
-    "long_term_control_policy": true,
+    "long_term_control_policy": false,
     "long_term_control_bulk_forget": false
   },
   "lifecycle": {
@@ -41,8 +41,8 @@
     "maintain_full": false,
     "maintain_lightweight": true,
     "operator_diagnosis": true,
-    "export_snapshot": true,
-    "import_snapshot": true,
+    "export_snapshot": false,
+    "import_snapshot": false,
     "replay_inspection": false
   },
   "validation": {
@@ -173,22 +173,22 @@
     },
     "agent_tool_registry": {
       "profile_allowed": false,
-      "compiled": true,
+      "compiled": false,
       "visible": false
     },
     "agent_tool_experience_read": {
       "profile_allowed": false,
-      "compiled": true,
+      "compiled": false,
       "visible": false
     },
     "agent_tool_hint": {
       "profile_allowed": false,
-      "compiled": true,
+      "compiled": false,
       "visible": false
     },
     "agent_tool_learning": {
       "profile_allowed": false,
-      "compiled": true,
+      "compiled": false,
       "visible": false
     },
     "selection_receipt": {
@@ -198,12 +198,12 @@
     },
     "finalize_feedback": {
       "profile_allowed": false,
-      "compiled": true,
+      "compiled": false,
       "visible": false
     },
     "worker": {
       "profile_allowed": false,
-      "compiled": true,
+      "compiled": false,
       "visible": false
     }
   }

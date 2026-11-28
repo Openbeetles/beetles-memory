@@ -3,13 +3,15 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::bus::IngressKind;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
 use crate::llm::{LlmClient, LlmHttpClient, Message, ToolChoicePolicy};
 use crate::orchestrator::PressureLevel;
 use crate::util::{scrub_credentials, truncate_content_to_max};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::{
@@ -557,7 +559,7 @@ fn load_private_garden_snapshot(
 ) -> Result<PrivateGardenSnapshot> {
     crate::platform::task_wdt::feed_current_task();
     let mut records = store.list(mounted_subject_id, usize::MAX)?;
-    records.sort_by(|a, b| {
+    records.compact_sort_by(|a, b| {
         b.updated_at
             .cmp(&a.updated_at)
             .then_with(|| a.path.cmp(&b.path))
@@ -569,7 +571,7 @@ fn load_private_garden_snapshot(
             docs.push(doc);
         }
     }
-    docs.sort_by(|a, b| {
+    docs.compact_sort_by(|a, b| {
         b.updated_at
             .cmp(&a.updated_at)
             .then_with(|| a.path.cmp(&b.path))
@@ -869,17 +871,18 @@ fn normalize_private_garden_governance_actions(
     Vec<PrivateGardenMoveAction>,
     Vec<String>,
 ) {
+    use crate::compact_runtime::CompactBTreeExt;
     let baseline_revisions = baseline_snapshot
         .docs
         .iter()
         .map(|doc| (doc.path.as_str(), doc.revision))
-        .collect::<HashMap<_, _>>();
+        .collect_btree_map();
     let latest_map = latest_snapshot
         .docs
         .iter()
         .map(|doc| (doc.path.as_str(), doc))
-        .collect::<HashMap<_, _>>();
-    let mut writes_by_path = HashMap::<String, String>::new();
+        .collect_btree_map();
+    let mut writes_by_path = BTreeMap::<String, String>::new();
     for write in raw.writes.into_iter().take(policy.max_writes) {
         let Ok(path) = normalize_private_garden_doc_path(&write.path) else {
             continue;
@@ -903,8 +906,8 @@ fn normalize_private_garden_governance_actions(
         writes_by_path.insert(path, content);
     }
     let mut moves = Vec::new();
-    let mut claimed_sources = HashSet::new();
-    let mut claimed_targets = HashSet::new();
+    let mut claimed_sources = BTreeSet::new();
+    let mut claimed_targets = BTreeSet::new();
     for raw_move in raw.moves.into_iter().take(policy.max_moves) {
         let Ok(from_path) = normalize_private_garden_doc_path(&raw_move.from_path) else {
             continue;
@@ -932,17 +935,16 @@ fn normalize_private_garden_governance_actions(
     }
     let move_sources = moves
         .iter()
-        .map(|action| action.from_path.clone())
-        .collect::<HashSet<_>>();
-    let write_paths = writes_by_path.keys().cloned().collect::<HashSet<_>>();
+        .map(|action| action.from_path.as_str())
+        .collect_btree_set();
     let mut deletes = Vec::new();
-    let mut seen_deletes = HashSet::new();
+    let mut seen_deletes = BTreeSet::new();
     for raw_path in raw.deletes.into_iter().take(policy.max_deletes) {
         let Ok(path) = normalize_private_garden_doc_path(&raw_path) else {
             continue;
         };
-        if write_paths.contains(&path)
-            || move_sources.contains(&path)
+        if writes_by_path.contains_key(&path)
+            || move_sources.contains(path.as_str())
             || baseline_revisions.get(path.as_str()).copied()
                 != latest_map.get(path.as_str()).map(|doc| doc.revision)
         {
@@ -956,13 +958,13 @@ fn normalize_private_garden_governance_actions(
         .into_iter()
         .map(|(path, content)| PrivateGardenWriteAction { path, content })
         .collect::<Vec<_>>();
-    moves.sort_by(|a, b| {
+    moves.compact_sort_by(|a, b| {
         a.from_path
             .cmp(&b.from_path)
             .then_with(|| a.to_path.cmp(&b.to_path))
     });
-    writes.sort_by(|a, b| a.path.cmp(&b.path));
-    deletes.sort();
+    writes.compact_sort_by(|a, b| a.path.cmp(&b.path));
+    deletes.compact_sort();
     (writes, moves, deletes)
 }
 
@@ -1121,7 +1123,7 @@ mod tests {
                     preview: super::super::build_private_garden_preview(&doc.content),
                 })
                 .collect::<Vec<_>>();
-            docs.sort_by(|a, b| {
+            docs.compact_sort_by(|a, b| {
                 b.updated_at
                     .cmp(&a.updated_at)
                     .then_with(|| a.path.cmp(&b.path))

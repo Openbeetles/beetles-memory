@@ -905,9 +905,8 @@ fn active_soul_relationship_source_commits_and_projects_through_one_verified_dou
     assert!(
         projection.contains("repair before escalation")
             && projection.matches("repair before escalation").count() == 1
-            && projection.contains("- Relationship: maintain/aligned")
-            && projection.contains("Boundary mode: closed")
-            && projection.contains("relationship_constitution"),
+            && projection.contains("I keep protected inner material private in this relationship")
+            && projection.contains("I stay within the work this relationship authorizes"),
         "verified relationship projection must be consumed by runtime: {projection}"
     );
     assert!(
@@ -1309,9 +1308,10 @@ fn production_projection_recompiles_active_relationship_source_without_stored_so
                 .matches("repair before escalation")
                 .count()
                 == 1
-            && source_only_projection.contains("- Relationship: maintain/aligned")
-            && source_only_projection.contains("Boundary mode: closed")
-            && source_only_projection.contains("relationship_constitution"),
+            && source_only_projection
+                .contains("I keep protected inner material private in this relationship")
+            && source_only_projection
+                .contains("I stay within the work this relationship authorizes"),
         "active source must clamp the implicit-unseeded runtime even without a stored Soul projection: {source_only_projection}"
     );
 
@@ -1330,9 +1330,11 @@ fn production_projection_recompiles_active_relationship_source_without_stored_so
                 .matches("repair before escalation")
                 .count()
                 == 1
-            && recompiled_projection.contains("- Relationship: maintain/aligned")
-            && recompiled_projection.contains("Boundary mode: closed")
-            && recompiled_projection.contains("relationship_constitution"),
+            && recompiled_projection.contains("curious before certain")
+            && recompiled_projection
+                .contains("I keep protected inner material private in this relationship")
+            && recompiled_projection
+                .contains("I stay within the work this relationship authorizes"),
         "active source must be recompiled against current Soul material when projection is missing: {recompiled_projection}"
     );
     assert!(
@@ -1508,11 +1510,11 @@ fn assert_partial_charter_projection(runtime: &MemoryRuntime) {
         .expect("partial charter projection");
     let payload = output.provider_payload().system_memory_block();
     assert!(payload.contains("partial-charter-curiosity"));
-    let stance = payload
-        .lines()
-        .find(|line| line.starts_with("- Reply stance:"))
-        .expect("reply stance slot");
-    assert_eq!(stance, "- Reply stance: unavailable");
+    assert!(!payload.contains("I will respond in this manner:"));
+    assert!(!output
+        .report()
+        .operator_projection()
+        .contains("I will respond in this manner:"));
     assert!(!output
         .report()
         .operator_projection()

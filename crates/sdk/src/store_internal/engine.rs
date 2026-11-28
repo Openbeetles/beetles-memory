@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
@@ -121,101 +123,7 @@ pub struct StoreScopedVisualMediaProjection {
 
 /// Each selected media blob must have one typed episode and one exact root
 /// edge. The helper does not treat an arbitrary Store blob as exportable.
-pub(crate) fn scoped_visual_media_owners(
-    scope: &StoreScopedProjectionScope,
-    docs: &[StoreSnapshotJsonDoc],
-) -> Result<BTreeMap<String, super::perception::PerceptionMediaOwnerRefV1>> {
-    use super::perception::{
-        PerceptionEpisodeEvidenceV1, PERCEPTION_EPISODE_NAMESPACE,
-        PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
-    };
-    use bm_core::memory::{PerceptionSourceDependentKindV1, PerceptionSourceDependentsRootV1};
-    let roots = docs
-        .iter()
-        .filter(|doc| doc.namespace == PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE)
-        .map(|doc| (doc.key.as_str(), &doc.value))
-        .collect::<BTreeMap<_, _>>();
-    if roots.len()
-        != docs
-            .iter()
-            .filter(|doc| doc.namespace == PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE)
-            .count()
-    {
-        return Err(Error::config(
-            "store_scoped_visual_media",
-            "duplicate source root in selected projection",
-        ));
-    }
-    let mut owners = BTreeMap::new();
-    let mut episode_keys = BTreeSet::new();
-    for doc in docs
-        .iter()
-        .filter(|doc| doc.namespace == PERCEPTION_EPISODE_NAMESPACE)
-    {
-        let episode: PerceptionEpisodeEvidenceV1 = serde_json::from_value(doc.value.clone())
-            .map_err(|error| Error::config("store_scoped_visual_media", error.to_string()))?;
-        episode.validate_contract()?;
-        if episode.key()? != doc.key
-            || episode.memory_space_id != scope.memory_space_id
-            || scope.mounted_subject_id() != Some(episode.subject_id.as_str())
-        {
-            return Err(Error::config(
-                "store_scoped_visual_media",
-                "visual episode escapes the selected subject scope",
-            ));
-        }
-        if !episode_keys.insert(doc.key.as_str()) {
-            return Err(Error::config(
-                "store_scoped_visual_media",
-                "duplicate visual episode in selected projection",
-            ));
-        }
-        let root_value = roots.get(doc.key.as_str()).ok_or_else(|| {
-            Error::config(
-                "store_scoped_visual_media",
-                "visual episode lacks its dependents root",
-            )
-        })?;
-        let root: PerceptionSourceDependentsRootV1 = serde_json::from_value((**root_value).clone())
-            .map_err(|error| Error::config("store_scoped_visual_media", error.to_string()))?;
-        root.validate_contract()?;
-        let media_edges = root
-            .edges
-            .iter()
-            .filter(|edge| edge.kind == PerceptionSourceDependentKindV1::MediaEvidence)
-            .collect::<Vec<_>>();
-        if root.source != episode.source_ref()?
-            || media_edges.len() != usize::from(episode.media.is_some())
-            || episode.media.as_ref().is_some_and(|media| {
-                !media_edges.iter().any(|edge| {
-                    edge.owner_key == media.key
-                        && edge.content_digest == media.sha256
-                        && edge.owner_revision.is_none()
-                })
-            })
-        {
-            return Err(Error::config(
-                "store_scoped_visual_media",
-                "media owner differs from its exact source root",
-            ));
-        }
-        if let Some(media) = episode.media {
-            if owners.insert(media.key.clone(), media).is_some() {
-                return Err(Error::config(
-                    "store_scoped_visual_media",
-                    "duplicate media owner key in selected projection",
-                ));
-            }
-        }
-    }
-    if roots.keys().any(|key| !episode_keys.contains(key)) {
-        return Err(Error::config(
-            "store_scoped_visual_media",
-            "source root has no selected visual episode",
-        ));
-    }
-    Ok(owners)
-}
+pub(crate) use super::perception::scoped_visual_media_owners;
 
 pub(crate) fn validate_scoped_visual_media_blobs(
     owners: &BTreeMap<String, super::perception::PerceptionMediaOwnerRefV1>,
@@ -343,7 +251,7 @@ pub(crate) fn plan_scoped_visual_media_replace(
         .iter()
         .filter(|doc| protected_visual_namespace(&doc.namespace))
         .map(|doc| ((doc.namespace.as_str(), doc.key.as_str()), &doc.value))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     for prior in before_docs
         .iter()
         .filter(|doc| protected_visual_namespace(&doc.namespace))
@@ -420,14 +328,17 @@ pub(crate) fn json_document_is_protected_owner(namespace: &str, value: &Value) -
     }
     let operation_kind = match namespace {
         MEMORY_MUTATION_RECEIPT_NAMESPACE => {
-            let receipt = serde_json::from_value::<MemoryMutationReceipt>(value.clone())
-                .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
+            let receipt =
+                bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(value.clone())
+                    .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
             receipt.validate_contract()?;
             Some(receipt.identity.operation_kind())
         }
         MEMORY_MUTATION_AUDIT_NAMESPACE => {
-            let audit = serde_json::from_value::<MemoryMutationAuditRecord>(value.clone())
-                .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
+            let audit = bm_core::compact_runtime::json::from_value::<MemoryMutationAuditRecord>(
+                value.clone(),
+            )
+            .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
             audit.validate_contract()?;
             Some(audit.identity.operation_kind())
         }
@@ -501,67 +412,8 @@ pub struct StoreScopedProjectionReplaceReport {
     pub inserted_events: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoreMetricEventSourceRead {
-    pub events: Vec<MemoryStoreEvent>,
-    pub accounted_snapshot_bytes: usize,
-}
-
-struct MetricEventByteCounter {
-    total: usize,
-    limit: usize,
-}
-
-impl MetricEventByteCounter {
-    fn new(limit: usize) -> Self {
-        Self { total: 0, limit }
-    }
-}
-
-impl Write for MetricEventByteCounter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let next = self.total.checked_add(bytes.len()).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "runtime metric event byte count overflow",
-            )
-        })?;
-        if next > self.limit {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "runtime metric event source exceeds the active byte budget",
-            ));
-        }
-        self.total = next;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-pub(crate) fn materialize_metric_event_source(
-    events: &[MemoryStoreEvent],
-    capacity: StoreCapacityBudget,
-) -> Result<StoreMetricEventSourceRead> {
-    if events.len() > capacity.event_log_max_items {
-        return Err(bm_core::Error::config(
-            "runtime_metrics_event_capacity",
-            "runtime metric event source exceeds the active item budget",
-        ));
-    }
-    let mut counter = MetricEventByteCounter::new(capacity.snapshot_max_bytes);
-    for event in events {
-        serde_json::to_writer(&mut counter, event).map_err(|error| {
-            bm_core::Error::config("runtime_metrics_event_bytes", error.to_string())
-        })?;
-    }
-    Ok(StoreMetricEventSourceRead {
-        events: events.to_vec(),
-        accounted_snapshot_bytes: counter.total,
-    })
-}
+pub(crate) use super::manifest::materialize_metric_event_source;
+pub use super::manifest::StoreMetricEventSourceRead;
 
 pub trait StoreEngine: StoreEventLog {
     fn admission_authority(&self) -> &StoreAdmissionAuthority;
@@ -786,7 +638,9 @@ mod tests {
     #[test]
     fn metric_event_materialization_admits_exact_bytes_and_rejects_n_plus_one() {
         let event = metric_event();
-        let exact_bytes = serde_json::to_vec(&event).expect("event bytes").len();
+        let exact_bytes = bm_core::compact_runtime::json::to_vec(&event)
+            .expect("event bytes")
+            .len();
         let mut exact_capacity = StoreCapacityBudget::full();
         exact_capacity.event_log_max_items = 1;
         exact_capacity.snapshot_max_bytes = exact_bytes;

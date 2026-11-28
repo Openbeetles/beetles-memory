@@ -2,6 +2,8 @@
 //! assets nor permissions: SDK proves authority, Store closes the real control
 //! transaction and the single procedural worker's exact job/receipt.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use serde::{Deserialize, Serialize};
 
 use super::evidence::identifier;
@@ -32,7 +34,7 @@ impl ProceduralReconciliationPageAuthorityV1 {
         {
             return Err(invalid());
         }
-        let bytes = serde_json::to_vec(job).map_err(|_| invalid())?;
+        let bytes = crate::compact_runtime::json::to_vec(job).map_err(|_| invalid())?;
         let claimed_job_digest = domain_digest("procedural_reconciliation_claim_v1", &[&bytes]);
         let scope = job.work.subject_scope();
         let operation = MemoryMutationOperationIdentity::new(
@@ -148,7 +150,7 @@ impl ProceduralSubjectInitializationV1 {
     }
 
     fn digest(&self) -> Result<String> {
-        let bytes = serde_json::to_vec(&(
+        let bytes = crate::compact_runtime::json::to_vec(&(
             self.schema_version,
             &self.physical_key,
             &self.scope,
@@ -468,7 +470,7 @@ impl ProceduralReconciliationWorkV1 {
         {
             return Err(invalid());
         }
-        let encoded = serde_json::to_vec(self).map_err(|_| invalid())?;
+        let encoded = crate::compact_runtime::json::to_vec(self).map_err(|_| invalid())?;
         let content_digest = domain_digest("procedural_reconciliation_work_v1", &[&encoded]);
         Ok(ProceduralReconciliationWorkRefV1 {
             subject_root_key: self.scope.root_key()?,
@@ -683,7 +685,7 @@ pub fn procedural_transcript_state_digest(
 ) -> Result<String> {
     Ok(domain_digest(
         "procedural_transcript_state_v1",
-        &[&serde_json::to_vec(record).map_err(|_| invalid())?],
+        &[&crate::compact_runtime::json::to_vec(record).map_err(|_| invalid())?],
     ))
 }
 
@@ -739,7 +741,7 @@ impl ProceduralReconciliationCheckpointV1 {
         canonical.content_digest.clear();
         Ok(domain_digest(
             "procedural_reconciliation_checkpoint_v2",
-            &[&serde_json::to_vec(&canonical).map_err(|_| invalid())?],
+            &[&crate::compact_runtime::json::to_vec(&canonical).map_err(|_| invalid())?],
         ))
     }
 
@@ -761,21 +763,21 @@ impl ProceduralReconciliationCheckpointV1 {
                     {
                         return Err(invalid());
                     }
-                    serde_json::to_vec(&(
+                    crate::compact_runtime::json::to_vec(&(
                         "producer",
                         &original_revision.binding_key,
                         original_revision.revision,
                     ))
                 }
                 ProceduralReconciliationDependencyPinV1::Source { owner_ref, .. } => {
-                    serde_json::to_vec(&("source", owner_ref))
+                    crate::compact_runtime::json::to_vec(&("source", owner_ref))
                 }
                 ProceduralReconciliationDependencyPinV1::Transcript { identity, .. } => {
-                    serde_json::to_vec(&("transcript", identity))
+                    crate::compact_runtime::json::to_vec(&("transcript", identity))
                 }
                 ProceduralReconciliationDependencyPinV1::SemanticTranscript {
                     identity, ..
-                } => serde_json::to_vec(&("semantic_transcript", identity)),
+                } => crate::compact_runtime::json::to_vec(&("semantic_transcript", identity)),
             }
             .map_err(|_| invalid())?;
             if !identities.insert(identity) {
@@ -942,7 +944,7 @@ impl ProceduralReconciliationReceiptV1 {
         }
         Ok(domain_digest(
             "procedural_reconciliation_receipt_v1",
-            &[&serde_json::to_vec(self).map_err(|_| invalid())?],
+            &[&crate::compact_runtime::json::to_vec(self).map_err(|_| invalid())?],
         ))
     }
 }
@@ -1245,7 +1247,7 @@ impl ProceduralSubjectValidityRootV1 {
             .into_iter()
             .map(|scope| Ok((scope.scope_index_key()?, scope)))
             .collect::<Result<Vec<_>>>()?;
-        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        keyed.compact_sort_by(|a, b| a.0.cmp(&b.0));
         after.producer_scopes = keyed.into_iter().map(|(_, scope)| scope).collect();
         after.advance(max_scopes)
     }
@@ -1338,7 +1340,7 @@ impl ProceduralSubjectValidityRootV1 {
     }
 
     fn digest(&self) -> Result<String> {
-        let encoded = serde_json::to_vec(&(
+        let encoded = crate::compact_runtime::json::to_vec(&(
             self.schema_version,
             &self.physical_key,
             &self.scope,

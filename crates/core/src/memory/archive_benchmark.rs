@@ -1,5 +1,7 @@
 //! Deterministic archive retrieval benchmark and regression harness.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::Result;
 
 use super::archive_search::ArchiveSearchBackendKind;
@@ -200,7 +202,7 @@ mod tests {
                 .keys()
                 .cloned()
                 .collect::<Vec<_>>();
-            ids.sort();
+            ids.compact_sort();
             Ok(ids)
         }
     }
@@ -225,7 +227,7 @@ mod tests {
                 .keys()
                 .cloned()
                 .collect::<Vec<_>>();
-            names.sort_by(|a, b| b.cmp(a));
+            names.compact_sort_by(|a, b| b.cmp(a));
             names.truncate(recent_n);
             Ok(names)
         }

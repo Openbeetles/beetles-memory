@@ -2,6 +2,8 @@
 //! revision or a host-editable persona ledger; lifecycle authority stays with
 //! the existing Subject Soul generation and canonical Transcript owners.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -184,7 +186,7 @@ impl TurnPersonaInterpretationV1 {
             ));
         }
         // No salvage of prose, partial JSON, defaults or authority fields.
-        serde_json::from_str(raw).map_err(|_| {
+        crate::compact_runtime::json::from_str(raw).map_err(|_| {
             Error::malformed_model_output(
                 "turn_persona_interpretation_output",
                 "invalid_json_or_shape",
@@ -241,11 +243,7 @@ impl TurnPersonaInterpretationV1 {
                 super::persona_priority::canonical_priority_token(value).as_deref()
                     != Some(value.as_str())
             })
-            || priority_order
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != priority_order.len()
+            || priority_order.iter().collect_btree_set().len() != priority_order.len()
             || (!relationship_posture.is_empty() && !text(relationship_posture, 256))
             || (!value_orientation.is_empty() && !text(value_orientation, 120))
             || (priority_order.is_empty()
@@ -406,11 +404,7 @@ impl GovernedTurnPersonaEvidenceV1 {
                 super::persona_priority::canonical_priority_token(value).as_deref()
                     != Some(value.as_str())
             })
-            || priority_order
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != priority_order.len()
+            || priority_order.iter().collect_btree_set().len() != priority_order.len()
             || (!value_orientation.is_empty() && !text(value_orientation, 120))
             || (priority_order.is_empty()
                 && value_orientation.is_empty()
@@ -661,7 +655,7 @@ impl GovernedTurnPersonaEvidenceV1 {
 }
 
 fn digest<T: Serialize>(domain: &str, value: &T) -> Result<String> {
-    let bytes = serde_json::to_vec(value).map_err(|_| invalid())?;
+    let bytes = crate::compact_runtime::json::to_vec(value).map_err(|_| invalid())?;
     let mut hash = Sha256::new();
     hash.update((domain.len() as u64).to_be_bytes());
     hash.update(domain.as_bytes());

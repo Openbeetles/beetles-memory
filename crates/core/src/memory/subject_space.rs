@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -280,7 +282,7 @@ impl SubjectRegistry {
             .subjects
             .iter()
             .map(|subject| subject.subject_id.clone())
-            .collect::<BTreeSet<_>>()
+            .collect_btree_set()
             .into_iter()
             .collect::<Vec<_>>();
         if subject_ids.is_empty() {

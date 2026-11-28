@@ -1,3 +1,8 @@
+#![cfg_attr(feature = "target-esp", allow(dead_code))]
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bm_core::feature_gate::ProfileId;
@@ -218,17 +223,18 @@ impl RecallOperationAuthoritySafeViewV1 {
     }
 
     fn derived_authority_ref(&self) -> RecallOperationAuthorityRef {
-        let bytes = serde_json::to_vec(&RecallOperationAuthoritySafeCanonicalPayload {
-            private_admission_commitment: &self.private_admission_commitment,
-            temporal_operation: self.temporal_operation,
-            profile: self.profile,
-            capability_catalog_schema: &self.capability_catalog_schema,
-            capability_catalog_identity: &self.capability_catalog_identity,
-            budget_report_identity: &self.budget_report_identity,
-            governed_budget_ceilings: &self.governed_budget_ceilings,
-            runtime_skill_transport: self.runtime_skill_transport,
-        })
-        .expect("safe authority canonical payload serialization is infallible");
+        let bytes =
+            bm_core::compact_runtime::json::to_vec(&RecallOperationAuthoritySafeCanonicalPayload {
+                private_admission_commitment: &self.private_admission_commitment,
+                temporal_operation: self.temporal_operation,
+                profile: self.profile,
+                capability_catalog_schema: &self.capability_catalog_schema,
+                capability_catalog_identity: &self.capability_catalog_identity,
+                budget_report_identity: &self.budget_report_identity,
+                governed_budget_ceilings: &self.governed_budget_ceilings,
+                runtime_skill_transport: self.runtime_skill_transport,
+            })
+            .expect("safe authority canonical payload serialization is infallible");
         RecallOperationAuthorityRef::derive(&[bytes.as_slice()])
     }
 
@@ -418,12 +424,12 @@ impl GovernedRecallPublicReportV1 {
             .dynamic_state
             .iter()
             .map(|decision| &decision.owner_revision)
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         let binding_refs = self
             .validity_candidate_bindings
             .iter()
             .map(|binding| &binding.candidate_ref)
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         if dynamic_refs != binding_refs
             || dynamic_refs.len() != self.dynamic_state.len()
             || binding_refs.len() != self.validity_candidate_bindings.len()
@@ -497,7 +503,7 @@ impl GovernedRecallPublicReportV1 {
         {
             failures.push(GovernedRecallIntegrityFailureV1::PrivacySuppressionMismatch);
         }
-        failures.sort();
+        failures.compact_sort();
         failures.dedup();
         failures
     }
@@ -592,7 +598,7 @@ impl GovernedRecallOperatorReportV1 {
         {
             failures.push(GovernedRecallIntegrityFailureV1::DigestMismatch);
         }
-        failures.sort();
+        failures.compact_sort();
         failures.dedup();
         failures
     }
@@ -607,7 +613,7 @@ impl GovernedRecallOperatorReportV1 {
 }
 
 fn operator_report_digest(payload: &GovernedRecallOperatorReportPayloadV1) -> String {
-    let bytes = serde_json::to_vec(payload)
+    let bytes = bm_core::compact_runtime::json::to_vec(payload)
         .expect("governed operator report payload serialization is infallible");
     format!(
         "{}{}",
@@ -620,18 +626,18 @@ fn operator_report_digest(payload: &GovernedRecallOperatorReportPayloadV1) -> St
 }
 
 fn exact_eligibility_map(counts: &BTreeMap<GovernedRecallEligibility, u64>) -> bool {
-    counts.keys().copied().collect::<BTreeSet<_>>()
+    counts.keys().copied().collect_btree_set()
         == [
             GovernedRecallEligibility::EligibleCurrent,
             GovernedRecallEligibility::EligibleHistoricalAsOf,
             GovernedRecallEligibility::Excluded,
         ]
         .into_iter()
-        .collect()
+        .collect_btree_set()
 }
 
 fn exact_reason_map(counts: &BTreeMap<GovernedRecallEligibilityReason, u64>) -> bool {
-    counts.keys().copied().collect::<BTreeSet<_>>()
+    counts.keys().copied().collect_btree_set()
         == [
             GovernedRecallEligibilityReason::PrivacyBlocked,
             GovernedRecallEligibilityReason::Forgotten,
@@ -647,7 +653,7 @@ fn exact_reason_map(counts: &BTreeMap<GovernedRecallEligibilityReason, u64>) -> 
             GovernedRecallEligibilityReason::Redacted,
         ]
         .into_iter()
-        .collect()
+        .collect_btree_set()
 }
 
 fn counts_match_bindings(
@@ -659,12 +665,12 @@ fn counts_match_bindings(
         .keys()
         .copied()
         .map(|key| (key, 0u64))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     let mut observed_reasons = reason_counts
         .keys()
         .copied()
         .map(|key| (key, 0u64))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     for binding in bindings {
         let Some(count) = observed_eligibility.get_mut(&binding.eligibility) else {
             return false;
@@ -693,7 +699,7 @@ fn candidate_bindings_are_valid(bindings: &[GovernedCandidateSafeBindingV1]) -> 
             .suppression_reasons
             .iter()
             .copied()
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         binding.candidate_ref.is_valid()
             && refs.insert(binding.candidate_ref.clone())
             && reasons.len() == binding.suppression_reasons.len()
@@ -723,11 +729,7 @@ fn premise_summary_is_valid(
     ceilings: &GovernedRecallBudgetSafeCeilingsV1,
     profile: ProfileId,
 ) -> bool {
-    let exact_sources = premise
-        .source_counts
-        .keys()
-        .copied()
-        .collect::<BTreeSet<_>>()
+    let exact_sources = premise.source_counts.keys().copied().collect_btree_set()
         == [
             PremiseTypedSource::RegisteredCapability,
             PremiseTypedSource::OpaquePresenceAttestation,
@@ -738,11 +740,7 @@ fn premise_summary_is_valid(
         ]
         .into_iter()
         .collect();
-    let exact_decisions = premise
-        .decision_counts
-        .keys()
-        .copied()
-        .collect::<BTreeSet<_>>()
+    let exact_decisions = premise.decision_counts.keys().copied().collect_btree_set()
         == [
             PremiseEvaluationDecision::Satisfied,
             PremiseEvaluationDecision::Unsatisfied,
@@ -808,7 +806,7 @@ pub(crate) fn empty_premise_source_counts() -> BTreeMap<PremiseTypedSource, u64>
     ]
     .into_iter()
     .map(|source| (source, 0))
-    .collect()
+    .collect_btree_map()
 }
 
 pub(crate) fn empty_premise_decision_counts() -> BTreeMap<PremiseEvaluationDecision, u64> {
@@ -821,7 +819,7 @@ pub(crate) fn empty_premise_decision_counts() -> BTreeMap<PremiseEvaluationDecis
     ]
     .into_iter()
     .map(|decision| (decision, 0))
-    .collect()
+    .collect_btree_map()
 }
 
 pub(crate) fn empty_eligibility_counts() -> BTreeMap<GovernedRecallEligibility, u64> {
@@ -832,7 +830,7 @@ pub(crate) fn empty_eligibility_counts() -> BTreeMap<GovernedRecallEligibility, 
     ]
     .into_iter()
     .map(|eligibility| (eligibility, 0))
-    .collect()
+    .collect_btree_map()
 }
 
 pub(crate) fn empty_reason_counts() -> BTreeMap<GovernedRecallEligibilityReason, u64> {
@@ -852,7 +850,7 @@ pub(crate) fn empty_reason_counts() -> BTreeMap<GovernedRecallEligibilityReason,
     ]
     .into_iter()
     .map(|reason| (reason, 0))
-    .collect()
+    .collect_btree_map()
 }
 
 pub(crate) fn lineage_failure_counts(

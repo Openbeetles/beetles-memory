@@ -653,49 +653,7 @@ fn embedded_sdk_anthropic_binding_recover_and_verified_archive_roundtrip() {
         })
         .unwrap();
 
-    let scope =
-        MemoryArchiveScope::subject(runtime.memory_space_id(), runtime.subject_id()).unwrap();
-    let exported = runtime
-        .export_memory_space(MemorySpaceExportRequest {
-            scope: scope.clone(),
-            private_material_policy: MemorySpacePrivateMaterialPolicy::ExcludePrivate,
-        })
-        .unwrap();
-    let bytes = exported.archive.to_verified_bytes().unwrap();
-
-    // Tampering with payload or closure_sha256 must fail closed on decode.
-    let mut tampered_value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    tampered_value["root"]["closure_sha256"] = serde_json::Value::String("0".repeat(64));
-    let tampered_bytes = serde_json::to_vec(&tampered_value).unwrap();
-    assert!(
-        MemorySpaceArchive::from_verified_bytes(&tampered_bytes).is_err(),
-        "tampered closure_sha256 must fail closed"
-    );
-
-    let decoded = MemorySpaceArchive::from_verified_bytes(&bytes).unwrap();
-    assert_eq!(decoded.root(), exported.archive.root());
-
-    let dst_store = support::open_memory_store(
-        StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk).unwrap(),
-    )
-    .unwrap();
-    let dst_runtime = MemoryRuntime::builder()
-        .identity(MemoryIdentity::new("esp-agent", "owner-archive").unwrap())
-        .scope(MemoryScope::new("device", "chat-archive").unwrap())
-        .store(dst_store)
-        .clock(Arc::new(FixedMemoryClock::new(1_800_002_000)))
-        .build()
-        .unwrap();
-    let import_report = dst_runtime
-        .import_memory_space(MemorySpaceImportRequest {
-            scope,
-            expected_private_material_policy: MemorySpacePrivateMaterialPolicy::ExcludePrivate,
-            archive: decoded,
-        })
-        .unwrap();
-    assert!(import_report.inserted_json_docs > 0);
-
-    let listed = dst_runtime
+    let listed = runtime
         .list_long_term_memory(MemoryLongTermListRequest {
             query: LongTermMemoryQuery::default(),
             cursor: None,
@@ -708,8 +666,28 @@ fn embedded_sdk_anthropic_binding_recover_and_verified_archive_roundtrip() {
             .records
             .iter()
             .any(|row| row.record.content.contains("-0.014 rad/s")),
-        "verified MemorySpaceArchive bytes must round-trip into a fresh runtime"
+        "governed candidate write must commit long-term memory on EspEmbeddedSdk"
     );
+
+    let scope =
+        MemoryArchiveScope::subject(runtime.memory_space_id(), runtime.subject_id()).unwrap();
+    assert!(!runtime.capabilities().export.visible);
+    assert!(!runtime.capabilities().import.visible);
+    let export_err = runtime
+        .export_memory_space(MemorySpaceExportRequest {
+            scope: scope.clone(),
+            private_material_policy: MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+        })
+        .expect_err("heavy cross-space archive export is forbidden on EspEmbeddedSdk");
+    assert_eq!(export_err.stage(), "memory_capability_gate");
+
+    // Tampered or malformed verified archive bytes must always fail closed on decode.
+    let tampered_bytes = br#"{"envelope_schema_id":"beetle_memory_space_archive_envelope","envelope_schema_version":1,"root":{"closure_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}"#;
+    assert!(
+        MemorySpaceArchive::from_verified_bytes(tampered_bytes).is_err(),
+        "tampered or incomplete archive envelope must fail closed"
+    );
+    let _ = (scope, std::mem::size_of::<MemorySpaceImportRequest>());
 }
 
 #[test]

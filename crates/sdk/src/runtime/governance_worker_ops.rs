@@ -1,0 +1,1462 @@
+#![allow(unused_imports)]
+use super::*;
+use std::fmt::Write as _;
+
+impl MemoryRuntime {
+    pub fn list_memory_governance_policies(
+        &self,
+        request: crate::MemoryLongTermPolicyListRequest,
+    ) -> Result<crate::MemoryLongTermPolicyListReport> {
+        self.ensure_visible(
+            "long_term_control.policy.list",
+            self.capabilities.long_term_control_inspect,
+        )?;
+        let policies = self.readable_governance_policies()?;
+        let total_visible = policies.len();
+        let snapshot = sha256_field_digest(&[
+            b"long_term_policy_catalog_v1",
+            self.config.memory_space_id.as_bytes(),
+            self.config.scoped_runtime.mounted_subject_id.as_bytes(),
+            &serde_json::to_vec(&policies)
+                .map_err(|error| Error::config("long_term_policy_cursor", error.to_string()))?,
+        ]);
+        let start = if let Some(cursor) = request.cursor.as_deref() {
+            let (digest, id): (String, String) = serde_json::from_str(cursor).map_err(|_| {
+                Error::invalid_input("long_term_policy_cursor", "invalid policy cursor")
+            })?;
+            if digest != snapshot {
+                return Err(Error::conflict(
+                    "long_term_policy_cursor",
+                    "policy catalog changed",
+                ));
+            }
+            policies
+                .iter()
+                .position(|policy| policy.policy_id == id)
+                .map(|n| n + 1)
+                .ok_or_else(|| {
+                    Error::invalid_input("long_term_policy_cursor", "unknown policy anchor")
+                })?
+        } else {
+            0
+        };
+        let end = start
+            .saturating_add(request.limit.clamp(1, MAX_LONG_TERM_MEMORY_ITEMS))
+            .min(total_visible);
+        let next_cursor = if end < total_visible {
+            Some(
+                serde_json::to_string(&(snapshot, &policies[end - 1].policy_id))
+                    .map_err(|error| Error::config("long_term_policy_cursor", error.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let now = self.config.clock.now_secs();
+        Ok(crate::MemoryLongTermPolicyListReport {
+            policies: policies
+                .into_iter()
+                .skip(start)
+                .take(end - start)
+                .map(|policy| crate::MemoryLongTermPolicyView {
+                    effective: policy.effective_at(now),
+                    policy,
+                })
+                .collect(),
+            next_cursor,
+            total_visible,
+        })
+    }
+
+    pub fn get_memory_governance_policy(
+        &self,
+        request: crate::MemoryLongTermPolicyDetailRequest,
+    ) -> Result<crate::MemoryLongTermPolicyDetailReport> {
+        self.ensure_visible(
+            "long_term_control.policy.detail",
+            self.capabilities.long_term_control_inspect,
+        )?;
+        let now = self.config.clock.now_secs();
+        Ok(crate::MemoryLongTermPolicyDetailReport {
+            policy: self
+                .readable_governance_policies()?
+                .into_iter()
+                .find(|policy| policy.policy_id == request.policy_id)
+                .map(|policy| crate::MemoryLongTermPolicyView {
+                    effective: policy.effective_at(now),
+                    policy,
+                }),
+        })
+    }
+
+    pub fn mutate_memory_governance_policy(
+        &self,
+        operation_id: impl Into<String>,
+        mut request: MemoryLongTermPolicyRequest,
+    ) -> Result<MemoryMutationExecution<MemoryGovernancePolicyMutationReport>> {
+        self.validate_policy_authority()?;
+        self.ensure_visible(
+            "long_term_control.policy",
+            self.capabilities.long_term_control_policy,
+        )?;
+        if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
+            let lease = self.acquire_runtime_budget_lease()?;
+            return self.execute_with_runtime_budget_lease(&lease, || {
+                self.mutate_memory_governance_policy(operation_id, request)
+            });
+        }
+        if let bm_core::memory::MemoryGovernancePolicyMutation::Pause { selector, .. }
+        | bm_core::memory::MemoryGovernancePolicyMutation::Suppress { selector, .. } =
+            &mut request.operation
+        {
+            selector
+                .memory_space_id
+                .get_or_insert_with(|| self.config.memory_space_id.clone());
+            selector
+                .subject_id
+                .get_or_insert_with(|| self.config.scoped_runtime.mounted_subject_id.clone());
+            if selector.memory_space_id.as_deref() != Some(self.config.memory_space_id.as_str())
+                || selector.subject_id.as_deref()
+                    != Some(self.config.scoped_runtime.mounted_subject_id.as_str())
+            {
+                return Err(Error::invalid_input(
+                    "long_term_policy_authority",
+                    "policy selector is outside the mounted scope",
+                ));
+            }
+        }
+        let context = self.memory_mutation_execution_context(
+            operation_id.into(),
+            MemoryMutationOperationKind::LongTermControl {
+                operation: request.operation.control_operation(),
+            },
+            &request,
+        )?;
+        if let Some(receipt) = self.preflight_memory_mutation_operation(&context)? {
+            return Ok(MemoryMutationExecution::Replayed { receipt });
+        }
+        let (core_report, mutation_plan) = self.plan_memory_governance_policy_mutation(
+            request.operation,
+            &context.identity,
+            request.reason,
+            request.dry_run,
+            self.config.clock.now_secs(),
+        )?;
+        let lifecycle = self.start_lifecycle(
+            RuntimeLifecycleOperation::OperatorAction,
+            RuntimeLifecycleTrigger::OperatorRequested,
+            request.mode_input,
+        );
+        let changed = !core_report.dry_run && core_report.accepted;
+        if !changed {
+            let report =
+                lifecycle.finish_success(self.config.clock.now_secs(), false, "policy dry run");
+            return Ok(MemoryMutationExecution::Rejected {
+                report: memory_governance_policy_report_from_core(core_report, report),
+            });
+        }
+        let lifecycle_payload = [
+            (
+                "action",
+                RuntimeOperatorAction::LongTermMemoryPolicyControl
+                    .as_str()
+                    .to_string(),
+            ),
+            ("control_operation", core_report.operation.to_string()),
+            ("accepted", "true".to_string()),
+            (
+                "policy_id",
+                core_report.policy_id.clone().unwrap_or_default(),
+            ),
+        ];
+        let (lifecycle_report, transaction) = self.commit_memory_write_transaction_with_operation(
+            MemoryWriteTransactionCommit {
+                lifecycle,
+                operation: "long_term_control.policy",
+                lifecycle_kind: RuntimeLifecycleEventKind::OperatorAction,
+                lifecycle_effect: RuntimeLifecycleEffect::RecordOperatorAction,
+                changed,
+                summary: format!("{} accepted=true", core_report.operation),
+                extra_payload: &lifecycle_payload,
+                plan: mutation_plan,
+                changed_count: 1,
+            },
+            Some(context),
+        )?;
+        let receipt = transaction
+            .mutation_receipt
+            .ok_or_else(|| Error::config("long_term_policy_commit", "missing durable receipt"))?;
+        if transaction.mutation_replayed {
+            return Ok(MemoryMutationExecution::Replayed { receipt });
+        }
+        Ok(MemoryMutationExecution::Committed {
+            report: memory_governance_policy_report_from_core(core_report, lifecycle_report),
+            receipt,
+        })
+    }
+
+    pub fn upsert_agent_tool_registry(
+        &self,
+        registry: AgentToolRegistrySnapshot,
+    ) -> Result<AgentToolRegistryReport> {
+        validate_agent_tool_registry_snapshot(self.config.profile, &registry)
+            .map_err(|error| Error::config(error.stage(), error.to_string()))?;
+        {
+            let mut registries = self
+                .agent_tool_registries
+                .lock()
+                .expect("agent tool registry state poisoned");
+            if let Some(existing) = registries
+                .iter_mut()
+                .find(|existing| existing.registry_id == registry.registry_id)
+            {
+                *existing = registry;
+            } else {
+                registries.push(registry);
+            }
+        }
+        self.agent_tool_registry_report()
+    }
+
+    pub fn delete_agent_tool_registry(&self, registry_id: &str) -> Result<AgentToolRegistryReport> {
+        self.agent_tool_registries
+            .lock()
+            .expect("agent tool registry state poisoned")
+            .retain(|registry| registry.registry_id != registry_id);
+        self.agent_tool_registry_report()
+    }
+
+    pub fn agent_tool_registry_report(&self) -> Result<AgentToolRegistryReport> {
+        if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
+            let lease = self.acquire_runtime_budget_lease()?;
+            return self
+                .execute_with_runtime_budget_lease(&lease, || self.agent_tool_registry_report());
+        }
+        let registries = self.agent_tool_registries();
+        let mut report = build_agent_tool_registry_report(self.config.profile, &registries, &[]);
+        if report.forbidden_by_profile {
+            return Ok(report);
+        }
+        if !self.procedural_subject_active() {
+            report.read_availability =
+                crate::ProceduralLearningReadAvailabilityV1::SubjectUnavailable;
+            report.governed_experiences = None;
+            report.stale_experiences = None;
+            return Ok(report);
+        }
+        let store = self.config.store_platform.as_ref().ok_or_else(|| {
+            Error::config(
+                "agent_tool_registry_report",
+                "typed experience inspection requires StorePlatform",
+            )
+        })?;
+        let budget = self.runtime_budget();
+        let scope = AgentToolExperienceOwningScopeV1::Subject {
+            mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
+        };
+        let outcome = store.with_recall_immutable_read_session(&budget, |context| {
+            context.materialize_agent_tool_experience_scope(
+                &self.config.memory_space_id,
+                &scope,
+                budget
+                    .governed_state_budget
+                    .max_agent_tool_experience_owners_per_subject,
+                budget
+                    .governed_state_budget
+                    .max_agent_tool_experience_revisions_per_owner,
+                None,
+            )?;
+            let view = context.take_materialized_view();
+            let closure = view
+                .agent_tool_experience_scope(&self.config.memory_space_id, &scope)
+                .ok_or_else(|| {
+                    Error::config(
+                        "agent_tool_registry_report",
+                        "exact scope was not materialized",
+                    )
+                })?;
+            report.read_availability = closure.read_availability();
+            if !report.read_availability.is_ready() {
+                report.governed_experiences = None;
+                report.stale_experiences = None;
+                return Ok(report);
+            }
+            let mut governed = 0;
+            let mut stale = 0;
+            for material in closure.owners().iter().filter_map(|owner| owner.material()) {
+                governed += 1;
+                if !registries.iter().any(|registry| {
+                    registry.registry_id == material.registry_id
+                        && registry.scope == material.registry_scope
+                        && registry.tools.iter().any(|tool| {
+                            tool.tool_id == material.tool_id
+                                && tool.schema_fingerprint == material.schema_fingerprint
+                        })
+                }) {
+                    stale += 1;
+                }
+            }
+            report.governed_experiences = Some(governed);
+            report.stale_experiences = Some(stale);
+            Ok(report)
+        })?;
+        Ok(outcome.output)
+    }
+
+    pub(super) fn procedural_subject_active(&self) -> bool {
+        self.config.subject_registry.memory_space_id == self.config.memory_space_id
+            && self
+                .config
+                .subject_registry
+                .subject(&self.config.scoped_runtime.mounted_subject_id)
+                .is_some_and(|subject| {
+                    subject.lifecycle_state == bm_core::memory::SubjectLifecycleState::Active
+                })
+    }
+
+    pub(super) fn procedural_applicability_for_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> Result<bm_core::memory::ProceduralApplicabilityContextV1> {
+        let context = &self.config.procedural_applicability_context;
+        if !context.validate_contract()
+            || context
+                .conversation_id
+                .as_deref()
+                .is_some_and(|id| id != conversation_id)
+        {
+            return Err(Error::config(
+                "procedural_applicability_context",
+                "runtime and conversation applicability differ",
+            ));
+        }
+        bm_core::memory::ProceduralApplicabilityContextV1::try_new(
+            context.project_id.clone(),
+            context.workspace_id.clone(),
+            Some(conversation_id.to_string()),
+        )
+    }
+
+    pub(super) fn select_materialized_agent_tool_hints(
+        &self,
+        view: &RecallReadView,
+        temporal_operation: crate::MemoryRecallTemporalOperation,
+        registry_refs: &[bm_core::skills::AgentToolRegistryRef],
+        query: &str,
+        max_hints: usize,
+    ) -> Result<AgentToolSelectionReport> {
+        if !self.procedural_subject_active() {
+            return Ok(AgentToolSelectionReport::unavailable(
+                registry_refs.len(),
+                crate::ProceduralLearningReadAvailabilityV1::SubjectUnavailable,
+            ));
+        }
+        let owning_scope = AgentToolExperienceOwningScopeV1::Subject {
+            mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
+        };
+        let Some(closure) =
+            view.agent_tool_experience_scope(&self.config.memory_space_id, &owning_scope)
+        else {
+            return Ok(AgentToolSelectionReport::unavailable(
+                registry_refs.len(),
+                crate::ProceduralLearningReadAvailabilityV1::NotMaterialized,
+            ));
+        };
+        if !closure.read_availability().is_ready() {
+            return Ok(AgentToolSelectionReport::unavailable(
+                registry_refs.len(),
+                closure.read_availability(),
+            ));
+        }
+        let applicability = self.procedural_applicability_for_conversation(
+            self.config
+                .scope
+                .conversation_id
+                .as_deref()
+                .unwrap_or(&self.config.scope.chat_id),
+        )?;
+        select_subject_agent_tool_hints(AgentToolExperienceSelectionInput {
+            query,
+            memory_space_id: &self.config.memory_space_id,
+            owning_scope: &owning_scope,
+            owners: closure.owners(),
+            registries: &self.agent_tool_registries(),
+            registry_refs,
+            applicability: &applicability,
+            as_of_time: match temporal_operation {
+                crate::MemoryRecallTemporalOperation::Current => None,
+                crate::MemoryRecallTemporalOperation::HistoricalAsOf { as_of_time } => {
+                    Some(as_of_time)
+                }
+            },
+            max_hints,
+        })
+    }
+
+    pub fn runtime_metrics_report(&self) -> Result<RuntimeMetricsReport> {
+        self.runtime_metrics_report_for(RuntimeMetricsQuery::default())
+    }
+
+    pub fn runtime_metrics_report_for(
+        &self,
+        query: RuntimeMetricsQuery,
+    ) -> Result<RuntimeMetricsReport> {
+        self.runtime_metrics_report_with_file_stores(query, &[])
+    }
+
+    pub fn runtime_metrics_report_with_file_stores(
+        &self,
+        query: RuntimeMetricsQuery,
+        external_file_store_roots: &[PathBuf],
+    ) -> Result<RuntimeMetricsReport> {
+        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
+            Error::config(
+                "runtime_metrics_unavailable",
+                "runtime metrics require a StorePlatform-backed runtime",
+            )
+        })?;
+        let runtime_budget = self.runtime_budget();
+        let acquisition = crate::store::acquire_runtime_metric_events(
+            store_platform,
+            external_file_store_roots,
+            &runtime_budget,
+        )?;
+        bm_core::metrics::build_runtime_metrics_report(
+            acquisition.events.iter().map(|event| RuntimeMetricEvent {
+                event_id: event.event_id.clone(),
+                kind: match event.kind {
+                    MemoryStoreEventKind::MemoryWrite => RuntimeMetricEventKind::MemoryWrite,
+                    MemoryStoreEventKind::RuntimeLifecycle => {
+                        RuntimeMetricEventKind::RuntimeLifecycle
+                    }
+                    _ => RuntimeMetricEventKind::NonMetric,
+                },
+                timestamp_unix_secs: event.timestamp_unix_secs,
+                payload: event.payload.clone(),
+            }),
+            query,
+            acquisition.evidence,
+            runtime_budget.report_id,
+        )
+    }
+
+    pub fn operator_readiness_report(&self) -> OperatorReadinessReport {
+        OperatorReadinessReport::sdk_ready(self.runtime_budget().unavailable_reasons)
+    }
+
+    pub fn retention_quota_report(&self) -> bm_core::budget::RuntimeRetentionQuotaReport {
+        self.runtime_budget().retention_quota_report()
+    }
+
+    pub(super) fn conversation_alias_from_delta(
+        &self,
+        turn: &CanonicalTurnDelta,
+    ) -> Result<Option<TranscriptConversationAlias>> {
+        let conversation_id = turn
+            .conversation
+            .conversation_id
+            .as_deref()
+            .unwrap_or(turn.conversation.chat_id.as_str())
+            .trim();
+        if conversation_id.is_empty() {
+            return Ok(None);
+        }
+        let alias = TranscriptConversationAlias::new(
+            self.config.memory_space_id.clone(),
+            self.config.scoped_runtime.mounted_subject_id.clone(),
+            turn.conversation.channel.clone(),
+            turn.conversation.chat_id.clone(),
+            conversation_id.to_string(),
+            self.config.clock.now_secs(),
+        )?;
+        Ok(Some(alias))
+    }
+
+    pub(super) fn remember_committed_conversation_id(&self, conversation_id: &str) {
+        *self
+            .last_conversation_id
+            .lock()
+            .expect("last conversation id state poisoned") = Some(conversation_id.to_string());
+    }
+
+    pub(super) fn active_transcript_key(
+        &self,
+        transcript_store: &dyn ConversationTranscriptStore,
+    ) -> Result<ConversationKey> {
+        let last_conversation_id = self
+            .last_conversation_id
+            .lock()
+            .expect("last conversation id state poisoned")
+            .clone();
+        let conversation_id = if let Some(conversation_id) = last_conversation_id {
+            conversation_id
+        } else if let Some(conversation_id) = self.config.scope.conversation_id.clone() {
+            conversation_id
+        } else if let Some(conversation_id) = transcript_store.resolve_conversation_alias(
+            &self.config.memory_space_id,
+            &self.config.scoped_runtime.mounted_subject_id,
+            &self.config.scope.channel,
+            &self.config.scope.chat_id,
+        )? {
+            conversation_id
+        } else {
+            self.config.scope.chat_id.clone()
+        };
+        ConversationKey::new(
+            self.config.memory_space_id.clone(),
+            self.config.scope.channel.clone(),
+            conversation_id,
+        )
+    }
+
+    pub(super) fn transcript_backed_session_store(
+        &self,
+        fallback: Arc<dyn SessionStore>,
+        view: TranscriptReplayView,
+    ) -> Arc<dyn SessionStore> {
+        let transcript_store = self.config.platform.conversation_transcript_store();
+        match self.active_transcript_key(transcript_store.as_ref()) {
+            Ok(key) => Arc::new(TranscriptBackedSessionStore {
+                fallback,
+                transcript_store,
+                key,
+                mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
+                view,
+            }),
+            Err(error) => Arc::new(TranscriptKeyUnavailableSessionStore {
+                fallback,
+                reason: error.to_string(),
+            }),
+        }
+    }
+
+    pub(super) fn memory_mutation_execution_context<T: Serialize>(
+        &self,
+        operation_id: String,
+        operation_kind: MemoryMutationOperationKind,
+        request: &T,
+    ) -> Result<MemoryMutationExecutionContext> {
+        let canonical_request = serde_json::to_vec(request).map_err(|error| {
+            Error::config(
+                "memory_mutation_operation_intent",
+                format!("failed to canonicalize mutation intent: {error}"),
+            )
+        })?;
+        Ok(MemoryMutationExecutionContext {
+            identity: MemoryMutationOperationIdentity::new(
+                operation_id,
+                self.config.memory_space_id.clone(),
+                self.config.scoped_runtime.mounted_subject_id.clone(),
+                self.config.scoped_runtime.actor_subject_id.clone(),
+                operation_kind,
+            )?,
+            intent_digest: sha256_field_digest(&[
+                b"memory_mutation_operation_intent_v1",
+                &canonical_request,
+            ]),
+        })
+    }
+
+    pub(super) fn preflight_memory_mutation_operation(
+        &self,
+        context: &MemoryMutationExecutionContext,
+    ) -> Result<Option<MemoryMutationReceipt>> {
+        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
+            Error::config(
+                "memory_mutation_operation_unavailable",
+                "operation-aware mutations require StorePlatform-backed runtime",
+            )
+        })?;
+        store_platform.preflight_memory_mutation_operation(&StoreMutationOperationPreflight::new(
+            context.identity.clone(),
+            context.intent_digest.clone(),
+        )?)
+    }
+
+    pub fn write(&self, request: MemoryWriteRequest) -> Result<MemoryWriteReport> {
+        validate_public_memory_write_authority(&request)?;
+        if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
+            let lease = self.acquire_runtime_budget_lease()?;
+            return self.execute_with_runtime_budget_lease(&lease, || self.write(request));
+        }
+        self.write_internal(request, None)
+    }
+
+    /// Synthetic fixture admission. This capability is absent from production builds.
+    #[cfg(feature = "nonproduction-replay-harness")]
+    #[doc(hidden)]
+    pub fn seed_runtime_skills_for_replay(
+        &self,
+        writes: Vec<GovernedRuntimeSkillWriteInput>,
+        owning_scope: RuntimeSkillOwningScope,
+    ) -> Result<MemoryWriteReport> {
+        if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
+            let lease = self.acquire_runtime_budget_lease()?;
+            return self.execute_with_runtime_budget_lease(&lease, || {
+                self.seed_runtime_skills_for_replay(writes, owning_scope)
+            });
+        }
+        self.ensure_visible("replay.seed_runtime_skills", self.capabilities.write)?;
+        if !self.config.capability_policy.replay_harness_enabled {
+            return Err(Error::config(
+                "replay.seed_runtime_skills",
+                "synthetic replay harness is disabled",
+            ));
+        }
+        self.runtime_skill_transaction_scope(&owning_scope)?;
+        let now = self.config.clock.now_secs();
+        let records = writes
+            .into_iter()
+            .map(|mut input| {
+                input.write.observed_at = now;
+                let shape = govern_runtime_skill_write_shapes(
+                    std::slice::from_ref(&input.write),
+                    RuntimeSkillWriteSource::ReplayHarness,
+                );
+                if shape.accepted != 1 {
+                    return Err(Error::config(
+                        "replay.seed_runtime_skills",
+                        "synthetic skill failed canonical shape governance",
+                    ));
+                }
+                runtime_skill_owner_record_from_governed_write(
+                    &input.write,
+                    &self.config.memory_space_id,
+                    owning_scope.clone(),
+                    input.creation_ref,
+                    input.privacy_class,
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let plan = self.plan_runtime_skill_owner_records(&owning_scope, records)?;
+        let changed = runtime_skill_owner_mutation_count(&plan);
+        let lifecycle = self.start_lifecycle(
+            RuntimeLifecycleOperation::Maintain,
+            RuntimeLifecycleTrigger::SdkCall,
+            RuntimeLifecycleModeInput::default(),
+        );
+        let (lifecycle_report, transaction) = self
+            .commit_memory_write_transaction_in_runtime_skill_scope_with_operation(
+                MemoryWriteTransactionCommit {
+                    lifecycle,
+                    operation: "replay.seed_runtime_skills",
+                    lifecycle_kind: RuntimeLifecycleEventKind::RuntimeLifecycle,
+                    lifecycle_effect: RuntimeLifecycleEffect::RunMaintenance,
+                    changed: changed > 0,
+                    summary: "synthetic_runtime_skill_fixture".to_string(),
+                    extra_payload: &[],
+                    plan,
+                    changed_count: changed,
+                },
+                &owning_scope,
+                None,
+            )?;
+        Ok(MemoryWriteReport {
+            accepted: true,
+            changed,
+            operation: "replay.seed_runtime_skills",
+            reason: "synthetic_runtime_skill_fixture".to_string(),
+            lifecycle_report,
+            transaction: Some(transaction),
+            semantic_governance: None,
+            shared_fact_governance: None,
+            evidence_documents: None,
+        })
+    }
+
+    pub fn write_operation(
+        &self,
+        operation_id: impl Into<String>,
+        request: MemoryWriteRequest,
+    ) -> Result<MemoryMutationExecution<MemoryWriteReport>> {
+        validate_public_memory_write_authority(&request)?;
+        if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
+            let lease = self.acquire_runtime_budget_lease()?;
+            return self.execute_with_runtime_budget_lease(&lease, || {
+                self.write_operation(operation_id, request)
+            });
+        }
+        let canonical_request = canonical_memory_write_operation_request(&request);
+        let context = self.memory_mutation_execution_context(
+            operation_id.into(),
+            MemoryMutationOperationKind::Write,
+            &canonical_request,
+        )?;
+        if let Some(receipt) = self.preflight_memory_mutation_operation(&context)? {
+            return Ok(MemoryMutationExecution::Replayed { receipt });
+        }
+        let report = self.write_internal(request, Some(context))?;
+        if !report.accepted {
+            return Ok(MemoryMutationExecution::Rejected { report });
+        }
+        let transaction = report.transaction.as_ref().ok_or_else(|| {
+            Error::config(
+                "memory_mutation_operation_commit",
+                "accepted operation-aware write did not commit a mutation receipt",
+            )
+        })?;
+        let receipt = transaction.mutation_receipt.clone().ok_or_else(|| {
+            Error::config(
+                "memory_mutation_operation_commit",
+                "operation-aware write transaction is missing its mutation receipt",
+            )
+        })?;
+        if transaction.mutation_replayed {
+            Ok(MemoryMutationExecution::Replayed { receipt })
+        } else {
+            Ok(MemoryMutationExecution::Committed { report, receipt })
+        }
+    }
+
+    pub(super) fn write_internal(
+        &self,
+        request: MemoryWriteRequest,
+        mutation_operation: Option<MemoryMutationExecutionContext>,
+    ) -> Result<MemoryWriteReport> {
+        self.ensure_visible("write", self.capabilities.write)?;
+        let now_secs = self.config.clock.now_secs();
+        let lifecycle = self.start_lifecycle(
+            RuntimeLifecycleOperation::Maintain,
+            RuntimeLifecycleTrigger::SdkCall,
+            RuntimeLifecycleModeInput::default(),
+        );
+        let report = match request {
+            MemoryWriteRequest::LongTermExtraction { extraction } => {
+                self.validate_long_term_draft_subject_visibility_registry_membership(
+                    &extraction.upserts,
+                )?;
+                let (upserts, suppressed_long_term_policy_ids, suppressed_draft_count) =
+                    self.filter_long_term_drafts_by_policy(extraction.upserts.clone(), now_secs)?;
+                let extraction = ParsedLongTermMemoryExtraction {
+                    upserts,
+                    deletes: extraction.deletes,
+                    skill_writes: extraction.skill_writes,
+                };
+                let extraction_plan =
+                    self.plan_long_term_extraction_transaction(&extraction, now_secs)?;
+                let changed = extraction_plan.changed;
+                let shared_fact_governance = extraction_plan.shared_fact_governance.clone();
+                let commit = MemoryWriteTransactionCommit {
+                    lifecycle,
+                    operation: "write.long_term_extraction",
+                    lifecycle_kind: RuntimeLifecycleEventKind::RuntimeLifecycle,
+                    lifecycle_effect: RuntimeLifecycleEffect::RequestLongTermRefresh,
+                    changed: changed > 0,
+                    summary: "write.long_term_extraction".to_string(),
+                    extra_payload: &[("changed_count", changed.to_string())],
+                    plan: MemoryStoreMutationPlan {
+                        mutations: extraction_plan.mutations,
+                        preconditions: extraction_plan.preconditions,
+                        blob_preconditions: Vec::new(),
+                    },
+                    changed_count: changed,
+                };
+                let (lifecycle_report, transaction) = self
+                    .commit_memory_write_transaction_with_operation(
+                        commit,
+                        mutation_operation.clone(),
+                    )?;
+                let policy_reason = if suppressed_draft_count > 0 {
+                    format!(
+                        "; suppressed_by_long_term_policy={}, policy_ids={}",
+                        suppressed_draft_count,
+                        suppressed_long_term_policy_ids.join("|")
+                    )
+                } else {
+                    String::new()
+                };
+                MemoryWriteReport {
+                    accepted: true,
+                    changed,
+                    operation: "write.long_term_extraction",
+                    reason: format!("long_term_extraction_applied{policy_reason}"),
+                    lifecycle_report,
+                    transaction: Some(transaction),
+                    semantic_governance: None,
+                    shared_fact_governance,
+                    evidence_documents: None,
+                }
+            }
+            MemoryWriteRequest::Candidates { candidates } => self.write_candidates_transactional(
+                candidates,
+                lifecycle,
+                now_secs,
+                mutation_operation.clone(),
+            )?,
+            MemoryWriteRequest::GovernedEvidenceDocuments { mutations } => self
+                .write_governed_evidence_documents_transactional(
+                    mutations,
+                    lifecycle,
+                    now_secs,
+                    mutation_operation.clone(),
+                )?,
+        };
+        self.audit("write", true, &report.reason);
+        Ok(report)
+    }
+}
+
+impl MemoryRuntime {
+    pub(super) fn write_governed_evidence_documents_transactional(
+        &self,
+        mutations: Vec<MemoryEvidenceDocumentMutation>,
+        lifecycle: RuntimeLifecycleReport,
+        now_secs: u64,
+        mutation_operation: Option<MemoryMutationExecutionContext>,
+    ) -> Result<MemoryWriteReport> {
+        let store = self.config.store_platform.as_ref().ok_or_else(|| {
+            Error::config(
+                "evidence_document_write",
+                "transactional evidence writes require StorePlatform-backed runtime",
+            )
+        })?;
+        let runtime_budget = self.runtime_budget();
+        let budget = runtime_budget.evidence_document_budget;
+        if mutations.is_empty() || mutations.len() > budget.max_documents_per_transaction {
+            return Err(Error::config(
+                "evidence_document_write_budget",
+                "evidence_document_transaction_document_budget_exceeded",
+            ));
+        }
+
+        let mut seen_document_ids = BTreeSet::new();
+        let mut document_ids = Vec::with_capacity(mutations.len());
+        let mut total_input_bytes = 0_usize;
+        for mutation in &mutations {
+            let document_id = match mutation {
+                MemoryEvidenceDocumentMutation::Upsert { draft } => {
+                    if draft.memory_space_id != self.config.memory_space_id
+                        || draft.mounted_subject_id
+                            != self.config.scoped_runtime.mounted_subject_id.trim()
+                    {
+                        return Err(Error::config(
+                            "evidence_document_write_scope",
+                            "evidence_document_runtime_scope_mismatch",
+                        ));
+                    }
+                    let document_bytes = draft
+                        .checked_caller_controlled_persisted_bytes(0)
+                        .ok_or_else(|| {
+                            Error::config(
+                                "evidence_document_write_budget",
+                                "evidence_document_profile_byte_budget_overflow",
+                            )
+                        })?;
+                    if document_bytes > budget.max_document_bytes
+                        || draft.body.len() > budget.max_document_body_bytes
+                        || draft.chunks.len() > budget.max_chunks_per_document
+                        || draft
+                            .chunks
+                            .iter()
+                            .any(|chunk| chunk.body.len() > budget.max_chunk_bytes)
+                    {
+                        return Err(Error::config(
+                            "evidence_document_write_budget",
+                            "evidence_document_profile_document_budget_exceeded",
+                        ));
+                    }
+                    total_input_bytes =
+                        total_input_bytes
+                            .checked_add(document_bytes)
+                            .ok_or_else(|| {
+                                Error::config(
+                                    "evidence_document_write_budget",
+                                    "evidence_document_transaction_byte_budget_overflow",
+                                )
+                            })?;
+                    draft.document_id.as_str()
+                }
+                MemoryEvidenceDocumentMutation::Delete { document_id, .. } => document_id.as_str(),
+            };
+            if document_id.trim().is_empty()
+                || document_id != document_id.trim()
+                || !seen_document_ids.insert(document_id.to_string())
+            {
+                return Err(Error::config(
+                    "evidence_document_write_identity",
+                    "evidence_document_batch_identity_invalid_or_duplicate",
+                ));
+            }
+            document_ids.push(document_id.to_string());
+        }
+        if total_input_bytes > budget.max_total_bytes_per_transaction {
+            return Err(Error::config(
+                "evidence_document_write_budget",
+                "evidence_document_transaction_byte_budget_exceeded",
+            ));
+        }
+
+        let physical_keys = document_ids
+            .iter()
+            .map(|document_id| {
+                scoped_governed_evidence_document_key(&self.config.memory_space_id, document_id)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let manifest_key = governed_evidence_source_claim_manifest_key(
+            &self.config.memory_space_id,
+            &self.config.scoped_runtime.mounted_subject_id,
+        )?;
+        let exact_scope = store.read_governed_evidence_exact(
+            &runtime_budget,
+            StoreGovernedEvidenceExactReadRequest {
+                memory_space_id: self.config.memory_space_id.clone(),
+                mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
+                owner_keys: physical_keys.clone(),
+                include_all_manifest_bindings: true,
+                allow_missing_manifest_for_empty_scope: true,
+            },
+        )?;
+        let existing_manifest = exact_scope.manifest;
+        let manifest_raw = existing_manifest
+            .as_ref()
+            .map(|manifest| {
+                serde_json::to_value(manifest)
+                    .map(|value| crate::StoreSnapshotJsonDoc {
+                        namespace: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+                        key: manifest_key.clone(),
+                        value,
+                    })
+                    .map_err(|error| {
+                        Error::config("evidence_document_write_manifest", error.to_string())
+                    })
+            })
+            .transpose()?;
+        let mut raw_by_key = BTreeMap::new();
+        let mut raw_source_ref_by_key = BTreeMap::new();
+        let mut existing_by_id = BTreeMap::new();
+        let mut source_refs_by_key = BTreeMap::new();
+        for read in exact_scope.reads {
+            let Some(raw_owner) = read.owner else {
+                continue;
+            };
+            let document = serde_json::from_value::<GovernedEvidenceDocument>(raw_owner.clone())
+                .map_err(|error| Error::config("evidence_document_write", error.to_string()))?;
+            if validate_governed_evidence_document(&document).is_err()
+                || read.owner_key != document.physical_key
+                || existing_by_id
+                    .insert(document.document_id.clone(), document)
+                    .is_some()
+            {
+                return Err(Error::config(
+                    "evidence_document_write",
+                    "existing_evidence_document_contract_invalid",
+                ));
+            }
+            raw_by_key.insert(read.owner_key, raw_owner);
+            let claim_key = read.claim_key.ok_or_else(|| {
+                Error::config(
+                    "evidence_document_write_manifest",
+                    "manifested evidence owner has no typed claim address",
+                )
+            })?;
+            let raw_claim = read.claim.ok_or_else(|| {
+                Error::config(
+                    "evidence_document_write_manifest",
+                    "manifested evidence owner claim is missing",
+                )
+            })?;
+            let claim = serde_json::from_value::<GovernedEvidenceSourceRef>(raw_claim.clone())
+                .map_err(|error| Error::config("evidence_document_write", error.to_string()))?;
+            raw_source_ref_by_key.insert(claim_key.clone(), raw_claim);
+            source_refs_by_key.insert(claim_key, claim);
+        }
+        let mut existing_source_ref_key_by_id = BTreeMap::new();
+        for (document_id, document) in &existing_by_id {
+            let source_ref = governed_evidence_source_ref_from_document(document)?;
+            existing_source_ref_key_by_id.insert(document_id.clone(), source_ref.physical_key);
+        }
+        let mut incoming_source_claim_owner_by_key = BTreeMap::new();
+        for mutation in &mutations {
+            if let MemoryEvidenceDocumentMutation::Upsert { draft } = mutation {
+                let source_ref_key = scoped_governed_evidence_source_ref_key(
+                    &draft.memory_space_id,
+                    &draft.mounted_subject_id,
+                    draft.source_kind,
+                    &draft.source_locator,
+                    draft.source_revision,
+                )?;
+                let owner_ref = GovernedMemoryOwnerRef::new(
+                    GovernedMemoryOwnerPlane::EvidenceDocument,
+                    draft.document_id.clone(),
+                );
+                if let Some(existing_owner_ref) = incoming_source_claim_owner_by_key
+                    .insert(source_ref_key.clone(), owner_ref.clone())
+                {
+                    if existing_owner_ref != owner_ref {
+                        return Err(Error::config(
+                            "evidence_document_write_identity",
+                            "evidence_document_batch_source_identity_duplicate",
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(manifest) = existing_manifest.as_ref() {
+            let existing_bindings = existing_by_id
+                .values()
+                .map(|document| {
+                    let expected = governed_evidence_source_ref_from_document(document)?;
+                    let claim =
+                        source_refs_by_key
+                            .get(&expected.physical_key)
+                            .ok_or_else(|| {
+                                Error::config(
+                                    "evidence_document_write_manifest",
+                                    "manifest evidence owner is missing its source claim",
+                                )
+                            })?;
+                    GovernedEvidenceOwnerClaimBinding::from_document_claim(document, claim)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            validate_governed_evidence_source_claim_scope_closure(
+                Some(manifest),
+                &self.config.memory_space_id,
+                &self.config.scoped_runtime.mounted_subject_id,
+                existing_bindings,
+                store.capacity().kv_max_entries,
+            )?;
+            for document in existing_by_id.values() {
+                let expected = governed_evidence_source_ref_from_document(document)?;
+                let source_ref =
+                    source_refs_by_key
+                        .get(&expected.physical_key)
+                        .ok_or_else(|| {
+                            Error::config(
+                                "evidence_document_write_manifest",
+                                "manifest evidence owner is missing its source claim",
+                            )
+                        })?;
+                validate_governed_evidence_source_ref(document, source_ref).map_err(|error| {
+                    Error::config("evidence_document_write_manifest", format!("{error:?}"))
+                })?;
+            }
+            for claim_key in &manifest.claim_keys {
+                let claim = source_refs_by_key.get(claim_key).ok_or_else(|| {
+                    Error::config(
+                        "evidence_document_write_manifest",
+                        "manifest source claim document is missing",
+                    )
+                })?;
+                let owner = existing_by_id
+                    .get(&claim.owner_ref.owner_id)
+                    .ok_or_else(|| {
+                        Error::config(
+                            "evidence_document_write_manifest",
+                            "manifest source claim owner is missing",
+                        )
+                    })?;
+                validate_governed_evidence_source_ref(owner, claim).map_err(|error| {
+                    Error::config("evidence_document_write_manifest", format!("{error:?}"))
+                })?;
+            }
+        } else if !existing_by_id.is_empty()
+            || source_refs_by_key
+                .keys()
+                .any(|key| !incoming_source_claim_owner_by_key.contains_key(key))
+        {
+            return Err(Error::config(
+                "evidence_document_write_manifest",
+                "evidence owner or source claim exists without scope manifest",
+            ));
+        }
+        for (document_id, physical_key) in document_ids.iter().zip(physical_keys.iter()) {
+            let Some(document) = existing_by_id.get(document_id) else {
+                continue;
+            };
+            let Some(source_ref_key) = existing_source_ref_key_by_id.get(document_id) else {
+                return Err(Error::config(
+                    "evidence_document_write",
+                    "existing_evidence_document_source_ref_contract_invalid",
+                ));
+            };
+            match source_refs_by_key.get(source_ref_key) {
+                Some(source_ref)
+                    if document.physical_key == *physical_key
+                        && source_ref.physical_key == *source_ref_key
+                        && validate_governed_evidence_source_ref(document, source_ref).is_ok() => {}
+                _ => {
+                    return Err(Error::config(
+                        "evidence_document_write",
+                        "existing_evidence_document_source_ref_contract_invalid",
+                    ));
+                }
+            }
+        }
+
+        let mut owner_mutations = Vec::new();
+        let mut preconditions = Vec::new();
+        preconditions.push(json_precondition(
+            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+            &manifest_key,
+            manifest_raw.as_ref().map(|raw| raw.value.clone()),
+        ));
+        for owner_key in existing_manifest
+            .as_ref()
+            .into_iter()
+            .flat_map(|manifest| manifest.owner_keys.iter())
+        {
+            preconditions.push(json_precondition(
+                GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+                owner_key,
+                raw_by_key.get(owner_key).cloned(),
+            ));
+        }
+        for claim_key in existing_manifest
+            .as_ref()
+            .into_iter()
+            .flat_map(|manifest| manifest.claim_keys.iter())
+        {
+            preconditions.push(json_precondition(
+                GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
+                claim_key,
+                raw_source_ref_by_key.get(claim_key).cloned(),
+            ));
+        }
+        let mut next_bindings = existing_manifest
+            .as_ref()
+            .map(|manifest| {
+                manifest
+                    .owner_claim_bindings
+                    .iter()
+                    .cloned()
+                    .map(|binding| (binding.owner_physical_key.clone(), binding))
+                    .collect::<BTreeMap<_, _>>()
+            })
+            .unwrap_or_default();
+        let mut facet_changes = BTreeMap::new();
+        let mut owner_changes = BTreeMap::new();
+        let mut summary = MemoryEvidenceDocumentWriteSummary {
+            submitted: mutations.len(),
+            ..MemoryEvidenceDocumentWriteSummary::default()
+        };
+        for (mutation, physical_key) in mutations.into_iter().zip(physical_keys) {
+            let document_id = match &mutation {
+                MemoryEvidenceDocumentMutation::Upsert { draft } => draft.document_id.clone(),
+                MemoryEvidenceDocumentMutation::Delete { document_id, .. } => document_id.clone(),
+            };
+            let owner_ref = GovernedMemoryOwnerRef::new(
+                GovernedMemoryOwnerPlane::EvidenceDocument,
+                document_id.clone(),
+            );
+            summary.owner_refs.push(owner_ref.clone());
+            match mutation {
+                MemoryEvidenceDocumentMutation::Upsert { draft } => {
+                    match plan_governed_evidence_document_upsert(
+                        existing_by_id.get(&document_id),
+                        &draft,
+                        now_secs,
+                    ) {
+                        GovernedEvidenceDocumentPlan::Created(document) => {
+                            let new_source_ref =
+                                governed_evidence_source_ref_from_document(&document)?;
+                            if source_refs_by_key.contains_key(&new_source_ref.physical_key) {
+                                return Err(Error::config(
+                                    "evidence_document_write_identity",
+                                    "evidence_document_source_identity_claim_occupied",
+                                ));
+                            }
+                            summary.created = summary.created.saturating_add(1);
+                            preconditions.push(StoreJsonPrecondition::Absent {
+                                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                                key: physical_key.clone(),
+                            });
+                            preconditions.push(StoreJsonPrecondition::Absent {
+                                namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                                key: new_source_ref.physical_key.clone(),
+                            });
+                            owner_mutations.push(evidence_document_put_mutation(&document)?);
+                            owner_mutations.push(evidence_source_ref_put_mutation(&document)?);
+                            let binding = GovernedEvidenceOwnerClaimBinding::from_document_claim(
+                                &document,
+                                &new_source_ref,
+                            )?;
+                            next_bindings.insert(document.physical_key.clone(), binding);
+                            let facet = build_governed_evidence_document_facet_index_doc(
+                                &document,
+                                self.governed_subject_facet_index_subject_ids(),
+                                1,
+                            )
+                            .map_err(|error| {
+                                Error::config("evidence_document_facet_plan", error.to_string())
+                            })?;
+                            facet_changes.insert(owner_ref.clone(), Some(Box::new(facet)));
+                            owner_changes.insert(owner_ref, Some(Box::new(document)));
+                        }
+                        GovernedEvidenceDocumentPlan::Updated(document) => {
+                            let old_source_ref_key = existing_source_ref_key_by_id
+                                .get(&document_id)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    Error::config(
+                                        "evidence_document_write",
+                                        "evidence_source_ref_update_precondition_missing",
+                                    )
+                                })?;
+                            let new_source_ref =
+                                governed_evidence_source_ref_from_document(&document)?;
+                            if new_source_ref.physical_key != old_source_ref_key
+                                && source_refs_by_key.contains_key(&new_source_ref.physical_key)
+                            {
+                                return Err(Error::config(
+                                    "evidence_document_write_identity",
+                                    "evidence_document_source_identity_claim_occupied",
+                                ));
+                            }
+                            summary.updated = summary.updated.saturating_add(1);
+                            let observed =
+                                raw_by_key.get(&physical_key).cloned().ok_or_else(|| {
+                                    Error::config(
+                                        "evidence_document_write",
+                                        "evidence_document_update_precondition_missing",
+                                    )
+                                })?;
+                            preconditions.push(StoreJsonPrecondition::Exact {
+                                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                                key: physical_key.clone(),
+                                value: observed,
+                            });
+                            let observed_source_ref = raw_source_ref_by_key
+                                .get(&old_source_ref_key)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    Error::config(
+                                        "evidence_document_write",
+                                        "evidence_source_ref_update_precondition_missing",
+                                    )
+                                })?;
+                            preconditions.push(StoreJsonPrecondition::Exact {
+                                namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                                key: old_source_ref_key.clone(),
+                                value: observed_source_ref,
+                            });
+                            if new_source_ref.physical_key != old_source_ref_key {
+                                preconditions.push(StoreJsonPrecondition::Absent {
+                                    namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                                    key: new_source_ref.physical_key.clone(),
+                                });
+                                owner_mutations.push(StoreMutation::DeleteJson {
+                                    namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                                    key: old_source_ref_key.clone(),
+                                    event_kind: MemoryStoreEventKind::MemoryDelete,
+                                    plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                                    record_key: owner_ref.owner_id.clone(),
+                                });
+                            }
+                            owner_mutations.push(evidence_document_put_mutation(&document)?);
+                            owner_mutations.push(evidence_source_ref_put_mutation(&document)?);
+                            let binding = GovernedEvidenceOwnerClaimBinding::from_document_claim(
+                                &document,
+                                &new_source_ref,
+                            )?;
+                            next_bindings.insert(document.physical_key.clone(), binding);
+                            let facet = build_governed_evidence_document_facet_index_doc(
+                                &document,
+                                self.governed_subject_facet_index_subject_ids(),
+                                1,
+                            )
+                            .map_err(|error| {
+                                Error::config("evidence_document_facet_plan", error.to_string())
+                            })?;
+                            facet_changes.insert(owner_ref.clone(), Some(Box::new(facet)));
+                            owner_changes.insert(owner_ref, Some(Box::new(document)));
+                        }
+                        GovernedEvidenceDocumentPlan::Noop => {
+                            summary.unchanged = summary.unchanged.saturating_add(1);
+                        }
+                        GovernedEvidenceDocumentPlan::Rejected(rejection) => {
+                            return Err(Error::config(
+                                "evidence_document_write_governance",
+                                format!("{rejection:?}"),
+                            ));
+                        }
+                    }
+                }
+                MemoryEvidenceDocumentMutation::Delete {
+                    expected_owner_revision,
+                    ..
+                } => match plan_governed_evidence_document_delete(
+                    existing_by_id.get(&document_id),
+                    expected_owner_revision,
+                ) {
+                    GovernedEvidenceDocumentDeletePlan::Deleted => {
+                        let old_source_ref_key = existing_source_ref_key_by_id
+                            .get(&document_id)
+                            .cloned()
+                            .ok_or_else(|| {
+                                Error::config(
+                                    "evidence_document_write",
+                                    "evidence_source_ref_delete_precondition_missing",
+                                )
+                            })?;
+                        summary.deleted = summary.deleted.saturating_add(1);
+                        let observed = raw_by_key.get(&physical_key).cloned().ok_or_else(|| {
+                            Error::config(
+                                "evidence_document_write",
+                                "evidence_document_delete_precondition_missing",
+                            )
+                        })?;
+                        preconditions.push(StoreJsonPrecondition::Exact {
+                            namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                            key: physical_key.clone(),
+                            value: observed,
+                        });
+                        let observed_source_ref = raw_source_ref_by_key
+                            .get(&old_source_ref_key)
+                            .cloned()
+                            .ok_or_else(|| {
+                                Error::config(
+                                    "evidence_document_write",
+                                    "evidence_source_ref_delete_precondition_missing",
+                                )
+                            })?;
+                        preconditions.push(StoreJsonPrecondition::Exact {
+                            namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                            key: old_source_ref_key.clone(),
+                            value: observed_source_ref,
+                        });
+                        owner_mutations.push(StoreMutation::DeleteJson {
+                            namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                            key: physical_key.clone(),
+                            event_kind: MemoryStoreEventKind::MemoryDelete,
+                            plane: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                            record_key: document_id,
+                        });
+                        owner_mutations.push(StoreMutation::DeleteJson {
+                            namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                            key: old_source_ref_key.clone(),
+                            event_kind: MemoryStoreEventKind::MemoryDelete,
+                            plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                            record_key: owner_ref.owner_id.clone(),
+                        });
+                        next_bindings.remove(&physical_key);
+                        facet_changes.insert(owner_ref.clone(), None);
+                        owner_changes.insert(owner_ref, None);
+                    }
+                    GovernedEvidenceDocumentDeletePlan::Rejected(rejection) => {
+                        return Err(Error::config(
+                            "evidence_document_write_governance",
+                            format!("{rejection:?}"),
+                        ));
+                    }
+                },
+            }
+        }
+
+        let changed = summary
+            .created
+            .saturating_add(summary.updated)
+            .saturating_add(summary.deleted);
+        if changed == 0 {
+            if mutation_operation.is_some() {
+                let (lifecycle_report, transaction) = self
+                    .commit_memory_write_transaction_with_operation(
+                        MemoryWriteTransactionCommit {
+                            lifecycle,
+                            operation: "write.governed_evidence_documents",
+                            lifecycle_kind: RuntimeLifecycleEventKind::RuntimeLifecycle,
+                            lifecycle_effect: RuntimeLifecycleEffect::Noop,
+                            changed: false,
+                            summary: "write.governed_evidence_documents".to_string(),
+                            extra_payload: &[("changed_count", "0".to_string())],
+                            plan: MemoryStoreMutationPlan::default(),
+                            changed_count: 0,
+                        },
+                        mutation_operation,
+                    )?;
+                return Ok(MemoryWriteReport {
+                    accepted: true,
+                    changed: 0,
+                    operation: "write.governed_evidence_documents",
+                    reason: "governed_evidence_documents_unchanged".to_string(),
+                    lifecycle_report,
+                    transaction: Some(transaction),
+                    semantic_governance: None,
+                    shared_fact_governance: None,
+                    evidence_documents: Some(summary),
+                });
+            }
+            let lifecycle_report = self.finish_lifecycle_success_with_payload(
+                lifecycle,
+                RuntimeLifecycleEventKind::RuntimeLifecycle,
+                RuntimeLifecycleEffect::Noop,
+                false,
+                "write.governed_evidence_documents",
+                &[("changed_count", "0".to_string())],
+            )?;
+            return Ok(MemoryWriteReport {
+                accepted: true,
+                changed: 0,
+                operation: "write.governed_evidence_documents",
+                reason: "governed_evidence_documents_unchanged".to_string(),
+                lifecycle_report,
+                transaction: None,
+                semantic_governance: None,
+                shared_fact_governance: None,
+                evidence_documents: Some(summary),
+            });
+        }
+
+        let next_manifest = GovernedEvidenceSourceClaimManifest::build(
+            &self.config.memory_space_id,
+            &self.config.scoped_runtime.mounted_subject_id,
+            next_bindings.into_values(),
+            store.capacity().kv_max_entries,
+        )?;
+        owner_mutations.push(StoreMutation::PutJson {
+            namespace: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+            key: next_manifest.physical_key.clone(),
+            value: serde_json::to_value(&next_manifest).map_err(|error| {
+                Error::config("evidence_document_write_manifest", error.to_string())
+            })?,
+            event_kind: MemoryStoreEventKind::MemoryWrite,
+            plane: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+            record_key: next_manifest.physical_key,
+        });
+
+        let facet_plan = self.plan_governed_owner_facet_index_changes(
+            facet_changes,
+            self.config.scoped_runtime.mounted_subject_id.as_str(),
+        )?;
+        let graph_plan = self.plan_evidence_document_graph_changes(&owner_changes)?;
+        let mut planned = MemoryStoreMutationPlan {
+            mutations: owner_mutations,
+            preconditions,
+            blob_preconditions: Vec::new(),
+        };
+        planned.mutations.extend(facet_plan.mutations);
+        merge_json_preconditions(&mut planned.preconditions, facet_plan.preconditions)?;
+        planned.mutations.extend(graph_plan.mutations);
+        merge_json_preconditions(&mut planned.preconditions, graph_plan.preconditions)?;
+        let (lifecycle_report, transaction) = self.commit_memory_write_transaction_with_operation(
+            MemoryWriteTransactionCommit {
+                lifecycle,
+                operation: "write.governed_evidence_documents",
+                lifecycle_kind: RuntimeLifecycleEventKind::RuntimeLifecycle,
+                lifecycle_effect: RuntimeLifecycleEffect::RunMaintenance,
+                changed: true,
+                summary: "write.governed_evidence_documents".to_string(),
+                extra_payload: &[("changed_count", changed.to_string())],
+                plan: planned,
+                changed_count: changed,
+            },
+            mutation_operation,
+        )?;
+        Ok(MemoryWriteReport {
+            accepted: true,
+            changed,
+            operation: "write.governed_evidence_documents",
+            reason: format!(
+                "submitted={}, created={}, updated={}, unchanged={}, deleted={}",
+                summary.submitted,
+                summary.created,
+                summary.updated,
+                summary.unchanged,
+                summary.deleted
+            ),
+            lifecycle_report,
+            transaction: Some(transaction),
+            semantic_governance: None,
+            shared_fact_governance: None,
+            evidence_documents: Some(summary),
+        })
+    }
+}

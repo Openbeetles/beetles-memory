@@ -34,13 +34,13 @@ pub(crate) fn parse_strict_llm_json_payload(raw: &str) -> LlmJsonPayload {
     if trimmed.is_empty() {
         return LlmJsonPayload::Absent;
     }
-    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+    if let Ok(value) = crate::compact_runtime::json::from_str::<Value>(trimmed) {
         return map_payload(value);
     }
     let Some(body) = extract_exact_code_fence_body(trimmed) else {
         return LlmJsonPayload::Absent;
     };
-    serde_json::from_str::<Value>(body)
+    crate::compact_runtime::json::from_str::<Value>(body)
         .map(map_payload)
         .unwrap_or(LlmJsonPayload::Absent)
 }
@@ -162,10 +162,12 @@ fn parse_jsonish_text(raw: &str) -> Option<Value> {
     if trimmed.is_empty() {
         return None;
     }
-    serde_json::from_str::<Value>(trimmed).ok().or_else(|| {
-        extract_first_json_slice(trimmed)
-            .and_then(|slice| serde_json::from_str::<Value>(slice).ok())
-    })
+    crate::compact_runtime::json::from_str::<Value>(trimmed)
+        .ok()
+        .or_else(|| {
+            extract_first_json_slice(trimmed)
+                .and_then(|slice| crate::compact_runtime::json::from_str::<Value>(slice).ok())
+        })
 }
 
 fn extract_first_code_fence_body(raw: &str) -> Option<&str> {

@@ -2,6 +2,8 @@
 //! This pure reducer accepts the currently authorized source set selected by the
 //! SDK/Store owner; it does not confer authority or make a projection decision.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -192,7 +194,7 @@ pub fn reduce_runtime_skill_usage_contributions(
         .into_values()
         .filter(|value| value.outcome != Outcome::NotExecuted)
         .collect::<Vec<_>>();
-    ordered.sort_by(|a, b| {
+    ordered.compact_sort_by(|a, b| {
         (
             a.observed_at,
             &a.source.channel_id,
@@ -241,7 +243,7 @@ pub fn reduce_runtime_skill_usage_contributions(
     }
     summary
         .contributions
-        .sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+        .compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
     summary.retained_contributions = summary.contributions.clone();
     Ok(summary)
 }
@@ -484,7 +486,7 @@ fn digest<T: Serialize>(
     domain: &str,
     value: &T,
 ) -> std::result::Result<String, ProceduralContributionErrorV1> {
-    let encoded =
-        serde_json::to_vec(value).map_err(|_| ProceduralContributionErrorV1::NonCanonical)?;
+    let encoded = crate::compact_runtime::json::to_vec(value)
+        .map_err(|_| ProceduralContributionErrorV1::NonCanonical)?;
     Ok(domain_digest(domain, &[&encoded]))
 }

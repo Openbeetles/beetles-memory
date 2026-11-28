@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::{upsert_detached_work_job, DetachedJobKind, DetachedWorkKey, DetachedWorkStore};
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 fn workflow_kind_for_self_runtime_trigger(
     trigger: SelfRuntimeTrigger,
@@ -393,7 +393,7 @@ fn build_detached_self_runtime_job(
     chat_id: &str,
     payload: &SelfRuntimeJobPayload,
 ) -> Option<(DetachedWorkKey, PcMsg)> {
-    let body = match serde_json::to_string(payload) {
+    let body = match crate::compact_runtime::json::to_string(payload) {
         Ok(body) => body,
         Err(error) => {
             log::warn!(
@@ -638,7 +638,7 @@ pub fn self_runtime_tick(
             relationship_portfolio_store.get(subject_id).ok().flatten()
         }
     };
-    let mut scheduled_chat_ids = HashSet::with_capacity(max_jobs_per_tick);
+    let mut scheduled_chat_ids = BTreeSet::new();
     if let Some(portfolio) = portfolio.as_ref() {
         let targets = select_relationship_portfolio_targets(
             Some(portfolio),

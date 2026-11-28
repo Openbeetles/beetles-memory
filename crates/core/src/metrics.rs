@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -97,7 +99,7 @@ pub fn build_runtime_metrics_report(
             ));
         }
     }
-    events.sort_by(|left, right| {
+    events.compact_sort_by(|left, right| {
         (left.timestamp_unix_secs, left.event_id.as_str())
             .cmp(&(right.timestamp_unix_secs, right.event_id.as_str()))
     });

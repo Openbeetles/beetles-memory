@@ -1,5 +1,9 @@
 //! Governed typed facet index contract for memory recall.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -511,7 +515,7 @@ impl MemoryFacetIndexDoc {
             .chain(self.expanded_facets.iter())
             .map(|facet| facet.namespace)
             .collect::<Vec<_>>();
-        namespaces.sort_by_key(|namespace| namespace.label());
+        namespaces.compact_sort_by_key(|namespace| namespace.label());
         namespaces.dedup();
 
         FacetReportView {
@@ -549,7 +553,7 @@ impl MemoryFacetIndexDoc {
             .flat_map(|facet| facet.value.posting_facets())
             .map(|facet| memory_facet_posting_key(&self.memory_space_id, subject_id, &facet))
             .collect::<Result<Vec<_>, _>>()?;
-        keys.sort();
+        keys.compact_sort();
         keys.dedup();
         Ok(keys)
     }
@@ -764,7 +768,7 @@ pub fn validate_memory_facet_post_image(
             facet_index_revision: owner.facet_index_revision,
         })
         .collect::<Vec<_>>();
-    if owners.keys().collect::<BTreeSet<_>>() != facet_owners.keys().collect::<BTreeSet<_>>() {
+    if owners.keys().collect_btree_set() != facet_owners.keys().collect_btree_set() {
         failures.push("memory_facet_owner_doc_exact_closure_drift".to_string());
     }
     let mut expected_posting_owners: BTreeMap<String, Vec<MemoryFacetOwnerVersion>> =
@@ -790,7 +794,7 @@ pub fn validate_memory_facet_post_image(
         }
     }
     for owners in expected_posting_owners.values_mut() {
-        owners.sort();
+        owners.compact_sort();
         owners.dedup();
     }
 
@@ -829,14 +833,11 @@ pub fn validate_memory_facet_post_image(
             failures.push("memory_facet_posting_duplicate".to_string());
         }
     }
-    let expected_posting_keys = expected_posting_owners
-        .keys()
-        .cloned()
-        .collect::<BTreeSet<_>>();
+    let expected_posting_keys = expected_posting_owners.keys().cloned().collect_btree_set();
     let actual_posting_keys = postings
         .keys()
         .map(|key| (*key).to_string())
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     if expected_posting_keys != actual_posting_keys {
         failures.push("memory_facet_posting_exact_closure_drift".to_string());
     }
@@ -1303,7 +1304,7 @@ pub fn build_long_term_memory_facet_index_doc(
     let canonical_evidence_by_safe_ref = canonical_evidence_refs
         .iter()
         .map(|evidence| (evidence.source_ref.as_str(), evidence))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     let primary_evidence = canonical_evidence_refs.first().cloned().unwrap_or_else(|| {
         synthetic_owner_evidence_ref(&GovernedMemoryOwnerRef::new(
             GovernedMemoryOwnerPlane::LongTerm,
@@ -1723,7 +1724,7 @@ fn push_unique_evidence_ref(refs: &mut Vec<CanonicalEvidenceRef>, value: Canonic
 }
 
 fn dedup_facets(facets: &mut Vec<MemoryFacet>) {
-    facets.sort_by(|left, right| left.facet_id.cmp(&right.facet_id));
+    facets.compact_sort_by(|left, right| left.facet_id.cmp(&right.facet_id));
     facets.dedup_by(|left, right| left.facet_id == right.facet_id);
 }
 
@@ -1788,7 +1789,7 @@ fn normalize_subject_ids(subject_ids: Vec<String>) -> Vec<String> {
         .map(|subject| subject.trim().to_string())
         .filter(|subject| !subject.is_empty())
         .collect::<Vec<_>>();
-    normalized.sort();
+    normalized.compact_sort();
     normalized.dedup();
     normalized
 }

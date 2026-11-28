@@ -1,0 +1,551 @@
+use std::collections::BTreeSet;
+
+use bm_core::memory::{
+    PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceIdentityV2, PostTurnGovernanceJobRefV2,
+    PostTurnGovernancePrivacyAuthorityV1,
+};
+
+use super::*;
+use crate::manifest::validate_store_schema_identity;
+
+#[test]
+fn pfi2_producer_documents_have_typed_store_admission_before_first_turn() {
+    use bm_core::memory::*;
+    let binding = ProceduralProducerBindingV1::build(
+        ProceduralProducerSpecV1 {
+            method_evaluators: Vec::new(),
+            binding_id: "usage-reporter".into(),
+            scope: ProceduralProducerScopeV1 {
+                memory_space_id: "space-a".into(),
+                mounted_subject_id: "agent-a".into(),
+                channel_id: "sdk.direct".into(),
+                chat_id: "chat-a".into(),
+            },
+            principal: ProceduralProducerPrincipalV1::LocalCapability {
+                capability_id: "executor-a".into(),
+            },
+            source_authority: ProceduralProducerSourceAuthorityV1::RuntimeObservation,
+            claims: ProceduralProducerClaimsV1 {
+                method_learning_materials: false,
+                method_adoptions: false,
+                method_task_evaluations: false,
+                execution_facts: false,
+                method_declarations: false,
+                usage_feedback: true,
+                source_classifications: Vec::new(),
+            },
+            tools: Vec::new(),
+            source_config_ref: "synthetic-host-config".into(),
+        },
+        ProceduralProducerStateV1::Active,
+        MemoryMutationOperationIdentity::new(
+            "grant-usage",
+            "space-a",
+            "agent-a",
+            "governor-a",
+            MemoryMutationOperationKind::ProceduralProducerControl,
+        )
+        .unwrap(),
+        100,
+        None,
+    )
+    .unwrap();
+    let head = ProceduralProducerHeadV1::advance(&binding, None).unwrap();
+    let root = ProceduralSubjectValidityRootV1::initialize(
+        ProceduralSubjectScopeV1 {
+            memory_space_id: binding.spec.scope.memory_space_id.clone(),
+            mounted_subject_id: binding.spec.scope.mounted_subject_id.clone(),
+        },
+        binding.spec.scope.clone(),
+        MAX_PROCEDURAL_SUBJECT_SCOPES,
+    )
+    .unwrap();
+    let initialization =
+        ProceduralSubjectInitializationV1::new(root.scope.clone(), &binding).unwrap();
+    let cases = [
+        (
+            "procedural_producer_bindings",
+            binding.revision_ref().unwrap().material_key(),
+            bm_core::compact_runtime::json::to_value(&binding).unwrap(),
+        ),
+        (
+            "procedural_producer_heads",
+            head.binding_key.clone(),
+            bm_core::compact_runtime::json::to_value(&head).unwrap(),
+        ),
+        (
+            PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
+            root.physical_key.clone(),
+            bm_core::compact_runtime::json::to_value(&root).unwrap(),
+        ),
+        (
+            PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE,
+            initialization.physical_key.clone(),
+            bm_core::compact_runtime::json::to_value(&initialization).unwrap(),
+        ),
+    ];
+    for (namespace, key, value) in cases {
+        admit_store_json_document(namespace, &key, &value, "pfi2_typed_admission").expect(
+            "producer registration is a typed Store contract independent of first Transcript",
+        );
+        assert!(admit_store_json_document(
+            namespace,
+            "foreign-key",
+            &value,
+            "pfi2_typed_admission"
+        )
+        .is_err());
+        let mut invalid = value;
+        invalid["content_digest"] = serde_json::json!("sha256:forged");
+        assert!(
+            admit_store_json_document(namespace, &key, &invalid, "pfi2_typed_admission").is_err()
+        );
+    }
+}
+
+fn binding(owner: &str, claim: &str, revision: u64) -> GovernedEvidenceOwnerClaimBinding {
+    GovernedEvidenceOwnerClaimBinding::new(
+        owner,
+        claim,
+        revision,
+        revision,
+        format!("content:{revision}"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn source_claim_manifest_is_order_independent_and_rejects_extra_claims() {
+    let manifest = GovernedEvidenceSourceClaimManifest::build(
+        "space:a",
+        "subject:a",
+        [
+            binding("owner:b", "claim:b", 2),
+            binding("owner:a", "claim:a", 1),
+        ],
+        8,
+    )
+    .unwrap();
+    validate_governed_evidence_source_claim_scope_closure(
+        Some(&manifest),
+        "space:a",
+        "subject:a",
+        [
+            binding("owner:a", "claim:a", 1),
+            binding("owner:b", "claim:b", 2),
+        ],
+        8,
+    )
+    .unwrap();
+    assert!(validate_governed_evidence_source_claim_scope_closure(
+        Some(&manifest),
+        "space:a",
+        "subject:a",
+        [
+            binding("owner:a", "claim:a", 1),
+            binding("owner:b", "claim:b", 2),
+            binding("owner:extra", "claim:extra", 3),
+        ],
+        8,
+    )
+    .is_err());
+    assert!(validate_governed_evidence_source_claim_scope_closure(
+        None,
+        "space:a",
+        "subject:a",
+        [
+            binding("owner:a", "claim:a", 1),
+            binding("owner:b", "claim:b", 2)
+        ],
+        8,
+    )
+    .is_err());
+}
+
+#[test]
+fn source_claim_manifest_v1_shape_fails_closed() {
+    let old = serde_json::json!({
+        "schema_version": 1,
+        "physical_key": "manifest",
+        "memory_space_id": "space:a",
+        "mounted_subject_id": "subject:a",
+        "owner_count": 1,
+        "claim_count": 1,
+        "owner_keys": ["owner:a"],
+        "claim_keys": ["claim:a"],
+        "owner_keys_digest": "old",
+        "claim_keys_digest": "old"
+    });
+    assert!(
+        bm_core::compact_runtime::json::from_value::<GovernedEvidenceSourceClaimManifest>(old)
+            .is_err()
+    );
+}
+
+#[test]
+fn source_claim_manifest_key_is_scope_bound() {
+    let first = governed_evidence_source_claim_manifest_key("space:a", "subject:a").unwrap();
+    let other_space = governed_evidence_source_claim_manifest_key("space:b", "subject:a").unwrap();
+    let other_subject =
+        governed_evidence_source_claim_manifest_key("space:a", "subject:b").unwrap();
+    assert_ne!(first, other_space);
+    assert_ne!(first, other_subject);
+}
+
+#[test]
+fn store_schema_identity_keeps_a_stable_name_and_rejects_old_generations() {
+    assert_eq!(STORE_SCHEMA_ID, "beetle_memory_store_schema");
+    assert_eq!(STORE_SCHEMA_VERSION, 20);
+    assert!(validate_store_schema_identity(STORE_SCHEMA_ID, STORE_SCHEMA_VERSION, "test").is_ok());
+    assert!(validate_store_schema_identity(STORE_SCHEMA_ID, 19, "test").is_err());
+    assert!(validate_store_schema_identity(STORE_SCHEMA_ID, 18, "test").is_err());
+    assert!(validate_store_schema_identity("beetle_memory_store_schema_v18", 18, "test").is_err());
+    assert!(validate_store_schema_identity("beetle_memory_store_schema_v14", 14, "test").is_err());
+    assert!(
+        validate_store_schema_identity("unknown_memory_store_schema_v999", 999, "test").is_err()
+    );
+}
+
+#[test]
+fn store_rejects_obsolete_governance_job_and_scope_payloads() {
+    let identity = PostTurnGovernanceIdentityV2::new(
+        "space:v2-reject",
+        "subject:v2-reject",
+        "llm.gateway",
+        "chat:v2-reject",
+        "conversation:v2-reject",
+        "turn:v2-reject",
+    )
+    .unwrap();
+    let job = PostTurnGovernanceJob::pending(
+        identity.clone(),
+        1,
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        PostTurnGovernanceExecutionBindingV1::Unbound,
+        PostTurnGovernancePrivacyAuthorityV1 {
+            policy_schema_version: 1,
+            exact_policy_digest:
+                "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+                    .to_string(),
+        },
+        Vec::new(),
+        0,
+        3,
+        1_800_000_000,
+    )
+    .unwrap();
+    let mut v2_job = bm_core::compact_runtime::json::to_value(&job).unwrap();
+    let object = v2_job.as_object_mut().unwrap();
+    object.insert("schemaVersion".to_string(), serde_json::json!(2));
+    object.insert(
+        "governanceContractVersion".to_string(),
+        serde_json::json!(2),
+    );
+    object.remove("executionBinding");
+    object.remove("privacyAuthority");
+    object.insert(
+        "governanceModelPolicyRevision".to_string(),
+        serde_json::json!(1),
+    );
+    object.insert("pinnedPrivacyRevision".to_string(), serde_json::json!(1));
+    object.insert(
+        "pinnedPrivacyDigest".to_string(),
+        serde_json::json!(
+            "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+        ),
+    );
+    assert!(admit_store_json_document(
+        POST_TURN_GOVERNANCE_JOB_NAMESPACE,
+        &job.job_id,
+        &v2_job,
+        "test",
+    )
+    .is_err());
+
+    let mut index = PostTurnGovernanceScopeIndexV4::empty(&identity, 1_800_000_000);
+    index
+        .active_jobs
+        .push(PostTurnGovernanceJobRefV2::from_job(&job));
+    let mut v2_index = bm_core::compact_runtime::json::to_value(&index).unwrap();
+    v2_index["schemaVersion"] = serde_json::json!(2);
+    v2_index["activeJobs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("jobSchemaVersion");
+    assert!(admit_store_json_document(
+        POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+        &index.scope_index_key,
+        &v2_index,
+        "test",
+    )
+    .is_err());
+}
+
+#[test]
+fn relationship_revision_address_and_mor_digest_bridge_have_single_canonical_owners() {
+    let revision_key = relationship_source_revision_key("space:a", "relationship:a", 7)
+        .expect("relationship revision key");
+    assert_eq!(
+        revision_key,
+        bm_core::memory::canonical_relationship_source_revision_ref_v1(
+            "space:a",
+            "relationship:a",
+            7,
+        )
+        .expect("Core canonical revision ref")
+    );
+
+    let bare = "a".repeat(64);
+    assert_eq!(
+        canonical_mor_intent_digest_from_core_digest(&bare).expect("canonical bridge"),
+        format!("sha256:{bare}")
+    );
+    assert!(canonical_mor_intent_digest_from_core_digest(&format!("sha256:{bare}")).is_err());
+    assert!(canonical_mor_intent_digest_from_core_digest(&"A".repeat(64)).is_err());
+    assert!(canonical_mor_intent_digest_from_core_digest(&"a".repeat(63)).is_err());
+}
+
+#[test]
+fn mutation_receipt_and_audit_are_typed_v10_namespaces() {
+    use bm_core::memory::{
+        MemoryMutationAuditRecord, MemoryMutationEffect, MemoryMutationOperationIdentity,
+        MemoryMutationOperationKind, MemoryMutationReceipt, MEMORY_MUTATION_AUDIT_NAMESPACE,
+        MEMORY_MUTATION_RECEIPT_NAMESPACE,
+    };
+
+    let identity = MemoryMutationOperationIdentity::new(
+        "operation-store-contract",
+        "memory-space-main",
+        "subject-main",
+        "actor-main",
+        MemoryMutationOperationKind::Write,
+    )
+    .unwrap();
+    let key = identity.storage_key();
+    let transaction_id = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    let intent_digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let effect_plan_digest =
+        "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+    let audit = MemoryMutationAuditRecord::new(
+        identity.clone(),
+        intent_digest,
+        effect_plan_digest,
+        transaction_id,
+        MemoryMutationEffect::Changed,
+        1,
+        "actor-main",
+        1_800_000_000,
+    )
+    .unwrap();
+    let receipt = MemoryMutationReceipt::new(
+        identity,
+        intent_digest,
+        effect_plan_digest,
+        transaction_id,
+        MemoryMutationEffect::Changed,
+        1,
+        1_800_000_000,
+    )
+    .unwrap();
+
+    assert_eq!(
+        classify_store_json_address(MEMORY_MUTATION_RECEIPT_NAMESPACE, &key).unwrap(),
+        StoreAddressAdmission::Active(StoreJsonDecoderKind::MemoryMutationReceipt)
+    );
+    assert_eq!(
+        classify_store_json_address(MEMORY_MUTATION_AUDIT_NAMESPACE, &key).unwrap(),
+        StoreAddressAdmission::Active(StoreJsonDecoderKind::MemoryMutationAudit)
+    );
+    admit_store_json_document(
+        MEMORY_MUTATION_RECEIPT_NAMESPACE,
+        &key,
+        &bm_core::compact_runtime::json::to_value(receipt).unwrap(),
+        "test",
+    )
+    .unwrap();
+    admit_store_json_document(
+        MEMORY_MUTATION_AUDIT_NAMESPACE,
+        &key,
+        &bm_core::compact_runtime::json::to_value(audit).unwrap(),
+        "test",
+    )
+    .unwrap();
+}
+
+#[test]
+fn p8_typed_namespaces_have_one_canonical_registry() {
+    let active = store_json_namespaces().collect_btree_set();
+    assert_eq!(active.len(), STORE_JSON_NAMESPACE_REGISTRY.len());
+    assert_eq!(
+        store_blob_namespaces().collect_btree_set().len(),
+        STORE_BLOB_NAMESPACE_REGISTRY.len()
+    );
+    for namespace in [
+        LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+        RUNTIME_SKILL_RECORD_NAMESPACE,
+        RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
+    ] {
+        assert!(active.contains(namespace));
+    }
+    assert!(!active.contains(LEGACY_LONG_TERM_OWNER_NAMESPACE));
+    assert!(!active.contains(LEGACY_RUNTIME_SKILL_RECALL_MANIFEST_NAMESPACE));
+
+    assert_eq!(
+        classify_store_json_address(LONG_TERM_VERSION_MATERIAL_NAMESPACE, "material:key").unwrap(),
+        StoreAddressAdmission::Active(StoreJsonDecoderKind::LongTermVersionMaterial)
+    );
+    assert_eq!(
+        classify_store_json_address(LONG_TERM_HEAD_MANIFEST_NAMESPACE, "head:key").unwrap(),
+        StoreAddressAdmission::Active(StoreJsonDecoderKind::LongTermHeadManifest)
+    );
+    assert_eq!(
+        classify_store_json_address(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE, "scope:key")
+            .unwrap(),
+        StoreAddressAdmission::Active(StoreJsonDecoderKind::LongTermVersionScopeManifest)
+    );
+    assert_eq!(
+        classify_store_json_address(RUNTIME_SKILL_RECORD_NAMESPACE, "skill:key").unwrap(),
+        StoreAddressAdmission::Active(StoreJsonDecoderKind::RuntimeSkillOwnerRecord)
+    );
+    assert_eq!(
+        classify_store_json_address(RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE, "scope:key").unwrap(),
+        StoreAddressAdmission::Active(StoreJsonDecoderKind::RuntimeSkillScopeManifest)
+    );
+}
+
+#[test]
+fn p8_legacy_json_owners_are_explicitly_forbidden() {
+    assert_eq!(
+        classify_store_json_address(LEGACY_LONG_TERM_OWNER_NAMESPACE, "legacy-owner").unwrap(),
+        StoreAddressAdmission::ForbiddenLegacy(StoreLegacyAddressKind::LongTermOwner)
+    );
+    assert_eq!(
+        classify_store_json_address(
+            LEGACY_RUNTIME_SKILL_RECALL_MANIFEST_NAMESPACE,
+            "legacy-manifest"
+        )
+        .unwrap(),
+        StoreAddressAdmission::ForbiddenLegacy(StoreLegacyAddressKind::RuntimeSkillRecallManifest)
+    );
+    assert_eq!(
+        classify_store_json_address("unknown_namespace", "key").unwrap(),
+        StoreAddressAdmission::Unknown
+    );
+}
+
+#[test]
+fn generic_skills_blob_rejects_only_legacy_runtime_skill_addresses() {
+    assert_eq!(
+        classify_store_blob_address("skills", "agent_skill__pdf", Some(b"# Agent skill")).unwrap(),
+        StoreAddressAdmission::Active(StoreBlobDecoderKind::GenericSkill)
+    );
+    assert_eq!(
+        classify_store_blob_address(
+            "skills",
+            "runtime_skill__release",
+            Some(b"not a valid runtime record")
+        )
+        .unwrap(),
+        StoreAddressAdmission::ForbiddenLegacy(StoreLegacyAddressKind::RuntimeSkillBlobKeyPrefix)
+    );
+    assert_eq!(
+        classify_store_blob_address(
+            "skills",
+            "renamed_runtime_record",
+            Some(b" \n<!-- beetle:runtime-skill -->\n# Release")
+        )
+        .unwrap(),
+        StoreAddressAdmission::ForbiddenLegacy(StoreLegacyAddressKind::RuntimeSkillBlobMarker)
+    );
+    assert_eq!(
+        classify_store_blob_address("unknown_blob", "key", Some(b"value")).unwrap(),
+        StoreAddressAdmission::Unknown
+    );
+}
+
+#[test]
+fn store_manifest_rejects_unknown_fields() {
+    let manifest =
+        StoreSchemaManifest::new(StoreBackendKind::InMemory, ProfileId::EspEmbeddedSdk, 1);
+    let mut value = bm_core::compact_runtime::json::to_value(manifest).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert("legacy_alias".to_string(), serde_json::Value::Bool(true));
+    assert!(bm_core::compact_runtime::json::from_value::<StoreSchemaManifest>(value).is_err());
+}
+
+#[test]
+fn terminal_visibility_tombstone_admission_is_exact_v4_and_canonical() {
+    let tombstone = bm_core::memory::LongTermMemoryTombstone {
+        schema_version: bm_core::memory::LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
+        tombstone_id: "tombstone-v4".to_string(),
+        record_id: "owner-v4".to_string(),
+        operation: bm_core::memory::LongTermControlOperation::Delete,
+        last_owner_revision: 2,
+        last_source_revision: Some(1),
+        previous_digest: "a".repeat(64),
+        subject_visibility: bm_core::memory::MemorySubjectVisibilityPolicy::OnlySubjects(vec![
+            "agent-a".to_string(),
+        ]),
+        reason: "terminal visibility contract".to_string(),
+        factual_owner_id: "space-v4".to_string(),
+        actor_subject_id: Some("agent-a".to_string()),
+        memory_space_id: "space-v4".to_string(),
+        created_at: 10,
+    };
+    let key = scoped_long_term_control_storage_key(
+        "space-v4",
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        "owner-v4",
+    )
+    .expect("tombstone key");
+    let valid = bm_core::compact_runtime::json::to_value(tombstone).expect("tombstone value");
+    admit_store_json_document(
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        &key,
+        &valid,
+        "test_tombstone_admission",
+    )
+    .expect("canonical v4 tombstone");
+
+    let mut missing_policy = valid.clone();
+    missing_policy
+        .as_object_mut()
+        .expect("tombstone object")
+        .remove("subject_visibility");
+    let error = admit_store_json_document(
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        &key,
+        &missing_policy,
+        "test_tombstone_admission",
+    )
+    .expect_err("missing policy must fail closed");
+    assert_eq!(error.stage(), "test_tombstone_admission");
+
+    let mut old_schema = valid.clone();
+    old_schema["schema_version"] = serde_json::json!(3);
+    admit_store_json_document(
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        &key,
+        &old_schema,
+        "test_tombstone_admission",
+    )
+    .expect_err("old v3 tombstone must fail closed");
+
+    let mut noncanonical = valid;
+    noncanonical["subject_visibility"] = bm_core::compact_runtime::json::to_value(
+        bm_core::memory::MemorySubjectVisibilityPolicy::OnlySubjects(Vec::new()),
+    )
+    .expect("invalid policy shape");
+    admit_store_json_document(
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        &key,
+        &noncanonical,
+        "test_tombstone_admission",
+    )
+    .expect_err("noncanonical policy must fail closed");
+}

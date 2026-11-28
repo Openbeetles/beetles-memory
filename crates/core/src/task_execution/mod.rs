@@ -1,6 +1,8 @@
 //! Formal task-execution workspace plane for complex work.
 //! 复杂任务执行工作区平面：正式 run / plan / step / artifact / ledger 合同。
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 mod learning;
 
 use crate::error::{Error, Result};
@@ -834,7 +836,7 @@ pub fn build_task_execution_operator_snapshot(
             failure_reason: record.run.failure_reason.clone(),
         });
     }
-    recent_runs.sort_by_key(|run| Reverse(run.updated_at));
+    recent_runs.compact_sort_by_key(|run| Reverse(run.updated_at));
     Ok(TaskExecutionOperatorSnapshot {
         recent_runs,
         learning: build_task_learning_operator_snapshot(task_learning_store)?,

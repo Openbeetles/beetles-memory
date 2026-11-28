@@ -1,0 +1,606 @@
+//! Streaming SHA-256 JSON canonical digest writer (zero `Vec<u8>` buffer, zero tuple monomorphization).
+
+use serde::ser::{
+    self, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant, SerializeTuple,
+    SerializeTupleStruct, SerializeTupleVariant,
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+#[inline(never)]
+fn ser_err(msg: &str) -> serde_json::Error {
+    ser::Error::custom(msg)
+}
+
+#[inline(never)]
+fn hash_escaped_str(hasher: &mut Sha256, s: &str) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    hasher.update(b"\"");
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b >= 0x20 && b != b'"' && b != b'\\' {
+            continue;
+        }
+        if start < i {
+            hasher.update(&bytes[start..i]);
+        }
+        match b {
+            b'"' => hasher.update(b"\\\""),
+            b'\\' => hasher.update(b"\\\\"),
+            b'\x08' => hasher.update(b"\\b"),
+            b'\x09' => hasher.update(b"\\t"),
+            b'\x0a' => hasher.update(b"\\n"),
+            b'\x0c' => hasher.update(b"\\f"),
+            b'\x0d' => hasher.update(b"\\r"),
+            _ => hasher.update([
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                HEX[(b >> 4) as usize],
+                HEX[(b & 0x0f) as usize],
+            ]),
+        }
+        start = i + 1;
+    }
+    if start < bytes.len() {
+        hasher.update(&bytes[start..]);
+    }
+    hasher.update(b"\"");
+}
+
+#[inline(never)]
+fn hash_u64(hasher: &mut Sha256, mut v: u64) {
+    let mut tmp = [0u8; 20];
+    let mut pos = tmp.len();
+    loop {
+        pos -= 1;
+        tmp[pos] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    hasher.update(&tmp[pos..]);
+}
+
+#[inline(never)]
+fn hash_i64(hasher: &mut Sha256, v: i64) {
+    if v < 0 {
+        hasher.update(b"-");
+        hash_u64(hasher, v.wrapping_neg() as u64);
+    } else {
+        hash_u64(hasher, v as u64);
+    }
+}
+
+#[inline(never)]
+fn hash_f64(hasher: &mut Sha256, v: f64) -> serde_json::Result<()> {
+    if v.is_nan() || v.is_infinite() {
+        hasher.update(b"null");
+        Ok(())
+    } else {
+        let mut buf = Vec::with_capacity(24);
+        serde_json::to_writer(&mut buf, &v)?;
+        hasher.update(&buf);
+        Ok(())
+    }
+}
+
+pub trait JsonDigestPart {
+    fn feed_json(&self, hasher: &mut Sha256) -> serde_json::Result<()>;
+}
+
+impl<T: ?Sized + Serialize> JsonDigestPart for T {
+    fn feed_json(&self, hasher: &mut Sha256) -> serde_json::Result<()> {
+        self.serialize(Sha256JsonSerializer(hasher))
+    }
+}
+
+#[inline(never)]
+pub fn digest_json_parts(parts: &[&dyn JsonDigestPart]) -> serde_json::Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"[");
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            hasher.update(b",");
+        }
+        part.feed_json(&mut hasher)?;
+    }
+    hasher.update(b"]");
+    Ok(hasher.finalize().into())
+}
+
+#[inline(never)]
+pub fn digest_json_parts_hex(parts: &[&dyn JsonDigestPart]) -> serde_json::Result<String> {
+    let raw = digest_json_parts(parts)?;
+    Ok(encode_hex_32(&raw))
+}
+
+#[inline(never)]
+pub fn digest_json_single(part: &dyn JsonDigestPart) -> serde_json::Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    part.feed_json(&mut hasher)?;
+    Ok(hasher.finalize().into())
+}
+
+#[inline(never)]
+pub fn encode_hex_32(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+pub(crate) struct Sha256JsonSerializer<'a>(pub(crate) &'a mut Sha256);
+
+pub(crate) struct Sha256Compound<'a> {
+    pub(crate) hasher: &'a mut Sha256,
+    pub(crate) first: bool,
+    pub(crate) close: &'static [u8],
+}
+
+impl<'a> Sha256Compound<'a> {
+    #[inline(never)]
+    pub(crate) fn step_sep(&mut self) {
+        if self.first {
+            self.first = false;
+        } else {
+            self.hasher.update(b",");
+        }
+    }
+
+    #[inline(never)]
+    pub(crate) fn step_key(&mut self, key: &str) {
+        self.step_sep();
+        hash_escaped_str(self.hasher, key);
+        self.hasher.update(b":");
+    }
+}
+
+use self::{
+    hash_escaped_str as write_str, hash_f64 as write_f64, hash_i64 as write_i64,
+    hash_u64 as write_u64, ser_err as err,
+};
+
+impl<'a> SerializeSeq for Sha256Compound<'a> {
+    type Ok = ();
+    type Error = serde_json::Error;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> serde_json::Result<()> {
+        self.step_sep();
+        value.serialize(Sha256JsonSerializer(self.hasher))
+    }
+    fn end(self) -> serde_json::Result<()> {
+        self.hasher.update(self.close);
+        Ok(())
+    }
+}
+
+impl<'a> SerializeTuple for Sha256Compound<'a> {
+    type Ok = ();
+    type Error = serde_json::Error;
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> serde_json::Result<()> {
+        SerializeSeq::serialize_element(self, value)
+    }
+    fn end(self) -> serde_json::Result<()> {
+        SerializeSeq::end(self)
+    }
+}
+
+impl<'a> SerializeTupleStruct for Sha256Compound<'a> {
+    type Ok = ();
+    type Error = serde_json::Error;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> serde_json::Result<()> {
+        SerializeSeq::serialize_element(self, value)
+    }
+    fn end(self) -> serde_json::Result<()> {
+        SerializeSeq::end(self)
+    }
+}
+
+impl<'a> SerializeTupleVariant for Sha256Compound<'a> {
+    type Ok = ();
+    type Error = serde_json::Error;
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> serde_json::Result<()> {
+        SerializeSeq::serialize_element(self, value)
+    }
+    fn end(self) -> serde_json::Result<()> {
+        SerializeSeq::end(self)
+    }
+}
+
+impl<'a> SerializeMap for Sha256Compound<'a> {
+    type Ok = ();
+    type Error = serde_json::Error;
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> serde_json::Result<()> {
+        self.step_sep();
+        key.serialize(Sha256MapKeySerializer(self.hasher))?;
+        self.hasher.update(b":");
+        Ok(())
+    }
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> serde_json::Result<()> {
+        value.serialize(Sha256JsonSerializer(self.hasher))
+    }
+    fn end(self) -> serde_json::Result<()> {
+        self.hasher.update(self.close);
+        Ok(())
+    }
+}
+
+impl<'a> SerializeStruct for Sha256Compound<'a> {
+    type Ok = ();
+    type Error = serde_json::Error;
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> serde_json::Result<()> {
+        self.step_key(key);
+        value.serialize(Sha256JsonSerializer(self.hasher))
+    }
+    fn end(self) -> serde_json::Result<()> {
+        self.hasher.update(self.close);
+        Ok(())
+    }
+}
+
+impl<'a> SerializeStructVariant for Sha256Compound<'a> {
+    type Ok = ();
+    type Error = serde_json::Error;
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> serde_json::Result<()> {
+        SerializeStruct::serialize_field(self, key, value)
+    }
+    fn end(self) -> serde_json::Result<()> {
+        SerializeStruct::end(self)
+    }
+}
+
+struct Sha256MapKeySerializer<'a>(&'a mut Sha256);
+
+impl<'a> ser::Serializer for Sha256MapKeySerializer<'a> {
+    type Ok = ();
+    type Error = serde_json::Error;
+    type SerializeSeq = ser::Impossible<(), serde_json::Error>;
+    type SerializeTuple = ser::Impossible<(), serde_json::Error>;
+    type SerializeTupleStruct = ser::Impossible<(), serde_json::Error>;
+    type SerializeTupleVariant = ser::Impossible<(), serde_json::Error>;
+    type SerializeMap = ser::Impossible<(), serde_json::Error>;
+    type SerializeStruct = ser::Impossible<(), serde_json::Error>;
+    type SerializeStructVariant = ser::Impossible<(), serde_json::Error>;
+
+    fn serialize_str(self, v: &str) -> serde_json::Result<()> {
+        write_str(self.0, v);
+        Ok(())
+    }
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+    ) -> serde_json::Result<()> {
+        write_str(self.0, variant);
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> serde_json::Result<()> {
+        value.serialize(self)
+    }
+    fn serialize_u64(self, v: u64) -> serde_json::Result<()> {
+        self.0.update(b"\"");
+        write_u64(self.0, v);
+        self.0.update(b"\"");
+        Ok(())
+    }
+    fn serialize_i64(self, v: i64) -> serde_json::Result<()> {
+        self.0.update(b"\"");
+        write_i64(self.0, v);
+        self.0.update(b"\"");
+        Ok(())
+    }
+    fn serialize_u32(self, v: u32) -> serde_json::Result<()> {
+        self.serialize_u64(v as u64)
+    }
+    fn serialize_u16(self, v: u16) -> serde_json::Result<()> {
+        self.serialize_u64(v as u64)
+    }
+    fn serialize_u8(self, v: u8) -> serde_json::Result<()> {
+        self.serialize_u64(v as u64)
+    }
+    fn serialize_i32(self, v: i32) -> serde_json::Result<()> {
+        self.serialize_i64(v as i64)
+    }
+    fn serialize_i16(self, v: i16) -> serde_json::Result<()> {
+        self.serialize_i64(v as i64)
+    }
+    fn serialize_i8(self, v: i8) -> serde_json::Result<()> {
+        self.serialize_i64(v as i64)
+    }
+    fn serialize_bool(self, _: bool) -> serde_json::Result<()> {
+        Err(err("key must be string"))
+    }
+    fn serialize_i128(self, _: i128) -> serde_json::Result<()> {
+        Err(err("key must be string"))
+    }
+    fn serialize_u128(self, _: u128) -> serde_json::Result<()> {
+        Err(err("key must be string"))
+    }
+    fn serialize_f32(self, _: f32) -> serde_json::Result<()> {
+        Err(err("key must be string"))
+    }
+    fn serialize_f64(self, _: f64) -> serde_json::Result<()> {
+        Err(err("key must be string"))
+    }
+    fn serialize_char(self, v: char) -> serde_json::Result<()> {
+        let mut b = [0u8; 4];
+        self.serialize_str(v.encode_utf8(&mut b))
+    }
+    fn serialize_bytes(self, _: &[u8]) -> serde_json::Result<()> {
+        Err(err("key must be string"))
+    }
+    fn serialize_none(self) -> serde_json::Result<()> {
+        Err(err("key must be string"))
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, v: &T) -> serde_json::Result<()> {
+        v.serialize(self)
+    }
+    fn serialize_unit(self) -> serde_json::Result<()> {
+        Err(err("key must be string"))
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> serde_json::Result<()> {
+        Err(err("key must be string"))
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> serde_json::Result<()> {
+        Err(err("key must be string"))
+    }
+    fn serialize_seq(self, _: Option<usize>) -> serde_json::Result<Self::SerializeSeq> {
+        Err(err("key must be string"))
+    }
+    fn serialize_tuple(self, _: usize) -> serde_json::Result<Self::SerializeTuple> {
+        Err(err("key must be string"))
+    }
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> serde_json::Result<Self::SerializeTupleStruct> {
+        Err(err("key must be string"))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> serde_json::Result<Self::SerializeTupleVariant> {
+        Err(err("key must be string"))
+    }
+    fn serialize_map(self, _: Option<usize>) -> serde_json::Result<Self::SerializeMap> {
+        Err(err("key must be string"))
+    }
+    fn serialize_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> serde_json::Result<Self::SerializeStruct> {
+        Err(err("key must be string"))
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> serde_json::Result<Self::SerializeStructVariant> {
+        Err(err("key must be string"))
+    }
+}
+
+impl<'a> ser::Serializer for Sha256JsonSerializer<'a> {
+    type Ok = ();
+    type Error = serde_json::Error;
+    type SerializeSeq = Sha256Compound<'a>;
+    type SerializeTuple = Sha256Compound<'a>;
+    type SerializeTupleStruct = Sha256Compound<'a>;
+    type SerializeTupleVariant = Sha256Compound<'a>;
+    type SerializeMap = Sha256Compound<'a>;
+    type SerializeStruct = Sha256Compound<'a>;
+    type SerializeStructVariant = Sha256Compound<'a>;
+
+    fn serialize_bool(self, v: bool) -> serde_json::Result<()> {
+        self.0.update(if v { &b"true"[..] } else { &b"false"[..] });
+        Ok(())
+    }
+    fn serialize_i8(self, v: i8) -> serde_json::Result<()> {
+        write_i64(self.0, v as i64);
+        Ok(())
+    }
+    fn serialize_i16(self, v: i16) -> serde_json::Result<()> {
+        write_i64(self.0, v as i64);
+        Ok(())
+    }
+    fn serialize_i32(self, v: i32) -> serde_json::Result<()> {
+        write_i64(self.0, v as i64);
+        Ok(())
+    }
+    fn serialize_i64(self, v: i64) -> serde_json::Result<()> {
+        write_i64(self.0, v);
+        Ok(())
+    }
+    fn serialize_i128(self, v: i128) -> serde_json::Result<()> {
+        let s = v.to_string();
+        self.0.update(s.as_bytes());
+        Ok(())
+    }
+    fn serialize_u8(self, v: u8) -> serde_json::Result<()> {
+        write_u64(self.0, v as u64);
+        Ok(())
+    }
+    fn serialize_u16(self, v: u16) -> serde_json::Result<()> {
+        write_u64(self.0, v as u64);
+        Ok(())
+    }
+    fn serialize_u32(self, v: u32) -> serde_json::Result<()> {
+        write_u64(self.0, v as u64);
+        Ok(())
+    }
+    fn serialize_u64(self, v: u64) -> serde_json::Result<()> {
+        write_u64(self.0, v);
+        Ok(())
+    }
+    fn serialize_u128(self, v: u128) -> serde_json::Result<()> {
+        let s = v.to_string();
+        self.0.update(s.as_bytes());
+        Ok(())
+    }
+    fn serialize_f32(self, v: f32) -> serde_json::Result<()> {
+        write_f64(self.0, v as f64)
+    }
+    fn serialize_f64(self, v: f64) -> serde_json::Result<()> {
+        write_f64(self.0, v)
+    }
+    fn serialize_char(self, v: char) -> serde_json::Result<()> {
+        let mut tmp = [0u8; 4];
+        write_str(self.0, v.encode_utf8(&mut tmp));
+        Ok(())
+    }
+    fn serialize_str(self, v: &str) -> serde_json::Result<()> {
+        write_str(self.0, v);
+        Ok(())
+    }
+    fn serialize_bytes(self, v: &[u8]) -> serde_json::Result<()> {
+        self.0.update(b"[");
+        for (i, &b) in v.iter().enumerate() {
+            if i > 0 {
+                self.0.update(b",");
+            }
+            write_u64(self.0, b as u64);
+        }
+        self.0.update(b"]");
+        Ok(())
+    }
+    fn serialize_none(self) -> serde_json::Result<()> {
+        self.0.update(b"null");
+        Ok(())
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> serde_json::Result<()> {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> serde_json::Result<()> {
+        self.0.update(b"null");
+        Ok(())
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> serde_json::Result<()> {
+        self.serialize_unit()
+    }
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+    ) -> serde_json::Result<()> {
+        self.serialize_str(variant)
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> serde_json::Result<()> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> serde_json::Result<()> {
+        self.0.update(b"{");
+        write_str(self.0, variant);
+        self.0.update(b":");
+        value.serialize(Sha256JsonSerializer(self.0))?;
+        self.0.update(b"}");
+        Ok(())
+    }
+    fn serialize_seq(self, _: Option<usize>) -> serde_json::Result<Self::SerializeSeq> {
+        self.0.update(b"[");
+        Ok(Sha256Compound {
+            hasher: self.0,
+            first: true,
+            close: b"]",
+        })
+    }
+    fn serialize_tuple(self, len: usize) -> serde_json::Result<Self::SerializeTuple> {
+        self.serialize_seq(Some(len))
+    }
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        len: usize,
+    ) -> serde_json::Result<Self::SerializeTupleStruct> {
+        self.serialize_seq(Some(len))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        _: usize,
+    ) -> serde_json::Result<Self::SerializeTupleVariant> {
+        self.0.update(b"{");
+        write_str(self.0, variant);
+        self.0.update(b":[");
+        Ok(Sha256Compound {
+            hasher: self.0,
+            first: true,
+            close: b"]}",
+        })
+    }
+    fn serialize_map(self, _: Option<usize>) -> serde_json::Result<Self::SerializeMap> {
+        self.0.update(b"{");
+        Ok(Sha256Compound {
+            hasher: self.0,
+            first: true,
+            close: b"}",
+        })
+    }
+    fn serialize_struct(
+        self,
+        _: &'static str,
+        len: usize,
+    ) -> serde_json::Result<Self::SerializeStruct> {
+        self.serialize_map(Some(len))
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        _: usize,
+    ) -> serde_json::Result<Self::SerializeStructVariant> {
+        self.0.update(b"{");
+        write_str(self.0, variant);
+        self.0.update(b":{");
+        Ok(Sha256Compound {
+            hasher: self.0,
+            first: true,
+            close: b"}}",
+        })
+    }
+}

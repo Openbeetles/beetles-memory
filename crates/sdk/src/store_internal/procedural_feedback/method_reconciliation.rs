@@ -2,6 +2,8 @@
 //! policy remains in SDK. A conservative SDK denial may remove positive support,
 //! but cannot erase a still-valid negative task and then authorize Active.
 use super::*;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
     MethodTaskContributionV1, MethodTaskOutcomeV1,
     ProceduralReconciliationCheckpointV1 as Checkpoint,
@@ -333,7 +335,7 @@ pub(crate) fn reconciliation_withdrawn_task_refs(
     )?;
     if original
         != Some(
-            serde_json::to_value(material)
+            bm_core::compact_runtime::json::to_value(material)
                 .map_err(|_| invalid("withdrawal material encoding failed"))?,
         )
     {
@@ -727,7 +729,7 @@ pub(super) fn dependencies(job: &ProceduralFeedbackJobV2) -> Result<Vec<(String,
             }
         }
     }
-    addresses.sort();
+    addresses.compact_sort();
     addresses.dedup();
     Ok(addresses)
 }

@@ -2,6 +2,10 @@
 //! proves the caller and SubjectRegistry membership; Store proves the exact
 //! immutable revision/current-head closure. Credentials never enter this owner.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use serde::{Deserialize, Serialize};
 
 use super::evidence::identifier;
@@ -241,9 +245,10 @@ impl ProceduralProducerSpecV1 {
     }
 
     pub fn binding_key(&self) -> crate::Result<String> {
-        let encoded = serde_json::to_vec(&(&self.scope, &self.binding_id)).map_err(|_| {
-            crate::Error::config("procedural_producer", "binding key encoding failed")
-        })?;
+        let encoded = crate::compact_runtime::json::to_vec(&(&self.scope, &self.binding_id))
+            .map_err(|_| {
+                crate::Error::config("procedural_producer", "binding key encoding failed")
+            })?;
         Ok(domain_digest(
             "procedural_producer_binding_key_v1",
             &[&encoded],
@@ -536,7 +541,7 @@ impl ProceduralProducerBindingV1 {
             }
             adoption_observations.push(execution.fact.observation_id.clone());
         }
-        adoption_observations.sort();
+        adoption_observations.compact_sort();
         if adoption_observations != task.adoption.observation_refs {
             return Err(E::RepairRequired);
         }
@@ -667,7 +672,7 @@ impl ProceduralProducerBindingV1 {
     }
 
     pub fn canonical_digest(&self) -> crate::Result<String> {
-        let encoded = serde_json::to_vec(&(
+        let encoded = crate::compact_runtime::json::to_vec(&(
             self.schema_version,
             &self.spec,
             self.revision,
@@ -800,7 +805,7 @@ pub fn procedural_producer_control_intent_digest(
             "producer control intent is invalid",
         ));
     }
-    let encoded = serde_json::to_vec(&(spec, state, expected)).map_err(|_| {
+    let encoded = crate::compact_runtime::json::to_vec(&(spec, state, expected)).map_err(|_| {
         crate::Error::config("procedural_producer_intent", "intent encoding failed")
     })?;
     Ok(domain_digest(
@@ -865,7 +870,7 @@ impl ProceduralProducerHeadV1 {
     }
 
     pub fn canonical_digest(&self) -> crate::Result<String> {
-        let encoded = serde_json::to_vec(&(
+        let encoded = crate::compact_runtime::json::to_vec(&(
             self.schema_version,
             &self.scope,
             &self.binding_key,
@@ -905,7 +910,7 @@ impl ProceduralProducerHeadV1 {
             && materials
                 .iter()
                 .map(|material| material.operation_identity.storage_key())
-                .collect::<std::collections::BTreeSet<_>>()
+                .collect_btree_set()
                 .len()
                 == materials.len()
             && self.retained_revisions.len() == materials.len()

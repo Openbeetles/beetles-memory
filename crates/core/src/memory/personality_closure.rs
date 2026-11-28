@@ -1,6 +1,8 @@
 //! Personality governance inspection and closure gate.
 //! 人格治理检查与人格封板门。
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -591,7 +593,7 @@ fn build_governance_events(
                 .into_owned(),
         });
     }
-    events.sort_by(|left, right| {
+    events.compact_sort_by(|left, right| {
         right
             .at
             .cmp(&left.at)

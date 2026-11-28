@@ -1,3 +1,6 @@
+#![cfg_attr(feature = "target-esp", allow(dead_code))]
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
@@ -43,13 +46,13 @@ impl StoreSnapshot {
 
     pub fn state_fingerprint(&self) -> String {
         let mut json_docs = self.json_docs.clone();
-        json_docs.sort_by(|left, right| {
+        json_docs.compact_sort_by(|left, right| {
             left.namespace
                 .cmp(&right.namespace)
                 .then_with(|| left.key.cmp(&right.key))
         });
         let mut blobs = self.blobs.clone();
-        blobs.sort_by(|left, right| {
+        blobs.compact_sort_by(|left, right| {
             left.namespace
                 .cmp(&right.namespace)
                 .then_with(|| left.key.cmp(&right.key))
@@ -58,7 +61,7 @@ impl StoreSnapshot {
         for doc in json_docs {
             doc.namespace.hash(&mut hasher);
             doc.key.hash(&mut hasher);
-            serde_json::to_string(&doc.value)
+            bm_core::compact_runtime::json::to_string(&doc.value)
                 .unwrap_or_default()
                 .hash(&mut hasher);
         }

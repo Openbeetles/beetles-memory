@@ -1,22 +1,23 @@
 use crate::error::{Error, Result};
 use crate::memory::SessionStore;
 use crate::platform::ResponseBody;
-use std::collections::HashMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub struct ToolRegistry {
-    names: HashMap<String, ()>,
+    names: BTreeSet<String>,
 }
 
 impl ToolRegistry {
     pub fn new(names: impl IntoIterator<Item = String>) -> Self {
+        use crate::compact_runtime::CompactBTreeExt;
         Self {
-            names: names.into_iter().map(|name| (name, ())).collect(),
+            names: names.into_iter().collect_btree_set(),
         }
     }
 
     pub fn get(&self, name: &str) -> Option<()> {
-        self.names.get(name).copied()
+        self.names.contains(name).then_some(())
     }
 }
 
@@ -56,7 +57,7 @@ impl SessionManageTool {
 
 impl Tool for SessionManageTool {
     fn execute(&self, args: &str, _ctx: &mut dyn ToolContext) -> Result<String> {
-        let value = serde_json::from_str::<serde_json::Value>(args)
+        let value = crate::compact_runtime::json::from_str::<serde_json::Value>(args)
             .map_err(|error| Error::config("session_tool_args", error.to_string()))?;
         let op = value.get("op").and_then(|v| v.as_str()).unwrap_or_default();
         let mut changed = 0usize;

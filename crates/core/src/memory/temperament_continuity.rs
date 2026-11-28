@@ -68,6 +68,7 @@ impl TemperamentContinuity {
     }
 }
 
+#[inline(never)]
 pub(crate) fn run_temperament_continuity_refresh_with_state(
     http: &mut dyn LlmHttpClient,
     llm: &(dyn LlmClient + Send + Sync),

@@ -5,6 +5,8 @@ use super::{
     domain_digest, evidence::identifier, ProceduralProducerBindingV1, ProceduralProducerScopeV1,
     ProceduralProducerSourceAuthorityV1, ProceduralSourcePostImageV1,
 };
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::memory::{
     GovernedMemoryOwnerRef, GovernedOwnerRevisionRef, MemoryMutationOperationIdentity,
 };
@@ -125,7 +127,7 @@ impl ProceduralSourceDependentsRootV1 {
                 "procedural_source_dependents_key_v1",
                 &[
                     space.as_bytes(),
-                    &serde_json::to_vec(owner).map_err(|_| invalid())?
+                    &crate::compact_runtime::json::to_vec(owner).map_err(|_| invalid())?
                 ]
             )
         ))
@@ -196,7 +198,7 @@ impl ProceduralSourceDependentsRootV1 {
         next.revision = next.revision.checked_add(1).ok_or_else(invalid)?;
         next.dependents.push(reference);
         next.dependents
-            .sort_by(|a, b| a.binding_key.cmp(&b.binding_key));
+            .compact_sort_by(|a, b| a.binding_key.cmp(&b.binding_key));
         next.seal()?;
         Ok(next)
     }
@@ -233,12 +235,13 @@ impl ProceduralSourceDependentsRootV1 {
         next.revision = next.revision.checked_add(1).ok_or_else(invalid)?;
         next.method_dependents.push(reference);
         next.method_dependents
-            .sort_by(|a, b| a.ordering_key().cmp(&b.ordering_key()));
+            .compact_sort_by(|a, b| a.ordering_key().cmp(&b.ordering_key()));
         next.seal()?;
         Ok(next)
     }
 
     pub fn dependent_subjects(&self) -> std::collections::BTreeSet<String> {
+        use crate::compact_runtime::CompactBTreeExt;
         self.dependents
             .iter()
             .map(|item| item.scope.mounted_subject_id.clone())
@@ -247,7 +250,7 @@ impl ProceduralSourceDependentsRootV1 {
                     .iter()
                     .map(|item| item.scope.mounted_subject_id.clone()),
             )
-            .collect()
+            .collect_btree_set()
     }
 
     pub fn advance(
@@ -352,7 +355,7 @@ impl ProceduralSourceDependentsRootV1 {
         self.validate()
     }
     fn digest(&self) -> Result<String> {
-        let bytes = serde_json::to_vec(&(
+        let bytes = crate::compact_runtime::json::to_vec(&(
             self.schema_version,
             &self.physical_key,
             &self.memory_space_id,

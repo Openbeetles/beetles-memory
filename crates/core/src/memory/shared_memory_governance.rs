@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use super::{
     plan_long_term_memory_upsert, route_long_term_draft, LongTermMemoryDraft, LongTermMemoryEntry,
@@ -188,7 +188,15 @@ pub fn plan_governed_shared_memory_in_space<S>(
 where
     S: LongTermMemoryReadStore + ?Sized,
 {
-    let mut plan = plan_governed_shared_memory(store, drafts, now_secs, context.source)?;
+    let plan = plan_governed_shared_memory(store, drafts, now_secs, context.source)?;
+    Ok(bind_shared_memory_plan_space(plan, context))
+}
+
+#[inline(never)]
+fn bind_shared_memory_plan_space(
+    mut plan: SharedMemoryWritePlan,
+    context: SharedFactWriteGovernanceContext,
+) -> SharedMemoryWritePlan {
     let outcome = &mut plan.outcome;
     outcome.memory_space_id = context.memory_space_id.clone();
     outcome.owner_layer = "memory_space".to_string();
@@ -202,7 +210,7 @@ where
         report.origin_subject_id = Some(context.origin_subject_id.clone());
         report.actor_subject_id = Some(context.actor_subject_id.clone());
     }
-    Ok(plan)
+    plan
 }
 
 #[cfg(any(test, feature = "nonproduction-replay-harness"))]
@@ -229,10 +237,28 @@ where
     S: LongTermMemoryReadStore + ?Sized,
 {
     let existing_entries = store.list(usize::MAX)?;
+    plan_governed_shared_memory_erased(
+        &existing_entries,
+        drafts,
+        now_secs,
+        source,
+        &|factual_draft| store.factual_admission_revision(factual_draft),
+    )
+}
+
+#[inline(never)]
+fn plan_governed_shared_memory_erased(
+    existing_entries: &[LongTermMemoryEntry],
+    drafts: &[LongTermMemoryDraft],
+    now_secs: u64,
+    source: SharedMemoryWriteSource,
+    factual_admission_revision: &dyn Fn(&LongTermMemoryDraft) -> Result<Option<u64>>,
+) -> Result<SharedMemoryWritePlan> {
+    use crate::compact_runtime::CompactBTreeExt;
     let existing_by_id = existing_entries
-        .into_iter()
-        .map(|entry| (entry.id.clone(), entry))
-        .collect::<HashMap<_, _>>();
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry))
+        .collect_btree_map();
     let mut accepted_drafts = Vec::with_capacity(drafts.len());
     let mut accepted_entries = Vec::with_capacity(drafts.len());
     let mut reports = Vec::with_capacity(drafts.len());
@@ -295,12 +321,12 @@ where
         }
         let existing = factual_draft
             .stable_id()
-            .and_then(|stable_id| existing_by_id.get(&stable_id));
+            .and_then(|stable_id| existing_by_id.get(stable_id.as_str()).copied());
         match plan_long_term_memory_upsert(
             existing,
             &factual_draft,
             now_secs,
-            store.factual_admission_revision(&factual_draft)?,
+            factual_admission_revision(&factual_draft)?,
         ) {
             LongTermMemoryEntryPlan::Created(entry) | LongTermMemoryEntryPlan::Updated(entry) => {
                 accepted_entries.push(entry)

@@ -55,11 +55,11 @@ pub struct MemoryOperatorSurfaceSummary {
     pub program_memory_view: MemoryOperatorProgramMemoryView,
     pub soul_governance_view: MemoryOperatorSoulGovernanceView,
     pub inspect: MemoryOperatorInspectView,
-    pub trace: MemoryOperatorTraceView,
-    pub diff: MemoryOperatorDiffView,
+    pub trace: Box<MemoryOperatorTraceView>,
+    pub diff: Box<MemoryOperatorDiffView>,
     pub repair: MemoryOperatorRepairView,
-    pub forge: MemoryOperatorForgeView,
-    pub policy_view: MemoryOperatorPolicyView,
+    pub forge: Box<MemoryOperatorForgeView>,
+    pub policy_view: Box<MemoryOperatorPolicyView>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -124,11 +124,11 @@ pub struct MemoryOperatorTraceView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inspection_target: Option<MemoryOperatorInspectionTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub snapshot_manifest: Option<ContinuitySnapshotManifest>,
+    pub snapshot_manifest: Option<Box<ContinuitySnapshotManifest>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub intelligence_replay: Option<IntelligenceReplayInspection>,
+    pub intelligence_replay: Option<Box<IntelligenceReplayInspection>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub recall: Option<MemoryOperatorRecallTrace>,
+    pub recall: Option<Box<MemoryOperatorRecallTrace>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -170,8 +170,8 @@ pub struct MemoryOperatorRepairView {
 pub struct MemoryOperatorPolicyView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<MemoryOperatorRelationshipTarget>,
-    pub personality_governance: PersonalityGovernanceInspection,
-    pub runtime_governance_gate: PersonalityRuntimeGovernanceGate,
+    pub personality_governance: Box<PersonalityGovernanceInspection>,
+    pub runtime_governance_gate: Box<PersonalityRuntimeGovernanceGate>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -491,15 +491,16 @@ pub fn build_memory_operator_surface_with_capabilities(
             felt_significance_present,
             active_relationship_target: active_relationship_target.clone(),
         },
-        trace: MemoryOperatorTraceView {
+        trace: Box::new(MemoryOperatorTraceView {
             targeted_trace: trace_input.is_some(),
             active_chat_targets,
             inspection_target: trace_input.map(|trace| trace.inspection_target.clone()),
-            snapshot_manifest: trace_input.map(|trace| trace.snapshot_manifest.clone()),
-            intelligence_replay: trace_input.map(|trace| trace.intelligence_replay.clone()),
-            recall: trace_input.map(|trace| trace.recall.clone()),
-        },
-        diff: MemoryOperatorDiffView {
+            snapshot_manifest: trace_input.map(|trace| Box::new(trace.snapshot_manifest.clone())),
+            intelligence_replay: trace_input
+                .map(|trace| Box::new(trace.intelligence_replay.clone())),
+            recall: trace_input.map(|trace| Box::new(trace.recall.clone())),
+        }),
+        diff: Box::new(MemoryOperatorDiffView {
             board_revision: self_authored_core
                 .as_ref()
                 .map(|core| core.revision)
@@ -546,7 +547,7 @@ pub fn build_memory_operator_surface_with_capabilities(
                 .map(|audit| audit.drift_flags.clone())
                 .unwrap_or_default(),
             outstanding: personality_governance.closure.outstanding.clone(),
-        },
+        }),
         repair: MemoryOperatorRepairView {
             repair_needed: personality_governance.repair_plan.repair_needed,
             primary_action: personality_governance
@@ -572,7 +573,7 @@ pub fn build_memory_operator_surface_with_capabilities(
                 .map(convert_relationship_target)
                 .collect(),
         },
-        forge: MemoryOperatorForgeView {
+        forge: Box::new(MemoryOperatorForgeView {
             last_run_at: forge_summary.last_run_at,
             total_candidates: forge_summary.total_candidates,
             attack_findings: forge_summary.attack_findings,
@@ -581,12 +582,12 @@ pub fn build_memory_operator_surface_with_capabilities(
             last_chat_id: forge_summary.last_chat_id,
             last_source_channel: forge_summary.last_source_channel,
             primary_finding: forge_summary.primary_finding,
-        },
-        policy_view: MemoryOperatorPolicyView {
+        }),
+        policy_view: Box::new(MemoryOperatorPolicyView {
             target: policy_target,
-            personality_governance,
-            runtime_governance_gate,
-        },
+            personality_governance: Box::new(personality_governance),
+            runtime_governance_gate: Box::new(runtime_governance_gate),
+        }),
     })
 }
 

@@ -6,6 +6,10 @@ use crate::store_internal::perception::{
     perception_episode_storage_key, PerceptionEpisodeEvidenceV1, PERCEPTION_EPISODE_NAMESPACE,
     PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
 };
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
     derive_contextual_user_attribution, AttributionConfidence, PerceptionEpisodeSourceRef,
     PerceptionSourceDependentKindV1, PerceptionSourceDependentsRootV1, SubjectAttribution,
@@ -115,7 +119,7 @@ impl MemoryRuntime {
         let commitment = format!(
             "sha256:{:x}",
             Sha256::digest(
-                serde_json::to_vec(&(
+                bm_core::compact_runtime::json::to_vec(&(
                     &input.recipient_id,
                     BEETLE_VISUAL_INFERENCE_PROMPT,
                     &input.input_id,
@@ -209,7 +213,7 @@ impl MemoryRuntime {
         let request_receipt_digest = format!(
             "sha256:{:x}",
             Sha256::digest(
-                serde_json::to_vec(&(
+                bm_core::compact_runtime::json::to_vec(&(
                     &response.recipient_id,
                     &commitment,
                     &sent_request_sha256,
@@ -219,7 +223,7 @@ impl MemoryRuntime {
             )
         );
         let output: BeetleVisualInferenceOutput =
-            serde_json::from_slice(&response.response_body)
+            bm_core::compact_runtime::json::from_slice(&response.response_body)
                 .map_err(|error| invalid(format!("invalid visual inference result: {error}")))?;
         if !output.memory_worthy
             || output.description.trim().is_empty()
@@ -325,8 +329,8 @@ impl MemoryRuntime {
             })?;
         let intake = self.independent_visual_episode_intake(input_id)?;
         let episode_key = intake.episode.key()?;
-        let episode_value =
-            serde_json::to_value(&intake.episode).map_err(|error| invalid(error.to_string()))?;
+        let episode_value = bm_core::compact_runtime::json::to_value(&intake.episode)
+            .map_err(|error| invalid(error.to_string()))?;
         if let Some(existing) = platform
             .read_json_docs_by_keys(
                 PERCEPTION_EPISODE_NAMESPACE,
@@ -456,7 +460,8 @@ impl MemoryRuntime {
             .next()
             .ok_or_else(|| invalid("visual memory source is absent"))?;
         let episode: PerceptionEpisodeEvidenceV1 =
-            serde_json::from_value(doc.value).map_err(|error| invalid(error.to_string()))?;
+            bm_core::compact_runtime::json::from_value(doc.value)
+                .map_err(|error| invalid(error.to_string()))?;
         episode.validate_contract()?;
         if episode.source_ref()? != *source {
             return Err(invalid(
@@ -482,7 +487,8 @@ impl MemoryRuntime {
         let mut entries = Vec::new();
         for doc in platform.read_json_namespace(PERCEPTION_EPISODE_NAMESPACE)? {
             let episode: PerceptionEpisodeEvidenceV1 =
-                serde_json::from_value(doc.value).map_err(|error| invalid(error.to_string()))?;
+                bm_core::compact_runtime::json::from_value(doc.value)
+                    .map_err(|error| invalid(error.to_string()))?;
             episode.validate_contract()?;
             let source = episode.source_ref()?;
             if source.memory_space_id != self.config.memory_space_id
@@ -510,7 +516,7 @@ impl MemoryRuntime {
                 media_available: episode.media.is_some(),
             });
         }
-        entries.sort_by(|left, right| {
+        entries.compact_sort_by(|left, right| {
             right
                 .observed_at_unix_ms
                 .cmp(&left.observed_at_unix_ms)
@@ -586,7 +592,8 @@ impl MemoryRuntime {
         let mut siblings = Vec::new();
         for doc in platform.read_json_namespace(PERCEPTION_EPISODE_NAMESPACE)? {
             let sibling: PerceptionEpisodeEvidenceV1 =
-                serde_json::from_value(doc.value).map_err(|error| invalid(error.to_string()))?;
+                bm_core::compact_runtime::json::from_value(doc.value)
+                    .map_err(|error| invalid(error.to_string()))?;
             sibling.validate_contract()?;
             if sibling.memory_space_id != episode.memory_space_id
                 || sibling.subject_id != episode.subject_id
@@ -608,8 +615,9 @@ impl MemoryRuntime {
                 .into_iter()
                 .next()
                 .ok_or_else(|| invalid("visual source dependents root is missing"))?;
-            let root: PerceptionSourceDependentsRootV1 = serde_json::from_value(root_doc.value)
-                .map_err(|error| invalid(error.to_string()))?;
+            let root: PerceptionSourceDependentsRootV1 =
+                bm_core::compact_runtime::json::from_value(root_doc.value)
+                    .map_err(|error| invalid(error.to_string()))?;
             root.validate_contract()?;
             if root.source != sibling_ref {
                 return Err(invalid("visual source dependents root differs"));
@@ -638,7 +646,8 @@ impl MemoryRuntime {
                 .next()
                 .ok_or_else(|| invalid("visual long-term owner material is missing"))?;
             let material: bm_core::memory::LongTermMemoryVersionMaterial =
-                serde_json::from_value(doc.value).map_err(|error| invalid(error.to_string()))?;
+                bm_core::compact_runtime::json::from_value(doc.value)
+                    .map_err(|error| invalid(error.to_string()))?;
             if !material
                 .governed_content
                 .perception_sources
@@ -672,8 +681,9 @@ impl MemoryRuntime {
                 .into_iter()
                 .next()
                 .ok_or_else(|| invalid("visual Transcript owner is missing"))?;
-            let record: TranscriptTurnRecord = serde_json::from_value(record_doc.value)
-                .map_err(|error| invalid(error.to_string()))?;
+            let record: TranscriptTurnRecord =
+                bm_core::compact_runtime::json::from_value(record_doc.value)
+                    .map_err(|error| invalid(error.to_string()))?;
             let mut changed = record.clone();
             changed.apply_lifecycle_transition(TranscriptLifecycleTransition::DeleteRaw, now_secs);
             if changed == record {
@@ -689,7 +699,7 @@ impl MemoryRuntime {
                 .or_default()
                 .insert(record.turn_id);
         }
-        shared_changed_records.sort_by(|(left, _), (right, _)| {
+        shared_changed_records.compact_sort_by(|(left, _), (right, _)| {
             (
                 &left.key.memory_space_id,
                 &left.key.channel_id,
@@ -739,13 +749,13 @@ impl MemoryRuntime {
                 {
                     if namespace == LONG_TERM_CONTROL_AUDIT_NAMESPACE {
                         let mut audit: bm_core::memory::LongTermMemoryControlAuditEvent =
-                            serde_json::from_value(value.clone())
+                            bm_core::compact_runtime::json::from_value(value.clone())
                                 .map_err(|error| invalid(error.to_string()))?;
                         audit.transaction_id = format!(
                             "sha256:{:x}",
                             Sha256::digest(audit.transaction_id.as_bytes())
                         );
-                        *value = serde_json::to_value(&audit)
+                        *value = bm_core::compact_runtime::json::to_value(&audit)
                             .map_err(|error| invalid(error.to_string()))?;
                         if control_transaction_id
                             .replace(audit.transaction_id)
@@ -847,7 +857,7 @@ impl MemoryRuntime {
                         &source.episode_id,
                     )
                 })
-                .collect::<Result<BTreeSet<_>>>()?;
+                .try_collect_btree_set()?;
             let (mut root_mutations, mut root_preconditions) =
                 platform.plan_perception_transcript_withdrawal(&shared_changed_records, &[])?;
             root_mutations.retain(|mutation| {
@@ -951,7 +961,7 @@ impl MemoryRuntime {
         let fallback_transaction_id = format!(
             "visual-forget:sha256:{:x}",
             Sha256::digest(
-                serde_json::to_vec(&(
+                bm_core::compact_runtime::json::to_vec(&(
                     siblings
                         .iter()
                         .map(|(source, _)| source)

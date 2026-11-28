@@ -1,9 +1,10 @@
+#![cfg_attr(feature = "target-esp", allow(dead_code))]
 use std::collections::BTreeMap;
 
 use bm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::store_internal::schema::STORE_SCHEMA_VERSION;
+use crate::store_internal::manifest::STORE_SCHEMA_VERSION;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -218,13 +219,14 @@ mod tests {
         );
         assert!(event.validate_current_schema("event_test").is_ok());
 
-        let mut legacy = serde_json::to_value(&event).expect("event value");
+        let mut legacy = bm_core::compact_runtime::json::to_value(&event).expect("event value");
         legacy["schema_version"] = serde_json::json!(5);
-        let legacy: MemoryStoreEvent = serde_json::from_value(legacy).expect("legacy shape");
+        let legacy: MemoryStoreEvent =
+            bm_core::compact_runtime::json::from_value(legacy).expect("legacy shape");
         assert!(legacy.validate_current_schema("event_test").is_err());
 
-        let mut unknown = serde_json::to_value(&event).expect("event value");
+        let mut unknown = bm_core::compact_runtime::json::to_value(&event).expect("event value");
         unknown["unexpected"] = serde_json::json!(true);
-        assert!(serde_json::from_value::<MemoryStoreEvent>(unknown).is_err());
+        assert!(bm_core::compact_runtime::json::from_value::<MemoryStoreEvent>(unknown).is_err());
     }
 }

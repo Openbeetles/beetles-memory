@@ -4,6 +4,10 @@
 use super::*;
 use crate::store_internal::schema::RUNTIME_SKILL_RECORD_NAMESPACE as SKILL;
 use crate::store_internal::{StoreCapacityBudget, StoreMutationOperationPlan};
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
     ProceduralAppliedOwnerBindingV1, ProceduralLearningWorkV1, ProceduralReconciliationTriggerV1,
     ProceduralReconciliationWorkV1, ProceduralRuntimeSkillTransitionV1 as Change,
@@ -19,7 +23,7 @@ fn repair() -> Error {
     Error::config(STAGE, "runtime skill change lacks exact causal closure")
 }
 fn parse<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> Result<T> {
-    serde_json::from_value(value.clone()).map_err(|_| repair())
+    bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| repair())
 }
 fn derived(record: &RuntimeSkillOwnerRecord) -> bool {
     matches!(
@@ -38,7 +42,7 @@ fn changes(before: &Json, after: &Json) -> Result<Vec<(ProceduralSubjectScopeV1,
         .chain(after.keys())
         .filter(|(ns, _)| ns == SKILL)
         .cloned()
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     let mut result = Vec::new();
     for key in keys {
         if before.get(&key) == after.get(&key) {
@@ -187,7 +191,7 @@ fn uncontrolled(
         }
     }
     for group in groups.values_mut() {
-        group.sort_by(|a, b| a.owner_ref().cmp(&b.owner_ref()));
+        group.compact_sort_by(|a, b| a.owner_ref().cmp(&b.owner_ref()));
     }
     Ok(groups)
 }

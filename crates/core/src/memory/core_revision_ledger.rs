@@ -1,5 +1,7 @@
 //! Board-level revision ledger for the self-authored core.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -277,7 +279,9 @@ pub fn append_core_revision_record(
     if record != CoreRevisionRecord::default() {
         ledger.entries.push(record);
     }
-    ledger.entries.sort_by_key(|entry| entry.reviewed_at);
+    ledger
+        .entries
+        .compact_sort_by_key(|entry| entry.reviewed_at);
     if ledger.entries.len() > CORE_REVISION_LEDGER_MAX_ENTRIES {
         let overflow = ledger.entries.len() - CORE_REVISION_LEDGER_MAX_ENTRIES;
         ledger.entries.drain(0..overflow);
@@ -304,7 +308,9 @@ fn normalize_core_revision_ledger(ledger: &mut CoreRevisionLedger) {
     for record in &mut ledger.entries {
         normalize_record(record);
     }
-    ledger.entries.sort_by_key(|entry| entry.reviewed_at);
+    ledger
+        .entries
+        .compact_sort_by_key(|entry| entry.reviewed_at);
     if ledger.entries.len() > CORE_REVISION_LEDGER_MAX_ENTRIES {
         let overflow = ledger.entries.len() - CORE_REVISION_LEDGER_MAX_ENTRIES;
         ledger.entries.drain(0..overflow);
@@ -897,7 +903,7 @@ fn normalize_change_list(values: &mut Vec<CoreRevisionRecordChange>) {
 }
 
 fn normalize_conflict_classes(values: &mut Vec<CoreRevisionConflictClass>) {
-    values.sort_unstable();
+    values.compact_sort();
     values.dedup();
     values.truncate(CORE_REVISION_LEDGER_RENDER_LIMIT);
 }

@@ -4,6 +4,8 @@
 use super::continuity_capsule::PostReplyContinuityInput;
 use crate::agent::{load_active_work_for_chat, ActiveWorkStore};
 use crate::bus::IngressKind;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::Result;
 use crate::llm::{LlmClient, LlmHttpClient};
 use crate::orchestrator::PressureLevel;
@@ -193,6 +195,7 @@ fn load_maintenance_recent_windows(
     MaintenanceRecentWindows { shared_recent }
 }
 
+#[inline(never)]
 fn run_shared_maintenance_passes(
     http: &mut dyn LlmHttpClient,
     llm: &(dyn LlmClient + Send + Sync),
@@ -737,7 +740,7 @@ mod tests {
                     preview: crate::memory::build_private_garden_preview(&doc.content),
                 })
                 .collect::<Vec<_>>();
-            docs.sort_by(|a, b| {
+            docs.compact_sort_by(|a, b| {
                 b.updated_at
                     .cmp(&a.updated_at)
                     .then_with(|| a.path.cmp(&b.path))

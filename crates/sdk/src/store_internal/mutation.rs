@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "target-esp", allow(dead_code))]
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

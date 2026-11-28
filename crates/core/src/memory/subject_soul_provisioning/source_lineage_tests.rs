@@ -1,4 +1,6 @@
 use super::*;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 
 fn owner() -> SubjectSoulOwnerV1 {
     SubjectSoulOwnerV1 {
@@ -794,7 +796,7 @@ fn correction_recovers_same_generation_without_reauthorizing_history() {
         .validate_material_read(restored.current_material.as_ref().unwrap())
         .unwrap();
     let mut retained = vec![founding, retained_material(&grown)];
-    retained.sort_by(|a, b| a.physical_key.cmp(&b.physical_key));
+    retained.compact_sort_by(|a, b| a.physical_key.cmp(&b.physical_key));
     let delta = plan_subject_soul_source_withdrawal_v1(
         &owner(),
         &restored,

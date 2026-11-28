@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -321,7 +323,7 @@ pub fn build_deferred_governance_queue_report(
         .iter()
         .map(DeferredGovernanceJobSummary::from_job)
         .collect::<Vec<_>>();
-    recent_jobs.sort_by(|left, right| {
+    recent_jobs.compact_sort_by(|left, right| {
         right
             .created_at
             .cmp(&left.created_at)
@@ -1138,9 +1140,10 @@ impl PostTurnGovernanceDecisionSummaryV1 {
             1 => PostTurnGovernanceDecisionDispositionV1::Deferred,
             _ => PostTurnGovernanceDecisionDispositionV1::Mixed,
         };
-        let plane_payload = serde_json::to_vec(&report.plane_reports).map_err(|error| {
-            Error::config("post_turn_governance_decision_summary", error.to_string())
-        })?;
+        let plane_payload =
+            crate::compact_runtime::json::to_vec(&report.plane_reports).map_err(|error| {
+                Error::config("post_turn_governance_decision_summary", error.to_string())
+            })?;
         let summary = Self {
             accepted_count,
             rejected_count,
@@ -1205,6 +1208,13 @@ pub enum PostTurnGovernanceMethodApplicationV1 {
     Applied {
         validity_epoch: u64,
         source_commitment_digest: String,
+        #[cfg_attr(
+            feature = "target-esp",
+            serde(
+                deserialize_with = "crate::compact_runtime::json::deserialize_empty_vec",
+                serialize_with = "crate::compact_runtime::json::serialize_empty_vec"
+            )
+        )]
         owner_bindings: Vec<super::ProceduralAppliedOwnerBindingV1>,
     },
 }
@@ -1226,7 +1236,7 @@ impl PostTurnGovernanceMethodApplicationV1 {
                 if owner_revision.owner_revision > 0 && owner_revision.owner_ref.owner_plane == super::GovernedMemoryOwnerPlane::AgentToolExperience
                     && is_sha256_digest(content_digest)))
             || !owner_bindings.windows(2).all(|pair| {
-                serde_json::to_vec(&pair[0]).ok() < serde_json::to_vec(&pair[1]).ok()
+                crate::compact_runtime::json::to_vec(&pair[0]).ok() < crate::compact_runtime::json::to_vec(&pair[1]).ok()
             }) {
             return Err(Error::invalid_input("post_turn_method_application", "method application is non-canonical"));
         }
@@ -1286,7 +1296,7 @@ impl PostTurnGovernanceReceiptV4 {
         let mut payload = b"bm-receipt-v4-id\0".to_vec();
         push_receipt_field(
             &mut payload,
-            &serde_json::to_vec(&self.method_application).map_err(|error| {
+            &crate::compact_runtime::json::to_vec(&self.method_application).map_err(|error| {
                 Error::config("post_turn_governance_receipt", error.to_string())
             })?,
         );
@@ -1368,7 +1378,7 @@ impl PostTurnGovernanceJob {
         }
         let mut payload = b"bm-method-source-commitment-v1\0".to_vec();
         payload.extend(
-            serde_json::to_vec(&(
+            crate::compact_runtime::json::to_vec(&(
                 self.schema_version,
                 &self.job_id,
                 &self.idempotency_key,
@@ -1393,6 +1403,7 @@ impl PostTurnGovernanceJob {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub fn pending(
         identity: PostTurnGovernanceIdentityV2,
         transcript_sequence: u64,
@@ -1726,7 +1737,7 @@ impl PostTurnGovernanceScopeIndexV4 {
             }
             self.reconciliation_cursors.push(cursor);
             self.reconciliation_cursors
-                .sort_by(|left, right| left.conversation_id.cmp(&right.conversation_id));
+                .compact_sort_by(|left, right| left.conversation_id.cmp(&right.conversation_id));
         }
         Ok(())
     }
@@ -1831,7 +1842,7 @@ pub fn post_turn_governance_transcript_digest(record: &TranscriptTurnRecord) -> 
     let mut canonical = record.clone();
     canonical.lifecycle_state = super::TranscriptLifecycleState::Active;
     canonical.updated_at = canonical.created_at;
-    let bytes = serde_json::to_vec(&canonical).map_err(|error| {
+    let bytes = crate::compact_runtime::json::to_vec(&canonical).map_err(|error| {
         Error::config("post_turn_governance_transcript_digest", error.to_string())
     })?;
     Ok(format!("sha256:{:x}", Sha256::digest(bytes)))

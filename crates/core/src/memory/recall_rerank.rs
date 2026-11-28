@@ -2,6 +2,8 @@
 //! 跨记忆平面的统一重排内核：给 prompt 路由和 recall inspection 提供同构信号。
 
 use super::{RecallPlane, RecallSelectionReport};
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::memory::{PromptRecallIntent, RecallScoreBreakdown};
 use serde::{Deserialize, Serialize};
 
@@ -110,7 +112,7 @@ fn build_cross_plane_rerank_result_for(
             })
             .filter(|candidate| candidate.rerank_score > 0)
             .collect::<Vec<_>>();
-        ranked.sort_by(|left, right| {
+        ranked.compact_sort_by(|left, right| {
             right
                 .rerank_score
                 .cmp(&left.rerank_score)
@@ -149,7 +151,7 @@ fn build_cross_plane_rerank_result_for(
         top_candidates.extend(ranked.into_iter().take(PLANE_SIGNAL_TOP_K));
     }
 
-    plane_signals.sort_by(|left, right| {
+    plane_signals.compact_sort_by(|left, right| {
         right
             .signal_score
             .cmp(&left.signal_score)
@@ -158,7 +160,7 @@ fn build_cross_plane_rerank_result_for(
                 plane_rank(input.intent, right.plane).cmp(&plane_rank(input.intent, left.plane))
             })
     });
-    top_candidates.sort_by(|left, right| {
+    top_candidates.compact_sort_by(|left, right| {
         right
             .rerank_score
             .cmp(&left.rerank_score)

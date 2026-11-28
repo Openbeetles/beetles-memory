@@ -1,5 +1,7 @@
 //! Shared task domain: durable task records, query helpers, and store abstraction.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
 use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
@@ -200,7 +202,7 @@ pub fn filter_tasks(mut tasks: Vec<TaskItem>, query: TaskQuery) -> Vec<TaskItem>
         }
         true
     });
-    tasks.sort_by(|left, right| {
+    tasks.compact_sort_by(|left, right| {
         task_status_rank(left.status)
             .cmp(&task_status_rank(right.status))
             .then_with(|| task_due_sort_key(left).cmp(&task_due_sort_key(right)))
@@ -444,7 +446,7 @@ mod tests {
                 })
                 .cloned()
                 .collect::<Vec<_>>();
-            due.sort_by(|left, right| left.id.cmp(&right.id));
+            due.compact_sort_by(|left, right| left.id.cmp(&right.id));
             if due.len() > limit {
                 due.truncate(limit);
             }

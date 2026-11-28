@@ -373,7 +373,7 @@ pub struct CanonicalTurnTranscriptCommitOptions {
 pub fn canonical_turn_learning_digest(delta: &CanonicalTurnDelta) -> Result<String> {
     validate_tool_observation_identities(&delta.tool_observations)?;
     validate_assistant_messages(delta)?;
-    let encoded = serde_json::to_vec(delta).map_err(|error| {
+    let encoded = crate::compact_runtime::json::to_vec(delta).map_err(|error| {
         crate::error::Error::config("canonical_turn_learning_digest", error.to_string())
     })?;
     let mut hasher = Sha256::new();

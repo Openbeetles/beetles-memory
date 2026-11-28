@@ -238,7 +238,7 @@ pub fn governed_long_term_owner_evidence_bindings(
 /// does not by itself prove that the episode exists or remains authorized.
 pub fn perception_episode_safe_evidence_ref(source: &PerceptionEpisodeSourceRef) -> Result<String> {
     source.validate_contract()?;
-    let encoded = serde_json::to_vec(source)
+    let encoded = crate::compact_runtime::json::to_vec(source)
         .map_err(|error| Error::config("perception_evidence_binding", error.to_string()))?;
     let mut hasher = Sha256::new();
     hasher.update(b"beetle-perception-episode-evidence-v1\0");

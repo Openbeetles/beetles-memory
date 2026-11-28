@@ -1,3 +1,7 @@
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
@@ -8,10 +12,8 @@ use serde_json::Value;
 use crate::enforce_event_key_budget;
 #[cfg(feature = "nonproduction-replay-harness")]
 use crate::store_budget_error;
-use crate::store_internal::embedded_flash::{
-    EmbeddedFlashStore, EmbeddedJournalBlobEntry, EmbeddedJournalEventsImage,
-    EmbeddedJournalJsonEntry, EmbeddedTransactionImage, EmbeddedTransactionJournal,
-};
+use crate::store_internal::embedded_flash::EmbeddedFlashStore;
+use crate::store_internal::embedded_wal::{EmbeddedRedoRecord, EmbeddedRedoWal};
 use crate::store_internal::platform::StoreOpenPreflight;
 use crate::store_internal::snapshot::StoreSnapshotBlob;
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -47,11 +49,48 @@ pub struct EmbeddedStoreEngine {
 
 #[derive(Default)]
 struct EmbeddedStoreState {
-    json: BTreeMap<(String, String), Value>,
+    json: BTreeMap<(String, String), Box<[u8]>>,
     blob_lengths: BTreeMap<(String, String), usize>,
     volatile_blobs: BTreeMap<(String, String), Vec<u8>>,
     events: Vec<MemoryStoreEvent>,
     event_ids: BTreeSet<String>,
+}
+
+#[inline(never)]
+fn encode_json_box(value: &Value, stage: &'static str) -> Result<Box<[u8]>> {
+    bm_core::compact_runtime::json::value_to_vec(value)
+        .map(Vec::into_boxed_slice)
+        .map_err(|error| Error::config(stage, error.to_string()))
+}
+
+#[inline(never)]
+fn decode_json_bytes(raw: &[u8], stage: &'static str) -> Result<Value> {
+    bm_core::compact_runtime::json::value_from_slice(raw)
+        .map_err(|error| Error::config(stage, error.to_string()))
+}
+
+fn get_decoded_json(
+    state: &EmbeddedStoreState,
+    namespace: &str,
+    key: &str,
+    stage: &'static str,
+) -> Result<Option<Value>> {
+    state
+        .json
+        .get(&(namespace.to_owned(), key.to_owned()))
+        .map(|raw| decode_json_bytes(raw, stage))
+        .transpose()
+}
+
+fn materialize_value_map(
+    json: &BTreeMap<(String, String), Box<[u8]>>,
+    stage: &'static str,
+) -> Result<BTreeMap<(String, String), Value>> {
+    let mut out = BTreeMap::new();
+    for (addr, raw) in json {
+        out.insert(addr.clone(), decode_json_bytes(raw, stage)?);
+    }
+    Ok(out)
 }
 
 fn read_blob_bytes(
@@ -86,14 +125,9 @@ impl StoreImmutableReadSession for EmbeddedImmutableReadSession<'_> {
         addresses
             .iter()
             .map(|(namespace, key)| {
-                self.read.record_json(
-                    namespace,
-                    key,
-                    self.state
-                        .json
-                        .get(&(namespace.clone(), key.clone()))
-                        .cloned(),
-                )
+                let decoded =
+                    get_decoded_json(&self.state, namespace, key, "embedded_store_json_read")?;
+                self.read.record_json(namespace, key, decoded)
             })
             .collect()
     }
@@ -176,14 +210,13 @@ impl EmbeddedStoreEngine {
     }
 }
 
-fn build_journal_for_mutations(
+fn build_redo_wal_for_mutations(
     transaction_id: &str,
-    flash: &EmbeddedFlashStore,
-    state: &EmbeddedStoreState,
+    prefix_len: usize,
+    max_event_items: usize,
     mutations: &[crate::StoreEngineMutation],
-) -> Result<EmbeddedTransactionJournal> {
-    let mut json_after: BTreeMap<(String, String), Option<Value>> = BTreeMap::new();
-    let mut blob_after: BTreeMap<(String, String), Option<Vec<u8>>> = BTreeMap::new();
+) -> Result<EmbeddedRedoWal> {
+    let mut records = Vec::with_capacity(mutations.len() + 1);
     let mut appended_events = Vec::new();
     for mutation in mutations {
         match mutation {
@@ -192,82 +225,60 @@ fn build_journal_for_mutations(
                 key,
                 value,
             } => {
-                json_after.insert((namespace.clone(), key.clone()), Some(value.clone()));
+                let raw_json = bm_core::compact_runtime::json::value_to_vec(value)
+                    .map_err(|e| Error::config("memory_write_transaction", e.to_string()))?;
+                records.push(EmbeddedRedoRecord::PutJson {
+                    namespace: namespace.clone(),
+                    key: key.clone(),
+                    raw_json,
+                });
             }
             crate::StoreEngineMutation::DeleteJson { namespace, key } => {
-                json_after.insert((namespace.clone(), key.clone()), None);
+                records.push(EmbeddedRedoRecord::DeleteJson {
+                    namespace: namespace.clone(),
+                    key: key.clone(),
+                });
             }
             crate::StoreEngineMutation::PutBlob {
                 namespace,
                 key,
                 value,
             } => {
-                blob_after.insert((namespace.clone(), key.clone()), Some(value.clone()));
+                records.push(EmbeddedRedoRecord::PutBlob {
+                    namespace: namespace.clone(),
+                    key: key.clone(),
+                    bytes: value.clone(),
+                });
             }
             crate::StoreEngineMutation::DeleteBlob { namespace, key } => {
-                blob_after.insert((namespace.clone(), key.clone()), None);
+                records.push(EmbeddedRedoRecord::DeleteBlob {
+                    namespace: namespace.clone(),
+                    key: key.clone(),
+                });
             }
             crate::StoreEngineMutation::AppendEvent { event } => {
                 appended_events.push((**event).clone());
             }
             crate::StoreEngineMutation::DeleteJsonIfPresent { .. }
             | crate::StoreEngineMutation::DeleteBlobIfPresent { .. } => {
-                return Err(Error::config(
+                return Err(Error::config_code(
                     "memory_write_transaction",
-                    "conditional mutation reached embedded primitive execution",
+                    "conditional_mutation_reached_primitive_execution",
                 ));
             }
         }
     }
-    let blobs_before = blob_after
-        .keys()
-        .map(|(ns, key)| {
-            let value = read_blob_bytes(Some(flash), state, ns, key, "memory_write_transaction")?;
-            Ok(EmbeddedJournalBlobEntry {
-                namespace: ns.clone(),
-                key: key.clone(),
-                value,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let before = EmbeddedTransactionImage {
-        json: json_after
-            .keys()
-            .map(|(ns, key)| EmbeddedJournalJsonEntry {
-                namespace: ns.clone(),
-                key: key.clone(),
-                value: state.json.get(&(ns.clone(), key.clone())).cloned(),
-            })
-            .collect(),
-        blobs: blobs_before,
-        events: EmbeddedJournalEventsImage::Append {
-            prefix_len: state.events.len(),
-            events: Vec::new(),
-        },
-    };
-    let after = EmbeddedTransactionImage {
-        json: json_after
-            .into_iter()
-            .map(|((namespace, key), value)| EmbeddedJournalJsonEntry {
-                namespace,
-                key,
-                value,
-            })
-            .collect(),
-        blobs: blob_after
-            .into_iter()
-            .map(|((namespace, key), value)| EmbeddedJournalBlobEntry {
-                namespace,
-                key,
-                value,
-            })
-            .collect(),
-        events: EmbeddedJournalEventsImage::Append {
-            prefix_len: state.events.len(),
+    if !appended_events.is_empty() {
+        records.push(EmbeddedRedoRecord::AppendEvents {
+            prefix_len,
+            max_items: max_event_items,
             events: appended_events,
-        },
-    };
-    EmbeddedTransactionJournal::new(transaction_id.to_string(), before, after)
+        });
+    }
+    Ok(EmbeddedRedoWal {
+        transaction_id: transaction_id.to_string(),
+        records,
+    })
 }
 
 fn apply_embedded_transaction_plan(
@@ -282,9 +293,8 @@ fn apply_embedded_transaction_plan(
                 key,
                 value,
             } => {
-                state
-                    .json
-                    .insert((namespace.clone(), key.clone()), value.clone());
+                let boxed = encode_json_box(value, "memory_write_transaction")?;
+                state.json.insert((namespace.clone(), key.clone()), boxed);
             }
             crate::StoreEngineMutation::DeleteJson { namespace, key } => {
                 state.json.remove(&(namespace.clone(), key.clone()));
@@ -311,9 +321,9 @@ fn apply_embedded_transaction_plan(
             }
             crate::StoreEngineMutation::DeleteJsonIfPresent { .. }
             | crate::StoreEngineMutation::DeleteBlobIfPresent { .. } => {
-                return Err(Error::config(
+                return Err(Error::config_code(
                     "memory_write_transaction",
-                    "conditional mutation reached embedded primitive execution",
+                    "conditional_mutation_reached_primitive_execution",
                 ));
             }
         }
@@ -340,7 +350,7 @@ impl StoreEventLog for EmbeddedStoreEngine {
             state.events.remove(0);
         }
         if let Some(flash) = &self.flash {
-            flash.rewrite_events_direct(&state.events)?;
+            flash.rewrite_events_durable(&state.events)?;
         }
         Ok(())
     }
@@ -396,45 +406,75 @@ impl StoreEngine for EmbeddedStoreEngine {
                 .transpose()
                 .map(|res| res.map(|value| (address.clone(), value)))
             })
-            .collect::<Result<BTreeMap<_, _>>>()?;
+            .try_collect_btree_map()?;
+        let mut touched_json = BTreeMap::new();
+        for address in &request.read_set().json {
+            if let Some(raw) = state.json.get(address) {
+                touched_json.insert(
+                    address.clone(),
+                    decode_json_bytes(raw, "memory_write_transaction")?,
+                );
+            }
+        }
+        for (namespace, prefix) in &request.read_set().json_prefixes {
+            for (address, raw) in &state.json {
+                if &address.0 == namespace
+                    && address.1.starts_with(prefix)
+                    && !touched_json.contains_key(address)
+                {
+                    touched_json.insert(
+                        address.clone(),
+                        decode_json_bytes(raw, "memory_write_transaction")?,
+                    );
+                }
+            }
+        }
         let mut touched = BackendTransactionState {
-            json: request
-                .read_set()
-                .json
-                .iter()
-                .filter_map(|address| {
-                    state
-                        .json
-                        .get(address)
-                        .cloned()
-                        .map(|value| (address.clone(), value))
-                })
-                .collect(),
+            json: touched_json,
             blobs: touched_blobs,
             events: Vec::new(),
         };
-        for (namespace, prefix) in &request.read_set().json_prefixes {
-            touched.json.extend(
-                state
-                    .json
-                    .iter()
-                    .filter(|((candidate_namespace, key), _)| {
-                        candidate_namespace == namespace && key.starts_with(prefix)
-                    })
-                    .map(|(address, value)| (address.clone(), value.clone())),
-            );
-        }
         super::transaction::expand_owner_transaction_dependencies(
             request,
             admission.operation_capacity(),
             &mut touched,
             |namespace, key, _remaining| {
-                Ok(state
-                    .json
-                    .get(&(namespace.to_owned(), key.to_owned()))
-                    .cloned())
+                get_decoded_json(&state, namespace, key, "memory_write_transaction")
             },
         )?;
+        let appended_lifecycle_only = request.mutations.iter().all(|m| match m {
+            crate::StoreEngineMutation::AppendEvent { event } => {
+                event.kind == crate::MemoryStoreEventKind::RuntimeLifecycle
+            }
+            _ => true,
+        }) && request.mutations.iter().any(|m| {
+            matches!(
+                m,
+                crate::StoreEngineMutation::AppendEvent { event }
+                    if event.kind == crate::MemoryStoreEventKind::RuntimeLifecycle
+            )
+        });
+        if appended_lifecycle_only && state.events.len() >= self.capacity.event_log_max_items {
+            let mut trimmed = false;
+            while state.events.len() >= self.capacity.event_log_max_items {
+                if let Some(pos) = state
+                    .events
+                    .iter()
+                    .position(|ev| ev.kind == crate::MemoryStoreEventKind::RuntimeLifecycle)
+                {
+                    let removed = state.events.remove(pos);
+                    state.event_ids.remove(&removed.event_id);
+                    trimmed = true;
+                } else {
+                    break;
+                }
+            }
+            if trimmed {
+                if let Some(flash) = &self.flash {
+                    flash.rewrite_events_durable(&state.events)?;
+                }
+            }
+        }
         let existing_event_ids = request
             .mutations
             .iter()
@@ -456,25 +496,19 @@ impl StoreEngine for EmbeddedStoreEngine {
             },
         )?;
         if let Some(flash) = &self.flash {
-            let journal = build_journal_for_mutations(
+            let wal = build_redo_wal_for_mutations(
                 &request.transaction_id,
-                flash,
-                &state,
+                state.events.len(),
+                self.capacity.event_log_max_items,
                 &plan.effective_request.mutations,
             )?;
-            flash.commit_journal(&journal)?;
+            flash.commit_redo_wal(&wal)?;
         }
         apply_embedded_transaction_plan(
             &mut state,
             self.flash.is_some(),
             &plan.effective_request.mutations,
         )?;
-        while state.events.len() > self.capacity.event_log_max_items {
-            if let Some(removed_id) = state.events.first().map(|event| event.event_id.clone()) {
-                state.event_ids.remove(&removed_id);
-            }
-            state.events.remove(0);
-        }
         Ok(plan.report)
     }
 
@@ -496,10 +530,11 @@ impl StoreEngine for EmbeddedStoreEngine {
                 blobs.insert((namespace.clone(), key.clone()), bytes);
             }
         }
+        let json_map = materialize_value_map(&state.json, "embedded_store_consistent_read")?;
         Ok(read_consistent_from_state(
             request,
             &BackendTransactionState {
-                json: state.json.clone(),
+                json: json_map,
                 blobs,
                 events: state.events.clone(),
             },
@@ -514,6 +549,13 @@ impl StoreEngine for EmbeddedStoreEngine {
         capacity: StoreCapacityBudget,
     ) -> Result<StoreBoundedKnownKeyReadResult> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut requested_json = BTreeMap::new();
+        for (namespace, key) in json_keys {
+            if let Some(val) = get_decoded_json(&state, namespace, key, "embedded_store_json_read")?
+            {
+                requested_json.insert((namespace.clone(), key.clone()), val);
+            }
+        }
         let mut requested_blobs = BTreeMap::new();
         for (namespace, key) in blob_keys {
             if let Some(bytes) = read_blob_bytes(
@@ -531,7 +573,7 @@ impl StoreEngine for EmbeddedStoreEngine {
             blob_keys,
             include_events,
             capacity,
-            &state.json,
+            &requested_json,
             &requested_blobs,
             &state.events,
         )
@@ -555,7 +597,8 @@ impl StoreEngine for EmbeddedStoreEngine {
         capacity: StoreCapacityBudget,
     ) -> Result<crate::StoreScopedProjection> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        read_scoped_projection_from_parts(request, capacity, &state.json, &state.events)
+        let json_map = materialize_value_map(&state.json, "store_scoped_projection")?;
+        read_scoped_projection_from_parts(request, capacity, &json_map, &state.events)
     }
 
     fn read_scoped_projection_with_visual_media(
@@ -564,8 +607,9 @@ impl StoreEngine for EmbeddedStoreEngine {
         capacity: StoreCapacityBudget,
     ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let json_map = materialize_value_map(&state.json, "store_scoped_visual_media")?;
         let projection =
-            read_scoped_projection_from_parts(request, capacity, &state.json, &state.events)?;
+            read_scoped_projection_from_parts(request, capacity, &json_map, &state.events)?;
         super::engine::collect_scoped_visual_media_under_fence(
             projection,
             capacity,
@@ -600,13 +644,8 @@ impl StoreEngine for EmbeddedStoreEngine {
 
     fn get_json_value(&self, namespace: &str, key: &str) -> Result<Option<Value>> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_json_read")?;
-        Ok(self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .json
-            .get(&(namespace.to_string(), key.to_string()))
-            .cloned())
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        get_decoded_json(&state, namespace, key, "embedded_store_json_read")
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -623,10 +662,11 @@ impl StoreEngine for EmbeddedStoreEngine {
                 self.capacity.kv_max_entries
             )));
         }
+        let boxed = encode_json_box(&value, "embedded_store_json_write")?;
         if let Some(flash) = &self.flash {
-            flash.write_json_direct(namespace, key, Some(&value))?;
+            flash.write_json_direct(namespace, key, Some(&boxed))?;
         }
-        state.json.insert(storage_key, value);
+        state.json.insert(storage_key, boxed);
         Ok(())
     }
 
@@ -657,7 +697,7 @@ impl StoreEngine for EmbeddedStoreEngine {
             .filter(|(candidate_namespace, _key)| candidate_namespace == namespace)
             .map(|(_candidate_namespace, key)| key.clone())
             .collect::<Vec<_>>();
-        keys.sort();
+        keys.compact_sort();
         Ok(keys)
     }
 
@@ -724,7 +764,7 @@ impl StoreEngine for EmbeddedStoreEngine {
             .filter(|(candidate_namespace, _key)| candidate_namespace == namespace)
             .map(|(_candidate_namespace, key)| key.clone())
             .collect::<Vec<_>>();
-        keys.sort();
+        keys.compact_sort();
         Ok(keys)
     }
 
@@ -768,7 +808,7 @@ impl StoreEngine for EmbeddedStoreEngine {
                 )?;
                 Ok((doc.namespace.clone(), doc.key.clone()))
             })
-            .collect::<Result<BTreeSet<_>>>()?;
+            .try_collect_btree_set()?;
         let blob_snapshot_keys = blobs
             .iter()
             .map(|blob| {
@@ -780,7 +820,7 @@ impl StoreEngine for EmbeddedStoreEngine {
                 )?;
                 Ok((blob.namespace.clone(), blob.key.clone()))
             })
-            .collect::<Result<BTreeSet<_>>>()?;
+            .try_collect_btree_set()?;
 
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let retained_json_entries = state
@@ -853,9 +893,10 @@ impl StoreEngine for EmbeddedStoreEngine {
             .volatile_blobs
             .retain(|(namespace, _key), _value| !blob_namespace_set.contains(namespace.as_str()));
         for doc in json_docs {
+            let boxed = encode_json_box(&doc.value, "embedded_store_snapshot_import")?;
             state
                 .json
-                .insert((doc.namespace.clone(), doc.key.clone()), doc.value.clone());
+                .insert((doc.namespace.clone(), doc.key.clone()), boxed);
         }
         for blob in blobs {
             let address = (blob.namespace.clone(), blob.key.clone());
@@ -898,33 +939,33 @@ impl EmbeddedStoreEngine {
         if media_blobs.is_none() {
             super::engine::reject_visual_episode_in_plain_scoped_replace(request)?;
         }
+        let json_map = materialize_value_map(&state.json, "store_scoped_projection")?;
         crate::store_internal::transaction::validate_visual_archive_import_against_live(
             request,
-            |namespace, key| Ok(state.json.get(&(namespace.into(), key.into())).cloned()),
+            |namespace, key| Ok(json_map.get(&(namespace.into(), key.into())).cloned()),
         )?;
         let actual = super::platform::scoped_projection_source::actual_projection(
             request,
             admission.operation_capacity(),
-            &state.json,
+            &json_map,
             &state.events,
         )?;
         let source_closure = super::platform::scoped_projection_source::prepare(
             request,
             &actual,
             admission.operation_capacity(),
-            |namespace, key| Ok(state.json.get(&(namespace.into(), key.into())).cloned()),
+            |namespace, key| Ok(json_map.get(&(namespace.into(), key.into())).cloned()),
         )?;
         let deleted_json = crate::store_internal::transaction::scoped_projection_json_addresses(
             &request.json_namespaces,
-            &state.json,
+            &json_map,
             &request.scope,
             admission.operation_capacity(),
         )?;
         let deleted_json = deleted_json
             .into_iter()
             .filter_map(|address| {
-                state
-                    .json
+                json_map
                     .get(&address)
                     .map(|value| {
                         crate::store_internal::engine::json_document_is_preserved_by_scoped_projection(
@@ -938,14 +979,13 @@ impl EmbeddedStoreEngine {
                     })
                     .transpose()
             })
-            .collect::<Result<BTreeSet<_>>>()?;
+            .try_collect_btree_set()?;
         let visual_plan = media_blobs
             .map(|blobs| {
                 let before_docs = deleted_json
                     .iter()
                     .filter_map(|(namespace, key)| {
-                        state
-                            .json
+                        json_map
                             .get(&(namespace.clone(), key.clone()))
                             .map(|value| crate::StoreSnapshotJsonDoc {
                                 namespace: namespace.clone(),
@@ -1054,7 +1094,7 @@ impl EmbeddedStoreEngine {
                 )
             })
             .map(|event| event.event_id.as_str())
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         if request
             .events
             .iter()
@@ -1100,87 +1140,45 @@ impl EmbeddedStoreEngine {
         next_event_vec.extend(source_closure.events.iter().cloned());
 
         if let Some(flash) = &self.flash {
-            let mut json_after: BTreeMap<(String, String), Option<Value>> = deleted_json
-                .iter()
-                .map(|addr| (addr.clone(), None))
-                .collect();
-            for doc in request.json_docs.iter().chain(&source_closure.documents) {
-                json_after.insert(
-                    (doc.namespace.clone(), doc.key.clone()),
-                    Some(doc.value.clone()),
-                );
+            let mut records = Vec::new();
+            for (namespace, key) in &deleted_json {
+                records.push(EmbeddedRedoRecord::DeleteJson {
+                    namespace: namespace.clone(),
+                    key: key.clone(),
+                });
             }
-            let mut blob_after: BTreeMap<(String, String), Option<Vec<u8>>> = BTreeMap::new();
+            for doc in request.json_docs.iter().chain(&source_closure.documents) {
+                let raw_json = bm_core::compact_runtime::json::value_to_vec(&doc.value)
+                    .map_err(|e| Error::config("store_scoped_projection", e.to_string()))?;
+                records.push(EmbeddedRedoRecord::PutJson {
+                    namespace: doc.namespace.clone(),
+                    key: doc.key.clone(),
+                    raw_json,
+                });
+            }
             if let Some(plan) = &visual_plan {
                 for key in &plan.deleted_keys {
-                    blob_after.insert(
-                        (
-                            super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                            key.clone(),
-                        ),
-                        None,
-                    );
+                    records.push(EmbeddedRedoRecord::DeleteBlob {
+                        namespace: super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
+                        key: key.clone(),
+                    });
                 }
                 for blob in media_blobs.into_iter().flatten() {
-                    blob_after.insert(
-                        (blob.namespace.clone(), blob.key.clone()),
-                        Some(blob.value.clone()),
-                    );
+                    records.push(EmbeddedRedoRecord::PutBlob {
+                        namespace: blob.namespace.clone(),
+                        key: blob.key.clone(),
+                        bytes: blob.value.clone(),
+                    });
                 }
             }
-            let blobs_before = blob_after
-                .keys()
-                .map(|(ns, key)| {
-                    let value =
-                        read_blob_bytes(Some(flash), &state, ns, key, "store_scoped_visual_media")?;
-                    Ok(EmbeddedJournalBlobEntry {
-                        namespace: ns.clone(),
-                        key: key.clone(),
-                        value,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let before = EmbeddedTransactionImage {
-                json: json_after
-                    .keys()
-                    .map(|(ns, key)| EmbeddedJournalJsonEntry {
-                        namespace: ns.clone(),
-                        key: key.clone(),
-                        value: state.json.get(&(ns.clone(), key.clone())).cloned(),
-                    })
-                    .collect(),
-                blobs: blobs_before,
-                events: EmbeddedJournalEventsImage::Replace {
-                    events: state.events.clone(),
-                },
+            records.push(EmbeddedRedoRecord::ReplaceEvents {
+                events: next_event_vec.clone(),
+            });
+            let wal = EmbeddedRedoWal {
+                transaction_id: format!("scoped_replace:{}", admission.report_id()),
+                records,
             };
-            let after = EmbeddedTransactionImage {
-                json: json_after
-                    .into_iter()
-                    .map(|((namespace, key), value)| EmbeddedJournalJsonEntry {
-                        namespace,
-                        key,
-                        value,
-                    })
-                    .collect(),
-                blobs: blob_after
-                    .into_iter()
-                    .map(|((namespace, key), value)| EmbeddedJournalBlobEntry {
-                        namespace,
-                        key,
-                        value,
-                    })
-                    .collect(),
-                events: EmbeddedJournalEventsImage::Replace {
-                    events: next_event_vec.clone(),
-                },
-            };
-            let journal = EmbeddedTransactionJournal::new(
-                format!("scoped_replace:{}", admission.report_id()),
-                before,
-                after,
-            )?;
-            flash.commit_journal(&journal)?;
+            flash.commit_redo_wal(&wal)?;
         }
 
         if let Some(plan) = &visual_plan {
@@ -1204,9 +1202,10 @@ impl EmbeddedStoreEngine {
             state.json.remove(address);
         }
         for doc in request.json_docs.iter().chain(&source_closure.documents) {
+            let boxed = encode_json_box(&doc.value, "store_scoped_projection")?;
             state
                 .json
-                .insert((doc.namespace.clone(), doc.key.clone()), doc.value.clone());
+                .insert((doc.namespace.clone(), doc.key.clone()), boxed);
         }
         state.events = next_event_vec;
         state.event_ids = state

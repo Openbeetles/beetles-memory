@@ -6,6 +6,8 @@ use crate::store_internal::perception::{
     perception_episode_storage_key, PerceptionEpisodeEvidenceV1, PerceptionTurnEpisodeIntakeV1,
     PERCEPTION_EPISODE_NAMESPACE, PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
 };
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
     plan_governed_shared_memory_in_space, plan_visual_long_term_draft, LongTermMemoryStore,
     PerceptionEpisodeSourceRef, SharedFactWriteGovernanceContext, SharedMemoryWriteSource,
@@ -77,8 +79,9 @@ impl MemoryRuntime {
                     "exact visual episode is unavailable",
                 )
             })?;
-        let episode: PerceptionEpisodeEvidenceV1 = serde_json::from_value(document.value)
-            .map_err(|error| Error::config("visual_long_term_source", error.to_string()))?;
+        let episode: PerceptionEpisodeEvidenceV1 =
+            bm_core::compact_runtime::json::from_value(document.value)
+                .map_err(|error| Error::config("visual_long_term_source", error.to_string()))?;
         if episode.source_ref()? != *source {
             return Err(Error::config(
                 "visual_long_term_source",
@@ -166,7 +169,7 @@ impl MemoryRuntime {
             ));
         }
         entry.perception_sources.push(admitted_source.clone());
-        entry.perception_sources.sort();
+        entry.perception_sources.compact_sort();
         entry.perception_sources.dedup();
         planning.stage_entries(std::slice::from_ref(&entry))?;
         let mut plan = planning.into_plan(
@@ -191,13 +194,14 @@ impl MemoryRuntime {
         .with_memory_space(&self.config.memory_space_id)
         .with_subject(&self.config.scoped_runtime.mounted_subject_id)
         .with_conversation(self.config.scope.conversation_id_or_chat_id());
-        let transaction_id =
-            format!(
-                "visual-long-term:sha256:{:x}",
-                Sha256::digest(serde_json::to_vec(&(&admitted_source, &draft_id)).map_err(
+        let transaction_id = format!(
+            "visual-long-term:sha256:{:x}",
+            Sha256::digest(
+                bm_core::compact_runtime::json::to_vec(&(&admitted_source, &draft_id)).map_err(
                     |error| { Error::config("visual_long_term_draft", error.to_string()) }
-                )?)
-            );
+                )?
+            )
+        );
         let now_secs = self.config.clock.now_secs();
         platform.commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget_at(
             StoreMutationBatch {

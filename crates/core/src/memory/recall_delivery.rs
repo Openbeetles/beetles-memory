@@ -1,3 +1,7 @@
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -116,7 +120,7 @@ pub fn allocate_recall_delivery_candidates(
         }
         RecallDeliveryOrderingPolicy::RelevanceRank => {
             let mut ranked = eligible.clone();
-            ranked.sort_by(|left, right| {
+            ranked.compact_sort_by(|left, right| {
                 compare_delivery_utility(&candidates[*left], &candidates[*right])
             });
             ranked
@@ -239,7 +243,7 @@ pub fn has_recall_delivery_lexical_anchor(query: &str, text: &str) -> bool {
     let query_features = delivery_lexical_features(query);
     let document_features = delivery_lexical_features(text)
         .into_iter()
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     let mut query_chars = query.trim().chars();
     let single_cjk_query = query_chars.next().is_some_and(is_cjk) && query_chars.next().is_none();
     query_features.iter().any(|feature| {
@@ -270,10 +274,10 @@ pub fn score_recall_delivery_texts(
         .collect::<Vec<_>>();
     let average_document_len = document_terms.iter().map(Vec::len).sum::<usize>().max(1) as f64
         / document_terms.len() as f64;
-    let query_term_set = query_terms.iter().cloned().collect::<BTreeSet<_>>();
+    let query_term_set = query_terms.iter().cloned().collect_btree_set();
     let mut document_frequency = BTreeMap::<String, usize>::new();
     for terms in &document_terms {
-        let unique = terms.iter().cloned().collect::<BTreeSet<_>>();
+        let unique = terms.iter().cloned().collect_btree_set();
         for term in unique.intersection(&query_term_set) {
             *document_frequency.entry(term.clone()).or_default() += 1;
         }
@@ -381,8 +385,9 @@ fn relevance_preserving_family_order(
     eligible: &[usize],
 ) -> Vec<usize> {
     let mut relevance_order = eligible.to_vec();
-    relevance_order
-        .sort_by(|left, right| compare_delivery_utility(&candidates[*left], &candidates[*right]));
+    relevance_order.compact_sort_by(|left, right| {
+        compare_delivery_utility(&candidates[*left], &candidates[*right])
+    });
     let mut ordered = Vec::with_capacity(relevance_order.len());
     let mut start = 0;
     while start < relevance_order.len() {
@@ -413,12 +418,12 @@ fn hierarchical_family_order(
         families.entry(family).or_default().push(*index);
     }
     for members in families.values_mut() {
-        members.sort_by(|left, right| {
+        members.compact_sort_by(|left, right| {
             compare_delivery_utility(&candidates[*left], &candidates[*right])
         });
     }
     let mut family_order = families.keys().cloned().collect::<Vec<_>>();
-    family_order.sort_by(|left, right| {
+    family_order.compact_sort_by(|left, right| {
         let left_candidate = &candidates[families[left][0]];
         let right_candidate = &candidates[families[right][0]];
         compare_delivery_utility(left_candidate, right_candidate).then_with(|| left.cmp(right))

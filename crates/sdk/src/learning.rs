@@ -1,15 +1,20 @@
+#![cfg_attr(feature = "target-esp", allow(dead_code))]
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 use bm_core::llm::{LlmClient, LlmHttpClient};
 use bm_core::memory::{
     PostTurnGovernanceErrorClassV2, PostTurnGovernanceFailureCode, PostTurnGovernanceFailureStage,
-    PostTurnGovernanceJobStatusV2, ProceduralFeedbackErrorClassV1, ProceduralFeedbackJobStatusV1,
-    ProceduralFeedbackJobV2, ProceduralFeedbackReceiptV2,
+    PostTurnGovernanceJobStatusV2, ProceduralFeedbackJobV2, ProceduralFeedbackReceiptV2,
 };
+#[cfg(not(feature = "target-esp"))]
+use bm_core::memory::{ProceduralFeedbackErrorClassV1, ProceduralFeedbackJobStatusV1};
 use bm_core::{Error, Result};
 
+#[cfg(not(feature = "target-esp"))]
 use crate::store_internal::procedural_feedback::ProceduralFeedbackCompletionOutcome;
+#[cfg_attr(feature = "target-esp", path = "learning/procedural_lane_esp.rs")]
+mod procedural_lane;
 use crate::{
     MemoryGovernanceActiveJobsRequest, MemoryGovernanceAttemptAuthorityRequest,
     MemoryGovernanceBlockKind, MemoryGovernanceClaimedJobBlockRequest,
@@ -103,6 +108,7 @@ pub struct MemoryProceduralReconciliationStatusReport {
 /// It is deliberately neither serializable nor caller-constructible. Persistent
 /// producer metadata alone cannot be converted into submission authority.
 #[derive(Clone)]
+#[cfg_attr(feature = "target-esp", allow(dead_code))]
 pub struct MemoryProceduralSubmissionCapability {
     pub(crate) identity: MemoryLearningAttachmentIdentity,
     pub(crate) store_incarnation: String,
@@ -508,6 +514,15 @@ pub enum MemoryLearningCycleOutcome {
     ProceduralFailed(MemoryProceduralLearningStateReport),
 }
 
+enum ClaimSemanticOutcome {
+    Claimed(
+        Box<PostTurnGovernanceJob>,
+        Box<ImmutableGovernanceExecutionBinding>,
+    ),
+    Blocked(Box<PostTurnGovernanceJob>, &'static str),
+    Idle(&'static str),
+}
+
 #[derive(Clone)]
 pub struct MemoryLearningEngine {
     runtime: Arc<MemoryRuntime>,
@@ -517,7 +532,7 @@ pub struct MemoryLearningEngine {
 impl MemoryLearningEngine {
     pub fn attach(runtime: Arc<MemoryRuntime>) -> Result<Self> {
         runtime.active_governance_jobs(MemoryGovernanceActiveJobsRequest { limit: 1 })?;
-        runtime.due_procedural_feedback_jobs(1)?;
+        Self::probe_procedural_lane(&runtime)?;
         Ok(Self {
             runtime,
             next_lane: Arc::new(AtomicU8::new(0)),
@@ -532,6 +547,7 @@ impl MemoryLearningEngine {
         self.runtime.governance_attachment_identity()
     }
 
+    #[inline(never)]
     pub fn run_due_cycle(
         &self,
         request: MemoryLearningCycleRequest,
@@ -539,39 +555,69 @@ impl MemoryLearningEngine {
     ) -> Result<MemoryLearningCycleOutcome> {
         request.validate()?;
         let now_secs = self.runtime.governance_now_secs();
+        let semantic_job = self.find_due_semantic_governance_job(now_secs)?;
+        let prefer_procedural = self.next_lane.fetch_xor(1, Ordering::AcqRel) == 0;
+        if let Some(outcome) = self.try_run_procedural_lane(
+            &request,
+            now_secs,
+            semantic_job.is_some(),
+            prefer_procedural,
+        )? {
+            return Ok(outcome);
+        }
+        let Some(job) = semantic_job else {
+            return Ok(MemoryLearningCycleOutcome::Idle {
+                reason: "no_due_learning_job".to_string(),
+            });
+        };
+        let (claimed, binding) =
+            match self.claim_due_semantic_governance_job(job, &request, now_secs)? {
+                ClaimSemanticOutcome::Claimed(claimed, binding) => (claimed, binding),
+                ClaimSemanticOutcome::Blocked(bjob, reason) => {
+                    return Ok(MemoryLearningCycleOutcome::Blocked(
+                        MemoryLearningStateReport {
+                            job: *bjob,
+                            reason: reason.to_string(),
+                        },
+                    ));
+                }
+                ClaimSemanticOutcome::Idle(reason) => {
+                    return Ok(MemoryLearningCycleOutcome::Idle {
+                        reason: reason.to_string(),
+                    });
+                }
+            };
+        self.execute_claimed_semantic_governance_job(claimed, binding, &request, port)
+    }
+
+    #[inline(never)]
+    fn find_due_semantic_governance_job(
+        &self,
+        now_secs: u64,
+    ) -> Result<Option<Box<PostTurnGovernanceJob>>> {
         let jobs = self
             .runtime
             .active_governance_jobs(MemoryGovernanceActiveJobsRequest {
                 limit: MAX_LEARNING_CYCLE_JOBS,
             })?
             .jobs;
-        let semantic_job = jobs.into_iter().find(|job| is_due(job, now_secs));
-        let procedural_job = self
-            .runtime
-            .due_procedural_feedback_jobs(MAX_LEARNING_CYCLE_JOBS)?
+        Ok(jobs
             .into_iter()
-            .next();
-        let prefer_procedural = self.next_lane.fetch_xor(1, Ordering::AcqRel) == 0;
-        if let Some(job) = procedural_job.as_ref() {
-            if prefer_procedural || semantic_job.is_none() {
-                return self.run_procedural_cycle(job.clone(), &request, now_secs);
-            }
-        }
-        let Some(mut job) = semantic_job else {
-            if let Some(job) = procedural_job {
-                return self.run_procedural_cycle(job, &request, now_secs);
-            }
-            return Ok(MemoryLearningCycleOutcome::Idle {
-                reason: "no_due_learning_job".to_string(),
-            });
-        };
+            .find(|job| is_due(job, now_secs))
+            .map(Box::new))
+    }
 
+    #[inline(never)]
+    fn claim_due_semantic_governance_job(
+        &self,
+        mut job: Box<PostTurnGovernanceJob>,
+        request: &MemoryLearningCycleRequest,
+        now_secs: u64,
+    ) -> Result<ClaimSemanticOutcome> {
         if job.status == PostTurnGovernanceJobStatusV2::BlockedPolicy {
-            return Ok(MemoryLearningCycleOutcome::Blocked(
-                MemoryLearningStateReport {
-                    job,
-                    reason: "governance_policy_requires_explicit_resume".to_string(),
-                },
+            return Ok(ClaimSemanticOutcome::Blocked(
+                job,
+                "governance_policy_requires_explicit_resume",
             ));
         }
         if job.status == PostTurnGovernanceJobStatusV2::BlockedConfiguration
@@ -580,56 +626,22 @@ impl MemoryLearningEngine {
                     != crate::PostTurnGovernanceExecutionBlockReasonV1::BindingUnavailable
             })
         {
-            return Ok(MemoryLearningCycleOutcome::Blocked(
-                MemoryLearningStateReport {
-                    job,
-                    reason: "governance_configuration_requires_authorized_resume".to_string(),
-                },
+            return Ok(ClaimSemanticOutcome::Blocked(
+                job,
+                "governance_configuration_requires_authorized_resume",
             ));
         }
         if job.status == PostTurnGovernanceJobStatusV2::BlockedCapability {
-            job = self
-                .runtime
-                .resume_governance_job(MemoryGovernanceJobResumeRequest {
-                    job_id: job.job_id.clone(),
-                })?
-                .job;
+            job = self.call_resume_gov_job(job.job_id.clone())?;
         }
         let binding = match self.runtime.governance_binding_snapshot_for_job(&job) {
-            Ok(snapshot) => ImmutableGovernanceExecutionBinding::from_snapshot(snapshot),
+            Ok(snapshot) => Box::new(ImmutableGovernanceExecutionBinding::from_snapshot(snapshot)),
             Err(_) => {
-                if job.status == PostTurnGovernanceJobStatusV2::BlockedConfiguration {
-                    return Ok(MemoryLearningCycleOutcome::Blocked(
-                        MemoryLearningStateReport {
-                            job,
-                            reason: "governance_execution_binding_unavailable".to_string(),
-                        },
-                    ));
-                }
-                let blocked = self
-                    .runtime
-                    .block_governance_job(MemoryGovernanceJobBlockRequest {
-                        job_id: job.job_id,
-                        kind: MemoryGovernanceBlockKind::Configuration,
-                        reason: "governance_execution_binding_unavailable".to_string(),
-                        execution_block_authority: Some(
-                            crate::PostTurnGovernanceExecutionBlockAuthorityV1::exact_binding_block(
-                                &job.execution_binding,
-                                None,
-                                crate::PostTurnGovernanceExecutionBlockReasonV1::BindingUnavailable,
-                                None,
-                                None,
-                                now_secs,
-                            )?,
-                        ),
-                    })?
-                    .job;
-                return Ok(MemoryLearningCycleOutcome::Blocked(
-                    MemoryLearningStateReport {
-                        job: blocked,
-                        reason: "governance_execution_binding_unavailable".to_string(),
-                    },
-                ));
+                return self.block_unavailable_governance_binding(
+                    job,
+                    now_secs,
+                    "governance_execution_binding_unavailable",
+                );
             }
         };
         binding.validate()?;
@@ -640,32 +652,12 @@ impl MemoryLearningEngine {
                 binding_revision,
             } if binding_id != &binding.binding_id || binding_revision != &binding.binding_revision
         ) {
-            let blocked = self
-                .runtime
-                .block_governance_job(MemoryGovernanceJobBlockRequest {
-                    job_id: job.job_id,
-                    kind: MemoryGovernanceBlockKind::Configuration,
-                    reason: "governance_execution_binding_revision_unavailable".to_string(),
-                    execution_block_authority: Some(
-                        crate::PostTurnGovernanceExecutionBlockAuthorityV1::exact_binding_block(
-                            &job.execution_binding,
-                            None,
-                            crate::PostTurnGovernanceExecutionBlockReasonV1::BindingUnavailable,
-                            None,
-                            None,
-                            now_secs,
-                        )?,
-                    ),
-                })?
-                .job;
-            return Ok(MemoryLearningCycleOutcome::Blocked(
-                MemoryLearningStateReport {
-                    job: blocked,
-                    reason: "governance_execution_binding_revision_unavailable".to_string(),
-                },
-            ));
+            return self.block_unavailable_governance_binding(
+                job,
+                now_secs,
+                "governance_execution_binding_revision_unavailable",
+            );
         }
-
         let authority = match self.runtime.prepare_governance_attempt_authority(
             MemoryGovernanceAttemptAuthorityRequest {
                 job_id: job.job_id.clone(),
@@ -676,43 +668,120 @@ impl MemoryLearningEngine {
         ) {
             Ok(report) => report.authority,
             Err(_) => {
-                let blocked = self
-                    .runtime
-                    .block_governance_job(MemoryGovernanceJobBlockRequest {
-                        job_id: job.job_id,
-                        kind: MemoryGovernanceBlockKind::Policy,
-                        reason: "governance_disclosure_authority_unavailable".to_string(),
-                        execution_block_authority: None,
-                    })?
-                    .job;
-                return Ok(MemoryLearningCycleOutcome::Blocked(
-                    MemoryLearningStateReport {
-                        job: blocked,
-                        reason: "governance_disclosure_authority_unavailable".to_string(),
-                    },
+                let blocked = self.call_block_gov_job(
+                    job.job_id,
+                    MemoryGovernanceBlockKind::Policy,
+                    "governance_disclosure_authority_unavailable",
+                    None,
+                )?;
+                return Ok(ClaimSemanticOutcome::Blocked(
+                    blocked,
+                    "governance_disclosure_authority_unavailable",
                 ));
             }
         };
         let lease_until = now_secs
             .checked_add(request.lease_duration_secs)
             .ok_or_else(|| Error::config("memory_learning_cycle", "lease deadline overflow"))?;
-        let claimed = match self
-            .runtime
-            .claim_governance_job(MemoryGovernanceJobClaimRequest {
-                job_id: job.job_id,
-                lease_owner: request.lease_owner.clone(),
-                lease_until,
-                authority,
-            }) {
-            Ok(report) => report.job,
-            Err(Error::Conflict { .. }) => {
-                return Ok(MemoryLearningCycleOutcome::Idle {
-                    reason: "governance_claim_lost".to_string(),
-                });
-            }
-            Err(error) => return Err(error),
-        };
-        let envelope = AuthorizedGovernanceEnvelope::from_claimed(&claimed)?;
+        match self.call_claim_gov_job(
+            job.job_id,
+            request.lease_owner.clone(),
+            lease_until,
+            authority,
+        ) {
+            Ok(claimed) => Ok(ClaimSemanticOutcome::Claimed(claimed, binding)),
+            Err(Error::Conflict { .. }) => Ok(ClaimSemanticOutcome::Idle("governance_claim_lost")),
+            Err(error) => Err(error),
+        }
+    }
+
+    #[inline(never)]
+    fn block_unavailable_governance_binding(
+        &self,
+        job: Box<PostTurnGovernanceJob>,
+        now_secs: u64,
+        reason: &'static str,
+    ) -> Result<ClaimSemanticOutcome> {
+        if job.status == PostTurnGovernanceJobStatusV2::BlockedConfiguration
+            && reason == "governance_execution_binding_unavailable"
+        {
+            return Ok(ClaimSemanticOutcome::Blocked(job, reason));
+        }
+        let auth = crate::PostTurnGovernanceExecutionBlockAuthorityV1::exact_binding_block(
+            &job.execution_binding,
+            None,
+            crate::PostTurnGovernanceExecutionBlockReasonV1::BindingUnavailable,
+            None,
+            None,
+            now_secs,
+        )?;
+        let blocked = self.call_block_gov_job(
+            job.job_id,
+            MemoryGovernanceBlockKind::Configuration,
+            reason,
+            Some(auth),
+        )?;
+        Ok(ClaimSemanticOutcome::Blocked(blocked, reason))
+    }
+
+    #[inline(never)]
+    fn call_resume_gov_job(&self, job_id: String) -> Result<Box<PostTurnGovernanceJob>> {
+        Ok(Box::new(
+            self.runtime
+                .resume_governance_job(MemoryGovernanceJobResumeRequest { job_id })?
+                .job,
+        ))
+    }
+
+    #[inline(never)]
+    fn call_block_gov_job(
+        &self,
+        job_id: String,
+        kind: MemoryGovernanceBlockKind,
+        reason: &str,
+        execution_block_authority: Option<crate::PostTurnGovernanceExecutionBlockAuthorityV1>,
+    ) -> Result<Box<PostTurnGovernanceJob>> {
+        Ok(Box::new(
+            self.runtime
+                .block_governance_job(MemoryGovernanceJobBlockRequest {
+                    job_id,
+                    kind,
+                    reason: reason.to_string(),
+                    execution_block_authority,
+                })?
+                .job,
+        ))
+    }
+
+    #[inline(never)]
+    fn call_claim_gov_job(
+        &self,
+        job_id: String,
+        lease_owner: String,
+        lease_until: u64,
+        authority: bm_core::memory::PostTurnGovernanceAttemptAuthorityV3,
+    ) -> Result<Box<PostTurnGovernanceJob>> {
+        Ok(Box::new(
+            self.runtime
+                .claim_governance_job(MemoryGovernanceJobClaimRequest {
+                    job_id,
+                    lease_owner,
+                    lease_until,
+                    authority,
+                })?
+                .job,
+        ))
+    }
+
+    #[inline(never)]
+    fn execute_claimed_semantic_governance_job(
+        &self,
+        claimed: Box<PostTurnGovernanceJob>,
+        binding: Box<ImmutableGovernanceExecutionBinding>,
+        request: &MemoryLearningCycleRequest,
+        port: &mut dyn GovernanceExecutionPort,
+    ) -> Result<MemoryLearningCycleOutcome> {
+        let envelope = Box::new(AuthorizedGovernanceEnvelope::from_claimed(&claimed)?);
         let egress = GovernanceEgressAuthority {
             runtime: Arc::clone(&self.runtime),
             job_id: claimed.job_id.clone(),
@@ -734,136 +803,19 @@ impl MemoryLearningEngine {
         }
         match execution_result {
             Ok(()) => self.transition_classified_failure(
-                claimed,
-                &request,
+                *claimed,
+                request,
                 ClassifiedGovernanceFailure {
                     class: PostTurnGovernanceErrorClassV2::SchemaViolation,
                     stage: PostTurnGovernanceFailureStage::ExecutionContract,
                     code: PostTurnGovernanceFailureCode::PortSkippedOperation,
                 },
             ),
-            Err(failure) => self.transition_execution_failure(claimed, &request, &egress, failure),
+            Err(failure) => self.transition_execution_failure(*claimed, request, &egress, failure),
         }
     }
 
-    fn run_procedural_cycle(
-        &self,
-        job: ProceduralFeedbackJobV2,
-        request: &MemoryLearningCycleRequest,
-        now_secs: u64,
-    ) -> Result<MemoryLearningCycleOutcome> {
-        let lease_until = now_secs
-            .checked_add(request.lease_duration_secs)
-            .ok_or_else(|| Error::config("memory_learning_cycle", "lease deadline overflow"))?;
-        let claimed = match self.runtime.claim_due_procedural_feedback_job(
-            &job.job_id,
-            &request.lease_owner,
-            lease_until,
-        ) {
-            Ok(job) => job,
-            Err(Error::Conflict { .. }) => {
-                return Ok(MemoryLearningCycleOutcome::Idle {
-                    reason: "procedural_claim_lost".to_string(),
-                });
-            }
-            Err(error) => return Err(error),
-        };
-        let result = if matches!(
-            claimed.work,
-            bm_core::memory::ProceduralLearningWorkV1::Reconcile { .. }
-        ) {
-            match self
-                .runtime
-                .run_claimed_procedural_reconciliation_job(&claimed, &request.lease_owner)
-            {
-                Ok(page) => {
-                    return Ok(MemoryLearningCycleOutcome::ProceduralReconciliation(
-                        MemoryProceduralReconciliationRunReport {
-                            job: page.job,
-                            receipt: page.receipt,
-                            completed: page.completed,
-                            replayed: page.replayed,
-                        },
-                    ))
-                }
-                Err(error) => Err(error),
-            }
-        } else {
-            self.runtime
-                .run_claimed_procedural_feedback_job(&claimed, &request.lease_owner)
-        };
-        match result {
-            Ok(ProceduralFeedbackCompletionOutcome::Committed { job, receipt }) => {
-                Ok(MemoryLearningCycleOutcome::ProceduralCompleted(
-                    MemoryProceduralLearningRunReport {
-                        job,
-                        receipt,
-                        replayed: false,
-                    },
-                ))
-            }
-            Ok(ProceduralFeedbackCompletionOutcome::Replayed { job, receipt }) => {
-                Ok(MemoryLearningCycleOutcome::ProceduralCompleted(
-                    MemoryProceduralLearningRunReport {
-                        job,
-                        receipt,
-                        replayed: true,
-                    },
-                ))
-            }
-            Err(error) => {
-                let (error_class, repair_required) = classify_procedural_error(&error);
-                if repair_required || error_class == ProceduralFeedbackErrorClassV1::AuthorityDenied
-                {
-                    let failed = self.runtime.terminate_claimed_procedural_feedback_job(
-                        &claimed,
-                        &request.lease_owner,
-                        error_class,
-                    )?;
-                    return Ok(MemoryLearningCycleOutcome::ProceduralFailed(
-                        MemoryProceduralLearningStateReport {
-                            job: failed,
-                            reason: if repair_required {
-                                "procedural_feedback_repair_required"
-                            } else {
-                                "procedural_feedback_authority_denied"
-                            }
-                            .to_string(),
-                        },
-                    ));
-                }
-                let retrying = self.runtime.retry_claimed_procedural_feedback_job(
-                    &claimed,
-                    &request.lease_owner,
-                    error_class,
-                )?;
-                if retrying.status == ProceduralFeedbackJobStatusV1::BlockedCapacity {
-                    Ok(MemoryLearningCycleOutcome::ProceduralBlocked(
-                        MemoryProceduralLearningStateReport {
-                            job: retrying,
-                            reason: "procedural_reconciliation_capacity_requires_explicit_resume"
-                                .into(),
-                        },
-                    ))
-                } else if retrying.status == ProceduralFeedbackJobStatusV1::DeadLetter {
-                    Ok(MemoryLearningCycleOutcome::ProceduralFailed(
-                        MemoryProceduralLearningStateReport {
-                            job: retrying,
-                            reason: "procedural_retry_attempts_exhausted".to_string(),
-                        },
-                    ))
-                } else {
-                    Ok(MemoryLearningCycleOutcome::ProceduralRetrying(
-                        MemoryProceduralLearningStateReport {
-                            job: retrying,
-                            reason: format!("procedural_{error_class:?}"),
-                        },
-                    ))
-                }
-            }
-        }
-    }
-
+    #[inline(never)]
     fn transition_execution_failure(
         &self,
         claimed: PostTurnGovernanceJob,
@@ -996,6 +948,7 @@ impl MemoryLearningEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     fn block_claimed_execution(
         &self,
         claimed: PostTurnGovernanceJob,
@@ -1034,57 +987,115 @@ impl MemoryLearningEngine {
         ))
     }
 
+    #[inline(never)]
     fn transition_classified_failure(
         &self,
         claimed: PostTurnGovernanceJob,
         request: &MemoryLearningCycleRequest,
         failure: ClassifiedGovernanceFailure,
     ) -> Result<MemoryLearningCycleOutcome> {
+        let PostTurnGovernanceJob {
+            job_id,
+            lease_epoch,
+            ..
+        } = claimed;
+        if failure.class.is_retryable() {
+            return self.retry_classified_governance_failure(
+                job_id,
+                &request.lease_owner,
+                lease_epoch,
+                failure,
+            );
+        }
+        self.fail_classified_governance_failure(job_id, &request.lease_owner, lease_epoch, failure)
+    }
+
+    #[inline(never)]
+    fn retry_classified_governance_failure(
+        &self,
+        job_id: String,
+        lease_owner: &str,
+        lease_epoch: u64,
+        failure: ClassifiedGovernanceFailure,
+    ) -> Result<MemoryLearningCycleOutcome> {
         let error_class = failure.class;
-        if error_class.is_retryable() {
-            let job = self
-                .runtime
-                .retry_governance_job(MemoryGovernanceJobRetryRequest {
-                    job_id: claimed.job_id,
-                    lease_owner: request.lease_owner.clone(),
-                    lease_epoch: claimed.lease_epoch,
-                    error_class,
-                    failure_stage: failure.stage,
-                    failure_code: failure.code,
-                })?
-                .job;
-            if job.status == PostTurnGovernanceJobStatusV2::DeadLetter {
-                return Ok(MemoryLearningCycleOutcome::Failed(
-                    MemoryLearningStateReport {
-                        job,
-                        reason: "governance_retry_attempts_exhausted".to_string(),
-                    },
-                ));
-            }
-            return Ok(MemoryLearningCycleOutcome::Retrying(
+        let job = self.call_retry_gov_job(job_id, lease_owner, lease_epoch, failure)?;
+        if job.status == PostTurnGovernanceJobStatusV2::DeadLetter {
+            return Ok(MemoryLearningCycleOutcome::Failed(
                 MemoryLearningStateReport {
-                    job,
-                    reason: error_class.as_str().to_string(),
+                    job: *job,
+                    reason: "governance_retry_attempts_exhausted".to_string(),
                 },
             ));
         }
-        let job = self
-            .runtime
-            .fail_governance_job(MemoryGovernanceJobFailRequest {
-                job_id: claimed.job_id,
-                lease_owner: request.lease_owner.clone(),
-                lease_epoch: claimed.lease_epoch,
-                error_class,
-                failure_stage: failure.stage,
-                failure_code: failure.code,
-                reason: error_class.as_str().to_string(),
-            })?
-            .job;
-        Ok(MemoryLearningCycleOutcome::Failed(
+        Ok(MemoryLearningCycleOutcome::Retrying(
             MemoryLearningStateReport {
-                job,
+                job: *job,
                 reason: error_class.as_str().to_string(),
             },
+        ))
+    }
+
+    #[inline(never)]
+    fn call_retry_gov_job(
+        &self,
+        job_id: String,
+        lease_owner: &str,
+        lease_epoch: u64,
+        failure: ClassifiedGovernanceFailure,
+    ) -> Result<Box<PostTurnGovernanceJob>> {
+        Ok(Box::new(
+            self.runtime
+                .retry_governance_job(MemoryGovernanceJobRetryRequest {
+                    job_id,
+                    lease_owner: lease_owner.to_string(),
+                    lease_epoch,
+                    error_class: failure.class,
+                    failure_stage: failure.stage,
+                    failure_code: failure.code,
+                })?
+                .job,
+        ))
+    }
+
+    #[inline(never)]
+    fn fail_classified_governance_failure(
+        &self,
+        job_id: String,
+        lease_owner: &str,
+        lease_epoch: u64,
+        failure: ClassifiedGovernanceFailure,
+    ) -> Result<MemoryLearningCycleOutcome> {
+        let error_class = failure.class;
+        let job = self.call_fail_gov_job(job_id, lease_owner, lease_epoch, failure)?;
+        Ok(MemoryLearningCycleOutcome::Failed(
+            MemoryLearningStateReport {
+                job: *job,
+                reason: error_class.as_str().to_string(),
+            },
+        ))
+    }
+
+    #[inline(never)]
+    fn call_fail_gov_job(
+        &self,
+        job_id: String,
+        lease_owner: &str,
+        lease_epoch: u64,
+        failure: ClassifiedGovernanceFailure,
+    ) -> Result<Box<PostTurnGovernanceJob>> {
+        Ok(Box::new(
+            self.runtime
+                .fail_governance_job(MemoryGovernanceJobFailRequest {
+                    job_id,
+                    lease_owner: lease_owner.to_string(),
+                    lease_epoch,
+                    error_class: failure.class,
+                    failure_stage: failure.stage,
+                    failure_code: failure.code,
+                    reason: failure.class.as_str().to_string(),
+                })?
+                .job,
         ))
     }
 }
@@ -1350,207 +1361,5 @@ mod governance_error_tests {
                 }
             );
         }
-    }
-}
-
-fn classify_procedural_error(error: &Error) -> (ProceduralFeedbackErrorClassV1, bool) {
-    // Public redaction and durable scheduling consume one classification owner;
-    // wrapping or unwrapping a Store error cannot change its recovery semantics.
-    let typed = crate::ProceduralLearningSdkError::from_owner_error(
-        crate::ProceduralLearningSdkOperation::ApplyFeedback,
-        error,
-    );
-    use crate::ProceduralLearningSdkErrorDisposition as D;
-    match typed.disposition {
-        D::RepairRequired | D::ContractRejected => {
-            (ProceduralFeedbackErrorClassV1::ClosureRejected, true)
-        }
-        D::AuthorityRejected => (ProceduralFeedbackErrorClassV1::AuthorityDenied, false),
-        D::ExpectedStateConflict => (ProceduralFeedbackErrorClassV1::CasConflict, false),
-        D::CapacityRejected => (ProceduralFeedbackErrorClassV1::BudgetExceeded, false),
-        D::RegistryRejected => (ProceduralFeedbackErrorClassV1::RegistryUnavailable, false),
-        D::StoreCommitRejected => (ProceduralFeedbackErrorClassV1::StoreUnavailable, false),
-    }
-}
-
-#[cfg(test)]
-mod procedural_error_tests {
-    use super::*;
-
-    #[test]
-    fn pfi2_budget_readmission_preserves_retry_but_never_washes_identity_damage() {
-        use bm_core::budget::{RuntimeBudgetAuthority, RuntimeStoreMedium, StaticPlatformManifest};
-        let profile = match std::env::consts::OS {
-            "macos" => crate::ProfileId::DesktopMacosEmbeddedSdk,
-            "linux" => crate::ProfileId::DesktopLinuxEmbeddedSdk,
-            "windows" => crate::ProfileId::DesktopWindowsEmbeddedSdk,
-            other => panic!("no production host profile for {other}"),
-        };
-        let authority = RuntimeBudgetAuthority::with_default_host_probe(
-            profile,
-            StaticPlatformManifest::for_profile(profile, RuntimeStoreMedium::VolatileMemory),
-            None,
-            1,
-        )
-        .expect("real runtime budget authority");
-        let report = authority.current_report(1);
-        report
-            .validate_for_admission(1)
-            .expect("positive fresh admission");
-        let expired = report
-            .validate_for_admission(u64::MAX)
-            .expect_err("natural expiry");
-        let expected = (ProceduralFeedbackErrorClassV1::StoreUnavailable, false);
-        assert_eq!(classify_procedural_error(&expired), expected);
-        let wrapped = Error::storage("synthetic_admission_wrapper", expired);
-        assert_eq!(classify_procedural_error(&wrapped), expected);
-        let safe = crate::ProceduralLearningSdkError::from_owner_error(
-            crate::ProceduralLearningSdkOperation::ProducerControl,
-            &wrapped,
-        );
-        assert_eq!(classify_procedural_error(&safe.into_core_error()), expected);
-
-        let mut tampered = report;
-        tampered.store_budget.kv_max_entries =
-            tampered.store_budget.kv_max_entries.saturating_add(1);
-        let error = tampered
-            .validate_for_admission(u64::MAX)
-            .expect_err("tamper despite expiry");
-        assert_eq!(
-            classify_procedural_error(&error),
-            (ProceduralFeedbackErrorClassV1::ClosureRejected, true)
-        );
-        for stage in [
-            "runtime_budget_admission",
-            "memory_write_transaction_resource_admission",
-        ] {
-            let error = Error::config(
-                stage,
-                "same stage is not proof of a valid expired admission",
-            );
-            assert_eq!(
-                classify_procedural_error(&error),
-                (ProceduralFeedbackErrorClassV1::ClosureRejected, true)
-            );
-        }
-    }
-
-    #[test]
-    fn pfi2_consistent_read_capacity_is_not_transient_storage_failure() {
-        let capacity = Error::config(
-            "store_consistent_read_budget_exceeded",
-            "synthetic private read detail",
-        );
-        assert_eq!(
-            classify_procedural_error(&capacity),
-            (ProceduralFeedbackErrorClassV1::BudgetExceeded, false)
-        );
-        let safe = crate::ProceduralLearningSdkError::from_owner_error(
-            crate::ProceduralLearningSdkOperation::ApplyFeedback,
-            &capacity,
-        );
-        assert_eq!(
-            safe.disposition,
-            crate::ProceduralLearningSdkErrorDisposition::CapacityRejected
-        );
-        assert!(!safe.to_string().contains("synthetic private read detail"));
-    }
-
-    #[test]
-    fn pfi2_typed_repair_and_conflict_are_not_transient_store_failures() {
-        for (key, disposition, expected) in [
-            (
-                crate::ProceduralLearningErrorKeyV1::RepairRequired,
-                crate::ProceduralLearningSdkErrorDisposition::RepairRequired,
-                (ProceduralFeedbackErrorClassV1::ClosureRejected, true),
-            ),
-            (
-                crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
-                crate::ProceduralLearningSdkErrorDisposition::ExpectedStateConflict,
-                (ProceduralFeedbackErrorClassV1::CasConflict, false),
-            ),
-        ] {
-            let error = Error::Other {
-                stage: "post_turn_learning_evidence",
-                source: Box::new(crate::ProceduralLearningSdkError {
-                    operation: crate::ProceduralLearningSdkOperation::FinalizeTurn,
-                    key,
-                    disposition,
-                }),
-            };
-            assert_eq!(classify_procedural_error(&error), expected);
-        }
-    }
-
-    #[test]
-    fn pfi2_source_error_redaction_preserves_retry_capacity_and_authority_classes() {
-        const PRIVATE_MARKER: &str = "synthetic-private-error-chain-271828";
-        let examples = [
-            (
-                Error::config("recall_immutable_read_session", PRIVATE_MARKER),
-                ProceduralFeedbackErrorClassV1::ClosureRejected,
-                true,
-            ),
-            (
-                Error::config("store_budget_exceeded", PRIVATE_MARKER),
-                ProceduralFeedbackErrorClassV1::BudgetExceeded,
-                false,
-            ),
-            (
-                Error::conflict("memory_mutation_cas", PRIVATE_MARKER),
-                ProceduralFeedbackErrorClassV1::CasConflict,
-                false,
-            ),
-            (
-                Error::conflict("procedural_producer_authority", PRIVATE_MARKER),
-                ProceduralFeedbackErrorClassV1::AuthorityDenied,
-                false,
-            ),
-            (
-                Error::Io {
-                    stage: "synthetic_source_read",
-                    source: std::io::Error::other(PRIVATE_MARKER),
-                },
-                ProceduralFeedbackErrorClassV1::StoreUnavailable,
-                false,
-            ),
-            (
-                Error::Io {
-                    stage: "synthetic_source_read",
-                    source: std::io::Error::new(std::io::ErrorKind::InvalidData, PRIVATE_MARKER),
-                },
-                ProceduralFeedbackErrorClassV1::ClosureRejected,
-                true,
-            ),
-        ];
-        for (original, class, repair) in examples {
-            for operation in [
-                crate::ProceduralLearningSdkOperation::ProducerControl,
-                crate::ProceduralLearningSdkOperation::FinalizeTurn,
-                crate::ProceduralLearningSdkOperation::ApplyFeedback,
-            ] {
-                let safe =
-                    crate::ProceduralLearningSdkError::from_owner_error(operation, &original);
-                assert_eq!(safe.operation, operation);
-                assert!(!format!("{safe}\n{safe:?}").contains(PRIVATE_MARKER));
-                assert!(std::error::Error::source(&safe).is_none());
-                assert_eq!(
-                    classify_procedural_error(&safe.into_core_error()),
-                    (class, repair)
-                );
-            }
-        }
-        let nested = Error::storage(
-            "synthetic_source_read",
-            Error::config("store_budget_exceeded", PRIVATE_MARKER),
-        );
-        let safe = crate::ProceduralLearningSdkError::from_owner_error(
-            crate::ProceduralLearningSdkOperation::ApplyFeedback,
-            &nested,
-        );
-        assert_eq!(
-            classify_procedural_error(&safe.into_core_error()),
-            (ProceduralFeedbackErrorClassV1::BudgetExceeded, false)
-        );
     }
 }

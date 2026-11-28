@@ -1,0 +1,1910 @@
+#![allow(unused_imports)]
+use super::*;
+
+pub(super) fn validate_recall_index_mutation_closure(
+    batch: &StoreMutationBatch,
+    read_before_json: impl Fn(&str, &str) -> Result<Option<serde_json::Value>>,
+    read_before_blob: impl Fn(&str, &str) -> Result<Option<Vec<u8>>>,
+) -> Result<()> {
+    let mut mutated_conversations = BTreeSet::new();
+    for mutation in &batch.mutations {
+        if let StoreMutation::PutJson {
+            namespace,
+            key,
+            value,
+            ..
+        } = mutation
+        {
+            if namespace == "conversation_transcript" {
+                let record: TranscriptTurnRecord =
+                    bm_core::compact_runtime::json::from_value(value.clone()).map_err(|error| {
+                        Error::config("recall_index_mutation_closure", error.to_string())
+                    })?;
+                if record.key.memory_space_id != batch.scope.memory_space_id
+                    || record.subject != batch.scope.subject_id
+                    || crate::store_internal::transcript_turn_storage_key(
+                        &record.key,
+                        &record.subject,
+                        &record.turn_id,
+                    ) != *key
+                {
+                    return Err(Error::config(
+                        "recall_index_mutation_closure",
+                        "transcript owner differs from the transaction subject scope",
+                    ));
+                }
+                mutated_conversations.insert((
+                    record.key.channel_id.clone(),
+                    record.key.conversation_id.clone(),
+                ));
+            }
+        }
+    }
+    let conversation_is_covered = |channel: &str, conversation: &str| {
+        (batch.scope.channel == channel
+            && batch.scope.conversation_id.as_deref() == Some(conversation))
+            || mutated_conversations.contains(&(channel.to_string(), conversation.to_string()))
+    };
+    let index_namespaces = [
+        CONVERSATION_RECALL_MANIFEST_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE,
+        ARCHIVE_RECALL_MANIFEST_NAMESPACE,
+        CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
+        ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE,
+        TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,
+    ];
+    let mut indexes = BTreeMap::<(String, String), Vec<RecallIndexAddress>>::new();
+    for mutation in &batch.mutations {
+        match mutation {
+            StoreMutation::PutJson {
+                namespace,
+                key,
+                value,
+                ..
+            } if index_namespaces.contains(&namespace.as_str()) => {
+                if indexes.contains_key(&(namespace.clone(), key.clone())) {
+                    return Err(Error::config(
+                        "recall_index_mutation_closure",
+                        format!("duplicate typed recall index mutation for {namespace}"),
+                    ));
+                }
+                let entries = match namespace.as_str() {
+                    CONVERSATION_RECALL_MANIFEST_NAMESPACE => {
+                        let index = decode_typed_recall_index::<ConversationRecallManifest>(
+                            key,
+                            value.clone(),
+                        )?;
+                        if index.memory_space_id != batch.scope.memory_space_id
+                            || index.mounted_subject_id != batch.scope.subject_id
+                            || !conversation_is_covered(&index.channel_id, &index.conversation_id)
+                        {
+                            return Err(Error::config(
+                                "recall_index_mutation_closure",
+                                "conversation index scope differs from transaction scope",
+                            ));
+                        }
+                        Vec::new()
+                    }
+                    CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE => {
+                        let index = decode_typed_recall_index::<ConversationTranscriptPageIndex>(
+                            key,
+                            value.clone(),
+                        )?;
+                        if index.memory_space_id != batch.scope.memory_space_id
+                            || index.mounted_subject_id != batch.scope.subject_id
+                            || !conversation_is_covered(&index.channel_id, &index.conversation_id)
+                        {
+                            return Err(Error::config(
+                                "recall_index_mutation_closure",
+                                "conversation page scope differs from transaction scope",
+                            ));
+                        }
+                        index.entries
+                    }
+                    CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE => {
+                        let index = decode_typed_recall_index::<ConversationTranscriptAuxManifest>(
+                            key,
+                            value.clone(),
+                        )?;
+                        if index.memory_space_id != batch.scope.memory_space_id
+                            || index.mounted_subject_id != batch.scope.subject_id
+                            || !conversation_is_covered(&index.channel_id, &index.conversation_id)
+                        {
+                            return Err(Error::config(
+                                "recall_index_mutation_closure",
+                                "conversation aux scope differs from transaction scope",
+                            ));
+                        }
+                        index.entries
+                    }
+                    ARCHIVE_RECALL_MANIFEST_NAMESPACE => {
+                        let index =
+                            decode_typed_recall_index::<ArchiveRecallManifest>(key, value.clone())?;
+                        if index.memory_space_id != batch.scope.memory_space_id
+                            || index.mounted_subject_id != batch.scope.subject_id
+                        {
+                            return Err(Error::config(
+                                "recall_index_mutation_closure",
+                                "archive index scope differs from transaction scope",
+                            ));
+                        }
+                        index.entries
+                    }
+                    CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE => {
+                        let index = decode_typed_recall_index::<ContinuityCapsuleScopeIndex>(
+                            key,
+                            value.clone(),
+                        )?;
+                        if index.memory_space_id != batch.scope.memory_space_id {
+                            return Err(Error::config(
+                                "recall_index_mutation_closure",
+                                "continuity index memory space differs from transaction scope",
+                            ));
+                        }
+                        index.entries
+                    }
+                    ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE => {
+                        let index = decode_typed_recall_index::<ActiveTaskRunByChatIndex>(
+                            key,
+                            value.clone(),
+                        )?;
+                        if index.memory_space_id != batch.scope.memory_space_id {
+                            return Err(Error::config(
+                                "recall_index_mutation_closure",
+                                "task-run index memory space differs from transaction scope",
+                            ));
+                        }
+                        index.entries
+                    }
+                    TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE => {
+                        let index = decode_typed_recall_index::<TaskLearningByChatIndex>(
+                            key,
+                            value.clone(),
+                        )?;
+                        if index.memory_space_id != batch.scope.memory_space_id {
+                            return Err(Error::config(
+                                "recall_index_mutation_closure",
+                                "task-learning index memory space differs from transaction scope",
+                            ));
+                        }
+                        index.entries
+                    }
+                    _ => unreachable!("guarded recall index namespace"),
+                };
+                indexes.insert((namespace.clone(), key.clone()), entries);
+            }
+            StoreMutation::DeleteJson { namespace, .. }
+                if index_namespaces.contains(&namespace.as_str()) =>
+            {
+                return Err(Error::config(
+                    "recall_index_mutation_closure",
+                    "typed recall index roots must remain explicit when empty",
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    for mutation in &batch.mutations {
+        let (
+            owner_kind,
+            owner_namespace,
+            owner_key,
+            expected_index,
+            expected_root,
+            expected_digest,
+            must_exist,
+            previous_root,
+        ) = match mutation {
+            StoreMutation::PutJson {
+                namespace,
+                key,
+                value,
+                ..
+            } => {
+                let Some(expected_index) = recall_index_namespace_for_json_owner(namespace) else {
+                    continue;
+                };
+                let (expected_root, must_exist, previous_root) = expected_json_owner_recall_roots(
+                    batch,
+                    namespace,
+                    key,
+                    Some(value),
+                    read_before_json(namespace, key)?.as_ref(),
+                )?;
+                let digest = RecallIndexAddress::json(namespace, key, 1, 0, value)?.content_sha256;
+                (
+                    RecallIndexAddressKind::Json,
+                    namespace.as_str(),
+                    key.as_str(),
+                    expected_index,
+                    expected_root,
+                    Some(digest),
+                    must_exist,
+                    previous_root,
+                )
+            }
+            StoreMutation::DeleteJson { namespace, key, .. } => {
+                let Some(expected_index) = recall_index_namespace_for_json_owner(namespace) else {
+                    continue;
+                };
+                let before = read_before_json(namespace, key)?;
+                let (expected_root, must_exist, previous_root) =
+                    expected_json_owner_recall_roots(batch, namespace, key, None, before.as_ref())?;
+                (
+                    RecallIndexAddressKind::Json,
+                    namespace.as_str(),
+                    key.as_str(),
+                    expected_index,
+                    expected_root,
+                    None,
+                    must_exist,
+                    previous_root,
+                )
+            }
+            StoreMutation::PutBlob {
+                namespace,
+                key,
+                value,
+                ..
+            } => {
+                let Some(expected_index) = recall_index_namespace_for_blob_owner(namespace) else {
+                    continue;
+                };
+                let digest = RecallIndexAddress::blob(namespace, key, 1, 0, value)?.content_sha256;
+                let expected_root = expected_blob_owner_recall_root(batch, namespace)?;
+                (
+                    RecallIndexAddressKind::Blob,
+                    namespace.as_str(),
+                    key.as_str(),
+                    expected_index,
+                    expected_root,
+                    Some(digest),
+                    true,
+                    None,
+                )
+            }
+            StoreMutation::DeleteBlob { namespace, key, .. } => {
+                let Some(expected_index) = recall_index_namespace_for_blob_owner(namespace) else {
+                    continue;
+                };
+                let expected_root = expected_blob_owner_recall_root(batch, namespace)?;
+                let previous_root = expected_root.clone();
+                (
+                    RecallIndexAddressKind::Blob,
+                    namespace.as_str(),
+                    key.as_str(),
+                    expected_index,
+                    expected_root,
+                    None,
+                    false,
+                    Some(previous_root),
+                )
+            }
+            StoreMutation::AppendEvent { .. } => continue,
+        };
+        let entries = indexes
+            .get(&(expected_index.to_string(), expected_root.clone()))
+            .ok_or_else(|| {
+            Error::config(
+                "recall_index_mutation_closure",
+                format!("owner mutation {owner_namespace}/{owner_key} lacks exact root {expected_index}/{expected_root}"),
+            )
+        })?;
+        let matches = entries
+            .iter()
+            .filter(|entry| {
+                entry.kind == owner_kind
+                    && entry.namespace == owner_namespace
+                    && entry.key == owner_key
+            })
+            .collect::<Vec<_>>();
+        if must_exist {
+            if matches.len() != 1
+                || expected_digest
+                    .as_ref()
+                    .is_none_or(|digest| matches[0].content_sha256 != *digest)
+            {
+                return Err(Error::config(
+                    "recall_index_mutation_closure",
+                    format!("owner mutation {owner_namespace}/{owner_key} is not exactly bound"),
+                ));
+            }
+        } else if !matches.is_empty() {
+            return Err(Error::config(
+                "recall_index_mutation_closure",
+                format!("removed/inactive owner {owner_namespace}/{owner_key} remains indexed"),
+            ));
+        }
+        if let Some(previous_root) = previous_root.filter(|root| root != &expected_root) {
+            let old_entries = indexes
+                .get(&(expected_index.to_string(), previous_root.clone()))
+                .ok_or_else(|| {
+                    Error::config(
+                        "recall_index_mutation_closure",
+                        format!("scope transfer for {owner_namespace}/{owner_key} omits old root {previous_root}"),
+                    )
+                })?;
+            if old_entries.iter().any(|entry| {
+                entry.kind == owner_kind
+                    && entry.namespace == owner_namespace
+                    && entry.key == owner_key
+            }) {
+                return Err(Error::config(
+                    "recall_index_mutation_closure",
+                    format!("scope transfer for {owner_namespace}/{owner_key} remains in old root"),
+                ));
+            }
+        }
+        let containing_roots = indexes
+            .iter()
+            .filter(|((namespace, _), entries)| {
+                namespace == expected_index
+                    && entries.iter().any(|entry| {
+                        entry.kind == owner_kind
+                            && entry.namespace == owner_namespace
+                            && entry.key == owner_key
+                    })
+            })
+            .map(|((_, root), _)| root)
+            .collect::<Vec<_>>();
+        if must_exist {
+            if containing_roots != vec![&expected_root] {
+                return Err(Error::config(
+                    "recall_index_mutation_closure",
+                    format!("owner {owner_namespace}/{owner_key} is bound to a wrong or duplicate typed root"),
+                ));
+            }
+        } else if !containing_roots.is_empty() {
+            return Err(Error::config(
+                "recall_index_mutation_closure",
+                format!(
+                    "removed/inactive owner {owner_namespace}/{owner_key} remains in a typed root"
+                ),
+            ));
+        }
+    }
+    let scope =
+        StoreScopedProjectionScope::subject(&batch.scope.memory_space_id, &batch.scope.subject_id)?;
+    for mutation in &batch.mutations {
+        let StoreMutation::PutJson {
+            namespace,
+            key,
+            value,
+            ..
+        } = mutation
+        else {
+            continue;
+        };
+        if !index_namespaces.contains(&namespace.as_str()) {
+            continue;
+        }
+        crate::store_internal::transaction::validate_typed_recall_manifest_closure(
+            namespace,
+            key,
+            value,
+            &scope,
+            |owner_namespace, owner_key| {
+                transaction_post_json_value(batch, owner_namespace, owner_key, &read_before_json)
+            },
+            |owner_namespace, owner_key| {
+                transaction_post_blob_value(batch, owner_namespace, owner_key, &read_before_blob)
+            },
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn transaction_post_json_value(
+    batch: &StoreMutationBatch,
+    namespace: &str,
+    key: &str,
+    read_before: &impl Fn(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<Option<serde_json::Value>> {
+    for mutation in batch.mutations.iter().rev() {
+        match mutation {
+            StoreMutation::PutJson {
+                namespace: candidate_namespace,
+                key: candidate_key,
+                value,
+                ..
+            } if candidate_namespace == namespace && candidate_key == key => {
+                return Ok(Some(value.clone()));
+            }
+            StoreMutation::DeleteJson {
+                namespace: candidate_namespace,
+                key: candidate_key,
+                ..
+            } if candidate_namespace == namespace && candidate_key == key => return Ok(None),
+            _ => {}
+        }
+    }
+    read_before(namespace, key)
+}
+
+pub(super) fn transaction_post_blob_value(
+    batch: &StoreMutationBatch,
+    namespace: &str,
+    key: &str,
+    read_before: &impl Fn(&str, &str) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<Vec<u8>>> {
+    for mutation in batch.mutations.iter().rev() {
+        match mutation {
+            StoreMutation::PutBlob {
+                namespace: candidate_namespace,
+                key: candidate_key,
+                value,
+                ..
+            } if candidate_namespace == namespace && candidate_key == key => {
+                return Ok(Some(value.clone()));
+            }
+            StoreMutation::DeleteBlob {
+                namespace: candidate_namespace,
+                key: candidate_key,
+                ..
+            } if candidate_namespace == namespace && candidate_key == key => return Ok(None),
+            _ => {}
+        }
+    }
+    read_before(namespace, key)
+}
+
+pub(super) fn expected_json_owner_recall_roots(
+    batch: &StoreMutationBatch,
+    namespace: &str,
+    key: &str,
+    next: Option<&serde_json::Value>,
+    before: Option<&serde_json::Value>,
+) -> Result<(String, bool, Option<String>)> {
+    let root_for = |value: &serde_json::Value| -> Result<(String, bool)> {
+        match namespace {
+            "conversation_transcript" => {
+                let record = bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(
+                    value.clone(),
+                )
+                .map_err(|error| {
+                    Error::config("recall_index_mutation_closure", error.to_string())
+                })?;
+                Ok((
+                    ConversationTranscriptPageIndex::build(
+                        1,
+                        &record.key.memory_space_id,
+                        &record.subject,
+                        &record.key.channel_id,
+                        &record.key.conversation_id,
+                        &StorePlatform::conversation_page_id(
+                            StorePlatform::conversation_page_for_sequence(record.sequence)?,
+                        ),
+                        std::iter::empty(),
+                    )?
+                    .physical_key,
+                    true,
+                ))
+            }
+            "conversation_transcript_attr" => {
+                let attr = bm_core::compact_runtime::json::from_value::<TranscriptAttrEnvelope>(
+                    value.clone(),
+                )
+                .map_err(|error| {
+                    Error::config("recall_index_mutation_closure", error.to_string())
+                })?;
+                Ok((
+                    ConversationTranscriptAuxManifest::build(
+                        1,
+                        &attr.target.key.memory_space_id,
+                        &batch.scope.subject_id,
+                        &attr.target.key.channel_id,
+                        &attr.target.key.conversation_id,
+                        &attr.target.turn_id,
+                        std::iter::empty(),
+                    )?
+                    .physical_key,
+                    true,
+                ))
+            }
+            "conversation_transcript_derived_ref" => {
+                let derived =
+                    bm_core::compact_runtime::json::from_value::<DerivedMemoryRef>(value.clone())
+                        .map_err(|error| {
+                        Error::config("recall_index_mutation_closure", error.to_string())
+                    })?;
+                let subject_id = exact_derived_owner_subject(&derived)?;
+                Ok((
+                    ConversationTranscriptAuxManifest::build(
+                        1,
+                        &derived.source.memory_space_id,
+                        subject_id,
+                        &derived.source.channel_id,
+                        &derived.source.conversation_id,
+                        &derived.source.turn_id,
+                        std::iter::empty(),
+                    )?
+                    .physical_key,
+                    true,
+                ))
+            }
+            "conversation_transcript_alias" => {
+                let alias =
+                    bm_core::compact_runtime::json::from_value::<TranscriptConversationAlias>(
+                        value.clone(),
+                    )
+                    .map_err(|error| {
+                        Error::config("recall_index_mutation_closure", error.to_string())
+                    })?;
+                Ok((
+                    ArchiveRecallManifest::build(
+                        1,
+                        &alias.memory_space_id,
+                        &alias.mounted_subject_id,
+                        std::iter::empty(),
+                    )?
+                    .physical_key,
+                    true,
+                ))
+            }
+            "session" | "session_summary" | "active_work" | "turn_ledger" => Ok((
+                ArchiveRecallManifest::build(
+                    1,
+                    &batch.scope.memory_space_id,
+                    &batch.scope.subject_id,
+                    std::iter::empty(),
+                )?
+                .physical_key,
+                true,
+            )),
+            "continuity_capsule" => {
+                let capsule =
+                    bm_core::compact_runtime::json::from_value::<ContinuityCapsule>(value.clone())
+                        .map_err(|error| {
+                            Error::config("recall_index_mutation_closure", error.to_string())
+                        })?;
+                Ok((
+                    ContinuityCapsuleScopeIndex::build(
+                        1,
+                        &batch.scope.memory_space_id,
+                        capsule.scope_kind.label(),
+                        &capsule.scope_id,
+                        std::iter::empty(),
+                    )?
+                    .physical_key,
+                    true,
+                ))
+            }
+            "task_run" => {
+                let record =
+                    bm_core::compact_runtime::json::from_value::<TaskRunRecord>(value.clone())
+                        .map_err(|error| {
+                            Error::config("recall_index_mutation_closure", error.to_string())
+                        })?;
+                Ok((
+                    ActiveTaskRunByChatIndex::build(
+                        1,
+                        &batch.scope.memory_space_id,
+                        &record.run.source_channel,
+                        &record.run.source_chat_id,
+                        std::iter::empty(),
+                    )?
+                    .physical_key,
+                    record.run.status.is_active(),
+                ))
+            }
+            "task_learning" => {
+                let record =
+                    bm_core::compact_runtime::json::from_value::<TaskLearningRecord>(value.clone())
+                        .map_err(|error| {
+                            Error::config("recall_index_mutation_closure", error.to_string())
+                        })?;
+                Ok((
+                    TaskLearningByChatIndex::build(
+                        1,
+                        &batch.scope.memory_space_id,
+                        &record.source_channel,
+                        &record.source_chat_id,
+                        std::iter::empty(),
+                    )?
+                    .physical_key,
+                    true,
+                ))
+            }
+            _ => Err(Error::config(
+                "recall_index_mutation_closure",
+                format!("unsupported indexed JSON owner {namespace}/{key}"),
+            )),
+        }
+    };
+    let next_root = next.map(root_for).transpose()?;
+    let before_root = before.map(root_for).transpose()?.map(|(root, _)| root);
+    match next_root {
+        Some((root, must_exist)) => Ok((root, must_exist, before_root)),
+        None => before_root
+            .clone()
+            .map(|root| (root, false, before_root))
+            .ok_or_else(|| {
+                Error::config(
+                    "recall_index_mutation_closure",
+                    format!("delete owner {namespace}/{key} has no typed before-image"),
+                )
+            }),
+    }
+}
+
+pub(super) fn expected_blob_owner_recall_root(
+    batch: &StoreMutationBatch,
+    namespace: &str,
+) -> Result<String> {
+    match namespace {
+        "daily" | "memory" => Ok(ArchiveRecallManifest::build(
+            1,
+            &batch.scope.memory_space_id,
+            &batch.scope.subject_id,
+            std::iter::empty(),
+        )?
+        .physical_key),
+        _ => Err(Error::config(
+            "recall_index_mutation_closure",
+            format!("unsupported indexed blob owner {namespace}"),
+        )),
+    }
+}
+
+pub(super) fn recall_index_namespace_for_json_owner(namespace: &str) -> Option<&'static str> {
+    match namespace {
+        "conversation_transcript" => Some(CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE),
+        "conversation_transcript_attr" | "conversation_transcript_derived_ref" => {
+            Some(CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE)
+        }
+        "session"
+        | "session_summary"
+        | "active_work"
+        | "turn_ledger"
+        | "conversation_transcript_alias" => Some(ARCHIVE_RECALL_MANIFEST_NAMESPACE),
+        "continuity_capsule" => Some(CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE),
+        "task_run" => Some(ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE),
+        "task_learning" => Some(TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE),
+        _ => None,
+    }
+}
+
+pub(super) fn recall_index_namespace_for_blob_owner(namespace: &str) -> Option<&'static str> {
+    match namespace {
+        "daily" | "memory" => Some(ARCHIVE_RECALL_MANIFEST_NAMESPACE),
+        _ => None,
+    }
+}
+
+pub(super) fn validate_evidence_effect_address_closure(
+    batch: &StoreMutationBatch,
+    preconditions: &[StoreJsonPrecondition],
+) -> Result<()> {
+    let mut actual_addresses = BTreeSet::new();
+    let mut expected_addresses = BTreeSet::new();
+    let mut owner_ids = BTreeSet::new();
+
+    for mutation in &batch.mutations {
+        let (namespace, key) = match mutation {
+            StoreMutation::PutJson { namespace, key, .. }
+            | StoreMutation::DeleteJson { namespace, key, .. }
+                if matches!(
+                    namespace.as_str(),
+                    GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
+                        | GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE
+                        | GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
+                ) =>
+            {
+                (namespace, key)
+            }
+            _ => continue,
+        };
+        if !actual_addresses.insert((namespace.clone(), key.clone())) {
+            return Err(Error::config(
+                "memory_write_transaction_evidence_source_ref_closure_invalid",
+                format!("duplicate evidence mutation effect address {namespace}/{key}"),
+            ));
+        }
+
+        if namespace != GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE {
+            continue;
+        }
+        let document = evidence_owner_document_for_mutation(mutation, preconditions)?;
+        validate_governed_evidence_document(&document).map_err(|error| {
+            Error::config(
+                "memory_write_transaction_evidence_source_ref_closure_invalid",
+                format!("invalid evidence owner mutation: {error:?}"),
+            )
+        })?;
+        if document.memory_space_id != batch.scope.memory_space_id
+            || document.mounted_subject_id != batch.scope.subject_id
+        {
+            return Err(Error::config(
+                "memory_write_transaction_evidence_source_ref_closure_invalid",
+                "evidence owner mutation scope does not match transaction scope",
+            ));
+        }
+        let (mutation_key, plane, record_key) = match mutation {
+            StoreMutation::PutJson {
+                key,
+                plane,
+                record_key,
+                ..
+            }
+            | StoreMutation::DeleteJson {
+                key,
+                plane,
+                record_key,
+                ..
+            } => (key, plane, record_key),
+            _ => unreachable!("evidence owner closure only accepts JSON mutations"),
+        };
+        let owner_ref = GovernedMemoryOwnerRef::new(
+            GovernedMemoryOwnerPlane::EvidenceDocument,
+            document.document_id.clone(),
+        );
+        if plane != GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
+            || record_key != &document.document_id
+            || mutation_key != &document.physical_key
+            || !owner_ids.insert(document.document_id.clone())
+        {
+            return Err(Error::config(
+                "memory_write_transaction_evidence_source_ref_closure_invalid",
+                "evidence owner mutation metadata or logical identity is not exact",
+            ));
+        }
+
+        let owner_key = scoped_governed_evidence_document_key(
+            &batch.scope.memory_space_id,
+            &document.document_id,
+        )?;
+        expected_addresses.insert((GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(), owner_key));
+        let source_ref_key = governed_evidence_source_ref_from_document(&document)?.physical_key;
+        expected_addresses.insert((
+            GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+            source_ref_key,
+        ));
+        if matches!(mutation, StoreMutation::PutJson { .. }) {
+            if let Some(before_document) = evidence_owner_before_document_for_scope(
+                &document.physical_key,
+                &batch.scope.memory_space_id,
+                &batch.scope.subject_id,
+                &owner_ref,
+                preconditions,
+            )? {
+                let before_source_ref_key =
+                    governed_evidence_source_ref_from_document(&before_document)?.physical_key;
+                expected_addresses.insert((
+                    GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                    before_source_ref_key,
+                ));
+            }
+        }
+    }
+
+    if !owner_ids.is_empty() {
+        expected_addresses.insert((
+            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+            governed_evidence_source_claim_manifest_key(
+                &batch.scope.memory_space_id,
+                &batch.scope.subject_id,
+            )?,
+        ));
+    }
+
+    if actual_addresses == expected_addresses {
+        return Ok(());
+    }
+    let missing = expected_addresses
+        .difference(&actual_addresses)
+        .map(|(namespace, key)| format!("{namespace}/{key}"))
+        .collect::<Vec<_>>();
+    let extra = actual_addresses
+        .difference(&expected_addresses)
+        .map(|(namespace, key)| format!("{namespace}/{key}"))
+        .collect::<Vec<_>>();
+    Err(Error::config(
+        "memory_write_transaction_evidence_source_ref_closure_invalid",
+        format!(
+            "evidence mutation effect address closure drift: missing [{}], extra [{}]",
+            missing.join(","),
+            extra.join(",")
+        ),
+    ))
+}
+
+pub(super) fn evidence_owner_before_document_for_scope(
+    physical_key: &str,
+    memory_space_id: &str,
+    mounted_subject_id: &str,
+    owner_ref: &GovernedMemoryOwnerRef,
+    preconditions: &[StoreJsonPrecondition],
+) -> Result<Option<GovernedEvidenceDocument>> {
+    for precondition in preconditions {
+        let StoreJsonPrecondition::Exact {
+            namespace,
+            key,
+            value,
+        } = precondition
+        else {
+            continue;
+        };
+        if namespace != GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE || key != physical_key {
+            continue;
+        }
+        let document =
+            bm_core::compact_runtime::json::from_value::<GovernedEvidenceDocument>(value.clone())
+                .map_err(|error| {
+                Error::config(
+                    "memory_write_transaction_evidence_source_ref_closure_invalid",
+                    format!("invalid evidence owner precondition: {error}"),
+                )
+            })?;
+        validate_governed_evidence_document(&document).map_err(|error| {
+            Error::config(
+                "memory_write_transaction_evidence_source_ref_closure_invalid",
+                format!("invalid evidence owner precondition: {error:?}"),
+            )
+        })?;
+        let precondition_owner_ref = GovernedMemoryOwnerRef::new(
+            GovernedMemoryOwnerPlane::EvidenceDocument,
+            document.document_id.clone(),
+        );
+        if document.physical_key != *physical_key
+            || document.memory_space_id != memory_space_id
+            || document.mounted_subject_id != mounted_subject_id
+            || precondition_owner_ref != *owner_ref
+        {
+            return Err(Error::config(
+                "memory_write_transaction_evidence_source_ref_closure_invalid",
+                "evidence owner precondition does not match canonical typed owner scope",
+            ));
+        }
+        return Ok(Some(document));
+    }
+    Ok(None)
+}
+
+pub(super) fn evidence_owner_document_for_mutation(
+    mutation: &StoreMutation,
+    preconditions: &[StoreJsonPrecondition],
+) -> Result<GovernedEvidenceDocument> {
+    let value = match mutation {
+        StoreMutation::PutJson { value, .. } => value,
+        StoreMutation::DeleteJson { namespace, key, .. } => preconditions
+            .iter()
+            .find_map(|precondition| match precondition {
+                StoreJsonPrecondition::Exact {
+                    namespace: expected_namespace,
+                    key: expected_key,
+                    value,
+                } if expected_namespace == namespace && expected_key == key => Some(value),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                Error::config(
+                    "memory_write_transaction_evidence_source_ref_closure_invalid",
+                    "evidence owner delete requires an exact typed precondition",
+                )
+            })?,
+        _ => {
+            return Err(Error::config(
+                "memory_write_transaction_evidence_source_ref_closure_invalid",
+                "evidence owner closure requires a JSON mutation",
+            ));
+        }
+    };
+    bm_core::compact_runtime::json::from_value(value.clone()).map_err(|error| {
+        Error::config(
+            "memory_write_transaction_evidence_source_ref_closure_invalid",
+            format!("invalid evidence owner document: {error}"),
+        )
+    })
+}
+
+pub(super) fn validate_evidence_lifecycle_closure(batch: &StoreMutationBatch) -> Result<()> {
+    let owner_mutated = batch.mutations.iter().any(|mutation| {
+        matches!(
+            mutation,
+            StoreMutation::PutJson { namespace, .. }
+                | StoreMutation::DeleteJson { namespace, .. }
+                if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
+        )
+    });
+    if !owner_mutated {
+        return Ok(());
+    }
+
+    let lifecycle_events = batch
+        .mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            StoreMutation::AppendEvent { event } => Some(event),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [event] = lifecycle_events.as_slice() else {
+        return Err(Error::config(
+            "memory_write_transaction_evidence_lifecycle_closure_invalid",
+            "evidence owner mutation requires exactly one lifecycle AppendEvent",
+        ));
+    };
+
+    let expected_operation = RuntimeLifecycleOperation::Maintain.as_str();
+    let expected_effect = RuntimeLifecycleEffect::RunMaintenance.as_str();
+    let expected_trigger = RuntimeLifecycleTrigger::SdkCall.as_str();
+    let exact_binding = event.kind == MemoryStoreEventKind::RuntimeLifecycle
+        && event.kind_name == MemoryStoreEventKind::RuntimeLifecycle.as_str()
+        && event.plane == "runtime_lifecycle"
+        && event.record_key == expected_operation
+        && event.scope == StoreEventScope::system(expected_operation)
+        && event.payload.get("runtime_operation").map(String::as_str) == Some(expected_operation)
+        && event.payload.get("operation").map(String::as_str) == Some(batch.operation.as_str())
+        && event.payload.get("transaction_id").map(String::as_str)
+            == Some(batch.transaction_id.as_str())
+        && event.payload.get("effect").map(String::as_str) == Some(expected_effect)
+        && event.payload.get("trigger").map(String::as_str) == Some(expected_trigger)
+        && !event.event_id.trim().is_empty()
+        && !event.content_hash.trim().is_empty();
+    if exact_binding {
+        Ok(())
+    } else {
+        Err(Error::config(
+            "memory_write_transaction_evidence_lifecycle_closure_invalid",
+            "evidence owner lifecycle AppendEvent is not exactly bound to the transaction",
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GovernedTransactionPostImageLimits {
+    pub(crate) long_term_retention: Option<usize>,
+    pub(crate) runtime_skill_owners: Option<usize>,
+    pub(crate) agent_tool_experience:
+        Option<crate::store_internal::agent_tool_experience::AgentToolExperienceStoreBudget>,
+}
+
+pub(crate) fn validate_governed_transaction_post_image(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    graph_repair_authorized: bool,
+    limits: GovernedTransactionPostImageLimits,
+    operation_capacity: StoreCapacityBudget,
+) -> Result<()> {
+    if batch_mutates_namespace(batch, POST_TURN_GOVERNANCE_JOB_NAMESPACE)
+        || batch_mutates_namespace(batch, POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE)
+        || batch_mutates_namespace(batch, POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_NAMESPACE)
+        || batch_mutates_namespace(batch, POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_NAMESPACE)
+    {
+        validate_post_turn_governance_transaction_closure(&before.json, &after.json)?;
+    }
+    validate_confirmation_evidence_post_image(batch, before, after)?;
+    validate_long_term_factual_clock_post_image(batch, before, after)?;
+    validate_evidence_source_ref_post_image(
+        batch,
+        before,
+        after,
+        operation_capacity.kv_max_entries,
+    )?;
+    validate_long_term_version_root_post_image(batch, after, limits.long_term_retention)?;
+    validate_runtime_skill_owner_post_image(batch, before, after, limits.runtime_skill_owners)?;
+    crate::store_internal::perception::validate_perception_transaction_post_image(
+        batch, before, after,
+    )?;
+    crate::store_internal::agent_tool_experience::validate_agent_tool_experience_transaction_post_image(
+        batch,
+        before,
+        after,
+        limits.agent_tool_experience,
+    )?;
+    if batch_mutates_namespace(batch, PROCEDURAL_FEEDBACK_JOB_NAMESPACE)
+        || batch_mutates_namespace(
+            batch,
+            super::super::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE,
+        )
+        || batch_mutates_namespace(
+            batch,
+            super::super::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE,
+        )
+        || batch_mutates_namespace(
+            batch,
+            super::super::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
+        )
+        || batch_mutates_namespace(
+            batch,
+            super::super::schema::PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE,
+        )
+        || batch_mutates_namespace(batch, PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE)
+        || batch_mutates_namespace(batch, PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE)
+        || batch_mutates_namespace(batch, super::super::schema::RUNTIME_SKILL_RECORD_NAMESPACE)
+        || batch_mutates_namespace(
+            batch,
+            crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
+        )
+        || batch_mutates_namespace(
+            batch,
+            crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
+        )
+    {
+        crate::store_internal::procedural_feedback::validate_procedural_feedback_store_image(
+            after,
+            "procedural_feedback_store_post_image",
+        )?;
+    }
+    crate::store_internal::subject_soul::validate_subject_soul_transaction_post_image(
+        batch,
+        before,
+        after,
+        operation_capacity,
+    )?;
+    validate_facet_post_image(batch, before, after)?;
+    validate_graph_post_image(batch, before, after, graph_repair_authorized)?;
+    validate_control_post_image(batch, before, after)
+}
+
+pub(super) fn validate_confirmation_evidence_post_image(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+) -> Result<()> {
+    let material_namespace = crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
+    if !batch_mutates_namespace(batch, material_namespace) {
+        return Ok(());
+    }
+    let materials = batch_json_keys(batch, material_namespace)
+        .into_iter()
+        .map(|key| {
+            governed_image::<LongTermMemoryVersionMaterial>(material_namespace, &key, before, after)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let revisions = batch_json_keys(batch, LONG_TERM_CONTROL_REVISION_NAMESPACE)
+        .into_iter()
+        .map(|key| {
+            governed_image::<LongTermMemoryControlRevision>(
+                LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                &key,
+                before,
+                after,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for material in materials.iter().filter_map(|image| image.after.as_ref()) {
+        let Some(evidence) = material.governed_content.confirmation_evidence.as_ref() else {
+            continue;
+        };
+        let exact_correction = revisions
+            .iter()
+            .filter_map(|image| image.after.as_ref())
+            .filter(|revision| {
+                let correction = &evidence.correction;
+                revision.operation == bm_core::memory::LongTermControlOperation::Correct
+                    && revision.memory_space_id == correction.memory_space_id
+                    && revision.actor_subject_id.as_deref()
+                        == Some(correction.actor_subject_id.as_str())
+                    && revision.transition.predecessor == correction.predecessor
+                    && revision.transition.successor.as_ref() == Some(&correction.successor)
+                    && revision.created_at == evidence.confirmed_at
+                    && revision.revision_id == correction.control_revision_id
+                    && revision.successor_material_digest.as_deref()
+                        == Some(material.content_digest.as_str())
+            })
+            .count()
+            == 1;
+        let carried_by_non_correction_control = revisions
+            .iter()
+            .filter_map(|image| image.after.as_ref())
+            .any(|revision| {
+                let correction = &evidence.correction;
+                revision.operation != bm_core::memory::LongTermControlOperation::Correct
+                    && revision.transition.successor.as_ref()
+                        == Some(&material.owner_revision_ref())
+                    && revision.successor_material_digest.as_deref()
+                        == Some(material.content_digest.as_str())
+                    && correction.successor.owner_ref == revision.transition.predecessor.owner_ref
+                    && correction.successor.owner_revision
+                        <= revision.transition.predecessor.owner_revision
+            });
+        if !exact_correction && !carried_by_non_correction_control {
+            return Err(Error::config(
+                "memory_write_transaction_confirmation_evidence_invalid",
+                "confirmation evidence must be carried unchanged or bound to one same-batch Correct revision",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn batch_withdraws_transcript_sources(batch: &StoreMutationBatch) -> bool {
+    batch.mutations.iter().any(|mutation| {
+        matches!(mutation,
+        StoreMutation::PutJson { namespace, value, .. } if namespace == "conversation_transcript"
+            && bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value.clone()).is_ok_and(|record|
+                record.redaction_state != TranscriptRedactionState::RawAvailable))
+    })
+}
+
+pub(crate) fn long_term_source_dependency_addresses(
+    namespace: &str,
+    value: &serde_json::Value,
+) -> Result<Vec<(String, String)>> {
+    let mut reads = Vec::new();
+    match namespace {
+        "conversation_transcript" => {
+            let record: TranscriptTurnRecord = decode_transaction_dependency(value, "source")?;
+            if record.redaction_state != TranscriptRedactionState::RawAvailable {
+                reads.push((
+                    crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE.to_string(),
+                    long_term_version_scope_manifest_key(
+                        &record.key.memory_space_id,
+                        &record.key.memory_space_id,
+                    )?,
+                ));
+            }
+        }
+        namespace
+            if graph_facet_post_image::append_thick_long_term_source_dependencies(
+                namespace, value, &mut reads,
+            )? => {}
+        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE => {
+            let material: LongTermMemoryVersionMaterial =
+                decode_transaction_dependency(value, "long-term material")?;
+            for source in material.governed_content.transcript_sources {
+                let subject = source.subject_id.as_deref().ok_or_else(|| {
+                    Error::config("long_term_source_closure", "source lacks subject")
+                })?;
+                let key = ConversationKey::new(
+                    &source.memory_space_id,
+                    &source.channel_id,
+                    &source.conversation_id,
+                )?;
+                reads.push((
+                    "conversation_transcript".to_string(),
+                    transcript_turn_storage_key(&key, subject, &source.turn_id),
+                ));
+            }
+        }
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
+            let head: LongTermMemoryHeadManifest =
+                decode_transaction_dependency(value, "long-term head")?;
+            reads.push((
+                MEMORY_FACET_INDEX_NAMESPACE.to_string(),
+                scoped_memory_facet_owner_storage_key(
+                    &head.memory_space_id,
+                    &head.memory_space_id,
+                    &head.owner_ref,
+                )
+                .map_err(|error| Error::config("long_term_source_closure", error.to_string()))?,
+            ));
+            for retained in head.retained_revision_digests {
+                reads.push((
+                    crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
+                    long_term_version_material_key(
+                        &head.memory_space_id,
+                        &head.factual_owner_id,
+                        &head.owner_ref,
+                        retained.owner_revision,
+                    )?,
+                ));
+            }
+        }
+        crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE => {
+            let root: LongTermMemoryVersionScopeManifest =
+                decode_transaction_dependency(value, "long-term scope")?;
+            reads.push((
+                MEMORY_FACET_POSTING_NAMESPACE.to_string(),
+                memory_facet_manifest_key(&root.memory_space_id, &root.memory_space_id).map_err(
+                    |error| Error::config("long_term_source_closure", error.to_string()),
+                )?,
+            ));
+            reads.extend(root.head_bindings.into_iter().map(|binding| {
+                (
+                    crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
+                    binding.head_physical_key,
+                )
+            }));
+            reads.extend(root.transition_bindings.into_iter().map(|binding| {
+                (
+                    LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string(),
+                    binding.control_revision_physical_key,
+                )
+            }));
+        }
+        LONG_TERM_CONTROL_REVISION_NAMESPACE => {
+            let revision: LongTermMemoryControlRevision =
+                decode_transaction_dependency(value, "control revision")?;
+            reads.push((
+                crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
+                long_term_version_material_key(
+                    &revision.memory_space_id,
+                    &revision.factual_owner_id,
+                    &revision.transition.predecessor.owner_ref,
+                    revision.transition.predecessor.owner_revision,
+                )?,
+            ));
+            if let bm_core::memory::LongTermTransitionBasis::SourceGoverned {
+                authoritative_sources,
+            } = revision.basis
+            {
+                for source in authoritative_sources {
+                    let subject = source.subject_id.as_deref().ok_or_else(|| {
+                        Error::config("long_term_source_closure", "authority lacks subject")
+                    })?;
+                    let key = ConversationKey::new(
+                        &source.memory_space_id,
+                        &source.channel_id,
+                        &source.conversation_id,
+                    )?;
+                    reads.push((
+                        "conversation_transcript".to_string(),
+                        transcript_turn_storage_key(&key, subject, &source.turn_id),
+                    ));
+                }
+            }
+        }
+        CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE => {
+            let root: ControlPlaneScopeManifest =
+                decode_transaction_dependency(value, "control scope")?;
+            reads.extend(
+                root.entries
+                    .into_iter()
+                    .map(|entry| (entry.namespace, entry.key)),
+            );
+        }
+        _ => {}
+    }
+    Ok(reads)
+}
+
+pub(super) fn factual_source_from_image(
+    image: &BackendTransactionState,
+    source: &bm_core::memory::TranscriptEvidenceRef,
+) -> Result<TranscriptTurnRecord> {
+    let stage = "long_term_source_closure";
+    let subject = source
+        .subject_id
+        .as_deref()
+        .ok_or_else(|| Error::config(stage, "source lacks exact subject"))?;
+    let key = ConversationKey::new(
+        &source.memory_space_id,
+        &source.channel_id,
+        &source.conversation_id,
+    )?;
+    let record: TranscriptTurnRecord = image
+        .json
+        .get(&(
+            "conversation_transcript".to_string(),
+            transcript_turn_storage_key(&key, subject, &source.turn_id),
+        ))
+        .ok_or_else(|| Error::config(stage, "bound source is absent from transaction image"))
+        .and_then(|value| decode_transaction_dependency(value, "source record"))?;
+    if record.key != key || record.subject != subject || record.turn_id != source.turn_id {
+        return Err(Error::config(
+            stage,
+            "source identity does not match its physical address",
+        ));
+    }
+    Ok(record)
+}
+
+#[cfg_attr(feature = "target-esp", allow(dead_code))]
+pub(in super::super) fn project_long_term_evidence_from_image(
+    image: &BackendTransactionState,
+    material: &LongTermMemoryVersionMaterial,
+) -> Result<bm_core::memory::LongTermMemoryEntry> {
+    let mut entry = material.to_current_projection()?;
+    for source in entry.perception_sources.clone() {
+        let key = crate::store_internal::perception::perception_episode_storage_key(
+            &source.memory_space_id,
+            &source.subject_id,
+            &source.source,
+            &source.episode_id,
+        )?;
+        let address = (
+            crate::store_internal::perception::PERCEPTION_EPISODE_NAMESPACE.to_string(),
+            key.clone(),
+        );
+        let tombstone = (
+            crate::store_internal::perception::PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE.to_string(),
+            key,
+        );
+        let valid = !image.json.contains_key(&tombstone)
+            && image.json.get(&address).is_some_and(|value| {
+                crate::store_internal::perception::decode_episode_source_identity(value)
+                    .ok()
+                    .map(|(r, _, _)| r)
+                    .as_ref()
+                    == Some(&source)
+            });
+        if !valid {
+            entry = entry.redact_perception_derived();
+            break;
+        }
+    }
+    let mut available = BTreeSet::new();
+    for source in &entry.transcript_sources {
+        if source.is_available_in(&factual_source_from_image(image, source)?) {
+            available.insert(source.display_citation());
+        }
+    }
+    Ok(entry.project_transcript_evidence(|source| available.contains(&source.display_citation())))
+}
+
+pub(super) fn validate_long_term_factual_clock_post_image(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+) -> Result<()> {
+    let stage = "long_term_factual_clock";
+    let root_ns = crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
+    for mutation in &batch.mutations {
+        let StoreMutation::PutJson {
+            namespace,
+            key,
+            value,
+            ..
+        } = mutation
+        else {
+            continue;
+        };
+        if namespace == "conversation_transcript" {
+            let next: TranscriptTurnRecord =
+                decode_transaction_dependency(value, "transcript intake")?;
+            if let Some(old) = before.json.get(&(namespace.clone(), key.clone())) {
+                let old: TranscriptTurnRecord =
+                    decode_transaction_dependency(old, "transcript intake")?;
+                if old.factual_admission_revision != next.factual_admission_revision {
+                    return Err(Error::config(
+                        stage,
+                        "canonical source admission is immutable",
+                    ));
+                }
+            } else {
+                let root_key = long_term_version_scope_manifest_key(
+                    &next.key.memory_space_id,
+                    &next.key.memory_space_id,
+                )?;
+                let revision = before
+                    .json
+                    .get(&(root_ns.to_string(), root_key))
+                    .map(|value| {
+                        decode_transaction_dependency::<LongTermMemoryVersionScopeManifest>(
+                            value,
+                            "factual root",
+                        )
+                    })
+                    .transpose()?
+                    .map(|root| root.manifest_revision)
+                    .unwrap_or(0);
+                if revision != next.factual_admission_revision {
+                    return Err(Error::config(
+                        stage,
+                        "canonical intake differs from locked factual root",
+                    ));
+                }
+            }
+        }
+        if namespace == LONG_TERM_CONTROL_REVISION_NAMESPACE
+            && before.json.get(&(namespace.clone(), key.clone())) != Some(value)
+        {
+            let revision: LongTermMemoryControlRevision =
+                decode_transaction_dependency(value, "control revision")?;
+            if let bm_core::memory::LongTermTransitionBasis::SourceGoverned {
+                authoritative_sources,
+            } = &revision.basis
+            {
+                let predecessor = &revision.transition.predecessor;
+                let material_key = long_term_version_material_key(
+                    &revision.memory_space_id,
+                    &revision.factual_owner_id,
+                    &predecessor.owner_ref,
+                    predecessor.owner_revision,
+                )?;
+                let previous: LongTermMemoryVersionMaterial = before
+                    .json
+                    .get(&(
+                        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
+                        material_key,
+                    ))
+                    .ok_or_else(|| {
+                        Error::config(stage, "factual mutation has no exact predecessor")
+                    })
+                    .and_then(|value| decode_transaction_dependency(value, "predecessor"))?;
+                let mut admission: Option<u64> = None;
+                for source in authoritative_sources {
+                    let record = factual_source_from_image(after, source)?;
+                    if !source.is_available_in(&record) {
+                        return Err(Error::config(
+                            stage,
+                            "factual transition source has been withdrawn",
+                        ));
+                    }
+                    admission = Some(
+                        admission.map_or(record.factual_admission_revision, |prior| {
+                            prior.min(record.factual_admission_revision)
+                        }),
+                    );
+                }
+                let successor = revision
+                    .transition
+                    .successor
+                    .as_ref()
+                    .map(|reference| {
+                        let key = long_term_version_material_key(
+                            &revision.memory_space_id,
+                            &revision.factual_owner_id,
+                            &reference.owner_ref,
+                            reference.owner_revision,
+                        )?;
+                        after
+                            .json
+                            .get(&(
+                                crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE
+                                    .to_string(),
+                                key,
+                            ))
+                            .ok_or_else(|| {
+                                Error::config(stage, "factual transition successor is missing")
+                            })
+                            .and_then(|value| {
+                                decode_transaction_dependency::<LongTermMemoryVersionMaterial>(
+                                    value,
+                                    "successor",
+                                )
+                            })
+                    })
+                    .transpose()?;
+                let factual_change = successor.as_ref().is_none_or(|next| {
+                    next.governed_content.content != previous.governed_content.content
+                        || next.governed_content.kind != previous.governed_content.kind
+                        || next.governed_content.topic != previous.governed_content.topic
+                        || next.governed_content.provenance != previous.governed_content.provenance
+                        || next.governed_content.correction_evidence
+                            != previous.governed_content.correction_evidence
+                        || next.governed_content.confirmation_evidence
+                            != previous.governed_content.confirmation_evidence
+                });
+                if factual_change {
+                    bm_core::memory::validate_long_term_factual_admission(
+                        previous.governed_content.control_barrier_scope_revision,
+                        admission,
+                    )
+                    .map_err(|reason| {
+                        Error::config(stage, format!("factual transition rejected: {reason:?}"))
+                    })?;
+                }
+            }
+        }
+        if namespace == root_ns {
+            let next: LongTermMemoryVersionScopeManifest =
+                decode_transaction_dependency(value, "factual root")?;
+            let previous = before
+                .json
+                .get(&(namespace.clone(), key.clone()))
+                .map(|value| {
+                    decode_transaction_dependency::<LongTermMemoryVersionScopeManifest>(
+                        value,
+                        "factual root",
+                    )
+                })
+                .transpose()?
+                .map(|root| root.manifest_revision)
+                .unwrap_or(0);
+            if previous.checked_add(1) != Some(next.manifest_revision) {
+                return Err(Error::config(
+                    stage,
+                    "factual root must advance exactly once",
+                ));
+            }
+        }
+        if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE {
+            let next: LongTermMemoryVersionMaterial =
+                decode_transaction_dependency(value, "long-term material")?;
+            // Immutable retained material is never reinterpreted as a new effect.
+            if before.json.get(&(namespace.clone(), key.clone())) == Some(value) {
+                continue;
+            }
+            let root_key = long_term_version_scope_manifest_key(
+                &next.memory_space_id,
+                &next.factual_owner_id,
+            )?;
+            let root: LongTermMemoryVersionScopeManifest = after
+                .json
+                .get(&(root_ns.to_string(), root_key))
+                .ok_or_else(|| Error::config(stage, "material has no factual root"))
+                .and_then(|value| decode_transaction_dependency(value, "factual root"))?;
+            let control = batch
+                .mutations
+                .iter()
+                .filter_map(|mutation| match mutation {
+                    StoreMutation::PutJson {
+                        namespace, value, ..
+                    } if namespace == LONG_TERM_CONTROL_REVISION_NAMESPACE => {
+                        bm_core::compact_runtime::json::from_value::<LongTermMemoryControlRevision>(
+                            value.clone(),
+                        )
+                        .ok()
+                    }
+                    _ => None,
+                })
+                .find(|revision| {
+                    revision.transition.successor.as_ref() == Some(&next.owner_revision_ref())
+                });
+            let predecessor = control
+                .as_ref()
+                .map(|revision| &revision.transition.predecessor);
+            let previous_material = if let Some(reference) = predecessor {
+                let key = long_term_version_material_key(
+                    &next.memory_space_id,
+                    &next.factual_owner_id,
+                    &reference.owner_ref,
+                    reference.owner_revision,
+                )?;
+                before
+                    .json
+                    .get(&(namespace.clone(), key))
+                    .map(|value| {
+                        decode_transaction_dependency::<LongTermMemoryVersionMaterial>(
+                            value,
+                            "predecessor material",
+                        )
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
+            let expected = if control.as_ref().is_some_and(|revision| {
+                matches!(
+                    revision.operation,
+                    LongTermControlOperation::Correct | LongTermControlOperation::Supersede
+                )
+            }) {
+                Some(root.manifest_revision)
+            } else {
+                previous_material
+                    .as_ref()
+                    .and_then(|old| old.governed_content.control_barrier_scope_revision)
+            };
+            if next.governed_content.control_barrier_scope_revision != expected {
+                return Err(Error::config(
+                    stage,
+                    "control barrier differs from its exact transition",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_long_term_version_root_post_image(
+    batch: &StoreMutationBatch,
+    after: &BackendTransactionState,
+    governed_long_term_retention_limit: Option<usize>,
+) -> Result<()> {
+    let material_namespace = crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
+    let head_namespace = crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE;
+    let root_namespace = crate::store_internal::schema::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
+    if !batch_mutates_namespace(batch, material_namespace)
+        && !batch_mutates_namespace(batch, head_namespace)
+        && !batch_mutates_namespace(batch, root_namespace)
+        && !batch_mutates_namespace(batch, LONG_TERM_CONTROL_REVISION_NAMESPACE)
+    {
+        return Ok(());
+    }
+    let max_retained = governed_long_term_retention_limit
+        .filter(|limit| *limit > 0)
+        .ok_or_else(|| {
+            Error::config(
+                "memory_write_transaction_long_term_root_post_image_invalid",
+                "typed long-term mutations require a positive request-pinned retention limit",
+            )
+        })?;
+    let memory_space_id = batch.scope.memory_space_id.as_str();
+    let factual_owner_id = memory_space_id;
+    validate_long_term_version_scope_image(
+        after,
+        memory_space_id,
+        factual_owner_id,
+        max_retained,
+        "memory_write_transaction_long_term_root_post_image_invalid",
+    )
+}
+
+pub(super) fn validate_long_term_version_scope_image(
+    state: &BackendTransactionState,
+    memory_space_id: &str,
+    factual_owner_id: &str,
+    max_retained: usize,
+    stage: &'static str,
+) -> Result<()> {
+    let material_namespace = crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
+    let head_namespace = crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE;
+    let root_namespace = crate::store_internal::schema::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
+    let root_key = long_term_version_scope_manifest_key(memory_space_id, factual_owner_id)?;
+    let root_value = state
+        .json
+        .get(&(root_namespace.to_string(), root_key.clone()))
+        .ok_or_else(|| {
+            Error::config(
+                stage,
+                "typed long-term owners require their exact scope root",
+            )
+        })?;
+    let root = bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionScopeManifest>(
+        root_value.clone(),
+    )
+    .map_err(|error| {
+        Error::config(
+            stage,
+            format!("long-term scope root decode failed: {error}"),
+        )
+    })?;
+    if root.physical_key != root_key
+        || root.memory_space_id != memory_space_id
+        || root.factual_owner_id != factual_owner_id
+    {
+        return Err(Error::config(
+            stage,
+            "long-term root differs from the requested physical scope",
+        ));
+    }
+    let heads = state
+        .json
+        .iter()
+        .filter(|((namespace, _), _)| namespace == head_namespace)
+        .map(|(_, value)| {
+            bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(value.clone())
+                .map_err(|error| {
+                    Error::config(stage, format!("long-term head decode failed: {error}"))
+                })
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|head| {
+            head.memory_space_id == memory_space_id && head.factual_owner_id == factual_owner_id
+        })
+        .collect::<Vec<_>>();
+    let materials = state
+        .json
+        .iter()
+        .filter(|((namespace, _), _)| namespace == material_namespace)
+        .map(|(_, value)| {
+            bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionMaterial>(
+                value.clone(),
+            )
+            .map_err(|error| {
+                Error::config(stage, format!("long-term material decode failed: {error}"))
+            })
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|material| {
+            material.memory_space_id == memory_space_id
+                && material.factual_owner_id == factual_owner_id
+        })
+        .collect::<Vec<_>>();
+    if materials.iter().any(|material| {
+        material
+            .governed_content
+            .control_barrier_scope_revision
+            .is_some_and(|revision| revision == 0 || revision > root.manifest_revision)
+    }) {
+        return Err(Error::config(
+            stage,
+            "material control barrier exceeds its factual root",
+        ));
+    }
+    let scoped_control_revisions = state
+        .json
+        .iter()
+        .filter(|((namespace, _), _)| namespace == LONG_TERM_CONTROL_REVISION_NAMESPACE)
+        .map(|((_, physical_key), value)| {
+            let revision = bm_core::compact_runtime::json::from_value::<
+                LongTermMemoryControlRevision,
+            >(value.clone())
+            .map_err(|error| {
+                Error::config(
+                    stage,
+                    format!("long-term control revision decode failed: {error}"),
+                )
+            })?;
+            Ok((physical_key.clone(), revision))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|(_, revision)| {
+            revision.memory_space_id == memory_space_id
+                && revision.factual_owner_id == factual_owner_id
+        })
+        .collect::<Vec<_>>();
+    let purged_owner_refs = scoped_control_revisions
+        .iter()
+        .filter(|(_, revision)| {
+            matches!(
+                revision.transition.termination,
+                GovernedOwnerTermination::Deleted | GovernedOwnerTermination::Forgotten
+            )
+        })
+        .map(|(_, revision)| revision.transition.predecessor.owner_ref.clone())
+        .collect_btree_set();
+    let required_control_keys = scoped_control_revisions
+        .iter()
+        .filter(|(_, revision)| {
+            !purged_owner_refs.contains(&revision.transition.predecessor.owner_ref)
+        })
+        .map(|(physical_key, _)| physical_key.clone())
+        .collect_btree_set();
+    let root_control_keys = root
+        .transition_bindings
+        .iter()
+        .map(|binding| binding.control_revision_physical_key.clone())
+        .collect_btree_set();
+    if required_control_keys != root_control_keys {
+        return Err(Error::config(
+            stage,
+            "long-term version root and bind-required control revisions differ",
+        ));
+    }
+    let mut transitions = Vec::new();
+    for binding in &root.transition_bindings {
+        let value = state
+            .json
+            .get(&(
+                LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string(),
+                binding.control_revision_physical_key.clone(),
+            ))
+            .ok_or_else(|| {
+                Error::config(
+                    stage,
+                    "long-term transition binding is missing its control revision",
+                )
+            })?;
+        let revision = bm_core::compact_runtime::json::from_value::<LongTermMemoryControlRevision>(
+            value.clone(),
+        )
+        .map_err(|error| {
+            Error::config(
+                stage,
+                format!("long-term control revision decode failed: {error}"),
+            )
+        })?;
+        if revision.validate_contract().is_err()
+            || revision.transition.predecessor != binding.predecessor
+            || revision.content_digest != binding.control_revision_content_digest
+        {
+            return Err(Error::config(
+                stage,
+                "long-term transition control binding digest or predecessor drift",
+            ));
+        }
+        transitions.push(revision.transition);
+    }
+    let validation = root.validate_exact(
+        &heads,
+        &materials,
+        &transitions,
+        &root.transition_bindings,
+        max_retained,
+    );
+    if validation.accepted {
+        Ok(())
+    } else {
+        let rebuilt = LongTermMemoryVersionScopeManifest::build(
+            memory_space_id,
+            factual_owner_id,
+            root.manifest_revision,
+            &heads,
+            &materials,
+            &transitions,
+            &root.transition_bindings,
+            max_retained,
+        );
+        Err(Error::config(
+            stage,
+            format!(
+                "long-term root exact closure rejected: {:?}; observed=({},{},{},{}); rebuilt={:?}",
+                validation.failures,
+                root.head_count,
+                root.material_count,
+                root.transition_count,
+                root.closure_digest,
+                rebuilt.as_ref().map(|manifest| (
+                    manifest.head_count,
+                    manifest.material_count,
+                    manifest.transition_count,
+                    manifest.closure_digest.as_str(),
+                ))
+            ),
+        ))
+    }
+}
+
+pub(super) fn validate_long_term_version_store_image(
+    state: &BackendTransactionState,
+    max_retained: usize,
+    stage: &'static str,
+) -> Result<()> {
+    if max_retained == 0 {
+        return Err(Error::config(
+            stage,
+            "long-term footprint validation requires a positive pinned retention limit",
+        ));
+    }
+    let material_namespace = crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
+    let head_namespace = crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE;
+    let root_namespace = crate::store_internal::schema::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
+    let mut scopes = BTreeSet::new();
+    for ((namespace, _), value) in &state.json {
+        match namespace.as_str() {
+            namespace if namespace == material_namespace => {
+                let material = bm_core::compact_runtime::json::from_value::<
+                    LongTermMemoryVersionMaterial,
+                >(value.clone())
+                .map_err(|error| Error::config(stage, error.to_string()))?;
+                scopes.insert((material.memory_space_id, material.factual_owner_id));
+            }
+            namespace if namespace == head_namespace => {
+                let head =
+                    bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
+                        value.clone(),
+                    )
+                    .map_err(|error| Error::config(stage, error.to_string()))?;
+                scopes.insert((head.memory_space_id, head.factual_owner_id));
+            }
+            namespace if namespace == root_namespace => {
+                let root = bm_core::compact_runtime::json::from_value::<
+                    LongTermMemoryVersionScopeManifest,
+                >(value.clone())
+                .map_err(|error| Error::config(stage, error.to_string()))?;
+                scopes.insert((root.memory_space_id, root.factual_owner_id));
+            }
+            namespace if namespace == LONG_TERM_CONTROL_REVISION_NAMESPACE => {
+                let revision = bm_core::compact_runtime::json::from_value::<
+                    LongTermMemoryControlRevision,
+                >(value.clone())
+                .map_err(|error| Error::config(stage, error.to_string()))?;
+                if !matches!(
+                    revision.transition.termination,
+                    GovernedOwnerTermination::Deleted | GovernedOwnerTermination::Forgotten
+                ) {
+                    scopes.insert((revision.memory_space_id, revision.factual_owner_id));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (memory_space_id, factual_owner_id) in scopes {
+        validate_long_term_version_scope_image(
+            state,
+            &memory_space_id,
+            &factual_owner_id,
+            max_retained,
+            stage,
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_runtime_skill_owner_transitions(
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    changed: &BTreeSet<(String, String)>,
+) -> Result<()> {
+    for address in changed.iter().filter(|(namespace, _)| {
+        namespace == crate::store_internal::schema::RUNTIME_SKILL_RECORD_NAMESPACE
+    }) {
+        if let (Some(old), Some(new)) = (before.json.get(address), after.json.get(address)) {
+            if old == new {
+                continue;
+            }
+            let decode = |value: &serde_json::Value| {
+                bm_core::compact_runtime::json::from_value::<RuntimeSkillOwnerRecord>(value.clone())
+                    .map_err(|_| {
+                        Error::config(
+                            "memory_write_transaction_runtime_skill_post_image_invalid",
+                            "invalid runtime skill transition image",
+                        )
+                    })
+            };
+            decode(old)?.validate_successor(&decode(new)?)?;
+        }
+    }
+    Ok(())
+}

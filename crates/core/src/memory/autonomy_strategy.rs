@@ -284,6 +284,7 @@ pub fn run_autonomy_strategy_refresh(
     )
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_autonomy_strategy_refresh_with_state(
     http: &mut dyn LlmHttpClient,

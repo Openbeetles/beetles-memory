@@ -863,6 +863,7 @@ mod tests {
 
     #[test]
     fn shared_factual_plane_block_wraps_recalled_memory() {
+        let now = crate::util::current_unix_secs();
         let store = StubLongTermMemoryStore {
             entries: vec![LongTermMemoryEntry {
                 transcript_sources: Vec::new(),
@@ -886,10 +887,10 @@ mod tests {
                 supporting_citations: vec!["transcript:chat-1#message=1".to_string()],
                 canonical_entities: Vec::new(),
                 evidence_count: 1,
-                created_at: 1,
-                updated_at: 1,
-                observed_at: 1,
-                last_confirmed_at: Some(1),
+                created_at: now,
+                updated_at: now,
+                observed_at: now,
+                last_confirmed_at: Some(now),
                 source_revision: None,
                 owner_revision: 1,
                 last_used_at: 0,
@@ -910,8 +911,8 @@ mod tests {
         .unwrap();
 
         assert!(block.contains("## Shared Factual Plane"));
-        assert!(block.contains("Long-term memory"));
-        assert!(block.contains("primary_llm"));
+        assert!(block.contains("I remember:"));
+        assert!(block.contains("当前主模型是 OpenAI。"));
     }
 
     #[test]

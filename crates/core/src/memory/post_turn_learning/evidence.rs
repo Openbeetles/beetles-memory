@@ -1,6 +1,10 @@
 //! PFI2 canonical tool evidence. Authentication and registry membership belong
 //! to the SDK; this owner separates admissible content from execution metadata.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -209,7 +213,7 @@ impl AgentToolUsageFeedbackV3 {
             .execution_facts
             .iter()
             .map(|fact| &fact.call_id)
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         if calls.len() != self.execution_facts.len() {
             return Err(Rejection::NonCanonical);
         }
@@ -317,7 +321,9 @@ pub fn admit_agent_tool_feedback_for_turn(
             }
         }
         group.method_evidence = kept;
-        group.rejected_methods.sort_by_key(|item| item.input_index);
+        group
+            .rejected_methods
+            .compact_sort_by_key(|item| item.input_index);
     }
     Ok(admitted)
 }
@@ -326,7 +332,7 @@ fn method_owner_key(
     group: &AdmittedAgentToolEvidenceV1,
     method: &ToolMethodEvidenceV1,
 ) -> std::result::Result<Vec<u8>, ProceduralEvidenceRejection> {
-    serde_json::to_vec(&(
+    crate::compact_runtime::json::to_vec(&(
         &group.registry_ref.registry_id,
         &group.registry_ref.scope,
         &group.tool_id,
@@ -439,7 +445,7 @@ impl AdmittedAgentToolEvidenceV1 {
     }
 
     pub fn canonical_digest(&self) -> crate::Result<String> {
-        let encoded = serde_json::to_vec(self)
+        let encoded = crate::compact_runtime::json::to_vec(self)
             .map_err(|error| crate::Error::config("admitted_tool_evidence", error.to_string()))?;
         Ok(domain_digest("admitted_tool_evidence_v1", &[&encoded]))
     }

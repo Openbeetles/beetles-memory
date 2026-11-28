@@ -100,6 +100,8 @@ impl Error {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn nvs_stage(stage: &'static str) -> Self {
         Error::Nvs {
             source: None,
@@ -107,6 +109,8 @@ impl Error {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn nvs(
         stage: &'static str,
         source: impl std::error::Error + Send + Sync + 'static,
@@ -117,6 +121,8 @@ impl Error {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn storage_stage(stage: &'static str) -> Self {
         Error::Storage {
             source: None,
@@ -124,6 +130,8 @@ impl Error {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn storage(
         stage: &'static str,
         source: impl std::error::Error + Send + Sync + 'static,
@@ -134,9 +142,20 @@ impl Error {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn config(stage: &'static str, message: impl Into<String>) -> Self {
         Error::Config {
             message: message.into(),
+            stage,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn config_code(stage: &'static str, code: &'static str) -> Self {
+        Error::Config {
+            message: code.to_owned(),
             stage,
         }
     }
@@ -145,6 +164,8 @@ impl Error {
         Error::MalformedModelOutput { stage, reason_code }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn invalid_input(stage: &'static str, message: impl Into<String>) -> Self {
         Error::InvalidInput {
             message: message.into(),
@@ -152,6 +173,17 @@ impl Error {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    pub fn invalid_input_code(stage: &'static str, code: &'static str) -> Self {
+        Error::InvalidInput {
+            message: code.to_owned(),
+            stage,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
     pub fn not_found(stage: &'static str, message: impl Into<String>) -> Self {
         Error::NotFound {
             message: message.into(),
@@ -159,6 +191,8 @@ impl Error {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn conflict(stage: &'static str, message: impl Into<String>) -> Self {
         Error::Conflict {
             message: message.into(),
@@ -166,14 +200,29 @@ impl Error {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    pub fn conflict_code(stage: &'static str, code: &'static str) -> Self {
+        Error::Conflict {
+            message: code.to_owned(),
+            stage,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
     pub fn io(stage: &'static str, source: std::io::Error) -> Self {
         Error::Io { source, stage }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn esp(stage: &'static str, code: i32) -> Self {
         Error::Esp { code, stage }
     }
 
+    #[cold]
+    #[inline(never)]
     pub fn http(stage: &'static str, status_code: u16) -> Self {
         Error::Http { status_code, stage }
     }

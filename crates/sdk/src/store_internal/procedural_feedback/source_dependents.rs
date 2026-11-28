@@ -13,6 +13,10 @@ use crate::store_internal::transaction::BackendTransactionState;
 use crate::store_internal::{
     StoreCapacityBudget, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE as DOCUMENT,
 };
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
     long_term_version_head_key, long_term_version_material_key,
     long_term_version_scope_manifest_key, scoped_governed_evidence_document_key,
@@ -35,7 +39,7 @@ fn repair() -> Error {
     )
 }
 fn parse<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T> {
-    serde_json::from_value(value).map_err(|_| repair())
+    bm_core::compact_runtime::json::from_value(value).map_err(|_| repair())
 }
 
 pub(crate) fn source_address(space: &str, owner: &GovernedMemoryOwnerRef) -> Result<Address> {
@@ -373,7 +377,11 @@ impl ReadPlan<'_> {
         if let Some(value) = &value {
             self.bytes = self
                 .bytes
-                .checked_add(serde_json::to_vec(value).map_err(|_| repair())?.len())
+                .checked_add(
+                    bm_core::compact_runtime::json::to_vec(value)
+                        .map_err(|_| repair())?
+                        .len(),
+                )
                 .ok_or_else(repair)?;
             if self.bytes > self.capacity.snapshot_max_bytes {
                 return Err(crate::store_internal::store_budget_error(
@@ -577,7 +585,7 @@ pub(crate) fn append(
         }
     }
     for ((space, subject), mut changes) in affected {
-        changes.sort_by(|a, b| a.owner_ref.cmp(&b.owner_ref));
+        changes.compact_sort_by(|a, b| a.owner_ref.cmp(&b.owner_ref));
         let key = ProceduralSubjectScopeV1 {
             memory_space_id: space,
             mounted_subject_id: subject,
@@ -1326,7 +1334,7 @@ pub(crate) fn validate_transition(
         .chain(after.json.keys())
         .filter(|key| before.json.get(*key) != after.json.get(*key))
         .cloned()
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     if !changed.iter().any(|(ns, _)| relevant(ns)) {
         return Ok(BTreeSet::new());
     }
@@ -1485,7 +1493,7 @@ pub(crate) fn validate_transition(
     validate_image(&after.json, SourceValidationScope::Transaction(&changed))?;
     let mut fences = BTreeSet::new();
     for ((space, subject), mut changes) in affected {
-        changes.sort_by(|a, b| a.owner_ref.cmp(&b.owner_ref));
+        changes.compact_sort_by(|a, b| a.owner_ref.cmp(&b.owner_ref));
         let scope = ProceduralSubjectScopeV1 {
             memory_space_id: space,
             mounted_subject_id: subject,

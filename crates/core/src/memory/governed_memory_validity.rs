@@ -3,6 +3,10 @@
 //! These types are authority-neutral contracts. Durable ownership stays with the existing
 //! long-term, evidence, graph and runtime-skill owners.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -468,7 +472,7 @@ pub fn decide_governed_recall_eligibility(
     if reasons.contains(&GovernedRecallEligibilityReason::PrivacyBlocked) {
         reasons.retain(|reason| *reason != GovernedRecallEligibilityReason::Redacted);
     }
-    reasons.sort_by_key(|reason| reason.precedence());
+    reasons.compact_sort_by_key(|reason| reason.precedence());
     reasons.dedup();
     let eligibility = if reasons.is_empty() {
         if historical {
@@ -519,7 +523,7 @@ impl GovernedRecallEligibilityDecision {
         if self.reasons.len() > MAX_GOVERNED_ELIGIBILITY_REASONS {
             failures.push(GovernedContractFailure::EligibilityReasonLimitExceeded);
         }
-        let unique = self.reasons.iter().collect::<BTreeSet<_>>();
+        let unique = self.reasons.iter().collect_btree_set();
         if unique.len() != self.reasons.len() {
             failures.push(GovernedContractFailure::EligibilityReasonDuplicate);
         }
@@ -741,7 +745,7 @@ impl MemoryUpdateLineageReport {
             .iter()
             .copied()
             .map(lineage_failure_to_contract_failure)
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         let reportable = detected
             .iter()
             .copied()
@@ -755,7 +759,7 @@ impl MemoryUpdateLineageReport {
                         | GovernedContractFailure::LineageDepthExceeded
                 )
             })
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         if declared != reportable || self.complete != reportable.is_empty() {
             detected.insert(GovernedContractFailure::LineageFailureMismatch);
         }
@@ -778,7 +782,7 @@ pub fn build_memory_update_lineage_report(
     if detected.is_empty() {
         items = order_complete_lineage(items)?;
     } else {
-        items.sort_by(|left, right| left.owner_revision_ref.cmp(&right.owner_revision_ref));
+        items.compact_sort_by(|left, right| left.owner_revision_ref.cmp(&right.owner_revision_ref));
     }
     if detected.iter().any(|failure| {
         !matches!(
@@ -821,7 +825,7 @@ pub fn build_memory_update_lineage_report(
         max_lineage_depth,
     };
     let validation = report.validate_contract();
-    if validation.failures.iter().copied().collect::<BTreeSet<_>>() != detected {
+    if validation.failures.iter().copied().collect_btree_set() != detected {
         return Err(Error::config(
             "memory_update_lineage_report",
             "derived lineage report failed its canonical contract",
@@ -857,7 +861,7 @@ fn detect_memory_update_lineage_failures(
     let successors = items
         .iter()
         .map(|item| (item.owner_revision_ref.clone(), item.successor.clone()))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     for start in successors.keys() {
         let mut seen = BTreeSet::new();
         let mut cursor = Some(start.clone());
@@ -936,7 +940,7 @@ fn order_complete_lineage(
     let by_ref = items
         .into_iter()
         .map(|item| (item.owner_revision_ref.clone(), item))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     let mut cursor = by_ref
         .values()
         .find(|item| item.predecessor.is_none())
@@ -1337,7 +1341,7 @@ impl DynamicStateResolutionReport {
                 failures.push(GovernedContractFailure::DynamicStateDecisionMismatch);
             }
         }
-        failures.sort();
+        failures.compact_sort();
         failures.dedup();
         GovernedContractValidation::from_failures(failures)
     }
@@ -1488,7 +1492,7 @@ pub fn build_procedural_memory_delivery_report(
     } else {
         Vec::new()
     };
-    safe_evidence_refs.sort();
+    safe_evidence_refs.compact_sort();
     safe_evidence_refs.dedup();
     let report = ProceduralMemoryDeliveryReport {
         schema_version: GOVERNED_MEMORY_LIFECYCLE_SCHEMA_VERSION,
@@ -1536,7 +1540,7 @@ pub fn finalize_procedural_memory_delivery_report(
             report
                 .drop_reasons
                 .push(RuntimeSkillDeliveryDropReason::RenderBudgetExceeded);
-            report.drop_reasons.sort();
+            report.drop_reasons.compact_sort();
             report.drop_reasons.dedup();
             Ok(report)
         }

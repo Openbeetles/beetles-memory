@@ -1,6 +1,8 @@
 //! Board-level relationship governance portfolio.
 //! 板级关系治理账本：在关系事实层与主体调度/晋升层之间增加正式治理决策。
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::Result;
 use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
@@ -285,7 +287,7 @@ pub fn select_relationship_portfolio_targets(
             })
         })
         .collect::<Vec<_>>();
-    scored.sort_by(|left, right| {
+    scored.compact_sort_by(|left, right| {
         right
             .score
             .cmp(&left.score)
@@ -393,7 +395,7 @@ fn derive_relationship_portfolio(
                 || now_secs.saturating_sub(entry.last_active_at)
                     <= RELATIONSHIP_PORTFOLIO_STALE_WINDOW_SECS)
     });
-    entries.sort_by(|left, right| {
+    entries.compact_sort_by(|left, right| {
         right
             .priority_score
             .cmp(&left.priority_score)

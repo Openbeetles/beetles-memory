@@ -182,6 +182,7 @@ pub fn run_inner_life_refresh(
     )
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_inner_life_refresh_with_state(
     http: &mut dyn LlmHttpClient,

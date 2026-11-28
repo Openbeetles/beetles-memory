@@ -1,0 +1,908 @@
+#![allow(unused_imports)]
+use super::*;
+
+impl RecallReadView {
+    /// CAS the exact immutable source closure consumed by a governed mutation.
+    /// Values never leave the trusted Store/SDK boundary.
+    #[cfg_attr(feature = "target-esp", allow(dead_code))]
+    pub(crate) fn json_preconditions(&self) -> Vec<crate::StoreJsonPrecondition> {
+        self.json
+            .iter()
+            .map(|((namespace, key), value)| match value {
+                Some(value) => crate::StoreJsonPrecondition::Exact {
+                    namespace: namespace.clone(),
+                    key: key.clone(),
+                    value: value.clone(),
+                },
+                None => crate::StoreJsonPrecondition::Absent {
+                    namespace: namespace.clone(),
+                    key: key.clone(),
+                },
+            })
+            .collect()
+    }
+
+    pub(crate) fn agent_tool_experience_scope(
+        &self,
+        memory_space_id: &str,
+        owning_scope: &AgentToolExperienceOwningScopeV1,
+    ) -> Option<&MaterializedAgentToolExperienceScopeClosure> {
+        self.agent_tool_experience_scope_closures
+            .get(&(memory_space_id.to_string(), owning_scope.clone()))
+    }
+
+    #[cfg(feature = "nonproduction-replay-harness")]
+    pub(crate) fn retained_long_term_counterfactual_inputs(
+        &self,
+    ) -> Result<
+        Vec<(
+            LongTermMemoryVersionMaterial,
+            Option<LongTermMemoryControlRevision>,
+        )>,
+    > {
+        let mut materials =
+            BTreeMap::<GovernedOwnerRevisionRef, Box<LongTermMemoryVersionMaterial>>::new();
+        let mut controls =
+            BTreeMap::<GovernedOwnerRevisionRef, Box<LongTermMemoryControlRevision>>::new();
+        for closure in self.long_term_owner_closures.values() {
+            for material in closure
+                .owner_materials
+                .iter()
+                .chain(&closure.dependency_materials)
+            {
+                insert_exact(
+                    &mut materials,
+                    material.owner_revision_ref(),
+                    Box::new(material.clone()),
+                    "P8 retained material",
+                )?;
+            }
+            for control in &closure.control_revisions {
+                insert_exact(
+                    &mut controls,
+                    control.transition.predecessor.clone(),
+                    Box::new(control.clone()),
+                    "P8 retained control revision",
+                )?;
+            }
+        }
+        Ok(materials
+            .into_iter()
+            .map(|(revision_ref, material)| {
+                let control = controls.remove(&revision_ref).map(|value| *value);
+                (*material, control)
+            })
+            .collect())
+    }
+
+    #[allow(
+        dead_code,
+        reason = "typed RuntimeSkill read substrate consumed by the next production runtime step"
+    )]
+    pub(crate) fn runtime_skill_scope(
+        &self,
+        memory_space_id: &str,
+        owning_scope: &RuntimeSkillOwningScope,
+    ) -> Option<&MaterializedRuntimeSkillScopeClosure> {
+        self.runtime_skill_scope_closures
+            .get(&(memory_space_id.to_string(), owning_scope.clone()))
+    }
+
+    pub(crate) fn runtime_skill_premise_evidence(
+        &self,
+        evidence_ref: &GovernedOwnerRevisionRef,
+    ) -> Option<bool> {
+        self.runtime_skill_premise_evidence
+            .get(evidence_ref)
+            .copied()
+    }
+
+    pub(crate) fn runtime_skill_task_evidence_present(
+        &self,
+        source: PremiseTypedSource,
+        safe_ref: &str,
+        memory_space_id: &str,
+        channel_id: &str,
+        chat_id: &str,
+    ) -> Result<bool> {
+        if !matches!(
+            source,
+            PremiseTypedSource::TaskRun | PremiseTypedSource::TaskLearning
+        ) {
+            return Err(Error::config(
+                "recall_runtime_skill_task_evidence",
+                "unsupported task evidence source",
+            ));
+        }
+        Ok(self
+            .runtime_skill_task_evidence
+            .get(&(source, safe_ref.to_string()))
+            .is_some_and(|binding| {
+                binding
+                    == &(
+                        memory_space_id.to_string(),
+                        channel_id.to_string(),
+                        chat_id.to_string(),
+                    )
+            }))
+    }
+
+    pub(crate) fn current_long_term_projections(
+        &self,
+        max_retained_revisions_per_owner: usize,
+    ) -> Result<BTreeMap<GovernedMemoryOwnerRef, Box<LongTermCurrentRecallAuthority>>> {
+        self.long_term_owner_closures
+            .iter()
+            .map(|(owner_ref, closure)| {
+                let authority = build_long_term_current_recall_authority(
+                    &closure.scope_manifest,
+                    &closure.head,
+                    &closure.owner_materials,
+                    &closure.dependency_heads,
+                    &closure.dependency_materials,
+                    &closure.control_revisions,
+                    max_retained_revisions_per_owner,
+                )?;
+                Ok((owner_ref.clone(), Box::new(authority)))
+            })
+            .try_collect_btree_map()
+    }
+
+    pub(crate) fn json_value(&self, namespace: &str, key: &str) -> Option<&serde_json::Value> {
+        self.json
+            .get(&(namespace.to_string(), key.to_string()))
+            .and_then(Option::as_ref)
+    }
+
+    pub(crate) fn json<T: DeserializeOwned>(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<T>> {
+        self.json_value(namespace, key)
+            .cloned()
+            .map(|value| {
+                bm_core::compact_runtime::json::from_value(value).map_err(|error| {
+                    Error::config(
+                        "recall_read_view",
+                        format!("invalid typed JSON at {namespace}/{key}: {error}"),
+                    )
+                })
+            })
+            .transpose()
+    }
+
+    pub(crate) fn json_docs<T: DeserializeOwned>(&self, namespace: &str) -> Result<Vec<T>> {
+        self.json
+            .iter()
+            .filter_map(|((observed_namespace, _), value)| {
+                (observed_namespace == namespace)
+                    .then_some(value.as_ref())
+                    .flatten()
+            })
+            .cloned()
+            .map(|value| {
+                bm_core::compact_runtime::json::from_value(value)
+                    .map_err(|error| Error::config("recall_read_view", error.to_string()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn json_docs_by_keys(
+        &self,
+        namespace: &str,
+        keys: &[String],
+    ) -> Result<Vec<RecallReadJsonDoc>> {
+        let mut seen = BTreeSet::new();
+        Ok(keys
+            .iter()
+            .filter(|key| seen.insert((*key).clone()))
+            .filter_map(|key| {
+                self.json_value(namespace, key)
+                    .cloned()
+                    .map(|value| RecallReadJsonDoc {
+                        key: key.clone(),
+                        value,
+                    })
+            })
+            .collect())
+    }
+
+    pub(crate) fn blob(&self, namespace: &str, key: &str) -> Option<&[u8]> {
+        self.blobs
+            .get(&(namespace.to_string(), key.to_string()))
+            .and_then(Option::as_deref)
+    }
+
+    pub(super) fn current_long_term_entries(&self) -> Result<Vec<LongTermMemoryEntry>> {
+        self.long_term_owner_closures
+            .values()
+            .filter(|closure| closure.head.terminal_transition_ref.is_none())
+            .map(|closure| {
+                let materials = closure
+                    .owner_materials
+                    .iter()
+                    .chain(&closure.dependency_materials)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let transitions = closure
+                    .control_revisions
+                    .iter()
+                    .map(|revision| revision.transition.clone())
+                    .collect::<Vec<_>>();
+                select_long_term_version_current(
+                    &closure.head,
+                    &materials,
+                    &transitions,
+                    closure.owner_materials.len().max(1),
+                )?
+                .material
+                .to_current_projection()
+                .and_then(|entry| {
+                    crate::runtime::governed_indexes::project_long_term_evidence(self, &entry, &[])
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn reject_write<T>(&self) -> Result<T> {
+        Err(Error::config(
+            "recall_read_view",
+            "materialized recall view is immutable",
+        ))
+    }
+}
+
+#[cfg_attr(feature = "target-esp", allow(dead_code))]
+pub(super) fn insert_exact<K, V>(
+    values: &mut BTreeMap<K, V>,
+    key: K,
+    value: V,
+    kind: &'static str,
+) -> Result<()>
+where
+    K: Ord,
+    V: PartialEq,
+{
+    if values.get(&key).is_some_and(|existing| existing != &value) {
+        return Err(Error::config(
+            "governed_historical_recall",
+            format!("duplicate {kind} differs across the pinned closure"),
+        ));
+    }
+    values.entry(key).or_insert(value);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub(super) struct MaterializedSessionSummary {
+    pub(super) summary: String,
+    pub(super) message_count: usize,
+}
+
+impl SessionSummaryStore for RecallReadView {
+    fn get(&self, chat_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .json::<MaterializedSessionSummary>("session_summary", chat_id)?
+            .map(|record| record.summary))
+    }
+
+    fn set(&self, _chat_id: &str, _summary: &str) -> Result<()> {
+        self.reject_write()
+    }
+
+    fn get_with_count(&self, chat_id: &str) -> Result<Option<(String, usize)>> {
+        Ok(self
+            .json::<MaterializedSessionSummary>("session_summary", chat_id)?
+            .map(|record| (record.summary, record.message_count)))
+    }
+}
+
+impl SessionStore for RecallReadView {
+    fn append(&self, _chat_id: &str, _role: &str, _content: &str) -> Result<()> {
+        self.reject_write()
+    }
+
+    fn load_recent(&self, chat_id: &str, n: usize) -> Result<Vec<SessionMessage>> {
+        let mut messages = self
+            .json::<Vec<SessionMessage>>("session", chat_id)?
+            .unwrap_or_default();
+        if messages.len() > n {
+            messages = messages.split_off(messages.len() - n);
+        }
+        Ok(messages)
+    }
+
+    fn load_recent_records(&self, chat_id: &str, n: usize) -> Result<Vec<SessionMessageRecord>> {
+        Ok(self
+            .load_recent(chat_id, n)?
+            .into_iter()
+            .map(SessionMessageRecord::from)
+            .collect())
+    }
+
+    fn message_count(&self, chat_id: &str) -> Result<usize> {
+        Ok(self
+            .json::<Vec<SessionMessage>>("session", chat_id)?
+            .map_or(0, |messages| messages.len()))
+    }
+
+    fn clear(&self, _chat_id: &str) -> Result<()> {
+        self.reject_write()
+    }
+
+    fn list_chat_ids(&self) -> Result<Vec<String>> {
+        Ok(self
+            .json
+            .iter()
+            .filter_map(|((namespace, key), value)| {
+                (namespace == "session" && value.is_some()).then_some(key.clone())
+            })
+            .collect())
+    }
+}
+
+impl MemoryStore for RecallReadView {
+    fn get_memory(&self) -> Result<String> {
+        Ok(self
+            .blob("memory", "MEMORY.md")
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default())
+    }
+
+    fn set_memory(&self, _content: &str) -> Result<()> {
+        self.reject_write()
+    }
+
+    fn list_daily_note_names(&self, recent_n: usize) -> Result<Vec<String>> {
+        let mut names = self
+            .blobs
+            .iter()
+            .filter_map(|((namespace, key), value)| {
+                (namespace == "daily" && value.is_some()).then_some(key.clone())
+            })
+            .collect::<Vec<_>>();
+        names.compact_sort_by(|left, right| right.cmp(left));
+        names.truncate(recent_n);
+        Ok(names)
+    }
+
+    fn get_daily_note(&self, name: &str) -> Result<String> {
+        Ok(self
+            .blob("daily", name)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default())
+    }
+
+    fn write_daily_note(&self, _name: &str, _content: &str) -> Result<()> {
+        self.reject_write()
+    }
+}
+
+impl ActiveWorkStore for RecallReadView {
+    fn get(&self, chat_id: &str) -> Result<Option<ActiveWorkRecord>> {
+        self.json("active_work", chat_id)
+    }
+
+    fn set(&self, _chat_id: &str, _record: &ActiveWorkRecord) -> Result<()> {
+        self.reject_write()
+    }
+}
+
+impl TurnLedgerStore for RecallReadView {
+    fn get(&self, chat_id: &str) -> Result<Option<TurnLedger>> {
+        self.json("turn_ledger", chat_id)
+    }
+
+    fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
+        self.reject_write()
+    }
+
+    fn clear(&self, _chat_id: &str) -> Result<()> {
+        self.reject_write()
+    }
+}
+
+impl SkillStorage for RecallReadView {
+    fn list_names(&self) -> Result<Vec<String>> {
+        Ok(self
+            .blobs
+            .iter()
+            .filter_map(|((namespace, key), value)| {
+                (namespace == "skills" && value.is_some()).then_some(key.clone())
+            })
+            .collect())
+    }
+
+    fn read(&self, name: &str) -> Result<Vec<u8>> {
+        self.blob("skills", name)
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| Error::config("recall_read_view", "runtime skill is not materialized"))
+    }
+
+    fn write(&self, _name: &str, _content: &[u8]) -> Result<()> {
+        self.reject_write()
+    }
+
+    fn remove(&self, _name: &str) -> Result<()> {
+        self.reject_write()
+    }
+}
+
+impl ContinuityCapsuleStore for RecallReadView {
+    fn upsert_many(
+        &self,
+        _drafts: &[ContinuityCapsuleDraft],
+        _now_secs: u64,
+    ) -> Result<ContinuityCapsuleWriteOutcome> {
+        self.reject_write()
+    }
+
+    fn get(&self, capsule_id: &str) -> Result<Option<ContinuityCapsule>> {
+        self.json("continuity_capsule", capsule_id)
+    }
+
+    fn list(&self, limit: usize) -> Result<Vec<ContinuityCapsule>> {
+        let mut values = self.json_docs::<ContinuityCapsule>("continuity_capsule")?;
+        values.compact_sort_by_key(|capsule| Reverse(capsule.updated_at));
+        values.truncate(limit);
+        Ok(values)
+    }
+
+    fn count(&self) -> Result<usize> {
+        Ok(self
+            .json_docs::<ContinuityCapsule>("continuity_capsule")?
+            .len())
+    }
+
+    fn list_for_scope(
+        &self,
+        scope_kind: ContinuityCapsuleScopeKind,
+        scope_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ContinuityCapsule>> {
+        let mut values = ContinuityCapsuleStore::list(self, usize::MAX)?;
+        values.retain(|capsule| capsule.scope_kind == scope_kind && capsule.scope_id == scope_id);
+        values.truncate(limit.max(1));
+        Ok(values)
+    }
+}
+
+impl TaskRunStore for RecallReadView {
+    fn get(&self, run_id: &str) -> Result<Option<TaskRunRecord>> {
+        self.json("task_run", run_id)
+    }
+
+    fn upsert(&self, _record: &TaskRunRecord) -> Result<()> {
+        self.reject_write()
+    }
+
+    fn list_recent(&self, limit: usize) -> Result<Vec<TaskRunRecord>> {
+        let mut values = self.json_docs::<TaskRunRecord>("task_run")?;
+        values.compact_sort_by_key(|record| Reverse(record.run.updated_at));
+        values.truncate(limit);
+        Ok(values)
+    }
+
+    fn list_active_for_chat(
+        &self,
+        channel: &str,
+        chat_id: &str,
+        limit: usize,
+    ) -> Result<Vec<TaskRunRecord>> {
+        let mut values = TaskRunStore::list_recent(self, usize::MAX)?;
+        values.retain(|record| {
+            record.run.source_channel == channel
+                && record.run.source_chat_id == chat_id
+                && record.run.status.is_active()
+        });
+        values.truncate(limit);
+        Ok(values)
+    }
+}
+
+impl TaskLearningStore for RecallReadView {
+    fn get(&self, learning_id: &str) -> Result<Option<TaskLearningRecord>> {
+        self.json("task_learning", learning_id)
+    }
+
+    fn upsert(&self, _record: &TaskLearningRecord) -> Result<()> {
+        self.reject_write()
+    }
+
+    fn list_recent(&self, limit: usize) -> Result<Vec<TaskLearningRecord>> {
+        let mut values = self.json_docs::<TaskLearningRecord>("task_learning")?;
+        values.compact_sort_by_key(|record| Reverse(record.observed_at));
+        values.truncate(limit);
+        Ok(values)
+    }
+
+    fn list_for_chat(
+        &self,
+        channel: &str,
+        chat_id: &str,
+        limit: usize,
+    ) -> Result<Vec<TaskLearningRecord>> {
+        let mut values = TaskLearningStore::list_recent(self, usize::MAX)?;
+        values
+            .retain(|record| record.source_channel == channel && record.source_chat_id == chat_id);
+        values.truncate(limit);
+        Ok(values)
+    }
+
+    fn list_for_run(&self, run_id: &str, limit: usize) -> Result<Vec<TaskLearningRecord>> {
+        let mut values = TaskLearningStore::list_recent(self, usize::MAX)?;
+        values.retain(|record| record.run_id == run_id);
+        values.truncate(limit);
+        Ok(values)
+    }
+}
+
+impl LongTermMemoryReadStore for RecallReadView {
+    fn recall(
+        &self,
+        query: &str,
+        source_chat_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<LongTermMemoryEntry>> {
+        let mut entries = LongTermMemoryReadStore::list(self, usize::MAX)?;
+        let query = query.trim().to_lowercase();
+        if !query.is_empty() {
+            entries.retain(|entry| {
+                entry.topic.to_lowercase().contains(&query)
+                    || entry.content.to_lowercase().contains(&query)
+                    || entry
+                        .keywords
+                        .iter()
+                        .any(|keyword| keyword.to_lowercase().contains(&query))
+            });
+        }
+        entries.compact_sort_by(|left, right| {
+            let left_scope = usize::from(left.source_chat_id.as_deref() == source_chat_id);
+            let right_scope = usize::from(right.source_chat_id.as_deref() == source_chat_id);
+            right_scope
+                .cmp(&left_scope)
+                .then_with(|| right.updated_at.cmp(&left.updated_at))
+        });
+        entries.truncate(limit);
+        Ok(entries)
+    }
+
+    fn get(&self, id: &str) -> Result<Option<LongTermMemoryEntry>> {
+        Ok(self
+            .current_long_term_entries()?
+            .into_iter()
+            .find(|entry| entry.id == id))
+    }
+
+    fn query(&self, query: &LongTermMemoryQuery) -> Result<Vec<LongTermMemoryEntry>> {
+        Ok(query.filter_sort_entries(
+            LongTermMemoryReadStore::list(self, usize::MAX)?,
+            bm_core::util::current_unix_secs(),
+        ))
+    }
+
+    fn list(&self, limit: usize) -> Result<Vec<LongTermMemoryEntry>> {
+        let mut entries = self.current_long_term_entries()?;
+        entries.compact_sort_by_key(|entry| Reverse(entry.updated_at));
+        entries.truncate(limit);
+        Ok(entries)
+    }
+
+    fn count(&self) -> Result<usize> {
+        Ok(self.current_long_term_entries()?.len())
+    }
+}
+
+impl ConversationTranscriptStore for RecallReadView {
+    fn append_canonical_turn_intent(
+        &self,
+        _intent: &bm_core::memory::CanonicalTurnAppendIntent,
+    ) -> Result<TranscriptCommitReport> {
+        self.reject_write()
+    }
+
+    fn append_turn_intent(
+        &self,
+        _intent: &TranscriptAppendIntent,
+    ) -> Result<TranscriptCommitReport> {
+        self.reject_write()
+    }
+
+    fn remember_conversation_alias(&self, _alias: &TranscriptConversationAlias) -> Result<()> {
+        self.reject_write()
+    }
+
+    fn resolve_conversation_alias(
+        &self,
+        memory_space_id: &str,
+        mounted_subject_id: &str,
+        channel_id: &str,
+        chat_id: &str,
+    ) -> Result<Option<String>> {
+        let key = TranscriptConversationAlias::storage_key_for(
+            memory_space_id,
+            mounted_subject_id,
+            channel_id,
+            chat_id,
+        );
+        Ok(self
+            .json::<TranscriptConversationAlias>("conversation_transcript_alias", &key)?
+            .map(|alias| alias.conversation_id))
+    }
+
+    fn get_turn(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<TranscriptTurnRecord>> {
+        Ok(self
+            .list_turns(key, mounted_subject_id, usize::MAX)?
+            .into_iter()
+            .find(|record| record.turn_id == turn_id))
+    }
+
+    fn list_turns(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+        limit: usize,
+    ) -> Result<Vec<TranscriptTurnRecord>> {
+        let physical_key = ConversationRecallManifest::build(
+            1,
+            &key.memory_space_id,
+            mounted_subject_id,
+            &key.channel_id,
+            &key.conversation_id,
+            0,
+            0,
+        )?
+        .physical_key;
+        let Some(head) = self.json::<ConversationRecallManifest>(
+            ConversationRecallManifest::NAMESPACE,
+            &physical_key,
+        )?
+        else {
+            return Ok(Vec::new());
+        };
+        head.validate()?;
+        let requested = if limit == 0 {
+            head.turn_count
+        } else {
+            u64::try_from(limit)
+                .unwrap_or(u64::MAX)
+                .min(head.turn_count)
+        };
+        if requested == 0 {
+            return Ok(Vec::new());
+        }
+        let first_sequence = head
+            .last_sequence
+            .saturating_sub(requested)
+            .saturating_add(1);
+        let page_size = u64::try_from(CONVERSATION_TRANSCRIPT_PAGE_SIZE).unwrap_or(u64::MAX);
+        let first_page = first_sequence.saturating_sub(1) / page_size;
+        let mut records = Vec::new();
+        for page_id in first_page..head.page_count {
+            let page_id_string = format!("{page_id:020}");
+            let page_key = ConversationTranscriptPageIndex::build(
+                1,
+                &key.memory_space_id,
+                mounted_subject_id,
+                &key.channel_id,
+                &key.conversation_id,
+                &page_id_string,
+                std::iter::empty(),
+            )?
+            .physical_key;
+            let page = self
+                .json::<ConversationTranscriptPageIndex>(
+                    ConversationTranscriptPageIndex::NAMESPACE,
+                    &page_key,
+                )?
+                .ok_or_else(|| {
+                    Error::config(
+                        "recall_read_view",
+                        "conversation head references a missing transcript page",
+                    )
+                })?;
+            page.validate()?;
+            for entry in page.entries {
+                let record = self
+                    .json::<TranscriptTurnRecord>(&entry.namespace, &entry.key)?
+                    .ok_or_else(|| {
+                        Error::config(
+                            "recall_read_view",
+                            "transcript page references a missing turn",
+                        )
+                    })?;
+                if record.key != *key || record.subject != mounted_subject_id {
+                    return Err(Error::config(
+                        "recall_read_view",
+                        "conversation transcript owner differs from requested subject",
+                    ));
+                }
+                if record.sequence >= first_sequence {
+                    records.push(record);
+                }
+            }
+        }
+        records.compact_sort_by_key(|record| record.sequence);
+        Ok(records)
+    }
+
+    fn list_conversation_catalog(
+        &self,
+        _mounted_subject_id: &str,
+        _query: &TranscriptCatalogQuery,
+    ) -> Result<ConversationCatalogCandidatePage> {
+        Err(Error::config(
+            "recall_read_view",
+            "catalog candidates require the Store query-index read owner",
+        ))
+    }
+
+    fn query_transcript_timeline(
+        &self,
+        _mounted_subject_id: &str,
+        _query: &TranscriptTimelineQuery,
+    ) -> Result<TranscriptTimelineCandidatePage> {
+        Err(Error::config(
+            "recall_read_view",
+            "timeline candidates require the Store query-index read owner",
+        ))
+    }
+
+    fn search_transcript(
+        &self,
+        _mounted_subject_id: &str,
+        _query: &TranscriptSearchQuery,
+    ) -> Result<TranscriptSearchCandidatePage> {
+        Err(Error::config(
+            "recall_read_view",
+            "search candidates require the Store query-index read owner",
+        ))
+    }
+
+    fn query_transcript_activity(
+        &self,
+        _mounted_subject_id: &str,
+        _query: &TranscriptActivityQuery,
+    ) -> Result<TranscriptActivityCandidateReport> {
+        Err(Error::config(
+            "recall_read_view",
+            "activity candidates require the Store query-index read owner",
+        ))
+    }
+
+    fn turn_count(&self, key: &ConversationKey, mounted_subject_id: &str) -> Result<usize> {
+        Ok(self.list_turns(key, mounted_subject_id, usize::MAX)?.len())
+    }
+
+    fn list_turns_page(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<TranscriptTurnPage> {
+        let records = self.list_turns(key, mounted_subject_id, usize::MAX)?;
+        let start = cursor
+            .map(|cursor| {
+                cursor.parse::<usize>().map_err(|_| {
+                    Error::config("recall_read_view", "bounded transcript cursor is invalid")
+                })
+            })
+            .transpose()?
+            .unwrap_or(0);
+        let end = start.saturating_add(limit.max(1)).min(records.len());
+        Ok(TranscriptTurnPage {
+            key: key.clone(),
+            turns: records[start..end].to_vec(),
+            next_cursor: (end < records.len()).then(|| end.to_string()),
+            has_more: end < records.len(),
+        })
+    }
+
+    fn upsert_transcript_attrs(
+        &self,
+        _key: &ConversationKey,
+        _mounted_subject_id: &str,
+        _attrs: &[TranscriptAttrEnvelope],
+    ) -> Result<TranscriptAttrWriteReport> {
+        self.reject_write()
+    }
+
+    fn list_transcript_attrs(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+        turn_id: Option<&str>,
+    ) -> Result<Vec<TranscriptAttrEnvelope>> {
+        let mut attrs = self.json_docs::<TranscriptAttrEnvelope>("conversation_transcript_attr")?;
+        attrs.retain(|attr| {
+            attr.target.key == *key && turn_id.is_none_or(|turn_id| attr.target.turn_id == turn_id)
+        });
+        for attr in &attrs {
+            let turn = self
+                .get_turn(key, mounted_subject_id, &attr.target.turn_id)?
+                .ok_or_else(|| {
+                    Error::config(
+                        "recall_read_view",
+                        "transcript attr target owner is missing",
+                    )
+                })?;
+            attr.validate_for_record(&turn)?;
+        }
+        attrs.compact_sort_by(|left, right| left.attr_id.cmp(&right.attr_id));
+        Ok(attrs)
+    }
+
+    fn append_derived_memory_ref(
+        &self,
+        _key: &ConversationKey,
+        _derived: &DerivedMemoryRef,
+    ) -> Result<()> {
+        self.reject_write()
+    }
+
+    fn list_derived_memory_refs(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+        turn_id: Option<&str>,
+    ) -> Result<Vec<DerivedMemoryRef>> {
+        let mut refs = self.json_docs::<DerivedMemoryRef>("conversation_transcript_derived_ref")?;
+        refs.retain(|derived| {
+            derived.source.memory_space_id == key.memory_space_id
+                && derived.source.channel_id == key.channel_id
+                && derived.source.conversation_id == key.conversation_id
+                && turn_id.is_none_or(|turn_id| derived.source.turn_id == turn_id)
+        });
+        for derived in &refs {
+            let owner = derived
+                .subject_id
+                .as_deref()
+                .or(derived.source.subject_id.as_deref());
+            if owner != Some(mounted_subject_id)
+                || derived
+                    .subject_id
+                    .as_deref()
+                    .zip(derived.source.subject_id.as_deref())
+                    .is_some_and(|(owner, source_owner)| owner != source_owner)
+            {
+                return Err(Error::config(
+                    "recall_read_view",
+                    "transcript derived owner differs from requested subject",
+                ));
+            }
+        }
+        Ok(refs)
+    }
+
+    fn apply_lifecycle_request(
+        &self,
+        _mounted_subject_id: &str,
+        _request: &TranscriptLifecycleRequest,
+    ) -> Result<TranscriptLifecycleReport> {
+        self.reject_write()
+    }
+
+    fn redacted_replay(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+        limit: usize,
+        view: TranscriptReplayView,
+    ) -> Result<RedactedTranscriptSlice> {
+        let records = self.list_turns(key, mounted_subject_id, limit)?;
+        let attrs = self.list_transcript_attrs(key, mounted_subject_id, None)?;
+        Ok(RedactedTranscriptSlice::from_records_with_attrs(
+            key.clone(),
+            view,
+            &records,
+            &attrs,
+        ))
+    }
+}

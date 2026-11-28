@@ -1,4 +1,6 @@
 use super::*;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 
 fn material() -> MethodLearningMaterialV1 {
     MethodLearningMaterialV1 {
@@ -669,7 +671,7 @@ fn body_with_usage(
         .iter()
         .map(|item| item.reference().unwrap())
         .collect();
-    usage_contributions.sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+    usage_contributions.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
     assert!(body.validate_contract());
     body
 }

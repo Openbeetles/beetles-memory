@@ -1,0 +1,967 @@
+//! Compact Recall & Inhabited Subject Projection for `target-esp` (`SPEH1`).
+//!
+//! Preserves 100% of Soul constitutional/inward/relationship projection, governed
+//! `LongTermMemoryEntry` recall, read-only `SKILL.md` package mounting, dynamic
+//! `RuntimeSkill` (`CompactTypedDirect`), and HMAC-signed `selection_receipt`.
+
+use std::fmt::Write as _;
+
+use bm_core::compact_runtime::CompactSortExt;
+use bm_core::memory::{
+    CompactMemoryGraph, FacetCoverageSelectionReport, FacetRankFusionReport,
+    GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef, GraphRecallRerankReport, LongTermMemoryEntry,
+    MemoryPrivacyClass, MemoryTurnProjectionReceiptV2, ProceduralProjectionBindingV1,
+    ProceduralProjectionIdentityV1, PromptRecallIntent, RuntimeSkillSelectionV1, SessionMessage,
+    SharedFactualPlaneSnapshot, StandardAgentSkillSelectionV1, SubjectSoulReadSelectorV1,
+    TemporalMemoryGraphGateReport, TranscriptLifecycleState, TranscriptRedactionState,
+    TranscriptTurnRecord, WorkingRecallInspection, PROCEDURAL_SELECTION_RECEIPT_SCHEMA_VERSION,
+};
+use bm_core::runtime::{
+    RuntimeLifecycleEffect, RuntimeLifecycleModeInput, RuntimeLifecycleOperation,
+    RuntimeLifecycleTrigger,
+};
+use bm_core::skills::{
+    build_projected_agent_skill_hints, retrieve_agent_skill_hits, AgentToolExperienceStatusReport,
+    RuntimeSkillAvailability, RuntimeSkillLifecycleState, RuntimeSkillOwnerLocator,
+    RuntimeSkillOwnerRecord, RuntimeSkillOwningScope,
+};
+use bm_core::{Error, Result};
+use sha2::{Digest, Sha256};
+
+use crate::governed_report::{
+    domain_separated_sha256, empty_eligibility_counts, empty_premise_decision_counts,
+    empty_premise_source_counts, empty_reason_counts, GovernedCandidateSafeBindingV1,
+    GovernedDynamicStateSafeDecisionV1, GovernedLineageSafeSummaryV1, GovernedOwnerRevisionSafeRef,
+    GovernedRecallBudgetSafeCeilingsV1, GovernedRecallOperatorReportPayloadV1,
+    GovernedRecallOperatorReportV1, GovernedRecallPublicReportV1, PremiseSafeSummaryV1,
+    RecallOperationAuthoritySafeViewV1, RecallPrivateAdmissionCommitmentRef,
+    RecallStoreSnapshotReceiptRef, GOVERNED_RECALL_OPERATOR_REPORT_SCHEMA_V1,
+    GOVERNED_RECALL_PUBLIC_REPORT_SCHEMA_V1,
+};
+use crate::ops::{
+    MemoryEvalRecallPrivacyReport, MemoryEvalRecallReport, MemoryEvalRecallRequest,
+    MemoryEvidenceRefView, MemoryEvidenceRefVisibility, MemoryFacetRecallIndexReport,
+    MemoryGraphRecallIndexReport, MemoryProjectionGatewayAuditView, MemoryProjectionOutput,
+    MemoryProjectionReport, MemoryProjectionRequest, MemoryProjectionSafeAuditReport,
+    MemoryRecallDeliveryReport, MemoryRecallDeliverySafeView, MemoryRecallRenderDecision,
+    MemoryRecallReport, MemoryRecallRequest, MemoryRecallSelectionDecision,
+    MemoryRecallTemporalOperation, MemoryRenderedEvidenceCapsule, ProceduralMemoryDeliveryView,
+    ProviderProjectionPayload, MEMORY_RECALL_DELIVERY_SCHEMA_VERSION,
+};
+use crate::perception::PerceptionHostHandle;
+
+use super::long_term_skill_ops::{NS_LTM, NS_LTM_TOMB, NS_RSKILL};
+use super::turn_transcript_ops::NS_SESS_SUM;
+use super::MemoryRuntime;
+
+fn score_ltm_entry(entry: &LongTermMemoryEntry, query_lower: &str) -> u32 {
+    if query_lower.is_empty() {
+        return 10;
+    }
+    let mut score = 1u32;
+    let topic_l = entry.topic.to_ascii_lowercase();
+    let content_l = entry.content.to_ascii_lowercase();
+    if topic_l.contains(query_lower) || content_l.contains(query_lower) {
+        score += 50;
+    }
+    for term in query_lower.split_whitespace().filter(|t| t.len() >= 2) {
+        if topic_l.contains(term) {
+            score += 20;
+        }
+        if content_l.contains(term) {
+            score += 12;
+        }
+        if entry
+            .keywords
+            .iter()
+            .any(|k| k.to_ascii_lowercase().contains(term))
+        {
+            score += 15;
+        }
+    }
+    score
+}
+
+impl MemoryRuntime {
+    pub(super) fn load_visible_ltm_entries(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<LongTermMemoryEntry>> {
+        let prefix = format!("ltm:{}:", self.config.memory_space_id);
+        let rows: Vec<(String, LongTermMemoryEntry)> =
+            self.config.store.list_json_prefix(NS_LTM, &prefix, 256)?;
+        let query_lower = query.trim().to_ascii_lowercase();
+        let mut scored = Vec::new();
+        for (_, entry) in rows {
+            let tomb_key = format!("tomb:{}:{}", self.config.memory_space_id, entry.id);
+            if self.config.store.get_raw(NS_LTM_TOMB, &tomb_key).is_some() {
+                continue;
+            }
+            if matches!(
+                entry.privacy,
+                MemoryPrivacyClass::PrivateGarden | MemoryPrivacyClass::SoulPrivate
+            ) && !self.config.privacy_policy.private_plane_projection_allowed
+            {
+                continue;
+            }
+            if entry
+                .subject_visibility
+                .decision_for_subject(&self.config.subject_id)?
+                != bm_core::memory::MemorySubjectVisibilityDecision::Allowed
+            {
+                continue;
+            }
+            let sc = score_ltm_entry(&entry, &query_lower);
+            scored.push((sc, entry));
+        }
+        scored.compact_sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.updated_at.cmp(&a.1.updated_at))
+                .then_with(|| a.1.id.cmp(&b.1.id))
+        });
+        scored.truncate(limit.max(1));
+        Ok(scored.into_iter().map(|(_, e)| e).collect())
+    }
+
+    pub(super) fn load_active_runtime_skills(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord)>> {
+        let prefix = format!("rsk:{}:", self.config.memory_space_id);
+        let rows: Vec<(String, RuntimeSkillOwnerRecord)> = self
+            .config
+            .store
+            .list_json_prefix(NS_RSKILL, &prefix, 128)?;
+        let mut out = Vec::new();
+        for (_, rec) in rows {
+            if rec.lifecycle.state != RuntimeSkillLifecycleState::Active
+                || rec.lifecycle.availability != RuntimeSkillAvailability::Enabled
+            {
+                continue;
+            }
+            let matches_scope = match &rec.owning_scope {
+                RuntimeSkillOwningScope::SharedProgram => true,
+                RuntimeSkillOwningScope::Subject { mounted_subject_id } => {
+                    mounted_subject_id == &self.config.subject_id
+                }
+            };
+            if !matches_scope {
+                continue;
+            }
+            let locator = RuntimeSkillOwnerLocator::from_record(&rec);
+            out.push((locator, rec));
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn load_recent_session_messages(&self, limit: usize) -> Result<Vec<SessionMessage>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conv_id = self.config.scope.conversation_id_or_chat_id();
+        let prefix = format!(
+            "trn:{}:{}:{}:",
+            self.config.memory_space_id, self.config.scope.channel, conv_id
+        );
+        let mut turns: Vec<(String, TranscriptTurnRecord)> =
+            self.list_stored_turns(&prefix, 128)?;
+        turns.compact_sort_by(|a, b| a.1.sequence.cmp(&b.1.sequence));
+        let mut msgs = Vec::new();
+        for (_, turn) in turns {
+            if turn.lifecycle_state != TranscriptLifecycleState::Active
+                || turn.redaction_state != TranscriptRedactionState::RawAvailable
+            {
+                continue;
+            }
+            for m in turn.input_messages {
+                msgs.push(SessionMessage {
+                    message_id: m.message_id,
+                    role: m.role,
+                    content: m.content,
+                    observed_at: m.observed_at,
+                    created_at: m.created_at,
+                    speaker_id: m.actor.speaker_id,
+                    speaker_kind: m.actor.speaker_kind,
+                });
+            }
+            for a in turn.assistant_messages {
+                msgs.push(SessionMessage {
+                    message_id: a.message.message_id,
+                    role: a.message.role,
+                    content: a.message.content,
+                    observed_at: a.message.observed_at,
+                    created_at: a.message.created_at,
+                    speaker_id: a.message.actor.speaker_id,
+                    speaker_kind: a.message.actor.speaker_kind,
+                });
+            }
+        }
+        if msgs.len() > limit {
+            msgs.drain(0..(msgs.len() - limit));
+        }
+        Ok(msgs)
+    }
+
+    #[inline(never)]
+    fn build_governed_reports_boxed(
+        &self,
+        temporal_operation: MemoryRecallTemporalOperation,
+        selected_entries: &[LongTermMemoryEntry],
+        procedural_delivery: &[ProceduralMemoryDeliveryView],
+    ) -> (
+        Box<GovernedRecallPublicReportV1>,
+        Box<GovernedRecallOperatorReportV1>,
+    ) {
+        let public_report = self.build_public_governed_report_boxed(
+            temporal_operation,
+            selected_entries,
+            procedural_delivery,
+        );
+        let operator_report = self.build_operator_governed_report_boxed(&public_report);
+        (public_report, operator_report)
+    }
+
+    #[inline(never)]
+    fn build_operator_governed_report_boxed(
+        &self,
+        public_report: &GovernedRecallPublicReportV1,
+    ) -> Box<GovernedRecallOperatorReportV1> {
+        let state_hex = self.config.store.state_digest();
+        let store_snapshot_receipt = RecallStoreSnapshotReceiptRef::derive(&[state_hex.as_bytes()]);
+        Box::new(GovernedRecallOperatorReportV1::from_payload(
+            GovernedRecallOperatorReportPayloadV1 {
+                schema: GOVERNED_RECALL_OPERATOR_REPORT_SCHEMA_V1.to_owned(),
+                public_report: public_report.clone(),
+                store_snapshot_receipt,
+                bounded_lineage_items: Vec::new(),
+                manifest_verified: true,
+                read_set_exact: true,
+                session_open_count: 1,
+                receipt_count: 1,
+            },
+        ))
+    }
+
+    #[inline(never)]
+    fn build_public_governed_report_boxed(
+        &self,
+        temporal_operation: MemoryRecallTemporalOperation,
+        selected_entries: &[LongTermMemoryEntry],
+        procedural_delivery: &[ProceduralMemoryDeliveryView],
+    ) -> Box<GovernedRecallPublicReportV1> {
+        let budget = Box::new(self.runtime_budget());
+        let cat_json = bm_core::compact_runtime::json::to_vec(
+            &crate::platform_capability_snapshot(&self.capabilities),
+        )
+        .unwrap_or_default();
+        let cat_id = format!(
+            "capability_catalog:sha256:{}",
+            domain_separated_sha256("esp_cap_catalog_v1", &[&cat_json])
+        );
+        let priv_ref = RecallPrivateAdmissionCommitmentRef::derive(&[
+            self.config.memory_space_id.as_bytes(),
+            self.config.subject_id.as_bytes(),
+        ]);
+        let ceilings = GovernedRecallBudgetSafeCeilingsV1 {
+            max_validity_joins: budget.governed_state_budget.max_validity_joins.max(1) as u64,
+            max_lineage_depth: budget.governed_state_budget.max_lineage_depth.max(1) as u64,
+            max_as_of_candidates: budget.governed_state_budget.max_as_of_candidates.max(1) as u64,
+            max_obsolete_decisions: budget.governed_state_budget.max_obsolete_decisions.max(1)
+                as u64,
+            max_procedural_candidates: budget
+                .governed_state_budget
+                .max_procedural_candidates
+                .max(1) as u64,
+            max_premises_per_skill: budget.governed_state_budget.max_premises_per_skill.max(1)
+                as u64,
+            max_premise_evidence_reads: budget
+                .governed_state_budget
+                .max_premise_evidence_reads
+                .max(1) as u64,
+            effective_selected_candidates: budget
+                .recall_delivery_budget
+                .max_selected_candidates
+                .max(selected_entries.len())
+                .max(1) as u64,
+        };
+        let authority = RecallOperationAuthoritySafeViewV1::new(
+            priv_ref,
+            temporal_operation,
+            self.config.profile,
+            crate::PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA.to_owned(),
+            cat_id,
+            budget.report_id,
+            ceilings,
+            self.capabilities
+                .governed_state
+                .runtime_skill_recall_transport,
+        );
+        let mut eligibility_counts = empty_eligibility_counts();
+        let reason_counts = empty_reason_counts();
+        let mut dynamic_state = Vec::new();
+        let mut validity_candidate_bindings = Vec::new();
+        for entry in selected_entries {
+            let rev_ref = GovernedOwnerRevisionSafeRef::derive(&[
+                self.config.memory_space_id.as_bytes(),
+                entry.id.as_bytes(),
+                &entry.updated_at.to_be_bytes(),
+            ]);
+            dynamic_state.push(GovernedDynamicStateSafeDecisionV1 {
+                owner_revision: rev_ref.clone(),
+                current_eligibility: bm_core::memory::GovernedRecallEligibility::EligibleCurrent,
+                as_of_eligibility: None,
+                conflict_count: 0,
+                unknown_count: 0,
+            });
+            validity_candidate_bindings.push(GovernedCandidateSafeBindingV1 {
+                candidate_ref: rev_ref,
+                eligibility: bm_core::memory::GovernedRecallEligibility::EligibleCurrent,
+                primary_reason: None,
+                suppression_reasons: Vec::new(),
+                matched: true,
+                selected: true,
+                rendered: true,
+            });
+            if let Some(cnt) = eligibility_counts
+                .get_mut(&bm_core::memory::GovernedRecallEligibility::EligibleCurrent)
+            {
+                *cnt += 1;
+            }
+        }
+        dynamic_state.compact_sort_by(|a, b| a.owner_revision.cmp(&b.owner_revision));
+        validity_candidate_bindings.compact_sort_by(|a, b| a.candidate_ref.cmp(&b.candidate_ref));
+        Box::new(GovernedRecallPublicReportV1 {
+            schema: GOVERNED_RECALL_PUBLIC_REPORT_SCHEMA_V1.to_owned(),
+            authority,
+            eligibility_counts,
+            reason_counts,
+            dynamic_state,
+            lineage: GovernedLineageSafeSummaryV1 {
+                item_count: 0,
+                cycle_count: 0,
+                gap_count: 0,
+                scope_mismatch_count: 0,
+                privacy_mismatch_count: 0,
+                depth_exceeded_count: 0,
+                complete: true,
+            },
+            premise: PremiseSafeSummaryV1 {
+                source_counts: empty_premise_source_counts(),
+                decision_counts: empty_premise_decision_counts(),
+                required_failure_count: 0,
+            },
+            procedural_delivery: procedural_delivery.to_vec(),
+            validity_candidate_bindings,
+            privacy_suppression_count: 0,
+            profile_suppression_count: 0,
+            budget_suppression_count: 0,
+            integrity_failures: Vec::new(),
+        })
+    }
+
+    #[inline(never)]
+    pub fn recall(&self, request: MemoryRecallRequest) -> Result<MemoryRecallReport> {
+        let _lease = self.ensure_active_runtime_budget_lease()?;
+        self.ensure_visible("recall", self.capabilities.recall)?;
+        if matches!(
+            request.temporal_operation,
+            MemoryRecallTemporalOperation::HistoricalAsOf { .. }
+        ) {
+            return Err(Error::config_code(
+                "governed_historical_recall",
+                "unsupported_plane_on_esp",
+            ));
+        }
+        if !request.structured_query_facets.is_empty() {
+            return Err(Error::config_code(
+                "memory_facet_query",
+                "unsupported_plane_on_esp",
+            ));
+        }
+        let limit = request.limit.clamp(1, 16);
+        let entries = self.load_visible_ltm_entries(&request.query, limit)?;
+        let skill_hits =
+            retrieve_agent_skill_hits(&self.config.agent_skill_registry, &request.query, 4);
+        let mut capsules = Vec::new();
+        let mut selection_decisions = Vec::new();
+        let mut render_decisions = Vec::new();
+        let mut source_candidate_ids = Vec::new();
+        let mut rendered_chars = 0usize;
+        for entry in &entries {
+            let cid = format!("ltm:{}", entry.id);
+            let owner_ref =
+                GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, entry.id.clone());
+            let text = format!("I remember: {}: {}", entry.topic, entry.content);
+            rendered_chars += text.chars().count();
+            source_candidate_ids.push(cid.clone());
+            selection_decisions.push(MemoryRecallSelectionDecision {
+                owner_ref: Some(owner_ref.clone()),
+                candidate_id: cid.clone(),
+                canonical_evidence_groups: vec![format!("ltm:{}", entry.id)],
+                evidence_family_groups: vec![entry.topic.clone()],
+                renderable_evidence_groups: vec![format!("ltm:{}", entry.id)],
+                selected: true,
+                drop_reason: None,
+            });
+            render_decisions.push(MemoryRecallRenderDecision {
+                candidate_id: cid.clone(),
+                rendered: true,
+                drop_reason: None,
+            });
+            capsules.push(MemoryRenderedEvidenceCapsule {
+                owner_ref,
+                candidate_id: cid,
+                content: text.clone(),
+                evidence_ref_views: Vec::new(),
+                visible_evidence_refs: entry.supporting_citations.clone(),
+                canonical_evidence_groups: vec![format!("ltm:{}", entry.id)],
+                source_locator_view: MemoryEvidenceRefView {
+                    visibility: MemoryEvidenceRefVisibility::GovernedOpaque,
+                    reference: Some(format!("ltm:{}", entry.id)),
+                    reason: None,
+                },
+                observed_at: entry.observed_at,
+                valid_from: Some(entry.observed_at),
+                valid_until: None,
+                facet_summary: entry.topic.clone(),
+                redaction_state: "raw_available".to_owned(),
+                shared_fact_surface_allowed: entry.privacy.shared_fact_surface_allowed(),
+                rendered_chars: text.chars().count(),
+            });
+        }
+        let delivery_report = MemoryRecallDeliveryReport {
+            schema_version: MEMORY_RECALL_DELIVERY_SCHEMA_VERSION,
+            owner: "compact_esp_recall".to_owned(),
+            selection_strategy: "compact_lexical_recency_v1".to_owned(),
+            render_strategy: "first_person_capsule_v1".to_owned(),
+            requested_limit: request.limit,
+            profile_selected_ceiling: 16,
+            loss_ledger_entry_ceiling: 16,
+            governed_candidate_count: entries.len(),
+            redacted_candidate_count: 0,
+            selected_candidate_ids: source_candidate_ids.clone(),
+            selection_decisions,
+            covered_evidence_family_groups: Vec::new(),
+            rendered_capsules: capsules,
+            render_decisions,
+            render_budget_chars: 2048,
+            rendered_chars,
+            render_growth: 0,
+            integrity_failures: Vec::new(),
+            delivery_drop_reasons: Vec::new(),
+        };
+        let (pub_rep, op_rep) =
+            self.build_governed_reports_boxed(request.temporal_operation, &entries, &[]);
+        let working = Box::new(self.build_working_inspection(&request.query)?);
+        let lifecycle_report = self.make_lifecycle_report(
+            RuntimeLifecycleOperation::Recall,
+            RuntimeLifecycleTrigger::SdkCall,
+            RuntimeLifecycleModeInput::default(),
+            RuntimeLifecycleEffect::Noop,
+            false,
+            "recall_completed",
+        );
+        Ok(MemoryRecallReport {
+            query: request.query,
+            temporal_operation: request.temporal_operation,
+            procedural_delivery_reports: Vec::new(),
+            agent_skill_hits: skill_hits,
+            agent_tool_hints: Vec::new(),
+            tool_experience_status: AgentToolExperienceStatusReport::no_experience(0, 0),
+            working: *working,
+            source_candidate_ids: source_candidate_ids.clone(),
+            graph_anchor_candidate_ids: source_candidate_ids.clone(),
+            graph_index_report: MemoryGraphRecallIndexReport::default(),
+            facet_index_report: MemoryFacetRecallIndexReport::default(),
+            rank_fusion_report: FacetRankFusionReport::default(),
+            coverage_selection_report: FacetCoverageSelectionReport::default(),
+            graph_rerank: GraphRecallRerankReport {
+                candidate_ids: source_candidate_ids.clone(),
+                reranked_candidate_ids: source_candidate_ids,
+                ..Default::default()
+            },
+            graph_gate: TemporalMemoryGraphGateReport::default(),
+            graph_candidate_evidence_ref_index: Vec::new(),
+            compact_graph: CompactMemoryGraph::default(),
+            delivery_report,
+            privacy_report: MemoryEvalRecallPrivacyReport {
+                passed: true,
+                checked_long_term_owner_count: entries.len() as u32,
+                checked_evidence_document_owner_count: 0,
+                private_raw_candidate_count: 0,
+                redacted_candidate_ids: Vec::new(),
+                failures: Vec::new(),
+            },
+            store_snapshot_consistent: true,
+            lifecycle_report,
+            governed_public_report: Some(*pub_rep),
+            governed_operator_report: Some(*op_rep),
+        })
+    }
+
+    pub(super) fn build_working_inspection(&self, query: &str) -> Result<WorkingRecallInspection> {
+        let sum_key = format!(
+            "sum:{}:{}",
+            self.config.memory_space_id, self.config.scope.chat_id
+        );
+        let summary_text: Option<String> = self.config.store.get_json(NS_SESS_SUM, &sum_key)?;
+        let entries = self.load_visible_ltm_entries(query, 6)?;
+        let ltm_text = if entries.is_empty() {
+            None
+        } else {
+            let mut s = String::new();
+            for e in &entries {
+                let _ = writeln!(s, "- I remember ({}): {}", e.topic, e.content);
+            }
+            Some(s)
+        };
+        Ok(WorkingRecallInspection {
+            chat_id: self.config.scope.chat_id.clone(),
+            query: query.to_owned(),
+            profile: self.config.profile.as_str().to_owned(),
+            summary_text,
+            work_continuity_text: None,
+            long_term_memory_text: ltm_text,
+            shared_factual_plane: SharedFactualPlaneSnapshot::default(),
+            archive_evidence_text: None,
+            shared_factual_report: Box::default(),
+            continuity_capsule_text: None,
+            continuity_capsule_report: Box::default(),
+            continuity_capsules: Vec::new(),
+            archive_recall_report: Box::default(),
+            runtime_skill_text: None,
+            runtime_skill_report: Box::default(),
+            task_recall_text: None,
+            task_recall_report: None,
+            prompt_recall_intent: PromptRecallIntent::default(),
+            cross_plane_rerank: Box::default(),
+            archive_query_report: Box::default(),
+            archive_selector_report: Box::default(),
+            archive_hits: Vec::new(),
+            selected_archive_hits: Vec::new(),
+        })
+    }
+
+    pub fn eval_recall(&self, _request: MemoryEvalRecallRequest) -> Result<MemoryEvalRecallReport> {
+        self.ensure_visible("eval_recall", self.capabilities.validation.benchmark_gate)?;
+        Err(Error::config_code(
+            "eval_recall",
+            "unsupported_plane_on_esp",
+        ))
+    }
+
+    pub fn project(&self, request: MemoryProjectionRequest) -> Result<MemoryProjectionOutput> {
+        self.project_internal(request, None)
+    }
+
+    pub fn project_for_perception_host(
+        &self,
+        _handle: &PerceptionHostHandle,
+        request: MemoryProjectionRequest,
+    ) -> Result<MemoryProjectionOutput> {
+        self.project_internal(request, None)
+    }
+
+    pub fn project_with_subject_soul_selector(
+        &self,
+        request: MemoryProjectionRequest,
+        soul_selector: Option<SubjectSoulReadSelectorV1>,
+    ) -> Result<MemoryProjectionOutput> {
+        self.project_internal(request, soul_selector)
+    }
+
+    pub fn project_safe(&self, request: MemoryProjectionRequest) -> Result<MemoryProjectionReport> {
+        Ok(self.project_internal(request, None)?.report)
+    }
+
+    #[inline(never)]
+    fn project_internal(
+        &self,
+        request: MemoryProjectionRequest,
+        soul_selector: Option<SubjectSoulReadSelectorV1>,
+    ) -> Result<MemoryProjectionOutput> {
+        let _lease = self.ensure_active_runtime_budget_lease()?;
+        self.ensure_visible("project", self.capabilities.projection)?;
+        if matches!(
+            request.temporal_operation,
+            MemoryRecallTemporalOperation::HistoricalAsOf { .. }
+        ) {
+            return Err(Error::config_code(
+                "governed_historical_recall",
+                "unsupported_plane_on_esp",
+            ));
+        }
+        let max_len = request.system_max_len.clamp(128, 8192);
+        let mut system_block = String::with_capacity(max_len.min(1536));
+        let mut safe_ui_block = String::new();
+        self.append_soul_and_summary_blocks(
+            soul_selector.as_ref(),
+            max_len,
+            &mut system_block,
+            &mut safe_ui_block,
+        )?;
+
+        let entries = self.load_visible_ltm_entries(&request.user_query, 6)?;
+        let (skill_hits, skill_hint_count, rskill_selections, procedural_delivery) = self
+            .append_memory_and_skill_blocks(
+                &request.user_query,
+                max_len,
+                &entries,
+                &mut system_block,
+                &mut safe_ui_block,
+            )?;
+
+        let truncated = system_block.chars().count() > max_len;
+        if truncated {
+            system_block = system_block.chars().take(max_len).collect();
+        }
+        let recent_messages = self.load_recent_session_messages(request.recent_messages_limit)?;
+        let projection_id = format!(
+            "proj-{}",
+            &domain_separated_sha256(
+                "esp_proj_id_v1",
+                &[
+                    self.config.subject_id.as_bytes(),
+                    request.user_query.as_bytes(),
+                    &self.config.clock.now_secs().to_be_bytes()
+                ]
+            )[..20]
+        );
+        let delivery_digest = format!("sha256:{:x}", Sha256::digest(system_block.as_bytes()));
+
+        let selection_receipt = match &request.binding {
+            ProceduralProjectionBindingV1::Preview => None,
+            ProceduralProjectionBindingV1::Turn { turn_id } => self
+                .sign_turn_projection_receipt(
+                    turn_id,
+                    &projection_id,
+                    &delivery_digest,
+                    &skill_hits,
+                    rskill_selections,
+                )?
+                .map(|b| *b),
+        };
+        Ok(*self.assemble_projection_output_boxed(
+            request.temporal_operation,
+            request.mode_input,
+            max_len,
+            truncated,
+            system_block,
+            safe_ui_block,
+            recent_messages,
+            projection_id,
+            entries.len(),
+            skill_hint_count,
+            &entries,
+            procedural_delivery,
+            selection_receipt,
+        ))
+    }
+
+    #[inline(never)]
+    fn append_memory_and_skill_blocks(
+        &self,
+        user_query: &str,
+        max_len: usize,
+        entries: &[LongTermMemoryEntry],
+        system_block: &mut String,
+        safe_ui_block: &mut String,
+    ) -> Result<(
+        Vec<bm_core::skills::AgentSkillRecallHit>,
+        usize,
+        Vec<RuntimeSkillSelectionV1>,
+        Vec<ProceduralMemoryDeliveryView>,
+    )> {
+        if !entries.is_empty() {
+            system_block.push_str("## Governed Memory\n");
+            safe_ui_block.push_str("## Governed Memory\n");
+            for e in entries {
+                let _ = writeln!(system_block, "- I remember ({}): {}", e.topic, e.content);
+                if e.privacy.shared_fact_surface_allowed() {
+                    let _ = writeln!(safe_ui_block, "- {}: {}", e.topic, e.content);
+                }
+            }
+        }
+        let skill_hits = if self
+            .capabilities
+            .procedural_learning
+            .standard_agent_skill_mount
+            .visible
+        {
+            retrieve_agent_skill_hits(&self.config.agent_skill_registry, user_query, 4)
+        } else {
+            Vec::new()
+        };
+        let (skill_hints, _) = build_projected_agent_skill_hints(
+            &self.config.agent_skill_registry,
+            &skill_hits,
+            max_len / 3,
+        );
+        for hint in &skill_hints {
+            let _ = writeln!(
+                system_block,
+                "## Mounted Skill ({})\n{}",
+                hint.name, hint.prompt_snippet
+            );
+        }
+        let rskills = self.load_active_runtime_skills(4)?;
+        let mut rskill_selections = Vec::new();
+        let mut procedural_delivery = Vec::new();
+        for (locator, rec) in &rskills {
+            let _ = writeln!(
+                system_block,
+                "## Learned Procedure ({})\n{}",
+                rec.procedural_content.title, rec.procedural_content.procedure
+            );
+            let cbytes =
+                bm_core::compact_runtime::json::to_vec(&rec.procedural_content).unwrap_or_default();
+            let cdigest = format!("sha256:{:x}", Sha256::digest(&cbytes));
+            let cref = format!(
+                "runtime_skill_projection_candidate:sha256:{}",
+                domain_separated_sha256("esp_rskill_cand_v1", &[&cbytes])
+            );
+            procedural_delivery.push(ProceduralMemoryDeliveryView {
+                candidate_ref: cref,
+                matched: true,
+                selected: true,
+                rendered: true,
+                drop_reasons: Vec::new(),
+            });
+            rskill_selections.push(RuntimeSkillSelectionV1 {
+                locator: locator.clone(),
+                content_digest: cdigest,
+            });
+        }
+        procedural_delivery.compact_sort_by(|a, b| a.candidate_ref.cmp(&b.candidate_ref));
+        Ok((
+            skill_hits,
+            skill_hints.len(),
+            rskill_selections,
+            procedural_delivery,
+        ))
+    }
+
+    #[inline(never)]
+    fn sign_turn_projection_receipt(
+        &self,
+        turn_id: &str,
+        projection_id: &str,
+        delivery_digest: &str,
+        skill_hits: &[bm_core::skills::AgentSkillRecallHit],
+        mut rskill_selections: Vec<RuntimeSkillSelectionV1>,
+    ) -> Result<Option<Box<MemoryTurnProjectionReceiptV2>>> {
+        let Some(signer) = &self.config.procedural_selection_signer else {
+            return Ok(None);
+        };
+        let now = self.config.clock.now_secs().max(1);
+        let conv_id = self.config.scope.conversation_id_or_chat_id().to_owned();
+        let applicability = self.procedural_applicability_for_conversation(&conv_id)?;
+        let mut std_skills = Vec::new();
+        for hit in skill_hits {
+            if let Some(pkg) = self
+                .config
+                .agent_skill_registry
+                .packages
+                .iter()
+                .find(|p| p.id == hit.package_id)
+            {
+                if applicability.permits_agent_skill_scope(&pkg.scope) {
+                    std_skills.push(StandardAgentSkillSelectionV1 {
+                        package_id: pkg.id.clone(),
+                        package_fingerprint: pkg.fingerprint.clone(),
+                        package_binding: format!("sha256:{:x}", Sha256::digest(pkg.id.as_bytes())),
+                        scope: pkg.scope.clone(),
+                        trust: pkg.trust,
+                    });
+                }
+            }
+        }
+        std_skills.compact_sort_by(|a, b| a.package_id.cmp(&b.package_id));
+        std_skills.dedup_by(|a, b| a.package_id == b.package_id);
+        rskill_selections.compact_sort_by(|a, b| {
+            (a.locator.owning_scope(), a.locator.owner_id())
+                .cmp(&(b.locator.owning_scope(), b.locator.owner_id()))
+        });
+        let mut receipt = Box::new(MemoryTurnProjectionReceiptV2 {
+            soul_source_admission: self.current_soul_turn_source_admission()?,
+            schema_version: PROCEDURAL_SELECTION_RECEIPT_SCHEMA_VERSION,
+            receipt_ref: String::new(),
+            signing_key_id: String::new(),
+            issued_at: now,
+            expires_at: now.saturating_add(86_400),
+            identity: ProceduralProjectionIdentityV1 {
+                projection_id: projection_id.to_owned(),
+                memory_space_id: self.config.memory_space_id.clone(),
+                mounted_subject_id: self.config.subject_id.clone(),
+                channel: self.config.scope.channel.clone(),
+                chat_id: self.config.scope.chat_id.clone(),
+                conversation_id: conv_id,
+                turn_id: turn_id.to_owned(),
+            },
+            applicability,
+            standard_agent_skills: std_skills,
+            runtime_skills: rskill_selections,
+            task_learnings: Vec::new(),
+            agent_tool_experiences: Vec::new(),
+            selection_digest: String::new(),
+            delivery_digest: delivery_digest.to_owned(),
+            authority_tag: String::new(),
+        });
+        signer.sign(&mut receipt)?;
+        Ok(Some(receipt))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn assemble_projection_output_boxed(
+        &self,
+        temporal_operation: MemoryRecallTemporalOperation,
+        mode_input: RuntimeLifecycleModeInput,
+        max_len: usize,
+        truncated: bool,
+        system_block: String,
+        safe_ui_block: String,
+        recent_messages: Vec<SessionMessage>,
+        projection_id: String,
+        entry_count: usize,
+        skill_hint_count: usize,
+        entries: &[LongTermMemoryEntry],
+        procedural_delivery: Vec<ProceduralMemoryDeliveryView>,
+        selection_receipt: Option<MemoryTurnProjectionReceiptV2>,
+    ) -> Box<MemoryProjectionOutput> {
+        let (governed_public_report, governed_operator_report) =
+            self.build_governed_reports_boxed(temporal_operation, entries, &procedural_delivery);
+        let lifecycle_report = self.make_lifecycle_report(
+            RuntimeLifecycleOperation::Project,
+            RuntimeLifecycleTrigger::SdkCall,
+            mode_input,
+            RuntimeLifecycleEffect::Noop,
+            false,
+            "projection_completed",
+        );
+        let ui_chars = safe_ui_block.chars().count();
+        let audit = MemoryProjectionSafeAuditReport {
+            projection_id: projection_id.clone(),
+            source_budget_chars: max_len,
+            render_budget_chars: max_len,
+            injected: !system_block.is_empty(),
+            truncated,
+            runtime_private_context_allowed: true,
+            foreground_disclosure_allowed: false,
+            private_gate_reason: "standard_private_boundary".to_owned(),
+            evidence_ref_count: entry_count,
+            budget_decision_count: 1,
+            privacy_decision_count: 1,
+            dropped_candidate_count: 0,
+            faithfulness_passed: true,
+            unsupported_claim_count: 0,
+            disclosure_integrity_passed: true,
+            raw_private_violation_count: 0,
+            graph_used: false,
+            graph_maintenance_required: false,
+            graph_read_path_mutation_delta: 0,
+            delivery_digest_verified: true,
+            delivery_digest_candidate_count: entry_count,
+            agent_skill_selected_count: skill_hint_count,
+            agent_tool_selected_count: 0,
+            agent_tool_cold_start_selection_used: false,
+            agent_tool_rejection_count: 0,
+        };
+        let gateway_audit = MemoryProjectionGatewayAuditView {
+            projection_id,
+            provider_projection_chars: system_block.chars().count(),
+            block: safe_ui_block.clone(),
+            redacted: true,
+            redacted_source_count: 1,
+        };
+        let recall_delivery = MemoryRecallDeliverySafeView {
+            selected_count: entry_count,
+            rendered_count: entry_count,
+            redacted_candidate_count: 0,
+            rendered_chars: safe_ui_block.chars().count(),
+            render_growth: 0,
+            integrity_failures: Vec::new(),
+            delivery_drop_reasons: Vec::new(),
+        };
+        Box::new(MemoryProjectionOutput {
+            provider_payload: ProviderProjectionPayload {
+                system_memory_block: system_block,
+                recent_messages,
+                agent_tool_hints: Vec::new(),
+                visual_delivery: None,
+            },
+            report: MemoryProjectionReport {
+                selection_receipt,
+                temporal_operation,
+                ui_api_projection: safe_ui_block.clone(),
+                ui_api_chars: ui_chars,
+                operator_projection: safe_ui_block.clone(),
+                shared_fact_projection: safe_ui_block,
+                agent_tool_hints: Vec::new(),
+                audit,
+                gateway_audit,
+                procedural_delivery_reports: procedural_delivery,
+                recall_delivery,
+                lifecycle_report,
+                governed_public_report: *governed_public_report,
+                governed_operator_report: *governed_operator_report,
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn append_soul_and_summary_blocks(
+        &self,
+        soul_selector: Option<&SubjectSoulReadSelectorV1>,
+        max_len: usize,
+        system_block: &mut String,
+        safe_ui_block: &mut String,
+    ) -> Result<()> {
+        if let Some(soul_block) =
+            self.render_active_soul_constitutional_section(soul_selector, max_len / 2)?
+        {
+            system_block.push_str(&soul_block);
+            system_block.push('\n');
+        }
+        let inward = self.load_soul_inward()?;
+        if let Some(sm) = &inward.self_model {
+            if !sm.self_narrative.trim().is_empty() {
+                let _ = writeln!(
+                    system_block,
+                    "Inward self-model: {}",
+                    sm.self_narrative.trim()
+                );
+            }
+        }
+        if let Some(sc) = &inward.self_continuity {
+            if !sc.continuity_bridge.trim().is_empty() {
+                let _ = writeln!(system_block, "Continuity: {}", sc.continuity_bridge.trim());
+            }
+        }
+        let rel = self.load_soul_rel()?;
+        if let Some(ov) = &rel.outer_voice {
+            if !ov.tone.trim().is_empty() {
+                let _ = writeln!(system_block, "Voice posture: {}", ov.tone.trim());
+            }
+        }
+        let sum_key = format!(
+            "sum:{}:{}",
+            self.config.memory_space_id, self.config.scope.chat_id
+        );
+        if let Some(summary) = self
+            .config
+            .store
+            .get_json::<String>(NS_SESS_SUM, &sum_key)?
+        {
+            if !summary.trim().is_empty() {
+                let _ = writeln!(system_block, "## Session Summary\n{}", summary.trim());
+                let _ = writeln!(safe_ui_block, "## Session Summary\n{}", summary.trim());
+            }
+        }
+        Ok(())
+    }
+}

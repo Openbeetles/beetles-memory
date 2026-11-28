@@ -1,6 +1,8 @@
 //! Soul kernel continuity contract and recovery helpers.
 //! 板级主体内核的连续性体检与恢复合同。
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 #[cfg(test)]
 use crate::memory::{
     import_continuity_snapshot, ContinuitySnapshotImportContext, ContinuitySnapshotImportMode,
@@ -812,7 +814,7 @@ fn load_runtime_bundle(
     else {
         return Ok(None);
     };
-    serde_json::from_slice::<ContinuitySnapshotBundle>(&bytes)
+    crate::compact_runtime::json::from_slice::<ContinuitySnapshotBundle>(&bytes)
         .map(Some)
         .map_err(|error| error.to_string())
 }
@@ -827,7 +829,8 @@ fn ordered_bundle_snapshots_for_subject<'a>(
         .filter(|snapshot| snapshot.subject_id.trim() == subject_id.trim())
         .collect::<Vec<_>>();
     if let Some(primary_chat_id) = bundle.primary_chat_id.as_deref() {
-        snapshots.sort_by_key(|snapshot| (snapshot.chat_id.as_str() != primary_chat_id) as u8);
+        snapshots
+            .compact_sort_by_key(|snapshot| (snapshot.chat_id.as_str() != primary_chat_id) as u8);
     }
     snapshots
 }
@@ -843,7 +846,7 @@ fn push_layer_degradation(layer_name: &str, status: &SoulKernelLayerStatus, out:
 }
 
 fn dedup_strings(values: &mut Vec<String>) {
-    values.sort();
+    values.compact_sort();
     values.dedup();
 }
 
@@ -1811,7 +1814,7 @@ mod tests {
         state_fs
             .write(
                 REL_PATH_REBOOT_CONTINUITY_BUNDLE,
-                &serde_json::to_vec(&bundle).unwrap(),
+                &crate::compact_runtime::json::to_vec(&bundle).unwrap(),
             )
             .unwrap();
 
@@ -2000,7 +2003,9 @@ mod tests {
         state_fs
             .write(
                 REL_PATH_REBOOT_CONTINUITY_BUNDLE,
-                serde_json::to_vec(&bundle).unwrap().as_slice(),
+                crate::compact_runtime::json::to_vec(&bundle)
+                    .unwrap()
+                    .as_slice(),
             )
             .unwrap();
 
@@ -2184,7 +2189,9 @@ mod tests {
         state_fs
             .write(
                 REL_PATH_REBOOT_CONTINUITY_BUNDLE,
-                serde_json::to_vec(&bundle).unwrap().as_slice(),
+                crate::compact_runtime::json::to_vec(&bundle)
+                    .unwrap()
+                    .as_slice(),
             )
             .unwrap();
 

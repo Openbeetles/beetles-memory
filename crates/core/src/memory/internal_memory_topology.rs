@@ -1,6 +1,8 @@
 //! 内部记忆拓扑视图：给 LLM 一个统一的三层边界与现状快照。
 //! Shared topology view across self_model, private_docs, and private_garden.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::util::truncate_content_to_max;
 use std::fmt::Write as _;
 
@@ -179,7 +181,7 @@ fn summarize_private_garden(private_garden_docs: &[PrivateGardenDocRecord]) -> S
         )
         .map(|doc| doc.path.as_str())
         .collect::<Vec<_>>();
-    recent_paths.sort_unstable();
+    recent_paths.compact_sort();
     if !recent_paths.is_empty() {
         out.push_str("; recent=");
         out.push_str(&recent_paths.join(", "));

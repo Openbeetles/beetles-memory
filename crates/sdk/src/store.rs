@@ -1,4 +1,6 @@
 use crate::store_internal::{StoreMetricEventSourceRead, StorePlatform};
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 
 use crate::{Result, RuntimeBudgetLease};
 use std::collections::{BTreeMap, BTreeSet};
@@ -179,7 +181,7 @@ impl MemoryStoreHandle {
         self.inner
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(feature = "target-esp")))]
     pub(crate) fn from_platform(inner: StorePlatform) -> Self {
         Self { inner }
     }
@@ -414,7 +416,7 @@ impl RuntimeMetricEventAccumulator {
 
     fn finish(self) -> Result<RuntimeMetricEventAcquisition> {
         let mut events = self.events_by_id.into_values().collect::<Vec<_>>();
-        events.sort_by(|left, right| {
+        events.compact_sort_by(|left, right| {
             (left.timestamp_unix_secs, left.event_id.as_str())
                 .cmp(&(right.timestamp_unix_secs, right.event_id.as_str()))
         });
@@ -454,7 +456,7 @@ impl RuntimeMetricEventAccumulator {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "target-esp")))]
 mod runtime_metric_event_acquisition_tests {
     use super::*;
     use crate::store_internal::{

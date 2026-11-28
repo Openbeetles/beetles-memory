@@ -748,28 +748,28 @@ impl MemoryCapabilityCatalog {
                 ),
                 agent_tool_registry: visible(
                     entry.procedural_learning.agent_tool_registry,
-                    true,
+                    !compiled.target_esp,
                     policy.recall_enabled,
                     true,
                     true,
                 ),
                 agent_tool_experience_read: visible(
                     entry.procedural_learning.agent_tool_experience_read,
-                    true,
+                    !compiled.target_esp,
                     policy.recall_enabled,
                     true,
                     privacy.prompt_projection_allowed,
                 ),
                 agent_tool_hint: visible(
                     entry.procedural_learning.agent_tool_hint,
-                    true,
+                    !compiled.target_esp,
                     policy.projection_enabled,
                     true,
                     privacy.prompt_projection_allowed,
                 ),
                 agent_tool_learning: visible(
                     entry.procedural_learning.agent_tool_learning,
-                    true,
+                    !compiled.target_esp,
                     policy.write_enabled,
                     true,
                     true,
@@ -783,14 +783,14 @@ impl MemoryCapabilityCatalog {
                 ),
                 finalize_feedback: visible(
                     entry.procedural_learning.finalize_feedback,
-                    true,
+                    !compiled.target_esp,
                     policy.write_enabled,
                     true,
                     true,
                 ),
                 worker: visible(
                     entry.procedural_learning.worker,
-                    true,
+                    !compiled.target_esp,
                     policy.maintenance_enabled,
                     true,
                     true,
@@ -990,37 +990,69 @@ struct ProfileOperationDefaults {
 
 fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
     match profile {
-        ProfileId::EspStandaloneMemory
-        | ProfileId::LinuxDeviceStandaloneMemory
-        | ProfileId::DesktopMacosStandaloneMemory => ProfileOperationDefaults {
+        ProfileId::EspStandaloneMemory => ProfileOperationDefaults {
             recover_allowed: true,
             maintenance_allowed: true,
-            maintenance_full_allowed: !matches!(profile, ProfileId::EspStandaloneMemory),
+            maintenance_full_allowed: false,
             maintenance_lightweight_allowed: true,
             inspection_allowed: true,
             transcript_replay_allowed: true,
-            transcript_search_allowed: matches!(profile, ProfileId::DesktopMacosStandaloneMemory),
-            transcript_activity_allowed: matches!(profile, ProfileId::DesktopMacosStandaloneMemory),
-            transcript_export_allowed: true,
+            transcript_search_allowed: false,
+            transcript_activity_allowed: false,
+            transcript_export_allowed: false,
             replay_allowed: false,
-            export_allowed: true,
-            import_allowed: true,
+            export_allowed: false,
+            import_allowed: false,
             long_term_control_inspect_allowed: true,
             long_term_control_mutation_allowed: true,
-            long_term_control_policy_allowed: true,
-            long_term_control_bulk_forget_allowed: matches!(
-                profile,
-                ProfileId::DesktopMacosStandaloneMemory
-            ),
+            long_term_control_policy_allowed: false,
+            long_term_control_bulk_forget_allowed: false,
             compact_replay_fixture_allowed: true,
             memory_harness_allowed: true,
-            full_replay_suite_allowed: !matches!(profile, ProfileId::EspStandaloneMemory),
+            full_replay_suite_allowed: false,
             benchmark_gate_allowed: false,
             proposal_preview_allowed: true,
             compact_proposal_sandbox_allowed: true,
-            full_proposal_sandbox_allowed: !matches!(profile, ProfileId::EspStandaloneMemory),
+            full_proposal_sandbox_allowed: false,
             proposal_submission_allowed: true,
         },
+        ProfileId::LinuxDeviceStandaloneMemory | ProfileId::DesktopMacosStandaloneMemory => {
+            ProfileOperationDefaults {
+                recover_allowed: true,
+                maintenance_allowed: true,
+                maintenance_full_allowed: true,
+                maintenance_lightweight_allowed: true,
+                inspection_allowed: true,
+                transcript_replay_allowed: true,
+                transcript_search_allowed: matches!(
+                    profile,
+                    ProfileId::DesktopMacosStandaloneMemory
+                ),
+                transcript_activity_allowed: matches!(
+                    profile,
+                    ProfileId::DesktopMacosStandaloneMemory
+                ),
+                transcript_export_allowed: true,
+                replay_allowed: false,
+                export_allowed: true,
+                import_allowed: true,
+                long_term_control_inspect_allowed: true,
+                long_term_control_mutation_allowed: true,
+                long_term_control_policy_allowed: true,
+                long_term_control_bulk_forget_allowed: matches!(
+                    profile,
+                    ProfileId::DesktopMacosStandaloneMemory
+                ),
+                compact_replay_fixture_allowed: true,
+                memory_harness_allowed: true,
+                full_replay_suite_allowed: true,
+                benchmark_gate_allowed: false,
+                proposal_preview_allowed: true,
+                compact_proposal_sandbox_allowed: true,
+                full_proposal_sandbox_allowed: true,
+                proposal_submission_allowed: true,
+            }
+        }
         ProfileId::EspEmbeddedSdk => ProfileOperationDefaults {
             recover_allowed: true,
             maintenance_allowed: true,
@@ -1032,12 +1064,12 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
             transcript_activity_allowed: false,
             transcript_export_allowed: false,
             replay_allowed: false,
-            export_allowed: true,
-            import_allowed: true,
+            export_allowed: false,
+            import_allowed: false,
             long_term_control_inspect_allowed: true,
             long_term_control_mutation_allowed: true,
-            long_term_control_policy_allowed: true,
-            long_term_control_bulk_forget_allowed: !matches!(profile, ProfileId::EspEmbeddedSdk),
+            long_term_control_policy_allowed: false,
+            long_term_control_bulk_forget_allowed: false,
             compact_replay_fixture_allowed: false,
             memory_harness_allowed: false,
             full_replay_suite_allowed: false,

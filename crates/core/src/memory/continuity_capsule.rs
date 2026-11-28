@@ -2,6 +2,8 @@
 //! 连续性 capsule 平面：保存“做到哪、为什么停、下一步是什么”的紧凑工作续接合同。
 
 use crate::agent::ActiveWorkRecord;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::Result;
 use crate::task_execution::{
     current_or_next_step, TaskArtifactRecord, TaskLearningRecord, TaskLearningRoute, TaskRunRecord,
@@ -290,7 +292,7 @@ pub trait ContinuityCapsuleStore: Send + Sync {
         items.retain(|capsule| {
             capsule.scope_kind == scope_kind && capsule.scope_id == normalized_scope_id
         });
-        items.sort_by_key(|capsule| Reverse(capsule.updated_at));
+        items.compact_sort_by_key(|capsule| Reverse(capsule.updated_at));
         items.truncate(limit.max(1));
         Ok(items)
     }
@@ -357,7 +359,7 @@ pub(crate) fn apply_continuity_capsule_drafts(
 
     changed |= govern_continuity_capsules(entries, now_secs);
     if changed {
-        entries.sort_by_key(|capsule| Reverse(capsule.updated_at));
+        entries.compact_sort_by_key(|capsule| Reverse(capsule.updated_at));
     }
     outcome.total = entries.len();
     outcome
@@ -689,7 +691,7 @@ pub fn inspect_continuity_capsule_recall(
             .map(|(score, reasons)| (score, reasons, capsule))
         })
         .collect::<Vec<_>>();
-    scored.sort_by(|left, right| {
+    scored.compact_sort_by(|left, right| {
         right
             .0
             .cmp(&left.0)
@@ -969,8 +971,10 @@ fn continuity_capsule_sqlite_needs_rebuild(
     let Some(stored_signature) = stored_signature else {
         return Ok(true);
     };
-    let parsed = serde_json::from_str::<ContinuityCapsuleIndexSignature>(&stored_signature)
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
+    let parsed = crate::compact_runtime::json::from_str::<ContinuityCapsuleIndexSignature>(
+        &stored_signature,
+    )
+    .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
     Ok(parsed != *signature)
 }
 
@@ -1050,9 +1054,11 @@ fn continuity_capsule_sqlite_rebuild(
     tx.execute(
         "INSERT INTO continuity_capsule_meta(key, value) VALUES('signature', ?1)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![serde_json::to_string(signature).map_err(|e| {
-            crate::error::Error::config("continuity_capsule_index", e.to_string())
-        })?],
+        params![
+            crate::compact_runtime::json::to_string(signature).map_err(|e| {
+                crate::error::Error::config("continuity_capsule_index", e.to_string())
+            })?
+        ],
     )
     .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
     tx.commit()
@@ -1154,7 +1160,7 @@ fn continuity_capsule_match_expression(normalized_query: &str, terms: &[String])
         }
         parts.push(format!("\"{}\"", escaped));
     }
-    parts.sort();
+    parts.compact_sort();
     parts.dedup();
     (!parts.is_empty()).then(|| parts.join(" OR "))
 }
@@ -1358,7 +1364,7 @@ fn govern_continuity_capsules(entries: &mut Vec<ContinuityCapsule>, now_secs: u6
             changed = true;
         }
     }
-    entries.sort_by(|left, right| {
+    entries.compact_sort_by(|left, right| {
         capsule_retention_rank(right.status)
             .cmp(&capsule_retention_rank(left.status))
             .then_with(|| right.updated_at.cmp(&left.updated_at))
@@ -1377,7 +1383,7 @@ fn govern_continuity_capsules(entries: &mut Vec<ContinuityCapsule>, now_secs: u6
         *scope_count = scope_count.saturating_add(1);
         kept.push(capsule);
     }
-    kept.sort_by_key(|capsule| Reverse(capsule.updated_at));
+    kept.compact_sort_by_key(|capsule| Reverse(capsule.updated_at));
     if *entries != kept {
         changed = true;
     }

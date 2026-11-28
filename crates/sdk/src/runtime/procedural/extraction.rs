@@ -23,12 +23,7 @@ impl MemoryRuntime {
         &self,
         request: crate::MemoryMethodTrialRequest,
     ) -> Result<crate::MemoryMethodTrialReport> {
-        if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
-            let lease = self.acquire_runtime_budget_lease()?;
-            return self.execute_with_runtime_budget_lease(&lease, || {
-                self.discover_method_trials(request)
-            });
-        }
+        let _lease_scope = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible(
             "method_trial",
             self.capabilities
@@ -178,7 +173,8 @@ impl MemoryRuntime {
         conditions.push(StoreJsonPrecondition::Exact {
             namespace: crate::store_internal::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE.into(),
             key: producer.head.binding_key.clone(),
-            value: serde_json::to_value(&producer.head).map_err(|_| invalid())?,
+            value: bm_core::compact_runtime::json::to_value(&producer.head)
+                .map_err(|_| invalid())?,
         });
         let mut request = MemoryTurnFinalizeRequest {
             turn: canonical_turn_delta_from_transcript(job, transcript)?,
@@ -264,7 +260,7 @@ impl MemoryRuntime {
             if group.materials.is_empty() {
                 continue;
             }
-            let input = serde_json::to_string(&serde_json::json!({
+            let input = bm_core::compact_runtime::json::to_string(&serde_json::json!({
                 "tool_id": group.tool_id,
                 "materials": group.materials.iter().map(|material| serde_json::json!({
                     "id": material.material_id, "purpose": material.purpose, "text": material.text,
@@ -291,7 +287,8 @@ impl MemoryRuntime {
                 return Err(invalid());
             }
             let extracted: Vec<MethodLearningProposalV1> =
-                serde_json::from_str(&response.content).map_err(|_| invalid())?;
+                bm_core::compact_runtime::json::from_str(&response.content)
+                    .map_err(|_| invalid())?;
             if ordinal + extracted.len() > bm_core::memory::MAX_METHOD_LEARNING_PROPOSALS {
                 return Err(invalid());
             }
@@ -511,7 +508,7 @@ fn read_exact<T: serde::de::DeserializeOwned>(
     )?;
     value
         .map(|value| {
-            serde_json::from_value(value)
+            bm_core::compact_runtime::json::from_value(value)
                 .map_err(|error| Error::config("method_extraction", error.to_string()))
         })
         .transpose()

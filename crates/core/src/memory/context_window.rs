@@ -2,6 +2,8 @@
 //! Conversation message window assembly and truncation.
 
 use crate::bus::PcMsg;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::llm::Message;
 use std::borrow::Cow;
 
@@ -128,7 +130,7 @@ fn truncate_messages_to_len(
             indices_to_remove.push(0);
         }
     }
-    indices_to_remove.sort_unstable();
+    indices_to_remove.compact_sort();
     let remove_indices = indices_to_remove;
     let drained = std::mem::take(messages);
     let mut kept = Vec::with_capacity(drained.len().saturating_sub(remove_indices.len()));

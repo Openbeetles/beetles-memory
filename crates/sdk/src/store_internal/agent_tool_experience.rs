@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -251,7 +253,7 @@ impl AgentToolExperienceStoreMutationPlanV1 {
             head: &'a AgentToolExperienceOwnerHeadV3,
             manifest: &'a AgentToolExperienceScopeManifestV1,
         }
-        let bytes = serde_json::to_vec(&Intent {
+        let bytes = bm_core::compact_runtime::json::to_vec(&Intent {
             actor_subject_id: &self.actor_subject_id,
             scope: &self.scope,
             previous_head: &self.previous_head,
@@ -600,7 +602,7 @@ pub(crate) fn validate_agent_tool_experience_transaction_post_image(
     let lifecycle = batch.mutations.iter().any(|mutation| matches!(mutation,
         StoreMutation::PutJson { namespace, value, .. }
             if namespace == MEMORY_MUTATION_RECEIPT_NAMESPACE
-                && serde_json::from_value::<MemoryMutationReceipt>(value.clone()).is_ok_and(|receipt|
+                && bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(value.clone()).is_ok_and(|receipt|
                     receipt.identity.operation_kind() == MemoryMutationOperationKind::ProceduralLifecycle)));
     let mut counts = BTreeMap::<&str, usize>::new();
     for mutation in &batch.mutations {
@@ -686,7 +688,9 @@ pub(crate) fn validate_agent_tool_experience_transaction_post_image(
             } if namespace == MEMORY_MUTATION_RECEIPT_NAMESPACE => Some(value),
             _ => None,
         })
-        .map(|value| serde_json::from_value::<MemoryMutationReceipt>(value.clone()))
+        .map(|value| {
+            bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(value.clone())
+        })
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|error| {
             Error::config("agent_tool_experience_store_post_image", error.to_string())
@@ -871,7 +875,7 @@ pub(crate) fn validate_agent_tool_experience_store_image(
                 .filter(|material| material.owner_ref == head.owner_ref)
                 .cloned()
                 .collect::<Vec<_>>();
-            history.sort_by_key(|material| material.owner_revision);
+            history.compact_sort_by_key(|material| material.owner_revision);
             if head.state == AgentToolExperienceHeadStateV3::Tombstoned {
                 if !history.is_empty() {
                     return Err(Error::config(
@@ -900,14 +904,16 @@ pub(crate) fn validate_agent_tool_experience_store_image(
 }
 
 fn encode<T: Serialize>(value: &T, stage: &'static str) -> Result<serde_json::Value> {
-    serde_json::to_value(value).map_err(|error| Error::config(stage, error.to_string()))
+    bm_core::compact_runtime::json::to_value(value)
+        .map_err(|error| Error::config(stage, error.to_string()))
 }
 
 fn decode<T: serde::de::DeserializeOwned>(
     value: &serde_json::Value,
     stage: &'static str,
 ) -> Result<T> {
-    serde_json::from_value(value.clone()).map_err(|error| Error::config(stage, error.to_string()))
+    bm_core::compact_runtime::json::from_value(value.clone())
+        .map_err(|error| Error::config(stage, error.to_string()))
 }
 
 fn exact_or_absent<T: Serialize>(
@@ -999,7 +1005,7 @@ mod lifecycle_tests {
             let before = StoreJsonPrecondition::Exact {
                 namespace: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_string(),
                 key: source.physical_key.clone(),
-                value: serde_json::to_value(&source).expect("value"),
+                value: bm_core::compact_runtime::json::to_value(&source).expect("value"),
             };
             assert_eq!(
                 validate_agent_tool_experience_transition_preconditions(&batch, &[before]).is_ok(),
@@ -1031,13 +1037,13 @@ mod lifecycle_tests {
             mutations: vec![put_json(
                 AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
                 &head.physical_key,
-                serde_json::to_value(head).expect("head value"),
+                bm_core::compact_runtime::json::to_value(head).expect("head value"),
             )],
         };
         let before_for = |head: &AgentToolExperienceOwnerHeadV3| StoreJsonPrecondition::Exact {
             namespace: AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE.to_string(),
             key: head.physical_key.clone(),
-            value: serde_json::to_value(head).expect("head value"),
+            value: bm_core::compact_runtime::json::to_value(head).expect("head value"),
         };
         validate_agent_tool_experience_transition_preconditions(
             &batch_for(&terminal),

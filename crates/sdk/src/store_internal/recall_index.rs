@@ -1,3 +1,8 @@
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
+#[allow(unused_imports)]
 use std::collections::BTreeSet;
 
 use bm_core::{Error, Result};
@@ -48,7 +53,7 @@ impl RecallIndexAddress {
         updated_at: u64,
         value: &serde_json::Value,
     ) -> Result<Self> {
-        let bytes = serde_json::to_vec(value)
+        let bytes = bm_core::compact_runtime::json::to_vec(value)
             .map_err(|error| Error::config("recall_index_address", error.to_string()))?;
         Self::new(
             RecallIndexAddressKind::Json,
@@ -526,7 +531,7 @@ pub(crate) fn decode_typed_recall_index<T: TypedRecallIndex>(
     physical_key: &str,
     value: serde_json::Value,
 ) -> Result<T> {
-    let index = serde_json::from_value::<T>(value).map_err(|error| {
+    let index = bm_core::compact_runtime::json::from_value::<T>(value).map_err(|error| {
         Error::config(
             "typed_recall_index_decode",
             format!("{} cannot be decoded: {error}", T::KIND),
@@ -606,7 +611,7 @@ fn canonical_entries(
     for entry in &entries {
         entry.validate()?;
     }
-    entries.sort_by(|left, right| {
+    entries.compact_sort_by(|left, right| {
         (left.kind, left.namespace.as_str(), left.key.as_str()).cmp(&(
             right.kind,
             right.namespace.as_str(),
@@ -616,7 +621,7 @@ fn canonical_entries(
     let identities = entries
         .iter()
         .map(|entry| (entry.kind, entry.namespace.as_str(), entry.key.as_str()))
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     if identities.len() != entries.len() || entries.len() > max_entries {
         return Err(Error::config(
             "typed_recall_index",
@@ -642,7 +647,7 @@ fn recall_index_entries_digest(
         hash_field(&mut hasher, component.as_bytes());
     }
     for entry in entries {
-        let encoded = serde_json::to_vec(entry)
+        let encoded = bm_core::compact_runtime::json::to_vec(entry)
             .map_err(|error| Error::config("typed_recall_index", error.to_string()))?;
         hash_field(&mut hasher, &encoded);
     }

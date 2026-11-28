@@ -3,6 +3,10 @@
 //! This module defines identity and immutable closure only. Store admission and runtime
 //! selection are deliberately owned by later PFI1 substages.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{ser::SerializeStruct, Deserialize, Deserializer, Serialize, Serializer};
@@ -288,7 +292,7 @@ impl AgentToolMethodSourceRefV2 {
                 "source is invalid",
             ));
         }
-        sources.sort_by_key(Self::canonical_identity);
+        sources.compact_sort_by_key(Self::canonical_identity);
         if sources.windows(2).any(|pair| {
             pair[0].canonical_identity() == pair[1].canonical_identity() && pair[0] != pair[1]
         }) {
@@ -358,8 +362,10 @@ pub fn canonical_agent_tool_method_content_digest(
             "method content is not canonical",
         ));
     }
-    let encoded = serde_json::to_vec(&(task_signature, procedure, constraints))
-        .map_err(|_| Error::config("agent_tool_method_digest", "method digest encoding failed"))?;
+    let encoded = crate::compact_runtime::json::to_vec(&(task_signature, procedure, constraints))
+        .map_err(|_| {
+        Error::config("agent_tool_method_digest", "method digest encoding failed")
+    })?;
     Ok(domain_digest(
         "agent_tool_method_content_digest_v2",
         &[&encoded],
@@ -764,7 +770,7 @@ impl AgentToolExperienceRevisionMaterialV4 {
     pub fn canonical_content_digest(&self) -> Result<String> {
         let mut canonical = self.clone();
         canonical.content_digest.clear();
-        let encoded = serde_json::to_vec(&canonical).map_err(|_| {
+        let encoded = crate::compact_runtime::json::to_vec(&canonical).map_err(|_| {
             Error::config(
                 "agent_tool_experience_material_digest",
                 "material digest encoding failed",
@@ -922,7 +928,7 @@ impl AgentToolExperienceOwnerHeadV3 {
         mut retained_revisions: Vec<AgentToolExperienceRetainedRevisionDigestV3>,
     ) -> Result<Self> {
         validate_scope(memory_space_id, &owning_scope)?;
-        retained_revisions.sort_by_key(|value| value.owner_revision);
+        retained_revisions.compact_sort_by_key(|value| value.owner_revision);
         if owner_ref.owner_plane != GovernedMemoryOwnerPlane::AgentToolExperience
             || !is_owner_id(&owner_ref.owner_id)
             || current_revision == 0
@@ -962,7 +968,7 @@ impl AgentToolExperienceOwnerHeadV3 {
     pub fn canonical_content_digest(&self) -> Result<String> {
         let mut clone = self.clone();
         clone.content_digest.clear();
-        let encoded = serde_json::to_vec(&clone).map_err(|error| {
+        let encoded = crate::compact_runtime::json::to_vec(&clone).map_err(|error| {
             Error::config("agent_tool_experience_head_digest", error.to_string())
         })?;
         Ok(domain_digest(HEAD_DIGEST_DOMAIN, &[&encoded]))
@@ -1073,7 +1079,7 @@ impl AgentToolExperienceScopeManifestV1 {
         max_entries: usize,
     ) -> Result<Self> {
         validate_scope(memory_space_id, &owning_scope)?;
-        bindings.sort();
+        bindings.compact_sort();
         if revision == 0
             || max_entries == 0
             || bindings.len() > max_entries
@@ -1097,10 +1103,15 @@ impl AgentToolExperienceScopeManifestV1 {
         }
         let physical_key =
             agent_tool_experience_scope_manifest_key(memory_space_id, &owning_scope)?;
-        let encoded = serde_json::to_vec(&(revision, memory_space_id, &owning_scope, &bindings))
-            .map_err(|error| {
-                Error::config("agent_tool_experience_manifest_digest", error.to_string())
-            })?;
+        let encoded = crate::compact_runtime::json::to_vec(&(
+            revision,
+            memory_space_id,
+            &owning_scope,
+            &bindings,
+        ))
+        .map_err(|error| {
+            Error::config("agent_tool_experience_manifest_digest", error.to_string())
+        })?;
         Ok(Self {
             schema_version: AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_SCHEMA_VERSION,
             physical_key,
@@ -1177,9 +1188,9 @@ pub fn canonical_agent_tool_experience_owner_id(
         schema_fingerprint,
         focus,
     )?;
-    let registry_scope = serde_json::to_vec(registry_scope)
+    let registry_scope = crate::compact_runtime::json::to_vec(registry_scope)
         .map_err(|error| Error::config("agent_tool_experience_owner_id", error.to_string()))?;
-    let focus = serde_json::to_vec(focus)
+    let focus = crate::compact_runtime::json::to_vec(focus)
         .map_err(|_| Error::config("agent_tool_experience_owner_id", "focus encoding failed"))?;
     Ok(format!(
         "agent_tool_experience:sha256:{}",
@@ -1301,7 +1312,7 @@ pub fn validate_agent_tool_experience_scope_closure(
     let head_by_owner = heads
         .iter()
         .map(|head| (head.owner_ref.clone(), head))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     let material_by_owner_revision = materials
         .iter()
         .map(|material| {
@@ -1310,7 +1321,7 @@ pub fn validate_agent_tool_experience_scope_closure(
                 material,
             )
         })
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     if head_by_owner.len() != heads.len()
         || material_by_owner_revision.len() != materials.len()
         || heads.iter().any(|head| {
@@ -1371,7 +1382,7 @@ pub fn validate_agent_tool_experience_scope_closure(
     let bound_owners = bindings
         .iter()
         .map(|value| value.owner_ref.clone())
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     if bound_owners.len() != heads.len()
         || materials
             .iter()
@@ -1444,7 +1455,7 @@ fn validate_owner_key_input(
 fn validation(
     mut failures: Vec<AgentToolExperienceContractFailure>,
 ) -> AgentToolExperienceContractValidation {
-    failures.sort();
+    failures.compact_sort();
     failures.dedup();
     AgentToolExperienceContractValidation {
         accepted: failures.is_empty(),

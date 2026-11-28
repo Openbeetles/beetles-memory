@@ -4,6 +4,8 @@ use crate::{
     MemoryTurnSource, PostTurnLearningInputV3, StoreBackendConfig, ToolObservationDigest,
     TranscriptInputMessage,
 };
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 
 struct Clock;
 
@@ -1560,7 +1562,7 @@ fn reconciliation_cannot_forge_withdrawal_of_a_still_valid_failed_task() {
     proof.withdrawn_task_refs.push(failed_task);
     proof
         .withdrawn_task_refs
-        .sort_by(|left, right| left.contribution_id.cmp(&right.contribution_id));
+        .compact_sort_by(|left, right| left.contribution_id.cmp(&right.contribution_id));
     forged.content_digest = forged.canonical_digest().unwrap();
     forged.validate_for(work).unwrap();
     let before = platform.export_store_snapshot().unwrap();

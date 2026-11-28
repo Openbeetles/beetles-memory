@@ -19,11 +19,14 @@ desktop-system-time = ["dep:iana-time-zone", "dep:jiff"]
 sqlite-index = ["bm-core/sqlite-index"]
 sqlite-store = ["dep:rusqlite", "dep:windows-sys"]
 embedded-store = []
+target-esp = ["bm-core/target-esp"]
 profile-esp-standalone-memory = [
+    "target-esp",
     "bm-core/profile-esp-standalone-memory",
     "embedded-store",
 ]
 profile-esp-embedded-sdk = [
+    "target-esp",
     "bm-core/profile-esp-embedded-sdk",
     "embedded-store",
 ]

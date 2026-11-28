@@ -1,5 +1,7 @@
 //! Background hygiene jobs for archive evidence and factual-memory upkeep.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::Result;
 use crate::platform::SkillStorage;
 use crate::skills::{govern_runtime_skills, RuntimeSkillGovernanceOutcome};
@@ -381,7 +383,7 @@ fn aggregate_old_daily_notes(
         if names.len() < 2 {
             continue;
         }
-        names.sort();
+        names.compact_sort();
         let aggregate_name = format!("{month_key}-archive.md");
         let mut body = String::new();
         body.push_str(DAILY_AGGREGATE_MARKER);
@@ -469,7 +471,7 @@ fn collect_factual_compaction_candidates(
     let list_limit = store.count().unwrap_or(24).max(24);
     for entry in store.list(list_limit)? {
         let mut citations = entry.supporting_citations.clone();
-        citations.sort();
+        citations.compact_sort();
         citations.dedup();
         citations.truncate(6);
         let mut should_compact = citations != entry.supporting_citations;
@@ -526,7 +528,7 @@ fn collect_report_only_repair_candidates(
     if !chat_ids.iter().any(|chat_id| chat_id == current_chat_id) {
         chat_ids.push(current_chat_id.to_string());
     }
-    chat_ids.sort();
+    chat_ids.compact_sort();
     chat_ids.dedup();
     chat_ids.truncate(32);
 
@@ -670,7 +672,7 @@ mod tests {
                 .keys()
                 .cloned()
                 .collect::<Vec<_>>();
-            names.sort_by(|a, b| b.cmp(a));
+            names.compact_sort_by(|a, b| b.cmp(a));
             names.truncate(recent_n);
             Ok(names)
         }

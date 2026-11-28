@@ -2,6 +2,8 @@
 //! authority capabilities: the SDK must authenticate the producer, resolve each
 //! source at its exact revision, and revalidate disclosure before use/commit.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use serde::{Deserialize, Serialize};
 
 use super::{evidence::identifier, is_canonical_text, is_digest, ProceduralSourceSensitivity};
@@ -288,7 +290,7 @@ impl AdmittedMethodLearningInputV1 {
                 .collect(),
             rejected_materials: Vec::new(),
         };
-        value.submitted_classifications.sort();
+        value.submitted_classifications.compact_sort();
         value.submitted_classifications.dedup();
         for (index, material) in input.materials.iter().enumerate() {
             let rejection = match material.sensitivity {
@@ -818,7 +820,7 @@ impl MethodTaskContributionV1 {
         }) {
             return Err(invalid());
         }
-        execution_refs.sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+        execution_refs.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
         let mut value = Self {
             source: source.identity.clone(),
             source_job_id: job.job_id.clone(),
@@ -1166,7 +1168,7 @@ impl super::PostTurnLearningEvidenceV3 {
                 &material,
             )?);
         }
-        contributions.sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+        contributions.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
         if !contributions
             .windows(2)
             .all(|pair| pair[0].contribution_id < pair[1].contribution_id)
@@ -1237,7 +1239,7 @@ impl super::PostTurnLearningEvidenceV3 {
 }
 
 fn production_digest<T: Serialize>(domain: &str, value: &T) -> Result<String> {
-    let encoded = serde_json::to_vec(value).map_err(|_| invalid())?;
+    let encoded = crate::compact_runtime::json::to_vec(value).map_err(|_| invalid())?;
     Ok(super::domain_digest(domain, &[&encoded]))
 }
 

@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::util::scrub_credentials;
 
 const PRIVATE_ECHO_MIN_CHARS: usize = 16;
@@ -81,7 +83,7 @@ fn private_echo_fragments(source: &str) -> Vec<String> {
     }
     let tail_start = chars.len().saturating_sub(PRIVATE_ECHO_CHUNK_CHARS);
     fragments.push(chars[tail_start..].iter().collect());
-    fragments.sort();
+    fragments.compact_sort();
     fragments.dedup();
     fragments
 }

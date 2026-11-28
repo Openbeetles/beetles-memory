@@ -1,3 +1,7 @@
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
@@ -451,7 +455,7 @@ impl StoreEngine for InMemoryStoreEngine {
             .filter(|(candidate_namespace, _key)| candidate_namespace == namespace)
             .map(|(_candidate_namespace, key)| key.clone())
             .collect::<Vec<_>>();
-        keys.sort();
+        keys.compact_sort();
         Ok(keys)
     }
 
@@ -509,7 +513,7 @@ impl StoreEngine for InMemoryStoreEngine {
             .filter(|(candidate_namespace, _key)| candidate_namespace == namespace)
             .map(|(_candidate_namespace, key)| key.clone())
             .collect::<Vec<_>>();
-        keys.sort();
+        keys.compact_sort();
         Ok(keys)
     }
 
@@ -553,7 +557,7 @@ impl StoreEngine for InMemoryStoreEngine {
                 )?;
                 Ok((doc.namespace.clone(), doc.key.clone()))
             })
-            .collect::<Result<BTreeSet<_>>>()?;
+            .try_collect_btree_set()?;
         let blob_snapshot_keys = blobs
             .iter()
             .map(|blob| {
@@ -565,7 +569,7 @@ impl StoreEngine for InMemoryStoreEngine {
                 )?;
                 Ok((blob.namespace.clone(), blob.key.clone()))
             })
-            .collect::<Result<BTreeSet<_>>>()?;
+            .try_collect_btree_set()?;
 
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let retained_json_entries = state
@@ -696,7 +700,7 @@ impl InMemoryStoreEngine {
                     })
                     .transpose()
             })
-            .collect::<Result<BTreeSet<_>>>()?;
+            .try_collect_btree_set()?;
         let visual_plan = media_blobs
             .map(|blobs| {
                 let before_docs = deleted_json
@@ -812,7 +816,7 @@ impl InMemoryStoreEngine {
                 )
             })
             .map(|event| event.event_id.as_str())
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         if request
             .events
             .iter()

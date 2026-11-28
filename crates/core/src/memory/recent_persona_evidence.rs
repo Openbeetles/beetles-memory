@@ -1,6 +1,10 @@
 //! Recent multi-turn persona evidence derived from turn-ledger history.
 
 use crate::bus::IngressKind;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::Result;
 use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
@@ -165,7 +169,7 @@ pub fn derive_recent_persona_evidence_from_continuity_evidence(
                     .is_some_and(|persona| persona.is_meaningful())
         })
         .collect::<Vec<_>>();
-    relevant.sort_by_key(|evidence| std::cmp::Reverse(evidence.observed_at_ms));
+    relevant.compact_sort_by_key(|evidence| std::cmp::Reverse(evidence.observed_at_ms));
     if relevant.is_empty() {
         return None;
     }
@@ -562,7 +566,7 @@ fn distinct_count(values: impl Iterator<Item = String>) -> usize {
     values
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .collect::<std::collections::BTreeSet<_>>()
+        .collect_btree_set()
         .len()
 }
 

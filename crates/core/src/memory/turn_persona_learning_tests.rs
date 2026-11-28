@@ -1,4 +1,6 @@
 use super::*;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::memory::{
     CanonicalTurnDelta, ConversationKey, ConversationScope, IngressKind, MemoryTurnProtocol,
     MemoryTurnSource, TranscriptAssistantMessage, TranscriptInputMessage,
@@ -184,12 +186,12 @@ fn visual_persona_growth_requires_two_source_bound_independent_turns() {
         .iter()
         .map(|(source, _)| source.clone())
         .collect::<Vec<_>>();
-    source_uses.sort();
+    source_uses.compact_sort();
     let mut external_uses = replayed
         .into_iter()
         .map(|(_, usage)| usage)
         .collect::<Vec<_>>();
-    external_uses.sort();
+    external_uses.compact_sort();
     transcript = transcript
         .with_perception_source_uses(source_uses)
         .unwrap()
@@ -246,7 +248,7 @@ fn visual_persona_growth_requires_two_source_bound_independent_turns() {
             request_sha256: manifest.request_sha256[0].clone(),
             tool_observation_id: None,
         });
-    manifest.uses.sort();
+    manifest.uses.compact_sort();
     assert!(interpretation
         .validate_against_with_visual(
             &with_other,

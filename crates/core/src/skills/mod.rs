@@ -20,6 +20,8 @@
 //! use bm_core::skills::touch_runtime_skill_hits;
 //! ```
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
 use crate::platform::{SkillMetaStore, SkillStorage};
 
@@ -173,7 +175,7 @@ pub fn list_skill_names(storage: &dyn SkillStorage) -> Vec<String> {
         }
     };
     let mut out: Vec<String> = names;
-    out.sort();
+    out.compact_sort();
     out
 }
 
@@ -295,7 +297,7 @@ fn try_get_ordered_enabled_skill_names(
     if meta.order.is_empty() {
         return Ok(enabled);
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for name in &meta.order {
         if enabled.contains(&name.to_string()) && seen.insert(name.as_str()) {

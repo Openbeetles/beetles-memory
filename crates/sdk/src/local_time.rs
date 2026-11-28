@@ -1,4 +1,5 @@
 //! User-device time presentation. Persistent timestamps remain UTC instants.
+#![cfg_attr(feature = "target-esp", allow(dead_code))]
 
 use std::sync::Arc;
 

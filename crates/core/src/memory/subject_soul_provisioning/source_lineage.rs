@@ -1,6 +1,8 @@
 //! Exact source lineage owned by the existing Soul generation manifest.
 //! No reverse index or raw transcript text is retained here.
 use super::*;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 
 pub const SUBJECT_SOUL_MAX_SOURCE_LINEAGE: usize = 64;
 
@@ -188,7 +190,7 @@ fn transcript_content_digest(
     // Archive/restore changes presentation state, not the admitted evidence.
     content.lifecycle_state = crate::memory::TranscriptLifecycleState::Active;
     content.updated_at = 0;
-    let bytes = serde_json::to_vec(&content)
+    let bytes = crate::compact_runtime::json::to_vec(&content)
         .map_err(|_| SubjectSoulContractError::repair("cannot encode canonical source"))?;
     Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
 }
@@ -1113,7 +1115,7 @@ pub fn plan_subject_soul_source_withdrawal_v1(
         [&review.withdrawn_sources[..], &intent.withdrawn_sources[..]],
     )?;
     review.denied_revisions.extend(affected);
-    review.denied_revisions.sort();
+    review.denied_revisions.compact_sort();
     review.denied_revisions.dedup();
     if review.denied_revisions.len() > SUBJECT_SOUL_MAX_SOURCE_LINEAGE {
         return Err(SubjectSoulContractError {

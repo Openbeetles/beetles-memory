@@ -1407,16 +1407,18 @@ mod tests {
 
     #[test]
     fn turn_delivery_ledger_deserializes_legacy_progress_alias_into_edit_phase_headers() {
-        let ledger: TurnDeliveryLedger = serde_json::from_value(serde_json::json!({
-            "progress_updates_sent": 3,
-            "append_only_ack_sent": 1,
-        }))
-        .expect("legacy delivery ledger");
+        let ledger: TurnDeliveryLedger =
+            crate::compact_runtime::json::from_value(serde_json::json!({
+                "progress_updates_sent": 3,
+                "append_only_ack_sent": 1,
+            }))
+            .expect("legacy delivery ledger");
 
         assert_eq!(ledger.edit_phase_header_updates_sent, 3);
         assert_eq!(ledger.append_only_ack_sent, 1);
 
-        let serialized = serde_json::to_value(&ledger).expect("serialize delivery ledger");
+        let serialized =
+            crate::compact_runtime::json::to_value(&ledger).expect("serialize delivery ledger");
         assert_eq!(
             serialized.get("edit_phase_header_updates_sent"),
             Some(&serde_json::Value::from(3))

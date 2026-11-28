@@ -51,7 +51,7 @@ impl ProceduralReconciliationAuthorization {
         current: &BTreeMap<(String, String), serde_json::Value>,
     ) -> bool {
         self.runtime_changes.contains(change)
-            && serde_json::to_value(&self.after_job).is_ok_and(|value| {
+            && bm_core::compact_runtime::json::to_value(&self.after_job).is_ok_and(|value| {
                 self.permits_mutation(
                     &crate::store_internal::StoreEngineMutation::PutJson {
                         namespace: PROCEDURAL_FEEDBACK_JOB_NAMESPACE.into(),
@@ -79,13 +79,13 @@ impl ProceduralReconciliationAuthorization {
         let same = |namespace: &str, key: &str, expected: serde_json::Value| {
             current.get(&(namespace.to_owned(), key.to_owned())) == Some(&expected)
         };
-        if !serde_json::to_value(&self.before_job).is_ok_and(|value| {
+        if !bm_core::compact_runtime::json::to_value(&self.before_job).is_ok_and(|value| {
             same(
                 PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
                 &self.before_job.job_id,
                 value,
             )
-        }) || !serde_json::to_value(&self.before_root).is_ok_and(|value| {
+        }) || !bm_core::compact_runtime::json::to_value(&self.before_root).is_ok_and(|value| {
             same(
                 PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
                 &self.before_root.physical_key,
@@ -97,12 +97,13 @@ impl ProceduralReconciliationAuthorization {
         match namespace.as_str() {
             PROCEDURAL_FEEDBACK_JOB_NAMESPACE => {
                 *key == self.after_job.job_id
-                    && serde_json::to_value(&self.after_job)
+                    && bm_core::compact_runtime::json::to_value(&self.after_job)
                         .is_ok_and(|expected| expected == *value)
             }
             PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE => self.after_root.as_ref().is_some_and(|root| {
                 root.physical_key == *key
-                    && serde_json::to_value(root).is_ok_and(|expected| expected == *value)
+                    && bm_core::compact_runtime::json::to_value(root)
+                        .is_ok_and(|expected| expected == *value)
             }),
             _ => false,
         }

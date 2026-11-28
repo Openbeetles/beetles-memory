@@ -1,5 +1,7 @@
 //! Typed before/after images shared by governed persistence closure validators.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernedDocumentImage<T> {
     pub physical_key: String,
@@ -41,7 +43,7 @@ pub struct GovernedPostImageValidation {
 
 impl GovernedPostImageValidation {
     pub(crate) fn from_failures(mut failures: Vec<String>) -> Self {
-        failures.sort();
+        failures.compact_sort();
         failures.dedup();
         Self {
             accepted: failures.is_empty(),

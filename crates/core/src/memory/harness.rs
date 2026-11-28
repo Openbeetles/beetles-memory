@@ -1,6 +1,8 @@
 use super::*;
 use crate::agent::{ActiveWorkRecord, ActiveWorkStore};
 use crate::bus::IngressKind;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
 use crate::llm::{
     LlmClient, LlmHttpClient, LlmResponse, Message, StopReason, ToolChoicePolicy, ToolSpec,
@@ -161,7 +163,7 @@ impl MemoryStore for HarnessMemoryStore {
             .keys()
             .cloned()
             .collect::<Vec<_>>();
-        names.sort_by(|left, right| right.cmp(left));
+        names.compact_sort_by(|left, right| right.cmp(left));
         names.truncate(recent_n);
         Ok(names)
     }
@@ -241,7 +243,7 @@ impl SessionStore for HarnessSessionStore {
             .keys()
             .cloned()
             .collect::<Vec<_>>();
-        ids.sort();
+        ids.compact_sort();
         Ok(ids)
     }
 
@@ -359,7 +361,7 @@ impl HarnessSkillStorage {
             .keys()
             .cloned()
             .collect::<Vec<_>>();
-        names.sort();
+        names.compact_sort();
         names
     }
 }

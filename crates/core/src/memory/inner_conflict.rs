@@ -94,6 +94,7 @@ impl InnerConflict {
     }
 }
 
+#[inline(never)]
 pub(crate) fn run_inner_conflict_refresh_with_state(
     http: &mut dyn LlmHttpClient,
     llm: &(dyn LlmClient + Send + Sync),

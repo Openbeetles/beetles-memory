@@ -1,5 +1,7 @@
 //! Pure admission of observed tool methods into the existing RuntimeSkill owner.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use std::collections::BTreeMap;
 
 use crate::memory::{
@@ -488,7 +490,7 @@ pub fn plan_runtime_skill_promotion_from_tool_evidence(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "target-esp")))]
 mod tests {
     use super::*;
     use crate::memory::*;
@@ -743,7 +745,7 @@ mod tests {
                         .unwrap()
                     })
                     .collect::<Vec<_>>();
-                execution_refs.sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+                execution_refs.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
                 sources.push(AgentToolMethodSourceRefV2::ProducerDeclaration {
                     source_job_id: job.job_id.clone(),
                     method_id: "method-a".into(),
@@ -907,7 +909,7 @@ mod tests {
                     usage_contributions.push(contribution.reference().unwrap());
                 }
             }
-            usage_contributions.sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+            usage_contributions.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
             usage_contributions.dedup();
             self.material = AgentToolExperienceRevisionMaterialV4::build(
                 &candidate.memory_space_id,

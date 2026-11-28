@@ -41,29 +41,29 @@ pub struct WorkingRecallInspection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_evidence_text: Option<String>,
     #[serde(default)]
-    pub shared_factual_report: RecallSelectionReport,
+    pub shared_factual_report: Box<RecallSelectionReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuity_capsule_text: Option<String>,
     #[serde(default)]
-    pub continuity_capsule_report: RecallSelectionReport,
+    pub continuity_capsule_report: Box<RecallSelectionReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub continuity_capsules: Vec<ContinuityCapsule>,
     #[serde(default)]
-    pub archive_recall_report: RecallSelectionReport,
+    pub archive_recall_report: Box<RecallSelectionReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_skill_text: Option<String>,
     #[serde(default)]
-    pub runtime_skill_report: RecallSelectionReport,
+    pub runtime_skill_report: Box<RecallSelectionReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_recall_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_recall_report: Option<RecallSelectionReport>,
+    pub task_recall_report: Option<Box<RecallSelectionReport>>,
     #[serde(default)]
     pub prompt_recall_intent: PromptRecallIntent,
     #[serde(default)]
-    pub cross_plane_rerank: CrossPlaneRerankResult,
-    pub archive_query_report: ArchiveSearchQueryReport,
-    pub archive_selector_report: ArchivePromptSelectionReport,
+    pub cross_plane_rerank: Box<CrossPlaneRerankResult>,
+    pub archive_query_report: Box<ArchiveSearchQueryReport>,
+    pub archive_selector_report: Box<ArchivePromptSelectionReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archive_hits: Vec<ArchiveSearchHit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -318,19 +318,19 @@ pub fn inspect_working_recall(input: WorkingRecallInspectionInput<'_>) -> Workin
         long_term_memory_text,
         shared_factual_plane,
         archive_evidence_text,
-        shared_factual_report,
+        shared_factual_report: Box::new(shared_factual_report),
         continuity_capsule_text,
-        continuity_capsule_report,
+        continuity_capsule_report: Box::new(continuity_capsule_report),
         continuity_capsules,
-        archive_recall_report,
+        archive_recall_report: Box::new(archive_recall_report),
         runtime_skill_text,
-        runtime_skill_report,
+        runtime_skill_report: Box::new(runtime_skill_report),
         task_recall_text,
-        task_recall_report,
+        task_recall_report: task_recall_report.map(Box::new),
         prompt_recall_intent,
-        cross_plane_rerank,
-        archive_query_report: archive_result.report,
-        archive_selector_report: selection.report,
+        cross_plane_rerank: Box::new(cross_plane_rerank),
+        archive_query_report: Box::new(archive_result.report),
+        archive_selector_report: Box::new(selection.report),
         archive_hits: archive_result.hits,
         selected_archive_hits: selection.hits,
     }
@@ -740,17 +740,17 @@ mod tests {
                 observations: Vec::new(),
             },
             archive_evidence_text: None,
-            shared_factual_report: RecallSelectionReport::default(),
+            shared_factual_report: Box::default(),
             continuity_capsule_text: None,
-            continuity_capsule_report: RecallSelectionReport::default(),
+            continuity_capsule_report: Box::default(),
             continuity_capsules: Vec::new(),
-            archive_recall_report: RecallSelectionReport::default(),
+            archive_recall_report: Box::default(),
             runtime_skill_text: None,
-            runtime_skill_report: RecallSelectionReport::default(),
+            runtime_skill_report: Box::default(),
             task_recall_text: None,
             task_recall_report: None,
             prompt_recall_intent: PromptRecallIntent::Procedural,
-            cross_plane_rerank: CrossPlaneRerankResult {
+            cross_plane_rerank: Box::new(CrossPlaneRerankResult {
                 intent: PromptRecallIntent::Procedural,
                 plane_signals: vec![CrossPlanePlaneSignal {
                     plane: RecallPlane::RuntimeSkill,
@@ -771,8 +771,8 @@ mod tests {
                     rerank_score: 48,
                     reasons: vec!["intent=procedural".to_string()],
                 }],
-            },
-            archive_query_report: ArchiveSearchQueryReport {
+            }),
+            archive_query_report: Box::new(ArchiveSearchQueryReport {
                 query: "继续 release patch".to_string(),
                 normalized_terms: Vec::new(),
                 preferred_chat_id: Some("chat-1".to_string()),
@@ -787,8 +787,8 @@ mod tests {
                 top_match_terms: Vec::new(),
                 source_stats: Vec::new(),
                 miss_reason: None,
-            },
-            archive_selector_report: ArchivePromptSelectionReport {
+            }),
+            archive_selector_report: Box::new(ArchivePromptSelectionReport {
                 input_hits: 0,
                 selected_hits: 0,
                 max_items: 0,
@@ -799,7 +799,7 @@ mod tests {
                 relaxed_quota_selected: 0,
                 source_stats: Vec::new(),
                 selection_note: None,
-            },
+            }),
             archive_hits: Vec::new(),
             selected_archive_hits: Vec::new(),
         });

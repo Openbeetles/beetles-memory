@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
 use crate::feature_gate::ProfileId;
 use crate::util::truncate_content_to_max;
@@ -383,7 +385,7 @@ pub fn retrieve_agent_skill_hits(
         .filter(|record| record.status == AgentSkillPackageStatus::Active)
         .filter_map(|record| score_agent_skill_record(record, &normalized_query, &query_terms))
         .collect::<Vec<_>>();
-    hits.sort_by(|left, right| {
+    hits.compact_sort_by(|left, right| {
         right
             .score
             .cmp(&left.score)
@@ -967,7 +969,7 @@ fn fingerprint_dir_records(records: &[AgentSkillPackageRecord]) -> String {
         .iter()
         .map(|record| (record.id.as_str(), record.fingerprint.as_str()))
         .collect::<Vec<_>>();
-    records.sort_unstable();
+    records.compact_sort();
     for (id, fingerprint) in records {
         push_hash_part(&mut buffer, id);
         push_hash_part(&mut buffer, fingerprint);
@@ -1070,17 +1072,15 @@ Run release gates, inspect artifacts, and report blockers.
     #[test]
     fn esp_profiles_reject_agent_skill_directories() {
         let root = temp_root("esp");
-        let err = build_agent_skill_registry_snapshot(
+        let snapshot = build_agent_skill_registry_snapshot(
             ProfileId::EspStandaloneMemory,
             &[AgentSkillDirConfig::read_only(&root, "host")],
             10,
         )
-        .expect_err("esp should reject dirs");
+        .expect("esp profiles allow read-only standard skill mount");
 
-        assert_eq!(err.stage(), "agent_skill_directory");
-        assert!(err
-            .to_string()
-            .contains("agent_skill_dir_forbidden_by_profile"));
+        assert_eq!(snapshot.mounted_dirs.len(), 1);
+        assert!(snapshot.mounted_dirs[0].profile_allowed);
     }
 
     #[test]

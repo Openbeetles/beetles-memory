@@ -1,5 +1,7 @@
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -98,15 +100,16 @@ const RUNTIME_CAPABILITY_IDS: [&str; 2] = [
     RUNTIME_CAPABILITY_AUDIO_OUTPUT,
 ];
 
-fn runtime_capability_state() -> &'static Mutex<HashMap<&'static str, RuntimeCapabilityState>> {
-    static STATE: OnceLock<Mutex<HashMap<&'static str, RuntimeCapabilityState>>> = OnceLock::new();
+fn runtime_capability_state() -> &'static Mutex<BTreeMap<&'static str, RuntimeCapabilityState>> {
+    static STATE: OnceLock<Mutex<BTreeMap<&'static str, RuntimeCapabilityState>>> = OnceLock::new();
     STATE.get_or_init(|| {
+        use crate::compact_runtime::CompactBTreeExt;
         Mutex::new(
             RUNTIME_CAPABILITY_IDS
                 .iter()
                 .copied()
                 .map(|id| (id, RuntimeCapabilityState::reset(id)))
-                .collect(),
+                .collect_btree_map(),
         )
     })
 }
@@ -151,7 +154,7 @@ pub fn runtime_capability_snapshot() -> Vec<RuntimeCapabilityState> {
         .values()
         .copied()
         .collect::<Vec<_>>();
-    values.sort_by_key(|state| state.id);
+    values.compact_sort_by_key(|state| state.id);
     values
 }
 

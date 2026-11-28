@@ -1,5 +1,7 @@
 //! 记忆与会话抽象。仅定义 trait 与类型，不依赖 platform。
 //! Memory and session abstraction. Traits only; no platform dependency.
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 mod local_time;
 use crate::bus::PcMsg;
 use crate::error::Result;
@@ -97,6 +99,8 @@ mod session_summary_refresh;
 mod shared_factual_plane;
 mod shared_memory_governance;
 mod skill_routing;
+mod soul_aggregates;
+mod soul_pulse;
 mod subject_shell;
 mod subject_soul_provisioning;
 mod subject_space;
@@ -726,10 +730,11 @@ pub use self_model::{
 };
 pub use self_runtime::{
     enqueue_self_runtime_idle_tick, enqueue_self_runtime_operator_request,
-    enqueue_self_runtime_post_reply, plan_self_runtime, self_runtime_tick, SelfRuntimeContext,
-    SelfRuntimeDecision, SelfRuntimeExecutionPlanV1, SelfRuntimeInitialPlanningStateV1,
-    SelfRuntimeJobPayload, SelfRuntimeOutcome, SelfRuntimePlannedEffectV1, SelfRuntimeTrigger,
-    SubjectSoulRelationshipRuntimeReadStore, SELF_RUNTIME_CHANNEL, SELF_RUNTIME_SYSTEM_PROMPT,
+    enqueue_self_runtime_post_reply, plan_self_runtime, plan_self_runtime_with_pulse_state,
+    self_runtime_tick, SelfRuntimeContext, SelfRuntimeDecision, SelfRuntimeExecutionPlanV1,
+    SelfRuntimeInitialPlanningStateV1, SelfRuntimeJobPayload, SelfRuntimeOutcome,
+    SelfRuntimePlannedEffectV1, SelfRuntimeTrigger, SubjectSoulRelationshipRuntimeReadStore,
+    SELF_RUNTIME_CHANNEL, SELF_RUNTIME_SYSTEM_PROMPT,
 };
 pub use self_scope::{
     default_agent_subject_id, default_memory_space_id, primary_human_subject_id,
@@ -766,6 +771,17 @@ pub(crate) use shared_memory_governance::{
     write_governed_shared_memory, write_governed_shared_memory_in_space,
 };
 pub(crate) use skill_routing::{route_long_term_draft, MemoryPlane};
+pub use soul_aggregates::{
+    SoulConstitutionalRootV1, SoulPlaneStore, SoulPulseStateV1, SubjectInwardRecordV1,
+    SubjectRelationshipOverlayV1, SOUL_AGGREGATE_SCHEMA_VERSION,
+    SOUL_CONSTITUTIONAL_ROOT_NAMESPACE, SUBJECT_INWARD_RECORD_NAMESPACE,
+    SUBJECT_RELATIONSHIP_OVERLAY_NAMESPACE,
+};
+pub use soul_pulse::{
+    advance_soul_pulse_l0_deterministic, assess_soul_pulse_signals, should_fire_soul_pulse_l1,
+    should_fire_soul_pulse_l2_constitutional, SoulPulseL1InlinePatchV1,
+    SoulPulseSignalAssessmentV1, ESP_L1_PULSE_TURN_INTERVAL,
+};
 pub(crate) use subject_shell::{compile_subject_shell, SubjectShell, SubjectShellCompileInput};
 pub use subject_soul_provisioning::{
     canonical_relationship_source_revision_ref_v1, compile_subject_soul_founding_core,
@@ -1148,11 +1164,11 @@ pub trait EmotionSignalStore: Send + Sync {
 }
 
 /// 内存实现的 EmotionSignalStore；无持久化。
-pub struct MemoryEmotionSignalStore(std::sync::Mutex<std::collections::HashMap<String, String>>);
+pub struct MemoryEmotionSignalStore(std::sync::Mutex<std::collections::BTreeMap<String, String>>);
 
 impl MemoryEmotionSignalStore {
     pub fn new() -> Self {
-        Self(std::sync::Mutex::new(std::collections::HashMap::new()))
+        Self(std::sync::Mutex::new(std::collections::BTreeMap::new()))
     }
 }
 
@@ -1310,7 +1326,7 @@ impl SessionMessageReplayLineage {
                 ));
             }
         }
-        sources.sort();
+        sources.compact_sort();
         sources.dedup();
         Ok(Self {
             message_id: record.message_id.clone(),
@@ -1605,6 +1621,7 @@ pub(crate) fn remind_tick(
 mod tests {
     use super::build_system_prompt;
     use crate::bus::new_system_inbound_channel;
+    use crate::compact_runtime::CompactSortExt;
     use crate::error::Result;
     use crate::memory::RemindAtStore;
     use crate::reminder::ReminderItem;
@@ -1638,7 +1655,7 @@ mod tests {
         fn upsert(&self, reminder: &ReminderItem) -> Result<()> {
             let mut items = self.items.lock().expect("items lock");
             items.push(reminder.clone());
-            items.sort_by(|left, right| {
+            items.compact_sort_by(|left, right| {
                 left.at_unix_secs
                     .cmp(&right.at_unix_secs)
                     .then_with(|| left.id.cmp(&right.id))

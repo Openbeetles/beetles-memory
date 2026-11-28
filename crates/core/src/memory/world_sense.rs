@@ -580,6 +580,7 @@ pub fn run_world_sense_refresh(
     )
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_world_sense_refresh_with_state(
     http: &mut dyn LlmHttpClient,

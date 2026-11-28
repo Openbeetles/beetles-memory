@@ -1,6 +1,8 @@
 //! Board-level relationship topology and selector.
 //! 板级关系拓扑与关系选择器：把多个关系覆盖层整理为主体可管理的组合视图。
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::Result;
 use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
@@ -196,7 +198,7 @@ pub fn upsert_relationship_topology_entry(
         changed = true;
     }
     prune_relationship_topology_entries(&mut topology.entries, input.now_secs);
-    topology.entries.sort_by(|left, right| {
+    topology.entries.compact_sort_by(|left, right| {
         right
             .latest_overlay_at()
             .cmp(&left.latest_overlay_at())
@@ -291,7 +293,7 @@ pub fn select_relationship_topology_targets(
             })
         })
         .collect::<Vec<_>>();
-    scored.sort_by(|left, right| {
+    scored.compact_sort_by(|left, right| {
         right
             .score
             .cmp(&left.score)
@@ -464,7 +466,7 @@ fn prune_relationship_topology_entries(
             && (now_secs == 0
                 || now_secs.saturating_sub(latest) <= RELATIONSHIP_TOPOLOGY_STALE_WINDOW_SECS)
     });
-    entries.sort_by(|left, right| {
+    entries.compact_sort_by(|left, right| {
         right
             .latest_overlay_at()
             .cmp(&left.latest_overlay_at())

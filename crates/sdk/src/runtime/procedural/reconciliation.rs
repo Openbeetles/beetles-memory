@@ -10,6 +10,10 @@ use crate::store_internal::schema::{
     PROCEDURAL_PRODUCER_HEAD_NAMESPACE, PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
     RUNTIME_SKILL_RECORD_NAMESPACE, RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
 };
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{GovernedOwnerRevisionRef, ProceduralFeedbackJobStatusV1};
 use bm_core::memory::{
     ProceduralAppliedOwnerBindingV1 as Binding, ProceduralFeedbackApplicationLedgerV3,
@@ -59,7 +63,7 @@ fn complete_applied_tool_body(
         let mut refs = target
             .iter()
             .map(|reference| (reference.contribution_id.clone(), reference.clone()))
-            .collect::<BTreeMap<_, _>>();
+            .collect_btree_map();
         for reference in incoming {
             if refs
                 .insert(reference.contribution_id.clone(), reference.clone())
@@ -143,7 +147,8 @@ fn complete_applied_tool_body(
                         usage_contributions.push(reference.clone());
                     }
                 }
-                usage_contributions.sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+                usage_contributions
+                    .compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
             }
             _ => return Err(repair()),
         }
@@ -178,7 +183,7 @@ fn read<T: serde::de::DeserializeOwned>(
         },
     });
     value
-        .map(|value| serde_json::from_value(value).map_err(|_| repair()))
+        .map(|value| bm_core::compact_runtime::json::from_value(value).map_err(|_| repair()))
         .transpose()
 }
 
@@ -195,12 +200,7 @@ impl MemoryRuntime {
         };
         let operation = crate::ProceduralLearningSdkOperation::Status;
         (|| {
-            if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
-                let lease = self.acquire_runtime_budget_lease()?;
-                return self.execute_with_runtime_budget_lease(&lease, || {
-                    self.procedural_reconciliation_status(request)
-                });
-            }
+            let _lease_scope = self.ensure_active_runtime_budget_lease()?;
             // Revalidate the issuer as well as the supplied non-wire seal.
             self.learning_attachment_status_authority().map_err(|_| {
                 procedural_error(
@@ -878,17 +878,17 @@ impl MemoryRuntime {
             checkpoint.current_manifests = pins(&tools, &skills);
             checkpoint
                 .verified_owners
-                .sort_by_key(|proof| proof.binding.owner_revision_ref());
+                .compact_sort_by_key(|proof| proof.binding.owner_revision_ref());
             let mut ordered = checkpoint
                 .dependencies
                 .into_iter()
                 .map(|pin| {
-                    serde_json::to_vec(&pin)
+                    bm_core::compact_runtime::json::to_vec(&pin)
                         .map(|key| (key, pin))
                         .map_err(|_| repair())
                 })
                 .collect::<Result<Vec<_>>>()?;
-            ordered.sort_by(|left, right| left.0.cmp(&right.0));
+            ordered.compact_sort_by(|left, right| left.0.cmp(&right.0));
             ordered.dedup_by(|left, right| left.0 == right.0);
             checkpoint.dependencies = ordered.into_iter().map(|(_, pin)| pin).collect();
             checkpoint.content_digest = checkpoint.canonical_digest()?;
@@ -1000,7 +1000,8 @@ impl MemoryRuntime {
             conditions.push(StoreJsonPrecondition::Exact {
                 namespace: PROCEDURAL_PRODUCER_HEAD_NAMESPACE.into(),
                 key: producer.head.binding_key.clone(),
-                value: serde_json::to_value(&producer.head).map_err(|_| repair())?,
+                value: bm_core::compact_runtime::json::to_value(&producer.head)
+                    .map_err(|_| repair())?,
             });
             source.permitted = self.reconciliation_producer_permitted(&producer, conditions)?;
             if let bm_core::memory::ProceduralProducerSourceAuthorityV1::GovernedSource {
@@ -1179,7 +1180,8 @@ impl MemoryRuntime {
         conditions.push(StoreJsonPrecondition::Exact {
             namespace: PROCEDURAL_PRODUCER_HEAD_NAMESPACE.into(),
             key: producer.head.binding_key.clone(),
-            value: serde_json::to_value(&producer.head).map_err(|_| repair())?,
+            value: bm_core::compact_runtime::json::to_value(&producer.head)
+                .map_err(|_| repair())?,
         });
         dependencies.push(Dependency::Producer {
             original_revision: reference.clone(),
@@ -1537,7 +1539,8 @@ impl MemoryRuntime {
                     conditions.push(StoreJsonPrecondition::Exact {
                         namespace: PROCEDURAL_PRODUCER_HEAD_NAMESPACE.into(),
                         key: current_revision.binding_key.clone(),
-                        value: serde_json::to_value(&verified.head).map_err(|_| repair())?,
+                        value: bm_core::compact_runtime::json::to_value(&verified.head)
+                            .map_err(|_| repair())?,
                     });
                     if self.reconciliation_producer_permitted(&verified, conditions)? != *permitted
                     {

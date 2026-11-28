@@ -3,6 +3,8 @@ use super::{
     runtime::runtime_skill_last_transition_at, runtime_skill_name_for_topic, write_skill,
     RuntimeSkillRecord, RuntimeSkillStatus, MAX_SKILL_CONTENT_LEN,
 };
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
 use crate::platform::SkillStorage;
 use crate::util::truncate_content_to_max;
@@ -155,7 +157,7 @@ pub fn build_capability_atom_operator_summary(
             }
         }
     }
-    records.sort_by(|a, b| {
+    records.compact_sort_by(|a, b| {
         b.provenance
             .updated_at
             .cmp(&a.provenance.updated_at)
@@ -252,7 +254,7 @@ pub fn export_capability_atom_exchange_envelope(
     record.provenance.exported_at = Some(exported_at);
     let rendered = render_capability_atom_record(&record)?;
     write_skill(storage, &record.name, &rendered)?;
-    serde_json::to_string_pretty(&CapabilityAtomExchangeEnvelope {
+    crate::compact_runtime::json::to_string_pretty(&CapabilityAtomExchangeEnvelope {
         format_version: CAPABILITY_ATOM_EXCHANGE_VERSION,
         atom: record,
     })
@@ -264,8 +266,9 @@ pub fn import_capability_atom_exchange_envelope(
     envelope_json: &str,
     imported_at: u64,
 ) -> Result<CapabilityAtomImportOutcome> {
-    let envelope: CapabilityAtomExchangeEnvelope = serde_json::from_str(envelope_json)
-        .map_err(|error| Error::config("capability_atom_import", error.to_string()))?;
+    let envelope: CapabilityAtomExchangeEnvelope =
+        crate::compact_runtime::json::from_str(envelope_json)
+            .map_err(|error| Error::config("capability_atom_import", error.to_string()))?;
     if envelope.format_version != CAPABILITY_ATOM_EXCHANGE_VERSION {
         return Err(Error::config(
             "capability_atom_import",
@@ -521,7 +524,7 @@ fn get_capability_atom_record(
 fn parse_capability_atom_record(name: &str, content: &str) -> Option<CapabilityAtomRecord> {
     let trimmed = content.trim();
     let payload = trimmed.strip_prefix(CAPABILITY_ATOM_MARKER)?.trim();
-    let mut record: CapabilityAtomRecord = serde_json::from_str(payload).ok()?;
+    let mut record: CapabilityAtomRecord = crate::compact_runtime::json::from_str(payload).ok()?;
     if record.name.trim().is_empty() {
         record.name = name.to_string();
     }
@@ -529,7 +532,7 @@ fn parse_capability_atom_record(name: &str, content: &str) -> Option<CapabilityA
 }
 
 fn render_capability_atom_record(record: &CapabilityAtomRecord) -> Result<String> {
-    let payload = serde_json::to_string_pretty(record)
+    let payload = crate::compact_runtime::json::to_string_pretty(record)
         .map_err(|error| Error::config("capability_atom_render", error.to_string()))?;
     let rendered = format!("{CAPABILITY_ATOM_MARKER}\n{payload}\n");
     if rendered.len() > MAX_SKILL_CONTENT_LEN {

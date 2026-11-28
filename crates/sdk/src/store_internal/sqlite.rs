@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::Read;
@@ -308,8 +310,8 @@ struct ScopedJsonRead {
 }
 
 fn decode_current_event(raw: &str, stage: &'static str) -> Result<MemoryStoreEvent> {
-    let event: MemoryStoreEvent =
-        serde_json::from_str(raw).map_err(|error| Error::config(stage, error.to_string()))?;
+    let event: MemoryStoreEvent = bm_core::compact_runtime::json::from_str(raw)
+        .map_err(|error| Error::config(stage, error.to_string()))?;
     event.validate_current_schema(stage)?;
     Ok(event)
 }
@@ -388,7 +390,7 @@ fn validate_existing_sqlite_schema_connection(
             "persistent SQLite Store schema differs from this clean-break runtime; delete and recreate the Store",
         ));
     }
-    let manifest: StoreSchemaManifest = serde_json::from_str(&manifest_json)
+    let manifest: StoreSchemaManifest = bm_core::compact_runtime::json::from_str(&manifest_json)
         .map_err(|error| Error::config("sqlite_store_schema", error.to_string()))?;
     if schema_id != manifest.schema_id || schema_version != manifest.schema_version {
         return Err(Error::config(
@@ -717,7 +719,7 @@ fn read_existing_sqlite_snapshot_read_only(
                 capacity.snapshot_max_bytes
             )));
         }
-        let value = serde_json::from_str(&raw)
+        let value = bm_core::compact_runtime::json::from_str(&raw)
             .map_err(|error| Error::config("sqlite_store_open_preflight", error.to_string()))?;
         json_docs.push(StoreSnapshotJsonDoc {
             namespace,
@@ -854,7 +856,7 @@ fn read_scoped_json_exact(
     let mut observed = BTreeSet::new();
     let mut pending = scoped_projection_root_addresses(&request.json_namespaces, &request.scope)?
         .into_iter()
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     while let Some((namespace, key)) = pending.pop_first() {
         if !observed.insert((namespace.clone(), key.clone())) {
             continue;
@@ -874,9 +876,9 @@ fn read_scoped_json_exact(
             .optional()
             .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
         let Some(raw) = raw else { continue };
-        let value = serde_json::from_str::<Value>(&raw)
+        let value = bm_core::compact_runtime::json::from_str::<Value>(&raw)
             .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
-        let value_bytes = serde_json::to_vec(&value)
+        let value_bytes = bm_core::compact_runtime::json::to_vec(&value)
             .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?
             .len();
         logical_bytes = logical_bytes
@@ -954,7 +956,7 @@ impl StoreImmutableReadSession for SqliteImmutableReadSession<'_> {
                             "SQLite JSON value exceeds remaining immutable session ceiling",
                         ));
                     }
-                    serde_json::from_str(&raw).map_err(|error| {
+                    bm_core::compact_runtime::json::from_str(&raw).map_err(|error| {
                         Error::config("store_immutable_read_session", error.to_string())
                     })
                 })
@@ -1225,7 +1227,7 @@ impl SqliteStoreEngine {
             .execute_batch(SQLITE_SCHEMA_DDL)
             .map_err(|error| Error::storage("sqlite_store_schema", error))?;
         let manifest = StoreSchemaManifest::new(config.backend, config.profile, now_secs);
-        let raw = serde_json::to_string(&manifest)
+        let raw = bm_core::compact_runtime::json::to_string(&manifest)
             .map_err(|error| Error::config("sqlite_store_schema", error.to_string()))?;
         transaction
             .execute(
@@ -1370,7 +1372,7 @@ impl SqliteStoreEngine {
                         capacity.snapshot_max_bytes
                     )));
                 }
-                let value = serde_json::from_str(&raw).map_err(|error| {
+                let value = bm_core::compact_runtime::json::from_str(&raw).map_err(|error| {
                     Error::config("memory_write_transaction", error.to_string())
                 })?;
                 touched.json.insert((namespace.clone(), key.clone()), value);
@@ -1411,7 +1413,7 @@ impl SqliteStoreEngine {
                         capacity.snapshot_max_bytes
                     )));
                 }
-                let value = serde_json::from_str(&raw).map_err(|error| {
+                let value = bm_core::compact_runtime::json::from_str(&raw).map_err(|error| {
                     Error::config("memory_write_transaction", error.to_string())
                 })?;
                 touched.json.insert((namespace.clone(), key), value);
@@ -1433,7 +1435,7 @@ impl SqliteStoreEngine {
                             "Soul dependency exceeds remaining transaction bytes",
                         ));
                     }
-                    serde_json::from_str(&raw).map_err(|error| {
+                    bm_core::compact_runtime::json::from_str(&raw).map_err(|error| {
                         Error::config("memory_write_transaction", error.to_string())
                     })
                 })
@@ -1470,7 +1472,7 @@ impl SqliteStoreEngine {
             .mutations
             .iter()
             .filter_map(crate::store_internal::transaction::mutation_event_id)
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         let mut existing_event_ids = BTreeSet::new();
         for event_id in event_ids {
             let exists: Option<String> = connection
@@ -1515,7 +1517,7 @@ impl SqliteStoreEngine {
 impl StoreEventLog for SqliteStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
     fn append_event(&self, event: MemoryStoreEvent) -> Result<()> {
-        let raw = serde_json::to_string(&event)
+        let raw = bm_core::compact_runtime::json::to_string(&event)
             .map_err(|error| Error::config("store_event_log", error.to_string()))?;
         let connection = self
             .connection
@@ -1673,9 +1675,10 @@ impl StoreEngine for SqliteStoreEngine {
                     key,
                     value,
                 } => {
-                    let raw = serde_json::to_string(value).map_err(|error| {
-                        Error::config("memory_write_transaction", error.to_string())
-                    })?;
+                    let raw =
+                        bm_core::compact_runtime::json::to_string(value).map_err(|error| {
+                            Error::config("memory_write_transaction", error.to_string())
+                        })?;
                     tx.execute(
                         "INSERT OR REPLACE INTO bm_kv(namespace, key, value_json) VALUES (?1, ?2, ?3)",
                         params![namespace, key, raw],
@@ -1752,7 +1755,7 @@ impl StoreEngine for SqliteStoreEngine {
                 .optional()
                 .map_err(|error| map_transaction_error("store_consistent_read", error))?;
             if let Some(raw) = raw {
-                let value = serde_json::from_str(&raw)
+                let value = bm_core::compact_runtime::json::from_str(&raw)
                     .map_err(|error| Error::config("store_consistent_read", error.to_string()))?;
                 state
                     .json
@@ -1863,7 +1866,7 @@ impl StoreEngine for SqliteStoreEngine {
                         |row| row.get(0),
                     )
                     .map_err(|error| map_transaction_error("store_consistent_read", error))?;
-                let value = serde_json::from_str(&raw)
+                let value = bm_core::compact_runtime::json::from_str(&raw)
                     .map_err(|error| Error::config("store_consistent_read", error.to_string()))?;
                 json.insert((namespace.clone(), key.clone()), value);
             }
@@ -2043,7 +2046,7 @@ impl StoreEngine for SqliteStoreEngine {
             .optional()
             .map_err(|error| Error::storage("sqlite_store_json_read", error))?;
         raw.map(|value| {
-            serde_json::from_str(&value)
+            bm_core::compact_runtime::json::from_str(&value)
                 .map_err(|error| Error::config("sqlite_store_json_read", error.to_string()))
         })
         .transpose()
@@ -2051,7 +2054,7 @@ impl StoreEngine for SqliteStoreEngine {
 
     #[cfg(feature = "nonproduction-replay-harness")]
     fn put_json_value(&self, namespace: &str, key: &str, value: Value) -> Result<()> {
-        let raw = serde_json::to_string(&value)
+        let raw = bm_core::compact_runtime::json::to_string(&value)
             .map_err(|error| Error::config("sqlite_store_json_write", error.to_string()))?;
         let connection = self
             .connection
@@ -2206,7 +2209,7 @@ impl StoreEngine for SqliteStoreEngine {
                     &doc.key,
                     "sqlite_store_snapshot_import",
                 )?;
-                serde_json::to_string(&doc.value)
+                bm_core::compact_runtime::json::to_string(&doc.value)
                     .map(|raw| (doc.namespace.clone(), doc.key.clone(), raw))
                     .map_err(|error| {
                         Error::config("sqlite_store_snapshot_import", error.to_string())
@@ -2217,7 +2220,7 @@ impl StoreEngine for SqliteStoreEngine {
         let json_snapshot_keys = json_docs
             .iter()
             .map(|doc| (doc.namespace.clone(), doc.key.clone()))
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect_btree_set();
         let blob_snapshot_keys = blobs
             .iter()
             .map(|blob| {
@@ -2229,7 +2232,7 @@ impl StoreEngine for SqliteStoreEngine {
                 )?;
                 Ok((blob.namespace.clone(), blob.key.clone()))
             })
-            .collect::<Result<std::collections::BTreeSet<_>>>()?;
+            .try_collect_btree_set()?;
 
         let mut connection = self
             .connection
@@ -2409,7 +2412,7 @@ fn map_transaction_error(stage: &'static str, error: rusqlite::Error) -> Error {
 }
 
 fn serialize_event(event: &MemoryStoreEvent) -> Result<String> {
-    serde_json::to_string(event)
+    bm_core::compact_runtime::json::to_string(event)
         .map_err(|error| Error::config("store_event_log", error.to_string()))
 }
 
@@ -2420,10 +2423,7 @@ fn count_retained_rows(
     stage: &'static str,
     replaced_namespaces: &[&str],
 ) -> Result<usize> {
-    let replaced = replaced_namespaces
-        .iter()
-        .copied()
-        .collect::<std::collections::BTreeSet<_>>();
+    let replaced = replaced_namespaces.iter().copied().collect_btree_set();
     let mut statement = connection
         .prepare(&format!("SELECT namespace FROM {table}"))
         .map_err(|error| Error::storage(stage, error))?;
@@ -2446,10 +2446,7 @@ fn retained_blob_lengths(
     stage: &'static str,
     replaced_namespaces: &[&str],
 ) -> Result<Vec<usize>> {
-    let replaced = replaced_namespaces
-        .iter()
-        .copied()
-        .collect::<std::collections::BTreeSet<_>>();
+    let replaced = replaced_namespaces.iter().copied().collect_btree_set();
     let mut statement = connection
         .prepare("SELECT namespace, length(value_blob) FROM bm_blob")
         .map_err(|error| Error::storage(stage, error))?;
@@ -2478,552 +2475,6 @@ fn map_event_insert_error(error: rusqlite::Error) -> Error {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    #[test]
-    fn legacy_schema_is_rejected_by_read_only_preflight_without_byte_changes() {
-        let path = std::env::temp_dir().join(format!(
-            "bm-sqlite-v5-zero-mutation-{}-{}.db",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system time")
-                .as_nanos()
-        ));
-        let profile = crate::ProfileId::native_dev_full().expect("native test profile");
-        let config = StoreBackendConfig::sqlite(&path, profile).expect("sqlite config");
-        let mut legacy = StoreSchemaManifest::new(config.backend, config.profile, 7);
-        legacy.schema_id = "beetle_memory_store_schema_v5".to_string();
-        legacy.schema_version = 5;
-        {
-            let connection = Connection::open(&path).expect("create legacy sqlite");
-            connection
-                .execute_batch(
-                    "CREATE TABLE bm_schema (
-                        schema_id TEXT PRIMARY KEY,
-                        schema_version INTEGER NOT NULL,
-                        manifest_json TEXT NOT NULL
-                    );",
-                )
-                .expect("create schema table");
-            connection
-                .execute(
-                    "INSERT INTO bm_schema(schema_id, schema_version, manifest_json)
-                     VALUES (?1, ?2, ?3)",
-                    params![
-                        &legacy.schema_id,
-                        legacy.schema_version,
-                        serde_json::to_string(&legacy).expect("legacy manifest")
-                    ],
-                )
-                .expect("insert legacy schema");
-        }
-        let before = std::fs::read(&path).expect("read sqlite before");
-
-        let error = validate_existing_sqlite_schema_read_only(&path, &config)
-            .expect_err("v5 must fail closed");
-        assert_eq!(error.stage(), "store_rebuild_required");
-        assert_eq!(std::fs::read(&path).expect("read sqlite after"), before);
-
-        std::fs::remove_file(path).expect("remove sqlite fixture");
-    }
-}
-
-impl SqliteStoreEngine {
-    fn replace_scoped_projection_internal(
-        &self,
-        request: &crate::StoreScopedProjectionReplaceRequest,
-        media_blobs: Option<&[StoreSnapshotBlob]>,
-        admission: &StoreTransactionAdmission,
-    ) -> Result<crate::StoreScopedProjectionReplaceReport> {
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-        admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
-        if media_blobs.is_none() {
-            super::engine::reject_visual_episode_in_plain_scoped_replace(request)?;
-        }
-        crate::store_internal::transaction::validate_visual_archive_import_against_live(
-            request,
-            |namespace, key| {
-                tx.query_row(
-                    "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-                    params![namespace, key],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(|error| map_transaction_error("store_scoped_visual_media", error))?
-                .map(|raw| {
-                    serde_json::from_str(&raw).map_err(|error| {
-                        Error::config("store_scoped_visual_media", error.to_string())
-                    })
-                })
-                .transpose()
-            },
-        )?;
-        let projection_request = crate::StoreScopedProjectionRequest {
-            scope: request.scope.clone(),
-            json_namespaces: request.json_namespaces.clone(),
-            include_events: false,
-        };
-        let scoped_json =
-            read_scoped_json_exact(&tx, &projection_request, admission.operation_capacity())?;
-        let mut deleted_addresses = scoped_json
-            .documents
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        for (address, value) in &scoped_json.documents {
-            if crate::store_internal::engine::json_document_is_preserved_by_scoped_projection(
-                &address.0, value, request,
-            )? {
-                deleted_addresses.remove(address);
-            }
-        }
-        let visual_plan = if let Some(blobs) = media_blobs {
-            let before_docs = deleted_addresses
-                .iter()
-                .filter_map(|address| {
-                    scoped_json
-                        .documents
-                        .get(address)
-                        .map(|value| StoreSnapshotJsonDoc {
-                            namespace: address.0.clone(),
-                            key: address.1.clone(),
-                            value: value.clone(),
-                        })
-                })
-                .collect::<Vec<_>>();
-            let plan = super::engine::plan_scoped_visual_media_replace(
-                request,
-                &before_docs,
-                blobs,
-                admission.operation_capacity(),
-            )?;
-            let owners = super::engine::scoped_visual_media_owners(&request.scope, &before_docs)?;
-            let mut old_blobs = Vec::with_capacity(owners.len());
-            let mut remaining = admission.operation_capacity().blob_max_bytes;
-            for (key, owner) in &owners {
-                let length: Option<usize> = tx
-                    .query_row(
-                        "SELECT length(value_blob) FROM bm_blob WHERE namespace = ?1 AND key = ?2",
-                        params![super::perception::PERCEPTION_MEDIA_NAMESPACE, key],
-                        |row| row_get_usize(row, 0),
-                    )
-                    .optional()
-                    .map_err(|error| map_transaction_error("store_scoped_visual_media", error))?;
-                if length.is_none_or(|length| length > remaining || length != owner.byte_len) {
-                    return Err(Error::config(
-                        "store_scoped_visual_media",
-                        "old media is absent or exceeds pinned import budget",
-                    ));
-                }
-                let value: Vec<u8> = tx
-                    .query_row(
-                        "SELECT value_blob FROM bm_blob WHERE namespace = ?1 AND key = ?2",
-                        params![super::perception::PERCEPTION_MEDIA_NAMESPACE, key],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(|error| map_transaction_error("store_scoped_visual_media", error))?
-                    .ok_or_else(|| {
-                        Error::config("store_scoped_visual_media", "old media owner has no blob")
-                    })?;
-                remaining = remaining.saturating_sub(value.len());
-                old_blobs.push(StoreSnapshotBlob {
-                    namespace: super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                    key: key.clone(),
-                    value,
-                });
-            }
-            super::engine::validate_scoped_visual_media_blobs(
-                &owners,
-                &old_blobs,
-                admission.operation_capacity(),
-            )?;
-            for blob in blobs {
-                if !plan.deleted_keys.contains(&blob.key)
-                    && tx
-                        .query_row(
-                            "SELECT 1 FROM bm_blob WHERE namespace = ?1 AND key = ?2",
-                            params![super::perception::PERCEPTION_MEDIA_NAMESPACE, &blob.key],
-                            |row| row.get::<_, i64>(0),
-                        )
-                        .optional()
-                        .map_err(|error| map_transaction_error("store_scoped_visual_media", error))?
-                        .is_some()
-                {
-                    return Err(Error::config(
-                        "store_scoped_visual_media",
-                        "new media key is owned outside the replaced projection",
-                    ));
-                }
-            }
-            Some(plan)
-        } else {
-            None
-        };
-        for doc in &request.json_docs {
-            let address = (doc.namespace.clone(), doc.key.clone());
-            if deleted_addresses.contains(&address) {
-                continue;
-            }
-            let existing = tx
-                .query_row(
-                    "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-                    params![&doc.namespace, &doc.key],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-            let Some(existing) = existing else { continue };
-            let existing: Value = serde_json::from_str(&existing)
-                .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
-            let same_search_owner =
-                crate::store_internal::transaction::existing_scoped_search_owner_is_replaceable(
-                    &doc.namespace,
-                    &doc.key,
-                    &existing,
-                    &request.scope,
-                    |namespace, key| {
-                        tx.query_row(
-                            "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-                            params![namespace, key],
-                            |row| row.get::<_, String>(0),
-                        )
-                        .optional()
-                        .map_err(|error| map_transaction_error("store_scoped_projection", error))?
-                        .map(|raw| {
-                            serde_json::from_str(&raw).map_err(|error| {
-                                Error::config("store_scoped_projection", error.to_string())
-                            })
-                        })
-                        .transpose()
-                    },
-                )?;
-            if !same_search_owner {
-                return Err(Error::config(
-                    "store_scoped_projection",
-                    format!(
-                        "replacement address {}/{} is owned by another projection scope",
-                        doc.namespace, doc.key
-                    ),
-                ));
-            }
-            deleted_addresses.insert(address);
-        }
-        let scoped_events = {
-            let mut statement = tx
-                .prepare(
-                    r#"SELECT event_id, event_json FROM bm_event_log
-                       WHERE json_extract(event_json, '$.scope.memory_space_id') = ?1
-                         AND json_extract(event_json, '$.scope.physical_owning_scope.kind') = ?2
-                         AND (
-                           ?2 = 'shared_program'
-                           OR (
-                             json_extract(event_json, '$.scope.physical_owning_scope.mounted_subject_id') = ?3
-                             AND json_extract(event_json, '$.scope.subject_id') = ?3
-                           )
-                         )"#,
-                )
-                .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-            let rows = statement
-                .query_map(
-                    params![
-                        &request.scope.memory_space_id,
-                        match &request.scope.physical_owning_scope {
-                            crate::StorePhysicalOwningScope::Subject { .. } => "subject",
-                            crate::StorePhysicalOwningScope::SharedProgram => "shared_program",
-                        },
-                        request.scope.mounted_subject_id(),
-                    ],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                )
-                .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(|error| map_transaction_error("store_scoped_projection", error))?
-        };
-        let scoped_events = scoped_events
-            .into_iter()
-            .map(|(event_id, raw)| {
-                let event = serde_json::from_str::<MemoryStoreEvent>(&raw)
-                    .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
-                Ok((event_id, event))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let events = scoped_events
-            .iter()
-            .map(|(_, event)| event.clone())
-            .collect::<Vec<_>>();
-        let actual = super::platform::scoped_projection_source::actual_projection(
-            request,
-            admission.operation_capacity(),
-            &scoped_json.documents,
-            &events,
-        )?;
-        let source_closure = super::platform::scoped_projection_source::prepare(
-            request,
-            &actual,
-            admission.operation_capacity(),
-            |namespace, key| {
-                tx.query_row(
-                    "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-                    params![namespace, key],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(|error| map_transaction_error("store_scoped_projection", error))?
-                .map(|raw| {
-                    serde_json::from_str(&raw).map_err(|error| {
-                        Error::config("store_scoped_projection", error.to_string())
-                    })
-                })
-                .transpose()
-            },
-        )?;
-        for (namespace, key) in &deleted_addresses {
-            tx.execute(
-                "DELETE FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-                params![namespace, key],
-            )
-            .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-        }
-        let deleted_json = deleted_addresses.len();
-        for doc in &request.json_docs {
-            let raw = serde_json::to_string(&doc.value)
-                .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
-            tx.execute(
-                "INSERT INTO bm_kv(namespace, key, value_json) VALUES (?1, ?2, ?3)",
-                params![&doc.namespace, &doc.key, raw],
-            )
-            .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-        }
-        for doc in &source_closure.documents {
-            let raw = serde_json::to_string(&doc.value)
-                .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
-            tx.execute(
-                "INSERT INTO bm_kv(namespace, key, value_json) VALUES (?1, ?2, ?3) ON CONFLICT(namespace, key) DO UPDATE SET value_json = excluded.value_json",
-                params![&doc.namespace, &doc.key, raw],
-            )
-            .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-        }
-        let deleted_event_ids = scoped_events
-            .into_iter()
-            .filter(|(_, event)| {
-                crate::store_internal::engine::event_is_replaced_by_scoped_projection(
-                    event, request,
-                )
-            })
-            .map(|(event_id, _)| event_id)
-            .collect::<Vec<_>>();
-        for event_id in &deleted_event_ids {
-            tx.execute(
-                "DELETE FROM bm_event_log WHERE event_id = ?1",
-                params![event_id],
-            )
-            .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-        }
-        let deleted_events = deleted_event_ids.len();
-        for event in request.events.iter().chain(&source_closure.events) {
-            let raw = serialize_event(event)?;
-            tx.execute(
-                "INSERT INTO bm_event_log(event_id, event_json) VALUES (?1, ?2)",
-                params![&event.event_id, raw],
-            )
-            .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-        }
-        if let Some(plan) = &visual_plan {
-            for key in &plan.deleted_keys {
-                tx.execute(
-                    "DELETE FROM bm_blob WHERE namespace = ?1 AND key = ?2",
-                    params![super::perception::PERCEPTION_MEDIA_NAMESPACE, key],
-                )
-                .map_err(|error| map_transaction_error("store_scoped_visual_media", error))?;
-            }
-            for blob in media_blobs.into_iter().flatten() {
-                tx.execute(
-                    "INSERT INTO bm_blob(namespace, key, value_blob) VALUES (?1, ?2, ?3)",
-                    params![&blob.namespace, &blob.key, &blob.value],
-                )
-                .map_err(|error| map_transaction_error("store_scoped_visual_media", error))?;
-            }
-        }
-        let (entries, blob_bytes, event_count): (usize, usize, usize) = tx
-            .query_row(
-                "SELECT (SELECT COUNT(*) FROM bm_kv) + (SELECT COUNT(*) FROM bm_blob), COALESCE((SELECT SUM(length(value_blob)) FROM bm_blob), 0), (SELECT COUNT(*) FROM bm_event_log)",
-                [],
-                |row| {
-                    Ok((
-                        row_get_usize(row, 0)?,
-                        row_get_usize(row, 1)?,
-                        row_get_usize(row, 2)?,
-                    ))
-                },
-            )
-            .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-        validate_scoped_projection_post_image(
-            admission,
-            request,
-            entries,
-            std::iter::once(blob_bytes),
-            std::iter::empty(),
-            event_count,
-        )?;
-        tx.commit()
-            .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-        Ok(crate::StoreScopedProjectionReplaceReport {
-            admission_report_id: admission.report_id().to_string(),
-            deleted_json,
-            inserted_json: request.json_docs.len(),
-            deleted_events,
-            inserted_events: request.events.len(),
-        })
-    }
-}
-
-impl SqliteStoreEngine {
-    fn read_scoped_projection_internal(
-        &self,
-        request: &crate::StoreScopedProjectionRequest,
-        capacity: StoreCapacityBudget,
-        include_visual_media: bool,
-    ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-        let scoped_json = read_scoped_json_exact(&tx, request, capacity)?;
-        let events = if request.include_events {
-            let (count, bytes): (usize, usize) = tx
-                .query_row(
-                    r#"SELECT COUNT(*), COALESCE(SUM(length(event_json)), 0)
-                       FROM bm_event_log
-                       WHERE json_extract(event_json, '$.scope.memory_space_id') = ?1
-                         AND json_extract(event_json, '$.scope.physical_owning_scope.kind') = ?2
-                         AND (
-                           ?2 = 'shared_program'
-                           OR (
-                             json_extract(event_json, '$.scope.physical_owning_scope.mounted_subject_id') = ?3
-                             AND json_extract(event_json, '$.scope.subject_id') = ?3
-                           )
-                         )"#,
-                    params![
-                        &request.scope.memory_space_id,
-                        match &request.scope.physical_owning_scope {
-                            crate::StorePhysicalOwningScope::Subject { .. } => "subject",
-                            crate::StorePhysicalOwningScope::SharedProgram => "shared_program",
-                        },
-                        request.scope.mounted_subject_id(),
-                    ],
-                    |row| Ok((row_get_usize(row, 0)?, row_get_usize(row, 1)?)),
-                )
-                .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-            if count > capacity.event_log_max_items
-                || scoped_json.logical_bytes.saturating_add(bytes) > capacity.snapshot_max_bytes
-            {
-                return Err(Error::config(
-                    "store_scoped_projection_budget_exceeded",
-                    "scoped projection events exceed the pinned operation budget",
-                ));
-            }
-            let mut statement = tx
-                .prepare(
-                    r#"SELECT event_json FROM bm_event_log
-                       WHERE json_extract(event_json, '$.scope.memory_space_id') = ?1
-                         AND json_extract(event_json, '$.scope.physical_owning_scope.kind') = ?2
-                         AND (
-                           ?2 = 'shared_program'
-                           OR (
-                             json_extract(event_json, '$.scope.physical_owning_scope.mounted_subject_id') = ?3
-                             AND json_extract(event_json, '$.scope.subject_id') = ?3
-                           )
-                         )
-                       ORDER BY sequence"#,
-                )
-                .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-            let rows = statement
-                .query_map(
-                    params![
-                        &request.scope.memory_space_id,
-                        match &request.scope.physical_owning_scope {
-                            crate::StorePhysicalOwningScope::Subject { .. } => "subject",
-                            crate::StorePhysicalOwningScope::SharedProgram => "shared_program",
-                        },
-                        request.scope.mounted_subject_id(),
-                    ],
-                    |row| row.get::<_, String>(0),
-                )
-                .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-            let mut events = Vec::with_capacity(count);
-            for row in rows {
-                let raw =
-                    row.map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-                events.push(decode_current_event(&raw, "store_scoped_projection")?);
-            }
-            events
-        } else {
-            Vec::new()
-        };
-        let projection = crate::store_internal::transaction::read_scoped_projection_from_parts(
-            request,
-            capacity,
-            &scoped_json.documents,
-            &events,
-        )?;
-        let result = if include_visual_media {
-            super::engine::collect_scoped_visual_media_under_fence(
-                projection,
-                capacity,
-                |key, remaining| {
-                    let length: Option<usize> = tx
-                        .query_row(
-                            "SELECT length(value_blob) FROM bm_blob WHERE namespace = ?1 AND key = ?2",
-                            params![super::perception::PERCEPTION_MEDIA_NAMESPACE, key],
-                            |row| row_get_usize(row, 0),
-                        )
-                        .optional()
-                        .map_err(|error| map_transaction_error("store_scoped_visual_media", error))?;
-                    if length.is_some_and(|length| length > remaining) {
-                        return Err(Error::config(
-                            "store_scoped_visual_media",
-                            "selected media bytes exceed pinned read budget",
-                        ));
-                    }
-                    let value: Option<Vec<u8>> = tx
-                        .query_row(
-                            "SELECT value_blob FROM bm_blob WHERE namespace = ?1 AND key = ?2",
-                            params![super::perception::PERCEPTION_MEDIA_NAMESPACE, key],
-                            |row| row.get(0),
-                        )
-                        .optional()
-                        .map_err(|error| {
-                            map_transaction_error("store_scoped_visual_media", error)
-                        })?;
-                    if value.as_ref().is_some_and(|bytes| bytes.len() > remaining) {
-                        return Err(Error::config(
-                            "store_scoped_visual_media",
-                            "selected media bytes exceed pinned read budget",
-                        ));
-                    }
-                    Ok(value)
-                },
-            )?
-        } else {
-            super::engine::StoreScopedVisualMediaProjection {
-                projection,
-                blobs: Vec::new(),
-            }
-        };
-        tx.commit()
-            .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-        Ok(result)
-    }
-}
+mod scoped_projection_ops;

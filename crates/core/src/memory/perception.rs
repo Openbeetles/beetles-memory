@@ -1,5 +1,7 @@
 //! 感官输入合同。媒体字节只属于类型化载荷，不能进入通用信封或世界状态文本。
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -79,7 +81,7 @@ impl PerceptionEpisodeSourceRef {
 /// A semantic-only archive can therefore omit media without rewriting every
 /// Transcript, memory and Soul source reference.
 pub fn perception_episode_semantic_digest<T: Serialize>(episode: &T) -> Result<String> {
-    let mut value = serde_json::to_value(episode)
+    let mut value = crate::compact_runtime::json::to_value(episode)
         .map_err(|error| invalid(format!("cannot encode perception episode: {error}")))?;
     let object = value
         .as_object_mut()
@@ -91,7 +93,7 @@ pub fn perception_episode_semantic_digest<T: Serialize>(episode: &T) -> Result<S
         return Err(invalid("perception episode media owner has invalid shape"));
     }
     *media = serde_json::Value::Null;
-    let canonical = serde_json::to_vec(&value)
+    let canonical = crate::compact_runtime::json::to_vec(&value)
         .map_err(|error| invalid(format!("cannot seal perception episode: {error}")))?;
     let mut hash = Sha256::new();
     hash_text(&mut hash, "beetle_memory_perception_episode_semantic_v1");
@@ -169,7 +171,7 @@ impl PerceptionSourceDependentsRootV1 {
         mut edges: Vec<PerceptionSourceDependentEdgeV1>,
     ) -> Result<Self> {
         source.validate_contract()?;
-        edges.sort();
+        edges.compact_sort();
         let mut root = Self {
             schema_version: PERCEPTION_SOURCE_DEPENDENTS_SCHEMA_V1,
             source,

@@ -8,6 +8,8 @@ use crate::store_internal::transaction::{
 };
 use crate::store_internal::{StoreCapacityBudget, StoreScopedProjection};
 use crate::StorePhysicalOwningScope;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
 
 type Address = (String, String);
 const STAGE: &str = "store_scoped_source_closure";
@@ -33,6 +35,7 @@ impl ScopedSourceClosure {
 }
 
 pub(crate) struct PreparedSourceClosure {
+    #[cfg_attr(feature = "target-esp", allow(dead_code))]
     pub(crate) transaction_id: String,
     pub(crate) documents: Vec<StoreSnapshotJsonDoc>,
     pub(crate) before: BTreeMap<Address, Option<serde_json::Value>>,
@@ -122,7 +125,7 @@ impl StorePlatform {
                     document.value.clone(),
                 )
             })
-            .collect::<BTreeMap<_, _>>();
+            .collect_btree_map();
         let mut scope = self.config.event_scope.clone();
         scope.memory_space_id = request.scope.memory_space_id.clone();
         scope.physical_owning_scope = request.scope.physical_owning_scope.clone();
@@ -156,7 +159,7 @@ impl StorePlatform {
             .keys()
             .chain(incoming.keys())
             .cloned()
-            .collect::<BTreeSet<_>>()
+            .collect_btree_set()
         {
             let previous = before.get(&(namespace.clone(), key.clone()));
             let next = incoming.get(&(namespace.clone(), key.clone()));
@@ -203,7 +206,7 @@ impl StorePlatform {
                     (namespace.clone(), key.clone())
                 }
             }))
-            .collect::<BTreeSet<_>>()
+            .collect_btree_set()
             .into_iter()
             .collect::<Vec<_>>();
         let exact = self
@@ -336,7 +339,7 @@ pub(crate) fn prepare(
             admit_store_json_document(namespace, key, &value, STAGE)?;
             bytes = bytes
                 .checked_add(
-                    serde_json::to_vec(&value)
+                    bm_core::compact_runtime::json::to_vec(&value)
                         .map_err(|error| Error::config(STAGE, error.to_string()))?
                         .len(),
                 )
@@ -415,42 +418,24 @@ fn preserve_local_transcript_sources(
     observed: &StoreScopedProjection,
     schema: &crate::store_internal::StoreSchemaManifest,
 ) -> Result<()> {
-    let mut retained = BTreeSet::new();
-    for document in &observed.json_docs {
-        if document.namespace != PROCEDURAL_FEEDBACK_JOB_NAMESPACE {
-            continue;
-        }
-        let job: ProceduralFeedbackJobV2 = serde_json::from_value(document.value.clone())
-            .map_err(|_| Error::config(STAGE, "invalid retained procedural job"))?;
-        job.validate()?;
-        if let ProceduralLearningWorkV1::Feedback { source } = &job.work {
-            let identity = &source.identity;
-            let key = ConversationKey::new(
-                &identity.memory_space_id,
-                &identity.channel_id,
-                &identity.conversation_id,
-            )?;
-            retained.insert(transcript_turn_storage_key(
-                &key,
-                &identity.mounted_subject_id,
-                &identity.turn_id,
-            ));
-        }
-    }
+    let retained =
+        crate::store_internal::transaction::retained_feedback_transcript_keys(observed, STAGE)?;
     let mut changed = false;
     for document in &observed.json_docs {
         if document.namespace != "conversation_transcript" {
             continue;
         }
-        let actual: TranscriptTurnRecord = serde_json::from_value(document.value.clone())
-            .map_err(|_| Error::config(STAGE, "invalid actual transcript source"))?;
+        let actual: TranscriptTurnRecord =
+            bm_core::compact_runtime::json::from_value(document.value.clone())
+                .map_err(|_| Error::config(STAGE, "invalid actual transcript source"))?;
         actual.validate_canonical_intake()?;
         let incoming = request.json_docs.iter_mut().find(|candidate| {
             candidate.namespace == document.namespace && candidate.key == document.key
         });
         if let Some(incoming) = incoming {
-            let projected: TranscriptTurnRecord = serde_json::from_value(incoming.value.clone())
-                .map_err(|_| Error::config(STAGE, "invalid incoming transcript projection"))?;
+            let projected: TranscriptTurnRecord =
+                bm_core::compact_runtime::json::from_value(incoming.value.clone())
+                    .map_err(|_| Error::config(STAGE, "invalid incoming transcript projection"))?;
             if projected != crate::public_procedural_transcript_projection(&actual) {
                 return Err(Error::Other {
                     stage: "memory_space_import",

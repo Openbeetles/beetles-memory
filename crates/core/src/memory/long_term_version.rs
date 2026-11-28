@@ -1,5 +1,9 @@
 //! Immutable long-term owner version and head-manifest contracts.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -254,7 +258,7 @@ impl LongTermMemoryVersionMaterial {
         predecessor: Option<GovernedOwnerRevisionRef>,
         mut governed_evidence_refs: Vec<GovernedOwnerRevisionRef>,
     ) -> Result<Self> {
-        governed_evidence_refs.sort();
+        governed_evidence_refs.compact_sort();
         governed_evidence_refs.dedup();
         let owner_ref =
             GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, entry.id.clone());
@@ -376,7 +380,7 @@ impl LongTermMemoryVersionMaterial {
             subject_visibility: &'a MemorySubjectVisibilityPolicy,
         }
 
-        let bytes = serde_json::to_vec(&DigestInput {
+        let bytes = crate::compact_runtime::json::to_vec(&DigestInput {
             schema_version: self.schema_version,
             memory_space_id: &self.memory_space_id,
             factual_owner_id: &self.factual_owner_id,
@@ -443,7 +447,7 @@ impl LongTermMemoryVersionMaterial {
                     }),
             )
             .filter(|citation| citation.starts_with("transcript:"))
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         if self.governed_content.control_barrier_scope_revision == Some(0)
             || sources.iter().any(|source| {
                 source.memory_space_id != self.memory_space_id
@@ -472,7 +476,7 @@ impl LongTermMemoryVersionMaterial {
             .governed_evidence_refs
             .iter()
             .cloned()
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         if self.governed_evidence_refs.iter().any(|evidence| {
             !evidence.is_valid()
                 || evidence.owner_ref.owner_plane != GovernedMemoryOwnerPlane::EvidenceDocument
@@ -511,7 +515,7 @@ impl LongTermMemoryVersionMaterial {
         {
             failures.push(GovernedContractFailure::ContentDigestMismatch);
         }
-        failures.sort();
+        failures.compact_sort();
         failures.dedup();
         GovernedContractValidation {
             accepted: failures.is_empty(),
@@ -800,7 +804,7 @@ pub struct LongTermMemoryHeadManifest {
 
 impl LongTermMemoryHeadManifest {
     pub fn canonical_content_digest(&self) -> Result<String> {
-        let bytes = serde_json::to_vec(self)
+        let bytes = crate::compact_runtime::json::to_vec(self)
             .map_err(|error| Error::config("long_term_version_head_digest", error.to_string()))?;
         Ok(domain_separated_sha256(
             LONG_TERM_VERSION_HEAD_CONTENT_DIGEST_DOMAIN,
@@ -827,7 +831,7 @@ impl LongTermMemoryHeadManifest {
             .retained_revision_digests
             .iter()
             .map(|entry| entry.owner_revision)
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         if revisions.len() != self.retained_revision_digests.len()
             || self.retained_revision_digests.iter().any(|entry| {
                 entry.owner_revision == 0 || !is_lowercase_sha256(&entry.content_digest)
@@ -1119,7 +1123,7 @@ pub fn build_long_term_historical_recall_authority(
     let materials_by_ref = materials
         .iter()
         .map(|material| (material.owner_revision_ref(), material))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     if materials_by_ref.len() != materials.len() {
         return Err(Error::config(
             "long_term_historical_recall_authority",
@@ -1217,7 +1221,7 @@ pub fn build_long_term_historical_recall_authority(
 
     let selected_ref = projection.material.owner_revision_ref();
     let mut connected_refs = BTreeSet::new();
-    let mut frontier = BTreeSet::from([selected_ref]);
+    let mut frontier = crate::compact_runtime::btree_set([selected_ref]);
     while let Some(current) = frontier.iter().next().cloned() {
         frontier.remove(&current);
         if !connected_refs.insert(current.clone()) {
@@ -1292,6 +1296,7 @@ pub fn build_long_term_historical_recall_authority(
     }))
 }
 
+#[inline(never)]
 pub fn build_long_term_current_recall_authority(
     scope_manifest: &LongTermMemoryVersionScopeManifest,
     head: &LongTermMemoryHeadManifest,
@@ -1460,17 +1465,13 @@ fn validate_long_term_recall_scope_binding(
                 || head.terminal_transition_ref.as_ref() == Some(&material.owner_revision_ref())
         })
         .map(LongTermMemoryVersionMaterial::owner_revision_ref)
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     let revisions_by_predecessor = control_revisions
         .iter()
         .map(|revision| (revision.transition.predecessor.clone(), revision))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     if revisions_by_predecessor.len() != control_revisions.len()
-        || revisions_by_predecessor
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            != expected_predecessors
+        || revisions_by_predecessor.keys().cloned().collect_btree_set() != expected_predecessors
     {
         return Err(Error::config(
             "long_term_current_recall_authority",
@@ -1508,26 +1509,26 @@ fn validate_long_term_recall_scope_binding(
         .filter_map(|revision| revision.transition.successor.as_ref())
         .filter(|successor| successor.owner_ref != head.owner_ref)
         .cloned()
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     let actual_dependencies = dependency_materials
         .iter()
         .map(LongTermMemoryVersionMaterial::owner_revision_ref)
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     let expected_dependency_owners = expected_dependencies
         .iter()
         .map(|dependency| dependency.owner_ref.clone())
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     let dependency_heads_by_owner = dependency_heads
         .iter()
         .map(|dependency_head| (dependency_head.owner_ref.clone(), dependency_head))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     if actual_dependencies.len() != dependency_materials.len()
         || actual_dependencies != expected_dependencies
         || dependency_heads_by_owner.len() != dependency_heads.len()
         || dependency_heads_by_owner
             .keys()
             .cloned()
-            .collect::<BTreeSet<_>>()
+            .collect_btree_set()
             != expected_dependency_owners
         || dependency_materials.iter().any(|material| {
             material.memory_space_id != head.memory_space_id
@@ -1670,14 +1671,14 @@ pub fn select_long_term_version_as_of(
             owner_revision: material.owner_revision,
             content_digest: material.content_digest.clone(),
         })
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     if owner_materials.len() > max_retained_revisions_per_owner
         || retained_digests
             != head
                 .retained_revision_digests
                 .iter()
                 .cloned()
-                .collect::<BTreeSet<_>>()
+                .collect_btree_set()
     {
         return Err(Error::config(
             "long_term_version_as_of_read",
@@ -1687,7 +1688,7 @@ pub fn select_long_term_version_as_of(
     let materials_by_ref = materials
         .iter()
         .map(|material| (material.owner_revision_ref(), material))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     if materials_by_ref.len() != materials.len() {
         return Err(Error::config(
             "long_term_version_as_of_read",
@@ -1697,7 +1698,7 @@ pub fn select_long_term_version_as_of(
     let transitions_by_predecessor = transitions
         .iter()
         .map(|transition| (transition.predecessor.clone(), transition))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     if transitions_by_predecessor.len() != transitions.len() {
         return Err(Error::config(
             "long_term_version_as_of_read",
@@ -1872,7 +1873,7 @@ impl LongTermMemoryVersionScopeManifest {
             .iter()
             .map(LongTermMemoryVersionHeadBinding::from_head)
             .collect::<Result<Vec<_>>>()?;
-        head_bindings.sort();
+        head_bindings.compact_sort();
         if head_bindings
             .windows(2)
             .any(|pair| pair[0].owner_ref == pair[1].owner_ref)
@@ -1884,7 +1885,7 @@ impl LongTermMemoryVersionScopeManifest {
         }
 
         let mut transition_bindings = transition_bindings.to_vec();
-        transition_bindings.sort();
+        transition_bindings.compact_sort();
         if transition_bindings.len() != transitions.len()
             || transition_bindings.windows(2).any(|pair| {
                 pair[0].predecessor == pair[1].predecessor
@@ -1900,7 +1901,7 @@ impl LongTermMemoryVersionScopeManifest {
         let transitions_by_predecessor = transitions
             .iter()
             .map(|transition| (transition.predecessor.clone(), transition))
-            .collect::<BTreeMap<_, _>>();
+            .collect_btree_map();
         if transitions_by_predecessor.len() != transitions.len()
             || transition_bindings.iter().any(|binding| {
                 transitions_by_predecessor
@@ -2039,7 +2040,7 @@ fn validate_scope_closure(
             .retained_revision_digests
             .iter()
             .cloned()
-            .collect::<BTreeSet<_>>();
+            .collect_btree_set();
         let actual = material_digests_by_owner
             .remove(&head.owner_ref)
             .unwrap_or_default();
@@ -2068,7 +2069,7 @@ fn validate_scope_closure(
             .iter()
             .filter(|material| material.owner_ref == head.owner_ref)
             .collect::<Vec<_>>();
-        retained_materials.sort_by_key(|material| material.owner_revision);
+        retained_materials.compact_sort_by_key(|material| material.owner_revision);
         for pair in retained_materials.windows(2) {
             if pair[0]
                 .owner_revision
@@ -2087,7 +2088,7 @@ fn validate_scope_closure(
     let actual_transition_predecessors = transitions_by_predecessor
         .keys()
         .cloned()
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     if expected_transition_predecessors != actual_transition_predecessors {
         failures.push(GovernedContractFailure::HeadManifestClosureMismatch);
     }
@@ -2127,7 +2128,7 @@ fn scope_closure_digest(
     transition_bindings: &[LongTermMemoryVersionTransitionBinding],
 ) -> Result<String> {
     let mut canonical_heads = heads.to_vec();
-    canonical_heads.sort_by(|left, right| left.owner_ref.cmp(&right.owner_ref));
+    canonical_heads.compact_sort_by(|left, right| left.owner_ref.cmp(&right.owner_ref));
     let mut canonical_materials = materials
         .iter()
         .map(|material| {
@@ -2138,14 +2139,14 @@ fn scope_closure_digest(
             )
         })
         .collect::<Vec<_>>();
-    canonical_materials.sort();
+    canonical_materials.compact_sort();
     let mut canonical_transitions = transitions.to_vec();
-    canonical_transitions.sort();
+    canonical_transitions.compact_sort();
     let mut canonical_head_bindings = head_bindings.to_vec();
-    canonical_head_bindings.sort();
+    canonical_head_bindings.compact_sort();
     let mut canonical_transition_bindings = transition_bindings.to_vec();
-    canonical_transition_bindings.sort();
-    let bytes = serde_json::to_vec(&(
+    canonical_transition_bindings.compact_sort();
+    let bytes = crate::compact_runtime::json::to_vec(&(
         memory_space_id,
         factual_owner_id,
         manifest_revision,
@@ -2172,7 +2173,7 @@ fn bounded_count(field: &str, count: usize) -> Result<u64> {
 }
 
 fn contract_validation(mut failures: Vec<GovernedContractFailure>) -> GovernedContractValidation {
-    failures.sort();
+    failures.compact_sort();
     failures.dedup();
     GovernedContractValidation {
         accepted: failures.is_empty(),

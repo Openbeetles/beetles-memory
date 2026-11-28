@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "target-esp", allow(dead_code))]
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -306,7 +307,7 @@ pub fn platform_capability_snapshot(
 
 pub(crate) fn platform_capability_snapshot_identity(catalog: &MemoryCapabilityCatalog) -> String {
     let snapshot = platform_capability_snapshot(catalog);
-    let bytes = serde_json::to_vec(&snapshot)
+    let bytes = bm_core::compact_runtime::json::to_vec(&snapshot)
         .expect("platform capability snapshot serialization is infallible");
     let mut hasher = Sha256::new();
     hasher.update(

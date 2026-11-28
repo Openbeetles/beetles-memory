@@ -7,7 +7,7 @@ use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::{
@@ -73,6 +73,7 @@ impl FeltSignificance {
     }
 }
 
+#[inline(never)]
 pub(crate) fn run_felt_significance_refresh_with_state(
     http: &mut dyn LlmHttpClient,
     llm: &(dyn LlmClient + Send + Sync),
@@ -285,7 +286,7 @@ fn normalize_felt_significance(
     mut state: FeltSignificance,
     updated_at: u64,
 ) -> Option<FeltSignificance> {
-    let mut seen = HashSet::new();
+    let mut seen = BTreeSet::new();
     let mut remaining = FELT_SIGNIFICANCE_TOTAL_CHAR_LIMIT;
     normalize_items(&mut state.what_matters_now, &mut seen, &mut remaining);
     normalize_items(&mut state.warm_threads, &mut seen, &mut remaining);
@@ -302,7 +303,7 @@ fn normalize_felt_significance(
     state.is_meaningful().then_some(state)
 }
 
-fn normalize_items(items: &mut Vec<String>, seen: &mut HashSet<String>, remaining: &mut usize) {
+fn normalize_items(items: &mut Vec<String>, seen: &mut BTreeSet<String>, remaining: &mut usize) {
     let mut normalized = Vec::with_capacity(items.len().min(FELT_SIGNIFICANCE_MAX_ITEMS_PER_FIELD));
     for item in items.iter() {
         if normalized.len() >= FELT_SIGNIFICANCE_MAX_ITEMS_PER_FIELD || *remaining == 0 {

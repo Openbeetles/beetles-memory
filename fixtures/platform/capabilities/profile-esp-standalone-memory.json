@@ -27,13 +27,13 @@
     "transcript_replay": true,
     "transcript_search": false,
     "transcript_activity": false,
-    "transcript_export": true,
+    "transcript_export": false,
     "replay": false,
-    "export": true,
-    "import": true,
+    "export": false,
+    "import": false,
     "long_term_control_inspect": true,
     "long_term_control_mutation": true,
-    "long_term_control_policy": true,
+    "long_term_control_policy": false,
     "long_term_control_bulk_forget": false
   },
   "lifecycle": {
@@ -41,8 +41,8 @@
     "maintain_full": false,
     "maintain_lightweight": true,
     "operator_diagnosis": true,
-    "export_snapshot": true,
-    "import_snapshot": true,
+    "export_snapshot": false,
+    "import_snapshot": false,
     "replay_inspection": false
   },
   "validation": {

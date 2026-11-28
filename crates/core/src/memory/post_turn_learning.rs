@@ -3,6 +3,10 @@
 //! These types intentionally carry no Store or worker behavior. PFI1-A freezes the
 //! host-neutral evidence boundary before later substages attach it to Transcript and jobs.
 
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -158,7 +162,7 @@ impl ProceduralApplicabilityContextV1 {
     }
 
     pub fn canonical_digest(&self) -> Result<String> {
-        let encoded = serde_json::to_vec(&(
+        let encoded = crate::compact_runtime::json::to_vec(&(
             self.schema_version,
             &self.project_id,
             &self.workspace_id,
@@ -289,6 +293,13 @@ pub struct MemoryTurnProjectionReceiptV2 {
     pub standard_agent_skills: Vec<StandardAgentSkillSelectionV1>,
     pub runtime_skills: Vec<RuntimeSkillSelectionV1>,
     pub task_learnings: Vec<TaskLearningSelectionV1>,
+    #[cfg_attr(
+        feature = "target-esp",
+        serde(
+            deserialize_with = "crate::compact_runtime::json::deserialize_empty_vec",
+            serialize_with = "crate::compact_runtime::json::serialize_empty_vec"
+        )
+    )]
     pub agent_tool_experiences: Vec<AgentToolExperienceSelectionV1>,
     pub selection_digest: String,
     pub delivery_digest: String,
@@ -360,7 +371,7 @@ impl MemoryTurnProjectionReceiptV2 {
     }
 
     pub fn canonical_selection_digest(&self) -> Result<String> {
-        let encoded = serde_json::to_vec(&(
+        let encoded = crate::compact_runtime::json::to_vec(&(
             &self.soul_source_admission,
             &self.identity,
             &self.applicability,
@@ -374,7 +385,7 @@ impl MemoryTurnProjectionReceiptV2 {
     }
 
     pub fn canonical_receipt_ref(&self) -> Result<String> {
-        let encoded = serde_json::to_vec(&(
+        let encoded = crate::compact_runtime::json::to_vec(&(
             self.schema_version,
             &self.signing_key_id,
             self.issued_at,
@@ -507,12 +518,61 @@ pub struct PostTurnLearningEvidenceV3 {
     pub canonical_turn_digest: String,
     pub tool_call_count: u32,
     pub selection_receipt: Option<MemoryTurnProjectionReceiptV2>,
+    #[cfg_attr(
+        feature = "target-esp",
+        serde(
+            deserialize_with = "crate::compact_runtime::json::deserialize_empty_vec",
+            serialize_with = "crate::compact_runtime::json::serialize_empty_vec"
+        )
+    )]
     pub runtime_skill_feedback: Vec<RuntimeSkillUsageFeedbackV1>,
+    #[cfg_attr(
+        feature = "target-esp",
+        serde(
+            deserialize_with = "crate::compact_runtime::json::deserialize_empty_vec",
+            serialize_with = "crate::compact_runtime::json::serialize_empty_vec"
+        )
+    )]
     pub agent_skill_feedback: Vec<AgentSkillUsageFeedbackV1>,
+    #[cfg_attr(
+        feature = "target-esp",
+        serde(
+            deserialize_with = "crate::compact_runtime::json::deserialize_empty_vec",
+            serialize_with = "crate::compact_runtime::json::serialize_empty_vec"
+        )
+    )]
     pub task_learning_feedback: Vec<TaskLearningUsageFeedbackV1>,
+    #[cfg_attr(
+        feature = "target-esp",
+        serde(
+            deserialize_with = "crate::compact_runtime::json::deserialize_empty_vec",
+            serialize_with = "crate::compact_runtime::json::serialize_empty_vec"
+        )
+    )]
     pub agent_tool_feedback: Vec<AdmittedAgentToolEvidenceV1>,
+    #[cfg_attr(
+        feature = "target-esp",
+        serde(
+            deserialize_with = "crate::compact_runtime::json::deserialize_empty_vec",
+            serialize_with = "crate::compact_runtime::json::serialize_empty_vec"
+        )
+    )]
     pub method_learning_inputs: Vec<AdmittedMethodLearningInputV1>,
+    #[cfg_attr(
+        feature = "target-esp",
+        serde(
+            deserialize_with = "crate::compact_runtime::json::deserialize_empty_vec",
+            serialize_with = "crate::compact_runtime::json::serialize_empty_vec"
+        )
+    )]
     pub method_adoptions: Vec<MethodAdoptionEvidenceV1>,
+    #[cfg_attr(
+        feature = "target-esp",
+        serde(
+            deserialize_with = "crate::compact_runtime::json::deserialize_empty_vec",
+            serialize_with = "crate::compact_runtime::json::serialize_empty_vec"
+        )
+    )]
     pub method_task_evaluations: Vec<MethodTaskEvaluationV1>,
     /// Store-keyed commitment to the original submission, never a raw-content hash.
     pub submitted_input_commitment: Option<String>,
@@ -580,7 +640,7 @@ impl PostTurnLearningEvidenceV3 {
                 })?,
             );
         }
-        contributions.sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+        contributions.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
         Ok(contributions)
     }
 
@@ -619,12 +679,12 @@ impl PostTurnLearningEvidenceV3 {
                 );
             }
         }
-        contributions.sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+        contributions.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
         Ok(contributions)
     }
 
     pub fn canonical_digest(&self) -> Result<String> {
-        let encoded = serde_json::to_vec(&(
+        let encoded = crate::compact_runtime::json::to_vec(&(
             self.schema_version,
             &self.memory_space_id,
             &self.mounted_subject_id,
@@ -663,7 +723,7 @@ impl PostTurnLearningEvidenceV3 {
                 confirmation.as_ref().map(|value| &value.operation_id),
             )),
         };
-        let encoded = serde_json::to_vec(&(
+        let encoded = crate::compact_runtime::json::to_vec(&(
             self.schema_version,
             &self.memory_space_id,
             &self.mounted_subject_id,
@@ -1570,7 +1630,7 @@ impl ProceduralFeedbackScopeIndexV2 {
             after.producer_heads.push(head.current.clone());
             after
                 .producer_heads
-                .sort_by(|a, b| a.binding_key.cmp(&b.binding_key));
+                .compact_sort_by(|a, b| a.binding_key.cmp(&b.binding_key));
         }
         after.index_revision = after.index_revision.checked_add(1).ok_or_else(|| {
             Error::config("procedural_producer_scope", "scope revision exhausted")
@@ -1612,7 +1672,7 @@ impl ProceduralFeedbackScopeIndexV2 {
             }
             self.reconciliation_cursors.push(cursor);
             self.reconciliation_cursors
-                .sort_by(|left, right| left.conversation_id.cmp(&right.conversation_id));
+                .compact_sort_by(|left, right| left.conversation_id.cmp(&right.conversation_id));
         }
         Ok(())
     }
@@ -1632,12 +1692,12 @@ impl ProceduralFeedbackScopeIndexV2 {
             .active_jobs
             .iter()
             .map(|value| value.job_id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect_btree_set();
         let terminal_ids = self
             .recent_terminal_jobs
             .iter()
             .map(|value| value.job_id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect_btree_set();
         if self.schema_version != PROCEDURAL_FEEDBACK_SCOPE_INDEX_SCHEMA_VERSION
             || !self
                 .producer_scope()
@@ -1777,9 +1837,9 @@ impl ProceduralFeedbackApplicationLedgerV3 {
         validity_epoch: u64,
         completed_at: u64,
     ) -> Result<Self> {
-        applied_owner_bindings.sort_by(|left, right| {
-            let left = serde_json::to_vec(left).unwrap_or_default();
-            let right = serde_json::to_vec(right).unwrap_or_default();
+        applied_owner_bindings.compact_sort_by(|left, right| {
+            let left = crate::compact_runtime::json::to_vec(left).unwrap_or_default();
+            let right = crate::compact_runtime::json::to_vec(right).unwrap_or_default();
             left.cmp(&right)
         });
         job.validate()?;
@@ -1789,9 +1849,10 @@ impl ProceduralFeedbackApplicationLedgerV3 {
                 "completion precedes source creation",
             ));
         }
-        execution_contributions.sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
-        runtime_skill_contributions.sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
-        method_task_contributions.sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+        execution_contributions.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+        runtime_skill_contributions
+            .compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+        method_task_contributions.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
         let mut ledger = Self {
             schema_version: PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_SCHEMA_VERSION,
             job_id: job.job_id.clone(),
@@ -1811,7 +1872,7 @@ impl ProceduralFeedbackApplicationLedgerV3 {
     }
 
     pub fn canonical_digest(&self) -> Result<String> {
-        let encoded = serde_json::to_vec(&(
+        let encoded = crate::compact_runtime::json::to_vec(&(
             self.schema_version,
             &self.job_id,
             &self.identity,
@@ -2064,9 +2125,9 @@ impl ProceduralFeedbackReceiptV2 {
                 (pair[0].feedback_group_ordinal, pair[0].method_ordinal)
                     < (pair[1].feedback_group_ordinal, pair[1].method_ordinal))
             && self.partially_accepted_count as usize <= self.method_dispositions.iter()
-                .map(|item| item.feedback_group_ordinal).collect::<std::collections::BTreeSet<_>>().len()
+                .map(|item| item.feedback_group_ordinal).collect_btree_set().len()
             && self.method_dispositions.iter().map(|item| item.feedback_group_ordinal)
-                .collect::<std::collections::BTreeSet<_>>().len()
+                .collect_btree_set().len()
                 <= self.partially_accepted_count.saturating_add(self.rejected_count) as usize
             // Group counts and changed owner counts use different units.
             // Store closure verifies changed_count against the exact revision ledger.
@@ -2077,7 +2138,7 @@ impl ProceduralFeedbackReceiptV2 {
 fn canonical_order<T: Serialize>(values: &[T]) -> bool {
     let encoded = values
         .iter()
-        .map(serde_json::to_vec)
+        .map(crate::compact_runtime::json::to_vec)
         .collect::<std::result::Result<Vec<_>, _>>();
     encoded.is_ok_and(|values| values.windows(2).all(|pair| pair[0] < pair[1]))
 }

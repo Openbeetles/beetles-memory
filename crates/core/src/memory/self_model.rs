@@ -307,6 +307,7 @@ pub fn run_self_model_refresh(
     )
 }
 
+#[inline(never)]
 pub(crate) fn run_self_model_refresh_with_state(
     http: &mut dyn LlmHttpClient,
     llm: &(dyn LlmClient + Send + Sync),

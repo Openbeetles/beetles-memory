@@ -210,6 +210,7 @@ fn build_persona_distillation_snapshot_from_layers(
     }
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn re_finalize_staged_self_runtime_decision(
     decision: &mut Option<SelfRuntimeDecision>,
@@ -329,6 +330,7 @@ pub(super) fn normalize_self_runtime_decision(
     )
 }
 
+#[inline(never)]
 pub(super) fn normalize_initial_self_runtime_decision(
     mut decision: SelfRuntimeDecision,
     trigger: SelfRuntimeTrigger,

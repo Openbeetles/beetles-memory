@@ -16,7 +16,7 @@ use bm_core::resource::{
 use bm_core::{Error, Result};
 
 use crate::store_internal::event::{MemoryStoreEvent, StoreEventScope};
-use crate::store_internal::schema::STORE_SCHEMA_ID;
+use crate::store_internal::manifest::STORE_SCHEMA_ID;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreBackendKind {

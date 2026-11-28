@@ -1,6 +1,10 @@
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
 use crate::feature_gate::ProfileId;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const AGENT_TOOL_NO_EXPERIENCE_REASON: &str = "no_governed_tool_experience";
 pub const AGENT_TOOL_REGISTRY_FORBIDDEN_BY_PROFILE: &str =
@@ -393,7 +397,7 @@ fn validate_agent_tool_registry_identity(snapshot: &AgentToolRegistrySnapshot) -
             "agent_tool_registry_scope_noncanonical",
         ));
     }
-    let mut seen = HashSet::new();
+    let mut seen = BTreeSet::new();
     for tool in &snapshot.tools {
         if !canonical_registry_identifier(&tool.tool_id) {
             return Err(Error::config(
@@ -425,7 +429,7 @@ pub fn build_agent_tool_registry_report(
     let registry_ids = registries
         .iter()
         .map(|registry| registry.registry_id.as_str())
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     let tools = registries
         .iter()
         .map(|registry| registry.tools.len())
@@ -583,7 +587,7 @@ fn select_agent_tool_hints(
         })
         .collect::<Vec<_>>();
     let governed_candidates = candidates.len();
-    candidates.sort_by(|(left_exp, _), (right_exp, _)| {
+    candidates.compact_sort_by(|(left_exp, _), (right_exp, _)| {
         right_exp
             .updated_at
             .cmp(&left_exp.updated_at)
@@ -775,14 +779,14 @@ pub fn select_subject_agent_tool_hints(
     let lexical = crate::memory::score_recall_delivery_texts(input.query, &documents)
         .into_iter()
         .map(|score| (score.candidate_id, score.score))
-        .collect::<BTreeMap<_, _>>();
+        .collect_btree_map();
     let anchored = documents
         .iter()
         .filter(|document| {
             crate::memory::has_recall_delivery_lexical_anchor(input.query, document.text)
         })
         .map(|document| document.candidate_id.to_string())
-        .collect::<BTreeSet<_>>();
+        .collect_btree_set();
     let mut relevance = BTreeMap::new();
     selected.retain(|experience| {
         let exact_signature = input.query.trim() == experience.task_signature;
@@ -798,7 +802,7 @@ pub fn select_subject_agent_tool_hints(
     });
     let mut report =
         select_agent_tool_hints(input.registries, &selected, input.registry_refs, usize::MAX);
-    report.tool_hints.sort_by(|left, right| {
+    report.tool_hints.compact_sort_by(|left, right| {
         relevance
             .get(&right.experience_id)
             .cmp(&relevance.get(&left.experience_id))
@@ -858,7 +862,7 @@ pub fn fingerprint_agent_tool_registry(snapshot: &AgentToolRegistrySnapshot) -> 
             )
         })
         .collect::<Vec<_>>();
-    tools.sort_by(|left, right| {
+    tools.compact_sort_by(|left, right| {
         left.0
             .cmp(right.0)
             .then(left.1.cmp(right.1))
@@ -898,7 +902,7 @@ fn push_hash_part(buffer: &mut String, value: &str) {
 
 fn push_hash_parts(buffer: &mut String, values: &[String]) {
     let mut sorted = values.iter().map(String::as_str).collect::<Vec<_>>();
-    sorted.sort_unstable();
+    sorted.compact_sort();
     for value in sorted {
         push_hash_part(buffer, value);
     }

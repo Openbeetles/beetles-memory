@@ -638,7 +638,8 @@ pub fn redact_sensitive_config_text(input: &str) -> String {
             .decoded
             .as_deref()
             .map_or_else(|| "[REDACTED]".to_string(), redact_config_secret_value);
-        let encoded = serde_json::to_string(&redacted).unwrap_or_else(|_| "\"[REDACTED]\"".into());
+        let encoded = crate::compact_runtime::json::to_string(&redacted)
+            .unwrap_or_else(|_| "\"[REDACTED]\"".into());
         out.push_str(&input[index..value_start]);
         out.push_str(&encoded);
         index = value.end;
@@ -752,7 +753,7 @@ fn scan_json_string_span(input: &str, start: usize) -> Option<JsonStringSpan> {
         }
         if ch == '"' {
             let end = index + 1;
-            let decoded = serde_json::from_str::<String>(&input[start..end]).ok();
+            let decoded = crate::compact_runtime::json::from_str::<String>(&input[start..end]).ok();
             return Some(JsonStringSpan { end, decoded });
         }
         index += ch.len_utf8();

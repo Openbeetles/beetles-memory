@@ -1,15 +1,12 @@
 use super::*;
-use crate::store_internal::perception::{
-    perception_episode_storage_key, PerceptionEpisodeEvidenceV1, PERCEPTION_EPISODE_NAMESPACE,
-    PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
-};
 use crate::store_internal::transcript_turn_storage_key;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
+#[allow(unused_imports)]
 use bm_core::memory::{
-    plan_visual_long_term_draft, PerceptionEpisodeSourceRef, PerceptionRetentionCeiling,
-    VisualLongTermDraft,
+    plan_visual_long_term_draft, PerceptionEpisodeSourceRef, VisualLongTermDraft,
 };
 
-/// SDK-resolved source authority; callers and model output cannot supply a clock.
 #[derive(Clone, Copy)]
 pub(super) struct LongTermSourceContext<'a> {
     pub platform: Option<&'a StorePlatform>,
@@ -20,102 +17,50 @@ pub(super) struct LongTermSourceContext<'a> {
 }
 
 impl LongTermSourceContext<'_> {
-    fn load_perception_episode(
+    fn load_perception_observation(
         &self,
         source: &PerceptionEpisodeSourceRef,
         preconditions: &mut Vec<StoreJsonPrecondition>,
-    ) -> Result<PerceptionEpisodeEvidenceV1> {
-        source.validate_contract()?;
-        if source.memory_space_id != self.memory_space_id
-            || source.subject_id != self.mounted_subject_id
-            || source.relationship_id.as_deref() != self.mounted_relationship_id
-        {
-            return Err(Error::config(
-                "long_term_perception_source",
-                "perception source belongs to another mounted subject",
-            ));
-        }
+    ) -> Result<(
+        bm_core::memory::VisualObservation,
+        bm_core::memory::PerceptionSourceKind,
+    )> {
         let platform = self.platform.ok_or_else(|| {
             Error::config(
                 "long_term_perception_source",
                 "episode Store owner is required",
             )
         })?;
-        let key = perception_episode_storage_key(
-            &source.memory_space_id,
-            &source.subject_id,
-            &source.source,
-            &source.episode_id,
-        )?;
-        let value = platform
-            .read_known_json_docs(PERCEPTION_EPISODE_NAMESPACE, std::slice::from_ref(&key))?
-            .into_iter()
-            .next()
-            .map(|document| document.value)
-            .ok_or_else(|| {
-                Error::config(
-                    "long_term_perception_source",
-                    "episode owner is unavailable",
-                )
-            })?;
-        let episode: PerceptionEpisodeEvidenceV1 = serde_json::from_value(value.clone())
-            .map_err(|error| Error::config("long_term_perception_source", error.to_string()))?;
-        if episode.source_ref()? != *source
-            || episode.retention_ceiling < PerceptionRetentionCeiling::DurableSemantic
-        {
-            return Err(Error::config(
-                "long_term_perception_source",
-                "episode digest or retention differs",
-            ));
-        }
-        if !platform
-            .read_known_json_docs(
-                PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
-                std::slice::from_ref(&key),
-            )?
-            .is_empty()
-        {
-            return Err(Error::config(
-                "long_term_perception_source",
-                "episode was withdrawn",
-            ));
-        }
-        merge_json_preconditions(
+        platform.load_durable_perception_observation_for_long_term(
+            source,
+            self.memory_space_id,
+            self.mounted_subject_id,
+            self.mounted_relationship_id,
             preconditions,
-            vec![
-                json_precondition(PERCEPTION_EPISODE_NAMESPACE, &key, Some(value)),
-                json_precondition(PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, &key, None),
-            ],
-        )?;
-        Ok(episode)
+        )
     }
 
+    #[cfg(not(feature = "target-esp"))]
     pub(super) fn admit_visual_draft(
         &self,
         visual: &VisualLongTermDraft,
         preconditions: &mut Vec<StoreJsonPrecondition>,
     ) -> Result<PerceptionEpisodeSourceRef> {
-        let episode = self.load_perception_episode(&visual.source, preconditions)?;
-        let observation = episode.observation.as_ref().ok_or_else(|| {
-            Error::config(
-                "long_term_perception_source",
-                "episode has no Beetle observation",
-            )
-        })?;
+        let (ref observation, source_kind) =
+            self.load_perception_observation(&visual.source, preconditions)?;
         if observation.input_id != visual.observation_input_id {
             return Err(Error::config(
                 "long_term_perception_source",
                 "observation input differs from visual draft",
             ));
         }
-        let expected =
-            plan_visual_long_term_draft(observation, &visual.source, episode.source_kind)?
-                .ok_or_else(|| {
-                    Error::config(
-                        "long_term_perception_source",
-                        "visual fact policy rejected source",
-                    )
-                })?;
+        let expected = plan_visual_long_term_draft(observation, &visual.source, source_kind)?
+            .ok_or_else(|| {
+                Error::config(
+                    "long_term_perception_source",
+                    "visual fact policy rejected source",
+                )
+            })?;
         if expected != *visual {
             return Err(Error::config(
                 "long_term_perception_source",
@@ -131,15 +76,10 @@ impl LongTermSourceContext<'_> {
         source: &PerceptionEpisodeSourceRef,
         preconditions: &mut Vec<StoreJsonPrecondition>,
     ) -> Result<()> {
-        let episode = self.load_perception_episode(source, preconditions)?;
-        let observation = episode.observation.as_ref().ok_or_else(|| {
-            Error::config(
-                "long_term_perception_source",
-                "episode has no Beetle observation",
-            )
-        })?;
-        let planned = plan_visual_long_term_draft(observation, source, episode.source_kind)?
-            .ok_or_else(|| {
+        let (ref observation, source_kind) =
+            self.load_perception_observation(source, preconditions)?;
+        let planned =
+            plan_visual_long_term_draft(observation, source, source_kind)?.ok_or_else(|| {
                 Error::config(
                     "long_term_perception_source",
                     "visual fact policy rejected source",
@@ -272,7 +212,7 @@ impl LongTermSourceContext<'_> {
                 append_source_precondition(&record, preconditions)?;
             }
         }
-        sources.sort_by_key(TranscriptEvidenceRef::display_citation);
+        sources.compact_sort_by_key(TranscriptEvidenceRef::display_citation);
         sources.dedup();
         Ok((sources, revision))
     }
@@ -337,10 +277,10 @@ impl LongTermSourceContext<'_> {
             sources.push(source);
             append_source_precondition(turn, preconditions)?;
         }
-        sources.sort_by_key(TranscriptEvidenceRef::display_citation);
+        sources.compact_sort_by_key(TranscriptEvidenceRef::display_citation);
         sources.dedup();
         entry.transcript_sources = sources;
-        perception_sources.sort();
+        perception_sources.compact_sort();
         perception_sources.dedup();
         entry.perception_sources = perception_sources;
         Ok(())
@@ -369,7 +309,7 @@ fn append_source_precondition(
             "conversation_transcript",
             &transcript_turn_storage_key(&record.key, &record.subject, &record.turn_id),
             Some(
-                serde_json::to_value(record).map_err(|error| {
+                bm_core::compact_runtime::json::to_value(record).map_err(|error| {
                     Error::config("long_term_source_authority", error.to_string())
                 })?,
             ),
@@ -487,7 +427,7 @@ impl LongTermMemoryReadStore for LongTermInspectionSnapshot {
             })
             .cloned()
             .collect::<Vec<_>>();
-        entries.sort_by_key(|entry| {
+        entries.compact_sort_by_key(|entry| {
             (
                 std::cmp::Reverse(entry.source_chat_id.as_deref() == source_chat_id),
                 std::cmp::Reverse(entry.updated_at),
@@ -515,9 +455,9 @@ impl LongTermControlAuthorization {
             {
                 if namespace == LONG_TERM_CONTROL_REVISION_NAMESPACE {
                     let revision: bm_core::memory::LongTermMemoryControlRevision =
-                        serde_json::from_value(value.clone()).map_err(|error| {
-                            Error::config("long_term_control_authority", error.to_string())
-                        })?;
+                        bm_core::compact_runtime::json::from_value(value.clone()).map_err(
+                            |error| Error::config("long_term_control_authority", error.to_string()),
+                        )?;
                     revision.validate_contract()?;
                     if revision.memory_space_id != space
                         || revision.actor_subject_id.as_deref() != Some(actor)

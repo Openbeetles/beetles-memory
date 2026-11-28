@@ -1,6 +1,10 @@
 //! Canonical, generation-bound persona observations. This module does not own
 //! Soul revisions: it supplies verified evidence to the existing self-runtime.
 use super::*;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactBTreeExt;
+#[allow(unused_imports)]
+use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
     derive_recent_persona_evidence_from_continuity_evidence, GovernedTurnPersonaEvidenceV1,
     PersonalityRelationshipScope, RecentPersonaEvidence, SoulTurnSourceAdmissionV1,
@@ -56,8 +60,9 @@ impl VerifiedPersonaEvidenceView {
             if namespace != "conversation_transcript" {
                 continue;
             }
-            let record: TranscriptTurnRecord = serde_json::from_value(value.clone())
-                .map_err(|_| invalid("invalid source transcript"))?;
+            let record: TranscriptTurnRecord =
+                bm_core::compact_runtime::json::from_value(value.clone())
+                    .map_err(|_| invalid("invalid source transcript"))?;
             let identity = (
                 record.key.channel_id.clone(),
                 record.key.conversation_id.clone(),
@@ -72,10 +77,10 @@ impl VerifiedPersonaEvidenceView {
             if namespace != crate::store_internal::perception::PERCEPTION_EPISODE_NAMESPACE {
                 continue;
             }
-            let episode: crate::store_internal::perception::PerceptionEpisodeEvidenceV1 =
-                serde_json::from_value(value.clone())
+            let (source_ref, _, _) =
+                crate::store_internal::perception::decode_episode_source_identity(value)
                     .map_err(|_| invalid("invalid perception source episode"))?;
-            if !perception_episodes.insert(episode.source_ref()?) {
+            if !perception_episodes.insert(source_ref) {
                 return Err(invalid("duplicate perception episode in Soul closure"));
             }
         }
@@ -83,10 +88,11 @@ impl VerifiedPersonaEvidenceView {
             if namespace != "soul_turn_persona_evidence" {
                 continue;
             }
-            let document: SubjectSoulOwnedDocumentV1 = serde_json::from_value(value.clone())
-                .map_err(|_| invalid("invalid persona evidence envelope"))?;
+            let document: SubjectSoulOwnedDocumentV1 =
+                bm_core::compact_runtime::json::from_value(value.clone())
+                    .map_err(|_| invalid("invalid persona evidence envelope"))?;
             let evidence: GovernedTurnPersonaEvidenceV1 =
-                serde_json::from_value(document.body.clone())
+                bm_core::compact_runtime::json::from_value(document.body.clone())
                     .map_err(|_| invalid("invalid persona evidence body"))?;
             if evidence.owner != *owner
                 || evidence.generation != generation
@@ -116,9 +122,9 @@ impl VerifiedPersonaEvidenceView {
                 .clone();
             let required = SubjectSoulSourceRefV1::closure_from_transcript(&transcript)
                 .map_err(|error| invalid(error.to_string()))?;
-            let actual: BTreeSet<_> = document.source_lineage.iter().cloned().collect();
+            let actual = document.source_lineage.iter().cloned().collect_btree_set();
             if actual.len() != document.source_lineage.len()
-                || actual != required.into_iter().collect()
+                || actual != required.into_iter().collect_btree_set()
                 || document.source_lineage.iter().any(|source| {
                     source
                         .perception()
@@ -155,7 +161,7 @@ impl VerifiedPersonaEvidenceView {
             return Ok(());
         }
         self.records.push((evidence, transcript));
-        self.records.sort_by(|(a, _), (b, _)| {
+        self.records.compact_sort_by(|(a, _), (b, _)| {
             b.observed_at
                 .cmp(&a.observed_at)
                 .then_with(|| a.evidence_id.cmp(&b.evidence_id))
@@ -317,7 +323,7 @@ impl SessionStore for VerifiedSoulSession<'_> {
             .filter(|turn| turn.key == current.key)
             .collect::<Vec<_>>();
         turns.push(current);
-        turns.sort_by_key(|turn| turn.sequence);
+        turns.compact_sort_by_key(|turn| turn.sequence);
         turns.dedup_by_key(|turn| turn.sequence);
         let mut messages = Vec::new();
         for turn in turns {
@@ -421,8 +427,9 @@ impl MemoryRuntime {
                 .as_ref()
                 .ok_or_else(|| invalid("visual persona requires the Store"))?;
             for usage in &transcript.perception_source_uses {
-                let episode = store.assert_perception_episode_replay_allowed(&usage.source)?;
-                let Some(observation) = episode.observation else {
+                let Some(observation) =
+                    store.assert_perception_episode_replay_allowed_observation(&usage.source)?
+                else {
                     return Ok(());
                 };
                 let candidate = VisualPersonaObservationV1 {
@@ -437,7 +444,7 @@ impl MemoryRuntime {
             let originating_turns = visual_observations
                 .iter()
                 .filter_map(|item| item.observation.scope.turn_id.as_deref())
-                .collect::<std::collections::BTreeSet<_>>();
+                .collect_btree_set();
             if originating_turns.len() < 2 {
                 return Ok(());
             }
@@ -472,7 +479,7 @@ impl MemoryRuntime {
                 PERSONA_VISUAL_SUBJECT_SYSTEM
             };
             (
-                serde_json::to_string(&serde_json::json!({
+                bm_core::compact_runtime::json::to_string(&serde_json::json!({
                     "relationship_id": relationship,
                     "visual_observations": visual_observations,
                     "text_observations": text_observations,
@@ -488,7 +495,7 @@ impl MemoryRuntime {
                 return Ok(());
             }
             (
-                serde_json::to_string(&serde_json::json!({"relationship_id": relationship, "observations": observations}))
+                bm_core::compact_runtime::json::to_string(&serde_json::json!({"relationship_id": relationship, "observations": observations}))
                     .map_err(|_| invalid("cannot encode persona observations"))?,
                 PERSONA_SYSTEM,
             )
@@ -560,7 +567,7 @@ pub(super) fn lawful_founding_for_review(
             continue;
         }
         let material: bm_core::memory::SubjectSoulRevisionMaterialV1 =
-            serde_json::from_value(value.clone())
+            bm_core::compact_runtime::json::from_value(value.clone())
                 .map_err(|_| invalid("invalid retained founding material"))?;
         if &material.content_digest != digest {
             continue;
