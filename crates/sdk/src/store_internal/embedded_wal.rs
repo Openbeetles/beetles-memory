@@ -7,8 +7,7 @@
 //! 3. Atomically `fs::rename("wal.t", "wal.b")`. Once `wal.b` exists, the transaction is committed.
 //! 4. Idempotently apply Redo records to `.j` / `.b` / `ev.jl`, then remove `wal.b`.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 
 use bm_core::{Error, Result};
@@ -305,17 +304,8 @@ pub(crate) fn write_and_activate_atomic(
     fsync: bool,
     stage: &'static str,
 ) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(staging_path)
-        .map_err(|error| Error::io(stage, error))?;
-    file.write_all(data)
-        .map_err(|error| Error::io(stage, error))?;
-    if fsync {
-        file.sync_all().map_err(|error| Error::io(stage, error))?;
-    }
-    drop(file);
-    fs::rename(staging_path, final_path).map_err(|error| Error::io(stage, error))
+    super::embedded_vfs::write_vfs_file_durable(staging_path, data, fsync, stage)?;
+    super::embedded_vfs::ensure_parent_vfs_dir(final_path, stage)?;
+    fs::rename(staging_path, final_path)
+        .map_err(|error| super::embedded_vfs::io_rename_err(stage, staging_path, final_path, error))
 }

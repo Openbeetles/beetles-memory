@@ -4,8 +4,8 @@
 //! on-demand blob files without the 23-table desktop audit ledger or fat vtables.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,6 +25,11 @@ use crate::store_internal::config::{
     enforce_event_key_budget, enforce_logical_key_budget, open_runtime_budget_authority,
     resolve_store_capacity, store_budget_error, StoreBackendConfig, StoreBackendKind,
     StoreCapacityBudget, StorePathBudget,
+};
+use crate::store_internal::embedded_vfs::{
+    append_vfs_file_durable, ensure_vfs_dir, io_path_err, normalize_vfs_path,
+    read_vfs_dir_optional, read_vfs_file_bounded, remove_vfs_file_if_present,
+    write_vfs_file_durable,
 };
 use crate::store_internal::embedded_wal::{
     write_and_activate_atomic, EmbeddedRedoRecord, EmbeddedRedoWal, COMMITTED_WAL_FILE,
@@ -167,46 +172,15 @@ fn validate_rel_path(rel: &str, budget: StorePathBudget) -> Result<()> {
 }
 
 fn read_bounded(path: &Path, max_bytes: usize, stage: &'static str) -> Result<Option<Vec<u8>>> {
-    let mut file = match File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::io(stage, e)),
-    };
-    let mut out = Vec::new();
-    let mut chunk = [0u8; 512];
-    loop {
-        let n = file.read(&mut chunk).map_err(|e| Error::io(stage, e))?;
-        if n == 0 {
-            break;
-        }
-        out.extend_from_slice(&chunk[..n]);
-        if out.len() > max_bytes {
-            return Err(store_budget_error("embedded file exceeds max byte ceiling"));
-        }
-    }
-    Ok(Some(out))
+    read_vfs_file_bounded(path, max_bytes, stage)
 }
 
 fn remove_if_present(path: &Path, stage: &'static str) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::io(stage, e)),
-    }
+    remove_vfs_file_if_present(path, stage)
 }
 
 fn write_durable(path: &Path, data: &[u8], fsync: bool, stage: &'static str) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)
-        .map_err(|e| Error::io(stage, e))?;
-    file.write_all(data).map_err(|e| Error::io(stage, e))?;
-    if fsync {
-        file.sync_all().map_err(|e| Error::io(stage, e))?;
-    }
-    Ok(())
+    write_vfs_file_durable(path, data, fsync, stage)
 }
 
 impl CompactFlashPersistence {
@@ -279,16 +253,7 @@ impl CompactFlashPersistence {
             buf.extend_from_slice(&line);
             buf.push(b'\n');
         }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|e| Error::io(stage, e))?;
-        file.write_all(&buf).map_err(|e| Error::io(stage, e))?;
-        if self.fsync {
-            file.sync_all().map_err(|e| Error::io(stage, e))?;
-        }
-        Ok(())
+        append_vfs_file_durable(&path, &buf, self.fsync, stage)
     }
 
     fn read_events_file(&self, stage: &'static str) -> Result<Vec<MemoryStoreEvent>> {
@@ -296,7 +261,7 @@ impl CompactFlashPersistence {
         let file = match File::open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(Error::io(stage, e)),
+            Err(e) => return Err(io_path_err(stage, "open_read", &path, e)),
         };
         let mut reader = BufReader::new(file);
         let mut line = String::new();
@@ -306,7 +271,7 @@ impl CompactFlashPersistence {
             line.clear();
             let n = reader
                 .read_line(&mut line)
-                .map_err(|e| Error::io(stage, e))?;
+                .map_err(|e| io_path_err(stage, "read_line", &path, e))?;
             if n == 0 {
                 break;
             }
@@ -541,7 +506,8 @@ impl CompactEspStore {
         )>,
     > {
         let stage = "embedded_store_open";
-        fs::create_dir_all(&root).map_err(|e| Error::io(stage, e))?;
+        let root = normalize_vfs_path(&root);
+        ensure_vfs_dir(&root, stage)?;
         let gate = acquire_gate(&root)?;
         let recovery_ceiling = recovery_ceiling_for(config.profile(), capacity);
         let flash = CompactFlashPersistence {
@@ -555,7 +521,7 @@ impl CompactEspStore {
         let _guard = gate.lock().unwrap_or_else(|e| e.into_inner());
         remove_if_present(&flash.rel_path(MANIFEST_STAGING_FILE)?, stage)?;
         remove_if_present(&flash.rel_path(EVENTS_STAGING_FILE)?, stage)?;
-        fs::create_dir_all(flash.rel_path(JSON_LANE_DIR)?).map_err(|e| Error::io(stage, e))?;
+        ensure_vfs_dir(&flash.rel_path(JSON_LANE_DIR)?, stage)?;
 
         let mf_path = flash.rel_path(MANIFEST_FILE)?;
         let mut findings = Vec::new();
@@ -612,24 +578,26 @@ impl CompactEspStore {
 
         let mut json = BTreeMap::new();
         let max_json = recovery_ceiling.snapshot_max_bytes.max(64 * 1024);
-        for entry in
-            fs::read_dir(flash.rel_path(JSON_LANE_DIR)?).map_err(|e| Error::io(stage, e))?
-        {
-            let entry = entry.map_err(|e| Error::io(stage, e))?;
-            let path = entry.path();
-            let Some(bytes) = read_bounded(&path, max_json, stage)? else {
-                continue;
-            };
-            let env: RawJsonEnvelope = bm_core::compact_runtime::json::from_slice(&bytes)
-                .map_err(|e| Error::config(stage, e.to_string()))?;
-            if flash.json_path(&env.n, &env.k)? != path {
-                return Err(Error::config_code(stage, "embedded_json_digest_mismatch"));
+        let json_lane_dir = flash.rel_path(JSON_LANE_DIR)?;
+        if let Some(entries) = read_vfs_dir_optional(&json_lane_dir, stage)? {
+            for entry in entries {
+                let entry =
+                    entry.map_err(|e| io_path_err(stage, "read_dir_entry", &json_lane_dir, e))?;
+                let path = entry.path();
+                let Some(bytes) = read_bounded(&path, max_json, stage)? else {
+                    continue;
+                };
+                let env: RawJsonEnvelope = bm_core::compact_runtime::json::from_slice(&bytes)
+                    .map_err(|e| Error::config(stage, e.to_string()))?;
+                if flash.json_path(&env.n, &env.k)? != path {
+                    return Err(Error::config_code(stage, "embedded_json_digest_mismatch"));
+                }
+                enforce_logical_key_budget(recovery_ceiling, &env.n, &env.k, stage)?;
+                let raw_val = bm_core::compact_runtime::json::value_to_vec(&env.v)
+                    .map_err(|e| Error::config(stage, e.to_string()))?
+                    .into_boxed_slice();
+                json.insert((env.n, env.k), raw_val);
             }
-            enforce_logical_key_budget(recovery_ceiling, &env.n, &env.k, stage)?;
-            let raw_val = bm_core::compact_runtime::json::value_to_vec(&env.v)
-                .map_err(|e| Error::config(stage, e.to_string()))?
-                .into_boxed_slice();
-            json.insert((env.n, env.k), raw_val);
         }
         let events = flash.read_events_file(stage)?;
         *flash

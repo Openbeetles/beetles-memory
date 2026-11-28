@@ -328,3 +328,59 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn embedded_persistent_store_survives_spiffs_compat_empty_lane_removal_and_includes_io_paths() {
+    let mount = std::env::temp_dir().join(format!(
+        "bm-esp-spiffs-compat-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&mount).unwrap();
+    let bm_root = mount.join("bm");
+    std::fs::create_dir(&bm_root).unwrap();
+    let config =
+        StoreBackendConfig::embedded_persistent(&bm_root, ProfileId::EspEmbeddedSdk).unwrap();
+
+    // 1. Open on pre-created empty `/storage/bm`, then simulate SPIFFS_COMPAT removing empty `j/` and `b/`.
+    let platform = support::open_store(config.clone()).unwrap();
+    std::fs::remove_dir_all(bm_root.join("j")).unwrap();
+    std::fs::remove_dir_all(bm_root.join("b")).unwrap();
+
+    // Live writes must recreate missing `j/` and `b/` parent directories on the fly.
+    platform
+        .state_fs()
+        .write("wifi/ssid", b"beetle-5g")
+        .unwrap();
+    let skill = support::seed_runtime_skill(&platform, "vfs-resilient-skill");
+    assert!(bm_root.join("j").is_dir());
+    assert!(bm_root.join("b").is_dir());
+    drop(platform);
+
+    // 2. Delete all `b/` files and remove `b/` directory (as SPIFFS_COMPAT `rmdirs` does when last file unlinks),
+    //    then verify `open()` treats missing `b/` lane as empty rather than failing with ENOENT.
+    std::fs::remove_dir_all(bm_root.join("b")).unwrap();
+    let reopened = support::open_store(config.clone()).unwrap();
+    assert_eq!(
+        support::read_runtime_skill_owner(&reopened, &skill.physical_key),
+        skill
+    );
+    drop(reopened);
+
+    // 3. Inject directory collision on `mf.j` staging path to verify IO errors include `op(path)`.
+    std::fs::create_dir(bm_root.join("mf.t")).unwrap();
+    let err = match support::open_store(config) {
+        Ok(_) => panic!("directory at mf.t must fail open with path context"),
+        Err(err) => err,
+    };
+    let msg = err.to_string();
+    assert!(
+        msg.contains("mf.t") && (msg.contains("remove_file(") || msg.contains("open_write(")),
+        "expected operation + file path in IO error, got: {msg}"
+    );
+
+    let _ = std::fs::remove_dir_all(&mount);
+}

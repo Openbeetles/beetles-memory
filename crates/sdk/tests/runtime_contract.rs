@@ -754,3 +754,116 @@ fn governance_execution_port_allows_non_send_thread_local_http_borrows() {
         .unwrap();
     assert!(matches!(outcome, MemoryLearningCycleOutcome::Idle { .. }));
 }
+
+#[test]
+fn esp_persistent_store_handles_spiffs_compat_dir_pruning_and_reports_io_paths() {
+    use bm_core::memory::{LongTermMemoryKind, LongTermMemoryQuery};
+    use bm_sdk::{
+        LongTermMemoryDraft, LongTermMemoryProvenance, MemoryEvidenceAuthority,
+        MemoryLongTermControlView, MemoryLongTermListRequest, MemoryPrivacyClass,
+        MemorySemanticJudgmentSource, MemoryStoreHandle, MemorySubjectVisibilityPolicy,
+        MemoryWriteRequest, ParsedLongTermMemoryExtraction,
+    };
+
+    let mount = std::env::temp_dir().join(format!(
+        "bm-esp-vfs-mount-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&mount).unwrap();
+    let bm_root = mount.join("bm");
+    // Pre-create empty `/storage/bm` just like ESP host, plus trailing slash to test lexical norm.
+    std::fs::create_dir(&bm_root).unwrap();
+    let raw_cfg_path = std::path::PathBuf::from(format!("{}/", bm_root.display()));
+    let cfg =
+        StoreBackendConfig::embedded_persistent(&raw_cfg_path, ProfileId::EspEmbeddedSdk).unwrap();
+
+    // 1. First open on empty `/storage/bm` must not unlink-prune `/storage/bm` or fail manifest write.
+    let store = MemoryStoreHandle::open(cfg.clone()).unwrap();
+    assert!(bm_root.join("mf.j").exists());
+    // Simulate `CONFIG_LITTLEFS_SPIFFS_COMPAT=y` removing empty `j/` subdirectory before first JSON write.
+    let _ = std::fs::remove_dir_all(bm_root.join("j"));
+    assert!(!bm_root.join("j").exists());
+
+    let runtime = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("esp-vfs-agent", "owner-vfs").unwrap())
+        .scope(MemoryScope::new("device", "chat-vfs").unwrap())
+        .store(store)
+        .clock(Arc::new(FixedMemoryClock::new(1_800_010_000)))
+        .build()
+        .unwrap();
+    runtime
+        .write(MemoryWriteRequest::LongTermExtraction {
+            extraction: ParsedLongTermMemoryExtraction {
+                upserts: vec![LongTermMemoryDraft {
+                    kind: LongTermMemoryKind::Preference,
+                    topic: "response tone".to_string(),
+                    content: "concise and warm".to_string(),
+                    keywords: vec!["tone".to_string()],
+                    privacy: MemoryPrivacyClass::SharedWithSubject,
+                    source_chat_id: Some("chat-vfs".to_string()),
+                    source_type: None,
+                    source_scope: None,
+                    subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+                    provenance: LongTermMemoryProvenance {
+                        source_authority: MemoryEvidenceAuthority::ProgramMemoryCanonical,
+                        semantic_judgment_source: Some(MemorySemanticJudgmentSource::RuntimeGate),
+                    },
+                    confidence: None,
+                    freshness: None,
+                    stale_hint: None,
+                    supporting_citations: vec!["host:vfs-1".to_string()],
+                    canonical_entities: Vec::new(),
+                    evidence_count: Some(1),
+                    observed_at: Some(1_800_010_000),
+                    source_revision: Some(1),
+                }],
+                deletes: Vec::new(),
+                skill_writes: Vec::new(),
+            },
+        })
+        .unwrap();
+    assert!(bm_root.join("j").is_dir());
+    drop(runtime);
+
+    // 2. Reopen and verify persisted entry survives; also verify empty-lane reopen succeeds.
+    let reopened = MemoryStoreHandle::open(cfg.clone()).unwrap();
+    let rt2 = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("esp-vfs-agent", "owner-vfs").unwrap())
+        .scope(MemoryScope::new("device", "chat-vfs").unwrap())
+        .store(reopened)
+        .clock(Arc::new(FixedMemoryClock::new(1_800_010_010)))
+        .build()
+        .unwrap();
+    let listed = rt2
+        .list_long_term_memory(MemoryLongTermListRequest {
+            query: LongTermMemoryQuery::default(),
+            cursor: None,
+            limit: 8,
+            view: MemoryLongTermControlView::HostUi,
+        })
+        .unwrap();
+    assert!(listed
+        .records
+        .iter()
+        .any(|it| it.record.content.contains("concise and warm")));
+    drop(rt2);
+
+    // 3. Inject an I/O fault on `mf.t` (directory colliding with staging file) and verify
+    //    IO error diagnostic includes exact operation + path.
+    std::fs::create_dir(bm_root.join("mf.t")).unwrap();
+    let err = match MemoryStoreHandle::open(cfg) {
+        Ok(_) => panic!("directory at mf.t must fail manifest staging cleanup/open"),
+        Err(err) => err,
+    };
+    let msg = err.to_string();
+    assert!(
+        msg.contains("mf.t") && (msg.contains("remove_file(") || msg.contains("open_write(")),
+        "expected operation + path in IO error diagnostic, got: {msg}"
+    );
+
+    let _ = std::fs::remove_dir_all(&mount);
+}
