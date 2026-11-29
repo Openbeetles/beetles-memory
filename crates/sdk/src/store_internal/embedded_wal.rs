@@ -1,22 +1,10 @@
-//! Atomic Binary Redo-WAL (`BMWAL\x02`) for `EmbeddedFlashStore`.
-//!
-//! Crash-safety protocol on LittleFS / POSIX filesystems:
-//! 1. Write complete header + length-prefixed Redo records + 32-byte SHA-256 trailer to `wal.t`.
-//! 2. `sync_all()` on `wal.t`. (Power loss before/during step 1-2 leaves target files untouched;
-//!    `open()` safely deletes incomplete `wal.t` without bricking.)
-//! 3. Atomically `fs::rename("wal.t", "wal.b")`. Once `wal.b` exists, the transaction is committed.
-//! 4. Idempotently apply Redo records to `.j` / `.b` / `ev.jl`, then remove `wal.b`.
-
-use std::fs;
-use std::path::Path;
+//! Binary Redo-WAL record & payload codec (`BMWAL\x02`) for Embedded stores.
 
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
 
 use crate::{store_budget_error, MemoryStoreEvent};
 
-pub(crate) const STAGING_WAL_FILE: &str = "wal.t";
-pub(crate) const COMMITTED_WAL_FILE: &str = "wal.b";
 pub(crate) const WAL_REPAIR_STAGE: &str = "memory_write_transaction_repair_required";
 const WAL_MAGIC: &[u8; 6] = b"BMWAL\x02";
 
@@ -295,17 +283,4 @@ impl EmbeddedRedoWal {
             records,
         })
     }
-}
-
-pub(crate) fn write_and_activate_atomic(
-    staging_path: &Path,
-    final_path: &Path,
-    data: &[u8],
-    fsync: bool,
-    stage: &'static str,
-) -> Result<()> {
-    super::embedded_vfs::write_vfs_file_durable(staging_path, data, fsync, stage)?;
-    super::embedded_vfs::ensure_parent_vfs_dir(final_path, stage)?;
-    fs::rename(staging_path, final_path)
-        .map_err(|error| super::embedded_vfs::io_rename_err(stage, staging_path, final_path, error))
 }

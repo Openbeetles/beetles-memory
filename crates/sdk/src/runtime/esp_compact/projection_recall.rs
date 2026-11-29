@@ -39,14 +39,14 @@ use crate::governed_report::{
     GOVERNED_RECALL_PUBLIC_REPORT_SCHEMA_V1,
 };
 use crate::ops::{
-    MemoryEvalRecallPrivacyReport, MemoryEvalRecallReport, MemoryEvalRecallRequest,
-    MemoryEvidenceRefView, MemoryEvidenceRefVisibility, MemoryFacetRecallIndexReport,
-    MemoryGraphRecallIndexReport, MemoryProjectionGatewayAuditView, MemoryProjectionOutput,
-    MemoryProjectionReport, MemoryProjectionRequest, MemoryProjectionSafeAuditReport,
-    MemoryRecallDeliveryReport, MemoryRecallDeliverySafeView, MemoryRecallRenderDecision,
-    MemoryRecallReport, MemoryRecallRequest, MemoryRecallSelectionDecision,
-    MemoryRecallTemporalOperation, MemoryRenderedEvidenceCapsule, ProceduralMemoryDeliveryView,
-    ProviderProjectionPayload, MEMORY_RECALL_DELIVERY_SCHEMA_VERSION,
+    MemoryBriefProjectionRequest, MemoryEvalRecallPrivacyReport, MemoryEvalRecallReport,
+    MemoryEvalRecallRequest, MemoryEvidenceRefView, MemoryEvidenceRefVisibility,
+    MemoryFacetRecallIndexReport, MemoryGraphRecallIndexReport, MemoryProjectionGatewayAuditView,
+    MemoryProjectionOutput, MemoryProjectionReport, MemoryProjectionRequest,
+    MemoryProjectionSafeAuditReport, MemoryRecallDeliveryReport, MemoryRecallDeliverySafeView,
+    MemoryRecallRenderDecision, MemoryRecallReport, MemoryRecallRequest,
+    MemoryRecallSelectionDecision, MemoryRecallTemporalOperation, MemoryRenderedEvidenceCapsule,
+    ProceduralMemoryDeliveryView, ProviderProjectionPayload, MEMORY_RECALL_DELIVERY_SCHEMA_VERSION,
 };
 use crate::perception::PerceptionHostHandle;
 
@@ -158,6 +158,7 @@ impl MemoryRuntime {
         Ok(out)
     }
 
+    #[inline(never)]
     fn load_recent_session_messages(&self, limit: usize) -> Result<Vec<SessionMessage>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -167,48 +168,19 @@ impl MemoryRuntime {
             "trn:{}:{}:{}:",
             self.config.memory_space_id, self.config.scope.channel, conv_id
         );
-        let mut turns: Vec<(String, TranscriptTurnRecord)> =
-            self.list_stored_turns(&prefix, 128)?;
-        turns.compact_sort_by(|a, b| a.1.sequence.cmp(&b.1.sequence));
-        let mut msgs = Vec::new();
-        for (_, turn) in turns {
-            if turn.lifecycle_state != TranscriptLifecycleState::Active
-                || turn.redaction_state != TranscriptRedactionState::RawAvailable
-            {
-                continue;
-            }
-            for m in turn.input_messages {
-                msgs.push(SessionMessage {
-                    message_id: m.message_id,
-                    role: m.role,
-                    content: m.content,
-                    observed_at: m.observed_at,
-                    created_at: m.created_at,
-                    speaker_id: m.actor.speaker_id,
-                    speaker_kind: m.actor.speaker_kind,
-                });
-            }
-            for a in turn.assistant_messages {
-                msgs.push(SessionMessage {
-                    message_id: a.message.message_id,
-                    role: a.message.role,
-                    content: a.message.content,
-                    observed_at: a.message.observed_at,
-                    created_at: a.message.created_at,
-                    speaker_id: a.message.actor.speaker_id,
-                    speaker_kind: a.message.actor.speaker_kind,
-                });
-            }
-        }
-        if msgs.len() > limit {
-            msgs.drain(0..(msgs.len() - limit));
-        }
-        Ok(msgs)
+        let turns = self.list_stored_turns(&prefix, 128)?;
+        Ok(collect_messages_from_stored_turns(turns, limit))
+    }
+
+    #[inline(never)]
+    fn runtime_budget_boxed(&self) -> Box<bm_core::budget::RuntimeBudgetReport> {
+        Box::new(self.runtime_budget())
     }
 
     #[inline(never)]
     fn build_governed_reports_boxed(
         &self,
+        budget: &bm_core::budget::RuntimeBudgetReport,
         temporal_operation: MemoryRecallTemporalOperation,
         selected_entries: &[LongTermMemoryEntry],
         procedural_delivery: &[ProceduralMemoryDeliveryView],
@@ -217,6 +189,7 @@ impl MemoryRuntime {
         Box<GovernedRecallOperatorReportV1>,
     ) {
         let public_report = self.build_public_governed_report_boxed(
+            budget,
             temporal_operation,
             selected_entries,
             procedural_delivery,
@@ -249,11 +222,11 @@ impl MemoryRuntime {
     #[inline(never)]
     fn build_public_governed_report_boxed(
         &self,
+        budget: &bm_core::budget::RuntimeBudgetReport,
         temporal_operation: MemoryRecallTemporalOperation,
         selected_entries: &[LongTermMemoryEntry],
         procedural_delivery: &[ProceduralMemoryDeliveryView],
     ) -> Box<GovernedRecallPublicReportV1> {
-        let budget = Box::new(self.runtime_budget());
         let cat_json = bm_core::compact_runtime::json::to_vec(
             &crate::platform_capability_snapshot(&self.capabilities),
         )
@@ -294,7 +267,7 @@ impl MemoryRuntime {
             self.config.profile,
             crate::PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA.to_owned(),
             cat_id,
-            budget.report_id,
+            budget.report_id.clone(),
             ceilings,
             self.capabilities
                 .governed_state
@@ -454,8 +427,13 @@ impl MemoryRuntime {
             integrity_failures: Vec::new(),
             delivery_drop_reasons: Vec::new(),
         };
-        let (pub_rep, op_rep) =
-            self.build_governed_reports_boxed(request.temporal_operation, &entries, &[]);
+        let recall_budget = Box::new(self.runtime_budget());
+        let (pub_rep, op_rep) = self.build_governed_reports_boxed(
+            &recall_budget,
+            request.temporal_operation,
+            &entries,
+            &[],
+        );
         let working = Box::new(self.build_working_inspection(&request.query)?);
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::Recall,
@@ -555,7 +533,37 @@ impl MemoryRuntime {
     }
 
     pub fn project(&self, request: MemoryProjectionRequest) -> Result<MemoryProjectionOutput> {
-        self.project_internal(request, None)
+        self.project_internal(request, None, None)
+    }
+
+    pub fn project_brief(
+        &self,
+        request: MemoryBriefProjectionRequest,
+    ) -> Result<MemoryProjectionOutput> {
+        let brief = (
+            request.max_episodic_pulses as usize,
+            request.max_factual_items as usize,
+            request.include_procedural_hints,
+        );
+        self.project_internal(
+            MemoryProjectionRequest {
+                binding: request.binding,
+                temporal_operation: request.temporal_operation,
+                user_query: request.user_query,
+                system_max_len: request.system_max_len,
+                recent_messages_limit: 0,
+                pressure: request.pressure,
+                mode_input: request.mode_input,
+                structured_query_facets: request.structured_query_facets,
+                tool_registry_refs: if request.include_procedural_hints {
+                    request.tool_registry_refs
+                } else {
+                    Vec::new()
+                },
+            },
+            None,
+            Some(brief),
+        )
     }
 
     pub fn project_for_perception_host(
@@ -563,7 +571,7 @@ impl MemoryRuntime {
         _handle: &PerceptionHostHandle,
         request: MemoryProjectionRequest,
     ) -> Result<MemoryProjectionOutput> {
-        self.project_internal(request, None)
+        self.project_internal(request, None, None)
     }
 
     pub fn project_with_subject_soul_selector(
@@ -571,11 +579,11 @@ impl MemoryRuntime {
         request: MemoryProjectionRequest,
         soul_selector: Option<SubjectSoulReadSelectorV1>,
     ) -> Result<MemoryProjectionOutput> {
-        self.project_internal(request, soul_selector)
+        self.project_internal(request, soul_selector, None)
     }
 
     pub fn project_safe(&self, request: MemoryProjectionRequest) -> Result<MemoryProjectionReport> {
-        Ok(self.project_internal(request, None)?.report)
+        Ok(self.project_internal(request, None, None)?.report)
     }
 
     #[inline(never)]
@@ -583,7 +591,18 @@ impl MemoryRuntime {
         &self,
         request: MemoryProjectionRequest,
         soul_selector: Option<SubjectSoulReadSelectorV1>,
+        brief_spec: Option<(usize, usize, bool)>,
     ) -> Result<MemoryProjectionOutput> {
+        Ok(*self.project_internal_boxed(&request, soul_selector.as_ref(), brief_spec)?)
+    }
+
+    #[inline(never)]
+    fn project_internal_boxed(
+        &self,
+        request: &MemoryProjectionRequest,
+        soul_selector: Option<&SubjectSoulReadSelectorV1>,
+        brief_spec: Option<(usize, usize, bool)>,
+    ) -> Result<Box<MemoryProjectionOutput>> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("project", self.capabilities.projection)?;
         if matches!(
@@ -595,31 +614,72 @@ impl MemoryRuntime {
                 "unsupported_plane_on_esp",
             ));
         }
+        let recent_messages = if brief_spec.is_some() || request.recent_messages_limit == 0 {
+            Vec::new()
+        } else {
+            self.load_recent_session_messages(request.recent_messages_limit)?
+        };
+        let include_proc = brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
+        let active_rskills = if include_proc {
+            self.load_active_runtime_skills(4)?
+        } else {
+            Vec::new()
+        };
+        let factual_cap = brief_spec.map_or(6, |(_, facts, _)| facts);
+        let entries = if factual_cap == 0 {
+            Vec::new()
+        } else {
+            self.load_visible_ltm_entries(&request.user_query, factual_cap)?
+        };
+        let prep = self.prepare_esp_projection_parts(
+            request,
+            soul_selector,
+            brief_spec,
+            entries,
+            recent_messages,
+            &active_rskills,
+        )?;
+        let budget = self.runtime_budget_boxed();
+        Ok(self.assemble_projection_output_boxed(
+            &budget,
+            request.temporal_operation,
+            request.mode_input,
+            prep,
+        ))
+    }
+
+    #[inline(never)]
+    fn prepare_esp_projection_parts(
+        &self,
+        request: &MemoryProjectionRequest,
+        soul_selector: Option<&SubjectSoulReadSelectorV1>,
+        brief_spec: Option<(usize, usize, bool)>,
+        entries: Vec<LongTermMemoryEntry>,
+        recent_messages: Vec<SessionMessage>,
+        active_rskills: &[(RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord)],
+    ) -> Result<Box<PreparedEspProjection>> {
         let max_len = request.system_max_len.clamp(128, 8192);
         let mut system_block = String::with_capacity(max_len.min(1536));
         let mut safe_ui_block = String::new();
         self.append_soul_and_summary_blocks(
-            soul_selector.as_ref(),
+            soul_selector,
             max_len,
+            brief_spec.map(|(pulses, _, _)| pulses),
             &mut system_block,
             &mut safe_ui_block,
         )?;
-
-        let entries = self.load_visible_ltm_entries(&request.user_query, 6)?;
+        let include_proc = brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
         let (skill_hits, skill_hint_count, rskill_selections, procedural_delivery) = self
             .append_memory_and_skill_blocks(
                 &request.user_query,
                 max_len,
+                include_proc,
                 &entries,
+                active_rskills,
                 &mut system_block,
                 &mut safe_ui_block,
             )?;
-
-        let truncated = system_block.chars().count() > max_len;
-        if truncated {
-            system_block = system_block.chars().take(max_len).collect();
-        }
-        let recent_messages = self.load_recent_session_messages(request.recent_messages_limit)?;
+        let truncated = truncate_esp_block_at_line_boundary(&mut system_block, max_len);
         let projection_id = format!(
             "proj-{}",
             &domain_separated_sha256(
@@ -632,7 +692,6 @@ impl MemoryRuntime {
             )[..20]
         );
         let delivery_digest = format!("sha256:{:x}", Sha256::digest(system_block.as_bytes()));
-
         let selection_receipt = match &request.binding {
             ProceduralProjectionBindingV1::Preview => None,
             ProceduralProjectionBindingV1::Turn { turn_id } => self
@@ -645,29 +704,29 @@ impl MemoryRuntime {
                 )?
                 .map(|b| *b),
         };
-        Ok(*self.assemble_projection_output_boxed(
-            request.temporal_operation,
-            request.mode_input,
+        Ok(Box::new(PreparedEspProjection {
             max_len,
             truncated,
             system_block,
             safe_ui_block,
             recent_messages,
             projection_id,
-            entries.len(),
             skill_hint_count,
-            &entries,
+            entries,
             procedural_delivery,
             selection_receipt,
-        ))
+        }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     fn append_memory_and_skill_blocks(
         &self,
         user_query: &str,
         max_len: usize,
+        include_procedural: bool,
         entries: &[LongTermMemoryEntry],
+        rskills: &[(RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord)],
         system_block: &mut String,
         safe_ui_block: &mut String,
     ) -> Result<(
@@ -677,14 +736,21 @@ impl MemoryRuntime {
         Vec<ProceduralMemoryDeliveryView>,
     )> {
         if !entries.is_empty() {
-            system_block.push_str("## Governed Memory\n");
-            safe_ui_block.push_str("## Governed Memory\n");
+            system_block.push_str("What I remember and notice:\n");
+            let mut ui_has_header = false;
             for e in entries {
                 let _ = writeln!(system_block, "- I remember ({}): {}", e.topic, e.content);
                 if e.privacy.shared_fact_surface_allowed() {
+                    if !ui_has_header {
+                        safe_ui_block.push_str("What I remember and notice:\n");
+                        ui_has_header = true;
+                    }
                     let _ = writeln!(safe_ui_block, "- {}: {}", e.topic, e.content);
                 }
             }
+        }
+        if !include_procedural {
+            return Ok((Vec::new(), 0, Vec::new(), Vec::new()));
         }
         let skill_hits = if self
             .capabilities
@@ -701,20 +767,21 @@ impl MemoryRuntime {
             &skill_hits,
             max_len / 3,
         );
-        for hint in &skill_hints {
-            let _ = writeln!(
-                system_block,
-                "## Mounted Skill ({})\n{}",
-                hint.name, hint.prompt_snippet
-            );
+        if !skill_hints.is_empty() {
+            system_block.push_str("Methods I can use when permitted:\n");
+            for hint in &skill_hints {
+                let _ = writeln!(system_block, "- {}: {}", hint.name, hint.prompt_snippet);
+            }
         }
-        let rskills = self.load_active_runtime_skills(4)?;
         let mut rskill_selections = Vec::new();
         let mut procedural_delivery = Vec::new();
-        for (locator, rec) in &rskills {
+        if !rskills.is_empty() {
+            system_block.push_str("Methods I have learned:\n");
+        }
+        for (locator, rec) in rskills {
             let _ = writeln!(
                 system_block,
-                "## Learned Procedure ({})\n{}",
+                "- I have learned this method ({}): {}",
                 rec.procedural_content.title, rec.procedural_content.procedure
             );
             let cbytes =
@@ -815,26 +882,33 @@ impl MemoryRuntime {
         Ok(Some(receipt))
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     fn assemble_projection_output_boxed(
         &self,
+        budget: &bm_core::budget::RuntimeBudgetReport,
         temporal_operation: MemoryRecallTemporalOperation,
         mode_input: RuntimeLifecycleModeInput,
-        max_len: usize,
-        truncated: bool,
-        system_block: String,
-        safe_ui_block: String,
-        recent_messages: Vec<SessionMessage>,
-        projection_id: String,
-        entry_count: usize,
-        skill_hint_count: usize,
-        entries: &[LongTermMemoryEntry],
-        procedural_delivery: Vec<ProceduralMemoryDeliveryView>,
-        selection_receipt: Option<MemoryTurnProjectionReceiptV2>,
+        prep: Box<PreparedEspProjection>,
     ) -> Box<MemoryProjectionOutput> {
-        let (governed_public_report, governed_operator_report) =
-            self.build_governed_reports_boxed(temporal_operation, entries, &procedural_delivery);
+        let PreparedEspProjection {
+            max_len,
+            truncated,
+            system_block,
+            safe_ui_block,
+            recent_messages,
+            projection_id,
+            skill_hint_count,
+            entries,
+            procedural_delivery,
+            selection_receipt,
+        } = *prep;
+        let entry_count = entries.len();
+        let (governed_public_report, governed_operator_report) = self.build_governed_reports_boxed(
+            budget,
+            temporal_operation,
+            &entries,
+            &procedural_delivery,
+        );
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::Project,
             RuntimeLifecycleTrigger::SdkCall,
@@ -918,6 +992,7 @@ impl MemoryRuntime {
         &self,
         soul_selector: Option<&SubjectSoulReadSelectorV1>,
         max_len: usize,
+        brief_pulses: Option<usize>,
         system_block: &mut String,
         safe_ui_block: &mut String,
     ) -> Result<()> {
@@ -932,21 +1007,40 @@ impl MemoryRuntime {
             if !sm.self_narrative.trim().is_empty() {
                 let _ = writeln!(
                     system_block,
-                    "Inward self-model: {}",
-                    sm.self_narrative.trim()
+                    "I understand myself this way: {}.",
+                    sm.self_narrative.trim().trim_end_matches(&['.', '。'][..])
                 );
             }
         }
         if let Some(sc) = &inward.self_continuity {
             if !sc.continuity_bridge.trim().is_empty() {
-                let _ = writeln!(system_block, "Continuity: {}", sc.continuity_bridge.trim());
+                let _ = writeln!(
+                    system_block,
+                    "I carry this thread forward: {}.",
+                    sc.continuity_bridge
+                        .trim()
+                        .trim_end_matches(&['.', '。'][..])
+                );
             }
         }
         let rel = self.load_soul_rel()?;
         if let Some(ov) = &rel.outer_voice {
             if !ov.tone.trim().is_empty() {
-                let _ = writeln!(system_block, "Voice posture: {}", ov.tone.trim());
+                let _ = writeln!(
+                    system_block,
+                    "My way of speaking follows {}.",
+                    ov.tone.trim().trim_end_matches(&['.', '。'][..])
+                );
             }
+        }
+        let (include_same_conv, pulse_cap) = match brief_pulses {
+            Some(cap) => (true, cap),
+            None => (false, 4),
+        };
+        if let Some(swc_prose) =
+            self.load_filtered_working_continuity_prose(include_same_conv, pulse_cap, max_len / 3)?
+        {
+            let _ = writeln!(system_block, "{swc_prose}");
         }
         let sum_key = format!(
             "sum:{}:{}",
@@ -958,10 +1052,97 @@ impl MemoryRuntime {
             .get_json::<String>(NS_SESS_SUM, &sum_key)?
         {
             if !summary.trim().is_empty() {
-                let _ = writeln!(system_block, "## Session Summary\n{}", summary.trim());
-                let _ = writeln!(safe_ui_block, "## Session Summary\n{}", summary.trim());
+                let _ = writeln!(
+                    system_block,
+                    "Ongoing conversation context: {}",
+                    summary.trim()
+                );
+                let _ = writeln!(
+                    safe_ui_block,
+                    "Ongoing conversation context: {}",
+                    summary.trim()
+                );
             }
         }
         Ok(())
     }
+}
+
+struct PreparedEspProjection {
+    max_len: usize,
+    truncated: bool,
+    system_block: String,
+    safe_ui_block: String,
+    recent_messages: Vec<SessionMessage>,
+    projection_id: String,
+    skill_hint_count: usize,
+    entries: Vec<LongTermMemoryEntry>,
+    procedural_delivery: Vec<ProceduralMemoryDeliveryView>,
+    selection_receipt: Option<MemoryTurnProjectionReceiptV2>,
+}
+
+fn truncate_esp_block_at_line_boundary(block: &mut String, max_chars: usize) -> bool {
+    if block.chars().count() <= max_chars {
+        return false;
+    }
+    let mut byte_end = 0usize;
+    let mut last_newline = 0usize;
+    for (chars_seen, (idx, ch)) in block.char_indices().enumerate() {
+        if chars_seen >= max_chars {
+            break;
+        }
+        byte_end = idx + ch.len_utf8();
+        if ch == '\n' {
+            last_newline = byte_end;
+        }
+    }
+    let cut = if last_newline > 0 {
+        last_newline
+    } else {
+        byte_end
+    };
+    block.truncate(cut);
+    true
+}
+
+#[inline(never)]
+fn collect_messages_from_stored_turns(
+    mut turns: Vec<(String, Box<TranscriptTurnRecord>)>,
+    limit: usize,
+) -> Vec<SessionMessage> {
+    turns.compact_sort_by(|a, b| a.1.sequence.cmp(&b.1.sequence));
+    let mut msgs = Vec::new();
+    for (_, mut turn) in turns {
+        if turn.lifecycle_state != TranscriptLifecycleState::Active
+            || turn.redaction_state != TranscriptRedactionState::RawAvailable
+        {
+            continue;
+        }
+        for m in std::mem::take(&mut turn.input_messages) {
+            msgs.push(SessionMessage {
+                message_id: m.message_id,
+                role: m.role,
+                content: m.content,
+                observed_at: m.observed_at,
+                created_at: m.created_at,
+                speaker_id: m.actor.speaker_id,
+                speaker_kind: m.actor.speaker_kind,
+            });
+        }
+        for a in std::mem::take(&mut turn.assistant_messages) {
+            msgs.push(SessionMessage {
+                message_id: a.message.message_id,
+                role: a.message.role,
+                content: a.message.content,
+                observed_at: a.message.observed_at,
+                created_at: a.message.created_at,
+                speaker_id: a.message.actor.speaker_id,
+                speaker_kind: a.message.actor.speaker_kind,
+            });
+        }
+    }
+    if msgs.len() > limit {
+        msgs.drain(0..(msgs.len() - limit));
+    }
+    msgs
 }

@@ -219,70 +219,77 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
         platform.read_events().unwrap().len()
     };
 
-    // 1. Torn / truncated `wal.t` staging write before atomic rename MUST NOT brick open().
-    std::fs::write(bm_root.join("wal.t"), b"BMWAL\x02\x00\x05torn").unwrap();
+    // 1. Torn / truncated `snap.t` staging snapshot MUST NOT brick open().
+    std::fs::write(bm_root.join("snap.t"), b"BMSNP\x01\x00\x05torn").unwrap();
     let after_torn_staging = support::open_store(config.clone()).unwrap();
     assert!(after_torn_staging.open_report().repair.repaired);
     assert!(after_torn_staging
         .open_report()
         .repair
         .findings
-        .contains(&"discarded_incomplete_staging_wal".to_string()));
+        .contains(&"discarded_incomplete_staging_snapshot".to_string()));
     assert_eq!(
         after_torn_staging.state_fs().read("cfg/mode").unwrap(),
         Some(b"v1".to_vec())
     );
-    assert!(!bm_root.join("wal.t").exists());
+    assert!(!bm_root.join("snap.t").exists());
     let post_staging_events = after_torn_staging.read_events().unwrap().len();
     assert!(post_staging_events >= baseline_event_count);
     drop(after_torn_staging);
 
-    // 2. Power loss after `wal.b` activation with torn `.b` target file and torn `ev.jl` line.
+    // 2. Power loss mid-append on `wal.log` (truncated tail frame) + valid preceding frame healing torn `.b` file.
     let mut blob_digest_hasher = Sha256::new();
     blob_digest_hasher.update(b"blob\0state_fs\0cfg/mode");
     let blob_hex = format!("{:x}", blob_digest_hasher.finalize());
     let blob_file = bm_root.join("b").join(format!("{}.b", &blob_hex[..20]));
     assert!(blob_file.exists(), "expected physical blob file to exist");
     std::fs::write(&blob_file, b"torn-partial-bytes").unwrap();
-    {
-        use std::io::Write as _;
-        let mut ev = std::fs::OpenOptions::new()
-            .append(true)
-            .open(bm_root.join("ev.jl"))
-            .unwrap();
-        ev.write_all(b"{\"event_id\":\"torn-half-line").unwrap();
-    }
 
-    let build_wal = |tx_id: &str, ns: &str, key: &str, val: &[u8], prefix_len: u32| -> Vec<u8> {
-        let mut raw = Vec::new();
-        raw.extend_from_slice(b"BMWAL\x02");
-        raw.extend_from_slice(&(tx_id.len() as u16).to_be_bytes());
-        raw.extend_from_slice(tx_id.as_bytes());
-        raw.extend_from_slice(&2u32.to_be_bytes()); // 2 records: PutBlob + AppendEvents(empty)
-        raw.push(0x03); // TAG_PUT_BLOB
-        raw.extend_from_slice(&(ns.len() as u16).to_be_bytes());
-        raw.extend_from_slice(&(key.len() as u16).to_be_bytes());
-        raw.extend_from_slice(&(val.len() as u32).to_be_bytes());
-        raw.extend_from_slice(ns.as_bytes());
-        raw.extend_from_slice(key.as_bytes());
-        raw.extend_from_slice(val);
-        raw.push(0x05); // TAG_APPEND_EVENTS
-        raw.extend_from_slice(&prefix_len.to_be_bytes());
-        raw.extend_from_slice(&2048u32.to_be_bytes());
-        raw.extend_from_slice(&0u32.to_be_bytes());
-        let digest: [u8; 32] = Sha256::digest(&raw).into();
-        raw.extend_from_slice(&digest);
-        raw
-    };
+    let build_wal_frame =
+        |tx_id: &str, ns: &str, key: &str, val: &[u8], prefix_len: u32| -> Vec<u8> {
+            let mut raw = Vec::new();
+            raw.extend_from_slice(b"BMWAL\x02");
+            raw.extend_from_slice(&(tx_id.len() as u16).to_be_bytes());
+            raw.extend_from_slice(tx_id.as_bytes());
+            raw.extend_from_slice(&2u32.to_be_bytes());
+            raw.push(0x03); // TAG_PUT_BLOB
+            raw.extend_from_slice(&(ns.len() as u16).to_be_bytes());
+            raw.extend_from_slice(&(key.len() as u16).to_be_bytes());
+            raw.extend_from_slice(&(val.len() as u32).to_be_bytes());
+            raw.extend_from_slice(ns.as_bytes());
+            raw.extend_from_slice(key.as_bytes());
+            raw.extend_from_slice(val);
+            raw.push(0x05); // TAG_APPEND_EVENTS
+            raw.extend_from_slice(&prefix_len.to_be_bytes());
+            raw.extend_from_slice(&2048u32.to_be_bytes());
+            raw.extend_from_slice(&0u32.to_be_bytes());
+            let digest: [u8; 32] = Sha256::digest(&raw).into();
+            raw.extend_from_slice(&digest);
+            let mut frame = Vec::with_capacity(8 + raw.len());
+            frame.extend_from_slice(b"BMWF");
+            frame.extend_from_slice(&(raw.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&raw);
+            frame
+        };
 
-    let valid_wal = build_wal(
+    let valid_frame = build_wal_frame(
         "tx-commit-redo",
         "state_fs",
         "cfg/mode",
         b"v2",
         post_staging_events as u32,
     );
-    std::fs::write(bm_root.join("wal.b"), &valid_wal).unwrap();
+    {
+        use std::io::Write as _;
+        let mut wal = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(bm_root.join("wal.log"))
+            .unwrap();
+        wal.write_all(&valid_frame).unwrap();
+        // Simulate torn power-loss tail frame (claims 512 bytes payload, only 6 bytes flushed).
+        wal.write_all(b"BMWF\x00\x00\x02\x00half").unwrap();
+    }
 
     let replayed = support::open_store(config.clone()).unwrap();
     assert!(replayed.open_report().repair.repaired);
@@ -290,12 +297,11 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
         .open_report()
         .repair
         .findings
-        .contains(&"replayed_committed_redo_wal".to_string()));
+        .contains(&"truncated_incomplete_wal_tail".to_string()));
     assert_eq!(
         replayed.state_fs().read("cfg/mode").unwrap(),
         Some(b"v2".to_vec())
     );
-    assert!(!bm_root.join("wal.b").exists());
     drop(replayed);
 
     // 3. Low-memory contracted reboot must still open valid persisted historical data.
@@ -315,11 +321,11 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
     );
     drop(reopened_low_mem);
 
-    // 4. Tampered SHA-256 trailer in `wal.b` must fail closed with repair_required stage.
-    let mut tampered = valid_wal;
+    // 4. Tampered SHA-256 trailer in a full-length `wal.log` frame must fail closed with repair_required stage.
+    let mut tampered = valid_frame;
     let last = tampered.len() - 1;
     tampered[last] ^= 0xff;
-    std::fs::write(bm_root.join("wal.b"), &tampered).unwrap();
+    std::fs::write(bm_root.join("wal.log"), &tampered).unwrap();
     let err = match support::open_store(config) {
         Ok(_) => panic!("tampered committed WAL digest must fail closed"),
         Err(err) => err,
@@ -345,25 +351,25 @@ fn embedded_persistent_store_survives_spiffs_compat_empty_lane_removal_and_inclu
     let config =
         StoreBackendConfig::embedded_persistent(&bm_root, ProfileId::EspEmbeddedSdk).unwrap();
 
-    // 1. Open on pre-created empty `/storage/bm`, then simulate SPIFFS_COMPAT removing empty `j/` and `b/`.
+    // 1. Open on pre-created empty `/storage/bm`, write blob + JSON, and verify `wal.log` + `b/` exist without `j/` scatter.
     let platform = support::open_store(config.clone()).unwrap();
-    std::fs::remove_dir_all(bm_root.join("j")).unwrap();
-    std::fs::remove_dir_all(bm_root.join("b")).unwrap();
-
-    // Live writes must recreate missing `j/` and `b/` parent directories on the fly.
     platform
         .state_fs()
         .write("wifi/ssid", b"beetle-5g")
         .unwrap();
     let skill = support::seed_runtime_skill(&platform, "vfs-resilient-skill");
-    assert!(bm_root.join("j").is_dir());
+    assert!(bm_root.join("wal.log").is_file());
     assert!(bm_root.join("b").is_dir());
     drop(platform);
 
-    // 2. Delete all `b/` files and remove `b/` directory (as SPIFFS_COMPAT `rmdirs` does when last file unlinks),
-    //    then verify `open()` treats missing `b/` lane as empty rather than failing with ENOENT.
+    // 2. Simulate SPIFFS_COMPAT `rmdirs` removing `b/` directory: `open()` must both heal committed
+    //    blobs from `wal.log` AND succeed cleanly when `b/` is absent on a JSON-only store.
     std::fs::remove_dir_all(bm_root.join("b")).unwrap();
     let reopened = support::open_store(config.clone()).unwrap();
+    assert_eq!(
+        reopened.state_fs().read("wifi/ssid").unwrap(),
+        Some(b"beetle-5g".to_vec())
+    );
     assert_eq!(
         support::read_runtime_skill_owner(&reopened, &skill.physical_key),
         skill
@@ -383,4 +389,142 @@ fn embedded_persistent_store_survives_spiffs_compat_empty_lane_removal_and_inclu
     );
 
     let _ = std::fs::remove_dir_all(&mount);
+}
+
+#[test]
+fn custom_embedded_storage_io_routes_zero_os_fs_and_commits_in_single_append() {
+    use bm_sdk::EmbeddedStorageIo;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct VirtualSramActorIo {
+        files: Mutex<BTreeMap<String, Vec<u8>>>,
+        append_calls: AtomicUsize,
+        atomic_write_calls: AtomicUsize,
+        durable_write_calls: AtomicUsize,
+    }
+
+    impl EmbeddedStorageIo for VirtualSramActorIo {
+        fn ensure_dir(&self, _rel_path: &str) -> bm_core::Result<()> {
+            Ok(())
+        }
+        fn file_exists(&self, rel_path: &str) -> bm_core::Result<bool> {
+            Ok(self.files.lock().unwrap().contains_key(rel_path))
+        }
+        fn read_file_optional(
+            &self,
+            rel_path: &str,
+            max_bytes: usize,
+        ) -> bm_core::Result<Option<Vec<u8>>> {
+            let map = self.files.lock().unwrap();
+            let Some(bytes) = map.get(rel_path) else {
+                return Ok(None);
+            };
+            if bytes.len() > max_bytes {
+                return Err(bm_core::Error::config(
+                    "virtual_io",
+                    "virtual file exceeds max_bytes",
+                ));
+            }
+            Ok(Some(bytes.clone()))
+        }
+        fn write_file_durable(
+            &self,
+            rel_path: &str,
+            bytes: &[u8],
+            _fsync: bool,
+        ) -> bm_core::Result<()> {
+            self.durable_write_calls.fetch_add(1, Ordering::SeqCst);
+            self.files
+                .lock()
+                .unwrap()
+                .insert(rel_path.to_owned(), bytes.to_vec());
+            Ok(())
+        }
+        fn write_file_atomic(
+            &self,
+            _staging_rel: &str,
+            final_rel: &str,
+            bytes: &[u8],
+            _fsync: bool,
+        ) -> bm_core::Result<()> {
+            self.atomic_write_calls.fetch_add(1, Ordering::SeqCst);
+            self.files
+                .lock()
+                .unwrap()
+                .insert(final_rel.to_owned(), bytes.to_vec());
+            Ok(())
+        }
+        fn append_file_durable(
+            &self,
+            rel_path: &str,
+            bytes: &[u8],
+            _fsync: bool,
+        ) -> bm_core::Result<()> {
+            self.append_calls.fetch_add(1, Ordering::SeqCst);
+            self.files
+                .lock()
+                .unwrap()
+                .entry(rel_path.to_owned())
+                .or_default()
+                .extend_from_slice(bytes);
+            Ok(())
+        }
+        fn remove_file_if_present(&self, rel_path: &str) -> bm_core::Result<()> {
+            self.files.lock().unwrap().remove(rel_path);
+            Ok(())
+        }
+        fn list_files_optional(&self, rel_dir: &str) -> bm_core::Result<Vec<String>> {
+            let prefix = format!("{rel_dir}/");
+            let map = self.files.lock().unwrap();
+            Ok(map
+                .keys()
+                .filter_map(|k| k.strip_prefix(&prefix).map(str::to_owned))
+                .collect())
+        }
+    }
+
+    let actor_io = Arc::new(VirtualSramActorIo::default());
+    let nonexistent_root = "/__nonexistent_virtual_esp32_sram_actor__/bm";
+    let config =
+        StoreBackendConfig::embedded_persistent(nonexistent_root, ProfileId::EspEmbeddedSdk)
+            .unwrap()
+            .with_embedded_storage_io(actor_io.clone());
+
+    let platform = support::open_store(config.clone()).unwrap();
+    assert!(!std::path::Path::new(nonexistent_root).exists());
+
+    let appends_before = actor_io.append_calls.load(Ordering::SeqCst);
+    let atomic_before = actor_io.atomic_write_calls.load(Ordering::SeqCst);
+    let durable_before = actor_io.durable_write_calls.load(Ordering::SeqCst);
+
+    platform
+        .session_store()
+        .append("chat-sram", "user", "single sequential append turn")
+        .unwrap();
+
+    assert_eq!(
+        actor_io.append_calls.load(Ordering::SeqCst) - appends_before,
+        1,
+        "foreground JSON+event transaction must execute exactly 1 sequential append on wal.log"
+    );
+    assert_eq!(
+        actor_io.atomic_write_calls.load(Ordering::SeqCst) - atomic_before,
+        0,
+        "foreground turn must perform zero staging+rename overwrites"
+    );
+    assert_eq!(
+        actor_io.durable_write_calls.load(Ordering::SeqCst) - durable_before,
+        0,
+        "foreground turn must perform zero scattered .j file writes"
+    );
+    drop(platform);
+
+    let reopened = support::open_store(config).unwrap();
+    assert_eq!(
+        reopened.session_store().message_count("chat-sram").unwrap(),
+        1
+    );
 }

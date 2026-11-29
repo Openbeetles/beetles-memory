@@ -42,6 +42,46 @@ pub(crate) fn plan_transcript_learning_lifecycle(
         })
         .collect_btree_set();
     let stage = "post_turn_learning_lifecycle";
+    let swc_key =
+        bm_core::memory::subject_working_continuity_key(&scope.memory_space_id, &scope.subject_id);
+    if let Some(swc_doc) = platform
+        .read_json_docs_by_keys(
+            bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE,
+            std::slice::from_ref(&swc_key),
+        )?
+        .into_iter()
+        .next()
+    {
+        let before_swc: bm_core::memory::SubjectWorkingContinuityV1 = decode(swc_doc.value, stage)?;
+        let mut after_swc = before_swc.clone();
+        let swc_targets: Vec<(&str, &str, &str)> = records
+            .iter()
+            .filter(|(r, _)| {
+                r.key.memory_space_id == scope.memory_space_id && r.subject == scope.subject_id
+            })
+            .map(|(r, _)| {
+                (
+                    r.key.channel_id.as_str(),
+                    r.key.conversation_id.as_str(),
+                    r.turn_id.as_str(),
+                )
+            })
+            .collect();
+        if after_swc.withdraw_turns(&swc_targets, now_secs) {
+            after_swc.validate_contract()?;
+            plan.preconditions.push(exact(
+                bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE,
+                &swc_key,
+                &before_swc,
+                stage,
+            )?);
+            plan.mutations.push(put_json(
+                bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE,
+                &swc_key,
+                encode(&after_swc, stage)?,
+            ));
+        }
+    }
     for document in platform.read_json_namespace(POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE)? {
         let before: PostTurnGovernanceScopeIndexV4 = decode(document.value, stage)?;
         if before.memory_space_id != scope.memory_space_id

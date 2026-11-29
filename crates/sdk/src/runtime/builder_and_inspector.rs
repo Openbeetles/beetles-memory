@@ -477,7 +477,7 @@ pub(super) fn runtime_projection_source_blocks(
                     role: rendered_role.to_string(),
                     content: compact_runtime_projection_content(content, usize::MAX),
                     evidence_refs,
-                    protected,
+                    protected: protected || !source.raw_audit_plaintext_allowed,
                     shared_fact_surface_allowed: source.shared_fact_surface_allowed,
                 }
             })
@@ -1470,6 +1470,9 @@ pub(super) fn build_projection_surface_set(
     let mut public_envelope = runtime_projection.clone();
     public_envelope.protected_private_runtime_context.clear();
     public_envelope.expression_guidance = None;
+    public_envelope
+        .governed_memory_evidence
+        .retain(|block| !block.protected);
     public_envelope
         .runtime_constraints
         .retain(|constraint| !constraint.protected);

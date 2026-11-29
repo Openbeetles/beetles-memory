@@ -215,7 +215,7 @@ fn json_projection(platform: &StorePlatform) -> Vec<(String, String, serde_json:
 #[test]
 fn store_schema_identity_is_current() {
     assert_eq!(STORE_SCHEMA_ID, "beetle_memory_store_schema");
-    assert_eq!(STORE_SCHEMA_VERSION, 20);
+    assert_eq!(STORE_SCHEMA_VERSION, 21);
 }
 
 #[test]

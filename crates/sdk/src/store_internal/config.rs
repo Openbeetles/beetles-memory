@@ -17,6 +17,9 @@ use bm_core::{Error, Result};
 
 use crate::store_internal::event::{MemoryStoreEvent, StoreEventScope};
 use crate::store_internal::manifest::STORE_SCHEMA_ID;
+use crate::store_internal::storage_io::{
+    DefaultVfsStorageIo, EmbeddedStorageIo, EmbeddedStorageIoHandle,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreBackendKind {
@@ -265,6 +268,7 @@ pub struct StoreBackendConfig {
     pub(crate) fsync: bool,
     pub(crate) lock_timeout: Duration,
     pub(crate) schema_id: &'static str,
+    pub(crate) embedded_storage_io: Option<EmbeddedStorageIoHandle>,
     #[cfg(feature = "nonproduction-replay-harness")]
     nonproduction_runtime_budget_limits: NonproductionRuntimeBudgetLimits,
 }
@@ -372,6 +376,29 @@ impl StoreBackendConfig {
         self
     }
 
+    pub fn with_embedded_storage_io(
+        mut self,
+        io: Arc<dyn EmbeddedStorageIo + Send + Sync>,
+    ) -> Self {
+        self.embedded_storage_io = Some(EmbeddedStorageIoHandle(io));
+        self
+    }
+
+    pub fn embedded_storage_io(&self) -> Option<&Arc<dyn EmbeddedStorageIo + Send + Sync>> {
+        self.embedded_storage_io.as_ref().map(|h| &h.0)
+    }
+
+    pub(crate) fn resolve_embedded_storage_io(
+        &self,
+        root: &std::path::Path,
+    ) -> Arc<dyn EmbeddedStorageIo + Send + Sync> {
+        if let Some(custom) = &self.embedded_storage_io {
+            Arc::clone(&custom.0)
+        } else {
+            Arc::new(DefaultVfsStorageIo::new(root))
+        }
+    }
+
     #[cfg(feature = "nonproduction-replay-harness")]
     pub fn with_nonproduction_runtime_budget_limits(
         mut self,
@@ -417,6 +444,7 @@ impl StoreBackendConfig {
             fsync: true,
             lock_timeout: Duration::from_secs(5),
             schema_id: STORE_SCHEMA_ID,
+            embedded_storage_io: None,
             #[cfg(feature = "nonproduction-replay-harness")]
             nonproduction_runtime_budget_limits: NonproductionRuntimeBudgetLimits::new(),
         })

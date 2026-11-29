@@ -143,6 +143,7 @@ fn minimal_prompt_context_for_projection() -> PromptMemoryContext {
         outer_voice_text: None,
         inner_life_text: None,
         self_continuity_text: None,
+        subject_working_continuity_text: None,
         private_workspace_text: None,
         private_garden_text: None,
         mental_privacy_adjudication_text: None,

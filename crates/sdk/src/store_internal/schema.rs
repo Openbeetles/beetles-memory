@@ -358,6 +358,7 @@ pub(crate) enum StoreJsonDecoderKind {
     PerceptionHistoricalAuthorization,
     PerceptionSourceRetentionBan,
     PerceptionSourceEpisodeCount,
+    SubjectWorkingContinuity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -732,6 +733,10 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
         PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE,
         StoreJsonDecoderKind::PerceptionSourceEpisodeCount,
     ),
+    typed_json_namespace(
+        bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE,
+        StoreJsonDecoderKind::SubjectWorkingContinuity,
+    ),
 ];
 
 pub(crate) const STORE_BLOB_NAMESPACE_REGISTRY: &[StoreBlobNamespaceContract] = &[
@@ -996,6 +1001,7 @@ pub(crate) fn store_memory_space_archive_json_namespaces() -> impl Iterator<Item
             && *namespace != PERCEPTION_SOURCE_FENCE_NAMESPACE
             && *namespace != PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE
             && *namespace != PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE
+            && *namespace != bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE
             && !is_runtime_skill_protected_json_namespace(namespace)
             && !is_subject_soul_protected_json_namespace(namespace)
             && !is_relationship_source_protected_json_namespace(namespace)
@@ -1081,6 +1087,21 @@ fn validate_store_json_value(
     let invalid = |detail: String| Error::config(stage, format!("{key}: {detail}"));
     match decoder {
         StoreJsonDecoderKind::OpaqueExisting => Ok(()),
+        StoreJsonDecoderKind::SubjectWorkingContinuity => {
+            let doc = decode_json::<bm_core::memory::SubjectWorkingContinuityV1>(value, invalid)?;
+            doc.validate_contract()
+                .map_err(|error| invalid(error.to_string()))?;
+            let expected = bm_core::memory::subject_working_continuity_key(
+                &doc.memory_space_id,
+                &doc.mounted_subject_id,
+            );
+            if expected != key {
+                return Err(invalid(
+                    "subject working continuity key mismatch".to_string(),
+                ));
+            }
+            Ok(())
+        }
         StoreJsonDecoderKind::SubjectSoulOwnedDocument => {
             let document = decode_json::<SubjectSoulOwnedDocumentV1>(value, invalid)?;
             document

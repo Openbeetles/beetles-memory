@@ -855,6 +855,29 @@ pub(super) fn validate_raw_deleted_snapshot_closure(
             "raw-deleted transcript still owns attr text",
         ));
     }
+    let swc_key = bm_core::memory::subject_working_continuity_key(
+        &record.key.memory_space_id,
+        &record.subject,
+    );
+    if let Some(swc_val) = json.get(&(
+        bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE.to_string(),
+        swc_key,
+    )) {
+        let swc = bm_core::compact_runtime::json::from_value::<
+            bm_core::memory::SubjectWorkingContinuityV1,
+        >(swc_val.clone())
+        .map_err(|e| Error::config("conversation_transcript_raw_deleted_closure", e.to_string()))?;
+        if swc.pulses.iter().any(|p| {
+            p.source_channel_id == record.key.channel_id
+                && p.source_conversation_id == record.key.conversation_id
+                && p.source_turn_id == record.turn_id
+        }) {
+            return Err(Error::config(
+                "conversation_transcript_raw_deleted_closure",
+                "raw-deleted transcript still has subject working continuity pulse",
+            ));
+        }
+    }
     Ok(())
 }
 

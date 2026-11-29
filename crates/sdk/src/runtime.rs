@@ -6,6 +6,9 @@ pub mod perception_memory;
 
 mod visual_long_term;
 
+mod governance_yield_and_subject_discovery;
+mod working_continuity_and_batch;
+
 pub(crate) use long_term_sources::LongTermControlAuthorization;
 
 use long_term_sources::LongTermSourceContext;

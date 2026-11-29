@@ -1800,6 +1800,8 @@ pub(crate) fn complete_governance_job_with_subject_soul_plan(
 mod tests;
 
 mod reconcile_and_audit;
+#[cfg(not(feature = "target-esp"))]
+mod yield_and_discovery;
 #[allow(unused_imports)]
 pub(crate) use self::reconcile_and_audit::append_binding_reference_mutation;
 #[allow(unused_imports)]
@@ -1844,6 +1846,10 @@ pub(crate) use self::reconcile_and_audit::read_job;
 pub(crate) use self::reconcile_and_audit::read_scope_index;
 #[allow(unused_imports)]
 use self::reconcile_and_audit::replace_scope_index_ref;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) use self::yield_and_discovery::{
+    list_subject_active_governance_jobs, yield_claimed_governance_job,
+};
 
 #[cfg(all(test, feature = "nonproduction-replay-harness"))]
 #[path = "post_turn_governance/method_source_tests.rs"]

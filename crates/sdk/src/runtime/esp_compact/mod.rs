@@ -5,6 +5,7 @@
 //! directory mounting, lightweight `RuntimeSkill` (`CompactTypedDirect`), and HMAC-signed
 //! `selection_receipt`, while eliminating the 23-table desktop audit ledger and fat vtables.
 
+mod batch_ops;
 mod compact_turn_doc;
 mod governance_maint;
 mod long_term_skill_ops;

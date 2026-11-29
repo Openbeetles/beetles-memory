@@ -394,6 +394,7 @@ pub(crate) struct StreamDeserializer<'de> {
 struct StreamSeqAccess<'a, 'de> {
     de: &'a mut StreamDeserializer<'de>,
     first: bool,
+    closed: bool,
 }
 
 #[inline(never)]
@@ -413,6 +414,7 @@ impl<'a, 'de> SeqAccess<'de> for StreamSeqAccess<'a, 'de> {
         seed: T,
     ) -> serde_json::Result<Option<T::Value>> {
         if !self.de.cursor.step_seq_elem(&mut self.first)? {
+            self.closed = true;
             return Ok(None);
         }
         deserialize_val_erased(&mut *self.de, seed).map(Some)
@@ -613,6 +615,7 @@ impl<'a, 'de> de::Deserializer<'de> for &'a mut StreamDeserializer<'de> {
                 visitor.visit_seq(StreamSeqAccess {
                     de: self,
                     first: true,
+                    closed: false,
                 })
             }
             b'{' => {
@@ -757,18 +760,30 @@ impl<'a, 'de> de::Deserializer<'de> for &'a mut StreamDeserializer<'de> {
         v.visit_seq(StreamSeqAccess {
             de: self,
             first: true,
+            closed: false,
         })
     }
     fn deserialize_tuple<V: Visitor<'de>>(self, _: usize, v: V) -> serde_json::Result<V::Value> {
-        self.deserialize_seq(v)
+        self.cursor.expect_byte(b'[')?;
+        let mut seq = StreamSeqAccess {
+            de: &mut *self,
+            first: true,
+            closed: false,
+        };
+        let out = v.visit_seq(&mut seq)?;
+        let closed = seq.closed;
+        if !closed {
+            self.cursor.expect_byte(b']')?;
+        }
+        Ok(out)
     }
     fn deserialize_tuple_struct<V: Visitor<'de>>(
         self,
         _: &'static str,
-        _: usize,
+        len: usize,
         v: V,
     ) -> serde_json::Result<V::Value> {
-        self.deserialize_seq(v)
+        self.deserialize_tuple(len, v)
     }
     #[inline]
     fn deserialize_map<V: Visitor<'de>>(self, v: V) -> serde_json::Result<V::Value> {

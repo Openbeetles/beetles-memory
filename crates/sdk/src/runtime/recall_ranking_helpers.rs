@@ -15,6 +15,7 @@ impl MemoryRuntime {
             user_local_time,
             subject_soul_selector,
             subject_soul_read,
+            brief_episodic_pulses,
         } = input;
         let platform = self.config.platform.as_ref();
         let session_store = self.transcript_backed_session_store(
@@ -189,6 +190,23 @@ impl MemoryRuntime {
             skill_storage: &runtime_skill_storage,
             continuity_capsule_store: continuity_capsule_store.as_ref(),
         });
+        let mut context = context;
+        let include_working_continuity_projection =
+            self.config.privacy_policy.prompt_projection_allowed
+                && lifecycle.admission.private_depth_allowed;
+        let (include_same_conv, pulse_limit) = match brief_episodic_pulses {
+            Some(cap) => (true, cap),
+            None => (false, 6),
+        };
+        context.subject_working_continuity_text = self.load_filtered_working_continuity_prose(
+            include_same_conv,
+            include_working_continuity_projection,
+            pulse_limit,
+            runtime_budget
+                .projection_source_budget
+                .context_assembly_max_chars
+                / 3,
+        )?;
         Ok(context)
     }
 
@@ -653,6 +671,16 @@ impl MemoryRuntime {
         if transcript_commit.is_some() {
             if let Some(alias) = conversation_alias.as_ref() {
                 self.remember_committed_conversation_id(&alias.conversation_id);
+            }
+        }
+        if transcript_committed
+            && !prior_visual_session
+            && perception_retention
+                .is_none_or(bm_core::memory::PerceptionRetentionCeiling::permits_durable_semantic)
+        {
+            if let Some(tx) = transcript_commit.as_ref() {
+                let _ =
+                    self.record_working_continuity_pulse_after_turn(&request.turn, tx.sequence)?;
             }
         }
 

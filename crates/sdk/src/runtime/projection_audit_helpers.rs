@@ -967,13 +967,29 @@ impl MemoryRuntime {
         subject_soul_selector: Option<SubjectSoulReadSelectorV1>,
         perception_host: Option<&crate::PerceptionHostHandle>,
     ) -> Result<MemoryProjectionOutput> {
+        self.project_with_perception_host_and_brief(
+            request,
+            subject_soul_selector,
+            perception_host,
+            None,
+        )
+    }
+
+    pub(super) fn project_with_perception_host_and_brief(
+        &self,
+        request: MemoryProjectionRequest,
+        subject_soul_selector: Option<SubjectSoulReadSelectorV1>,
+        perception_host: Option<&crate::PerceptionHostHandle>,
+        brief_spec: Option<(usize, usize, bool)>,
+    ) -> Result<MemoryProjectionOutput> {
         if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
             let lease = self.acquire_runtime_budget_lease()?;
             return self.execute_with_runtime_budget_lease(&lease, || {
-                self.project_with_perception_host_context(
+                self.project_with_perception_host_and_brief(
                     request,
                     subject_soul_selector,
                     perception_host,
+                    brief_spec,
                 )
             });
         }
@@ -1015,9 +1031,16 @@ impl MemoryRuntime {
             request.temporal_operation,
             subject_soul_selector.as_ref(),
         )?;
-        let project_recall_limit = runtime_budget
+        let default_recall_limit = runtime_budget
             .recall_delivery_budget
             .max_selected_candidates;
+        let project_recall_limit = brief_spec.map_or(default_recall_limit, |(_, facts, _)| {
+            facts.max(1).min(default_recall_limit)
+        });
+        let recall_flags = RecallFeatureFlags {
+            render_capsule: brief_spec.is_none_or(|(_, facts, _)| facts > 0),
+            ..RecallFeatureFlags::default()
+        };
         let authority = self.build_recall_operation_authority_snapshot(
             &lifecycle,
             request.temporal_operation,
@@ -1032,7 +1055,7 @@ impl MemoryRuntime {
                 structured_query_facets: request.structured_query_facets.clone(),
                 tool_registry_refs: request.tool_registry_refs.clone(),
             },
-            RecallFeatureFlags::default(),
+            recall_flags,
             RecallReadPurpose::SubjectProjection,
             RuntimeLifecycleTrigger::ProjectionDependency,
             Some(authority),
@@ -1099,6 +1122,7 @@ impl MemoryRuntime {
             user_local_time: user_local_time.as_ref(),
             subject_soul_selector: effective_soul_selector.as_ref(),
             subject_soul_read: subject_soul.as_ref(),
+            brief_episodic_pulses: brief_spec.map(|(pulses, _, _)| pulses),
         })?;
         if context.relationship_constitution.is_some()
             && context
@@ -1187,28 +1211,35 @@ impl MemoryRuntime {
                 "required subject boundaries are unavailable",
             ));
         }
+        let include_proc = brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
         attach_recall_evidence_capsules_to_runtime_projection(
             &mut runtime_projection,
             &mut recall_delivery_report,
             render_max_chars,
         );
-        attach_runtime_skill_projection_materials(
-            &mut runtime_projection,
-            &mut procedural_projection_items,
-            render_max_chars,
-        )?;
-        attach_agent_skill_hints_to_runtime_projection(
-            &mut runtime_projection,
-            agent_skill_hints,
-            &mut agent_skill_audit,
-            render_max_chars,
-        );
-        attach_agent_tool_hints_to_runtime_projection(
-            &mut runtime_projection,
-            agent_tool_selection.tool_hints.clone(),
-            &mut agent_tool_selection.audit,
-            render_max_chars,
-        );
+        if include_proc {
+            attach_runtime_skill_projection_materials(
+                &mut runtime_projection,
+                &mut procedural_projection_items,
+                render_max_chars,
+            )?;
+            attach_agent_skill_hints_to_runtime_projection(
+                &mut runtime_projection,
+                agent_skill_hints,
+                &mut agent_skill_audit,
+                render_max_chars,
+            );
+            attach_agent_tool_hints_to_runtime_projection(
+                &mut runtime_projection,
+                agent_tool_selection.tool_hints.clone(),
+                &mut agent_tool_selection.audit,
+                render_max_chars,
+            );
+        } else {
+            procedural_projection_items.clear();
+            agent_skill_audit.selected.clear();
+            agent_tool_selection.audit.selected.clear();
+        }
         let procedural_delivery_reports =
             public_safe_runtime_skill_delivery_views(&procedural_projection_items)?;
         let system_memory_block = runtime_projection.rendered_block.clone();

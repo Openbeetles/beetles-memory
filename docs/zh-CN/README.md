@@ -15,6 +15,7 @@ Beetle Memory 通过 `bm-sdk` 集成，或通过 `bm-entry` 加协议 adapter �
 - [回放与归档](replay-and-archive.md)
 - [运维与检查](operator-guide.md)
 - [发布清单](release-checklist.md)
+- [0.16.0 源码发布说明](release-notes-0.16.0.md)
 - [0.15.2 源码发布说明](release-notes-0.15.2.md)
 - [0.15.1 源码发布说明](release-notes-0.15.1.md)
 - [0.15.0 macOS SDK 源码发布说明](release-notes-0.15.0.md)

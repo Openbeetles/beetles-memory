@@ -678,7 +678,16 @@ impl MemoryRuntime {
         let now_secs = self.config.clock.now_secs();
         jobs.sort_by_key(|job| {
             let priority = match job.status {
-                PostTurnGovernanceJobStatusV2::Pending => 0,
+                PostTurnGovernanceJobStatusV2::Pending => {
+                    if job
+                        .next_attempt_at
+                        .is_none_or(|eligible_at| eligible_at <= now_secs)
+                    {
+                        0
+                    } else {
+                        4
+                    }
+                }
                 PostTurnGovernanceJobStatusV2::Leased => {
                     if job.lease_until.is_none_or(|deadline| deadline <= now_secs) {
                         0

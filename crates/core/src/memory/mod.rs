@@ -104,6 +104,7 @@ mod soul_pulse;
 mod subject_shell;
 mod subject_soul_provisioning;
 mod subject_space;
+mod subject_working_continuity;
 mod temperament_continuity;
 mod transcript;
 mod turn_commit;
@@ -842,6 +843,12 @@ pub use subject_space::{
     SubjectContractValidation, SubjectDescriptor, SubjectKind, SubjectLifecycleState,
     SubjectRegistry, SubjectRelationshipEdge, SubjectRelationshipGraph, SubjectRelationshipKind,
     SubjectScopedRuntime, SubjectSoulBinding, SubjectSoulSurface, SubjectVisibility,
+};
+pub use subject_working_continuity::{
+    distill_episodic_pulse_from_turn, effective_continuity_relationship_id,
+    subject_working_continuity_key, EpisodicContinuityPulseV1, SubjectWorkingContinuityV1,
+    MAX_WORKING_CONTINUITY_PULSES_ESP, MAX_WORKING_CONTINUITY_PULSES_HOST,
+    SUBJECT_WORKING_CONTINUITY_NAMESPACE, SUBJECT_WORKING_CONTINUITY_SCHEMA_VERSION,
 };
 pub(crate) use temperament_continuity::{
     build_temperament_continuity_refresh_input, run_temperament_continuity_refresh_with_state,

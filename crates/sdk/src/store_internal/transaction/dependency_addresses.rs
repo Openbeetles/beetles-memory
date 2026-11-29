@@ -400,6 +400,20 @@ pub(crate) fn json_document_matches_scoped_projection(
                 == Some(scope.memory_space_id.as_str())
                 && value.get("subject").and_then(Value::as_str) == Some(mounted_subject_id)
         }
+        bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value::<
+                bm_core::memory::SubjectWorkingContinuityV1,
+            >(value.clone())
+            .is_ok_and(|doc| {
+                doc.validate_contract().is_ok()
+                    && doc.memory_space_id == scope.memory_space_id
+                    && doc.mounted_subject_id == mounted_subject_id
+                    && bm_core::memory::subject_working_continuity_key(
+                        &doc.memory_space_id,
+                        &doc.mounted_subject_id,
+                    ) == key
+            })
+        }
         TRANSCRIPT_CATALOG_PAGE_NAMESPACE => {
             bm_core::compact_runtime::json::from_value::<TranscriptCatalogPageV1>(value.clone())
                 .is_ok_and(|page| {

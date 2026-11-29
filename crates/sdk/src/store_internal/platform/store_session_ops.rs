@@ -48,6 +48,10 @@ impl StorePlatform {
         self.engine.delete_json_value(namespace, key).map(|_| ())
     }
 
+    pub(crate) fn list_json_keys(&self, namespace: &str) -> Result<Vec<String>> {
+        self.engine.list_json_keys(namespace)
+    }
+
     #[cfg(feature = "nonproduction-replay-harness")]
     pub fn read_json_namespace_unchecked_for_nonproduction_harness(
         &self,

@@ -18,10 +18,11 @@ mod procedural_lane;
 use crate::{
     MemoryGovernanceActiveJobsRequest, MemoryGovernanceAttemptAuthorityRequest,
     MemoryGovernanceBlockKind, MemoryGovernanceClaimedJobBlockRequest,
-    MemoryGovernanceJobBlockRequest, MemoryGovernanceJobClaimRequest,
-    MemoryGovernanceJobFailRequest, MemoryGovernanceJobResumeRequest,
-    MemoryGovernanceJobRetryRequest, MemoryGovernanceJobRunReport, MemoryGovernanceJobRunRequest,
-    MemoryRuntime, PostTurnGovernanceJob,
+    MemoryGovernanceClaimedJobYieldRequest, MemoryGovernanceJobBlockRequest,
+    MemoryGovernanceJobClaimRequest, MemoryGovernanceJobFailRequest,
+    MemoryGovernanceJobResumeRequest, MemoryGovernanceJobRetryRequest,
+    MemoryGovernanceJobRunReport, MemoryGovernanceJobRunRequest, MemoryRuntime,
+    PostTurnGovernanceJob,
 };
 
 const MAX_LEARNING_CYCLE_JOBS: usize = 32;
@@ -446,8 +447,28 @@ pub trait GovernanceExecutionPort {
     ) -> std::result::Result<(), GovernanceExecutionPortFailure>;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CooperativeYieldReason {
+    ForegroundTurnActive,
+    ResourcePressure,
+    HostRequestedDeferral,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryLearningYieldReport {
+    pub job: PostTurnGovernanceJob,
+    pub reason: CooperativeYieldReason,
+    pub retry_after_secs: u64,
+    pub checkpoint_preserved: bool,
+}
+
 pub enum GovernanceExecutionPortFailure {
     CapabilityUnavailable,
+    Yielded {
+        reason: CooperativeYieldReason,
+        retry_after_secs: u64,
+    },
     CredentialMissing {
         credential_ref_safe_id: String,
     },
@@ -503,6 +524,7 @@ pub struct MemoryProceduralReconciliationRunReport {
 pub enum MemoryLearningCycleOutcome {
     Idle { reason: String },
     Completed(MemoryGovernanceJobRunReport),
+    Yielded(MemoryLearningYieldReport),
     Retrying(MemoryLearningStateReport),
     Blocked(MemoryLearningStateReport),
     Cancelled(MemoryLearningStateReport),
@@ -527,6 +549,7 @@ enum ClaimSemanticOutcome {
 pub struct MemoryLearningEngine {
     runtime: Arc<MemoryRuntime>,
     next_lane: Arc<AtomicU8>,
+    subject_wide: bool,
 }
 
 impl MemoryLearningEngine {
@@ -536,7 +559,28 @@ impl MemoryLearningEngine {
         Ok(Self {
             runtime,
             next_lane: Arc::new(AtomicU8::new(0)),
+            subject_wide: false,
         })
+    }
+
+    /// Attaches a subject-wide learning engine that fairly discovers and runs due
+    /// semantic governance jobs across all conversations of the mounted subject.
+    pub fn attach_subject_wide(runtime: Arc<MemoryRuntime>) -> Result<Self> {
+        runtime.active_subject_governance_jobs(1)?;
+        Self::probe_procedural_lane(&runtime)?;
+        Ok(Self {
+            runtime,
+            next_lane: Arc::new(AtomicU8::new(0)),
+            subject_wide: true,
+        })
+    }
+
+    fn with_runtime(&self, runtime: Arc<MemoryRuntime>) -> Self {
+        Self {
+            runtime,
+            next_lane: Arc::clone(&self.next_lane),
+            subject_wide: self.subject_wide,
+        }
     }
 
     pub fn runtime(&self) -> &Arc<MemoryRuntime> {
@@ -553,41 +597,46 @@ impl MemoryLearningEngine {
         request: MemoryLearningCycleRequest,
         port: &mut dyn GovernanceExecutionPort,
     ) -> Result<MemoryLearningCycleOutcome> {
+        Ok(*self.run_due_cycle_boxed(&request, port)?)
+    }
+
+    #[inline(never)]
+    fn run_due_cycle_boxed(
+        &self,
+        request: &MemoryLearningCycleRequest,
+        port: &mut dyn GovernanceExecutionPort,
+    ) -> Result<Box<MemoryLearningCycleOutcome>> {
         request.validate()?;
         let now_secs = self.runtime.governance_now_secs();
         let semantic_job = self.find_due_semantic_governance_job(now_secs)?;
         let prefer_procedural = self.next_lane.fetch_xor(1, Ordering::AcqRel) == 0;
         if let Some(outcome) = self.try_run_procedural_lane(
-            &request,
+            request,
             now_secs,
             semantic_job.is_some(),
             prefer_procedural,
         )? {
-            return Ok(outcome);
+            return Ok(Box::new(outcome));
         }
         let Some(job) = semantic_job else {
-            return Ok(MemoryLearningCycleOutcome::Idle {
-                reason: "no_due_learning_job".to_string(),
-            });
+            return Ok(boxed_idle_outcome("no_due_learning_job"));
+        };
+        let scoped_engine = if self.subject_wide {
+            self.with_runtime(self.runtime.runtime_for_subject_governance_job(&job)?)
+        } else {
+            self.clone()
         };
         let (claimed, binding) =
-            match self.claim_due_semantic_governance_job(job, &request, now_secs)? {
+            match scoped_engine.claim_due_semantic_governance_job(job, request, now_secs)? {
                 ClaimSemanticOutcome::Claimed(claimed, binding) => (claimed, binding),
                 ClaimSemanticOutcome::Blocked(bjob, reason) => {
-                    return Ok(MemoryLearningCycleOutcome::Blocked(
-                        MemoryLearningStateReport {
-                            job: *bjob,
-                            reason: reason.to_string(),
-                        },
-                    ));
+                    return Ok(boxed_blocked_outcome(bjob, reason));
                 }
                 ClaimSemanticOutcome::Idle(reason) => {
-                    return Ok(MemoryLearningCycleOutcome::Idle {
-                        reason: reason.to_string(),
-                    });
+                    return Ok(boxed_idle_outcome(reason));
                 }
             };
-        self.execute_claimed_semantic_governance_job(claimed, binding, &request, port)
+        scoped_engine.execute_claimed_semantic_governance_job_boxed(claimed, binding, request, port)
     }
 
     #[inline(never)]
@@ -595,12 +644,17 @@ impl MemoryLearningEngine {
         &self,
         now_secs: u64,
     ) -> Result<Option<Box<PostTurnGovernanceJob>>> {
-        let jobs = self
-            .runtime
-            .active_governance_jobs(MemoryGovernanceActiveJobsRequest {
-                limit: MAX_LEARNING_CYCLE_JOBS,
-            })?
-            .jobs;
+        let jobs = if self.subject_wide {
+            self.runtime
+                .active_subject_governance_jobs(MAX_LEARNING_CYCLE_JOBS)?
+                .jobs
+        } else {
+            self.runtime
+                .active_governance_jobs(MemoryGovernanceActiveJobsRequest {
+                    limit: MAX_LEARNING_CYCLE_JOBS,
+                })?
+                .jobs
+        };
         Ok(jobs
             .into_iter()
             .find(|job| is_due(job, now_secs))
@@ -644,6 +698,17 @@ impl MemoryLearningEngine {
                 );
             }
         };
+        self.finish_claim_with_resolved_binding(job, binding, request, now_secs)
+    }
+
+    #[inline(never)]
+    fn finish_claim_with_resolved_binding(
+        &self,
+        job: Box<PostTurnGovernanceJob>,
+        binding: Box<ImmutableGovernanceExecutionBinding>,
+        request: &MemoryLearningCycleRequest,
+        now_secs: u64,
+    ) -> Result<ClaimSemanticOutcome> {
         binding.validate()?;
         if matches!(
             &job.execution_binding,
@@ -658,7 +723,7 @@ impl MemoryLearningEngine {
                 "governance_execution_binding_revision_unavailable",
             );
         }
-        let authority = match self.runtime.prepare_governance_attempt_authority(
+        let authority = match self.runtime.prepare_governance_attempt_authority_boxed(
             MemoryGovernanceAttemptAuthorityRequest {
                 job_id: job.job_id.clone(),
                 binding_id: binding.binding_id.clone(),
@@ -666,7 +731,7 @@ impl MemoryLearningEngine {
                 model_id: binding.model_id.clone(),
             },
         ) {
-            Ok(report) => report.authority,
+            Ok(authority) => authority,
             Err(_) => {
                 let blocked = self.call_block_gov_job(
                     job.job_id,
@@ -726,11 +791,8 @@ impl MemoryLearningEngine {
 
     #[inline(never)]
     fn call_resume_gov_job(&self, job_id: String) -> Result<Box<PostTurnGovernanceJob>> {
-        Ok(Box::new(
-            self.runtime
-                .resume_governance_job(MemoryGovernanceJobResumeRequest { job_id })?
-                .job,
-        ))
+        self.runtime
+            .resume_governance_job_boxed(MemoryGovernanceJobResumeRequest { job_id })
     }
 
     #[inline(never)]
@@ -741,16 +803,13 @@ impl MemoryLearningEngine {
         reason: &str,
         execution_block_authority: Option<crate::PostTurnGovernanceExecutionBlockAuthorityV1>,
     ) -> Result<Box<PostTurnGovernanceJob>> {
-        Ok(Box::new(
-            self.runtime
-                .block_governance_job(MemoryGovernanceJobBlockRequest {
-                    job_id,
-                    kind,
-                    reason: reason.to_string(),
-                    execution_block_authority,
-                })?
-                .job,
-        ))
+        self.runtime
+            .block_governance_job_boxed(MemoryGovernanceJobBlockRequest {
+                job_id,
+                kind,
+                reason: reason.to_string(),
+                execution_block_authority,
+            })
     }
 
     #[inline(never)]
@@ -759,35 +818,58 @@ impl MemoryLearningEngine {
         job_id: String,
         lease_owner: String,
         lease_until: u64,
-        authority: bm_core::memory::PostTurnGovernanceAttemptAuthorityV3,
+        authority: Box<bm_core::memory::PostTurnGovernanceAttemptAuthorityV3>,
     ) -> Result<Box<PostTurnGovernanceJob>> {
-        Ok(Box::new(
-            self.runtime
-                .claim_governance_job(MemoryGovernanceJobClaimRequest {
-                    job_id,
-                    lease_owner,
-                    lease_until,
-                    authority,
-                })?
-                .job,
-        ))
+        self.runtime
+            .claim_governance_job_boxed(Box::new(MemoryGovernanceJobClaimRequest {
+                job_id,
+                lease_owner,
+                lease_until,
+                authority: *authority,
+            }))
     }
 
     #[inline(never)]
-    fn execute_claimed_semantic_governance_job(
+    fn execute_claimed_semantic_governance_job_boxed(
         &self,
         claimed: Box<PostTurnGovernanceJob>,
         binding: Box<ImmutableGovernanceExecutionBinding>,
         request: &MemoryLearningCycleRequest,
         port: &mut dyn GovernanceExecutionPort,
-    ) -> Result<MemoryLearningCycleOutcome> {
-        let envelope = Box::new(AuthorizedGovernanceEnvelope::from_claimed(&claimed)?);
+    ) -> Result<Box<MemoryLearningCycleOutcome>> {
         let egress = GovernanceEgressAuthority {
             runtime: Arc::clone(&self.runtime),
             job_id: claimed.job_id.clone(),
             lease_owner: request.lease_owner.clone(),
             lease_epoch: claimed.lease_epoch,
         };
+        match self.invoke_port_for_claimed(&claimed, &binding, &egress, request, port)? {
+            PortInvokeResult::Completed(report) => Ok(boxed_completed_outcome(report)),
+            PortInvokeResult::SkippedOperation => self.transition_classified_failure_boxed(
+                claimed,
+                request,
+                ClassifiedGovernanceFailure {
+                    class: PostTurnGovernanceErrorClassV2::SchemaViolation,
+                    stage: PostTurnGovernanceFailureStage::ExecutionContract,
+                    code: PostTurnGovernanceFailureCode::PortSkippedOperation,
+                },
+            ),
+            PortInvokeResult::PortFailed(failure) => {
+                self.transition_execution_failure_boxed(claimed, request, &egress, failure)
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn invoke_port_for_claimed(
+        &self,
+        claimed: &PostTurnGovernanceJob,
+        binding: &ImmutableGovernanceExecutionBinding,
+        egress: &GovernanceEgressAuthority,
+        request: &MemoryLearningCycleRequest,
+        port: &mut dyn GovernanceExecutionPort,
+    ) -> Result<PortInvokeResult> {
+        let envelope = Box::new(AuthorizedGovernanceEnvelope::from_claimed(claimed)?);
         let mut operation = RuntimeGovernanceExecutionOperation {
             runtime: Arc::clone(&self.runtime),
             request: Some(MemoryGovernanceJobRunRequest {
@@ -797,141 +879,144 @@ impl MemoryLearningEngine {
             }),
             report: None,
         };
-        let execution_result = port.execute(&envelope, &binding, &egress, &mut operation);
+        let execution_result = port.execute(&envelope, binding, egress, &mut operation);
         if let Some(report) = operation.report.take() {
-            return Ok(MemoryLearningCycleOutcome::Completed(report));
+            return Ok(PortInvokeResult::Completed(Box::new(report)));
         }
-        match execution_result {
-            Ok(()) => self.transition_classified_failure(
-                *claimed,
-                request,
-                ClassifiedGovernanceFailure {
-                    class: PostTurnGovernanceErrorClassV2::SchemaViolation,
-                    stage: PostTurnGovernanceFailureStage::ExecutionContract,
-                    code: PostTurnGovernanceFailureCode::PortSkippedOperation,
-                },
-            ),
-            Err(failure) => self.transition_execution_failure(*claimed, request, &egress, failure),
-        }
+        Ok(match execution_result {
+            Ok(()) => PortInvokeResult::SkippedOperation,
+            Err(failure) => PortInvokeResult::PortFailed(failure),
+        })
     }
 
     #[inline(never)]
-    fn transition_execution_failure(
+    fn transition_execution_failure_boxed(
         &self,
-        claimed: PostTurnGovernanceJob,
+        claimed: Box<PostTurnGovernanceJob>,
         request: &MemoryLearningCycleRequest,
         egress: &GovernanceEgressAuthority,
         failure: GovernanceExecutionPortFailure,
-    ) -> Result<MemoryLearningCycleOutcome> {
+    ) -> Result<Box<MemoryLearningCycleOutcome>> {
         if egress.revalidate_before_egress().is_err() {
-            let current = self
-                .runtime
-                .governance_job_status(crate::MemoryGovernanceJobStatusRequest {
-                    job_id: claimed.job_id.clone(),
-                })?
-                .job;
+            let current = self.runtime.governance_job_status_boxed(&claimed.job_id)?;
             if current.status == PostTurnGovernanceJobStatusV2::Cancelled {
-                return Ok(MemoryLearningCycleOutcome::Cancelled(
-                    MemoryLearningStateReport {
-                        job: current,
-                        reason: "governance_source_authority_revoked".to_string(),
-                    },
+                return Ok(boxed_cancelled_outcome(
+                    current,
+                    "governance_source_authority_revoked",
                 ));
             }
-            let blocked = self
-                .runtime
-                .block_claimed_governance_job(MemoryGovernanceClaimedJobBlockRequest {
+            let blocked = self.runtime.block_claimed_governance_job_boxed(
+                MemoryGovernanceClaimedJobBlockRequest {
                     job_id: claimed.job_id,
                     lease_owner: request.lease_owner.clone(),
                     lease_epoch: claimed.lease_epoch,
                     kind: MemoryGovernanceBlockKind::Policy,
                     reason: "governance_egress_authority_revoked".to_string(),
                     execution_block_authority: None,
-                })?
-                .job;
-            return Ok(MemoryLearningCycleOutcome::Blocked(
-                MemoryLearningStateReport {
-                    job: blocked,
-                    reason: "governance_egress_authority_revoked".to_string(),
                 },
+            )?;
+            return Ok(boxed_blocked_outcome(
+                blocked,
+                "governance_egress_authority_revoked",
             ));
         }
         let error = match failure {
+            GovernanceExecutionPortFailure::Yielded {
+                reason,
+                retry_after_secs,
+            } => {
+                let effective_defer = retry_after_secs.clamp(1, 300);
+                let yielded = self.runtime.yield_claimed_governance_job_boxed(
+                    MemoryGovernanceClaimedJobYieldRequest {
+                        job_id: claimed.job_id,
+                        lease_owner: request.lease_owner.clone(),
+                        lease_epoch: claimed.lease_epoch,
+                        retry_after_secs: effective_defer,
+                    },
+                )?;
+                return Ok(boxed_yielded_outcome(yielded, reason, effective_defer));
+            }
             GovernanceExecutionPortFailure::CapabilityUnavailable => {
-                let blocked = self
-                    .runtime
-                    .block_claimed_governance_job(MemoryGovernanceClaimedJobBlockRequest {
+                let blocked = self.runtime.block_claimed_governance_job_boxed(
+                    MemoryGovernanceClaimedJobBlockRequest {
                         job_id: claimed.job_id,
                         lease_owner: request.lease_owner.clone(),
                         lease_epoch: claimed.lease_epoch,
                         kind: MemoryGovernanceBlockKind::Capability,
                         reason: "governance_execution_capability_unavailable".to_string(),
                         execution_block_authority: None,
-                    })?
-                    .job;
-                return Ok(MemoryLearningCycleOutcome::Blocked(
-                    MemoryLearningStateReport {
-                        job: blocked,
-                        reason: "governance_execution_capability_unavailable".to_string(),
                     },
+                )?;
+                return Ok(boxed_blocked_outcome(
+                    blocked,
+                    "governance_execution_capability_unavailable",
                 ));
             }
             GovernanceExecutionPortFailure::CredentialMissing {
                 credential_ref_safe_id,
             } => {
-                return self.block_claimed_execution(
+                let reason = crate::PostTurnGovernanceExecutionBlockReasonV1::CredentialMissing;
+                let blocked = self.block_claimed_execution_boxed(
                     claimed,
                     request,
                     MemoryGovernanceBlockKind::Configuration,
-                    crate::PostTurnGovernanceExecutionBlockReasonV1::CredentialMissing,
+                    reason,
                     Some(credential_ref_safe_id),
                     None,
                     None,
-                );
+                )?;
+                return Ok(boxed_blocked_outcome(blocked, reason.as_str()));
             }
             GovernanceExecutionPortFailure::CredentialLocked {
                 credential_ref_safe_id,
             } => {
-                return self.block_claimed_execution(
+                let reason = crate::PostTurnGovernanceExecutionBlockReasonV1::CredentialLocked;
+                let blocked = self.block_claimed_execution_boxed(
                     claimed,
                     request,
                     MemoryGovernanceBlockKind::Configuration,
-                    crate::PostTurnGovernanceExecutionBlockReasonV1::CredentialLocked,
+                    reason,
                     Some(credential_ref_safe_id),
                     None,
                     None,
-                );
+                )?;
+                return Ok(boxed_blocked_outcome(blocked, reason.as_str()));
             }
             GovernanceExecutionPortFailure::CredentialRejected {
                 credential_ref_safe_id,
                 credential_generation,
             } => {
-                return self.block_claimed_execution(
+                let reason = crate::PostTurnGovernanceExecutionBlockReasonV1::CredentialRejected;
+                let blocked = self.block_claimed_execution_boxed(
                     claimed,
                     request,
                     MemoryGovernanceBlockKind::Configuration,
-                    crate::PostTurnGovernanceExecutionBlockReasonV1::CredentialRejected,
+                    reason,
                     Some(credential_ref_safe_id),
                     Some(credential_generation),
                     None,
-                );
+                )?;
+                return Ok(boxed_blocked_outcome(blocked, reason.as_str()));
             }
             GovernanceExecutionPortFailure::ProviderPermissionDenied {
                 provider_permission_generation,
             } => {
+                let reason =
+                    crate::PostTurnGovernanceExecutionBlockReasonV1::ProviderPermissionDenied;
                 let effective_generation = claimed
                     .last_provider_permission_recovery_generation
                     .unwrap_or(provider_permission_generation)
                     .max(provider_permission_generation);
-                return self.block_claimed_execution(
+                let blocked = self.block_claimed_execution_boxed(
                     claimed,
                     request,
                     MemoryGovernanceBlockKind::Policy,
-                    crate::PostTurnGovernanceExecutionBlockReasonV1::ProviderPermissionDenied,
+                    reason,
                     None,
                     None,
                     Some(effective_generation),
-                );
+                )?;
+                return Ok(boxed_blocked_outcome(blocked, reason.as_str()));
             }
             GovernanceExecutionPortFailure::Other(error) => error,
         };
@@ -944,21 +1029,21 @@ impl MemoryLearningEngine {
         {
             return Err(error);
         }
-        self.transition_classified_failure(claimed, request, classify_execution_error(&error))
+        self.transition_classified_failure_boxed(claimed, request, classify_execution_error(&error))
     }
 
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    fn block_claimed_execution(
+    fn block_claimed_execution_boxed(
         &self,
-        claimed: PostTurnGovernanceJob,
+        claimed: Box<PostTurnGovernanceJob>,
         request: &MemoryLearningCycleRequest,
         kind: MemoryGovernanceBlockKind,
         reason: crate::PostTurnGovernanceExecutionBlockReasonV1,
         credential_ref_safe_id: Option<String>,
         credential_generation: Option<u64>,
         provider_permission_generation: Option<u64>,
-    ) -> Result<MemoryLearningCycleOutcome> {
+    ) -> Result<Box<PostTurnGovernanceJob>> {
         let execution_block_authority =
             crate::PostTurnGovernanceExecutionBlockAuthorityV1::exact_binding_block(
                 &claimed.execution_binding,
@@ -968,136 +1053,181 @@ impl MemoryLearningEngine {
                 provider_permission_generation,
                 self.runtime.governance_now_secs(),
             )?;
-        let blocked = self
-            .runtime
-            .block_claimed_governance_job(MemoryGovernanceClaimedJobBlockRequest {
+        self.runtime
+            .block_claimed_governance_job_boxed(MemoryGovernanceClaimedJobBlockRequest {
                 job_id: claimed.job_id,
                 lease_owner: request.lease_owner.clone(),
                 lease_epoch: claimed.lease_epoch,
                 kind,
                 reason: reason.as_str().to_string(),
                 execution_block_authority: Some(execution_block_authority),
-            })?
-            .job;
-        Ok(MemoryLearningCycleOutcome::Blocked(
-            MemoryLearningStateReport {
-                job: blocked,
-                reason: reason.as_str().to_string(),
-            },
-        ))
+            })
     }
 
     #[inline(never)]
-    fn transition_classified_failure(
+    fn transition_classified_failure_boxed(
         &self,
-        claimed: PostTurnGovernanceJob,
+        claimed: Box<PostTurnGovernanceJob>,
         request: &MemoryLearningCycleRequest,
         failure: ClassifiedGovernanceFailure,
-    ) -> Result<MemoryLearningCycleOutcome> {
-        let PostTurnGovernanceJob {
-            job_id,
-            lease_epoch,
-            ..
-        } = claimed;
+    ) -> Result<Box<MemoryLearningCycleOutcome>> {
+        let job_id = claimed.job_id.clone();
+        let lease_epoch = claimed.lease_epoch;
+        drop(claimed);
         if failure.class.is_retryable() {
-            return self.retry_classified_governance_failure(
+            return self.retry_classified_governance_failure_boxed(
                 job_id,
                 &request.lease_owner,
                 lease_epoch,
                 failure,
             );
         }
-        self.fail_classified_governance_failure(job_id, &request.lease_owner, lease_epoch, failure)
+        self.fail_classified_governance_failure_boxed(
+            job_id,
+            &request.lease_owner,
+            lease_epoch,
+            failure,
+        )
     }
 
     #[inline(never)]
-    fn retry_classified_governance_failure(
+    fn retry_classified_governance_failure_boxed(
         &self,
         job_id: String,
         lease_owner: &str,
         lease_epoch: u64,
         failure: ClassifiedGovernanceFailure,
-    ) -> Result<MemoryLearningCycleOutcome> {
+    ) -> Result<Box<MemoryLearningCycleOutcome>> {
         let error_class = failure.class;
-        let job = self.call_retry_gov_job(job_id, lease_owner, lease_epoch, failure)?;
+        let job = self
+            .runtime
+            .retry_governance_job_boxed(MemoryGovernanceJobRetryRequest {
+                job_id,
+                lease_owner: lease_owner.to_string(),
+                lease_epoch,
+                error_class: failure.class,
+                failure_stage: failure.stage,
+                failure_code: failure.code,
+            })?;
         if job.status == PostTurnGovernanceJobStatusV2::DeadLetter {
-            return Ok(MemoryLearningCycleOutcome::Failed(
-                MemoryLearningStateReport {
-                    job: *job,
-                    reason: "governance_retry_attempts_exhausted".to_string(),
-                },
+            return Ok(boxed_failed_outcome(
+                job,
+                "governance_retry_attempts_exhausted",
             ));
         }
-        Ok(MemoryLearningCycleOutcome::Retrying(
-            MemoryLearningStateReport {
-                job: *job,
-                reason: error_class.as_str().to_string(),
-            },
-        ))
+        Ok(boxed_retrying_outcome(job, error_class.as_str()))
     }
 
     #[inline(never)]
-    fn call_retry_gov_job(
+    fn fail_classified_governance_failure_boxed(
         &self,
         job_id: String,
         lease_owner: &str,
         lease_epoch: u64,
         failure: ClassifiedGovernanceFailure,
-    ) -> Result<Box<PostTurnGovernanceJob>> {
-        Ok(Box::new(
-            self.runtime
-                .retry_governance_job(MemoryGovernanceJobRetryRequest {
-                    job_id,
-                    lease_owner: lease_owner.to_string(),
-                    lease_epoch,
-                    error_class: failure.class,
-                    failure_stage: failure.stage,
-                    failure_code: failure.code,
-                })?
-                .job,
-        ))
-    }
-
-    #[inline(never)]
-    fn fail_classified_governance_failure(
-        &self,
-        job_id: String,
-        lease_owner: &str,
-        lease_epoch: u64,
-        failure: ClassifiedGovernanceFailure,
-    ) -> Result<MemoryLearningCycleOutcome> {
+    ) -> Result<Box<MemoryLearningCycleOutcome>> {
         let error_class = failure.class;
-        let job = self.call_fail_gov_job(job_id, lease_owner, lease_epoch, failure)?;
-        Ok(MemoryLearningCycleOutcome::Failed(
-            MemoryLearningStateReport {
-                job: *job,
-                reason: error_class.as_str().to_string(),
-            },
-        ))
+        let job = self
+            .runtime
+            .fail_governance_job_boxed(MemoryGovernanceJobFailRequest {
+                job_id,
+                lease_owner: lease_owner.to_string(),
+                lease_epoch,
+                error_class: failure.class,
+                failure_stage: failure.stage,
+                failure_code: failure.code,
+                reason: failure.class.as_str().to_string(),
+            })?;
+        Ok(boxed_failed_outcome(job, error_class.as_str()))
     }
+}
 
-    #[inline(never)]
-    fn call_fail_gov_job(
-        &self,
-        job_id: String,
-        lease_owner: &str,
-        lease_epoch: u64,
-        failure: ClassifiedGovernanceFailure,
-    ) -> Result<Box<PostTurnGovernanceJob>> {
-        Ok(Box::new(
-            self.runtime
-                .fail_governance_job(MemoryGovernanceJobFailRequest {
-                    job_id,
-                    lease_owner: lease_owner.to_string(),
-                    lease_epoch,
-                    error_class: failure.class,
-                    failure_stage: failure.stage,
-                    failure_code: failure.code,
-                    reason: failure.class.as_str().to_string(),
-                })?
-                .job,
-        ))
-    }
+#[inline(never)]
+fn boxed_idle_outcome(reason: &'static str) -> Box<MemoryLearningCycleOutcome> {
+    Box::new(MemoryLearningCycleOutcome::Idle {
+        reason: reason.to_string(),
+    })
+}
+
+#[inline(never)]
+fn boxed_completed_outcome(
+    report: Box<MemoryGovernanceJobRunReport>,
+) -> Box<MemoryLearningCycleOutcome> {
+    Box::new(MemoryLearningCycleOutcome::Completed(*report))
+}
+
+#[inline(never)]
+fn boxed_blocked_outcome(
+    job: Box<PostTurnGovernanceJob>,
+    reason: &'static str,
+) -> Box<MemoryLearningCycleOutcome> {
+    Box::new(MemoryLearningCycleOutcome::Blocked(
+        MemoryLearningStateReport {
+            job: *job,
+            reason: reason.to_string(),
+        },
+    ))
+}
+
+#[inline(never)]
+fn boxed_cancelled_outcome(
+    job: Box<PostTurnGovernanceJob>,
+    reason: &'static str,
+) -> Box<MemoryLearningCycleOutcome> {
+    Box::new(MemoryLearningCycleOutcome::Cancelled(
+        MemoryLearningStateReport {
+            job: *job,
+            reason: reason.to_string(),
+        },
+    ))
+}
+
+#[inline(never)]
+fn boxed_retrying_outcome(
+    job: Box<PostTurnGovernanceJob>,
+    reason: &'static str,
+) -> Box<MemoryLearningCycleOutcome> {
+    Box::new(MemoryLearningCycleOutcome::Retrying(
+        MemoryLearningStateReport {
+            job: *job,
+            reason: reason.to_string(),
+        },
+    ))
+}
+
+#[inline(never)]
+fn boxed_failed_outcome(
+    job: Box<PostTurnGovernanceJob>,
+    reason: &'static str,
+) -> Box<MemoryLearningCycleOutcome> {
+    Box::new(MemoryLearningCycleOutcome::Failed(
+        MemoryLearningStateReport {
+            job: *job,
+            reason: reason.to_string(),
+        },
+    ))
+}
+
+#[inline(never)]
+fn boxed_yielded_outcome(
+    job: Box<PostTurnGovernanceJob>,
+    reason: CooperativeYieldReason,
+    retry_after_secs: u64,
+) -> Box<MemoryLearningCycleOutcome> {
+    Box::new(MemoryLearningCycleOutcome::Yielded(
+        MemoryLearningYieldReport {
+            job: *job,
+            reason,
+            retry_after_secs,
+            checkpoint_preserved: true,
+        },
+    ))
+}
+
+enum PortInvokeResult {
+    Completed(Box<MemoryGovernanceJobRunReport>),
+    SkippedOperation,
+    PortFailed(GovernanceExecutionPortFailure),
 }
 
 struct RuntimeGovernanceExecutionOperation {

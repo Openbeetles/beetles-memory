@@ -166,7 +166,9 @@ impl MemoryRuntime {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("write", self.capabilities.write)?;
         validate_public_write_authority(&request)?;
-        self.execute_write_inner(request, None).map(|(rep, _)| rep)
+        let budget_report_id = self.runtime_budget().report_id;
+        self.execute_write_inner(request, None, budget_report_id)
+            .map(|(rep, _)| rep)
     }
 
     #[inline(never)]
@@ -198,8 +200,9 @@ impl MemoryRuntime {
             }
             return Ok(MemoryMutationExecution::Replayed { receipt: existing });
         }
+        let budget_report_id = self.runtime_budget().report_id;
         let (report, receipt) =
-            self.execute_write_inner(request, Some((identity, intent_digest)))?;
+            self.execute_write_inner(request, Some((identity, intent_digest)), budget_report_id)?;
         match receipt {
             Some(receipt) => Ok(MemoryMutationExecution::Committed { report, receipt }),
             None => Ok(MemoryMutationExecution::Rejected { report }),
@@ -293,6 +296,7 @@ impl MemoryRuntime {
         &self,
         request: MemoryWriteRequest,
         mor: Option<(MemoryMutationOperationIdentity, String)>,
+        budget_report_id: String,
     ) -> Result<(MemoryWriteReport, Option<MemoryMutationReceipt>)> {
         let now = self.config.clock.now_secs().max(1);
         let (drafts, delete_topics) = self.extract_write_drafts_and_deletes(request, now)?;
@@ -364,7 +368,6 @@ impl MemoryRuntime {
                 .store
                 .commit_records(&tx_id, records, vec![ev])?;
         }
-        let budget = self.runtime_budget();
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::OperatorAction,
             RuntimeLifecycleTrigger::SdkCall,
@@ -384,7 +387,7 @@ impl MemoryRuntime {
             committed_mutations: changed,
             event_ids,
             budget_report: StoreMutationBudgetReport {
-                admission_report_id: budget.report_id,
+                admission_report_id: budget_report_id,
                 ..StoreMutationBudgetReport::default()
             },
             changed_count: changed,

@@ -36,7 +36,7 @@ use crate::ops::{
     ProceduralLearningSdkError, ProceduralLearningSdkErrorDisposition,
     ProceduralLearningSdkOperation,
 };
-use crate::store_internal::event::MemoryStoreEventKind;
+use crate::store_internal::event::{MemoryStoreEvent, MemoryStoreEventKind};
 
 use super::governance_maint::NS_GOV_JOB;
 use super::soul_ops::NS_SOUL_INWARD;
@@ -79,6 +79,8 @@ struct CommitTurnCoreOutcome {
     session_commit: SessionTurnCommitReport,
     tx_rep: TranscriptCommitReport,
     changed: bool,
+    staged_records: Vec<crate::store_internal::embedded_wal::EmbeddedRedoRecord>,
+    staged_events: Vec<MemoryStoreEvent>,
 }
 
 impl MemoryRuntime {
@@ -96,14 +98,26 @@ impl MemoryRuntime {
         )
     }
 
-    fn list_conversation_turns(&self, key: &ConversationKey) -> Result<Vec<TranscriptTurnRecord>> {
+    #[inline(never)]
+    pub(super) fn list_conversation_turns(
+        &self,
+        key: &ConversationKey,
+    ) -> Result<Vec<TranscriptTurnRecord>> {
         let prefix = format!(
             "trn:{}:{}:{}:",
             key.memory_space_id, key.channel_id, key.conversation_id
         );
-        let mut rows: Vec<(String, TranscriptTurnRecord)> = self.list_stored_turns(&prefix, 256)?;
+        let mut rows: Vec<(String, Box<TranscriptTurnRecord>)> =
+            self.list_stored_turns(&prefix, 256)?;
         rows.compact_sort_by(|a, b| a.1.sequence.cmp(&b.1.sequence));
-        Ok(rows.into_iter().map(|(_, r)| r).collect())
+        Ok(Self::unbox_sorted_turns(rows))
+    }
+
+    #[inline(never)]
+    fn unbox_sorted_turns(
+        rows: Vec<(String, Box<TranscriptTurnRecord>)>,
+    ) -> Vec<TranscriptTurnRecord> {
+        rows.into_iter().map(|(_, r)| *r).collect()
     }
 
     fn build_session_commit_report(
@@ -150,7 +164,7 @@ impl MemoryRuntime {
         }
     }
 
-    fn build_catalog_entry<'a>(
+    pub(super) fn build_catalog_entry<'a>(
         key: &ConversationKey,
         turns: impl Iterator<Item = &'a TranscriptTurnRecord>,
         total_len: usize,
@@ -186,7 +200,7 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn verify_and_build_learning_evidence(
+    pub(super) fn verify_and_build_learning_evidence(
         &self,
         request: &MemoryTurnFinalizeRequest,
     ) -> Result<Box<PostTurnLearningEvidenceV3>> {
@@ -297,6 +311,7 @@ impl MemoryRuntime {
         delta: &CanonicalTurnDelta,
         host_refs: Vec<HostOpaqueRef>,
         learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
+        defer_commit: bool,
     ) -> Result<Box<CommitTurnCoreOutcome>> {
         let key = ConversationKey::from_delta(&self.config.memory_space_id, delta)?;
         let turns = self.list_conversation_turns(&key)?;
@@ -329,6 +344,8 @@ impl MemoryRuntime {
                 session_commit: sess,
                 tx_rep,
                 changed: false,
+                staged_records: Vec::new(),
+                staged_events: Vec::new(),
             }));
         }
         let now = self.config.clock.now_secs().max(1);
@@ -351,7 +368,8 @@ impl MemoryRuntime {
             after_turns,
         );
         let turn_id = record.turn_id.clone();
-        let tx_digest = self.persist_committed_turn_and_catalog(&key, &record, &cat)?;
+        let (tx_digest, staged_records, staged_events) =
+            self.stage_or_persist_turn_and_catalog(&key, &record, &cat, defer_commit)?;
         let tx_rep = TranscriptCommitReport {
             key: key.clone(),
             turn_id: turn_id.clone(),
@@ -369,11 +387,13 @@ impl MemoryRuntime {
             session_commit: sess,
             tx_rep,
             changed: true,
+            staged_records,
+            staged_events,
         }))
     }
 
     #[inline(never)]
-    fn build_turn_record_boxed(
+    pub(super) fn build_turn_record_boxed(
         key: &ConversationKey,
         next_seq: u64,
         delta: &CanonicalTurnDelta,
@@ -392,12 +412,17 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn persist_committed_turn_and_catalog(
+    fn stage_or_persist_turn_and_catalog(
         &self,
         key: &ConversationKey,
         record: &TranscriptTurnRecord,
         cat: &ConversationCatalogEntry,
-    ) -> Result<String> {
+        defer_commit: bool,
+    ) -> Result<(
+        String,
+        Vec<crate::store_internal::embedded_wal::EmbeddedRedoRecord>,
+        Vec<MemoryStoreEvent>,
+    )> {
         let tkey = Self::tx_turn_key(key, &record.turn_id);
         let ckey = Self::tx_conv_key(key);
         let r1 = super::compact_turn_doc::put_turn_record_serialized(&tkey, record)?;
@@ -416,6 +441,9 @@ impl MemoryRuntime {
             NS_TX_TURN,
             &tkey,
         );
+        if defer_commit {
+            return Ok((tx_digest, vec![r1, r2], vec![ev]));
+        }
         self.config.store.commit_records(
             &format!("tx-turn-{}", record.turn_id),
             vec![r1, r2],
@@ -425,7 +453,7 @@ impl MemoryRuntime {
             .last_conversation_id
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(key.conversation_id.clone());
-        Ok(tx_digest)
+        Ok((tx_digest, Vec::new(), Vec::new()))
     }
 
     #[inline(never)]
@@ -435,7 +463,7 @@ impl MemoryRuntime {
     ) -> Result<MemoryTranscriptCommitReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("commit_transcript", self.capabilities.write)?;
-        let committed = self.commit_turn_core(&request.turn, request.host_refs, None)?;
+        let committed = self.commit_turn_core(&request.turn, request.host_refs, None, false)?;
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::OperatorAction,
             RuntimeLifecycleTrigger::SdkCall,
@@ -472,15 +500,26 @@ impl MemoryRuntime {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("finalize_turn", self.capabilities.write)?;
         let evidence = self.verify_and_build_learning_evidence(request)?;
-        let mut committed = self.commit_turn_core(&request.turn, Vec::new(), Some(evidence))?;
+        let mut committed =
+            self.commit_turn_core(&request.turn, Vec::new(), Some(evidence), true)?;
         let tx_digest = std::mem::take(&mut committed.tx_digest);
+        let staged_records = std::mem::take(&mut committed.staged_records);
+        let staged_events = std::mem::take(&mut committed.staged_events);
         let consolidation = self.run_finalize_l0_and_enqueue(
             request,
             &committed.key,
             &committed.turn_id,
             committed.sequence,
             tx_digest,
+            staged_records,
+            staged_events,
         )?;
+        if committed.changed {
+            *self
+                .last_conversation_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(committed.key.conversation_id.clone());
+        }
         self.notify_wake_sinks();
         Ok(self.assemble_finalize_report(committed, consolidation, request.mode_input))
     }
@@ -521,6 +560,7 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn run_finalize_l0_and_enqueue(
         &self,
         request: &MemoryTurnFinalizeRequest,
@@ -528,9 +568,16 @@ impl MemoryRuntime {
         turn_id: &str,
         sequence: u64,
         tx_digest: String,
+        mut follow_records: Vec<crate::store_internal::embedded_wal::EmbeddedRedoRecord>,
+        staged_events: Vec<MemoryStoreEvent>,
     ) -> Result<MemoryConsolidationReport> {
         let now = self.config.clock.now_secs().max(1);
-        let mut follow_records = vec![self.build_l0_inward_redo_record(request, now)?];
+        follow_records.push(self.build_l0_inward_redo_record(request, now)?);
+        if let Some(pulse) = self.distill_esp_pulse_for_turn(key, &request.turn, sequence, now) {
+            if let Some(swc_rec) = self.build_swc_redo_for_pulses(vec![pulse])? {
+                follow_records.push(swc_rec);
+            }
+        }
         let consolidation = if request.turn.delivery_status == MemoryTurnDeliveryStatus::Delivered {
             let (job_rec, jid) = self
                 .build_delivered_gov_job_record(request, key, turn_id, sequence, tx_digest, now)?;
@@ -550,13 +597,13 @@ impl MemoryRuntime {
         self.config.store.commit_records(
             &format!("tx-finalize-{turn_id}"),
             follow_records,
-            Vec::new(),
+            staged_events,
         )?;
         Ok(consolidation)
     }
 
     #[inline(never)]
-    fn build_l0_inward_redo_record(
+    pub(super) fn build_l0_inward_redo_record(
         &self,
         request: &MemoryTurnFinalizeRequest,
         now: u64,
@@ -637,7 +684,7 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn build_delivered_gov_job_record(
+    pub(super) fn build_delivered_gov_job_record(
         &self,
         request: &MemoryTurnFinalizeRequest,
         key: &ConversationKey,
@@ -933,6 +980,11 @@ impl MemoryRuntime {
             }
         }
         if !records.is_empty() {
+            if let Some(swc_del) =
+                self.build_swc_withdrawal_redo(&key, request.transition, &affected_turn_ids, now)?
+            {
+                records.push(swc_del);
+            }
             let cat = Self::build_catalog_entry(&key, turns.iter(), turns.len());
             records.push(CompactEspStore::put_json_serialized(
                 NS_TX_CONV,

@@ -1,6 +1,6 @@
 # 快速开始
 
-Rust 宿主接入 0.15.2 SDK 源码合同时，从本文开始。[0.15.2 源码说明](release-notes-0.15.2.md)记录 Anthropic 治理协议绑定、进程内恢复/归档能力与受控归档字节编解码；[0.15.1 源码说明](release-notes-0.15.1.md)记录嵌入式持久化与跨平台 SDK 合同；[0.15.0 源码说明](release-notes-0.15.0.md)记录后台治理故障恢复；[0.14.0 说明](release-notes-0.14.0.md)记录感知合同。`v0.15.2` Git tag 须完成验证后才能视为已发布。协议部署场景先读本文，再读 [Adapter 合同](adapters.md)。
+Rust 宿主接入 0.16.0 SDK 源码合同时，从本文开始。[0.16.0 源码说明](release-notes-0.16.0.md)记录 Store v21 追加式 `wal.log` / `EmbeddedStorageIo`、跨会话近期连续体、`finalize_turn_batch`、`project_brief` 与后台协作让权；[0.15.2 源码说明](release-notes-0.15.2.md)记录 Anthropic 治理协议绑定、进程内恢复/归档能力与受控归档字节编解码；[0.15.1 源码说明](release-notes-0.15.1.md)记录嵌入式持久化与跨平台 SDK 合同；[0.15.0 源码说明](release-notes-0.15.0.md)记录后台治理故障恢复；[0.14.0 说明](release-notes-0.14.0.md)记录感知合同。`v0.16.0` Git tag 须完成验证后才能视为已发布。协议部署场景先读本文，再读 [Adapter 合同](adapters.md)。
 
 ## 依赖
 
@@ -11,11 +11,11 @@ Rust 宿主接入 0.15.2 SDK 源码合同时，从本文开始。[0.15.2 源码�
 bm-sdk = { path = "crates/sdk", features = ["profile-desktop-macos-embedded-sdk"] }
 ```
 
-只有 `v0.15.2` tag 完成发布与回读后，外部仓库才可使用该源码 tag；crates.io 发布另算：
+只有 `v0.16.0` tag 完成发布与回读后，外部仓库才可使用该源码 tag；crates.io 发布另算：
 
 ```toml
 [dependencies]
-bm-sdk = { version = "0.15.2", git = "https://github.com/Openbeetles/beetles-memory", tag = "v0.15.2", features = ["profile-desktop-macos-embedded-sdk"] }
+bm-sdk = { version = "0.16.0", git = "https://github.com/Openbeetles/beetles-memory", tag = "v0.16.0", features = ["profile-desktop-macos-embedded-sdk"] }
 ```
 
 宿主必须按操作系统只选择一个 desktop embedded feature：`profile-desktop-macos-embedded-sdk`、`profile-desktop-windows-embedded-sdk` 或 `profile-desktop-linux-embedded-sdk`。Linux 桌面宿主禁止借用 server 或 dev-full profile。

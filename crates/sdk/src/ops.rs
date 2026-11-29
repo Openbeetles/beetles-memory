@@ -1311,6 +1311,21 @@ pub struct MemoryProjectionRequest {
     pub tool_registry_refs: Vec<AgentToolRegistryRef>,
 }
 
+#[derive(Clone, Debug)]
+pub struct MemoryBriefProjectionRequest {
+    pub binding: bm_core::memory::ProceduralProjectionBindingV1,
+    pub temporal_operation: MemoryRecallTemporalOperation,
+    pub user_query: String,
+    pub system_max_len: usize,
+    pub max_episodic_pulses: u8,
+    pub max_factual_items: u8,
+    pub include_procedural_hints: bool,
+    pub pressure: crate::PressureLevel,
+    pub mode_input: RuntimeLifecycleModeInput,
+    pub structured_query_facets: Vec<QueryFacetInput>,
+    pub tool_registry_refs: Vec<AgentToolRegistryRef>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LLMRuntimeProjectionEnvelope {
     /// Trusted per-operation presentation clock; never persisted as memory truth.
@@ -1728,6 +1743,29 @@ pub struct MemoryTurnFinalizeReport {
     pub lifecycle_report: RuntimeLifecycleReport,
 }
 
+#[derive(Clone, Debug)]
+pub struct MemoryTurnBatchFinalizeItem {
+    pub turn: CanonicalTurnDelta,
+    pub learning: bm_core::memory::PostTurnLearningInputV3,
+}
+
+#[derive(Clone, Debug)]
+pub struct MemoryTurnBatchFinalizeRequest {
+    pub items: Vec<MemoryTurnBatchFinalizeItem>,
+    pub pressure: crate::PressureLevel,
+    pub mode_input: RuntimeLifecycleModeInput,
+}
+
+pub struct MemoryTurnBatchFinalizeReport {
+    pub committed_count: usize,
+    pub replayed_count: usize,
+    pub turn_reports: Vec<TranscriptCommitReport>,
+    pub working_continuity_pulses_recorded: usize,
+    pub memory_consolidation: MemoryConsolidationReport,
+    pub procedural_learning: MemoryProceduralLearningIntentReport,
+    pub lifecycle_report: RuntimeLifecycleReport,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryConsolidationState {
@@ -1838,6 +1876,19 @@ pub struct MemoryGovernanceClaimedJobBlockRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGovernanceClaimedJobBlockReport {
+    pub job: PostTurnGovernanceJob,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryGovernanceClaimedJobYieldRequest {
+    pub job_id: String,
+    pub lease_owner: String,
+    pub lease_epoch: u64,
+    pub retry_after_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryGovernanceClaimedJobYieldReport {
     pub job: PostTurnGovernanceJob,
 }
 

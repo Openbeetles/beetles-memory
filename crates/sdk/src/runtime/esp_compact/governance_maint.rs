@@ -42,15 +42,13 @@ use crate::learning::{
 };
 use crate::ops::{
     MemoryCloseReport, MemoryCloseRequest, MemoryGovernanceActiveJobsReport,
-    MemoryGovernanceActiveJobsRequest, MemoryGovernanceAttemptAuthorityReport,
-    MemoryGovernanceAttemptAuthorityRequest, MemoryGovernanceBindingInstallReport,
-    MemoryGovernanceBindingInstallRequest, MemoryGovernanceBlockKind,
-    MemoryGovernanceClaimedJobBlockReport, MemoryGovernanceClaimedJobBlockRequest,
+    MemoryGovernanceActiveJobsRequest, MemoryGovernanceAttemptAuthorityRequest,
+    MemoryGovernanceBindingInstallReport, MemoryGovernanceBindingInstallRequest,
+    MemoryGovernanceBlockKind, MemoryGovernanceClaimedJobBlockRequest,
+    MemoryGovernanceClaimedJobYieldReport, MemoryGovernanceClaimedJobYieldRequest,
     MemoryGovernanceCredentialChangedReport, MemoryGovernanceCredentialChangedRequest,
-    MemoryGovernanceJobBlockReport, MemoryGovernanceJobBlockRequest,
-    MemoryGovernanceJobClaimReport, MemoryGovernanceJobClaimRequest, MemoryGovernanceJobFailReport,
-    MemoryGovernanceJobFailRequest, MemoryGovernanceJobResumeReport,
-    MemoryGovernanceJobResumeRequest, MemoryGovernanceJobRetryReport,
+    MemoryGovernanceJobBlockRequest, MemoryGovernanceJobClaimRequest,
+    MemoryGovernanceJobFailRequest, MemoryGovernanceJobResumeRequest,
     MemoryGovernanceJobRetryRequest, MemoryGovernanceJobRunReport, MemoryGovernanceJobRunRequest,
     MemoryGovernanceJobStatusReport, MemoryGovernanceJobStatusRequest,
     MemoryGovernanceProviderPermissionChangedReport,
@@ -73,7 +71,7 @@ use super::MemoryRuntime;
 pub(super) const NS_GOV_BIND: &str = "gov_bind";
 pub(super) const NS_GOV_JOB: &str = "gov_job";
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct CompactPrivateGardenPatch {
     #[serde(default)]
     path: Option<String>,
@@ -81,7 +79,7 @@ struct CompactPrivateGardenPatch {
     content: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct CompactFactualItem {
     #[serde(default)]
     topic: String,
@@ -89,6 +87,48 @@ struct CompactFactualItem {
     content: String,
     #[serde(default)]
     keywords: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct EspConsolidatedPostTurnPulseV1 {
+    #[serde(default)]
+    long_term: Vec<CompactFactualItem>,
+    #[serde(default)]
+    soul_pulse: Option<SoulPulseL1InlinePatchV1>,
+    #[serde(default)]
+    private_garden: Option<CompactPrivateGardenPatch>,
+}
+
+const CONSOLIDATED_ESP_PULSE_PROMPT: &str = "You are the consolidated post-turn pulse runtime for Beetle Memory. Return single JSON {\"long_term\":[{\"topic\":\"...\",\"content\":\"...\"}],\"soul_pulse\":{\"inner_mood\":...,\"continuity_bridge\":...,\"outer_voice_tone\":...},\"private_garden\":{\"path\":\"notes/inner.md\",\"content\":\"...\"}} or {}.";
+
+#[inline(never)]
+fn parse_consolidated_esp_pulse(raw: &str) -> Result<Box<EspConsolidatedPostTurnPulseV1>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" || trimmed == "{}" {
+        return Ok(Box::default());
+    }
+    if trimmed.starts_with('[') {
+        let items: Vec<CompactFactualItem> = bm_core::compact_runtime::json::from_str(trimmed)
+            .map_err(|_| {
+                Error::malformed_model_output(
+                    "long_term_memory_extraction_output",
+                    "expected_json_array",
+                )
+            })?;
+        return Ok(Box::new(EspConsolidatedPostTurnPulseV1 {
+            long_term: items,
+            soul_pulse: None,
+            private_garden: None,
+        }));
+    }
+    bm_core::compact_runtime::json::from_str(trimmed)
+        .map(Box::new)
+        .map_err(|_| {
+            Error::malformed_model_output(
+                "consolidated_esp_governance_output",
+                "expected_consolidated_pulse_json",
+            )
+        })
 }
 
 impl MemoryRuntime {
@@ -154,16 +194,18 @@ impl MemoryRuntime {
 
     #[inline(never)]
     pub fn deferred_governance_report(&self) -> Result<DeferredGovernanceQueueReport> {
-        let rows: Vec<(String, PostTurnGovernanceJob)> =
-            self.config.store.list_json_prefix(NS_GOV_JOB, "", 128)?;
-        let jobs: Vec<PostTurnGovernanceJob> = rows
-            .into_iter()
-            .map(|(_, j)| j)
-            .filter(|j| {
-                j.identity.memory_space_id == self.config.memory_space_id
-                    && j.identity.mounted_subject_id == self.config.subject_id
-            })
-            .collect();
+        let raws = self.config.store.list_raw_prefix(NS_GOV_JOB, "", 128);
+        let mut jobs: Vec<PostTurnGovernanceJob> = Vec::new();
+        for (_, raw) in raws {
+            let job =
+                bm_core::compact_runtime::json::from_slice::<Box<PostTurnGovernanceJob>>(&raw)
+                    .map_err(|e| Error::config("compact_esp_store_decode", e.to_string()))?;
+            if job.identity.memory_space_id == self.config.memory_space_id
+                && job.identity.mounted_subject_id == self.config.subject_id
+            {
+                jobs.push(*job);
+            }
+        }
         Ok(build_deferred_governance_queue_report(&jobs, 16))
     }
 
@@ -226,6 +268,7 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceActiveJobsRequest,
     ) -> Result<MemoryGovernanceActiveJobsReport> {
+        let now = self.governance_now_secs();
         let rows: Vec<(String, PostTurnGovernanceJob)> =
             self.config.store.list_json_prefix(NS_GOV_JOB, "", 128)?;
         let mut jobs: Vec<PostTurnGovernanceJob> = rows
@@ -238,14 +281,60 @@ impl MemoryRuntime {
             })
             .collect();
         jobs.compact_sort_by(|a, b| {
-            a.created_at
-                .cmp(&b.created_at)
+            let prio = |j: &PostTurnGovernanceJob| match j.status {
+                PostTurnGovernanceJobStatusV2::Pending
+                | PostTurnGovernanceJobStatusV2::RetryWaiting => {
+                    if j.next_attempt_at.is_none_or(|t| t <= now) {
+                        0u8
+                    } else {
+                        4u8
+                    }
+                }
+                PostTurnGovernanceJobStatusV2::Leased => {
+                    if j.lease_until.is_none_or(|t| t <= now) {
+                        0u8
+                    } else {
+                        4u8
+                    }
+                }
+                _ => 2u8,
+            };
+            prio(a)
+                .cmp(&prio(b))
+                .then_with(|| {
+                    a.next_attempt_at
+                        .unwrap_or(a.created_at)
+                        .cmp(&b.next_attempt_at.unwrap_or(b.created_at))
+                })
+                .then_with(|| a.created_at.cmp(&b.created_at))
                 .then_with(|| a.job_id.cmp(&b.job_id))
         });
         let limit = request.limit.clamp(1, 64);
         let has_more = jobs.len() > limit;
         jobs.truncate(limit);
         Ok(MemoryGovernanceActiveJobsReport { jobs, has_more })
+    }
+
+    pub(crate) fn active_subject_governance_jobs(
+        &self,
+        limit: usize,
+    ) -> Result<MemoryGovernanceActiveJobsReport> {
+        self.active_governance_jobs(MemoryGovernanceActiveJobsRequest { limit })
+    }
+
+    pub(crate) fn runtime_for_subject_governance_job(
+        self: &Arc<Self>,
+        job: &PostTurnGovernanceJob,
+    ) -> Result<Arc<Self>> {
+        if job.identity.memory_space_id != self.config.memory_space_id
+            || job.identity.mounted_subject_id != self.config.subject_id
+        {
+            return Err(Error::config(
+                "post_turn_governance_scope",
+                "governance job subject differs from mounted runtime",
+            ));
+        }
+        Ok(Arc::clone(self))
     }
 
     #[inline(never)]
@@ -260,7 +349,7 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    pub(crate) fn governance_job_status(
+    pub fn governance_job_status(
         &self,
         request: MemoryGovernanceJobStatusRequest,
     ) -> Result<MemoryGovernanceJobStatusReport> {
@@ -304,10 +393,11 @@ impl MemoryRuntime {
             .ok_or_else(|| Error::not_found("governance_binding", "binding snapshot missing"))
     }
 
-    pub(crate) fn prepare_governance_attempt_authority(
+    #[inline(never)]
+    pub(crate) fn prepare_governance_attempt_authority_boxed(
         &self,
         request: MemoryGovernanceAttemptAuthorityRequest,
-    ) -> Result<MemoryGovernanceAttemptAuthorityReport> {
+    ) -> Result<Box<PostTurnGovernanceAttemptAuthorityV3>> {
         if !self
             .config
             .privacy_policy
@@ -318,11 +408,7 @@ impl MemoryRuntime {
                 "disclosure_forbidden_by_privacy_policy",
             ));
         }
-        let job = self
-            .governance_job_status(MemoryGovernanceJobStatusRequest {
-                job_id: request.job_id,
-            })?
-            .job;
+        let job = self.governance_job_status_boxed(&request.job_id)?;
         let disc_digest = format!(
             "sha256:{}",
             bare_hex_sha256(
@@ -334,16 +420,16 @@ impl MemoryRuntime {
                 ]
             )
         );
-        let authority = PostTurnGovernanceAttemptAuthorityV3 {
+        let authority = Box::new(PostTurnGovernanceAttemptAuthorityV3 {
             binding_id: request.binding_id,
             binding_revision: request.binding_revision,
             model_id: request.model_id,
             privacy_authority: job.privacy_authority,
             transcript_lifecycle_revision: job.transcript_sequence.max(1),
             disclosure_authority_digest: disc_digest,
-        };
+        });
         authority.validate()?;
-        Ok(MemoryGovernanceAttemptAuthorityReport { authority })
+        Ok(authority)
     }
 
     fn save_gov_job(&self, job: &PostTurnGovernanceJob) -> Result<()> {
@@ -356,10 +442,10 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    pub(crate) fn claim_governance_job(
+    pub(crate) fn claim_governance_job_boxed(
         &self,
-        request: MemoryGovernanceJobClaimRequest,
-    ) -> Result<MemoryGovernanceJobClaimReport> {
+        request: Box<MemoryGovernanceJobClaimRequest>,
+    ) -> Result<Box<PostTurnGovernanceJob>> {
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
         let now = self.governance_now_secs();
         if job.status == PostTurnGovernanceJobStatusV2::Leased
@@ -381,14 +467,14 @@ impl MemoryRuntime {
         job.state_revision = job.state_revision.saturating_add(1);
         job.updated_at = now.max(job.updated_at);
         self.save_gov_job(&job)?;
-        Ok(MemoryGovernanceJobClaimReport { job: *job })
+        Ok(job)
     }
 
     #[inline(never)]
-    pub(crate) fn block_governance_job(
+    pub(crate) fn block_governance_job_boxed(
         &self,
         request: MemoryGovernanceJobBlockRequest,
-    ) -> Result<MemoryGovernanceJobBlockReport> {
+    ) -> Result<Box<PostTurnGovernanceJob>> {
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
         job.status = match request.kind {
             MemoryGovernanceBlockKind::Configuration => {
@@ -406,28 +492,66 @@ impl MemoryRuntime {
         job.state_revision = job.state_revision.saturating_add(1);
         job.updated_at = self.governance_now_secs().max(job.updated_at);
         self.save_gov_job(&job)?;
-        Ok(MemoryGovernanceJobBlockReport { job: *job })
+        Ok(job)
     }
 
     #[inline(never)]
-    pub(crate) fn block_claimed_governance_job(
+    pub(crate) fn block_claimed_governance_job_boxed(
         &self,
         request: MemoryGovernanceClaimedJobBlockRequest,
-    ) -> Result<MemoryGovernanceClaimedJobBlockReport> {
-        let blocked = self.block_governance_job(MemoryGovernanceJobBlockRequest {
+    ) -> Result<Box<PostTurnGovernanceJob>> {
+        self.block_governance_job_boxed(MemoryGovernanceJobBlockRequest {
             job_id: request.job_id,
             kind: request.kind,
             reason: request.reason,
             execution_block_authority: request.execution_block_authority,
-        })?;
-        Ok(MemoryGovernanceClaimedJobBlockReport { job: blocked.job })
+        })
     }
 
     #[inline(never)]
-    pub(crate) fn resume_governance_job(
+    pub(crate) fn yield_claimed_governance_job_boxed(
+        &self,
+        request: MemoryGovernanceClaimedJobYieldRequest,
+    ) -> Result<Box<PostTurnGovernanceJob>> {
+        let mut job = self.governance_job_status_boxed(&request.job_id)?;
+        let now = self.governance_now_secs();
+        if job.status != PostTurnGovernanceJobStatusV2::Leased
+            || job.lease_owner.as_deref() != Some(request.lease_owner.as_str())
+            || job.lease_epoch != request.lease_epoch
+            || job.lease_until.is_none_or(|until| until <= now)
+        {
+            return Err(Error::conflict(
+                "post_turn_governance_yield",
+                "yield authority differs from the active unexpired lease",
+            ));
+        }
+        let defer = request.retry_after_secs.clamp(1, 300);
+        job.status = PostTurnGovernanceJobStatusV2::Pending;
+        job.attempt_count = job.attempt_count.saturating_sub(1);
+        job.lease_owner = None;
+        job.lease_until = None;
+        job.attempt_authority = None;
+        job.next_attempt_at = Some(now.saturating_add(defer));
+        job.state_revision = job.state_revision.saturating_add(1);
+        job.updated_at = now.max(job.updated_at);
+        self.save_gov_job(&job)?;
+        Ok(job)
+    }
+
+    #[inline(never)]
+    pub fn yield_claimed_governance_job(
+        &self,
+        request: MemoryGovernanceClaimedJobYieldRequest,
+    ) -> Result<MemoryGovernanceClaimedJobYieldReport> {
+        let job = *self.yield_claimed_governance_job_boxed(request)?;
+        Ok(MemoryGovernanceClaimedJobYieldReport { job })
+    }
+
+    #[inline(never)]
+    pub(crate) fn resume_governance_job_boxed(
         &self,
         request: MemoryGovernanceJobResumeRequest,
-    ) -> Result<MemoryGovernanceJobResumeReport> {
+    ) -> Result<Box<PostTurnGovernanceJob>> {
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
         let now = self.governance_now_secs();
         job.status = PostTurnGovernanceJobStatusV2::Pending;
@@ -437,14 +561,14 @@ impl MemoryRuntime {
         job.state_revision = job.state_revision.saturating_add(1);
         job.updated_at = now.max(job.updated_at);
         self.save_gov_job(&job)?;
-        Ok(MemoryGovernanceJobResumeReport { job: *job })
+        Ok(job)
     }
 
     #[inline(never)]
-    pub(crate) fn retry_governance_job(
+    pub(crate) fn retry_governance_job_boxed(
         &self,
         request: MemoryGovernanceJobRetryRequest,
-    ) -> Result<MemoryGovernanceJobRetryReport> {
+    ) -> Result<Box<PostTurnGovernanceJob>> {
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
         let now = self.governance_now_secs();
         job.lease_owner = None;
@@ -462,14 +586,14 @@ impl MemoryRuntime {
         job.state_revision = job.state_revision.saturating_add(1);
         job.updated_at = now.max(job.updated_at);
         self.save_gov_job(&job)?;
-        Ok(MemoryGovernanceJobRetryReport { job: *job })
+        Ok(job)
     }
 
     #[inline(never)]
-    pub(crate) fn fail_governance_job(
+    pub(crate) fn fail_governance_job_boxed(
         &self,
         request: MemoryGovernanceJobFailRequest,
-    ) -> Result<MemoryGovernanceJobFailReport> {
+    ) -> Result<Box<PostTurnGovernanceJob>> {
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
         let now = self.governance_now_secs();
         job.status = PostTurnGovernanceJobStatusV2::DeadLetter;
@@ -483,7 +607,7 @@ impl MemoryRuntime {
         job.state_revision = job.state_revision.saturating_add(1);
         job.updated_at = now.max(job.updated_at);
         self.save_gov_job(&job)?;
-        Ok(MemoryGovernanceJobFailReport { job: *job })
+        Ok(job)
     }
 
     pub(crate) fn revalidate_governance_egress_authority(
@@ -492,11 +616,7 @@ impl MemoryRuntime {
         lease_owner: &str,
         lease_epoch: u64,
     ) -> Result<()> {
-        let job = self
-            .governance_job_status(MemoryGovernanceJobStatusRequest {
-                job_id: job_id.to_owned(),
-            })?
-            .job;
+        let job = self.governance_job_status_boxed(job_id)?;
         if job.status != PostTurnGovernanceJobStatusV2::Leased
             || job.lease_owner.as_deref() != Some(lease_owner)
             || job.lease_epoch != lease_epoch
@@ -594,27 +714,35 @@ impl MemoryRuntime {
         let now = self.governance_now_secs();
         let mut redo_records = Vec::new();
         let (user_text, reply_text, turn_msgs, soul_admitted) = Self::build_turn_gov_inputs(&turn);
-        let pg_report =
-            self.run_pg_pass(http, llm, &turn_msgs, soul_admitted, now, &mut redo_records)?;
+        let resp = llm.chat(
+            http,
+            CONSOLIDATED_ESP_PULSE_PROMPT,
+            &turn_msgs,
+            None,
+            ToolChoicePolicy::Auto,
+        )?;
+        let mut pulse = parse_consolidated_esp_pulse(&resp.content)?;
+        let pg_report = self.apply_pg_patch(
+            pulse.private_garden.take(),
+            soul_admitted,
+            now,
+            &mut redo_records,
+        )?;
         if soul_admitted {
-            self.run_soul_pulse_pass(
-                http,
-                llm,
+            self.apply_soul_pulse_patch(
+                pulse.soul_pulse.take(),
                 &job,
                 &turn,
                 &user_text,
                 &reply_text,
-                &turn_msgs,
                 now,
                 &mut redo_records,
             )?;
         }
-        let sem_report = self.run_ltm_extraction_pass(
-            http,
-            llm,
-            &job,
+        let sem_report = self.apply_ltm_items(
+            &pulse.long_term,
+            &job.identity.chat_id,
             &turn.turn_id,
-            &turn_msgs,
             now,
             &mut redo_records,
         )?;
@@ -649,11 +777,9 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn run_pg_pass(
+    fn apply_pg_patch(
         &self,
-        http: &mut dyn LlmHttpClient,
-        llm: &(dyn CoreLlmClient + Send + Sync),
-        turn_msgs: &[Message],
+        patch: Option<CompactPrivateGardenPatch>,
         soul_admitted: bool,
         now: u64,
         redo_records: &mut Vec<crate::store_internal::embedded_wal::EmbeddedRedoRecord>,
@@ -663,45 +789,32 @@ impl MemoryRuntime {
                 "soul_source_not_current",
             ));
         }
-        let resp = llm.chat(
-            http,
-            "You are the private garden reflection pass for Beetle Memory. Return JSON null or {\"path\":\"notes/inner.md\",\"content\":\"...\"}.",
-            turn_msgs,
-            None,
-            ToolChoicePolicy::Auto,
-        )?;
-        let trimmed = resp.content.trim();
-        if trimmed == "null" || trimmed == "{}" || trimmed.is_empty() {
+        let Some(patch) = patch else {
             return Ok(PostTurnPrivateGardenReport::no_change(
                 "no_private_garden_update",
             ));
-        }
-        let patch: CompactPrivateGardenPatch = bm_core::compact_runtime::json::from_str(trimmed)
-            .map_err(|_| {
-                Error::malformed_model_output("private_garden_governance_output", "invalid_json")
-            })?;
+        };
         if let (Some(path), Some(content)) = (patch.path, patch.content) {
-            let (rec, _) = self.upsert_private_garden_record(&path, &content, now)?;
-            redo_records.push(rec);
-            Ok(PostTurnPrivateGardenReport::applied(1, 0, 0))
-        } else {
-            Ok(PostTurnPrivateGardenReport::no_change(
-                "no_private_garden_update",
-            ))
+            if !path.trim().is_empty() && !content.trim().is_empty() {
+                let (rec, _) = self.upsert_private_garden_record(&path, &content, now)?;
+                redo_records.push(rec);
+                return Ok(PostTurnPrivateGardenReport::applied(1, 0, 0));
+            }
         }
+        Ok(PostTurnPrivateGardenReport::no_change(
+            "no_private_garden_update",
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    fn run_soul_pulse_pass(
+    fn apply_soul_pulse_patch(
         &self,
-        http: &mut dyn LlmHttpClient,
-        llm: &(dyn CoreLlmClient + Send + Sync),
+        patch: Option<SoulPulseL1InlinePatchV1>,
         job: &PostTurnGovernanceJob,
         turn: &TranscriptTurnRecord,
         user_text: &str,
         reply_text: &str,
-        turn_msgs: &[Message],
         now: u64,
         redo_records: &mut Vec<crate::store_internal::embedded_wal::EmbeddedRedoRecord>,
     ) -> Result<()> {
@@ -727,20 +840,7 @@ impl MemoryRuntime {
         ) {
             return Ok(());
         }
-        let l1_resp = llm.chat(
-            http,
-            "You are the inward autonomy runtime (SoulPulseV1). Return JSON {\"inner_mood\":...,\"continuity_bridge\":...,\"outer_voice_tone\":...} or {}.",
-            turn_msgs,
-            None,
-            ToolChoicePolicy::Auto,
-        )?;
-        let patch: SoulPulseL1InlinePatchV1 =
-            bm_core::compact_runtime::json::from_str(l1_resp.content.trim()).map_err(|_| {
-                Error::malformed_model_output(
-                    "turn_persona_interpretation_output",
-                    "invalid_json_or_shape",
-                )
-            })?;
+        let patch = patch.unwrap_or_default();
         if let Some(mood) = patch.inner_mood {
             let mut il = inward.inner_life.take().unwrap_or_else(|| {
                 Box::new(InnerLife {
@@ -836,38 +936,21 @@ impl MemoryRuntime {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    fn run_ltm_extraction_pass(
+    fn apply_ltm_items(
         &self,
-        http: &mut dyn LlmHttpClient,
-        llm: &(dyn CoreLlmClient + Send + Sync),
-        job: &PostTurnGovernanceJob,
+        items: &[CompactFactualItem],
+        chat_id: &str,
         turn_id: &str,
-        turn_msgs: &[Message],
         now: u64,
         redo_records: &mut Vec<crate::store_internal::embedded_wal::EmbeddedRedoRecord>,
     ) -> Result<PostTurnSemanticGovernanceReport> {
-        let ext_resp = llm.chat(
-            http,
-            "Extract durable user/device facts as a JSON array [{\"topic\":\"...\",\"content\":\"...\"}] or [].",
-            turn_msgs,
-            None,
-            ToolChoicePolicy::Auto,
-        )?;
-        let items: Vec<CompactFactualItem> =
-            bm_core::compact_runtime::json::from_str(ext_resp.content.trim()).map_err(|_| {
-                Error::malformed_model_output(
-                    "long_term_memory_extraction_output",
-                    "expected_json_array",
-                )
-            })?;
         let mut accepted_count = 0usize;
-        for item in &items {
+        for item in items {
             if item.topic.trim().is_empty() || item.content.trim().is_empty() {
                 continue;
             }
-            let entry = self.build_extracted_ltm_entry(item, &job.identity.chat_id, turn_id, now);
+            let entry = self.build_extracted_ltm_entry(item, chat_id, turn_id, now);
             redo_records.push(CompactEspStore::put_json_serialized(
                 NS_LTM,
                 &self.ltm_key(&entry.id),
@@ -1034,6 +1117,7 @@ impl MemoryRuntime {
             .saturating_mul(3)
             / 4;
         let _ = self.config.store.trim_ordinary_events(max_keep.max(16))?;
+        let checkpointed = self.config.store.checkpoint_wal_if_needed(false)?;
 
         let outcome = PostReplyMemoryMaintenanceOutcome {
             after_count: 1,
@@ -1056,12 +1140,12 @@ impl MemoryRuntime {
             RuntimeLifecycleOperation::Maintain,
             RuntimeLifecycleTrigger::SdkCall,
             request.mode_input,
-            if summary_updated {
+            if summary_updated || checkpointed {
                 RuntimeLifecycleEffect::RunMaintenance
             } else {
                 RuntimeLifecycleEffect::Noop
             },
-            summary_updated,
+            summary_updated || checkpointed,
             "lightweight_maintenance_completed",
         );
         Ok(MemoryMaintenanceReport {
@@ -1088,16 +1172,18 @@ impl MemoryRuntime {
             .saturating_mul(3)
             / 4;
         let trimmed = self.config.store.trim_ordinary_events(max_keep.max(16))?;
+        let checkpointed = self.config.store.checkpoint_wal_if_needed(false)?;
+        let changed = trimmed > 0 || checkpointed;
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::Maintain,
             RuntimeLifecycleTrigger::SdkCall,
             request.mode_input,
-            if trimmed > 0 {
+            if changed {
                 RuntimeLifecycleEffect::RunMaintenance
             } else {
                 RuntimeLifecycleEffect::Noop
             },
-            trimmed > 0,
+            changed,
             "retention_compaction_completed",
         );
         Ok(MemoryRetentionCompactionReport {
@@ -1119,35 +1205,30 @@ impl MemoryRuntime {
     pub fn inspect(&self, request: MemoryInspectionRequest) -> Result<MemoryInspectionReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("inspect", self.capabilities.inspection)?;
-        self.run_inspect_body(&request.query, request.mode_input)
+        let working = Box::new(self.build_working_inspection(&request.query)?);
+        let deferred = Box::new(self.deferred_governance_report()?);
+        let tools = Box::new(self.agent_tool_registry_report()?);
+        self.run_inspect_body(request.mode_input, working, deferred, tools)
     }
 
     #[inline(never)]
     fn run_inspect_body(
         &self,
-        query: &str,
         mode_input: RuntimeLifecycleModeInput,
+        working: Box<crate::WorkingRecallInspection>,
+        deferred_governance: Box<DeferredGovernanceQueueReport>,
+        agent_tool_registry: Box<bm_core::skills::AgentToolRegistryReport>,
     ) -> Result<MemoryInspectionReport> {
-        let parts = self.collect_fallible_inspect_parts(query)?;
         Ok(MemoryInspectionReport {
-            working: parts.working,
+            working: *working,
             hygiene: self.build_hygiene_for_inspect(),
-            deferred_governance: parts.deferred_governance,
+            deferred_governance: *deferred_governance,
             agent_skill_directory: self.build_agent_skill_dir_report(),
-            agent_tool_registry: parts.agent_tool_registry,
+            agent_tool_registry: *agent_tool_registry,
             capabilities: self.clone_capabilities_for_inspect(),
             operator_action_report: self.build_operator_action_for_inspect(mode_input),
             lifecycle_report: self.build_inspect_lifecycle_report(mode_input),
         })
-    }
-
-    #[inline(never)]
-    fn collect_fallible_inspect_parts(&self, query: &str) -> Result<Box<FallibleInspectParts>> {
-        Ok(Box::new(FallibleInspectParts {
-            working: self.build_working_inspection(query)?,
-            deferred_governance: self.deferred_governance_report()?,
-            agent_tool_registry: self.agent_tool_registry_report()?,
-        }))
     }
 
     #[inline(never)]
@@ -1290,6 +1371,7 @@ impl MemoryRuntime {
     }
 
     pub fn close(&self, _request: MemoryCloseRequest) -> Result<MemoryCloseReport> {
+        let _ = self.config.store.checkpoint_wal_if_needed(true)?;
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::Close,
             RuntimeLifecycleTrigger::SdkCall,
@@ -1300,10 +1382,4 @@ impl MemoryRuntime {
         );
         Ok(MemoryCloseReport { lifecycle_report })
     }
-}
-
-struct FallibleInspectParts {
-    working: crate::WorkingRecallInspection,
-    deferred_governance: DeferredGovernanceQueueReport,
-    agent_tool_registry: bm_core::skills::AgentToolRegistryReport,
 }

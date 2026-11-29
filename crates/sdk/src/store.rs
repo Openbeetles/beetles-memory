@@ -18,8 +18,9 @@ use crate::store_internal::MemoryStoreEvent;
 #[cfg(feature = "nonproduction-replay-harness")]
 use crate::store_internal::StorePlatformPreparation;
 pub use crate::store_internal::{
-    profile_memory_system_kind, StoreBackendConfig, StoreBackendKind, StoreCapacityBudget,
-    StoreOpenReport, StorePathBudget, StoreRepairPolicy, StoreRepairReport,
+    profile_memory_system_kind, DefaultVfsStorageIo, EmbeddedStorageIo, StoreBackendConfig,
+    StoreBackendKind, StoreCapacityBudget, StoreOpenReport, StorePathBudget, StoreRepairPolicy,
+    StoreRepairReport,
 };
 
 /// Opaque host capability for a Beetle Memory store.

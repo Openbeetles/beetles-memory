@@ -83,6 +83,7 @@ pub(super) fn projection_source_runtime_text<'a>(
         "self_model" => context.self_model_text.as_deref(),
         "inner_life" => context.inner_life_text.as_deref(),
         "self_continuity" => context.self_continuity_text.as_deref(),
+        "subject_working_continuity" => context.subject_working_continuity_text.as_deref(),
         "private_workspace" => context.private_workspace_text.as_deref(),
         "private_garden" => context.private_garden_text.as_deref(),
         "mental_privacy" => context.mental_privacy_text.as_deref(),

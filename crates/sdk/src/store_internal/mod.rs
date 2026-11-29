@@ -15,6 +15,8 @@ pub(crate) mod manifest;
 pub(crate) mod mutation;
 pub(crate) mod procedural_selection;
 pub(crate) mod snapshot;
+pub(crate) mod storage_io;
+pub(crate) mod wal_log;
 
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod agent_tool_experience;
@@ -84,6 +86,7 @@ pub use snapshot::StoreSnapshotBlob;
 pub use snapshot::{StoreSnapshot, StoreSnapshotJsonDoc};
 #[cfg(feature = "nonproduction-replay-harness")]
 pub use snapshot::{StoreSnapshotExportReport, StoreSnapshotImportReport};
+pub use storage_io::{DefaultVfsStorageIo, EmbeddedStorageIo};
 
 #[cfg(feature = "target-esp")]
 pub use crate::runtime::esp_compact::store::CompactEspStore as StorePlatform;

@@ -1,30 +1,26 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use bm_core::{Error, Result};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
     enforce_event_key_budget, enforce_logical_key_budget, store_budget_error,
-    store_internal::embedded_vfs::{
-        append_vfs_file_durable, ensure_vfs_dir, io_path_err, normalize_vfs_path,
-        read_vfs_dir_optional, read_vfs_file_bounded, remove_vfs_file_if_present,
-        write_vfs_file_durable,
-    },
-    store_internal::embedded_wal::{
-        write_and_activate_atomic, EmbeddedRedoRecord, EmbeddedRedoWal, COMMITTED_WAL_FILE,
-        STAGING_WAL_FILE, WAL_REPAIR_STAGE,
-    },
+    store_internal::embedded_vfs::normalize_vfs_path,
+    store_internal::embedded_wal::{EmbeddedRedoRecord, EmbeddedRedoWal, WAL_REPAIR_STAGE},
     store_internal::platform::StoreOpenPreflight,
     store_internal::schema::{
         admit_store_json_document, classify_store_blob_address, StoreAddressAdmission,
     },
     store_internal::snapshot::StoreSnapshotBlob,
+    store_internal::storage_io::EmbeddedStorageIo,
+    store_internal::wal_log::{
+        apply_redo_to_ram, decode_compact_snapshot, decode_wal_stream, encode_compact_snapshot,
+        encode_wal_frame, SNAPSHOT_FILE, SNAPSHOT_STAGING_FILE, WAL_IDLE_CHECKPOINT_BYTES,
+        WAL_IDLE_CHECKPOINT_FRAMES, WAL_LOG_FILE,
+    },
     MemoryStoreEvent, MemoryStoreEventKind, StoreBackendConfig, StoreCapacityBudget,
     StorePathBudget, StoreRepairReport, StoreSchemaManifest, StoreSnapshot, StoreSnapshotJsonDoc,
     STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
@@ -32,9 +28,6 @@ use crate::{
 
 const MANIFEST_FILE: &str = "mf.j";
 const MANIFEST_STAGING_FILE: &str = "mf.t";
-const EVENTS_FILE: &str = "ev.jl";
-const EVENTS_STAGING_FILE: &str = "ev.t";
-const JSON_LANE_DIR: &str = "j";
 const BLOB_LANE_DIR: &str = "b";
 const PHYSICAL_DIGEST_HEX_CHARS: usize = 20;
 const BLOB_RECORD_MAGIC: &[u8; 5] = b"BMBL\x01";
@@ -49,21 +42,13 @@ pub(crate) struct EmbeddedFlashLoadedState {
 }
 
 pub(crate) struct EmbeddedFlashStore {
-    root: PathBuf,
+    io: Arc<dyn EmbeddedStorageIo + Send + Sync>,
     root_gate: Arc<Mutex<()>>,
-    persisted_event_count: Mutex<usize>,
+    wal_stats: Mutex<(usize, usize)>,
     fsync: bool,
     capacity: StoreCapacityBudget,
     recovery_ceiling: StoreCapacityBudget,
     path_budget: StorePathBudget,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct EmbeddedJsonEnvelope {
-    n: String,
-    k: String,
-    v: Value,
 }
 
 fn max_capacity(a: StoreCapacityBudget, b: StoreCapacityBudget) -> StoreCapacityBudget {
@@ -131,7 +116,7 @@ fn validate_rel_path_budget(rel: &str, budget: StorePathBudget) -> Result<()> {
             budget.max_relative_path_bytes
         )));
     }
-    for segment in rel.split('/') {
+    for segment in rel.split('/').filter(|s| !s.is_empty()) {
         if segment.contains('.') {
             if segment.len() > budget.max_file_name_bytes {
                 return Err(store_budget_error(format!(
@@ -147,80 +132,6 @@ fn validate_rel_path_budget(rel: &str, budget: StorePathBudget) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn encode_json_envelope_raw(namespace: &str, key: &str, raw_json: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(24 + namespace.len() + key.len() + raw_json.len());
-    out.extend_from_slice(b"{\"n\":");
-    out.extend_from_slice(
-        &bm_core::compact_runtime::json::to_vec(namespace)
-            .map_err(|e| Error::config("embedded_store_json", e.to_string()))?,
-    );
-    out.extend_from_slice(b",\"k\":");
-    out.extend_from_slice(
-        &bm_core::compact_runtime::json::to_vec(key)
-            .map_err(|e| Error::config("embedded_store_json", e.to_string()))?,
-    );
-    out.extend_from_slice(b",\"v\":");
-    out.extend_from_slice(raw_json);
-    out.push(b'}');
-    Ok(out)
-}
-
-fn read_blob_header_only(
-    path: &Path,
-    max_header_bytes: usize,
-    max_val_bytes: usize,
-    stage: &'static str,
-) -> Result<Option<(String, String, usize)>> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(io_path_err(stage, "open_read", path, error)),
-    };
-    let file_len = usize::try_from(
-        file.metadata()
-            .map_err(|error| io_path_err(stage, "metadata", path, error))?
-            .len(),
-    )
-    .map_err(|_| store_budget_error("embedded blob file length overflow"))?;
-    let mut hdr = [0u8; 13];
-    file.read_exact(&mut hdr)
-        .map_err(|_| Error::config_code(stage, "truncated_embedded_blob_header"))?;
-    if &hdr[..5] != BLOB_RECORD_MAGIC {
-        return Err(Error::config_code(stage, "invalid_embedded_blob_magic"));
-    }
-    let ns_len = u16::from_be_bytes([hdr[5], hdr[6]]) as usize;
-    let key_len = u16::from_be_bytes([hdr[7], hdr[8]]) as usize;
-    let val_len = u32::from_be_bytes([hdr[9], hdr[10], hdr[11], hdr[12]]) as usize;
-    if val_len > max_val_bytes {
-        return Err(store_budget_error("embedded blob value exceeds ceiling"));
-    }
-    let meta_len = ns_len
-        .checked_add(key_len)
-        .ok_or_else(|| Error::config_code(stage, "blob_header_overflow"))?;
-    if meta_len > max_header_bytes {
-        return Err(store_budget_error(
-            "embedded blob key header exceeds ceiling",
-        ));
-    }
-    let expected_total = 13usize
-        .checked_add(meta_len)
-        .and_then(|acc| acc.checked_add(val_len))
-        .ok_or_else(|| Error::config_code(stage, "blob_length_overflow"))?;
-    if file_len != expected_total {
-        return Err(Error::config_code(stage, "embedded_blob_length_mismatch"));
-    }
-    let mut meta = vec![0u8; meta_len];
-    file.read_exact(&mut meta)
-        .map_err(|error| io_path_err(stage, "read_exact", path, error))?;
-    let ns = std::str::from_utf8(&meta[..ns_len])
-        .map_err(|_| Error::config_code(stage, "invalid_blob_ns_utf8"))?
-        .to_owned();
-    let key = std::str::from_utf8(&meta[ns_len..])
-        .map_err(|_| Error::config_code(stage, "invalid_blob_key_utf8"))?
-        .to_owned();
-    Ok(Some((ns, key, val_len)))
 }
 
 fn encode_blob_envelope(namespace: &str, key: &str, value: &[u8]) -> Result<Vec<u8>> {
@@ -270,104 +181,28 @@ fn decode_blob_envelope(raw: &[u8], stage: &'static str) -> Result<(String, Stri
     Ok((namespace, key, raw[key_end..].to_vec()))
 }
 
-fn read_file_bounded(
-    path: &Path,
-    max_bytes: usize,
-    stage: &'static str,
-) -> Result<Option<Vec<u8>>> {
-    read_vfs_file_bounded(path, max_bytes, stage)
-}
-
-fn write_bytes_durable(path: &Path, data: &[u8], fsync: bool, stage: &'static str) -> Result<()> {
-    write_vfs_file_durable(path, data, fsync, stage)
-}
-
-fn remove_file_if_present(path: &Path, stage: &'static str) -> Result<()> {
-    remove_vfs_file_if_present(path, stage)
-}
-
 impl EmbeddedFlashStore {
-    fn rel_path(&self, rel: &str) -> Result<PathBuf> {
+    fn check_rel<'a>(&self, rel: &'a str) -> Result<&'a str> {
         validate_rel_path_budget(rel, self.path_budget)?;
-        Ok(self.root.join(rel))
+        Ok(rel)
     }
 
-    fn json_path(&self, namespace: &str, key: &str) -> Result<PathBuf> {
-        let digest = address_digest_hex("json", namespace, key);
-        let rel = format!("{JSON_LANE_DIR}/{digest}.j");
-        self.rel_path(&rel)
-    }
-
-    fn blob_path(&self, namespace: &str, key: &str) -> Result<PathBuf> {
+    fn blob_rel(&self, namespace: &str, key: &str) -> Result<String> {
         let digest = address_digest_hex("blob", namespace, key);
         let rel = format!("{BLOB_LANE_DIR}/{digest}.b");
-        self.rel_path(&rel)
+        validate_rel_path_budget(&rel, self.path_budget)?;
+        Ok(rel)
     }
 
-    fn manifest_path(&self) -> Result<PathBuf> {
-        self.rel_path(MANIFEST_FILE)
+    fn max_blob_record_bytes(&self, ceiling: StoreCapacityBudget) -> usize {
+        ceiling
+            .blob_max_bytes
+            .saturating_add(ceiling.logical_namespace_max_bytes)
+            .saturating_add(ceiling.logical_key_max_bytes)
+            .saturating_add(64)
     }
 
-    fn manifest_staging_path(&self) -> Result<PathBuf> {
-        self.rel_path(MANIFEST_STAGING_FILE)
-    }
-
-    fn staging_wal_path(&self) -> Result<PathBuf> {
-        self.rel_path(STAGING_WAL_FILE)
-    }
-
-    fn committed_wal_path(&self) -> Result<PathBuf> {
-        self.rel_path(COMMITTED_WAL_FILE)
-    }
-
-    fn events_path(&self) -> Result<PathBuf> {
-        self.rel_path(EVENTS_FILE)
-    }
-
-    fn events_staging_path(&self) -> Result<PathBuf> {
-        self.rel_path(EVENTS_STAGING_FILE)
-    }
-
-    fn write_json_raw_entry(
-        &self,
-        namespace: &str,
-        key: &str,
-        raw_json: Option<&[u8]>,
-        allow_torn_overwrite: bool,
-        stage: &'static str,
-    ) -> Result<()> {
-        let path = self.json_path(namespace, key)?;
-        let cap = self.recovery_ceiling;
-        let max_record_bytes = cap
-            .snapshot_max_bytes
-            .saturating_add(cap.logical_namespace_max_bytes)
-            .saturating_add(cap.logical_key_max_bytes)
-            .saturating_add(256);
-        if let Some(existing_bytes) = read_file_bounded(&path, max_record_bytes, stage)? {
-            match bm_core::compact_runtime::json::from_slice::<EmbeddedJsonEnvelope>(
-                &existing_bytes,
-            ) {
-                Ok(existing) if existing.n != namespace || existing.k != key => {
-                    return Err(Error::conflict(
-                        "embedded_store_address_collision",
-                        format!("embedded JSON digest collision for {namespace}/{key}"),
-                    ));
-                }
-                Ok(_) => {}
-                Err(_) if allow_torn_overwrite => {}
-                Err(error) => return Err(Error::config(stage, error.to_string())),
-            }
-        }
-        match raw_json {
-            Some(raw_val) => {
-                let raw = encode_json_envelope_raw(namespace, key, raw_val)?;
-                write_bytes_durable(&path, &raw, self.fsync, stage)
-            }
-            None => remove_file_if_present(&path, stage),
-        }
-    }
-
-    fn write_blob_entry(
+    fn write_blob_entry_locked(
         &self,
         namespace: &str,
         key: &str,
@@ -375,15 +210,10 @@ impl EmbeddedFlashStore {
         allow_torn_overwrite: bool,
         stage: &'static str,
     ) -> Result<()> {
-        let path = self.blob_path(namespace, key)?;
-        let max_record_bytes = self
-            .capacity
-            .blob_max_bytes
-            .saturating_add(self.capacity.logical_namespace_max_bytes)
-            .saturating_add(self.capacity.logical_key_max_bytes)
-            .saturating_add(64);
-        if let Some(existing_bytes) = read_file_bounded(&path, max_record_bytes, stage)? {
-            match decode_blob_envelope(&existing_bytes, stage) {
+        let rel = self.blob_rel(namespace, key)?;
+        let max_bytes = self.max_blob_record_bytes(self.recovery_ceiling);
+        if let Some(existing) = self.io.read_file_optional(&rel, max_bytes)? {
+            match decode_blob_envelope(&existing, stage) {
                 Ok((existing_ns, existing_key, _))
                     if existing_ns != namespace || existing_key != key =>
                 {
@@ -400,9 +230,9 @@ impl EmbeddedFlashStore {
         match value {
             Some(bytes) => {
                 let raw = encode_blob_envelope(namespace, key, bytes)?;
-                write_bytes_durable(&path, &raw, self.fsync, stage)
+                self.io.write_file_durable(&rel, &raw, self.fsync)
             }
-            None => remove_file_if_present(&path, stage),
+            None => self.io.remove_file_if_present(&rel),
         }
     }
 
@@ -416,23 +246,19 @@ impl EmbeddedFlashStore {
             .root_gate
             .lock()
             .map_err(|_| Error::config(stage, "embedded root gate poisoned"))?;
-        self.read_blob_entry_locked(namespace, key, stage)
+        self.read_blob_entry_locked(namespace, key, self.capacity, stage)
     }
 
     fn read_blob_entry_locked(
         &self,
         namespace: &str,
         key: &str,
+        ceiling: StoreCapacityBudget,
         stage: &'static str,
     ) -> Result<Option<Vec<u8>>> {
-        let path = self.blob_path(namespace, key)?;
-        let max_record_bytes = self
-            .capacity
-            .blob_max_bytes
-            .saturating_add(self.capacity.logical_namespace_max_bytes)
-            .saturating_add(self.capacity.logical_key_max_bytes)
-            .saturating_add(64);
-        let Some(raw) = read_file_bounded(&path, max_record_bytes, stage)? else {
+        let rel = self.blob_rel(namespace, key)?;
+        let max_bytes = self.max_blob_record_bytes(ceiling);
+        let Some(raw) = self.io.read_file_optional(&rel, max_bytes)? else {
             return Ok(None);
         };
         let (existing_ns, existing_key, val) = decode_blob_envelope(&raw, stage)?;
@@ -445,197 +271,88 @@ impl EmbeddedFlashStore {
         Ok(Some(val))
     }
 
-    fn append_events_lines(&self, events: &[MemoryStoreEvent], stage: &'static str) -> Result<()> {
-        if events.is_empty() {
-            return Ok(());
-        }
-        let path = self.events_path()?;
-        let mut buf = Vec::new();
-        for event in events {
-            let line = bm_core::compact_runtime::json::to_vec(event)
-                .map_err(|error| Error::config(stage, error.to_string()))?;
-            buf.extend_from_slice(&line);
-            buf.push(b'\n');
-        }
-        append_vfs_file_durable(&path, &buf, self.fsync, stage)
-    }
-
-    fn apply_events_append(
+    fn write_snapshot_locked(
         &self,
-        prefix_len: usize,
-        max_items: usize,
+        json: &BTreeMap<(String, String), Box<[u8]>>,
         events: &[MemoryStoreEvent],
-        is_recovery: bool,
-        stage: &'static str,
     ) -> Result<()> {
-        let mut persisted_count = self
-            .persisted_event_count
-            .lock()
-            .map_err(|_| Error::config(stage, "embedded event count mutex poisoned"))?;
-        let next_len = prefix_len.saturating_add(events.len());
-        if !is_recovery && *persisted_count == prefix_len && next_len <= max_items {
-            self.append_events_lines(events, stage)?;
-            *persisted_count = next_len;
-            return Ok(());
-        }
-        let current = self.read_events_file(Some(prefix_len), self.recovery_ceiling, stage)?;
-        if current.len() < prefix_len {
-            return Err(Error::config_code(
-                WAL_REPAIR_STAGE,
-                "embedded_event_log_shorter_than_prefix",
-            ));
-        }
-        let mut rebuilt = current;
-        rebuilt.extend(events.iter().cloned());
-        while rebuilt.len() > max_items && max_items > 0 {
-            rebuilt.remove(0);
-        }
-        self.rewrite_events_file(&rebuilt, stage)?;
-        *persisted_count = rebuilt.len();
-        Ok(())
-    }
-
-    fn rewrite_events_file(&self, events: &[MemoryStoreEvent], stage: &'static str) -> Result<()> {
-        let path = self.events_path()?;
-        let staging = self.events_staging_path()?;
-        if events.is_empty() {
-            remove_file_if_present(&staging, stage)?;
-            return remove_file_if_present(&path, stage);
-        }
-        let mut buf = Vec::new();
-        for event in events {
-            let line = bm_core::compact_runtime::json::to_vec(event)
-                .map_err(|error| Error::config(stage, error.to_string()))?;
-            buf.extend_from_slice(&line);
-            buf.push(b'\n');
-        }
-        write_and_activate_atomic(&staging, &path, &buf, self.fsync, stage)
-    }
-
-    fn read_events_file(
-        &self,
-        max_events: Option<usize>,
-        limit_budget: StoreCapacityBudget,
-        stage: &'static str,
-    ) -> Result<Vec<MemoryStoreEvent>> {
-        if max_events == Some(0) {
-            return Ok(Vec::new());
-        }
-        let path = self.events_path()?;
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(io_path_err(stage, "open_read", &path, error)),
-        };
-        let mut reader = BufReader::new(file);
-        let mut line = String::new();
-        let mut events = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut total_bytes = 0usize;
-        let max_event_bytes = limit_budget.snapshot_max_bytes.saturating_mul(2).max(4096);
-        loop {
-            if max_events.is_some_and(|limit| events.len() >= limit) {
-                break;
-            }
-            line.clear();
-            let n = reader
-                .read_line(&mut line)
-                .map_err(|error| io_path_err(stage, "read_line", &path, error))?;
-            if n == 0 {
-                break;
-            }
-            total_bytes = total_bytes
-                .checked_add(n)
-                .ok_or_else(|| store_budget_error("embedded event log byte count overflow"))?;
-            if total_bytes > max_event_bytes {
-                return Err(store_budget_error(
-                    "embedded event log bytes exceed ceiling",
-                ));
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if events.len() >= limit_budget.event_log_max_items {
-                return Err(store_budget_error("embedded event count exceeds ceiling"));
-            }
-            let event: MemoryStoreEvent = bm_core::compact_runtime::json::from_str(trimmed)
-                .map_err(|error| Error::config(stage, error.to_string()))?;
-            enforce_event_key_budget(limit_budget, &event, stage)?;
-            if !seen.insert(event.event_id.clone()) {
-                return Err(Error::config_code(stage, "duplicate_embedded_event_id"));
-            }
-            events.push(event);
-        }
-        Ok(events)
-    }
-
-    fn apply_redo_records(
-        &self,
-        records: &[EmbeddedRedoRecord],
-        is_recovery: bool,
-        stage: &'static str,
-    ) -> Result<()> {
-        for rec in records {
-            match rec {
-                EmbeddedRedoRecord::PutJson {
-                    namespace,
-                    key,
-                    raw_json,
-                } => {
-                    self.write_json_raw_entry(namespace, key, Some(raw_json), is_recovery, stage)?;
-                }
-                EmbeddedRedoRecord::DeleteJson { namespace, key } => {
-                    self.write_json_raw_entry(namespace, key, None, is_recovery, stage)?;
-                }
-                EmbeddedRedoRecord::PutBlob {
-                    namespace,
-                    key,
-                    bytes,
-                } => {
-                    self.write_blob_entry(namespace, key, Some(bytes), is_recovery, stage)?;
-                }
-                EmbeddedRedoRecord::DeleteBlob { namespace, key } => {
-                    self.write_blob_entry(namespace, key, None, is_recovery, stage)?;
-                }
-                EmbeddedRedoRecord::AppendEvents {
-                    prefix_len,
-                    max_items,
-                    events,
-                } => {
-                    self.apply_events_append(*prefix_len, *max_items, events, is_recovery, stage)?;
-                }
-                EmbeddedRedoRecord::ReplaceEvents { events } => {
-                    let mut cnt = self
-                        .persisted_event_count
-                        .lock()
-                        .map_err(|_| Error::config(stage, "embedded event count mutex poisoned"))?;
-                    self.rewrite_events_file(events, stage)?;
-                    *cnt = events.len();
-                }
-            }
-        }
+        let snap_bytes = encode_compact_snapshot(json, events)?;
+        let stg = self.check_rel(SNAPSHOT_STAGING_FILE)?;
+        let dst = self.check_rel(SNAPSHOT_FILE)?;
+        let wal = self.check_rel(WAL_LOG_FILE)?;
+        self.io
+            .write_file_atomic(stg, dst, &snap_bytes, self.fsync)?;
+        self.io.remove_file_if_present(wal)?;
+        *self.wal_stats.lock().unwrap_or_else(|e| e.into_inner()) = (0, 0);
         Ok(())
     }
 
     pub(crate) fn commit_redo_wal(&self, wal: &EmbeddedRedoWal) -> Result<()> {
+        let frame = encode_wal_frame(wal)?;
         let _guard = self.root_gate.lock().map_err(|_| {
             Error::config_code("memory_write_transaction", "embedded_root_gate_poisoned")
         })?;
-        let staging_path = self.staging_wal_path()?;
-        let committed_path = self.committed_wal_path()?;
-        let encoded = wal.encode()?;
-        write_and_activate_atomic(
-            &staging_path,
-            &committed_path,
-            &encoded,
-            self.fsync,
-            "memory_write_transaction",
-        )?;
-        self.apply_redo_records(&wal.records, false, "memory_write_transaction")?;
-        remove_file_if_present(&committed_path, "memory_write_transaction")
+        for rec in &wal.records {
+            if let EmbeddedRedoRecord::PutBlob {
+                namespace,
+                key,
+                bytes,
+            } = rec
+            {
+                self.write_blob_entry_locked(
+                    namespace,
+                    key,
+                    Some(bytes),
+                    false,
+                    "memory_write_transaction",
+                )?;
+            }
+        }
+        let wal_rel = self.check_rel(WAL_LOG_FILE)?;
+        self.io.append_file_durable(wal_rel, &frame, self.fsync)?;
+        for rec in &wal.records {
+            if let EmbeddedRedoRecord::DeleteBlob { namespace, key } = rec {
+                self.write_blob_entry_locked(
+                    namespace,
+                    key,
+                    None,
+                    false,
+                    "memory_write_transaction",
+                )?;
+            }
+        }
+        let mut stats = self.wal_stats.lock().unwrap_or_else(|e| e.into_inner());
+        stats.0 = stats.0.saturating_add(1);
+        stats.1 = stats.1.saturating_add(frame.len());
+        Ok(())
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn checkpoint_if_needed(
+        &self,
+        json: &BTreeMap<(String, String), Box<[u8]>>,
+        events: &[MemoryStoreEvent],
+        force: bool,
+    ) -> Result<bool> {
+        let _guard = self
+            .root_gate
+            .lock()
+            .map_err(|_| Error::config("embedded_store_sync", "embedded root gate poisoned"))?;
+        let (frames, bytes) = *self.wal_stats.lock().unwrap_or_else(|e| e.into_inner());
+        let should = if force {
+            frames > 0 || bytes > 0
+        } else {
+            frames >= WAL_IDLE_CHECKPOINT_FRAMES || bytes >= WAL_IDLE_CHECKPOINT_BYTES
+        };
+        if !should {
+            return Ok(false);
+        }
+        self.write_snapshot_locked(json, events)?;
+        Ok(true)
+    }
+}
+
+impl EmbeddedFlashStore {
     #[cfg(feature = "nonproduction-replay-harness")]
     pub(crate) fn write_blob_direct(
         &self,
@@ -643,11 +360,22 @@ impl EmbeddedFlashStore {
         key: &str,
         value: Option<&[u8]>,
     ) -> Result<()> {
-        let _guard = self
-            .root_gate
-            .lock()
-            .map_err(|_| Error::config("embedded_store_sync", "embedded root gate poisoned"))?;
-        self.write_blob_entry(namespace, key, value, false, "embedded_store_sync")
+        let record = match value {
+            Some(bytes) => EmbeddedRedoRecord::PutBlob {
+                namespace: namespace.to_owned(),
+                key: key.to_owned(),
+                bytes: bytes.to_vec(),
+            },
+            None => EmbeddedRedoRecord::DeleteBlob {
+                namespace: namespace.to_owned(),
+                key: key.to_owned(),
+            },
+        };
+        let wal = EmbeddedRedoWal {
+            transaction_id: format!("direct-blob:{namespace}:{key}"),
+            records: vec![record],
+        };
+        self.commit_redo_wal(&wal)
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -657,24 +385,32 @@ impl EmbeddedFlashStore {
         key: &str,
         raw_json: Option<&[u8]>,
     ) -> Result<()> {
-        let _guard = self
-            .root_gate
-            .lock()
-            .map_err(|_| Error::config("embedded_store_sync", "embedded root gate poisoned"))?;
-        self.write_json_raw_entry(namespace, key, raw_json, false, "embedded_store_sync")
+        let record = match raw_json {
+            Some(raw) => EmbeddedRedoRecord::PutJson {
+                namespace: namespace.to_owned(),
+                key: key.to_owned(),
+                raw_json: raw.to_vec(),
+            },
+            None => EmbeddedRedoRecord::DeleteJson {
+                namespace: namespace.to_owned(),
+                key: key.to_owned(),
+            },
+        };
+        let wal = EmbeddedRedoWal {
+            transaction_id: format!("direct-json:{namespace}:{key}"),
+            records: vec![record],
+        };
+        self.commit_redo_wal(&wal)
     }
 
     pub(crate) fn rewrite_events_durable(&self, events: &[MemoryStoreEvent]) -> Result<()> {
-        let _guard = self
-            .root_gate
-            .lock()
-            .map_err(|_| Error::config("embedded_store_sync", "embedded root gate poisoned"))?;
-        let mut persisted_count = self.persisted_event_count.lock().map_err(|_| {
-            Error::config("embedded_store_sync", "embedded event count mutex poisoned")
-        })?;
-        self.rewrite_events_file(events, "embedded_store_sync")?;
-        *persisted_count = events.len();
-        Ok(())
+        let wal = EmbeddedRedoWal {
+            transaction_id: format!("rewrite-events:{}", events.len()),
+            records: vec![EmbeddedRedoRecord::ReplaceEvents {
+                events: events.to_vec(),
+            }],
+        };
+        self.commit_redo_wal(&wal)
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -688,47 +424,16 @@ impl EmbeddedFlashStore {
             .root_gate
             .lock()
             .map_err(|_| Error::config("embedded_store_sync", "embedded root gate poisoned"))?;
-        let mut persisted_count = self.persisted_event_count.lock().map_err(|_| {
-            Error::config("embedded_store_sync", "embedded event count mutex poisoned")
-        })?;
-        clear_lane_dir(&self.root.join(JSON_LANE_DIR), "embedded_store_sync")?;
-        clear_lane_dir(&self.root.join(BLOB_LANE_DIR), "embedded_store_sync")?;
-        for ((ns, key), raw_val) in json {
-            self.write_json_raw_entry(ns, key, Some(raw_val), false, "embedded_store_sync")?;
+        for name in self.io.list_files_optional(BLOB_LANE_DIR)? {
+            let rel = format!("{BLOB_LANE_DIR}/{name}");
+            self.io.remove_file_if_present(&rel)?;
         }
         for ((ns, key), val) in retained_blobs {
-            self.write_blob_entry(ns, key, Some(val), false, "embedded_store_sync")?;
+            self.write_blob_entry_locked(ns, key, Some(val), false, "embedded_store_sync")?;
         }
-        self.rewrite_events_file(events, "embedded_store_sync")?;
-        *persisted_count = events.len();
-        Ok(())
+        self.write_snapshot_locked(json, events)
     }
-}
 
-#[cfg(feature = "nonproduction-replay-harness")]
-fn clear_lane_dir(dir: &Path, stage: &'static str) -> Result<()> {
-    let Some(entries) = read_vfs_dir_optional(dir, stage)? else {
-        return Ok(());
-    };
-    for entry in entries {
-        let entry = entry.map_err(|error| io_path_err(stage, "read_dir_entry", dir, error))?;
-        remove_file_if_present(&entry.path(), stage)?;
-    }
-    Ok(())
-}
-
-fn dir_has_any_entry(dir: &Path, stage: &'static str) -> Result<bool> {
-    let Some(mut entries) = read_vfs_dir_optional(dir, stage)? else {
-        return Ok(false);
-    };
-    match entries.next() {
-        Some(Ok(_)) => Ok(true),
-        Some(Err(error)) => Err(io_path_err(stage, "read_dir_entry", dir, error)),
-        None => Ok(false),
-    }
-}
-
-impl EmbeddedFlashStore {
     pub(crate) fn open(
         config: &StoreBackendConfig,
         capacity: StoreCapacityBudget,
@@ -745,14 +450,15 @@ impl EmbeddedFlashStore {
             .as_deref()
             .ok_or_else(|| Error::config("embedded_store_open", "embedded store root required"))?;
         let root = normalize_vfs_path(raw_root);
-        ensure_vfs_dir(&root, "embedded_store_open")?;
+        let io = config.resolve_embedded_storage_io(&root);
+        io.ensure_dir("")?;
         let root_gate = acquire_root_gate(&root)?;
         let gate_ref = Arc::clone(&root_gate);
         let recovery_ceiling = profile_recovery_ceiling(config.profile, capacity);
         let store = Self {
-            root,
+            io,
             root_gate,
-            persisted_event_count: Mutex::new(0),
+            wal_stats: Mutex::new((0, 0)),
             fsync: config.fsync,
             capacity,
             recovery_ceiling,
@@ -761,14 +467,13 @@ impl EmbeddedFlashStore {
         let _guard = gate_ref
             .lock()
             .map_err(|_| Error::config("embedded_store_open", "embedded root gate poisoned"))?;
-        remove_file_if_present(&store.manifest_staging_path()?, "embedded_store_open")?;
-        remove_file_if_present(&store.events_staging_path()?, "embedded_store_open")?;
+        let mf_stg = store.check_rel(MANIFEST_STAGING_FILE)?;
+        let mf_rel = store.check_rel(MANIFEST_FILE)?;
+        store.io.remove_file_if_present(mf_stg)?;
 
         let existing_manifest = store.read_existing_manifest(config)?;
         if existing_manifest.is_none() {
             store.ensure_empty_without_manifest()?;
-            ensure_vfs_dir(&store.rel_path(JSON_LANE_DIR)?, "embedded_store_open")?;
-            ensure_vfs_dir(&store.rel_path(BLOB_LANE_DIR)?, "embedded_store_open")?;
             let manifest = StoreSchemaManifest::new(config.backend, config.profile, now_secs);
             if let Some(preflight) = open_preflight {
                 let empty =
@@ -777,13 +482,9 @@ impl EmbeddedFlashStore {
             }
             let bytes = bm_core::compact_runtime::json::to_vec(&manifest)
                 .map_err(|e| Error::config("embedded_store_manifest", e.to_string()))?;
-            write_and_activate_atomic(
-                &store.manifest_staging_path()?,
-                &store.manifest_path()?,
-                &bytes,
-                store.fsync,
-                "embedded_store_manifest",
-            )?;
+            store
+                .io
+                .write_file_atomic(mf_stg, mf_rel, &bytes, store.fsync)?;
             let loaded = EmbeddedFlashLoadedState {
                 json: BTreeMap::new(),
                 blob_lengths: BTreeMap::new(),
@@ -794,33 +495,22 @@ impl EmbeddedFlashStore {
         }
 
         let mut manifest = existing_manifest.expect("checked Some");
-        ensure_vfs_dir(&store.rel_path(JSON_LANE_DIR)?, "embedded_store_open")?;
-        ensure_vfs_dir(&store.rel_path(BLOB_LANE_DIR)?, "embedded_store_open")?;
         let (loaded, repair) = store.recover_and_load(&manifest, open_preflight)?;
-        *store
-            .persisted_event_count
-            .lock()
-            .map_err(|_| Error::config("embedded_store_open", "embedded event count poisoned"))? =
-            loaded.events.len();
         manifest.last_opened_at_unix_secs = now_secs;
         let manifest_bytes = bm_core::compact_runtime::json::to_vec(&manifest)
             .map_err(|e| Error::config("embedded_store_manifest", e.to_string()))?;
-        write_and_activate_atomic(
-            &store.manifest_staging_path()?,
-            &store.manifest_path()?,
-            &manifest_bytes,
-            store.fsync,
-            "embedded_store_manifest",
-        )?;
+        store
+            .io
+            .write_file_atomic(mf_stg, mf_rel, &manifest_bytes, store.fsync)?;
         Ok((store, loaded, repair, manifest))
     }
 
     fn ensure_empty_without_manifest(&self) -> Result<()> {
-        let has_files = self.staging_wal_path()?.exists()
-            || self.committed_wal_path()?.exists()
-            || self.events_path()?.exists()
-            || dir_has_any_entry(&self.root.join(JSON_LANE_DIR), "embedded_store_manifest")?
-            || dir_has_any_entry(&self.root.join(BLOB_LANE_DIR), "embedded_store_manifest")?;
+        let snap_rel = self.check_rel(SNAPSHOT_FILE)?;
+        let wal_rel = self.check_rel(WAL_LOG_FILE)?;
+        let has_files = self.io.file_exists(snap_rel)?
+            || self.io.file_exists(wal_rel)?
+            || !self.io.list_files_optional(BLOB_LANE_DIR)?.is_empty();
         if has_files {
             return Err(Error::config(
                 "embedded_store_manifest",
@@ -829,19 +519,20 @@ impl EmbeddedFlashStore {
         }
         Ok(())
     }
+}
 
+impl EmbeddedFlashStore {
     fn read_existing_manifest(
         &self,
         config: &StoreBackendConfig,
     ) -> Result<Option<StoreSchemaManifest>> {
+        let mf_rel = self.check_rel(MANIFEST_FILE)?;
         let max_bytes = self
             .capacity
             .snapshot_max_bytes
             .min(self.capacity.import_max_bytes)
             .max(4096);
-        let Some(bytes) =
-            read_file_bounded(&self.manifest_path()?, max_bytes, "embedded_store_manifest")?
-        else {
+        let Some(bytes) = self.io.read_file_optional(mf_rel, max_bytes)? else {
             return Ok(None);
         };
         let identity: Value = bm_core::compact_runtime::json::from_slice(&bytes)
@@ -871,121 +562,118 @@ impl EmbeddedFlashStore {
         manifest: &StoreSchemaManifest,
         open_preflight: Option<&StoreOpenPreflight>,
     ) -> Result<(EmbeddedFlashLoadedState, StoreRepairReport)> {
-        let staging_path = self.staging_wal_path()?;
-        let committed_path = self.committed_wal_path()?;
-        let had_staging = staging_path.exists();
-        if had_staging {
-            remove_file_if_present(&staging_path, "embedded_store_transaction_recovery")?;
-        }
-
-        let max_wal = self
-            .recovery_ceiling
-            .import_max_bytes
-            .saturating_add(self.recovery_ceiling.blob_max_bytes.saturating_mul(2))
-            .max(32 * 1024);
-        let mut findings = Vec::new();
-        if let Some(raw_wal) = read_file_bounded(&committed_path, max_wal, WAL_REPAIR_STAGE)? {
-            let wal = EmbeddedRedoWal::decode(&raw_wal)?;
-            self.apply_redo_records(&wal.records, true, "embedded_store_transaction_recovery")?;
-            remove_file_if_present(&committed_path, "embedded_store_transaction_recovery")?;
-            findings.push("replayed_committed_redo_wal".to_string());
-        } else if had_staging {
-            findings.push("discarded_incomplete_staging_wal".to_string());
-        }
-
-        let loaded = self.load_disk_state(manifest, open_preflight, &mut findings)?;
-        let report = if findings.is_empty() {
-            StoreRepairReport::clean()
-        } else {
-            StoreRepairReport {
-                checked: true,
-                repaired: true,
-                findings,
-            }
-        };
-        Ok((loaded, report))
-    }
-
-    fn load_disk_state(
-        &self,
-        manifest: &StoreSchemaManifest,
-        open_preflight: Option<&StoreOpenPreflight>,
-        findings: &mut Vec<String>,
-    ) -> Result<EmbeddedFlashLoadedState> {
         let stage = "embedded_store_open_preflight";
         let cap = self.recovery_ceiling;
-        let mut json = BTreeMap::new();
-        let mut preflight_docs = Vec::new();
-        let max_json_file = cap
-            .snapshot_max_bytes
-            .saturating_add(cap.logical_namespace_max_bytes)
-            .saturating_add(cap.logical_key_max_bytes)
-            .saturating_add(256);
+        let snap_stg = self.check_rel(SNAPSHOT_STAGING_FILE)?;
+        let snap_rel = self.check_rel(SNAPSHOT_FILE)?;
+        let wal_rel = self.check_rel(WAL_LOG_FILE)?;
+        let mut findings = Vec::new();
 
-        let json_lane_dir = self.rel_path(JSON_LANE_DIR)?;
-        if let Some(entries) = read_vfs_dir_optional(&json_lane_dir, stage)? {
-            for entry in entries {
-                let entry =
-                    entry.map_err(|e| io_path_err(stage, "read_dir_entry", &json_lane_dir, e))?;
-                let path = entry.path();
-                let Some(bytes) = read_file_bounded(&path, max_json_file, stage)? else {
-                    continue;
-                };
-                let env: EmbeddedJsonEnvelope = bm_core::compact_runtime::json::from_slice(&bytes)
-                    .map_err(|e| Error::config(stage, e.to_string()))?;
-                if self.json_path(&env.n, &env.k)? != path {
-                    return Err(Error::config_code(stage, "embedded_json_digest_mismatch"));
+        if self.io.file_exists(snap_stg)? {
+            self.io.remove_file_if_present(snap_stg)?;
+            findings.push("discarded_incomplete_staging_snapshot".to_string());
+        }
+
+        let max_snap = cap.snapshot_max_bytes.saturating_mul(4).max(128 * 1024);
+        let (mut json, mut events) =
+            if let Some(snap_bytes) = self.io.read_file_optional(snap_rel, max_snap)? {
+                decode_compact_snapshot(&snap_bytes, WAL_REPAIR_STAGE)?
+            } else {
+                (BTreeMap::new(), Vec::new())
+            };
+
+        let max_wal = cap
+            .import_max_bytes
+            .saturating_add(cap.blob_max_bytes.saturating_mul(2))
+            .max(128 * 1024);
+        if let Some(raw_wal) = self.io.read_file_optional(wal_rel, max_wal)? {
+            let replay = decode_wal_stream(&raw_wal)?;
+            for frame in &replay.frames {
+                apply_redo_to_ram(&mut json, &mut events, &frame.records);
+                for rec in &frame.records {
+                    match rec {
+                        EmbeddedRedoRecord::PutBlob {
+                            namespace,
+                            key,
+                            bytes,
+                        } => {
+                            self.write_blob_entry_locked(
+                                namespace,
+                                key,
+                                Some(bytes),
+                                true,
+                                "embedded_store_transaction_recovery",
+                            )?;
+                        }
+                        EmbeddedRedoRecord::DeleteBlob { namespace, key } => {
+                            self.write_blob_entry_locked(
+                                namespace,
+                                key,
+                                None,
+                                true,
+                                "embedded_store_transaction_recovery",
+                            )?;
+                        }
+                        _ => {}
+                    }
                 }
-                enforce_logical_key_budget(cap, &env.n, &env.k, stage)?;
-                admit_store_json_document(&env.n, &env.k, &env.v, stage)?;
-                let compact = bm_core::compact_runtime::json::value_to_vec(&env.v)
-                    .map_err(|e| Error::config(stage, e.to_string()))?
-                    .into_boxed_slice();
-                if open_preflight.is_some() {
-                    preflight_docs.push(StoreSnapshotJsonDoc {
-                        namespace: env.n.clone(),
-                        key: env.k.clone(),
-                        value: env.v,
-                    });
-                }
-                json.insert((env.n, env.k), compact);
+            }
+            if replay.truncated_tail {
+                findings.push("truncated_incomplete_wal_tail".to_string());
+                self.write_snapshot_locked(&json, &events)?;
+            } else {
+                *self.wal_stats.lock().unwrap_or_else(|e| e.into_inner()) =
+                    (replay.frames.len(), replay.valid_bytes);
+            }
+        }
+
+        let mut preflight_docs = Vec::new();
+        for ((ns, key), raw_val) in &json {
+            enforce_logical_key_budget(cap, ns, key, stage)?;
+            let val: Value = bm_core::compact_runtime::json::value_from_slice(raw_val)
+                .map_err(|e| Error::config(stage, e.to_string()))?;
+            admit_store_json_document(ns, key, &val, stage)?;
+            if open_preflight.is_some() {
+                preflight_docs.push(StoreSnapshotJsonDoc {
+                    namespace: ns.clone(),
+                    key: key.clone(),
+                    value: val,
+                });
             }
         }
 
         let mut blob_lengths = BTreeMap::new();
-        let max_hdr = cap
-            .logical_namespace_max_bytes
-            .saturating_add(cap.logical_key_max_bytes)
-            .saturating_add(64);
-        let blob_lane_dir = self.rel_path(BLOB_LANE_DIR)?;
-        if let Some(entries) = read_vfs_dir_optional(&blob_lane_dir, stage)? {
-            for entry in entries {
-                let entry =
-                    entry.map_err(|e| io_path_err(stage, "read_dir_entry", &blob_lane_dir, e))?;
-                let path = entry.path();
-                let Some((ns, key, val_len)) =
-                    read_blob_header_only(&path, max_hdr, cap.blob_max_bytes, stage)?
-                else {
-                    continue;
-                };
-                if self.blob_path(&ns, &key)? != path {
-                    return Err(Error::config_code(stage, "embedded_blob_digest_mismatch"));
-                }
-                enforce_logical_key_budget(cap, &ns, &key, stage)?;
-                if !matches!(
-                    classify_store_blob_address(&ns, &key, None)?,
-                    StoreAddressAdmission::Active(_)
-                ) {
-                    return Err(Error::config_code(
-                        stage,
-                        "unsupported_embedded_blob_address",
-                    ));
-                }
-                blob_lengths.insert((ns, key), val_len);
+        let mut preflight_blobs = Vec::new();
+        let max_blob = self.max_blob_record_bytes(cap);
+        for name in self.io.list_files_optional(BLOB_LANE_DIR)? {
+            let rel = format!("{BLOB_LANE_DIR}/{name}");
+            let Some(raw) = self.io.read_file_optional(&rel, max_blob)? else {
+                continue;
+            };
+            let (ns, key, val) = decode_blob_envelope(&raw, stage)?;
+            if self.blob_rel(&ns, &key)? != rel {
+                return Err(Error::config_code(stage, "embedded_blob_digest_mismatch"));
+            }
+            enforce_logical_key_budget(cap, &ns, &key, stage)?;
+            if !matches!(
+                classify_store_blob_address(&ns, &key, None)?,
+                StoreAddressAdmission::Active(_)
+            ) {
+                return Err(Error::config_code(
+                    stage,
+                    "unsupported_embedded_blob_address",
+                ));
+            }
+            blob_lengths.insert((ns.clone(), key.clone()), val.len());
+            if open_preflight.is_some() {
+                preflight_blobs.push(StoreSnapshotBlob {
+                    namespace: ns,
+                    key,
+                    value: val,
+                });
             }
         }
 
-        let mut events = self.read_events_file(None, cap, stage)?;
         if let Some(preflight) = open_preflight {
             let target_max_events = self.capacity.event_log_max_items.max(1);
             if events.len() >= target_max_events {
@@ -1002,21 +690,11 @@ impl EmbeddedFlashStore {
                     }
                 }
                 if trimmed {
-                    self.rewrite_events_file(&events, stage)?;
+                    self.write_snapshot_locked(&json, &events)?;
                     findings.push("compacted_lifecycle_events_for_open".to_string());
                 }
             }
             let admit_cap = max_capacity(preflight.capacity(), cap);
-            let mut preflight_blobs = Vec::new();
-            for (ns, key) in blob_lengths.keys() {
-                if let Some(val) = self.read_blob_entry_locked(ns, key, stage)? {
-                    preflight_blobs.push(StoreSnapshotBlob {
-                        namespace: ns.clone(),
-                        key: key.clone(),
-                        value: val,
-                    });
-                }
-            }
             let snapshot = StoreSnapshot::new(
                 manifest.clone(),
                 preflight_docs,
@@ -1028,16 +706,28 @@ impl EmbeddedFlashStore {
 
         let mut event_ids = BTreeSet::new();
         for event in &events {
+            enforce_event_key_budget(cap, event, stage)?;
             if !event_ids.insert(event.event_id.clone()) {
                 return Err(Error::config_code(stage, "duplicate_embedded_event_id"));
             }
         }
-
-        Ok(EmbeddedFlashLoadedState {
-            json,
-            blob_lengths,
-            events,
-            event_ids,
-        })
+        let report = if findings.is_empty() {
+            StoreRepairReport::clean()
+        } else {
+            StoreRepairReport {
+                checked: true,
+                repaired: true,
+                findings,
+            }
+        };
+        Ok((
+            EmbeddedFlashLoadedState {
+                json,
+                blob_lengths,
+                events,
+                event_ids,
+            },
+            report,
+        ))
     }
 }

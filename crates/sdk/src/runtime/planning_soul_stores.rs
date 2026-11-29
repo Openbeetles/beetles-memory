@@ -933,6 +933,7 @@ pub(super) struct ProjectionContextInput<'a> {
     pub(super) user_local_time: Option<&'a crate::UserLocalTimeContext>,
     pub(super) subject_soul_selector: Option<&'a SubjectSoulReadSelectorV1>,
     pub(super) subject_soul_read: Option<&'a SubjectSoulVerifiedStoreRead>,
+    pub(super) brief_episodic_pulses: Option<usize>,
 }
 
 pub(super) struct PostTurnSelfRuntimePlan {

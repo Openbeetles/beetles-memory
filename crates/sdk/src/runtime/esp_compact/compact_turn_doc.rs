@@ -215,7 +215,27 @@ pub(super) fn put_turn_record_serialized(
     CompactEspStore::put_json_serialized(NS_TX_TURN, key, &view)
 }
 
+#[derive(Deserialize)]
+struct CompactTurnStateOnly {
+    lifecycle_state: TranscriptLifecycleState,
+}
+
+#[derive(Deserialize)]
+struct CompactTurnLifecycleProbe {
+    head: CompactTurnStateOnly,
+}
+
 impl MemoryRuntime {
+    #[inline(never)]
+    pub(super) fn is_stored_turn_active(&self, key: &str) -> bool {
+        self.config
+            .store
+            .get_json::<CompactTurnLifecycleProbe>(NS_TX_TURN, key)
+            .ok()
+            .flatten()
+            .is_some_and(|probe| probe.head.lifecycle_state == TranscriptLifecycleState::Active)
+    }
+
     #[inline(never)]
     pub(super) fn load_stored_turn_boxed(
         &self,
@@ -236,13 +256,16 @@ impl MemoryRuntime {
         &self,
         prefix: &str,
         limit: usize,
-    ) -> Result<Vec<(String, TranscriptTurnRecord)>> {
+    ) -> Result<Vec<(String, Box<TranscriptTurnRecord>)>> {
         let raws = self.config.store.list_raw_prefix(NS_TX_TURN, prefix, limit);
         let mut out = Vec::with_capacity(raws.len());
         for (k, raw) in raws {
-            let stored = bm_core::compact_runtime::json::from_slice::<CompactStoredTurnV1>(&raw)
-                .map_err(|e| bm_core::Error::config("compact_esp_store_decode", e.to_string()))?;
-            out.push((k, *into_turn_record_boxed(stored)));
+            let stored =
+                bm_core::compact_runtime::json::from_slice::<Box<CompactStoredTurnV1>>(&raw)
+                    .map_err(|e| {
+                        bm_core::Error::config("compact_esp_store_decode", e.to_string())
+                    })?;
+            out.push((k, into_turn_record_boxed(*stored)));
         }
         Ok(out)
     }

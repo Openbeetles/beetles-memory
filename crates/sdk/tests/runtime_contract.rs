@@ -294,15 +294,15 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
         AgentSkillDirConfig, AuthorizedGovernanceEnvelope, CanonicalTurnDelta, ConversationScope,
         GovernanceEgressAuthority, GovernanceExecutionOperation, GovernanceExecutionPort,
         GovernanceExecutionPortFailure, ImmutableGovernanceExecutionBinding, IngressKind,
-        LlmClient, LlmHttpClient, LlmResponse, MemoryGovernanceBindingInstallRequest,
-        MemoryLearningCycleOutcome, MemoryLearningCycleRequest, MemoryLearningEngine,
-        MemoryProjectionRequest, MemoryStoreHandle, MemoryTurnDeliveryStatus,
-        MemoryTurnFinalizeRequest, MemoryTurnProtocol, MemoryTurnSource, Message,
-        PostTurnGovernanceProviderProtocolV1, PostTurnLearningInputV3, PressureLevel,
-        ProceduralProjectionBindingV1, RuntimeLifecycleModeInput, RuntimeResourceObservation,
-        RuntimeResourceProbe, StopReason, SubjectSoulFoundingCharterSeedV1,
-        SubjectSoulProvisionIntentV1, ToolChoicePolicy, ToolSpec, TranscriptAssistantMessage,
-        TranscriptInputMessage,
+        LlmClient, LlmHttpClient, LlmResponse, MemoryBriefProjectionRequest,
+        MemoryGovernanceBindingInstallRequest, MemoryLearningCycleOutcome,
+        MemoryLearningCycleRequest, MemoryLearningEngine, MemoryProjectionRequest,
+        MemoryStoreHandle, MemoryTurnDeliveryStatus, MemoryTurnFinalizeRequest, MemoryTurnProtocol,
+        MemoryTurnSource, Message, PostTurnGovernanceProviderProtocolV1, PostTurnLearningInputV3,
+        PressureLevel, ProceduralProjectionBindingV1, RuntimeLifecycleModeInput,
+        RuntimeResourceObservation, RuntimeResourceProbe, StopReason,
+        SubjectSoulFoundingCharterSeedV1, SubjectSoulProvisionIntentV1, ToolChoicePolicy, ToolSpec,
+        TranscriptAssistantMessage, TranscriptInputMessage,
     };
 
     struct EspProbe;
@@ -330,7 +330,9 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
         }
     }
 
-    struct PlaneAwareEspLlm;
+    struct PlaneAwareEspLlm {
+        calls: std::sync::atomic::AtomicUsize,
+    }
     impl LlmClient for PlaneAwareEspLlm {
         fn chat(
             &self,
@@ -340,7 +342,10 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
             _tools: Option<&[ToolSpec]>,
             _tool_choice: ToolChoicePolicy,
         ) -> bm_sdk::Result<LlmResponse> {
-            let content = if system.contains("persona interpretation") {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let content = if system.contains("consolidated post-turn pulse runtime") {
+                r#"{"long_term":[{"topic":"ble","content":"BLE peripheral bonded"}],"soul_pulse":{"inner_mood":"steady","outer_voice_tone":"concise"},"private_garden":{"path":"notes/ble.md","content":"kept calm during scan"}}"#.to_string()
+            } else if system.contains("persona interpretation") {
                 r#"{"decision":"no_change"}"#.to_string()
             } else if system.contains("private garden") {
                 "null".to_string()
@@ -460,6 +465,18 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
             tool_registry_refs: Vec::new(),
         })
         .unwrap();
+    let sys_block = projected.provider_payload().system_memory_block();
+    for legacy_hdr in [
+        "## Governed Memory",
+        "## Mounted Skill",
+        "## Learned Procedure",
+        "## Session Summary",
+    ] {
+        assert!(
+            !sys_block.contains(legacy_hdr),
+            "ESP ISP projection must not emit bureaucratic header {legacy_hdr}"
+        );
+    }
     let receipt = projected
         .report()
         .selection_receipt()
@@ -514,7 +531,9 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
 
     let engine = MemoryLearningEngine::attach(Arc::clone(&runtime)).unwrap();
     let mut http = StaticHttpClient;
-    let llm = PlaneAwareEspLlm;
+    let llm = PlaneAwareEspLlm {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
     let mut port = LocalLearningPort {
         http: &mut http,
         llm: &llm,
@@ -533,6 +552,11 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
             "expected semantic post-turn learning completion on EspEmbeddedSdk, got {outcome:?}"
         );
     };
+    assert_eq!(
+        llm.calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "EspEmbeddedSdk consolidated pulse must execute in a single LLM round-trip"
+    );
     assert_ne!(
         completed.private_garden_self_work.skipped_reason.as_deref(),
         Some("soul_source_not_current"),
@@ -542,6 +566,30 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
         completed.private_garden_self_work.attempted,
         "PrivateGarden governance must actually attempt execution when Soul source is admitted"
     );
+
+    let brief = runtime
+        .project_brief(MemoryBriefProjectionRequest {
+            binding: ProceduralProjectionBindingV1::Turn {
+                turn_id: "esp-turn-2".to_string(),
+            },
+            temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+            user_query: "BLE peripheral status".to_string(),
+            system_max_len: 1024,
+            max_episodic_pulses: 4,
+            max_factual_items: 2,
+            include_procedural_hints: false,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    assert!(brief.provider_payload().recent_messages().is_empty());
+    assert!(brief.report().selection_receipt().is_some());
+    assert!(brief
+        .provider_payload()
+        .system_memory_block()
+        .contains("BLE peripheral bonded"));
 
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -784,9 +832,9 @@ fn esp_persistent_store_handles_spiffs_compat_dir_pruning_and_reports_io_paths()
     // 1. First open on empty `/storage/bm` must not unlink-prune `/storage/bm` or fail manifest write.
     let store = MemoryStoreHandle::open(cfg.clone()).unwrap();
     assert!(bm_root.join("mf.j").exists());
-    // Simulate `CONFIG_LITTLEFS_SPIFFS_COMPAT=y` removing empty `j/` subdirectory before first JSON write.
-    let _ = std::fs::remove_dir_all(bm_root.join("j"));
-    assert!(!bm_root.join("j").exists());
+    // Simulate `CONFIG_LITTLEFS_SPIFFS_COMPAT=y` removing empty `b/` blob subdirectory.
+    let _ = std::fs::remove_dir_all(bm_root.join("b"));
+    assert!(!bm_root.join("b").exists());
 
     let runtime = MemoryRuntime::builder()
         .identity(MemoryIdentity::new("esp-vfs-agent", "owner-vfs").unwrap())
@@ -826,7 +874,8 @@ fn esp_persistent_store_handles_spiffs_compat_dir_pruning_and_reports_io_paths()
             },
         })
         .unwrap();
-    assert!(bm_root.join("j").is_dir());
+    assert!(bm_root.join("wal.log").is_file());
+    assert!(!bm_root.join("j").exists());
     drop(runtime);
 
     // 2. Reopen and verify persisted entry survives; also verify empty-lane reopen succeeds.

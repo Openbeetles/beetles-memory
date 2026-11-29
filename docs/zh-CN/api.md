@@ -2,9 +2,9 @@
 
 SDK API 是主要入口。宿主项目应通过 `bm-sdk` 进入，或通过 `bm-entry` 加协议 adapter 进入；不应自行实现记忆 schema、store envelope、replay 格式或 adapter dispatch 规则。
 
-## 0.15.2 SDK 后台治理与嵌入式合同
+## 0.16.0 SDK 连续体、批量提交、协作让权与嵌入式存储合同
 
-`bm-sdk` 0.15.2 保持官方有界重试 owner，并支持 `PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes` 验签归档字节编解码。响应正文读取失败、完整模型响应格式错误进入重试；可信输入和配置合同错误仍立即终止。`PostTurnGovernanceJob` 与 `DeferredGovernanceJobSummary` 暴露固定的 `PostTurnGovernanceFailureStage`、`PostTurnGovernanceFailureCode`（含 `AnthropicContentMissing`），不带原始响应。当前 Store 拒绝读取 v0.14.0 写入的数据，也不自动迁移。详见[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
+`bm-sdk` 0.16.0 将持久化升级至 Store v21（拒绝读取旧代次数据，无自动迁移），新增可注入 `EmbeddedStorageIo`（`StoreBackendConfig::with_embedded_storage_io`）与追加式 `wal.log`、跨会话受关系门禁约束的 `SubjectWorkingContinuityV1`、平级 `MemoryRuntime::finalize_turn_batch` 与 `MemoryRuntime::project_brief` 入口，以及后台治理协作让权（`GovernanceExecutionPortFailure::Yielded`、`MemoryLearningCycleOutcome::Yielded` 与 `MemoryLearningEngine::attach_subject_wide`）。同时完整保留 0.15.2 的有界重试 owner、`PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`。详见[0.16.0 源码说明](release-notes-0.16.0.md)、[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
 
 ## 0.14.0 macOS SDK 视觉感知
 
