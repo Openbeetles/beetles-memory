@@ -1,6 +1,57 @@
 use crate::EntryGovernanceModelAuthMode;
 use crate::{EntryGovernanceModelProbePlan, EntryGovernanceModelProtocol};
 
+pub(crate) const ANTHROPIC_VERSION_HEADER: (&str, &str) = ("anthropic-version", "2023-06-01");
+
+enum GovernanceAuthHeaderValue<'a> {
+    Borrowed(&'a str),
+    Owned(Vec<u8>),
+}
+
+impl Drop for GovernanceAuthHeaderValue<'_> {
+    fn drop(&mut self) {
+        if let Self::Owned(bytes) = self {
+            bytes.fill(0);
+        }
+    }
+}
+
+pub(crate) struct GovernanceAuthHeader<'a> {
+    name: &'static str,
+    value: GovernanceAuthHeaderValue<'a>,
+}
+
+impl<'a> GovernanceAuthHeader<'a> {
+    pub(crate) fn for_protocol(protocol: EntryGovernanceModelProtocol, secret: &'a str) -> Self {
+        match protocol {
+            EntryGovernanceModelProtocol::AnthropicMessages => Self {
+                name: "x-api-key",
+                value: GovernanceAuthHeaderValue::Borrowed(secret),
+            },
+            EntryGovernanceModelProtocol::OpenAiCompatible
+            | EntryGovernanceModelProtocol::OllamaNative => {
+                let mut value = Vec::with_capacity("Bearer ".len() + secret.len());
+                value.extend_from_slice(b"Bearer ");
+                value.extend_from_slice(secret.as_bytes());
+                Self {
+                    name: "authorization",
+                    value: GovernanceAuthHeaderValue::Owned(value),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn as_header(&self) -> (&'static str, &str) {
+        let value = match &self.value {
+            GovernanceAuthHeaderValue::Borrowed(secret) => secret,
+            GovernanceAuthHeaderValue::Owned(bytes) => {
+                std::str::from_utf8(bytes).expect("bearer header built from UTF-8 secret")
+            }
+        };
+        (self.name, value)
+    }
+}
+
 pub trait GovernanceModelConnectionProbe: Send + Sync {
     fn probe(
         &self,
@@ -48,16 +99,15 @@ impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
             }
             EntryGovernanceModelAuthMode::LocalUnauthenticated => None,
         };
-        let bearer;
+        let auth_header = token
+            .as_deref()
+            .map(|token| GovernanceAuthHeader::for_protocol(plan.protocol, token));
         let mut headers = vec![("content-type", "application/json")];
         if plan.protocol == EntryGovernanceModelProtocol::AnthropicMessages {
-            headers.push(("anthropic-version", "2023-06-01"));
-            if let Some(token) = token.as_deref() {
-                headers.push(("x-api-key", token));
-            }
-        } else if let Some(token) = token.as_deref() {
-            bearer = format!("Bearer {token}");
-            headers.push(("authorization", bearer.as_str()));
+            headers.push(ANTHROPIC_VERSION_HEADER);
+        }
+        if let Some(auth_header) = auth_header.as_ref() {
+            headers.push(auth_header.as_header());
         }
         let (status, response) =
             bm_sdk::LlmHttpClient::do_post(&mut http, &plan.url, &headers, &plan.body)?;
@@ -343,27 +393,26 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
                 )
             }
         };
-        let token;
-        let bearer;
+        let token = match &self.binding.auth_mode {
+            EntryGovernanceModelAuthMode::CredentialEnv { credential_env } => {
+                Some(std::env::var(credential_env).map_err(|_| {
+                    bm_sdk::Error::config(
+                        "governance_model_credential",
+                        "credential environment variable is unset",
+                    )
+                })?)
+            }
+            EntryGovernanceModelAuthMode::LocalUnauthenticated => None,
+        };
+        let auth_header = token
+            .as_deref()
+            .map(|token| GovernanceAuthHeader::for_protocol(self.binding.protocol, token));
         let mut headers = vec![("content-type", "application/json")];
         if self.binding.protocol == EntryGovernanceModelProtocol::AnthropicMessages {
-            headers.push(("anthropic-version", "2023-06-01"));
+            headers.push(ANTHROPIC_VERSION_HEADER);
         }
-        if let EntryGovernanceModelAuthMode::CredentialEnv { credential_env } =
-            &self.binding.auth_mode
-        {
-            token = std::env::var(credential_env).map_err(|_| {
-                bm_sdk::Error::config(
-                    "governance_model_credential",
-                    "credential environment variable is unset",
-                )
-            })?;
-            if self.binding.protocol == EntryGovernanceModelProtocol::AnthropicMessages {
-                headers.push(("x-api-key", token.as_str()));
-            } else {
-                bearer = format!("Bearer {token}");
-                headers.push(("authorization", bearer.as_str()));
-            }
+        if let Some(auth_header) = auth_header.as_ref() {
+            headers.push(auth_header.as_header());
         }
         let body = serde_json::to_vec(&body).map_err(|error| {
             bm_sdk::Error::config("governance_model_request", error.to_string())

@@ -133,17 +133,7 @@ impl GovernanceProviderBinding {
     ) -> bm_sdk::Result<EntryGovernanceModelExecutionBinding> {
         Ok(EntryGovernanceModelExecutionBinding {
             binding_id: binding.binding_id.clone(),
-            protocol: match binding.protocol {
-                PostTurnGovernanceProviderProtocolV1::OpenAiCompatible => {
-                    EntryGovernanceModelProtocol::OpenAiCompatible
-                }
-                PostTurnGovernanceProviderProtocolV1::OllamaNative => {
-                    EntryGovernanceModelProtocol::OllamaNative
-                }
-                PostTurnGovernanceProviderProtocolV1::AnthropicMessages => {
-                    EntryGovernanceModelProtocol::AnthropicMessages
-                }
-            },
+            protocol: entry_protocol(binding.protocol),
             endpoint: binding.endpoint.clone(),
             model: binding.model_id.clone(),
             auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
@@ -187,6 +177,21 @@ impl GovernanceProviderBinding {
     }
 }
 
+#[cfg(feature = "governance-model-client-std")]
+fn entry_protocol(protocol: PostTurnGovernanceProviderProtocolV1) -> EntryGovernanceModelProtocol {
+    match protocol {
+        PostTurnGovernanceProviderProtocolV1::OpenAiCompatible => {
+            EntryGovernanceModelProtocol::OpenAiCompatible
+        }
+        PostTurnGovernanceProviderProtocolV1::OllamaNative => {
+            EntryGovernanceModelProtocol::OllamaNative
+        }
+        PostTurnGovernanceProviderProtocolV1::AnthropicMessages => {
+            EntryGovernanceModelProtocol::AnthropicMessages
+        }
+    }
+}
+
 pub trait GovernanceBindingSource: Send + Sync {
     fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>>;
 }
@@ -215,7 +220,10 @@ pub struct ResolvedGovernanceCredential {
 }
 
 impl ResolvedGovernanceCredential {
-    pub fn bearer(
+    /// Construct a protocol-neutral governance credential lease. The actual
+    /// HTTP authentication header (`authorization: Bearer ...` vs
+    /// `x-api-key: ...`) is derived from the bound provider protocol.
+    pub fn secret(
         reference_safe_id: impl Into<String>,
         generation: u64,
         secret: impl Into<String>,
@@ -235,16 +243,33 @@ impl ResolvedGovernanceCredential {
         })
     }
 
+    /// Protocol-neutral compatibility alias for [`Self::secret`].
+    pub fn bearer(
+        reference_safe_id: impl Into<String>,
+        generation: u64,
+        secret: impl Into<String>,
+    ) -> bm_sdk::Result<Self> {
+        Self::secret(reference_safe_id, generation, secret)
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
 
     #[cfg(feature = "governance-model-client-std")]
-    fn authorization_value(&self) -> bm_sdk::Result<String> {
+    fn auth_header(
+        &self,
+        protocol: PostTurnGovernanceProviderProtocolV1,
+    ) -> bm_sdk::Result<crate::governance_model_client::GovernanceAuthHeader<'_>> {
         let secret = std::str::from_utf8(&self.secret).map_err(|_| {
             bm_sdk::Error::invalid_input("governance_credential", "credential secret must be UTF-8")
         })?;
-        Ok(format!("Bearer {secret}"))
+        Ok(
+            crate::governance_model_client::GovernanceAuthHeader::for_protocol(
+                entry_protocol(protocol),
+                secret,
+            ),
+        )
     }
 }
 
@@ -280,7 +305,7 @@ impl GovernanceCredentialResolver for EnvironmentGovernanceCredentialResolver {
             })
             .transpose()?
             .unwrap_or(1);
-        ResolvedGovernanceCredential::bearer(
+        ResolvedGovernanceCredential::secret(
             request.credential_reference_safe_id.clone(),
             generation,
             secret,
@@ -1239,6 +1264,22 @@ fn run_attachment_cycle(inner: &Arc<ServiceInner>, attachment: &AttachedRuntime)
             attachment_report.reason = report.reason;
             true
         }
+        Ok(MemoryLearningCycleOutcome::Yielded(report)) => {
+            let reason = match report.reason {
+                bm_sdk::CooperativeYieldReason::ForegroundTurnActive => {
+                    "yielded:foreground_turn_active"
+                }
+                bm_sdk::CooperativeYieldReason::ResourcePressure => "yielded:resource_pressure",
+                bm_sdk::CooperativeYieldReason::HostRequestedDeferral => {
+                    "yielded:host_requested_deferral"
+                }
+            };
+            service_report.reason = reason.to_string();
+            attachment_report.state = "yielded".to_string();
+            attachment_report.last_job_id = Some(report.job.job_id);
+            attachment_report.reason = reason.to_string();
+            false
+        }
         Err(error) => {
             service_report.reason = format!("learning_cycle_failed:{}", error.stage());
             attachment_report.state = "retrying".to_string();
@@ -1331,6 +1372,7 @@ impl GovernanceExecutionPort for OfficialLearningExecutionPort {
             );
             let mut authorized_http = CredentialInjectingHttpClient {
                 inner: &mut http,
+                protocol: binding.protocol,
                 credential,
                 stop: Arc::clone(&self.stop),
                 attachment_active: Arc::clone(&self.attachment_active),
@@ -1373,9 +1415,33 @@ fn credential_reference_safe_id(reference: &str) -> String {
 #[cfg(feature = "governance-model-client-std")]
 struct CredentialInjectingHttpClient<'a> {
     inner: &'a mut dyn bm_sdk::LlmHttpClient,
+    protocol: PostTurnGovernanceProviderProtocolV1,
     credential: Option<ResolvedGovernanceCredential>,
     stop: Arc<AtomicBool>,
     attachment_active: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "governance-model-client-std")]
+impl CredentialInjectingHttpClient<'_> {
+    fn with_authorized_headers<T>(
+        &mut self,
+        headers: &[(&str, &str)],
+        call: impl FnOnce(&mut dyn bm_sdk::LlmHttpClient, &[(&str, &str)]) -> bm_sdk::Result<T>,
+    ) -> bm_sdk::Result<T> {
+        ensure_learning_execution_active(&self.stop, &self.attachment_active)?;
+        let auth_header = self
+            .credential
+            .as_ref()
+            .map(|credential| credential.auth_header(self.protocol))
+            .transpose()?;
+        let mut exact_headers = headers.to_vec();
+        if let Some(auth_header) = auth_header.as_ref() {
+            exact_headers.push(auth_header.as_header());
+        }
+        let result = call(self.inner, &exact_headers)?;
+        ensure_learning_execution_active(&self.stop, &self.attachment_active)?;
+        Ok(result)
+    }
 }
 
 #[cfg(feature = "governance-model-client-std")]
@@ -1386,19 +1452,9 @@ impl bm_sdk::LlmHttpClient for CredentialInjectingHttpClient<'_> {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> bm_sdk::Result<(u16, bm_sdk::ResponseBody)> {
-        ensure_learning_execution_active(&self.stop, &self.attachment_active)?;
-        let authorization = self
-            .credential
-            .as_ref()
-            .map(ResolvedGovernanceCredential::authorization_value)
-            .transpose()?;
-        let mut exact_headers = headers.to_vec();
-        if let Some(authorization) = authorization.as_deref() {
-            exact_headers.push(("authorization", authorization));
-        }
-        let response = self.inner.do_post(url, &exact_headers, body)?;
-        ensure_learning_execution_active(&self.stop, &self.attachment_active)?;
-        Ok(response)
+        self.with_authorized_headers(headers, |inner, exact_headers| {
+            inner.do_post(url, exact_headers, body)
+        })
     }
 
     fn do_post_streaming(
@@ -1409,25 +1465,9 @@ impl bm_sdk::LlmHttpClient for CredentialInjectingHttpClient<'_> {
         max_response_bytes: Option<usize>,
         on_chunk: &mut dyn FnMut(&[u8]) -> bm_sdk::Result<()>,
     ) -> bm_sdk::Result<u16> {
-        ensure_learning_execution_active(&self.stop, &self.attachment_active)?;
-        let authorization = self
-            .credential
-            .as_ref()
-            .map(ResolvedGovernanceCredential::authorization_value)
-            .transpose()?;
-        let mut exact_headers = headers.to_vec();
-        if let Some(authorization) = authorization.as_deref() {
-            exact_headers.push(("authorization", authorization));
-        }
-        let status = self.inner.do_post_streaming(
-            url,
-            &exact_headers,
-            body,
-            max_response_bytes,
-            on_chunk,
-        )?;
-        ensure_learning_execution_active(&self.stop, &self.attachment_active)?;
-        Ok(status)
+        self.with_authorized_headers(headers, |inner, exact_headers| {
+            inner.do_post_streaming(url, exact_headers, body, max_response_bytes, on_chunk)
+        })
     }
 }
 
@@ -1447,3 +1487,7 @@ fn ensure_learning_execution_active(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "learning_service_tests.rs"]
+mod tests;
