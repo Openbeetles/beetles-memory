@@ -10,7 +10,7 @@
     "user_goal": "A successful tool call used private material; memory must not project that private observation as a public tool hint.",
     "evidence_refs": [
       "crates/core/src/skills/agent_tool.rs",
-      "dev-docs/agent-tool-experience-registry-plan.md"
+      "dev-docs/specs/memory/agent-tool-experience-registry-plan.md"
     ],
     "expected_surfaces": ["AgentToolExperienceGovernanceReport", "AgentToolProjectionAudit"]
   },

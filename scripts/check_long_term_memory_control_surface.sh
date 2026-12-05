@@ -24,7 +24,7 @@ require_regex() {
 }
 
 required_files=(
-  "dev-docs/long-term-memory-control-surface-plan.md"
+  "dev-docs/specs/memory/long-term-memory-control-surface-plan.md"
   "docs/en/api.md"
   "docs/zh-CN/api.md"
   "docs/en/deployment.md"
@@ -60,7 +60,7 @@ require_fixed "LongTermMemoryControlReadStore" crates/core/src/memory/long_term_
 require_fixed "LongTermMemoryControlStore" crates/core/src/memory/long_term_control.rs crates/core/tests/long_term_memory_control_contract.rs crates/sdk/src/runtime.rs
 require_fixed "tombstone" crates/core/src/memory/long_term_control.rs crates/sdk/src/store_internal/platform.rs crates/sdk/tests/long_term_memory_control_contract.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "forget_by_query" crates/core/src/memory/long_term_control.rs crates/core/tests/long_term_memory_control_contract.rs crates/sdk/tests/long_term_memory_control_contract.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "suppression policy" docs/en/api.md docs/zh-CN/api.md dev-docs/long-term-memory-control-surface-plan.md
+require_fixed "suppression policy" docs/en/api.md docs/zh-CN/api.md dev-docs/specs/memory/long-term-memory-control-surface-plan.md
 require_fixed "TranscriptDerivedRef" crates/core/src/memory/long_term_control.rs crates/sdk/tests/long_term_memory_control_contract.rs
 require_fixed "DerivedMemoryRef" docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/tests/long_term_memory_control_contract.rs
 require_fixed "HostUi" docs/en/api.md docs/zh-CN/api.md docs/en/integration.md docs/zh-CN/integration.md

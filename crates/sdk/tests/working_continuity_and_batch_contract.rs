@@ -16,8 +16,8 @@ use bm_sdk::{
 };
 #[cfg(feature = "sqlite-store")]
 use bm_sdk::{
-    MemoryCapabilityPolicy, MemoryTranscriptLifecycleRequest, MemoryTurnFinalizeRequest,
-    NoopMemoryAuditSink,
+    MemoryCapabilityPolicy, MemoryTranscriptLifecycleRequest, MemoryTranscriptReplayRequest,
+    MemoryTurnFinalizeRequest, NoopMemoryAuditSink, TranscriptReplayView,
 };
 
 fn explicit_rel_scoped_runtime(
@@ -40,6 +40,21 @@ fn explicit_rel_scoped_runtime(
         }),
         projection_policy: "subject_aware_default".to_owned(),
         write_policy: "subject_candidate_then_space_governance".to_owned(),
+    }
+}
+
+#[derive(Default)]
+struct WakeCounter(std::sync::atomic::AtomicUsize);
+
+impl bm_sdk::MemoryLearningWakeSink for WakeCounter {
+    fn wake(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl WakeCounter {
+    fn calls(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -89,19 +104,55 @@ fn make_turn(
     }
 }
 
+fn batch(turns: impl IntoIterator<Item = CanonicalTurnDelta>) -> MemoryTurnBatchFinalizeRequest {
+    MemoryTurnBatchFinalizeRequest {
+        items: turns
+            .into_iter()
+            .map(|turn| MemoryTurnBatchFinalizeItem {
+                turn,
+                learning: PostTurnLearningInputV3::empty(),
+            })
+            .collect(),
+        pressure: PressureLevel::Normal,
+        mode_input: RuntimeLifecycleModeInput::default(),
+    }
+}
+
+#[cfg(feature = "sqlite-store")]
+struct SqliteFixture(std::path::PathBuf);
+
+#[cfg(feature = "sqlite-store")]
+impl SqliteFixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "bm-swc-sqlite-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn config(&self) -> StoreBackendConfig {
+        StoreBackendConfig::sqlite(self.0.join("store.db"), support::host_test_profile()).unwrap()
+    }
+}
+
+#[cfg(feature = "sqlite-store")]
+impl Drop for SqliteFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 #[cfg(feature = "sqlite-store")]
 fn cross_channel_continuity_bridges_same_owner_and_withdraws_exact_zero_on_delete_raw() {
-    let store_dir = std::env::temp_dir().join(format!(
-        "bm-swc-sqlite-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let cfg = StoreBackendConfig::sqlite(store_dir.join("store.db"), support::host_test_profile())
-        .unwrap();
+    let fixture = SqliteFixture::new();
+    let cfg = fixture.config();
     let store = support::open_memory_store(cfg.clone()).unwrap();
 
     let cli_runtime = MemoryRuntime::builder()
@@ -216,7 +267,77 @@ fn cross_channel_continuity_bridges_same_owner_and_withdraws_exact_zero_on_delet
     drop(web_runtime);
     drop(store);
     let _reopened = support::open_memory_store(cfg).unwrap();
-    let _ = std::fs::remove_dir_all(&store_dir);
+}
+
+#[test]
+#[cfg(feature = "sqlite-store")]
+fn conflicting_second_turn_rolls_back_the_batch_across_sqlite_reopen() {
+    let fixture = SqliteFixture::new();
+    let open = || {
+        let store = support::open_memory_store(fixture.config()).unwrap();
+        support::test_runtime_with_scope(store, support::host_test_profile(), "dm", "batch")
+    };
+    let runtime = open();
+    let previous = make_turn(
+        "existing",
+        "dm",
+        "batch",
+        runtime.subject_id(),
+        "first",
+        "noted",
+    );
+    let first = make_turn("new", "dm", "batch", runtime.subject_id(), "next", "noted");
+    runtime
+        .finalize_turn_batch(batch([previous.clone()]))
+        .unwrap();
+
+    let wakes = Arc::new(WakeCounter::default());
+    runtime.register_learning_wake_sink(wakes.clone());
+    let queue = runtime.deferred_governance_report().unwrap();
+    assert_eq!(queue.total, 1);
+    let mut conflict = previous;
+    conflict.input_messages[0].content = "different payload".to_owned();
+    let error = runtime
+        .finalize_turn_batch(batch([first.clone(), conflict]))
+        .err()
+        .expect("second item conflicts with an existing committed turn");
+    let bm_sdk::Error::Other { source, stage } = error else {
+        panic!("expected the second turn to conflict with its recorded learning evidence");
+    };
+    assert_eq!(stage, "post_turn_learning_evidence");
+    assert_eq!(
+        source
+            .downcast_ref::<bm_sdk::ProceduralLearningSdkError>()
+            .unwrap()
+            .key,
+        bm_sdk::ProceduralLearningErrorKeyV1::EvidenceConflict,
+    );
+    assert_eq!(wakes.calls(), 0);
+    drop(runtime);
+
+    let reopened = open();
+    assert_eq!(reopened.deferred_governance_report().unwrap(), queue);
+    let transcript = reopened
+        .replay_transcript(MemoryTranscriptReplayRequest {
+            memory_space_id: reopened.memory_space_id().to_owned(),
+            channel_id: "dm".to_owned(),
+            conversation_id: "batch".to_owned(),
+            limit: 4,
+            cursor: None,
+            view: TranscriptReplayView::ModelContext,
+        })
+        .unwrap();
+    let ids: Vec<_> = transcript
+        .slice
+        .turns
+        .iter()
+        .map(|turn| turn.turn_id.as_str())
+        .collect();
+    assert_eq!(ids, ["existing"]);
+
+    let retry = reopened.finalize_turn_batch(batch([first])).unwrap();
+    assert_eq!((retry.committed_count, retry.replayed_count), (1, 0));
+    assert_eq!(retry.turn_reports[0].sequence, 2);
 }
 
 #[test]
@@ -242,43 +363,40 @@ fn cross_relationship_isolation_and_finalize_turn_batch_idempotency() {
         .build()
         .unwrap();
 
-    let batch_req = MemoryTurnBatchFinalizeRequest {
-        items: vec![
-            MemoryTurnBatchFinalizeItem {
-                turn: make_turn(
-                    "alice-b1",
-                    "dm",
-                    "chat-alice",
-                    alice_dm.subject_id(),
-                    "Private medical lab code X99-SECRET",
-                    "Noted privately for our next check-in.",
-                ),
-                learning: PostTurnLearningInputV3::empty(),
-            },
-            MemoryTurnBatchFinalizeItem {
-                turn: make_turn(
-                    "alice-b2",
-                    "dm",
-                    "chat-alice",
-                    alice_dm.subject_id(),
-                    "Also schedule follow-up on Friday",
-                    "Will remind you Friday morning.",
-                ),
-                learning: PostTurnLearningInputV3::empty(),
-            },
-        ],
-        pressure: PressureLevel::Normal,
-        mode_input: RuntimeLifecycleModeInput::default(),
-    };
+    let mut user_only = make_turn(
+        "alice-b2",
+        "dm",
+        "chat-alice",
+        alice_dm.subject_id(),
+        "Also schedule follow-up on Friday",
+        "",
+    );
+    user_only.delivery_status = MemoryTurnDeliveryStatus::UserOnly;
+    user_only.assistant_messages.clear();
+    let batch_req = batch([
+        make_turn(
+            "alice-b1",
+            "dm",
+            "chat-alice",
+            alice_dm.subject_id(),
+            "Private medical lab code X99-SECRET",
+            "Noted privately for our next check-in.",
+        ),
+        user_only,
+    ]);
 
+    let wakes = Arc::new(WakeCounter::default());
+    alice_dm.register_learning_wake_sink(wakes.clone());
     let first_batch = alice_dm.finalize_turn_batch(batch_req.clone()).unwrap();
+    assert_eq!(wakes.calls(), 1);
     assert_eq!(first_batch.committed_count, 2);
     assert_eq!(first_batch.replayed_count, 0);
-    assert_eq!(first_batch.working_continuity_pulses_recorded, 2);
+    assert_eq!(first_batch.working_continuity_pulses_recorded, 1);
 
     let replay_batch = alice_dm.finalize_turn_batch(batch_req).unwrap();
     assert_eq!(replay_batch.committed_count, 0);
     assert_eq!(replay_batch.replayed_count, 2);
+    assert_eq!(replay_batch.working_continuity_pulses_recorded, 0);
 
     // `project_brief` skips raw recent_messages while keeping same-conversation working pulses + signed receipt:
     let brief_proj = alice_dm

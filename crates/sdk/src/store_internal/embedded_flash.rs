@@ -1,6 +1,11 @@
+mod commit;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, OnceLock, Weak,
+};
 
 use bm_core::{Error, Result};
 use serde_json::Value;
@@ -32,7 +37,12 @@ const BLOB_LANE_DIR: &str = "b";
 const PHYSICAL_DIGEST_HEX_CHARS: usize = 20;
 const BLOB_RECORD_MAGIC: &[u8; 5] = b"BMBL\x01";
 
-static EMBEDDED_ROOT_GATES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+static EMBEDDED_ROOT_GATES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<Mutex<u64>>>>> = OnceLock::new();
+
+type Checkpoint<'a> = (
+    &'a BTreeMap<(String, String), Box<[u8]>>,
+    &'a [MemoryStoreEvent],
+);
 
 pub(crate) struct EmbeddedFlashLoadedState {
     pub json: BTreeMap<(String, String), Box<[u8]>>,
@@ -43,7 +53,9 @@ pub(crate) struct EmbeddedFlashLoadedState {
 
 pub(crate) struct EmbeddedFlashStore {
     io: Arc<dyn EmbeddedStorageIo + Send + Sync>,
-    root_gate: Arc<Mutex<()>>,
+    root_gate: Arc<Mutex<u64>>,
+    generation: AtomicU64,
+    pending_blob_redo: Mutex<Vec<EmbeddedRedoRecord>>,
     wal_stats: Mutex<(usize, usize)>,
     fsync: bool,
     capacity: StoreCapacityBudget,
@@ -84,7 +96,7 @@ fn profile_recovery_ceiling(
     max_capacity(base, active)
 }
 
-fn acquire_root_gate(root: &Path) -> Result<Arc<Mutex<()>>> {
+fn acquire_root_gate(root: &Path) -> Result<Arc<Mutex<u64>>> {
     let registry = EMBEDDED_ROOT_GATES.get_or_init(|| Mutex::new(BTreeMap::new()));
     let mut map = registry
         .lock()
@@ -93,7 +105,7 @@ fn acquire_root_gate(root: &Path) -> Result<Arc<Mutex<()>>> {
     if let Some(existing) = map.get(root).and_then(Weak::upgrade) {
         return Ok(existing);
     }
-    let gate = Arc::new(Mutex::new(()));
+    let gate = Arc::new(Mutex::new(0));
     map.insert(root.to_path_buf(), Arc::downgrade(&gate));
     Ok(gate)
 }
@@ -227,12 +239,22 @@ impl EmbeddedFlashStore {
                 Err(error) => return Err(error),
             }
         }
+        self.materialize_blob(&rel, namespace, key, value)
+    }
+
+    fn materialize_blob(
+        &self,
+        rel: &str,
+        namespace: &str,
+        key: &str,
+        value: Option<&[u8]>,
+    ) -> Result<()> {
         match value {
             Some(bytes) => {
                 let raw = encode_blob_envelope(namespace, key, bytes)?;
-                self.io.write_file_durable(&rel, &raw, self.fsync)
+                self.io.write_file_durable(rel, &raw, self.fsync)
             }
-            None => self.io.remove_file_if_present(&rel),
+            None => self.io.remove_file_if_present(rel),
         }
     }
 
@@ -246,6 +268,27 @@ impl EmbeddedFlashStore {
             .root_gate
             .lock()
             .map_err(|_| Error::config(stage, "embedded root gate poisoned"))?;
+        self.require_current(*_guard)?;
+        {
+            let pending = self
+                .pending_blob_redo
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for rec in pending.iter().rev() {
+                match rec {
+                    EmbeddedRedoRecord::PutBlob {
+                        namespace: n,
+                        key: k,
+                        bytes,
+                    } if n == namespace && k == key => return Ok(Some(bytes.clone())),
+                    EmbeddedRedoRecord::DeleteBlob {
+                        namespace: n,
+                        key: k,
+                    } if n == namespace && k == key => return Ok(None),
+                    _ => {}
+                }
+            }
+        }
         self.read_blob_entry_locked(namespace, key, self.capacity, stage)
     }
 
@@ -285,70 +328,6 @@ impl EmbeddedFlashStore {
         self.io.remove_file_if_present(wal)?;
         *self.wal_stats.lock().unwrap_or_else(|e| e.into_inner()) = (0, 0);
         Ok(())
-    }
-
-    pub(crate) fn commit_redo_wal(&self, wal: &EmbeddedRedoWal) -> Result<()> {
-        let frame = encode_wal_frame(wal)?;
-        let _guard = self.root_gate.lock().map_err(|_| {
-            Error::config_code("memory_write_transaction", "embedded_root_gate_poisoned")
-        })?;
-        for rec in &wal.records {
-            if let EmbeddedRedoRecord::PutBlob {
-                namespace,
-                key,
-                bytes,
-            } = rec
-            {
-                self.write_blob_entry_locked(
-                    namespace,
-                    key,
-                    Some(bytes),
-                    false,
-                    "memory_write_transaction",
-                )?;
-            }
-        }
-        let wal_rel = self.check_rel(WAL_LOG_FILE)?;
-        self.io.append_file_durable(wal_rel, &frame, self.fsync)?;
-        for rec in &wal.records {
-            if let EmbeddedRedoRecord::DeleteBlob { namespace, key } = rec {
-                self.write_blob_entry_locked(
-                    namespace,
-                    key,
-                    None,
-                    false,
-                    "memory_write_transaction",
-                )?;
-            }
-        }
-        let mut stats = self.wal_stats.lock().unwrap_or_else(|e| e.into_inner());
-        stats.0 = stats.0.saturating_add(1);
-        stats.1 = stats.1.saturating_add(frame.len());
-        Ok(())
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn checkpoint_if_needed(
-        &self,
-        json: &BTreeMap<(String, String), Box<[u8]>>,
-        events: &[MemoryStoreEvent],
-        force: bool,
-    ) -> Result<bool> {
-        let _guard = self
-            .root_gate
-            .lock()
-            .map_err(|_| Error::config("embedded_store_sync", "embedded root gate poisoned"))?;
-        let (frames, bytes) = *self.wal_stats.lock().unwrap_or_else(|e| e.into_inner());
-        let should = if force {
-            frames > 0 || bytes > 0
-        } else {
-            frames >= WAL_IDLE_CHECKPOINT_FRAMES || bytes >= WAL_IDLE_CHECKPOINT_BYTES
-        };
-        if !should {
-            return Ok(false);
-        }
-        self.write_snapshot_locked(json, events)?;
-        Ok(true)
     }
 }
 
@@ -420,10 +399,14 @@ impl EmbeddedFlashStore {
         retained_blobs: &BTreeMap<(String, String), Vec<u8>>,
         events: &[MemoryStoreEvent],
     ) -> Result<()> {
-        let _guard = self
+        let mut guard = self
             .root_gate
             .lock()
             .map_err(|_| Error::config("embedded_store_sync", "embedded root gate poisoned"))?;
+        self.require_current(*guard)?;
+        self.flush_pending_blobs_locked()?;
+        *guard += 1;
+        self.generation.store(*guard, Ordering::Relaxed);
         for name in self.io.list_files_optional(BLOB_LANE_DIR)? {
             let rel = format!("{BLOB_LANE_DIR}/{name}");
             self.io.remove_file_if_present(&rel)?;
@@ -458,6 +441,8 @@ impl EmbeddedFlashStore {
         let store = Self {
             io,
             root_gate,
+            generation: AtomicU64::new(0),
+            pending_blob_redo: Mutex::new(Vec::new()),
             wal_stats: Mutex::new((0, 0)),
             fsync: config.fsync,
             capacity,
@@ -467,6 +452,7 @@ impl EmbeddedFlashStore {
         let _guard = gate_ref
             .lock()
             .map_err(|_| Error::config("embedded_store_open", "embedded root gate poisoned"))?;
+        store.generation.store(*_guard, Ordering::Relaxed);
         let mf_stg = store.check_rel(MANIFEST_STAGING_FILE)?;
         let mf_rel = store.check_rel(MANIFEST_FILE)?;
         store.io.remove_file_if_present(mf_stg)?;
@@ -582,10 +568,7 @@ impl EmbeddedFlashStore {
                 (BTreeMap::new(), Vec::new())
             };
 
-        let max_wal = cap
-            .import_max_bytes
-            .saturating_add(cap.blob_max_bytes.saturating_mul(2))
-            .max(128 * 1024);
+        let max_wal = self.wal_read_limit();
         if let Some(raw_wal) = self.io.read_file_optional(wal_rel, max_wal)? {
             let replay = decode_wal_stream(&raw_wal)?;
             for frame in &replay.frames {

@@ -1,9 +1,11 @@
+mod atomic_turn_batch;
+
 #[allow(unused_imports)]
 use bm_core::compact_runtime::CompactBTreeExt;
 #[allow(unused_imports)]
 use bm_core::compact_runtime::CompactSortExt;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use bm_core::{Error, Result};
 use serde_json::Value;
@@ -43,12 +45,14 @@ use crate::{
 pub struct EmbeddedStoreEngine {
     capacity: StoreCapacityBudget,
     admission_authority: StoreAdmissionAuthority,
-    flash: Option<EmbeddedFlashStore>,
+    flash: Option<Arc<EmbeddedFlashStore>>,
     state: Mutex<EmbeddedStoreState>,
 }
 
 #[derive(Default)]
 struct EmbeddedStoreState {
+    batch: Option<Box<atomic_turn_batch::TurnBatch>>,
+    closed_batch: bool,
     json: BTreeMap<(String, String), Box<[u8]>>,
     blob_lengths: BTreeMap<(String, String), usize>,
     volatile_blobs: BTreeMap<(String, String), Vec<u8>>,
@@ -104,10 +108,12 @@ fn read_blob_bytes(
     if !state.blob_lengths.contains_key(&address) {
         return Ok(None);
     }
-    if let Some(flash) = flash {
-        flash.read_blob_entry(namespace, key, stage)
-    } else {
-        Ok(state.volatile_blobs.get(&address).cloned())
+    if let Some(bytes) = state.volatile_blobs.get(&address) {
+        return Ok(Some(bytes.clone()));
+    }
+    match flash.or_else(|| state.batch_flash()) {
+        Some(flash) => flash.read_blob_entry(namespace, key, stage),
+        None => Ok(None),
     }
 }
 
@@ -212,6 +218,17 @@ impl StoreImmutableReadSession for EmbeddedImmutableReadSession<'_> {
 }
 
 impl EmbeddedStoreEngine {
+    fn lock_state(&self) -> Result<MutexGuard<'_, EmbeddedStoreState>> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(flash) = &self.flash {
+            flash.validate_mounted_generation()?;
+        }
+        if state.closed_batch {
+            return Err(Error::config_code("atomic_turn_batch", "turn_batch_closed"));
+        }
+        Ok(state)
+    }
+
     #[cfg(feature = "nonproduction-replay-harness")]
     pub fn new(capacity: StoreCapacityBudget) -> Self {
         Self::new_with_admission_authority(capacity, StoreAdmissionAuthority::new())
@@ -242,8 +259,10 @@ impl EmbeddedStoreEngine {
             Self {
                 capacity,
                 admission_authority,
-                flash: Some(flash),
+                flash: Some(Arc::new(flash)),
                 state: Mutex::new(EmbeddedStoreState {
+                    batch: None,
+                    closed_batch: false,
                     json: loaded.json,
                     blob_lengths: loaded.blob_lengths,
                     volatile_blobs: BTreeMap::new(),
@@ -378,65 +397,13 @@ fn apply_embedded_transaction_plan(
     Ok(())
 }
 
-impl StoreEventLog for EmbeddedStoreEngine {
-    #[cfg(feature = "nonproduction-replay-harness")]
-    fn append_event(&self, event: MemoryStoreEvent) -> Result<()> {
-        enforce_event_key_budget(self.capacity, &event, "embedded_store_event")?;
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        if !state.event_ids.insert(event.event_id.clone()) {
-            return Err(Error::config(
-                "store_event_log",
-                format!("duplicate event id {}", event.event_id),
-            ));
-        }
-        state.events.push(event);
-        while state.events.len() > self.capacity.event_log_max_items {
-            if let Some(removed_id) = state.events.first().map(|event| event.event_id.clone()) {
-                state.event_ids.remove(&removed_id);
-            }
-            state.events.remove(0);
-        }
-        if let Some(flash) = &self.flash {
-            flash.rewrite_events_durable(&state.events)?;
-        }
-        Ok(())
-    }
-
-    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
-    fn read_events(&self) -> Result<Vec<MemoryStoreEvent>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .events
-            .clone())
-    }
-}
-
-impl StoreEngine for EmbeddedStoreEngine {
-    fn admission_authority(&self) -> &StoreAdmissionAuthority {
-        &self.admission_authority
-    }
-
-    fn read_metric_events(
+impl EmbeddedStoreEngine {
+    fn commit_inside_fence(
         &self,
-        capacity: StoreCapacityBudget,
-    ) -> Result<StoreMetricEventSourceRead> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        materialize_metric_event_source(&state.events, capacity)
-    }
-
-    #[cfg(feature = "nonproduction-replay-harness")]
-    fn store_capacity(&self) -> StoreCapacityBudget {
-        self.capacity
-    }
-
-    fn commit_transaction_admitted(
-        &self,
+        state: &mut EmbeddedStoreState,
         request: &StoreTransactionRequest,
         admission: &StoreTransactionAdmission,
     ) -> Result<StoreTransactionReport> {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
         let touched_blobs = request
             .read_set()
@@ -444,8 +411,8 @@ impl StoreEngine for EmbeddedStoreEngine {
             .iter()
             .filter_map(|address| {
                 read_blob_bytes(
-                    self.flash.as_ref(),
-                    &state,
+                    self.flash.as_deref(),
+                    state,
                     &address.0,
                     &address.1,
                     "memory_write_transaction",
@@ -486,9 +453,21 @@ impl StoreEngine for EmbeddedStoreEngine {
             admission.operation_capacity(),
             &mut touched,
             |namespace, key, _remaining| {
-                get_decoded_json(&state, namespace, key, "memory_write_transaction")
+                get_decoded_json(state, namespace, key, "memory_write_transaction")
             },
         )?;
+        if let Some(batch) = &state.batch {
+            if batch.admission.is_none() && !request.mutations.is_empty() {
+                if let Some(flash) = state.batch_flash() {
+                    flash.reserve_batch_frame(
+                        (&state.json, &state.events),
+                        admission.operation_capacity().snapshot_max_bytes,
+                    )?;
+                }
+                state.batch.as_mut().expect("batch in progress").admission =
+                    Some(admission.clone());
+            }
+        }
         let appended_lifecycle_only = request.mutations.iter().all(|m| match m {
             crate::StoreEngineMutation::AppendEvent { event } => {
                 event.kind == crate::MemoryStoreEventKind::RuntimeLifecycle
@@ -511,6 +490,9 @@ impl StoreEngine for EmbeddedStoreEngine {
                 {
                     let removed = state.events.remove(pos);
                     state.event_ids.remove(&removed.event_id);
+                    if let Some(batch) = &mut state.batch {
+                        batch.record_removed_event(pos, removed);
+                    }
                     trimmed = true;
                 } else {
                     break;
@@ -549,14 +531,87 @@ impl StoreEngine for EmbeddedStoreEngine {
                 self.capacity.event_log_max_items,
                 &plan.effective_mutations,
             )?;
-            flash.commit_redo_wal(&wal)?;
+            flash.commit_with_checkpoint(&wal, Some((&state.json, &state.events)))?;
         }
-        apply_embedded_transaction_plan(
-            &mut state,
-            self.flash.is_some(),
+        atomic_turn_batch::TurnBatch::remember_changes(
+            state,
             &plan.effective_mutations,
+            admission.operation_capacity().snapshot_max_bytes,
         )?;
+        apply_embedded_transaction_plan(state, self.flash.is_some(), &plan.effective_mutations)?;
         Ok(plan.report)
+    }
+}
+
+impl StoreEventLog for EmbeddedStoreEngine {
+    #[cfg(feature = "nonproduction-replay-harness")]
+    fn append_event(&self, event: MemoryStoreEvent) -> Result<()> {
+        enforce_event_key_budget(self.capacity, &event, "embedded_store_event")?;
+        let mut state = self.lock_state()?;
+        state.require_outside_turn_batch()?;
+        if !state.event_ids.insert(event.event_id.clone()) {
+            return Err(Error::config(
+                "store_event_log",
+                format!("duplicate event id {}", event.event_id),
+            ));
+        }
+        state.events.push(event);
+        while state.events.len() > self.capacity.event_log_max_items {
+            if let Some(removed_id) = state.events.first().map(|event| event.event_id.clone()) {
+                state.event_ids.remove(&removed_id);
+            }
+            state.events.remove(0);
+        }
+        if let Some(flash) = &self.flash {
+            flash.rewrite_events_durable(&state.events)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+    fn read_events(&self) -> Result<Vec<MemoryStoreEvent>> {
+        Ok(self.lock_state()?.events.clone())
+    }
+}
+
+impl StoreEngine for EmbeddedStoreEngine {
+    fn with_atomic_turn_batch(
+        &self,
+        run: &mut dyn FnMut(Arc<dyn StoreEngine>) -> Result<()>,
+    ) -> Result<()> {
+        self.run_turn_batch(run)
+    }
+
+    fn admission_authority(&self) -> &StoreAdmissionAuthority {
+        &self.admission_authority
+    }
+
+    fn read_metric_events(
+        &self,
+        capacity: StoreCapacityBudget,
+    ) -> Result<StoreMetricEventSourceRead> {
+        let state = self.lock_state()?;
+        materialize_metric_event_source(&state.events, capacity)
+    }
+
+    #[cfg(feature = "nonproduction-replay-harness")]
+    fn store_capacity(&self) -> StoreCapacityBudget {
+        self.capacity
+    }
+
+    fn commit_transaction_admitted(
+        &self,
+        request: &StoreTransactionRequest,
+        admission: &StoreTransactionAdmission,
+    ) -> Result<StoreTransactionReport> {
+        let mut state = self.lock_state()?;
+        let result = self.commit_inside_fence(&mut state, request, admission);
+        if result.is_err() {
+            if let Some(batch) = &mut state.batch {
+                batch.rejected = true;
+            }
+        }
+        result
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -564,11 +619,11 @@ impl StoreEngine for EmbeddedStoreEngine {
         &self,
         request: &StoreConsistentReadRequest,
     ) -> Result<StoreConsistentReadResult> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state()?;
         let mut blobs = BTreeMap::new();
         for (namespace, key) in state.blob_lengths.keys() {
             if let Some(bytes) = read_blob_bytes(
-                self.flash.as_ref(),
+                self.flash.as_deref(),
                 &state,
                 namespace,
                 key,
@@ -595,7 +650,7 @@ impl StoreEngine for EmbeddedStoreEngine {
         include_events: bool,
         capacity: StoreCapacityBudget,
     ) -> Result<StoreBoundedKnownKeyReadResult> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state()?;
         let mut requested_json = BTreeMap::new();
         for (namespace, key) in json_keys {
             if let Some(val) = get_decoded_json(&state, namespace, key, "embedded_store_json_read")?
@@ -606,7 +661,7 @@ impl StoreEngine for EmbeddedStoreEngine {
         let mut requested_blobs = BTreeMap::new();
         for (namespace, key) in blob_keys {
             if let Some(bytes) = read_blob_bytes(
-                self.flash.as_ref(),
+                self.flash.as_deref(),
                 &state,
                 namespace,
                 key,
@@ -632,8 +687,8 @@ impl StoreEngine for EmbeddedStoreEngine {
     ) -> Result<Box<dyn StoreImmutableReadSession + 'a>> {
         validate_immutable_read_session_capacity(self.capacity, capacity)?;
         Ok(Box::new(EmbeddedImmutableReadSession {
-            flash: self.flash.as_ref(),
-            state: self.state.lock().unwrap_or_else(|error| error.into_inner()),
+            flash: self.flash.as_deref(),
+            state: self.lock_state()?,
             read: StoreReadSessionState::new(capacity),
         }))
     }
@@ -643,7 +698,7 @@ impl StoreEngine for EmbeddedStoreEngine {
         request: &crate::StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
     ) -> Result<crate::StoreScopedProjection> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state()?;
         let json_map = materialize_value_map(&state.json, "store_scoped_projection")?;
         read_scoped_projection_from_parts(request, capacity, &json_map, &state.events)
     }
@@ -653,7 +708,7 @@ impl StoreEngine for EmbeddedStoreEngine {
         request: &crate::StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
     ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state()?;
         let json_map = materialize_value_map(&state.json, "store_scoped_visual_media")?;
         let projection =
             read_scoped_projection_from_parts(request, capacity, &json_map, &state.events)?;
@@ -662,7 +717,7 @@ impl StoreEngine for EmbeddedStoreEngine {
             capacity,
             |key, _remaining| {
                 read_blob_bytes(
-                    self.flash.as_ref(),
+                    self.flash.as_deref(),
                     &state,
                     super::perception::PERCEPTION_MEDIA_NAMESPACE,
                     key,
@@ -691,14 +746,15 @@ impl StoreEngine for EmbeddedStoreEngine {
 
     fn get_json_value(&self, namespace: &str, key: &str) -> Result<Option<Value>> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_json_read")?;
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state()?;
         get_decoded_json(&state, namespace, key, "embedded_store_json_read")
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
     fn put_json_value(&self, namespace: &str, key: &str, value: Value) -> Result<()> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_json_write")?;
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state()?;
+        state.require_outside_turn_batch()?;
         let storage_key = (namespace.to_string(), key.to_string());
         if !state.json.contains_key(&storage_key)
             && state.json.len() >= self.capacity.kv_max_entries
@@ -720,7 +776,8 @@ impl StoreEngine for EmbeddedStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
     fn delete_json_value(&self, namespace: &str, key: &str) -> Result<bool> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_json_delete")?;
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state()?;
+        state.require_outside_turn_batch()?;
         let removed = state
             .json
             .remove(&(namespace.to_string(), key.to_string()))
@@ -739,18 +796,13 @@ impl StoreEngine for EmbeddedStoreEngine {
         after: Option<(u64, &str, &str)>,
         limit: usize,
     ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .catalog_window(selection, after, limit)
+        self.lock_state()?.catalog_window(selection, after, limit)
     }
 
     fn list_json_keys(&self, namespace: &str) -> Result<Vec<String>> {
         enforce_logical_key_budget(self.capacity, namespace, "", "embedded_store_json_list")?;
         let mut keys = self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .lock_state()?
             .json
             .keys()
             .filter(|(candidate_namespace, _key)| candidate_namespace == namespace)
@@ -762,9 +814,9 @@ impl StoreEngine for EmbeddedStoreEngine {
 
     fn get_blob(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_blob_read")?;
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state()?;
         read_blob_bytes(
-            self.flash.as_ref(),
+            self.flash.as_deref(),
             &state,
             namespace,
             key,
@@ -775,7 +827,8 @@ impl StoreEngine for EmbeddedStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
     fn put_blob(&self, namespace: &str, key: &str, value: &[u8]) -> Result<()> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_blob_write")?;
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state()?;
+        state.require_outside_turn_batch()?;
         let address = (namespace.to_string(), key.to_string());
         let current_bytes = state.blob_lengths.values().copied().sum::<usize>();
         let previous = state.blob_lengths.get(&address).copied().unwrap_or(0);
@@ -800,7 +853,8 @@ impl StoreEngine for EmbeddedStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
     fn delete_blob(&self, namespace: &str, key: &str) -> Result<bool> {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_blob_delete")?;
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state()?;
+        state.require_outside_turn_batch()?;
         let address = (namespace.to_string(), key.to_string());
         let removed = state.blob_lengths.remove(&address).is_some();
         state.volatile_blobs.remove(&address);
@@ -815,9 +869,7 @@ impl StoreEngine for EmbeddedStoreEngine {
     fn list_blob_keys(&self, namespace: &str) -> Result<Vec<String>> {
         enforce_logical_key_budget(self.capacity, namespace, "", "embedded_store_blob_list")?;
         let mut keys = self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .lock_state()?
             .blob_lengths
             .keys()
             .filter(|(candidate_namespace, _key)| candidate_namespace == namespace)
@@ -881,7 +933,8 @@ impl StoreEngine for EmbeddedStoreEngine {
             })
             .try_collect_btree_set()?;
 
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state()?;
+        state.require_outside_turn_batch()?;
         let retained_json_entries = state
             .json
             .keys()
@@ -993,7 +1046,8 @@ impl EmbeddedStoreEngine {
         media_blobs: Option<&[StoreSnapshotBlob]>,
         admission: &StoreTransactionAdmission,
     ) -> Result<crate::StoreScopedProjectionReplaceReport> {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state()?;
+        state.require_outside_turn_batch()?;
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
         if media_blobs.is_none() {
             super::engine::reject_visual_episode_in_plain_scoped_replace(request)?;
@@ -1065,7 +1119,7 @@ impl EmbeddedStoreEngine {
                     .keys()
                     .map(|key| {
                         read_blob_bytes(
-                            self.flash.as_ref(),
+                            self.flash.as_deref(),
                             &state,
                             super::perception::PERCEPTION_MEDIA_NAMESPACE,
                             key,
@@ -1237,7 +1291,7 @@ impl EmbeddedStoreEngine {
                 transaction_id: format!("scoped_replace:{}", admission.report_id()),
                 records,
             };
-            flash.commit_redo_wal(&wal)?;
+            flash.commit_with_checkpoint(&wal, Some((&state.json, &state.events)))?;
         }
 
         if let Some(plan) = &visual_plan {

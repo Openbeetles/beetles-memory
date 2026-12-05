@@ -146,7 +146,7 @@ pub(super) fn reserve_write(
     Ok(armed.then_some(meter))
 }
 
-fn reserve(
+pub(super) fn reserve(
     tx: &Connection,
     meter: &Meter,
     growth_budget: impl FnOnce(u64, u64) -> Result<Option<u64>>,

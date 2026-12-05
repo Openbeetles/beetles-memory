@@ -556,3 +556,6 @@ mod legacy_archive;
 
 #[path = "sqlite_canonical_turn_scale_contract/archive_stream.rs"]
 mod archive_stream;
+
+#[path = "sqlite_canonical_turn_scale_contract/cold_journal.rs"]
+mod cold_journal;

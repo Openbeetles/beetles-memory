@@ -99,13 +99,13 @@ required_docs=(
   "docs/zh-CN/release-notes-0.6.0.md"
   "docs/zh-CN/release-notes-0.5.0.md"
   "docs/zh-CN/release-notes-0.4.0.md"
-  "dev-docs/deployment-runtime-plan.md"
-  "dev-docs/entry-runtime-plan.md"
-  "dev-docs/archive/production-hardening-audit-plan.md"
-  "dev-docs/release-surface-plan.md"
-  "dev-docs/agent-tool-experience-registry-plan.md"
-  "dev-docs/long-term-memory-control-surface-plan.md"
-  "dev-docs/mutation-operation-receipt-plan.md"
+  "dev-docs/archive/completed-plans/deployment-runtime-plan.md"
+  "dev-docs/archive/completed-plans/entry-runtime-plan.md"
+  "dev-docs/archive/audits/production-hardening-audit-plan.md"
+  "dev-docs/gates/release-surface-plan.md"
+  "dev-docs/specs/memory/agent-tool-experience-registry-plan.md"
+  "dev-docs/specs/memory/long-term-memory-control-surface-plan.md"
+  "dev-docs/archive/completed-plans/mutation-operation-receipt-plan.md"
   "dev-docs/soul-and-subject-memory-boundary.md"
 )
 
@@ -305,21 +305,21 @@ done
 
 current_persistence_truth_docs=(
   "dev-docs/code-quality-governance.md"
-  "dev-docs/config-console-plan.md"
-  "dev-docs/entry-runtime-plan.md"
-  "dev-docs/release-surface-plan.md"
-  "dev-docs/runtime-lifecycle-plan.md"
-  "dev-docs/inhabited-subject-projection-refactor-plan.md"
-  "dev-docs/conversation-transcript-attribute-plane-plan.md"
-  "dev-docs/conversation-transcript-governance-hardening-plan.md"
-  "dev-docs/conversation-transcript-substrate-plan.md"
-  "dev-docs/deployment-runtime-plan.md"
-  "dev-docs/llm-gateway-production-implementation-plan.md"
-  "dev-docs/adapter-communication-plan.md"
-  "dev-docs/sdk-profile-contract-plan.md"
-  "dev-docs/post-turn-memory-governance-plan.md"
-  "dev-docs/memory-write-transaction-plan.md"
-  "dev-docs/temporal-memory-graph-plan.md"
+  "dev-docs/specs/integration/config-console-plan.md"
+  "dev-docs/archive/completed-plans/entry-runtime-plan.md"
+  "dev-docs/gates/release-surface-plan.md"
+  "dev-docs/archive/completed-plans/runtime-lifecycle-plan.md"
+  "dev-docs/specs/memory/inhabited-subject-projection-refactor-plan.md"
+  "dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md"
+  "dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md"
+  "dev-docs/specs/transcript/conversation-transcript-substrate-plan.md"
+  "dev-docs/archive/completed-plans/deployment-runtime-plan.md"
+  "dev-docs/specs/integration/llm-gateway-production-implementation-plan.md"
+  "dev-docs/archive/completed-plans/adapter-communication-plan.md"
+  "dev-docs/archive/completed-plans/sdk-profile-contract-plan.md"
+  "dev-docs/specs/memory/post-turn-memory-governance-plan.md"
+  "dev-docs/specs/storage/memory-write-transaction-plan.md"
+  "dev-docs/specs/memory/temporal-memory-graph-plan.md"
 )
 
 if rg -n -P 'crates/store/(?:src|tests)|cargo (?:test|clippy|tree|doc)[^\n]*-p bm-store(?!-contract-tests)|bm_store::StorePlatform|bm-store::StorePlatform|-> bm-store(?!-contract-tests)' \
@@ -389,7 +389,7 @@ for marker in \
   '当前 dev 不保留旧 evidence/source-claim/family/export schema' \
   'MemoryRuntime::read_governed_evidence_documents(' \
   '所有 Cargo 执行使用 `--locked`'; do
-  rg -F -q "$marker" dev-docs/governed-memory-facet-index-plan.md || {
+  rg -F -q "$marker" dev-docs/specs/memory/governed-memory-facet-index-plan.md || {
     echo "P7 truth source omits audited release decision: $marker" >&2
     exit 1
   }
@@ -437,18 +437,18 @@ done
 if rg -n \
   '当前仍是 whole-space snapshot|当前迁移粒度仍是 whole-space snapshot|migration apply 仍需真实 subject key / scope remap|facet_migration_remap_required_fails_closed|memory_space_migration_fails_closed_when_snapshot_contains_facet_index' \
   dev-docs/README.md \
-  dev-docs/archive/sdk-host-integration-readiness-plan.md \
-  dev-docs/governed-memory-facet-index-plan.md \
-  dev-docs/multi-subject-memory-space-plan.md \
+  dev-docs/archive/roadmaps/sdk-host-integration-readiness-plan.md \
+  dev-docs/specs/memory/governed-memory-facet-index-plan.md \
+  dev-docs/specs/memory/multi-subject-memory-space-plan.md \
   scripts/check_memory_write_transaction_contract.sh; then
   echo "active truth or gate retains the superseded whole-store/remap contract" >&2
   exit 1
 fi
 
 rg -F -q 'MEMORY_FACET_SCHEMA_VERSION = 4' \
-  dev-docs/governed-memory-facet-index-plan.md
+  dev-docs/specs/memory/governed-memory-facet-index-plan.md
 rg -F -q 'source identity claim，schema 直接为 3' \
-  dev-docs/governed-memory-facet-index-plan.md
+  dev-docs/specs/memory/governed-memory-facet-index-plan.md
 
 for public_entry_doc in \
   docs/en/deployment.md docs/zh-CN/deployment.md \
@@ -682,7 +682,7 @@ for needle in \
   "host_execution_required" \
   "/agent-tool-registries/{id}"
 do
-  rg -F -q "$needle" docs/en/api.md docs/zh-CN/api.md dev-docs/agent-tool-experience-registry-plan.md
+  rg -F -q "$needle" docs/en/api.md docs/zh-CN/api.md dev-docs/specs/memory/agent-tool-experience-registry-plan.md
 done
 
 publish_dry_run() {

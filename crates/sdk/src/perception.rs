@@ -8,6 +8,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use std::sync::Arc;
 
+mod turn_batch;
+pub(crate) use turn_batch::BatchPerception;
+
 use bm_core::memory::{
     GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef, LongTermMemorySourceScope,
     LongTermMemoryVersionMaterial, LongTermVisualReplayLineage, PerceptionCapabilitySnapshot,

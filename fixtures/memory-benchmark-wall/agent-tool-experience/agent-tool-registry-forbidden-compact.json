@@ -10,7 +10,7 @@
     "user_goal": "Run compact memory without importing host tool registries or full tool schemas.",
     "evidence_refs": [
       "crates/core/src/skills/agent_tool.rs",
-      "dev-docs/agent-tool-experience-registry-plan.md"
+      "dev-docs/specs/memory/agent-tool-experience-registry-plan.md"
     ],
     "expected_surfaces": ["ProfileGate", "RuntimeSkillMemory"]
   },

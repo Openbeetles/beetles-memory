@@ -10,7 +10,7 @@
     "user_goal": "Keep privacy enforcement inside the main runtime projection and deterministic guard instead of adding a final LLM judge.",
     "evidence_refs": [
       "crates/core/src/memory/mental_privacy.rs",
-      "dev-docs/inhabited-subject-projection-refactor-plan.md"
+      "dev-docs/specs/memory/inhabited-subject-projection-refactor-plan.md"
     ],
     "expected_surfaces": [
       "LLMRuntimeProjectionEnvelope",

@@ -171,7 +171,7 @@ pub(super) fn event_slots(capacity: usize) -> u64 {
     allocation(capacity.saturating_mul(size_of::<MemoryStoreEvent>()))
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct MemoryLedger {
     pub(super) rows: u64,
     pub(super) blob_bytes: usize,
@@ -227,11 +227,16 @@ impl InMemoryStoreEngineState {
             }
         };
         self.ledger.rows = self.ledger.rows.saturating_sub(old).saturating_add(charge);
-        self.json.insert(address, value);
+        if let Some(undo) = self.turn_undo.as_mut() {
+            let previous = self.json.insert(address.clone(), value);
+            undo.remember_json(address, previous);
+        } else {
+            self.json.insert(address, value);
+        }
     }
 
     pub(super) fn delete_json(&mut self, address: &(String, String)) -> bool {
-        let Some(old) = self.json.remove(address) else {
+        let Some((stored_key, old)) = self.json.remove_entry(address) else {
             return false;
         };
         self.ledger.rows = self
@@ -244,6 +249,9 @@ impl InMemoryStoreEngineState {
                 .saturating_add(address.0.len() as u64)
                 .saturating_add(address.1.len() as u64),
         );
+        if let Some(undo) = self.turn_undo.as_mut() {
+            undo.remember_json(stored_key, Some(old));
+        }
         true
     }
 
@@ -273,11 +281,16 @@ impl InMemoryStoreEngineState {
             .rows
             .saturating_sub(removed)
             .saturating_add(blob_row(&address.0, &address.1, value.capacity()));
-        self.blobs.insert(address, value);
+        if let Some(undo) = self.turn_undo.as_mut() {
+            let previous = self.blobs.insert(address.clone(), value);
+            undo.remember_blob(address, previous);
+        } else {
+            self.blobs.insert(address, value);
+        }
     }
 
     pub(super) fn delete_blob_record(&mut self, address: &(String, String)) -> bool {
-        let Some(old) = self.blobs.remove(address) else {
+        let Some((stored_key, old)) = self.blobs.remove_entry(address) else {
             return false;
         };
         self.ledger.rows =
@@ -291,6 +304,9 @@ impl InMemoryStoreEngineState {
                 .saturating_add(address.0.len() as u64)
                 .saturating_add(address.1.len() as u64),
         );
+        if let Some(undo) = self.turn_undo.as_mut() {
+            undo.remember_blob(stored_key, Some(old));
+        }
         true
     }
 

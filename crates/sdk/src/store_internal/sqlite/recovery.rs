@@ -1,6 +1,6 @@
-//! Each transaction journals page two, its permanent one-row commit root.
-//! Authenticate that before-image and verify SQLite's single journal segment
-//! while the native pager already owns EXCLUSIVE, before its first write.
+//! Check provisional journals against the unchanged main pages. Once SQLite
+//! has EXCLUSIVE, authenticate a hot journal against the permanent commit root
+//! before the pager replays its single segment.
 use super::*;
 use rusqlite::ffi;
 use std::io::ErrorKind;
@@ -35,23 +35,17 @@ pub(super) fn journal(path: &Path) -> Result<Option<SqliteFileIdentity>> {
             Err(e) => return Err(Error::io("sqlite_store_open_preflight", e)),
         }
     }
-    let path = sidecar(path, "-journal");
-    let meta = match std::fs::symlink_metadata(&path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::io(STAGE, e)),
-    };
-    if !meta.is_file() || meta.file_type().is_symlink() {
+    super::path::sqlite_journal_identity(&sidecar(path, "-journal"))
+}
+
+pub(super) fn require_journal_identity(expected: &SqliteFileIdentity) -> Result<()> {
+    if super::path::sqlite_journal_identity(&expected.canonical_path)?.as_ref() != Some(expected) {
         return Err(Error::config_code(
             "sqlite_store_open_preflight",
-            "unsafe_journal_path",
+            "journal_path_changed",
         ));
     }
-    #[cfg(unix)]
-    if meta.nlink() != 1 {
-        return Err(Error::config_code(STAGE, "multiply_linked_journal"));
-    }
-    sqlite_file_identity(&path)
+    Ok(())
 }
 
 pub(super) fn gate(
@@ -59,16 +53,13 @@ pub(super) fn gate(
     journal: SqliteFileIdentity,
     available: u64,
     working_bytes: usize,
-) -> Result<Gate> {
-    if main.same_file_object(&journal) || journal.length <= 512 {
-        return Err(Error::config_code(STAGE, "unproven_rollback_journal"));
-    }
-    Ok(Gate {
+) -> Gate {
+    Gate {
         main: main.clone(),
         journal,
         available,
         working_bytes,
-    })
+    }
 }
 
 fn problem() -> Error {
@@ -83,6 +74,63 @@ pub(super) fn busy() -> Error {
 }
 fn be32(v: &[u8], at: usize) -> u32 {
     u32::from_be_bytes(v[at..at + 4].try_into().unwrap())
+}
+
+struct JournalLayout {
+    nonce: u32,
+    original_pages: u32,
+    sector: u64,
+    page: u32,
+}
+
+impl JournalLayout {
+    fn from_headers(main: &[u8; 100], journal: &[u8; 28]) -> Result<Self> {
+        validate_store_format(main)?;
+        let encoded = u16::from_be_bytes([main[16], main[17]]);
+        let main_page = if encoded == 1 {
+            65536
+        } else {
+            u32::from(encoded)
+        };
+        let page = be32(journal, 24);
+        let sector = be32(journal, 20);
+        let original_pages = be32(journal, 16);
+        if &main[..16] != b"SQLite format 3\0"
+            || main[18..20] != [1, 1]
+            || page != main_page
+            || !page.is_power_of_two()
+            || !(512..=65536).contains(&page)
+            || !sector.is_power_of_two()
+            || !(512..=65536).contains(&sector)
+            || !(3..u32::MAX).contains(&original_pages)
+        {
+            return Err(problem());
+        }
+        Ok(Self {
+            nonce: be32(journal, 12),
+            original_pages,
+            sector: u64::from(sector),
+            page,
+        })
+    }
+
+    fn record_bytes(&self) -> u64 {
+        u64::from(self.page) + 8
+    }
+
+    fn valid_page_number(&self, number: u32) -> bool {
+        number > 0 && number <= self.original_pages && number != 0x4000_0000 / self.page + 1
+    }
+
+    fn checksum(&self, payload: &[u8]) -> u32 {
+        let mut sum = self.nonce;
+        let mut i = payload.len();
+        while i > 200 {
+            i -= 200;
+            sum = sum.wrapping_add(u32::from(payload[i]));
+        }
+        sum
+    }
 }
 
 fn varint(bytes: &[u8], index: &mut usize) -> Option<u64> {
@@ -125,13 +173,12 @@ fn schema_identity(page: &[u8]) -> Option<[u8; 16]> {
     {
         return None;
     }
-    if record.get(header..header + name.len())? != name
-        || u32::from(*record.get(header + name.len())?) != STORE_SCHEMA_VERSION
-    {
+    let columns = record.get(header..)?.strip_prefix(name)?;
+    let (version, identity) = columns.split_first()?;
+    if u32::from(*version) != STORE_SCHEMA_VERSION {
         return None;
     }
-    let offset = header + name.len() + 1;
-    record.get(offset..offset + 16)?.try_into().ok()
+    identity.get(..16)?.try_into().ok()
 }
 fn root_identity(page: &[u8]) -> Option<([u8; 16], u64)> {
     let body = single_leaf_record(page)?;
@@ -176,42 +223,25 @@ pub(super) unsafe fn authenticate(
     unit: u64,
 ) -> Result<u64> {
     require_sqlite_file_identity(&gate.main.canonical_path, &gate.main)?;
-    require_sqlite_file_identity(&gate.journal.canonical_path, &gate.journal)?;
-    let mut signature = [0; 100];
-    read(main, &mut signature, 0)?;
-    validate_store_format(&signature)?;
-    if &signature[..16] != b"SQLite format 3\0" || signature[18..20] != [1, 1] {
+    require_journal_identity(&gate.journal)?;
+    if file_size(main)? != gate.main.length || file_size(journal)? != gate.journal.length {
         return Err(problem());
     }
+    let mut signature = [0; 100];
+    read(main, &mut signature, 0)?;
     let mut header = [0; 28];
     read(journal, &mut header, 0)?;
     if &header[..8] != MAGIC {
         return Err(problem());
     }
+    let layout = JournalLayout::from_headers(&signature, &header)?;
     let count = be32(&header, 8);
-    let nonce = be32(&header, 12);
-    let original_pages = be32(&header, 16);
-    let sector = u64::from(be32(&header, 20));
-    let page = be32(&header, 24);
-    let encoded = u16::from_be_bytes([signature[16], signature[17]]);
-    let actual = if encoded == 1 {
-        65536
-    } else {
-        u32::from(encoded)
-    };
-    if count == 0
-        || count > original_pages
-        || !page.is_power_of_two()
-        || !(512..=65536).contains(&page)
-        || page != actual
-        || !sector.is_power_of_two()
-        || !(512..=65536).contains(&sector)
-        || original_pages < 3
-    {
+    let page = layout.page;
+    if count == 0 || count > layout.original_pages {
         return Err(problem());
     }
-    let original_size = u64::from(original_pages) * u64::from(page);
-    let end = sector + u64::from(count) * (u64::from(page) + 8);
+    let original_size = u64::from(layout.original_pages) * u64::from(page);
+    let end = layout.sector + u64::from(count) * layout.record_bytes();
     if end != gate.journal.length || original_size > gate.main.length {
         return Err(problem());
     }
@@ -248,20 +278,14 @@ pub(super) unsafe fn authenticate(
     let mut matched = false;
     let mut page_numbers = Vec::with_capacity(count as usize);
     for record in 0..count {
-        let offset = sector + u64::from(record) * (u64::from(page) + 8);
+        let offset = layout.sector + u64::from(record) * layout.record_bytes();
         read(journal, &mut data, offset)?;
         let pgno = be32(&data, 0);
-        if pgno == 0 || pgno > original_pages || pgno == 0x4000_0000 / page + 1 {
+        if !layout.valid_page_number(pgno) {
             return Err(problem());
         }
         let payload = &data[4..4 + page as usize];
-        let mut sum = nonce;
-        let mut i = page as usize;
-        while i > 200 {
-            i -= 200;
-            sum = sum.wrapping_add(u32::from(payload[i]));
-        }
-        if sum != be32(&data, 4 + page as usize) {
+        if layout.checksum(payload) != be32(&data, 4 + page as usize) {
             return Err(problem());
         }
         if pgno == 2 {
@@ -310,11 +334,106 @@ pub(super) unsafe fn read(file: *mut ffi::sqlite3_file, buf: &mut [u8], offset: 
     Ok(())
 }
 
-pub(super) unsafe fn check_signature(file: *mut ffi::sqlite3_file) -> Result<()> {
-    let mut magic = [0; 8];
-    read(file, &mut magic, 0)?;
-    if &magic != MAGIC {
+unsafe fn file_size(file: *mut ffi::sqlite3_file) -> Result<u64> {
+    let size = file
+        .as_ref()
+        .and_then(|f| f.pMethods.as_ref())
+        .and_then(|m| m.xFileSize)
+        .ok_or_else(problem)?;
+    let mut length = 0;
+    let rc = size(file, &mut length);
+    if rc != ffi::SQLITE_OK {
+        return Err(Error::storage(STAGE, ffi::Error::new(rc)));
+    }
+    u64::try_from(length).map_err(|_| problem())
+}
+
+/// The caller keeps both native handles open and the main file locked.
+/// A hot signature is only a candidate for the EXCLUSIVE replay gate.
+pub(super) unsafe fn probe_journal(
+    main: *mut ffi::sqlite3_file,
+    journal: *mut ffi::sqlite3_file,
+    expected_length: u64,
+) -> Result<bool> {
+    let length = file_size(journal)?;
+    // The Unix VFS reports a one-byte file as empty. Only an actually empty
+    // journal may bypass the header and before-image checks.
+    if length != expected_length {
         return Err(problem());
     }
-    Ok(())
+    if length == 0 {
+        return Ok(true);
+    }
+    let mut header = [0; 28];
+    if length < header.len() as u64 {
+        return Err(problem());
+    }
+    read(journal, &mut header, 0)?;
+    if &header[..8] == MAGIC {
+        return Ok(false);
+    }
+    // writeJournalHdr reserves the first twelve bytes for syncJournal. Once
+    // the pager activates this segment it can start writing the main file.
+    if header[..12] != [0; 12] {
+        return Err(problem());
+    }
+    let mut signature = [0; 100];
+    read(main, &mut signature, 0)?;
+    let layout = JournalLayout::from_headers(&signature, &header)?;
+    if file_size(main)? != u64::from(layout.page) * u64::from(layout.original_pages)
+        || be32(&signature, 28) != layout.original_pages
+        || signature[24..28] != signature[92..96]
+        || length > layout.sector + layout.record_bytes() * u64::from(layout.original_pages)
+    {
+        return Err(problem());
+    }
+
+    // Both buffers depend only on the validated database page size (at most
+    // 64 KiB), regardless of journal length or the number of records.
+    let page = layout.page as usize;
+    let mut record = vec![0; page + 8];
+    let mut current = vec![0; page];
+    let mut offset = 0;
+    let header_end = length.min(layout.sector);
+    while offset < header_end {
+        // SQLite repeats the same zero-padded header chunk when its sector
+        // is larger than a page. Check even an interrupted final chunk.
+        let n = (header_end - offset).min(u64::from(layout.page)) as usize;
+        read(journal, &mut record[..n], offset)?;
+        let prefix = n.min(header.len());
+        if record[..prefix] != header[..prefix] || record[prefix..n].iter().any(|&b| b != 0) {
+            return Err(problem());
+        }
+        offset += n as u64;
+    }
+    while offset < length {
+        // The pager writes the page number, before-image and checksum in
+        // three calls. A crash may leave just a prefix of the final record.
+        let n = (length - offset).min(layout.record_bytes()) as usize;
+        if n < 4 {
+            return Err(problem());
+        }
+        read(journal, &mut record[..n], offset)?;
+        let pgno = be32(&record, 0);
+        if !layout.valid_page_number(pgno) {
+            return Err(problem());
+        }
+        let payload_bytes = (n - 4).min(page);
+        let payload = &record[4..4 + payload_bytes];
+        if !payload.is_empty() {
+            let page_offset = u64::from(pgno - 1) * u64::from(layout.page);
+            read(main, &mut current[..payload_bytes], page_offset)?;
+            if *payload != current[..payload_bytes] {
+                return Err(problem());
+            }
+        }
+        let trailer = &record[4 + payload_bytes..n];
+        if !trailer.is_empty()
+            && *trailer != layout.checksum(payload).to_be_bytes()[..trailer.len()]
+        {
+            return Err(problem());
+        }
+        offset += n as u64;
+    }
+    Ok(true)
 }

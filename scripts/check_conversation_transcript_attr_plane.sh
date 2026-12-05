@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 required_files=(
-  "dev-docs/conversation-transcript-attribute-plane-plan.md"
+  "dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md"
   "dev-docs/README.md"
   "docs/en/api.md"
   "docs/zh-CN/api.md"
@@ -45,11 +45,11 @@ require_regex() {
 
 require_fixed "conversation-transcript-attribute-plane-plan.md" dev-docs/README.md
 require_fixed "TranscriptAttrEnvelope" crates/core/src/memory/transcript.rs crates/core/src/memory/mod.rs crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "TranscriptAttrScope" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/conversation-transcript-attribute-plane-plan.md
+require_fixed "TranscriptAttrScope" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
 require_fixed "TranscriptAttrValueKind" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "TranscriptAttrSource" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/conversation-transcript-attribute-plane-plan.md
-require_fixed "TranscriptAttrGovernance" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/conversation-transcript-attribute-plane-plan.md
-require_fixed "TranscriptAttrLink" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/conversation-transcript-attribute-plane-plan.md
+require_fixed "TranscriptAttrSource" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
+require_fixed "TranscriptAttrGovernance" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
+require_fixed "TranscriptAttrLink" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
 require_fixed "TranscriptAttrWriteReport" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs
 require_fixed "attrs: Vec<TranscriptAttrEnvelope>" crates/core/src/memory/transcript.rs
 require_fixed "attr_id" crates/core/src/memory/transcript.rs docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
@@ -85,7 +85,7 @@ require_fixed "store_persists_transcript_attrs_and_replays_visible_message_attrs
 require_fixed "store_replay_fails_closed_while_repair_reports_corrupt_transcript_attr_records" crates/store-contract-tests/tests/conversation_transcript_store_contract.rs
 require_fixed "transcript_attrs_are_filtered_per_replay_view_and_attached_to_message" crates/core/tests/conversation_transcript_contract.rs
 require_fixed "transcript_attrs_obey_mask_and_delete_raw_lifecycle_policies" crates/core/tests/conversation_transcript_contract.rs
-require_fixed "host.beetle_agent.model_usage" dev-docs/conversation-transcript-attribute-plane-plan.md
+require_fixed "host.beetle_agent.model_usage" dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
 require_fixed "not a host business object store" docs/en/api.md
 require_fixed "不是宿主业务对象库" docs/zh-CN/api.md
 require_fixed "raw prompts" docs/en/api.md docs/en/cli-usage.md
@@ -98,10 +98,10 @@ require_fixed "本地真实文件路径" docs/zh-CN/api.md docs/zh-CN/cli-usage.
 require_regex "HostUi.*attrs|attrs.*HostUi" docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
 require_regex "ModelContext.*attrs|attrs.*ModelContext" docs/en/api.md docs/zh-CN/api.md
 require_regex "Export.*export_allowed=true|export_allowed=true.*Export" docs/en/api.md docs/zh-CN/api.md
-require_regex "DeleteRaw.*attrs|attrs.*DeleteRaw" dev-docs/conversation-transcript-attribute-plane-plan.md docs/en/api.md docs/zh-CN/api.md
+require_regex "DeleteRaw.*attrs|attrs.*DeleteRaw" dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md docs/en/api.md docs/zh-CN/api.md
 require_regex "OperatorAuditOnlyAfterMask.*redacted|OperatorAuditOnlyAfterMask.*脱敏" docs/en/operator-guide.md docs/zh-CN/operator-guide.md docs/en/api.md docs/zh-CN/api.md
 require_regex "dry-run|Dry-run|dry_run" docs/en/api.md docs/zh-CN/api.md docs/en/operator-guide.md docs/zh-CN/operator-guide.md
-require_regex "Task|TaskDelegation|HumanGate|CapabilityCall|ArtifactRecord|FileWorkspace" docs/en/api.md docs/zh-CN/api.md dev-docs/conversation-transcript-attribute-plane-plan.md
+require_regex "Task|TaskDelegation|HumanGate|CapabilityCall|ArtifactRecord|FileWorkspace" docs/en/api.md docs/zh-CN/api.md dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
 
 for crate in bm-adapter bm-cli bm-http bm-wss bm-mcp bm-a2a; do
   require_fixed "transcript_attr" "crates/${crate#bm-}/tests"/*.rs

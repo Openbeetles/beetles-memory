@@ -157,7 +157,7 @@ impl SqliteStoreEngine {
             .connection
             .lock()
             .map_err(|e| Error::config(STAGE, e.to_string()))?;
-        let tx = db.transaction().map_err(sql)?;
+        let tx = db.savepoint().map_err(sql)?;
         if archive_publication::target_stamp(&tx, scope)? != *expected {
             return Err(Error::conflict(
                 STAGE,
@@ -176,7 +176,7 @@ impl SqliteStoreEngine {
             .connection
             .lock()
             .map_err(|e| Error::config(STAGE, e.to_string()))?;
-        let tx = connection.transaction().map_err(sql)?;
+        let tx = connection.savepoint().map_err(sql)?;
         if archive_publication::stamp(&tx)? != *expected {
             return Err(Error::conflict(
                 "memory_space_archive_stream",

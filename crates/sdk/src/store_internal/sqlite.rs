@@ -50,19 +50,20 @@ use crate::{StoreConsistentReadRequest, StoreConsistentReadResult};
 pub struct SqliteStoreEngine {
     capacity: StoreCapacityBudget,
     admission_authority: StoreAdmissionAuthority,
-    connection: Mutex<Connection>,
+    connection: atomic_turn_batch::StoreConnection,
     pub(crate) soul_certificate: super::subject_soul::StoreOpenClosureCertificate,
     pub(crate) open_observation: super::error::SqliteOpenObservation,
 }
 
+pub(super) use self::admission::committed_page_sample;
 #[cfg(test)]
 use self::open::validate_existing_sqlite_schema_read_only;
 use self::open::{read_store_manifest, validate_sqlite_schema_inventory, SQLITE_SCHEMA_DDL};
 pub(super) use self::path::validate_sqlite_physical_open_preflight;
 use self::path::{
-    checked_header, require_sqlite_file_identity, sqlite_file_identity,
-    validate_existing_sqlite_file_fence, validate_rollback_header, validate_sqlite_sidecar_absence,
-    validate_store_format, FreshSqlitePlaceholder, SqliteFileIdentity,
+    checked_header, require_sqlite_file_identity, sqlite_file_identity, validate_rollback_header,
+    validate_sqlite_sidecar_absence, validate_store_format, FreshSqlitePlaceholder,
+    SqliteFileIdentity,
 };
 
 struct ScopedJsonRead {
@@ -89,13 +90,13 @@ fn row_get_usize(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<usiz
 }
 
 struct SqliteImmutableReadSession<'a> {
-    connection: MutexGuard<'a, Connection>,
+    connection: atomic_turn_batch::ConnectionGuard<'a>,
     read: StoreReadSessionState,
 }
 
 impl Drop for SqliteImmutableReadSession<'_> {
     fn drop(&mut self) {
-        let _ = self.connection.execute_batch("ROLLBACK");
+        let _ = self.connection.execute_batch("RELEASE bm_immutable_read");
     }
 }
 
@@ -395,114 +396,20 @@ impl SqliteStoreEngine {
     }
 }
 
-impl StoreEventLog for SqliteStoreEngine {
-    #[cfg(feature = "nonproduction-replay-harness")]
-    fn append_event(&self, event: MemoryStoreEvent) -> Result<()> {
-        let raw = bm_core::compact_runtime::json::to_string(&event)
-            .map_err(|error| Error::config("store_event_log", error.to_string()))?;
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|error| Error::config("store_event_log", error.to_string()))?;
-        Self::ensure_can_insert_event(self.capacity, &connection, &event)?;
-        connection
-            .execute(
-                "INSERT INTO bm_event_log(event_id,event_json,protected) VALUES (?1,?2,?3)",
-                params![
-                    event.event_id,
-                    raw,
-                    crate::store_internal::engine::event_is_protected_owner(&event)
-                ],
-            )
-            .map_err(|error| {
-                if error.to_string().contains("UNIQUE") {
-                    Error::config("store_event_log", "duplicate event id")
-                } else {
-                    Error::storage("store_event_log", error)
-                }
-            })?;
-        Ok(())
-    }
-
-    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
-    fn read_events(&self) -> Result<Vec<MemoryStoreEvent>> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|error| Error::config("store_event_log", error.to_string()))?;
-        let count = store_root::usage(&connection)?.event_count;
-        if count > self.capacity.event_log_max_items {
-            return Err(store_budget_error(format!(
-                "event log items {} exceed {}",
-                count, self.capacity.event_log_max_items
-            )));
-        }
-        let mut statement = connection
-            .prepare("SELECT event_json FROM bm_event_log ORDER BY sequence ASC")
-            .map_err(|error| Error::storage("store_event_log", error))?;
-        let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|error| Error::storage("store_event_log", error))?;
-        let mut events = Vec::new();
-        for row in rows {
-            let raw = row.map_err(|error| Error::storage("store_event_log", error))?;
-            events.push(decode_current_event(&raw, "store_event_log")?);
-        }
-        Ok(events)
-    }
-}
-
-impl StoreEngine for SqliteStoreEngine {
-    fn sqlite_archive_source(&self) -> Option<&Self> {
-        Some(self)
-    }
-
-    fn admission_authority(&self) -> &StoreAdmissionAuthority {
-        &self.admission_authority
-    }
-
-    fn read_metric_events(
-        &self,
-        capacity: StoreCapacityBudget,
-    ) -> Result<StoreMetricEventSourceRead> {
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|error| Error::config("runtime_metrics_event_store", error.to_string()))?;
-        let read = connection
-            .transaction()
-            .map_err(|error| Error::storage("runtime_metrics_event_store", error))?;
-        metrics::read_events(&read, capacity)
-    }
-
-    #[cfg(feature = "nonproduction-replay-harness")]
-    fn store_capacity(&self) -> StoreCapacityBudget {
-        self.capacity
-    }
-
-    fn commit_transaction_admitted(
-        &self,
+impl SqliteStoreEngine {
+    fn apply_admitted_write(
+        tx: &Connection,
         request: &StoreTransactionRequest,
         admission: &StoreTransactionAdmission,
     ) -> Result<StoreTransactionReport> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|error| Error::config("memory_write_transaction", error.to_string()))?;
-        let mut tx = disk_capacity::WriteFence::new(&connection)?
-            .begin(|error| map_transaction_error("memory_write_transaction", error))?;
-        #[cfg(feature = "nonproduction-replay-harness")]
-        replay_harness_pause_after_begin_immediate()?;
-        admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
-        tx.reserve(|bytes, unit| admission.sqlite_growth_budget(bytes, unit))?;
-        let context = Self::load_transaction_context(&tx, request, admission)?;
-        let mut plan = apply_transaction(admission, request, &context)?;
+        let context = Self::load_transaction_context(tx, request, admission)?;
+        let plan = apply_transaction(admission, request, &context)?;
 
         if !plan.effective_mutations.is_empty() {
-            if archive_publication::observational_append(&tx, &plan.effective_mutations)? {
-                store_root::advance_observation(&tx)?;
+            if archive_publication::observational_append(tx, &plan.effective_mutations)? {
+                store_root::advance_observation(tx)?;
             } else {
-                store_root::advance(&tx)?;
+                store_root::advance(tx)?;
             }
         }
         let execute = |sql: &'static str, bindings: &[&dyn rusqlite::ToSql]| -> Result<usize> {
@@ -565,9 +472,124 @@ impl StoreEngine for SqliteStoreEngine {
                 }
             }
         }
-        plan.report.budget_report.sqlite =
-            tx.commit(|error| map_transaction_error("memory_write_transaction", error))?;
         Ok(plan.report)
+    }
+}
+
+impl StoreEventLog for SqliteStoreEngine {
+    #[cfg(feature = "nonproduction-replay-harness")]
+    fn append_event(&self, event: MemoryStoreEvent) -> Result<()> {
+        let raw = bm_core::compact_runtime::json::to_string(&event)
+            .map_err(|error| Error::config("store_event_log", error.to_string()))?;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|error| Error::config("store_event_log", error.to_string()))?;
+        Self::ensure_can_insert_event(self.capacity, &connection, &event)?;
+        connection
+            .execute(
+                "INSERT INTO bm_event_log(event_id,event_json,protected) VALUES (?1,?2,?3)",
+                params![
+                    event.event_id,
+                    raw,
+                    crate::store_internal::engine::event_is_protected_owner(&event)
+                ],
+            )
+            .map_err(|error| {
+                if error.to_string().contains("UNIQUE") {
+                    Error::config("store_event_log", "duplicate event id")
+                } else {
+                    Error::storage("store_event_log", error)
+                }
+            })?;
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+    fn read_events(&self) -> Result<Vec<MemoryStoreEvent>> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|error| Error::config("store_event_log", error.to_string()))?;
+        let count = store_root::usage(&connection)?.event_count;
+        if count > self.capacity.event_log_max_items {
+            return Err(store_budget_error(format!(
+                "event log items {} exceed {}",
+                count, self.capacity.event_log_max_items
+            )));
+        }
+        let mut statement = connection
+            .prepare("SELECT event_json FROM bm_event_log ORDER BY sequence ASC")
+            .map_err(|error| Error::storage("store_event_log", error))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| Error::storage("store_event_log", error))?;
+        let mut events = Vec::new();
+        for row in rows {
+            let raw = row.map_err(|error| Error::storage("store_event_log", error))?;
+            events.push(decode_current_event(&raw, "store_event_log")?);
+        }
+        Ok(events)
+    }
+}
+
+impl StoreEngine for SqliteStoreEngine {
+    fn sqlite_archive_source(&self) -> Option<&Self> {
+        Some(self)
+    }
+
+    fn with_atomic_turn_batch(
+        &self,
+        run: &mut dyn FnMut(std::sync::Arc<dyn StoreEngine>) -> Result<()>,
+    ) -> Result<()> {
+        self.run_atomic_turn_batch(run)
+    }
+
+    fn admission_authority(&self) -> &StoreAdmissionAuthority {
+        &self.admission_authority
+    }
+
+    fn read_metric_events(
+        &self,
+        capacity: StoreCapacityBudget,
+    ) -> Result<StoreMetricEventSourceRead> {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|error| Error::config("runtime_metrics_event_store", error.to_string()))?;
+        let read = connection
+            .savepoint()
+            .map_err(|error| Error::storage("runtime_metrics_event_store", error))?;
+        metrics::read_events(&read, capacity)
+    }
+
+    #[cfg(feature = "nonproduction-replay-harness")]
+    fn store_capacity(&self) -> StoreCapacityBudget {
+        self.capacity
+    }
+
+    fn commit_transaction_admitted(
+        &self,
+        request: &StoreTransactionRequest,
+        admission: &StoreTransactionAdmission,
+    ) -> Result<StoreTransactionReport> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|error| Error::config("memory_write_transaction", error.to_string()))?;
+        if let Some(batch) = &self.connection.batch {
+            return batch.apply(&connection, self, request, admission);
+        }
+        let mut tx = disk_capacity::WriteFence::new(&connection)?
+            .begin(|error| map_transaction_error("memory_write_transaction", error))?;
+        #[cfg(feature = "nonproduction-replay-harness")]
+        replay_harness_pause_after_begin_immediate()?;
+        admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
+        tx.reserve(|bytes, unit| admission.sqlite_growth_budget(bytes, unit))?;
+        let mut report = Self::apply_admitted_write(&tx, request, admission)?;
+        report.budget_report.sqlite =
+            tx.commit(|error| map_transaction_error("memory_write_transaction", error))?;
+        Ok(report)
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -580,7 +602,7 @@ impl StoreEngine for SqliteStoreEngine {
             .lock()
             .map_err(|error| Error::config("store_consistent_read", error.to_string()))?;
         let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .savepoint()
             .map_err(|error| map_transaction_error("store_consistent_read", error))?;
         let mut state = BackendTransactionState::default();
         for address in &request.json {
@@ -671,7 +693,7 @@ impl StoreEngine for SqliteStoreEngine {
             .lock()
             .map_err(|error| Error::config("store_consistent_read", error.to_string()))?;
         let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .savepoint()
             .map_err(|error| map_transaction_error("store_consistent_read", error))?;
         let mut json = std::collections::BTreeMap::new();
         let mut json_bytes = 0_usize;
@@ -796,7 +818,7 @@ impl StoreEngine for SqliteStoreEngine {
             .lock()
             .map_err(|error| Error::config("store_immutable_read_session", error.to_string()))?;
         connection
-            .execute_batch("BEGIN DEFERRED")
+            .execute_batch("SAVEPOINT bm_immutable_read")
             .map_err(|error| map_transaction_error("store_immutable_read_session", error))?;
         let pinned_schema_version = connection
             .query_row(
@@ -809,7 +831,7 @@ impl StoreEngine for SqliteStoreEngine {
         match pinned_schema_version {
             Ok(Some(schema_version)) if schema_version == STORE_SCHEMA_VERSION => {}
             Ok(Some(schema_version)) => {
-                let _ = connection.execute_batch("ROLLBACK");
+                let _ = connection.execute_batch("RELEASE bm_immutable_read");
                 return Err(Error::config(
                     "store_immutable_read_session",
                     format!(
@@ -818,14 +840,14 @@ impl StoreEngine for SqliteStoreEngine {
                 ));
             }
             Ok(None) => {
-                let _ = connection.execute_batch("ROLLBACK");
+                let _ = connection.execute_batch("RELEASE bm_immutable_read");
                 return Err(Error::config(
                     "store_immutable_read_session",
                     "pinned schema manifest row is missing",
                 ));
             }
             Err(error) => {
-                let _ = connection.execute_batch("ROLLBACK");
+                let _ = connection.execute_batch("RELEASE bm_immutable_read");
                 return Err(error);
             }
         }
@@ -1348,6 +1370,8 @@ mod archive_publication;
 mod archive_restore_rows;
 mod archive_roots;
 use archive_roots::{archive_keys, read_scoped_json_exact};
+mod admission;
+mod atomic_turn_batch;
 mod cell;
 mod disk_capacity;
 mod message_index;

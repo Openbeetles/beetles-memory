@@ -119,6 +119,130 @@ fn request(mutations: Vec<StoreEngineMutation>) -> StoreTransactionRequest {
 }
 
 #[test]
+fn turn_batch_restores_first_images_and_event_identity_after_late_failure() {
+    let fixture = Fixture::open(4 * MIB);
+    let admission = fixture.admission();
+    let store = &fixture.store;
+    let event = MemoryStoreEvent::new(
+        "batch-event",
+        MemoryStoreEventKind::MemoryWrite,
+        StoreEventScope::new("agent", "owner", "channel", "chat"),
+        7,
+    );
+    let put_blob = |value| StoreEngineMutation::PutBlob {
+        namespace: "memory-probe".into(),
+        key: "blob".into(),
+        value,
+    };
+    let baseline = request(vec![put("key", Value::from("before")), put_blob(vec![1])]);
+    store
+        .commit_transaction_admitted(&baseline, &admission)
+        .unwrap();
+    let update = request(vec![
+        put("key", Value::from("after")),
+        put_blob(vec![2, 3]),
+        StoreEngineMutation::AppendEvent {
+            event: Box::new(event),
+        },
+    ]);
+    let result = store.with_atomic_turn_batch(&mut |private| {
+        private.commit_transaction_admitted(&update, &admission)?;
+        assert!(matches!(
+            store.state.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        assert_eq!(private.get_blob("memory-probe", "blob")?, Some(vec![2, 3]));
+        private.commit_transaction_admitted(
+            &request(vec![
+                put("key", Value::from("last")),
+                put("new", Value::Bool(true)),
+                StoreEngineMutation::DeleteBlob {
+                    namespace: "memory-probe".into(),
+                    key: "blob".into(),
+                },
+            ]),
+            &admission,
+        )?;
+        Err(Error::config("injected_late_failure", "roll back"))
+    });
+    assert_eq!(result.unwrap_err().stage(), "injected_late_failure");
+    assert_eq!(
+        store.get_json_value("memory-probe", "key").unwrap(),
+        Some(Value::from("before"))
+    );
+    assert_eq!(store.get_json_value("memory-probe", "new").unwrap(), None);
+    assert_eq!(
+        store.get_blob("memory-probe", "blob").unwrap(),
+        Some(vec![1])
+    );
+    assert!(store.read_events().unwrap().is_empty());
+    store
+        .with_atomic_turn_batch(&mut |private| {
+            private
+                .commit_transaction_admitted(&update, &admission)
+                .map(|_| ())
+        })
+        .unwrap();
+    assert_eq!(store.read_events().unwrap().len(), 1);
+    assert_eq!(
+        store.get_json_value("memory-probe", "key").unwrap(),
+        Some(Value::from("after"))
+    );
+}
+
+#[test]
+fn turn_batch_charges_retained_before_images_across_inner_commits() {
+    let fixture = Fixture::open(4 * MIB);
+    let original = Value::String("x".repeat(2048));
+    let prior = fixture.admission();
+    let store = &fixture.store;
+    for key in ["a", "b"] {
+        store
+            .commit_transaction_admitted(&request(vec![put(key, original.clone())]), &prior)
+            .unwrap();
+    }
+    let mut admission = fixture.refresh(4 * MIB);
+    let update = |key| request(vec![put(key, Value::Bool(true))]);
+    let mut single_peak = 0;
+    store
+        .with_atomic_turn_batch(&mut |private| {
+            single_peak = private
+                .commit_transaction_admitted(&update("a"), &admission)?
+                .budget_report
+                .in_memory
+                .unwrap()
+                .staging_peak_bytes;
+            Err(Error::config("measurement_complete", "discard write"))
+        })
+        .unwrap_err();
+    admission
+        .memory_sample
+        .as_mut()
+        .unwrap()
+        .working_set
+        .max_staging_bytes = single_peak;
+
+    let mut applied = 0;
+    let error = store
+        .with_atomic_turn_batch(&mut |private| {
+            for key in ["a", "b"] {
+                private.commit_transaction_admitted(&update(key), &admission)?;
+                applied += 1;
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.stage(), "store_medium_capacity");
+    assert_eq!(applied, 1);
+    for key in ["a", "b"] {
+        assert_eq!(
+            store.get_json_value("memory-probe", key).unwrap().as_ref(),
+            Some(&original)
+        );
+    }
+}
+
+#[test]
 fn small_keys_and_large_records_consume_the_same_sample_and_rejection_is_atomic() {
     let fixture = Fixture::open(320 * 1024);
     let admission = fixture.admission();

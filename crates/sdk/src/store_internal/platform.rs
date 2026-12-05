@@ -531,7 +531,7 @@ impl StoreOpenPreflight {
                 && preparation
                     .runtime_budget
                     .filesystem_headroom
-                    .is_some_and(|space| space.writable_growth_bytes == 0),
+                    .is_none_or(|space| space.writable_growth_bytes == 0),
             #[cfg(feature = "sqlite-store")]
             sqlite_sample: (
                 Arc::clone(&preparation.runtime_budget_authority),
@@ -577,12 +577,9 @@ impl StoreOpenPreflight {
     pub(crate) fn sqlite_recovery_available_bytes(&self) -> Result<u64> {
         let (authority, id, sample) = &self.sqlite_sample;
         authority.validate_cached_admission(id, current_unix_secs())?;
-        sample.recovery_available_bytes.ok_or_else(|| {
-            Error::config_code(
-                "sqlite_store_recovery_required",
-                "recovery_reserve_unavailable",
-            )
-        })
+        // A cold journal needs no replay space. With no observed reserve the
+        // VFS may inspect it, while every actual hot-page rewrite is refused.
+        Ok(sample.recovery_available_bytes.unwrap_or(0))
     }
 
     pub(crate) fn admit_snapshot(
@@ -624,6 +621,7 @@ pub struct StorePlatform {
     capacity: StoreCapacityBudget,
     engine: Arc<dyn StoreEngine>,
     transaction_mutex: Arc<Mutex<()>>,
+    mounted_engine_id: usize,
     schema_manifest: StoreSchemaManifest,
     open_report: StoreOpenReport,
     read_only_cursor_seed: Option<Arc<query_keyring::MountCursorSeed>>,
@@ -640,6 +638,7 @@ pub(crate) struct StoreMemorySpaceProjectionReport {
 
 #[cfg(feature = "sqlite-store")]
 mod archive_stream;
+mod turn_batch;
 
 struct StoreBatchEventContext<'a> {
     batch: &'a StoreMutationBatch,

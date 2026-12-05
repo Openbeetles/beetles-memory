@@ -8,6 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 use bm_core::{Error, Result};
 use serde_json::Value;
 
+mod atomic_turn_batch;
 #[cfg(all(test, feature = "nonproduction-replay-harness"))]
 mod memory_budget_tests;
 mod memory_usage;
@@ -51,6 +52,7 @@ pub struct InMemoryStoreEngine {
 #[derive(Default)]
 struct InMemoryStoreEngineState {
     ledger: MemoryLedger,
+    turn_undo: Option<Box<atomic_turn_batch::TurnUndo>>,
     json: BTreeMap<(String, String), Value>,
     blobs: BTreeMap<(String, String), Vec<u8>>,
     events: Vec<MemoryStoreEvent>,
@@ -230,6 +232,7 @@ impl StoreEventLog for InMemoryStoreEngine {
     fn append_event(&self, event: MemoryStoreEvent) -> Result<()> {
         enforce_event_key_budget(self.capacity, &event, "in_memory_store_event")?;
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.require_outside_turn_batch()?;
         if state.event_ids.contains(&event.event_id) {
             return Err(Error::config(
                 "store_event_log",
@@ -261,6 +264,13 @@ impl StoreEventLog for InMemoryStoreEngine {
 }
 
 impl StoreEngine for InMemoryStoreEngine {
+    fn with_atomic_turn_batch(
+        &self,
+        run: &mut dyn FnMut(std::sync::Arc<dyn StoreEngine>) -> Result<()>,
+    ) -> Result<()> {
+        self.run_turn_batch(run)
+    }
+
     fn admission_authority(&self) -> &StoreAdmissionAuthority {
         &self.admission_authority
     }
@@ -286,6 +296,9 @@ impl StoreEngine for InMemoryStoreEngine {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
         let mut memory = MemoryAdmission::begin(&state, admission.memory_sample)?;
+        if let Some(undo) = &state.turn_undo {
+            memory.charge(undo.bytes)?;
+        }
         memory.charge_request(request)?;
         let mut touched = BackendTransactionState::default();
         for address in &request.read_set().json {
@@ -373,6 +386,9 @@ impl StoreEngine for InMemoryStoreEngine {
             inserted_blobs,
             plan.report.appended_events,
         )?;
+        if let Some(undo) = &state.turn_undo {
+            undo.admit_changes(&state, &plan.effective_mutations, &mut memory, admission)?;
+        }
         memory.reserve_events(&mut state, final_events)?;
         apply_in_memory_transaction_plan(&mut state, plan.effective_mutations)?;
         plan.report.budget_report.in_memory = memory.finish(&mut state);
@@ -489,6 +505,7 @@ impl StoreEngine for InMemoryStoreEngine {
     fn put_json_value(&self, namespace: &str, key: &str, value: Value) -> Result<()> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_json_write")?;
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.require_outside_turn_batch()?;
         let storage_key = (namespace.to_string(), key.to_string());
         if !state.json.contains_key(&storage_key)
             && state.json.len() >= self.capacity.kv_max_entries
@@ -509,6 +526,7 @@ impl StoreEngine for InMemoryStoreEngine {
     fn delete_json_value(&self, namespace: &str, key: &str) -> Result<bool> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_json_delete")?;
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.require_outside_turn_batch()?;
         let old_event_capacity = state.events.capacity();
         let removed = state.delete_json(&(namespace.into(), key.into()));
         state.note_commit(old_event_capacity);
@@ -579,6 +597,7 @@ impl StoreEngine for InMemoryStoreEngine {
     fn put_blob(&self, namespace: &str, key: &str, value: &[u8]) -> Result<()> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_blob_write")?;
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.require_outside_turn_batch()?;
         let storage_key = (namespace.to_string(), key.to_string());
         let current_bytes = state.ledger.blob_bytes;
         let previous = state.blobs.get(&storage_key).map(Vec::len).unwrap_or(0);
@@ -601,6 +620,7 @@ impl StoreEngine for InMemoryStoreEngine {
     fn delete_blob(&self, namespace: &str, key: &str) -> Result<bool> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_blob_delete")?;
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.require_outside_turn_batch()?;
         let old_event_capacity = state.events.capacity();
         let removed = state.delete_blob_record(&(namespace.into(), key.into()));
         state.note_commit(old_event_capacity);
@@ -677,6 +697,7 @@ impl StoreEngine for InMemoryStoreEngine {
             .try_collect_btree_set()?;
 
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.require_outside_turn_batch()?;
         let retained_json_entries = state
             .json
             .keys()

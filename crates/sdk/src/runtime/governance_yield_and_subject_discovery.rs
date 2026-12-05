@@ -215,41 +215,9 @@ impl MemoryRuntime {
             .clone();
         Ok(Arc::new(MemoryRuntime {
             config: MemoryRuntimeConfig {
-                identity: self.config.identity.clone(),
-                memory_space_id: self.config.memory_space_id.clone(),
-                subject_id: self.config.subject_id.clone(),
                 scoped_runtime: next_scoped_rt,
-                subject_registry: self.config.subject_registry.clone(),
-                subject_relationship_graph: self.config.subject_relationship_graph.clone(),
                 scope: next_scope,
-                profile: self.config.profile,
-                platform: Arc::clone(&self.config.platform),
-                long_term_memory_read_store: Arc::clone(&self.config.long_term_memory_read_store),
-                long_term_memory_control_store: Arc::clone(
-                    &self.config.long_term_memory_control_store,
-                ),
-                store_platform: self.config.store_platform.clone(),
-                procedural_selection_signer: self.config.procedural_selection_signer.clone(),
-                llm: self.config.llm.clone(),
-                clock: Arc::clone(&self.config.clock),
-                user_local_time_provider: Arc::clone(&self.config.user_local_time_provider),
-                capability_policy: self.config.capability_policy.clone(),
-                privacy_policy: self.config.privacy_policy.clone(),
-                audit_sink: Arc::clone(&self.config.audit_sink),
-                runtime_budget_authority: Arc::clone(&self.config.runtime_budget_authority),
-                agent_skill_registry: self.config.agent_skill_registry.clone(),
-                procedural_applicability_context: self
-                    .config
-                    .procedural_applicability_context
-                    .clone(),
-                runtime_skill_applicability_context: self
-                    .config
-                    .runtime_skill_applicability_context
-                    .clone(),
-                runtime_skill_premise_observations: self
-                    .config
-                    .runtime_skill_premise_observations
-                    .clone(),
+                ..self.config.clone()
             },
             capabilities: self.capabilities.clone(),
             runtime_skill_materializer_resolver: self.runtime_skill_materializer_resolver.clone(),
@@ -258,7 +226,7 @@ impl MemoryRuntime {
             last_conversation_id: Mutex::new(Some(job.identity.conversation_id.clone())),
             governance_current_binding: Mutex::new(cur_binding),
             learning_wake_sinks: Mutex::new(wake_sinks),
-            perception: Mutex::default(),
+            perception: Default::default(),
         }))
     }
 }

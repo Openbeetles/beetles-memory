@@ -245,8 +245,20 @@ impl StorePlatform {
                         admission_authority.clone(),
                         &open_preflight,
                     )?;
+                    let repair = if observation.recovered_journal_bytes > 0 {
+                        StoreRepairReport {
+                            checked: true,
+                            repaired: true,
+                            findings: vec![format!(
+                                "sqlite_rollback_journal_replayed bytes={}",
+                                observation.recovered_journal_bytes
+                            )],
+                        }
+                    } else {
+                        StoreRepairReport::clean()
+                    };
                     sqlite_mount = Some((observation, certificate));
-                    (engine, StoreRepairReport::clean(), manifest)
+                    (engine, repair, manifest)
                 }
             }
         };
@@ -274,6 +286,7 @@ impl StorePlatform {
         };
         let subject_soul_open_closure_certificate = Arc::new(certificate);
         let mut platform = Self {
+            mounted_engine_id: Arc::as_ptr(&engine) as *const () as usize,
             config,
             capacity,
             engine,
@@ -284,11 +297,16 @@ impl StorePlatform {
             runtime_budget_authority,
             subject_soul_open_closure_certificate,
         };
-        let recovered_read_only = if platform
-            .open_report
-            .sqlite
-            .is_some_and(|o| o.recovered_journal_bytes > 0)
-        {
+        // A peer can leave its write transaction between the initial sample and mount.
+        // Sample the admitted generation before issuing a writable handle in that case.
+        let refreshed_read_only = if platform.open_report.sqlite.is_some_and(|o| {
+            o.recovered_journal_bytes > 0
+                || (!o.created
+                    && current_report
+                        .resource_snapshot
+                        .sampled_store_file_bytes
+                        .is_none())
+        }) {
             let r = platform.refresh_runtime_resource_snapshot(now_secs)?;
             r.filesystem_headroom
                 .is_none_or(|s| s.writable_growth_bytes == 0)
@@ -296,7 +314,7 @@ impl StorePlatform {
         } else {
             false
         };
-        if open_preflight.clean_read_only_mount || recovered_read_only {
+        if open_preflight.clean_read_only_mount || refreshed_read_only {
             platform.open_report.mount_mode = crate::StoreMountMode::ReadOnlyCapacity;
         } else if !clean_sqlite {
             let event_id = open_event.event_id.clone();
@@ -538,7 +556,7 @@ impl StorePlatform {
                 format!("path:sha256:{:x}", Sha256::digest(bytes))
             }
             (StoreBackendKind::InMemory | StoreBackendKind::Embedded, None) => {
-                format!("process:{:p}", Arc::as_ptr(&self.engine))
+                format!("process:{:#x}", self.mounted_engine_id)
             }
             (StoreBackendKind::Sqlite, None) => "path:missing".to_string(),
         };

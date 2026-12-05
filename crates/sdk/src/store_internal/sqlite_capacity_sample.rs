@@ -1,11 +1,10 @@
-use std::io::ErrorKind;
 use std::path::Path;
 
 use super::error::STORE_MEDIUM_CAPACITY_STAGE;
 use bm_core::budget::RuntimeBudgetReport;
 use bm_core::resource::StoreFileSample;
 use bm_core::{Error, Result};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 
 /// The read transaction keeps the committed page count stable until the host's
 /// filesystem observation has completed. A concurrently created file can only
@@ -22,34 +21,10 @@ impl StoreFileSample for MainFileSample {
 }
 
 pub(super) fn begin(path: &Path) -> Option<Box<dyn StoreFileSample>> {
-    super::sqlite::validate_sqlite_physical_open_preflight(path).ok()?;
-    match path.symlink_metadata() {
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            return Some(Box::new(MainFileSample {
-                bytes: 0,
-                _read_transaction: None,
-            }));
-        }
-        Ok(metadata) if metadata.is_file() => {}
-        _ => return None,
-    }
-    let connection = Connection::open_with_flags(
-        path.canonicalize().ok()?,
-        OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .ok()?;
-    connection.execute_batch("BEGIN DEFERRED").ok()?;
-    let pages: u32 = connection
-        .query_row("PRAGMA main.page_count", [], |row| row.get(0))
-        .ok()?;
-    let page_size: u32 = connection
-        .query_row("PRAGMA main.page_size", [], |row| row.get(0))
-        .ok()?;
+    let (bytes, transaction) = super::sqlite::committed_page_sample(path).ok()?;
     Some(Box::new(MainFileSample {
-        bytes: u64::from(pages) * u64::from(page_size),
-        _read_transaction: Some(connection),
+        bytes,
+        _read_transaction: transaction,
     }))
 }
 

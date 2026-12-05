@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::AtomicBool;
 
 use bm_core::memory::{
     distill_episodic_pulse_from_turn, effective_continuity_relationship_id,
@@ -218,6 +219,104 @@ impl MemoryRuntime {
                 ));
             }
         }
+        self.ensure_visible("write.turn", self.capabilities.write)?;
+        let _lease = self.ensure_active_runtime_budget_lease()?;
+        let store = self.config.store_platform.as_ref().ok_or_else(|| {
+            Error::config("finalize_turn_batch", "transactional store is required")
+        })?;
+        // One logical timestamp for the batch. Never call a host clock while
+        // the physical writer is held. Store admission checks its own expiry.
+        let clock: Arc<dyn MemoryClock> = Arc::new(TurnBatchClock(self.config.clock.now_secs()));
+        let events = Arc::new(BatchObservers::default());
+        let mut visual = crate::perception::BatchPerception::begin(
+            &self.perception,
+            request.items.iter().map(|item| item.turn.turn_id.as_str()),
+        )?;
+        let result = store.with_atomic_turn_batch(|store| {
+            let runtime = self.batch_runtime(store, visual.working.clone(), &events, clock)?;
+            let report = runtime.finalize_batch_items(request)?;
+            let conversation = runtime
+                .last_conversation_id
+                .into_inner()
+                .unwrap_or_else(|e| e.into_inner());
+            Ok((report, conversation))
+        });
+        if let Ok((_, conversation)) = &result {
+            visual.commit();
+            if let Some(id) = conversation {
+                self.remember_committed_conversation_id(id);
+            }
+        }
+        drop(visual);
+        drop(_lease);
+        let committed = result.is_ok();
+        for event in events
+            .audit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+        {
+            if committed || !event.allowed {
+                self.config.audit_sink.record(event);
+            }
+        }
+        if committed && events.wake.load(Ordering::Relaxed) {
+            self.notify_learning_wake_sinks();
+        }
+        result.map(|(report, _)| report)
+    }
+
+    fn batch_runtime(
+        &self,
+        store: StorePlatform,
+        perception: Arc<Mutex<crate::perception::RuntimePerceptionState>>,
+        observers: &Arc<BatchObservers>,
+        clock: Arc<dyn MemoryClock>,
+    ) -> Result<Self> {
+        let config = MemoryRuntimeConfig {
+            long_term_memory_read_store: store
+                .memory_space_long_term_memory_read_store(&self.config.memory_space_id)?,
+            long_term_memory_control_store: store
+                .memory_space_long_term_memory_control_read_store(&self.config.memory_space_id)?,
+            platform: store.clone().into_arc(),
+            store_platform: Some(store),
+            audit_sink: observers.clone(),
+            clock,
+            ..self.config.clone()
+        };
+        let sink: Arc<dyn crate::MemoryLearningWakeSink> = observers.clone();
+        Ok(Self {
+            config,
+            capabilities: self.capabilities.clone(),
+            runtime_skill_materializer_resolver: self.runtime_skill_materializer_resolver,
+            lifecycle: RuntimeLifecycleEngine,
+            agent_tool_registries: Mutex::new(
+                self.agent_tool_registries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
+            last_conversation_id: Mutex::new(
+                self.last_conversation_id
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
+            governance_current_binding: Mutex::new(
+                self.governance_current_binding
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
+            learning_wake_sinks: Mutex::new(vec![Arc::downgrade(&sink)]),
+            perception,
+        })
+    }
+
+    fn finalize_batch_items(
+        &self,
+        request: MemoryTurnBatchFinalizeRequest,
+    ) -> Result<MemoryTurnBatchFinalizeReport> {
         let mut committed_count = 0usize;
         let mut replayed_count = 0usize;
         let mut turn_reports = Vec::with_capacity(request.items.len());
@@ -234,16 +333,23 @@ impl MemoryRuntime {
         };
         let mut last_lifecycle = None;
         for item in request.items {
-            let out = self.finalize_turn(MemoryTurnFinalizeRequest {
-                turn: item.turn,
-                learning: item.learning,
-                pressure: request.pressure,
-                mode_input: request.mode_input,
-            })?;
+            let mut recorded = false;
+            let out = self.finalize_turn_tracking_pulse(
+                None,
+                None,
+                MemoryTurnFinalizeRequest {
+                    turn: item.turn,
+                    learning: item.learning,
+                    pressure: request.pressure,
+                    mode_input: request.mode_input,
+                },
+                None,
+                &mut recorded,
+            )?;
+            pulses_recorded += usize::from(recorded);
             if let Some(tx) = out.transcript_commit {
                 if tx.committed {
                     committed_count += 1;
-                    pulses_recorded += 1;
                 } else {
                     replayed_count += 1;
                 }
@@ -270,5 +376,34 @@ impl MemoryRuntime {
             procedural_learning: last_procedural,
             lifecycle_report: last_lifecycle.expect("non-empty batch"),
         })
+    }
+}
+
+struct TurnBatchClock(u64);
+
+impl MemoryClock for TurnBatchClock {
+    fn now_secs(&self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Default)]
+struct BatchObservers {
+    audit: Mutex<Vec<MemoryAuditEvent>>,
+    wake: AtomicBool,
+}
+
+impl MemoryAuditSink for BatchObservers {
+    fn record(&self, event: MemoryAuditEvent) {
+        self.audit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(event);
+    }
+}
+
+impl crate::MemoryLearningWakeSink for BatchObservers {
+    fn wake(&self) {
+        self.wake.store(true, Ordering::Relaxed);
     }
 }

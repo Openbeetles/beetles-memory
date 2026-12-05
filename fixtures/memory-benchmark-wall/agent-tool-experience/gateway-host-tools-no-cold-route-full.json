@@ -11,7 +11,7 @@
     "evidence_refs": [
       "crates/http/tests/http_runtime_contract.rs",
       "crates/adapter/src/payload.rs",
-      "dev-docs/agent-tool-experience-registry-plan.md"
+      "dev-docs/specs/memory/agent-tool-experience-registry-plan.md"
     ],
     "expected_surfaces": ["HttpAgentToolRegistryApi", "HostToolRegistry", "MemoryProjectionReport"]
   },

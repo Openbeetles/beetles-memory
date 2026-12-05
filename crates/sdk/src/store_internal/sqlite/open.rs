@@ -282,28 +282,20 @@ impl SqliteStoreEngine {
             std::fs::create_dir_all(parent)
                 .map_err(|error| Error::io("sqlite_store_open", error))?;
         }
-        let rollback_journal = recovery::journal(&path)?;
-        let initial_identity = sqlite_file_identity(&path)?;
-        if let Some(id) = initial_identity.as_ref() {
-            validate_store_format(&checked_header(&path, id)?)?;
-        } else if rollback_journal.is_some() {
-            return Err(Error::config_code(
-                "sqlite_store_recovery_required",
-                "orphan_rollback_journal",
-            ));
-        }
-        let existing_store = initial_identity.is_some();
-        let mut fresh_placeholder = if existing_store {
+        let existing = admission::ExistingDatabase::inspect(&path)?;
+        let mut fresh_placeholder = if let Some(files) = &existing {
+            validate_store_format(&checked_header(&path, &files.main)?)?;
             None
         } else {
             Some(FreshSqlitePlaceholder::create(&path)?)
         };
-        let expected_identity = initial_identity
-            .clone()
+        let expected_identity = existing
+            .as_ref()
+            .map(|files| &files.main)
             .or_else(|| {
                 fresh_placeholder
                     .as_ref()
-                    .map(|placeholder| placeholder.identity.clone())
+                    .map(|placeholder| &placeholder.identity)
             })
             .ok_or_else(|| {
                 Error::config(
@@ -318,9 +310,8 @@ impl SqliteStoreEngine {
             admission_authority,
             open_preflight,
             path,
-            &expected_identity,
-            rollback_journal,
-            existing_store,
+            expected_identity,
+            existing.as_ref(),
         );
         match result {
             Ok(result) => {
@@ -345,10 +336,9 @@ impl SqliteStoreEngine {
         open_preflight: &StoreOpenPreflight,
         path: PathBuf,
         expected_identity: &SqliteFileIdentity,
-        rollback_journal: Option<SqliteFileIdentity>,
-        existing_store: bool,
+        existing: Option<&admission::ExistingDatabase>,
     ) -> Result<(Self, StoreSchemaManifest)> {
-        if rollback_journal.is_none() {
+        if existing.is_none() {
             validate_sqlite_sidecar_absence(&path)?;
         }
         require_sqlite_file_identity(&path, expected_identity)?;
@@ -360,55 +350,44 @@ impl SqliteStoreEngine {
             .busy_timeout(config.lock_timeout)
             .map_err(|e| Error::storage("sqlite_store_open", e))?;
         let meter = metered_vfs::Meter::for_connection(&connection)?;
-        let recovery_requested = rollback_journal.is_some();
-        if let Some(journal) = rollback_journal {
-            if physical_header::has_reserved_lock(&connection)? {
-                return Err(recovery::busy());
-            }
-            meter.allow_recovery(recovery::gate(
-                expected_identity,
-                journal,
-                open_preflight.sqlite_recovery_available_bytes()?,
-                capacity.snapshot_max_bytes,
-            )?);
-        }
-        // journal_mode queries the B-tree: native SQLite takes EXCLUSIVE
-        // before reopening an abandoned journal for recovery.
-        let configured = if recovery_requested {
-            connection
-                .query_row("PRAGMA main.page_count", [], |r| r.get::<_, i64>(0))
-                .map(|_| ())
-                .map_err(|e| Error::storage("sqlite_store_recovery_required", e))
-        } else {
-            Ok(())
-        };
-        let recovered = meter.end_recovery()?;
-        configured?;
-        if recovery_requested && recovered == 0 && recovery::journal(&path)?.is_some() {
-            return Err(recovery::busy());
-        }
-        disk_capacity::configure_write_connection(&connection)?;
-        let post_recovery_identity = sqlite_file_identity(&path)?
-            .ok_or_else(|| Error::config_code("sqlite_store_open", "missing_main_file"))?;
-        if !post_recovery_identity.same_file_object(expected_identity) {
-            return Err(Error::config_code(
-                "sqlite_store_open_preflight",
-                "main_file_replaced",
-            ));
-        }
-        let expected_identity = &post_recovery_identity;
         let (manifest, root, metadata_bytes, metadata_rows);
-        if existing_store {
+        let (mounted_identity, recovered);
+        if let Some(files) = existing {
+            if let Some(journal) = &files.journal {
+                meter.allow_recovery(recovery::gate(
+                    expected_identity,
+                    journal.clone(),
+                    open_preflight.sqlite_recovery_available_bytes()?,
+                    capacity.snapshot_max_bytes,
+                ));
+            }
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(|e| Error::storage("sqlite_store_open", e))?;
-            validate_existing_sqlite_file_fence(&path, expected_identity)?;
-            let inspected = inspect_mounted_root(&tx, config.profile)?;
-            (manifest, root, metadata_bytes, metadata_rows) = inspected;
-            require_sqlite_file_identity(&path, expected_identity)?;
+            let snapshot = files.read_snapshot(&path, &tx, &meter)?;
+            mounted_identity = snapshot.main;
+            recovered = snapshot.recovered_bytes;
+            disk_capacity::configure_write_connection(&tx)?;
+            (manifest, root, metadata_bytes, metadata_rows) =
+                inspect_mounted_root(&tx, config.profile)?;
+            if files.journal.is_some() {
+                let check: String = tx
+                    .query_row("PRAGMA main.quick_check(1)", [], |r| r.get(0))
+                    .map_err(|e| Error::storage("sqlite_store_recovery_check", e))?;
+                if check != "ok" {
+                    return Err(Error::config_code(
+                        "sqlite_store_recovery_check",
+                        "physical_integrity_check_failed",
+                    ));
+                }
+            }
+            require_sqlite_file_identity(&path, &mounted_identity)?;
             tx.rollback()
                 .map_err(|e| Error::storage("sqlite_store_open", e))?;
         } else {
+            disk_capacity::configure_write_connection(&connection)?;
+            recovered = 0;
+            mounted_identity = expected_identity.clone();
             let mut fence = disk_capacity::WriteFence::new(&connection)?;
             fence.reserve(|bytes, unit| open_preflight.sqlite_growth_budget(bytes, unit))?;
             let tx = fence.begin(|e| map_sqlite_storage_error("sqlite_store_schema", e))?;
@@ -431,7 +410,7 @@ impl SqliteStoreEngine {
         }
         let pages_read = sqlite_cache_misses(&connection)?;
         let open_observation = crate::store_internal::error::SqliteOpenObservation {
-            created: !existing_store,
+            created: existing.is_none(),
             commit_generation: root.generation,
             metadata_rows,
             metadata_value_bytes: metadata_bytes,
@@ -442,10 +421,10 @@ impl SqliteStoreEngine {
             Self {
                 capacity,
                 admission_authority,
-                connection: Mutex::new(connection),
+                connection: atomic_turn_batch::StoreConnection::mounted(connection),
                 soul_certificate:
                     crate::store_internal::subject_soul::StoreOpenClosureCertificate::sqlite(
-                        soul_scope::OwnerProof::new(expected_identity.clone(), root.id),
+                        soul_scope::OwnerProof::new(mounted_identity, root.id),
                         root.generation,
                     ),
                 open_observation,

@@ -507,6 +507,17 @@ impl MemoryRuntime {
         request: MemoryTurnFinalizeRequest,
         producer: Option<&procedural::ProceduralSubmissionContext>,
     ) -> Result<MemoryTurnFinalizeReport> {
+        self.finalize_turn_tracking_pulse(http, llm, request, producer, &mut false)
+    }
+
+    pub(super) fn finalize_turn_tracking_pulse(
+        &self,
+        http: Option<&mut (dyn LlmHttpClient + '_)>,
+        llm: Option<&(dyn CoreLlmClient + Send + Sync + '_)>,
+        request: MemoryTurnFinalizeRequest,
+        producer: Option<&procedural::ProceduralSubmissionContext>,
+        pulse_recorded: &mut bool,
+    ) -> Result<MemoryTurnFinalizeReport> {
         self.ensure_visible("write.turn", self.capabilities.write)?;
         validate_turn_scope(
             &self.config.scope,
@@ -729,7 +740,7 @@ impl MemoryRuntime {
                 .is_none_or(bm_core::memory::PerceptionRetentionCeiling::permits_durable_semantic)
         {
             if let Some(tx) = transcript_commit.as_ref() {
-                let _ =
+                *pulse_recorded =
                     self.record_working_continuity_pulse_after_turn(&request.turn, tx.sequence)?;
             }
         }

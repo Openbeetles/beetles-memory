@@ -23,10 +23,10 @@ if rg -n "sdk_projection_text_parts|render_sdk_projection_block|legacy_flat_proj
   fail "old flat projection renderer or compatibility switch is still present"
 fi
 
-if rg -n "没有 commit 当前 user/assistant turn|GatewayMaintenancePlan 只把|MemoryRuntime::maintain\(\) 会读取" dev-docs/post-turn-memory-governance-plan.md; then
+if rg -n "没有 commit 当前 user/assistant turn|GatewayMaintenancePlan 只把|MemoryRuntime::maintain\(\) 会读取" dev-docs/specs/memory/post-turn-memory-governance-plan.md; then
   fail "post-turn plan still treats the closed gateway commit gap as current"
 fi
-rg -Fq "project -> upstream -> finalize_turn" dev-docs/post-turn-memory-governance-plan.md
+rg -Fq "project -> upstream -> finalize_turn" dev-docs/specs/memory/post-turn-memory-governance-plan.md
 
 tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/bm-p5-reset-contract.XXXXXX")"
 trap 'chmod -R u+w "$tmp_root" 2>/dev/null || true; rm -rf "$tmp_root"' EXIT

@@ -724,14 +724,60 @@ fn current_store_open_recovers_its_own_journal_and_preserves_unproven_copies() {
     assert_eq!(std::fs::read(&other_journal).unwrap(), hot);
     let interrupted = std::fs::read(path).unwrap();
     {
+        let candidate = config("provisional.db");
+        let db = candidate.data_path.as_ref().unwrap();
+        let sidecar = recovery::sidecar(db, "-journal");
+        let reject = |main: &[u8], log: &[u8]| {
+            std::fs::write(db, main).unwrap();
+            std::fs::write(&sidecar, log).unwrap();
+            let (result, io) = metered_vfs::changes::observe(|| {
+                assert!(super::super::sqlite_capacity_sample::begin(db).is_none());
+                crate::MemoryStoreHandle::open(candidate.clone())
+            });
+            let error = result.err().expect("unproven provisional journal");
+            assert_eq!(error.stage(), "sqlite_store_recovery_required", "{error}");
+            assert_eq!(io, metered_vfs::changes::Counts::default());
+            assert!(std::fs::read(db).unwrap() == main);
+            assert!(std::fs::read(&sidecar).unwrap() == log);
+        };
+        let mut provisional = hot.clone();
+        provisional[..12].fill(0);
+        let sector = u32::from_be_bytes(provisional[20..24].try_into().unwrap()) as usize;
+        let page = u32::from_be_bytes(provisional[24..28].try_into().unwrap()) as usize;
+        std::fs::write(db, &before).unwrap();
+        // The first record is written as a page number, a page, then a checksum.
+        for end in [sector, sector + 4, sector + 4 + page, provisional.len()] {
+            std::fs::write(&sidecar, &provisional[..end]).unwrap();
+            let (_, io) = metered_vfs::changes::observe(|| {
+                assert!(super::super::sqlite_capacity_sample::begin(db).is_some());
+                drop(crate::MemoryStoreHandle::open(candidate.clone()).unwrap());
+            });
+            assert_eq!(io, metered_vfs::changes::Counts::default());
+            assert!(std::fs::read(&sidecar).unwrap() == provisional[..end]);
+        }
+        reject(&before, &[0]); // Unix xFileSize reports one-byte files as zero.
+        assert!(
+            interrupted != before,
+            "the interrupted writer must have written a main page"
+        );
+        reject(&interrupted, &provisional);
+
+        // SQLite's sparse checksum skips the first payload byte. Admission
+        // still has to compare every before-image byte with the main page.
+        provisional[sector + 4] ^= 1;
+        reject(&before, &provisional);
+        provisional[sector + 4] ^= 1;
+        provisional[sector + 4 + page] ^= 1;
+        reject(&before, &provisional);
+    }
+    {
         let actual = sqlite_file_identity(path).unwrap().unwrap();
         let g = recovery::gate(
             &actual,
             recovery::journal(path).unwrap().unwrap(),
             0,
             1024 * 1024,
-        )
-        .unwrap();
+        );
         let c =
             metered_vfs::open(&actual.canonical_path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
         let m = metered_vfs::Meter::for_connection(&c).unwrap();
@@ -767,6 +813,14 @@ fn current_store_open_recovers_its_own_journal_and_preserves_unproven_copies() {
     assert_eq!(
         handle.open_report().sqlite.unwrap().recovered_journal_bytes,
         hot.len() as u64
+    );
+    assert!(handle.open_report().repair.repaired);
+    assert_eq!(
+        handle.open_report().repair.findings,
+        [format!(
+            "sqlite_rollback_journal_replayed bytes={}",
+            hot.len()
+        )]
     );
     assert_eq!(
         handle
@@ -838,12 +892,30 @@ fn current_store_open_distinguishes_a_live_rollback_writer_from_an_abandoned_jou
     assert_eq!(io, metered_vfs::changes::Counts::default());
     assert_eq!(error.stage(), "sqlite_store_recovery_busy", "{error}");
     assert!(std::fs::read(&journal).unwrap() == original_journal);
+    let prepared = crate::MemoryStoreHandle::prepare_for_nonproduction_harness(config).unwrap();
+    assert!(prepared
+        .runtime_budget()
+        .resource_snapshot
+        .sampled_store_file_bytes
+        .is_none());
     db.execute_batch("COMMIT").unwrap();
     drop(db);
-    let (store, _) =
-        SqliteStoreEngine::open_with_capacity(&config, StoreCapacityBudget::full()).unwrap();
-    assert_eq!(store.open_observation.commit_generation, 2);
-    assert_eq!(store.open_observation.recovered_journal_bytes, 0);
+    let budget = prepared.runtime_budget().store_budget;
+    let store = prepared.open_with_benchmark_store_capacity(budget).unwrap();
+    let observation = store.open_report().sqlite.unwrap();
+    assert_eq!(observation.commit_generation, 2);
+    assert_eq!(observation.recovered_journal_bytes, 0);
+    assert!(!store.open_report().repair.repaired);
+    assert_eq!(
+        store
+            .runtime_budget()
+            .resource_snapshot
+            .sampled_store_file_bytes,
+        Some(std::fs::metadata(&path).unwrap().len())
+    );
     drop(store);
     std::fs::remove_file(path).unwrap();
 }
+
+#[cfg(feature = "nonproduction-replay-harness")]
+mod mounted_cold_journal;

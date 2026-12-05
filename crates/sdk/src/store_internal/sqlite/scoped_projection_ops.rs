@@ -316,7 +316,7 @@ impl SqliteStoreEngine {
             .lock()
             .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
         let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .savepoint()
             .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
         let scoped_json = read_scoped_json_exact(&tx, request, capacity)?;
         let events = if request.include_events {

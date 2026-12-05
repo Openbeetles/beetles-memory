@@ -81,31 +81,64 @@ fn initialized_database(path: &Path) {
 }
 
 #[test]
-fn sqlite_open_rejects_entry_count_before_decoding_any_overflow_row() {
-    let root = temp_root("entry-count");
+fn sqlite_open_reads_fixed_metadata_and_verification_locates_malformed_rows() {
+    let root = temp_root("malformed-rows");
     std::fs::create_dir_all(&root).expect("create fixture root");
     let path = root.join("memory.sqlite3");
     initialized_database(&path);
+    let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile())
+        .expect("sqlite config");
+    let clean = bm_sdk::MemoryStoreHandle::open(config.clone())
+        .expect("mount clean fixture")
+        .open_report()
+        .sqlite
+        .unwrap();
 
-    let mut connection = rusqlite::Connection::open(&path).expect("open sqlite fixture");
-    let transaction = connection.transaction().expect("start fixture transaction");
-    for sequence in 0..=256 {
-        let raw = if sequence == 256 { "{" } else { "{}" };
-        transaction
-            .execute(
-                "INSERT INTO bm_kv(namespace, key, value_json) VALUES (?1, ?2, ?3)",
-                rusqlite::params!["overflow_fixture", format!("key-{sequence:03}"), raw],
-            )
-            .expect("insert overflow fixture row");
-    }
-    transaction.commit().expect("commit overflow fixture");
+    let connection = rusqlite::Connection::open(&path).expect("open sqlite fixture");
+    connection
+        .execute_batch(
+            "BEGIN;
+             INSERT INTO bm_kv(namespace, key, value_json) VALUES ('session', 'broken-kv', '{');
+             INSERT INTO bm_event_log(event_id, event_json) VALUES ('broken-event', '{');
+             COMMIT;",
+        )
+        .expect("insert malformed JSON and event fixtures");
+    let (kv_row, event_sequence): (i64, i64) = connection
+        .query_row(
+            "SELECT (SELECT rowid FROM bm_kv WHERE namespace='session' AND key='broken-kv'),
+                    (SELECT sequence FROM bm_event_log WHERE event_id='broken-event')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("locate malformed fixtures");
     drop(connection);
     let before = footprint(&root);
 
-    let error = support::open_store(constrained_config(&path))
-        .err()
-        .expect("entry overflow must fail before malformed overflow row decoding");
-    assert_eq!(error.stage(), "store_budget_exceeded");
+    let handle = bm_sdk::MemoryStoreHandle::open(config.clone()).expect("mount existing roots");
+    let mounted = handle.open_report().sqlite.unwrap();
+    assert!(!mounted.created);
+    assert_eq!(mounted.metadata_rows, clean.metadata_rows);
+    assert_eq!(mounted.metadata_value_bytes, clean.metadata_value_bytes);
+    assert_eq!(mounted.database_pages_read, clean.database_pages_read);
+    assert!(handle.open_report().open_event_id.is_none());
+    drop(handle);
+    assert_eq!(footprint(&root), before);
+
+    let report = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).expect("verify fixture");
+    assert!(report.physical_complete);
+    assert!(!report.is_valid());
+    for (stage, namespace, row_id) in [
+        ("sqlite_governed_json", "session", kv_row),
+        ("sqlite_governed_event", "event_log", event_sequence),
+    ] {
+        assert!(
+            report.findings.iter().any(|f| f.stage == stage
+                && f.namespace.as_deref() == Some(namespace)
+                && f.row_id == Some(row_id)
+                && !f.derived_index),
+            "missing {namespace} row {row_id} at {stage}: {report:?}"
+        );
+    }
     assert_eq!(footprint(&root), before);
 
     std::fs::remove_dir_all(root).expect("remove fixture root");
@@ -146,38 +179,6 @@ fn sqlite_maintenance_rejects_oversized_address_before_decoding_its_value() {
 
         std::fs::remove_dir_all(root).expect("remove fixture root");
     }
-}
-
-#[test]
-fn sqlite_open_rejects_event_count_before_decoding_any_overflow_event() {
-    let root = temp_root("event-count");
-    std::fs::create_dir_all(&root).expect("create fixture root");
-    let path = root.join("memory.sqlite3");
-    initialized_database(&path);
-
-    let connection = rusqlite::Connection::open(&path).expect("open sqlite fixture");
-    connection
-        .execute(
-            "INSERT INTO bm_event_log(event_id, event_json) VALUES ('overflow-event-a', '{')",
-            [],
-        )
-        .expect("insert malformed overflow event");
-    connection
-        .execute(
-            "INSERT INTO bm_event_log(event_id, event_json) VALUES ('overflow-event-b', '{')",
-            [],
-        )
-        .expect("insert second malformed overflow event");
-    drop(connection);
-    let before = footprint(&root);
-
-    let error = support::open_store(constrained_config(&path))
-        .err()
-        .expect("event overflow must fail before malformed overflow event decoding");
-    assert_eq!(error.stage(), "store_budget_exceeded");
-    assert_eq!(footprint(&root), before);
-
-    std::fs::remove_dir_all(root).expect("remove fixture root");
 }
 
 #[test]
@@ -260,6 +261,35 @@ fn sqlite_open_rejects_dangling_sidecar_symlinks_without_creating_main() {
 
         std::fs::remove_dir_all(root).expect("remove fixture root");
     }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn sqlite_open_preserves_an_empty_journal_with_multiple_hard_links() {
+    let root = temp_root("linked-empty-journal");
+    std::fs::create_dir_all(&root).expect("create fixture root");
+    let path = root.join("memory.sqlite3");
+    let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile())
+        .expect("sqlite config");
+    drop(bm_sdk::MemoryStoreHandle::open(config.clone()).expect("initialize SQLite store"));
+
+    let journal = root.join("memory.sqlite3-journal");
+    let alias = root.join("linked-file");
+    std::fs::File::create_new(&alias).expect("create empty file");
+    std::fs::hard_link(&alias, &journal).expect("link empty file as journal");
+    let before = footprint(&root);
+    let error = bm_sdk::MemoryStoreHandle::open(config)
+        .err()
+        .expect("a multiply linked journal must block the mount");
+    assert!(
+        matches!(&error, bm_core::Error::Config { stage: "sqlite_store_recovery_required", message }
+            if message == "multiply_linked_journal"),
+        "{error}"
+    );
+    assert_eq!(footprint(&root), before);
+    std::fs::write(&alias, b"same file").expect("verify the fixture's remaining link");
+    assert_eq!(std::fs::read(&journal).expect("read journal"), b"same file");
+    std::fs::remove_dir_all(root).expect("remove fixture root");
 }
 
 #[cfg(unix)]

@@ -9,6 +9,7 @@ impl InMemoryStoreEngine {
         admission: &StoreTransactionAdmission,
     ) -> Result<crate::StoreScopedProjectionReplaceReport> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.require_outside_turn_batch()?;
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
         if media_blobs.is_none() {
             engine::reject_visual_episode_in_plain_scoped_replace(request)?;

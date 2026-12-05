@@ -188,11 +188,21 @@ fn sqlite_file_identity_from_metadata(
     })
 }
 
+fn if_file_exists<T>(result: std::io::Result<T>, stage: &'static str) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Error::io(stage, error)),
+    }
+}
+
 pub(super) fn sqlite_file_identity(path: &Path) -> Result<Option<SqliteFileIdentity>> {
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Error::io("sqlite_store_open_preflight", error)),
+    let Some(metadata) = if_file_exists(
+        std::fs::symlink_metadata(path),
+        "sqlite_store_open_preflight",
+    )?
+    else {
+        return Ok(None);
     };
     if metadata.file_type().is_symlink() {
         return Err(Error::config(
@@ -210,6 +220,71 @@ pub(super) fn sqlite_file_identity(path: &Path) -> Result<Option<SqliteFileIdent
     sqlite_file_identity_from_metadata(path, &metadata).map(Some)
 }
 
+pub(super) fn sqlite_journal_identity(path: &Path) -> Result<Option<SqliteFileIdentity>> {
+    const STAGE: &str = "sqlite_store_recovery_required";
+    #[cfg(windows)]
+    let (file, metadata) = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        };
+        let handle = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path);
+        let Some(file) = if_file_exists(handle, STAGE)? else {
+            return Ok(None);
+        };
+        let metadata = file.metadata().map_err(|error| Error::io(STAGE, error))?;
+        (file, metadata)
+    };
+    #[cfg(not(windows))]
+    let Some(metadata) = if_file_exists(std::fs::symlink_metadata(path), STAGE)?
+    else {
+        return Ok(None);
+    };
+    if !metadata.is_file() {
+        return Err(Error::config_code(
+            "sqlite_store_open_preflight",
+            "unsafe_journal_path",
+        ));
+    }
+    #[cfg(unix)]
+    let links = metadata.nlink();
+    #[cfg(windows)]
+    let links = {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileStandardInfo, GetFileInformationByHandleEx, FILE_STANDARD_INFO,
+        };
+        let mut info = FILE_STANDARD_INFO::default();
+        // SAFETY: the identity and link count refer to this same live, no-follow handle.
+        let status = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileStandardInfo,
+                std::ptr::from_mut(&mut info).cast(),
+                std::mem::size_of::<FILE_STANDARD_INFO>() as u32,
+            )
+        };
+        if status == 0 {
+            return Err(Error::io(STAGE, std::io::Error::last_os_error()));
+        }
+        info.NumberOfLinks
+    };
+    #[cfg(any(unix, windows))]
+    if links != 1 {
+        return Err(Error::config_code(STAGE, "multiply_linked_journal"));
+    }
+    sqlite_file_identity_from_metadata(
+        path,
+        &metadata,
+        #[cfg(windows)]
+        sqlite_windows_file_identity(&file)?,
+    )
+    .map(Some)
+}
+
 pub(super) fn require_sqlite_file_identity(
     path: &Path,
     expected: &SqliteFileIdentity,
@@ -223,18 +298,6 @@ pub(super) fn require_sqlite_file_identity(
     Ok(())
 }
 
-pub(super) fn validate_existing_sqlite_file_fence(
-    path: &Path,
-    expected: &SqliteFileIdentity,
-) -> Result<()> {
-    // This is a conservative pathname fence, not an OS-level binding between a
-    // rusqlite connection and its file handle. Repeat it around every SQLite
-    // admission boundary so any observable replacement fails closed.
-    require_sqlite_file_identity(path, expected)?;
-    validate_sqlite_physical_open_preflight(path)?;
-    require_sqlite_file_identity(path, expected)
-}
-
 pub(super) fn validate_sqlite_sidecar_absence(path: &Path) -> Result<()> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = path.as_os_str().to_os_string();
@@ -245,7 +308,7 @@ pub(super) fn validate_sqlite_sidecar_absence(path: &Path) -> Result<()> {
                 return Err(Error::config(
                     "sqlite_store_open_preflight",
                     format!(
-                        "SQLite sidecar {} requires an explicit recovery owner",
+                        "SQLite sidecar {} must be absent for this operation",
                         sidecar.display()
                     ),
                 ));

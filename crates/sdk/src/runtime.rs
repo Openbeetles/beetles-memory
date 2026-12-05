@@ -660,6 +660,7 @@ mod historical_as_of_profile_admission_tests {
     }
 }
 
+#[derive(Clone)]
 pub struct MemoryRuntimeConfig {
     pub identity: MemoryIdentity,
     pub memory_space_id: String,
@@ -698,7 +699,7 @@ pub struct MemoryRuntime {
     last_conversation_id: Mutex<Option<String>>,
     governance_current_binding: Mutex<Option<PostTurnGovernanceExecutionBindingV1>>,
     learning_wake_sinks: Mutex<Vec<Weak<dyn crate::MemoryLearningWakeSink>>>,
-    pub(crate) perception: Mutex<crate::perception::RuntimePerceptionState>,
+    pub(crate) perception: Arc<Mutex<crate::perception::RuntimePerceptionState>>,
 }
 
 impl MemoryRuntime {

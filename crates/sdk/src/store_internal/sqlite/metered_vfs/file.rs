@@ -1,3 +1,4 @@
+use super::super::{path, recovery, SqliteFileIdentity};
 use super::STAGE;
 use crate::store_internal::mutation::SqliteMutationCapacity;
 use bm_core::{Error, Result};
@@ -19,7 +20,13 @@ struct ConnectionState {
     previous_page_limit: Option<u32>,
     recovery: Option<super::super::recovery::Gate>,
     recovery_error: Option<Error>,
-    recovered: u64,
+    journal: JournalObservation,
+}
+
+#[derive(Debug, Default)]
+pub(in super::super) struct JournalObservation {
+    pub(in super::super) cold: Option<SqliteFileIdentity>,
+    pub(in super::super) recovered_bytes: u64,
 }
 
 #[derive(Debug)]
@@ -73,12 +80,12 @@ impl Meter {
             .unwrap_or_else(|e| e.into_inner())
             .recovery = Some(gate);
     }
-    pub(in super::super) fn end_recovery(&self) -> Result<u64> {
+    pub(in super::super) fn end_recovery(&self) -> Result<JournalObservation> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.recovery = None;
         match s.recovery_error.take() {
             Some(e) => Err(e),
-            None => Ok(s.recovered),
+            None => Ok(std::mem::take(&mut s.journal)),
         }
     }
 
@@ -183,6 +190,69 @@ struct WrappedFile {
 
 pub(super) const HEADER_BYTES: c_int = std::mem::size_of::<WrappedFile>() as c_int;
 
+// SQLite supplies the live owning main handle for MAIN_JOURNAL. The pager
+// holds SHARED for its read probe, EXCLUSIVE for playback, and the writer
+// lock for CREATE at the first dirty page of a new transaction.
+unsafe fn admit_journal(
+    meter: &Meter,
+    name: ffi::sqlite3_filename,
+    native: *mut ffi::sqlite3_file,
+    flags: c_int,
+) -> Result<()> {
+    let main = (*ffi::sqlite3_database_file_object(name).cast::<WrappedFile>()).native;
+    let mut state = meter.state.lock().unwrap_or_else(|e| e.into_inner());
+    if flags & ffi::SQLITE_OPEN_CREATE == 0 && flags & ffi::SQLITE_OPEN_READWRITE != 0 {
+        let gate = state.recovery.as_ref().ok_or_else(|| {
+            Error::config_code(
+                "sqlite_store_recovery_required",
+                "unadmitted_rollback_journal",
+            )
+        })?;
+        state.journal.recovered_bytes =
+            recovery::authenticate(gate, main, native, meter.allocation_unit()?.get())?;
+        return Ok(());
+    }
+
+    let filename = CStr::from_ptr(name);
+    #[cfg(unix)]
+    let filename = {
+        use std::os::unix::ffi::OsStrExt;
+        std::path::Path::new(std::ffi::OsStr::from_bytes(filename.to_bytes()))
+    };
+    #[cfg(not(unix))]
+    let filename =
+        std::path::Path::new(filename.to_str().map_err(|_| {
+            Error::config_code("sqlite_store_open_preflight", "invalid_journal_path")
+        })?);
+    let identity = path::sqlite_journal_identity(filename)?
+        .ok_or_else(|| Error::config_code("sqlite_store_open_preflight", "journal_path_changed"))?;
+    let cold = recovery::probe_journal(main, native, identity.length)?;
+    if flags & ffi::SQLITE_OPEN_CREATE == 0 {
+        if cold {
+            state.journal.cold = Some(identity);
+        }
+        return Ok(());
+    }
+    if !cold {
+        return Err(Error::config_code(
+            "sqlite_store_recovery_required",
+            "unadmitted_rollback_journal",
+        ));
+    }
+    if identity.length > 0 {
+        recovery::require_journal_identity(&identity)?;
+        // SQLite is starting a real write. Start its new segment at zero so
+        // an interruption of a shorter write cannot leave old frames at EOF.
+        let rc = ((*(*native).pMethods).xTruncate.unwrap_unchecked())(native, 0);
+        if rc != ffi::SQLITE_OK {
+            return Err(Error::storage("sqlite_store_pager", ffi::Error::new(rc)));
+        }
+        #[cfg(all(test, feature = "nonproduction-replay-harness"))]
+        super::changes::record(|io| io.truncates += 1);
+    }
+    Ok(())
+}
+
 pub(super) unsafe extern "C" fn open(
     vfs: *mut ffi::sqlite3_vfs,
     name: ffi::sqlite3_filename,
@@ -231,30 +301,15 @@ pub(super) unsafe extern "C" fn open(
         }
         return rc;
     }
-    if journal && flags & ffi::SQLITE_OPEN_CREATE == 0 {
-        let mut state = meter.state.lock().unwrap_or_else(|e| e.into_inner());
-        let result = match state.recovery.as_ref() {
-            None => Err(Error::config_code(
-                "sqlite_store_recovery_required",
-                "unadmitted_rollback_journal",
-            )),
-            Some(_) if flags & ffi::SQLITE_OPEN_READWRITE == 0 => {
-                super::super::recovery::check_signature(native).map(|_| 0)
-            }
-            Some(g) => {
-                let db = ffi::sqlite3_database_file_object(name).cast::<WrappedFile>();
-                meter.allocation_unit().and_then(|unit| {
-                    super::super::recovery::authenticate(g, (*db).native, native, unit.get())
-                })
-            }
-        };
-        match result {
-            Ok(bytes) => state.recovered = state.recovered.max(bytes),
-            Err(e) => {
-                state.recovery_error = Some(e);
-                ((*(*native).pMethods).xClose.unwrap_unchecked())(native);
-                return ffi::SQLITE_IOERR;
-            }
+    if journal {
+        if let Err(error) = admit_journal(&meter, name, native, flags) {
+            meter
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .recovery_error = Some(error);
+            ((*(*native).pMethods).xClose.unwrap_unchecked())(native);
+            return ffi::SQLITE_IOERR;
         }
     }
     if !journal {

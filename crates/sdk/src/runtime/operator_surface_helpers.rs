@@ -1015,7 +1015,7 @@ impl MemoryRuntimeBuilder {
             last_conversation_id: Mutex::new(None),
             governance_current_binding: Mutex::new(None),
             learning_wake_sinks: Mutex::new(Vec::new()),
-            perception: Mutex::new(crate::perception::RuntimePerceptionState::default()),
+            perception: Default::default(),
         };
         if initialize_on_mount {
             let lifecycle = runtime.start_lifecycle(

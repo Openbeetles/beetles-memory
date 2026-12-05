@@ -1,5 +1,6 @@
 //! The Store's rollback-only VFS forwards all filesystem work to SQLite's
-//! platform VFS. Only this Store's read/write connections select it.
+//! platform VFS. The Store's writer and its read-only capacity sampler share
+//! the same journal probe; only an admitted mount can replay a hot journal.
 use std::ffi::{c_char, c_int};
 use std::path::Path;
 use std::ptr;
