@@ -250,6 +250,7 @@ pub enum MemoryTranscriptSearchScope {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryTranscriptSearchRequest {
+    pub range: Option<TranscriptUtcRange>,
     pub scope: MemoryTranscriptSearchScope,
     pub query_text: String,
     pub sort: TranscriptSearchSort,
@@ -500,16 +501,18 @@ impl GovernedScopeArchiveEntry {
     ) -> Result<Self> {
         require_canonical_archive_identity(namespace_or_plane, "namespace_or_plane")?;
         require_canonical_archive_identity(key_or_event_id, "key_or_event_id")?;
-        let canonical = canonical_archive_json(value)?;
+        let (canonical_bytes, content_sha256) = archive_json_digest(value)?;
         Ok(Self {
             kind,
             namespace_or_plane: namespace_or_plane.to_string(),
             key_or_event_id: key_or_event_id.to_string(),
-            canonical_bytes: canonical.len(),
-            content_sha256: format!("{:x}", Sha256::digest(&canonical)),
+            canonical_bytes,
+            content_sha256,
         })
     }
 }
+
+use super::archive_digest::archive_json_digest;
 
 pub const GOVERNED_SCOPE_ARCHIVE_ROOT_SCHEMA_VERSION: u32 = 2;
 
@@ -658,46 +661,6 @@ pub(super) fn bounded_archive_count(field: &str, value: usize) -> Result<u64> {
             format!("{field} cannot be represented by the fixed-size archive root"),
         )
     })
-}
-
-pub(super) fn canonical_archive_json(value: &Value) -> Result<Vec<u8>> {
-    fn write(value: &Value, output: &mut Vec<u8>) -> Result<()> {
-        match value {
-            Value::Array(values) => {
-                output.push(b'[');
-                for (index, value) in values.iter().enumerate() {
-                    if index != 0 {
-                        output.push(b',');
-                    }
-                    write(value, output)?;
-                }
-                output.push(b']');
-            }
-            Value::Object(values) => {
-                output.push(b'{');
-                let mut keys = values.keys().collect::<Vec<_>>();
-                keys.compact_sort();
-                for (index, key) in keys.into_iter().enumerate() {
-                    if index != 0 {
-                        output.push(b',');
-                    }
-                    serde_json::to_writer(&mut *output, key).map_err(|error| {
-                        Error::config("governed_scope_archive_json", error.to_string())
-                    })?;
-                    output.push(b':');
-                    write(&values[key], output)?;
-                }
-                output.push(b'}');
-            }
-            _ => serde_json::to_writer(&mut *output, value)
-                .map_err(|error| Error::config("governed_scope_archive_json", error.to_string()))?,
-        }
-        Ok(())
-    }
-
-    let mut output = Vec::new();
-    write(value, &mut output)?;
-    Ok(output)
 }
 
 pub(super) struct ArchiveRootCounts {
@@ -894,20 +857,24 @@ pub struct MemorySpaceImportRequest {
     pub archive: MemorySpaceArchive,
 }
 
-/// A disclosed archive cannot replace local learning authority or reverse a
-/// terminal transcript privacy decision. No source identity or body is exposed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Import conflicts disclose only the requested scope and the number of omitted turns.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MemorySpaceImportConflict {
     ProtectedTranscriptSourceMissing,
     ExistingTranscriptDiffers,
+    TranscriptTurnsOmitted {
+        scope: MemoryArchiveScope,
+        turn_count: usize,
+    },
 }
 
 impl std::fmt::Display for MemorySpaceImportConflict {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::ProtectedTranscriptSourceMissing => "archive omits a retained local transcript source; preserve its current projection",
-            Self::ExistingTranscriptDiffers => "archive differs from an existing transcript; use explicit transcript lifecycle control",
-        })
+        match self {
+            Self::ProtectedTranscriptSourceMissing => formatter.write_str("archive omits a retained local transcript source"),
+            Self::ExistingTranscriptDiffers => formatter.write_str("archive differs from an existing transcript; use explicit transcript lifecycle control"),
+            Self::TranscriptTurnsOmitted { turn_count, .. } => write!(formatter, "archive omits {turn_count} existing transcript turns in the requested scope"),
+        }
     }
 }
 

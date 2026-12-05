@@ -241,6 +241,7 @@ fn transcript_catalog_timeline_search_activity_requests_are_public() {
         view: TranscriptReplayView::HostUi,
     };
     let search = MemoryTranscriptSearchRequest {
+        range: None,
         scope: MemoryTranscriptSearchScope::MountedSubject { channel_id: None },
         query_text: "memory".to_string(),
         sort: TranscriptSearchSort::RelevanceThenObservedAt,
@@ -451,9 +452,8 @@ fn clean_break_removes_the_old_store_migration_surface() {
     let public_store = include_str!("../src/store.rs");
     let public_exports = include_str!("../src/lib.rs");
     let platform = include_str!("../src/store_internal/platform.rs");
-    let file = include_str!("../src/store_internal/file.rs");
     let sqlite = include_str!("../src/store_internal/sqlite.rs");
-    for source in [public_store, public_exports, platform, file, sqlite] {
+    for source in [public_store, public_exports, platform, sqlite] {
         for forbidden in [
             "StoreMigrationReport",
             "migrate_v10_to_v11",

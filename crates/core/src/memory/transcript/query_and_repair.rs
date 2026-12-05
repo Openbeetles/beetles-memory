@@ -11,6 +11,7 @@ pub enum TranscriptCatalogLifecycle {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TranscriptCatalogQuery {
+    pub view: TranscriptReplayView,
     pub memory_space_id: String,
     pub governance_context_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,6 +46,8 @@ pub struct ConversationCatalogPage {
 #[serde(deny_unknown_fields)]
 pub struct ConversationCatalogEntry {
     pub key: ConversationKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Box<ConversationCatalogPreview>>,
     pub visible_turn_count: u64,
     pub visible_message_count: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,6 +57,13 @@ pub struct ConversationCatalogEntry {
     pub archived: bool,
     pub head_revision: u64,
     pub head_digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationCatalogPreview {
+    pub anchor: TranscriptAnchor,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +116,7 @@ pub enum TranscriptTimelineAnchor {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TranscriptTimelineQuery {
+    pub view: TranscriptReplayView,
     pub key: ConversationKey,
     pub governance_context_digest: String,
     pub anchor: TranscriptTimelineAnchor,
@@ -215,6 +226,8 @@ pub struct TranscriptSearchQuery {
     pub scope: TranscriptSearchScope,
     pub governance_context_digest: String,
     pub query: NormalizedTranscriptSearchQueryV1,
+    pub view: TranscriptReplayView,
+    pub range: Option<TranscriptUtcRange>,
     pub sort: TranscriptSearchSort,
     pub lifecycle: TranscriptSearchLifecycle,
     pub limit: usize,
@@ -224,6 +237,9 @@ pub struct TranscriptSearchQuery {
 
 impl TranscriptSearchQuery {
     pub fn validate(&self) -> Result<()> {
+        if let Some(range) = self.range {
+            range.validate()?;
+        }
         validate_transcript_query_limit(self.limit)?;
         require_canonical_governance_context_digest(&self.governance_context_digest)?;
         if self.query.schema_version != 1
@@ -510,97 +526,25 @@ pub struct TranscriptAppendIntent {
     pub conversation_alias: Option<TranscriptConversationAlias>,
 }
 
-/// One canonical intake: the exact Session pre-image and its append are
-/// committed together with the authoritative Transcript and its derived roots.
+/// Canonical intake is bound to the exact conversation used to plan the receipt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanonicalTurnAppendIntent {
-    pub session_chat_id: String,
-    pub session_before: Vec<SessionMessage>,
-    pub session_append: Vec<SessionMessage>,
+    pub observed_turn_count: usize,
     pub transcript: TranscriptAppendIntent,
 }
 
 impl CanonicalTurnAppendIntent {
     pub fn validate(&self) -> Result<()> {
         self.transcript.validate()?;
-        require_canonical_transcript_query_component(&self.session_chat_id, "session_chat_id")?;
-        if self.transcript.record.session_chat_id != self.session_chat_id {
-            return Err(Error::config(
-                "canonical_turn_append",
-                "session_chat_owner_mismatch",
-            ));
-        }
         if self
             .transcript
             .conversation_alias
             .as_ref()
-            .is_some_and(|alias| alias.chat_id != self.session_chat_id)
+            .is_some_and(|alias| alias.chat_id != self.transcript.record.session_chat_id)
         {
             return Err(Error::config(
                 "canonical_turn_append",
                 "session_alias_owner_mismatch",
-            ));
-        }
-        let messages = self
-            .transcript
-            .record
-            .input_messages
-            .iter()
-            .chain(
-                self.transcript
-                    .record
-                    .assistant_messages
-                    .iter()
-                    .map(|item| &item.message),
-            )
-            .collect::<Vec<_>>();
-        let matches = |session: &SessionMessage, transcript: &TranscriptMessageRecord| {
-            session.message_id == transcript.message_id
-                && session.role == transcript.role
-                && session.content == transcript.content
-                && session.observed_at == transcript.observed_at
-                && session.created_at == transcript.created_at
-                && session.speaker_id == transcript.actor.speaker_id
-                && session.speaker_kind == transcript.actor.speaker_kind
-        };
-        let valid = if self.session_append.is_empty() {
-            messages.iter().all(|message| {
-                self.session_before
-                    .iter()
-                    .any(|session| matches(session, message))
-            })
-        } else {
-            self.session_append.len() == messages.len()
-                && self
-                    .session_append
-                    .iter()
-                    .zip(messages)
-                    .all(|(session, message)| matches(session, message))
-        };
-        if !valid
-            || self.session_append.iter().any(|message| {
-                self.session_before
-                    .iter()
-                    .any(|prior| prior.message_id == message.message_id)
-            })
-            || self
-                .session_append
-                .iter()
-                .enumerate()
-                .any(|(index, message)| {
-                    self.session_append[..index]
-                        .iter()
-                        .any(|prior| prior.message_id == message.message_id)
-                })
-            || self.session_append.iter().any(|message| {
-                message.message_id.trim().is_empty()
-                    || message.role.trim().is_empty()
-                    || message.content.len() > MAX_SESSION_MESSAGE_LEN
-            })
-        {
-            return Err(Error::config(
-                "canonical_turn_append",
-                "session_transcript_post_image_mismatch",
             ));
         }
         Ok(())
@@ -1137,6 +1081,13 @@ pub(super) fn perception_sources_for_assistant_sequence(
 }
 
 pub trait ConversationTranscriptStore: Send + Sync {
+    /// Turn count and raw message count from the same exact conversation head.
+    fn canonical_conversation_counts(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+    ) -> Result<(usize, usize)>;
+
     fn append_canonical_turn_intent(
         &self,
         intent: &CanonicalTurnAppendIntent,
@@ -1169,11 +1120,61 @@ pub trait ConversationTranscriptStore: Send + Sync {
         mounted_subject_id: &str,
         limit: usize,
     ) -> Result<Vec<TranscriptTurnRecord>>;
+    /// Bounded recent messages from the exact conversation under the supplied disclosure view.
+    fn recent_session_slice(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+        view: TranscriptReplayView,
+        message_limit: usize,
+    ) -> Result<RedactedTranscriptSlice>;
+
     fn list_conversation_catalog(
         &self,
         mounted_subject_id: &str,
         query: &TranscriptCatalogQuery,
     ) -> Result<ConversationCatalogCandidatePage>;
+    /// Inspect at most two visible matches to distinguish a unique ID from ambiguous channels.
+    fn conversation_keys_by_id(
+        &self,
+        subject: &str,
+        query: &TranscriptCatalogQuery,
+        id: &str,
+    ) -> Result<Vec<ConversationKey>> {
+        let mut page_query = query.clone();
+        let mut keys = Vec::new();
+        loop {
+            let page = self.list_conversation_catalog(subject, &page_query)?;
+            page.validate_for_query(subject, &page_query)?;
+            for head in page.heads {
+                if head.key.conversation_id == id
+                    && head
+                        .catalog_disclosure(query.view)
+                        .last_observed_at(true)
+                        .is_some()
+                {
+                    keys.push(head.key);
+                    if keys.len() == 2 {
+                        return Ok(keys);
+                    }
+                }
+            }
+            let Some(cursor) = page.next_cursor else {
+                return Ok(keys);
+            };
+            page_query.cursor = Some(cursor);
+        }
+    }
+
+    fn archive_candidate_heads(
+        &self,
+        subject: &str,
+        query: &TranscriptCatalogQuery,
+    ) -> Result<Vec<ConversationCatalogHead>> {
+        let page = self.list_conversation_catalog(subject, query)?;
+        page.validate_for_query(subject, query)?;
+        Ok(page.heads)
+    }
     fn query_transcript_timeline(
         &self,
         mounted_subject_id: &str,
@@ -1189,6 +1190,83 @@ pub trait ConversationTranscriptStore: Send + Sync {
         mounted_subject_id: &str,
         query: &TranscriptActivityQuery,
     ) -> Result<TranscriptActivityCandidateReport>;
+    /// Read one currently disclosable source for a directory entry. Stores with
+    /// an ordered message index can stop as soon as the first source is found.
+    fn first_catalog_source(
+        &self,
+        subject: &str,
+        query: &TranscriptActivityQuery,
+        view: TranscriptReplayView,
+    ) -> Result<(ConversationCatalogHead, bool, Option<TranscriptTurnRecord>)> {
+        let mut matched = false;
+        let mut first = None;
+        let mut position = None;
+        let (head, limited) =
+            self.visit_transcript_activity(subject, query, &mut |index, candidate| {
+                let turn = candidate.record;
+                let Some(message) = turn
+                    .visible_session_messages(view)
+                    .find(|m| m.message_id == candidate.message_id)
+                else {
+                    return Ok(());
+                };
+                if turn.key == query.key
+                    && turn.subject == subject
+                    && query
+                        .ranges
+                        .get(index)
+                        .is_some_and(|range| range.contains(message.observed_at))
+                    && transcript_message_is_query_index_eligible(message)
+                {
+                    matched = true;
+                    let Some(preview) =
+                        turn.catalog_preview_message(view, false, query.ranges.get(index).copied())
+                    else {
+                        return Ok(());
+                    };
+                    let key = (preview.observed_at, turn.sequence, preview.sequence);
+                    if position.is_none_or(|current| key < current) {
+                        position = Some(key);
+                        first = Some(turn);
+                    }
+                }
+                Ok(())
+            })?;
+        if limited {
+            return Err(Error::config_code(
+                TRANSCRIPT_QUERY_STAGE,
+                "catalog_source_budget_exhausted",
+            ));
+        }
+        Ok((head, matched, first))
+    }
+    /// Stream activity so a caller can reduce large UTC buckets without retaining turn bodies.
+    fn visit_transcript_activity(
+        &self,
+        subject: &str,
+        query: &TranscriptActivityQuery,
+        visit: &mut dyn FnMut(usize, TranscriptActivityCandidate) -> Result<()>,
+    ) -> Result<(ConversationCatalogHead, bool)> {
+        let report = self.query_transcript_activity(subject, query)?;
+        if report.buckets.len() != query.ranges.len() {
+            return Err(Error::config(
+                TRANSCRIPT_QUERY_STAGE,
+                "activity bucket count mismatch",
+            ));
+        }
+        for (index, bucket) in report.buckets.into_iter().enumerate() {
+            if bucket.range != query.ranges[index] {
+                return Err(Error::config(
+                    TRANSCRIPT_QUERY_STAGE,
+                    "activity bucket range mismatch",
+                ));
+            }
+            for candidate in bucket.candidates {
+                visit(index, candidate)?;
+            }
+        }
+        Ok((report.head, report.budget_applied))
+    }
     fn turn_count(&self, key: &ConversationKey, mounted_subject_id: &str) -> Result<usize>;
     fn list_turns_page(
         &self,
@@ -1276,32 +1354,19 @@ pub trait ConversationTranscriptStore: Send + Sync {
         ))
     }
 
+    /// Public replay and export require a continuation bound to current disclosure authority.
     fn redacted_replay_page(
         &self,
-        key: &ConversationKey,
-        mounted_subject_id: &str,
-        cursor: Option<&str>,
-        limit: usize,
-        view: TranscriptReplayView,
+        _key: &ConversationKey,
+        _mounted_subject_id: &str,
+        _cursor: Option<&str>,
+        _limit: usize,
+        _view: TranscriptReplayView,
+        _governance_context_digest: &str,
     ) -> Result<(RedactedTranscriptSlice, Option<String>, bool)> {
-        let page = self.list_turns_page(key, mounted_subject_id, cursor, limit)?;
-        let mut attrs = Vec::new();
-        for record in &page.turns {
-            attrs.extend(self.list_transcript_attrs(
-                key,
-                mounted_subject_id,
-                Some(&record.turn_id),
-            )?);
-        }
-        Ok((
-            RedactedTranscriptSlice::from_records_with_attrs(
-                key.clone(),
-                view,
-                &page.turns,
-                &attrs,
-            ),
-            page.next_cursor,
-            page.has_more,
+        Err(Error::config(
+            TRANSCRIPT_QUERY_STAGE,
+            "signed transcript pages unavailable",
         ))
     }
 
@@ -1821,6 +1886,23 @@ pub(super) fn transcript_attr_visible_in_view(
         TranscriptReplayView::Export => {
             attr.visibility == HostRefVisibility::Export && attr.governance.export_allowed
         }
+    }
+}
+
+impl TranscriptTurnRecord {
+    /// Iterate the messages disclosed by this view in stable transcript order.
+    pub fn visible_session_messages(
+        &self,
+        view: TranscriptReplayView,
+    ) -> impl DoubleEndedIterator<Item = &TranscriptMessageRecord> {
+        self.input_messages
+            .iter()
+            .chain(self.assistant_messages.iter().map(|m| &m.message))
+            .filter(move |message| message_redaction_reason(self, message, view).is_none())
+    }
+
+    pub fn visible_session_message_count(&self, view: TranscriptReplayView) -> usize {
+        self.visible_session_messages(view).count()
     }
 }
 

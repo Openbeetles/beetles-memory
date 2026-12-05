@@ -161,15 +161,6 @@ fn in_memory_policy_management_reconstructs_runtime() {
         false,
     );
 }
-#[test]
-fn file_policy_management_reopens() {
-    let root = std::env::temp_dir().join(format!("bm-lci-policy-file-{}", std::process::id()));
-    lifecycle(
-        StoreBackendConfig::file(&root, support::host_test_profile()).unwrap(),
-        true,
-    );
-    std::fs::remove_dir_all(root).unwrap();
-}
 #[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_policy_management_reopens() {
@@ -700,17 +691,6 @@ fn source_withdrawal_keeps_colliding_subject_graph_and_fact_in_memory() {
         TranscriptLifecycleTransition::Mask,
     );
 }
-#[cfg(feature = "nonproduction-replay-harness")]
-#[test]
-fn source_withdrawal_keeps_colliding_subject_graph_and_fact_after_file_reopen() {
-    let root = std::env::temp_dir().join(format!("bm-lci-source-file-{}", std::process::id()));
-    source_withdrawal_integrity(
-        StoreBackendConfig::file(&root, support::host_test_profile()).unwrap(),
-        true,
-        TranscriptLifecycleTransition::Mask,
-    );
-    std::fs::remove_dir_all(root).unwrap();
-}
 #[cfg(all(feature = "nonproduction-replay-harness", feature = "sqlite-store"))]
 #[test]
 fn source_withdrawal_keeps_colliding_subject_graph_and_fact_after_sqlite_reopen() {
@@ -733,20 +713,17 @@ fn delete_raw_withdraws_factual_evidence_on_all_backends() {
         false,
         TranscriptLifecycleTransition::DeleteRaw,
     );
-    let root = std::env::temp_dir().join(format!("bm-lci-delete-{}", std::process::id()));
-    source_withdrawal_integrity(
-        StoreBackendConfig::file(root.join("file"), support::host_test_profile()).unwrap(),
-        true,
-        TranscriptLifecycleTransition::DeleteRaw,
-    );
     #[cfg(feature = "sqlite-store")]
-    source_withdrawal_integrity(
-        StoreBackendConfig::sqlite(root.join("delete.sqlite"), support::host_test_profile())
-            .unwrap(),
-        true,
-        TranscriptLifecycleTransition::DeleteRaw,
-    );
-    std::fs::remove_dir_all(root).unwrap();
+    {
+        let root = std::env::temp_dir().join(format!("bm-lci-delete-{}", std::process::id()));
+        source_withdrawal_integrity(
+            StoreBackendConfig::sqlite(root.join("delete.sqlite"), support::host_test_profile())
+                .unwrap(),
+            true,
+            TranscriptLifecycleTransition::DeleteRaw,
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[test]

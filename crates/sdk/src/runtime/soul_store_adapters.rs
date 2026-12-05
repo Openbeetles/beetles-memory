@@ -77,19 +77,31 @@ mod runtime_budget_admission_tests {
     fn esp_store_authority_is_firmware_unavailable_and_not_host_derived() {
         let profile = ProfileId::EspEmbeddedSdk;
         let config = crate::StoreBackendConfig::in_memory(profile).expect("store config");
-        let store = MemoryStoreHandle::open_in_memory(config).expect("store");
-        let store_budget = store.runtime_budget();
-        let runtime = builder(store).build().expect("runtime");
-        assert_eq!(runtime.runtime_budget().report_id, store_budget.report_id);
-        let refreshed = runtime
-            .refresh_runtime_resource_snapshot()
-            .expect("firmware probe result");
+        let now = current_resource_unix_secs();
+        let authority =
+            crate::store_internal::config::open_runtime_budget_authority(&config, None, now)
+                .expect("unconfigured ESP authority");
+        let report = authority.current_report(now);
+        let snapshot = &report.resource_snapshot;
         assert_eq!(
-            refreshed.source,
+            snapshot.source,
             bm_core::resource::RuntimeResourceProbeSource::FirmwareManifest
         );
-        assert_eq!(refreshed.available_parallelism, None);
-        assert_eq!(refreshed.pressure, PressureLevel::Cautious);
+        assert_eq!(
+            snapshot.unavailable_reason,
+            Some(bm_core::resource::RuntimeResourceUnavailableReason::ProbeNotConfigured)
+        );
+        assert_eq!(snapshot.available_parallelism, None);
+        assert_eq!(snapshot.memory_total_bytes, None);
+        assert_eq!(snapshot.memory_available_bytes, None);
+        assert_eq!(snapshot.internal_heap_free_bytes, None);
+        assert_eq!(snapshot.pressure, PressureLevel::Cautious);
+        assert!(report.volatile_memory_headroom.is_none());
+
+        let error = MemoryStoreHandle::open_in_memory(config)
+            .err()
+            .expect("ESP InMemory cannot open without firmware RAM facts");
+        assert_eq!(error.stage(), "store_medium_capacity");
     }
 
     #[test]
@@ -1378,15 +1390,6 @@ mod runtime_skill_materializer_resolver_contract_tests {
         );
         assert_eq!(
             RuntimeSkillRecallMaterializerResolver::resolve(
-                entry(ProfileId::DesktopMacosStandaloneMemory),
-                StoreBackendKind::File,
-                true,
-            )
-            .transport,
-            crate::RuntimeSkillRecallTransport::Unavailable
-        );
-        assert_eq!(
-            RuntimeSkillRecallMaterializerResolver::resolve(
                 entry(ProfileId::EspStandaloneMemory),
                 StoreBackendKind::InMemory,
                 false,
@@ -1476,7 +1479,6 @@ mod runtime_skill_materializer_resolver_contract_tests {
         ];
         let backends = [
             StoreBackendKind::InMemory,
-            StoreBackendKind::File,
             StoreBackendKind::Sqlite,
             StoreBackendKind::Embedded,
         ];

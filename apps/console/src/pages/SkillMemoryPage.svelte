@@ -237,12 +237,13 @@
           onclick={() => selectSkillFilter(filter)}
           onkeydown={(event) => handleSkillFilterKeydown(event, filter)}
         >
-          <span>{t.skillsPanel[filter]}</span><strong>{skillFilterCount(filter)}</strong>
+          <span>{t.skillsPanel[filter]}</span>
+          <strong>{skillFilterCount(filter)}</strong>
         </button>
       {/each}
     </div>
     <div class="skill-learned-chip" title={t.skillsPanel.runtimeLearned}>
-      <span>{t.skillsPanel.runtimeLearned}</span>
+      <span><em class="dot"></em> {t.skillsPanel.runtimeLearned}</span>
       <strong>{skillReport?.runtimeLearned ?? 0}</strong>
     </div>
   </div>
@@ -262,7 +263,18 @@
   <div id="skill-list-panel" role="tabpanel" aria-labelledby={`skill-filter-${skillStatusFilter}`} class="panel skill-list-panel">
     <div class="skill-list">
       {#if filteredSkills.length === 0}
-        <div class="skill-empty">{t.skillsPanel.empty}</div>
+        <div class="blueprint-empty">
+          <svg class="lattice-svg" viewBox="0 0 120 96" aria-hidden="true">
+            <polygon points="60,10 96,30 96,68 60,88 24,68 24,30" class="hex-outer" />
+            <circle cx="60" cy="49" r="14" class="r-outer" />
+            <circle cx="60" cy="49" r="4" class="r-core" />
+            <line x1="60" y1="10" x2="60" y2="35" class="lattice-ray" />
+            <line x1="96" y1="68" x2="72" y2="56" class="lattice-ray" />
+            <line x1="24" y1="68" x2="48" y2="56" class="lattice-ray" />
+          </svg>
+          <strong>{t.skillsPanel.empty}</strong>
+          <small>Candidate → Validated Procedural Memory</small>
+        </div>
       {:else}
         {#each filteredSkills as skill}
           <button
@@ -323,7 +335,7 @@
         </section>
         <section>
           <h4>{t.skillsPanel.procedure}</h4>
-          <pre>{selectedSkill.procedureText}</pre>
+          <pre class="holo-code-box">{selectedSkill.procedureText}</pre>
         </section>
         <section>
           <h4>{t.skillsPanel.citations}</h4>
@@ -351,9 +363,17 @@
         </section>
       </div>
     {:else}
-      <div class="skill-empty detail-empty">
-        <BookOpen size={28} />
-        <span>{t.skillsPanel.emptyDetail}</span>
+      <div class="engram-blueprint-deck">
+        <div class="blueprint-head">
+          <BookOpen size={15} />
+          <strong>{t.skillsPanel.emptyDetail}</strong>
+        </div>
+        <div class="engram-layers-diagram" aria-hidden="true">
+          <div class="engram-layer-card"><i>L1</i><span>Task Signature</span><small>Intent & Boundary</small></div>
+          <div class="engram-layer-card"><i>L2</i><span>Procedure</span><small>Executable Memory Steps</small></div>
+          <div class="engram-layer-card"><i>L3</i><span>Witness Evidence</span><small>Independent Adoption Proof</small></div>
+          <div class="engram-layer-card"><i>L4</i><span>Lineage Graph</span><small>Revision & Supersede Chain</small></div>
+        </div>
       </div>
     {/if}
   </article>

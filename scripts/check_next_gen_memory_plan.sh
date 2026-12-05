@@ -59,10 +59,7 @@ bash -n scripts/check_w4_external_noisy_wall_operator.sh
 cargo test -p bm-sdk --features nonproduction-replay-harness --test projection_audit_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness --test sdk_runtime_flow runtime_write_recall_project_uses_sdk_entry_only
 cargo test -p bm-sdk --features nonproduction-replay-harness --test write_candidate_contract
-cargo test -p bm-sdk --features nonproduction-replay-harness --test archive_restore_contract
-cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store \
-  --test archive_restore_contract \
-  same_scope_archive_restore_roundtrips_across_all_store_backends
+cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store --test archive_restore_contract
 cargo test -p bm-core --test long_term_version_material_contract
 cargo test -p bm-store-contract-tests --features sqlite-store --test p8_immutable_read_contract
 cargo test -p bm-store-contract-tests --test governed_recall_immutable_session_contract

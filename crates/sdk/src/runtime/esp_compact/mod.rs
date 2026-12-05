@@ -7,11 +7,15 @@
 
 mod batch_ops;
 mod compact_turn_doc;
+mod conversation_compaction;
 mod governance_maint;
 mod long_term_skill_ops;
+mod paged_store;
 mod projection_recall;
 mod soul_ops;
 pub mod store;
+mod transcript_head;
+mod transcript_pages;
 mod turn_transcript_ops;
 
 use std::path::PathBuf;
@@ -141,7 +145,8 @@ impl MemoryRuntime {
     pub(crate) fn ensure_active_runtime_budget_lease(
         &self,
     ) -> Result<Option<RuntimeBudgetLeaseScope>> {
-        if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_some() {
+        if RuntimeBudgetLease::active_report_shared(&self.config.runtime_budget_authority).is_some()
+        {
             return Ok(None);
         }
         let lease = self.acquire_runtime_budget_lease()?;
@@ -157,17 +162,20 @@ impl MemoryRuntime {
     }
 
     pub fn runtime_budget(&self) -> RuntimeBudgetReport {
-        RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).unwrap_or_else(
-            || {
+        (*self.shared_runtime_budget()).clone()
+    }
+
+    fn shared_runtime_budget(&self) -> Arc<RuntimeBudgetReport> {
+        RuntimeBudgetLease::active_report_shared(&self.config.runtime_budget_authority)
+            .unwrap_or_else(|| {
                 self.config
                     .runtime_budget_authority
-                    .current_report(current_resource_unix_secs())
-            },
-        )
+                    .current_report_shared(current_resource_unix_secs())
+            })
     }
 
     pub fn runtime_resource_snapshot(&self) -> RuntimeResourceSnapshot {
-        self.runtime_budget().resource_snapshot
+        self.shared_runtime_budget().resource_snapshot.clone()
     }
 
     pub fn refresh_runtime_resource_snapshot(&self) -> Result<RuntimeResourceSnapshot> {
@@ -231,18 +239,18 @@ impl MemoryRuntime {
         &self,
         query: RuntimeMetricsQuery,
     ) -> Result<RuntimeMetricsReport> {
-        self.runtime_metrics_report_with_file_stores(query, &[])
+        self.runtime_metrics_report_with_sqlite_stores(query, &[])
     }
 
-    pub fn runtime_metrics_report_with_file_stores(
+    pub fn runtime_metrics_report_with_sqlite_stores(
         &self,
         query: RuntimeMetricsQuery,
-        external_file_store_roots: &[PathBuf],
+        external_sqlite_paths: &[PathBuf],
     ) -> Result<RuntimeMetricsReport> {
-        let budget = self.runtime_budget();
+        let budget = self.shared_runtime_budget();
         let acq = crate::store::acquire_runtime_metric_events(
             &self.config.store,
-            external_file_store_roots,
+            external_sqlite_paths,
             &budget,
         )?;
         bm_core::metrics::build_runtime_metrics_report(
@@ -260,16 +268,16 @@ impl MemoryRuntime {
             }),
             query,
             acq.evidence,
-            budget.report_id,
+            budget.report_id.clone(),
         )
     }
 
     pub fn operator_readiness_report(&self) -> OperatorReadinessReport {
-        OperatorReadinessReport::sdk_ready(self.runtime_budget().unavailable_reasons)
+        OperatorReadinessReport::sdk_ready(self.shared_runtime_budget().unavailable_reasons.clone())
     }
 
     pub fn retention_quota_report(&self) -> RuntimeRetentionQuotaReport {
-        self.runtime_budget().retention_quota_report()
+        self.shared_runtime_budget().retention_quota_report()
     }
 
     pub(crate) fn record_audit(&self, operation: &str, allowed: bool, reason: &str) {
@@ -294,6 +302,7 @@ impl MemoryRuntime {
         visibility: MemoryOperationVisibility,
     ) -> Result<()> {
         if visibility.visible {
+            self.shared_runtime_budget();
             self.record_audit(operation, true, "allowed");
             return Ok(());
         }
@@ -705,9 +714,9 @@ impl MemoryRuntimeBuilder {
         }
         let procedural_selection_signer =
             if capabilities.procedural_learning.selection_receipt.visible {
-                let (s, _) = store
-                    .prepare_procedural_selection_signer(&memory_space_id, clock.now_secs())?;
-                Some(Box::new(s))
+                store
+                    .prepare_procedural_selection_signer(&memory_space_id, clock.now_secs())?
+                    .map(Box::new)
             } else {
                 None
             };

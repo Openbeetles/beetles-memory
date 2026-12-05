@@ -31,6 +31,7 @@ const CONTROL: &str = bm_core::memory::LONG_TERM_CONTROL_REVISION_NAMESPACE;
 const STAGE: &str = "procedural_source_closure_repair_required";
 type Address = (String, String);
 type Json = BTreeMap<Address, serde_json::Value>;
+type SourceRead<'a> = dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>> + 'a;
 
 fn repair() -> Error {
     Error::config(
@@ -323,6 +324,42 @@ fn owner_identity(
         }
         _ => Ok(None),
     }
+}
+
+/// An unpublished archive destination has no local learning owners. Create its
+/// reverse root from exactly the retained, independently validated source image.
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+pub(crate) fn private_restore_root(
+    namespace: &str,
+    value: &serde_json::Value,
+    expected_space: &str,
+    transaction: &str,
+    read: &mut SourceRead<'_>,
+) -> Result<Root> {
+    let (space, owner) = owner_identity(namespace, value)?.ok_or_else(repair)?;
+    if space != expected_space {
+        return Err(repair());
+    }
+    let image = source_image(&space, &owner, read)?.ok_or_else(repair)?;
+    if let Image::Terminated {
+        revision,
+        content_digest,
+        ..
+    } = &image
+    {
+        // source_image has checked the retained predecessor and the real
+        // terminal control revision against the scope manifest.
+        let predecessor = Image::Present {
+            revision: revision.clone(),
+            content_digest: content_digest.clone(),
+        };
+        return Root::create(space, owner, predecessor, transaction.into(), None)?.advance(
+            image,
+            transaction.into(),
+            None,
+        );
+    }
+    Root::create(space, owner, image, transaction.into(), None)
 }
 
 pub(super) struct ReadPlan<'a> {
@@ -1142,13 +1179,9 @@ impl SourceDependencyReadProof {
     }
 }
 
-fn root_in(json: &Json, space: &str, owner: &GovernedMemoryOwnerRef) -> Result<Root> {
+fn root_in(read: &mut SourceRead<'_>, space: &str, owner: &GovernedMemoryOwnerRef) -> Result<Root> {
     let key = Root::key(space, owner)?;
-    let root: Root = parse(
-        json.get(&(ROOT.into(), key.clone()))
-            .cloned()
-            .ok_or_else(repair)?,
-    )?;
+    let root: Root = parse(read(ROOT, &key)?.ok_or_else(repair)?)?;
     root.validate()?;
     if root.physical_key != key || root.memory_space_id != space || root.owner_ref != *owner {
         return Err(repair());
@@ -1171,17 +1204,18 @@ impl SourceValidationScope<'_> {
 }
 
 fn validate_root_dependents(root: &Root, json: &Json) -> Result<()> {
+    verify_root_dependents(root, &mut |ns, key| {
+        Ok(json.get(&(ns.into(), key.into())).cloned())
+    })
+}
+
+fn verify_root_dependents(root: &Root, read: &mut SourceRead<'_>) -> Result<()> {
     for edge in &root.method_dependents {
-        verify_method_dependent(edge, |ns, key| {
-            Ok(json.get(&(ns.into(), key.into())).cloned())
-        })?;
+        verify_method_dependent(edge, &mut *read)?;
     }
     for dependent in &root.dependents {
-        let head: bm_core::memory::ProceduralProducerHeadV1 = parse(
-            json.get(&(HEAD.into(), dependent.binding_key.clone()))
-                .cloned()
-                .ok_or_else(repair)?,
-        )?;
+        let head: bm_core::memory::ProceduralProducerHeadV1 =
+            parse(read(HEAD, &dependent.binding_key)?.ok_or_else(repair)?)?;
         if !head.validate_contract()
             || head.scope != dependent.scope
             || head.binding_key != dependent.binding_key
@@ -1190,11 +1224,8 @@ fn validate_root_dependents(root: &Root, json: &Json) -> Result<()> {
         }
         let mut materials = Vec::new();
         for reference in &head.retained_revisions {
-            let producer: ProceduralProducerBindingV1 = parse(
-                json.get(&(PRODUCER.into(), reference.material_key()))
-                    .cloned()
-                    .ok_or_else(repair)?,
-            )?;
+            let producer: ProceduralProducerBindingV1 =
+                parse(read(PRODUCER, &reference.material_key())?.ok_or_else(repair)?)?;
             if producer.revision_ref()? != *reference
                 || !matches!(&producer.spec.source_authority,
                 ProceduralProducerSourceAuthorityV1::GovernedSource { source_revision } if source_revision.owner_ref == root.owner_ref)
@@ -1203,19 +1234,17 @@ fn validate_root_dependents(root: &Root, json: &Json) -> Result<()> {
             }
             let operation_key = producer.operation_identity.storage_key();
             let receipt: MemoryMutationReceipt = parse(
-                json.get(&(
-                    bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
-                    operation_key.clone(),
-                ))
-                .cloned()
+                read(
+                    bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE,
+                    &operation_key,
+                )?
                 .ok_or_else(repair)?,
             )?;
             let audit: MemoryMutationAuditRecord = parse(
-                json.get(&(
-                    bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE.into(),
-                    operation_key,
-                ))
-                .cloned()
+                read(
+                    bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE,
+                    &operation_key,
+                )?
                 .ok_or_else(repair)?,
             )?;
             super::validate_producer_operation_proof(&producer, &receipt, &audit)?;
@@ -1229,92 +1258,105 @@ fn validate_root_dependents(root: &Root, json: &Json) -> Result<()> {
 }
 
 pub(crate) fn validate_image(json: &Json, scope: SourceValidationScope<'_>) -> Result<()> {
-    for ((namespace, key), value) in json {
-        if scope.requires(&(namespace.clone(), key.clone())) {
-            if let Some((space, owner)) = owner_identity(namespace, value)? {
-                root_in(json, &space, &owner)?;
-            }
+    for (address, value) in json {
+        verify_source_row(
+            &address.0,
+            &address.1,
+            value,
+            scope.requires(address),
+            &mut |ns, key| Ok(json.get(&(ns.into(), key.into())).cloned()),
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_source_row(
+    namespace: &str,
+    key: &str,
+    value: &serde_json::Value,
+    require_owner: bool,
+    read: &mut SourceRead<'_>,
+) -> Result<()> {
+    if require_owner {
+        if let Some((space, owner)) = owner_identity(namespace, value)? {
+            root_in(read, &space, &owner)?;
         }
-        match namespace.as_str() {
-            ROOT => {
-                let root: Root = parse(value.clone())?;
-                root.validate()?;
-                if root.physical_key != *key
-                    || root.current
-                        != source_image(&root.memory_space_id, &root.owner_ref, |ns, key| {
-                            Ok(json.get(&(ns.into(), key.into())).cloned())
-                        })?
+    }
+    match namespace {
+        ROOT => {
+            let root: Root = parse(value.clone())?;
+            root.validate()?;
+            if root.physical_key != key
+                || root.current
+                    != source_image(&root.memory_space_id, &root.owner_ref, &mut *read)?
                         .unwrap_or(Image::Deleted)
+            {
+                return Err(repair());
+            }
+            if let Some(operation) = &root.last_change.operation {
+                let receipt: MemoryMutationReceipt = parse(
+                    read(
+                        bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE,
+                        &operation.storage_key(),
+                    )?
+                    .ok_or_else(repair)?,
+                )?;
+                let audit: MemoryMutationAuditRecord = parse(
+                    read(
+                        bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE,
+                        &operation.storage_key(),
+                    )?
+                    .ok_or_else(repair)?,
+                )?;
+                super::validate_learning_mutation_proof(&receipt, &audit, STAGE)?;
+                if receipt.identity != *operation
+                    || receipt.transaction_id != root.last_change.transaction_id
                 {
                     return Err(repair());
                 }
-                if let Some(operation) = &root.last_change.operation {
-                    let receipt: MemoryMutationReceipt = parse(
-                        json.get(&(
-                            bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
-                            operation.storage_key(),
-                        ))
-                        .cloned()
-                        .ok_or_else(repair)?,
-                    )?;
-                    let audit: MemoryMutationAuditRecord = parse(
-                        json.get(&(
-                            bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE.into(),
-                            operation.storage_key(),
-                        ))
-                        .cloned()
-                        .ok_or_else(repair)?,
-                    )?;
-                    super::validate_learning_mutation_proof(&receipt, &audit, STAGE)?;
-                    if receipt.identity != *operation
-                        || receipt.transaction_id != root.last_change.transaction_id
-                    {
-                        return Err(repair());
-                    }
-                }
-                if scope.requires(&(namespace.clone(), key.clone())) {
-                    validate_root_dependents(&root, json)?;
-                }
             }
-            AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
-                let material: AgentToolExperienceRevisionMaterialV4 = parse(value.clone())?;
-                for edge in method_edges(&material)? {
-                    let root = root_in(
-                        json,
-                        &edge.scope.memory_space_id,
-                        &edge.source_revision.owner_ref,
-                    )?;
-                    if !root.method_dependents.iter().any(|existing| {
-                        existing.same_identity(&edge)
-                            && existing.owner_revision.owner_revision
-                                <= edge.owner_revision.owner_revision
-                    }) {
-                        return Err(repair());
-                    }
-                }
+            if require_owner {
+                verify_root_dependents(&root, read)?;
             }
-            PRODUCER => {
-                let producer: ProceduralProducerBindingV1 = parse(value.clone())?;
-                if let ProceduralProducerSourceAuthorityV1::GovernedSource { source_revision } =
-                    &producer.spec.source_authority
-                {
-                    let root = root_in(
-                        json,
-                        &producer.spec.scope.memory_space_id,
-                        &source_revision.owner_ref,
-                    )?;
-                    let key = producer.spec.binding_key()?;
-                    if !root
-                        .dependents
-                        .iter()
-                        .any(|item| item.binding_key == key && item.scope == producer.spec.scope)
-                    {
-                        return Err(repair());
-                    }
-                }
-            }
-            _ => {}
         }
+        AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
+            let material: AgentToolExperienceRevisionMaterialV4 = parse(value.clone())?;
+            for edge in method_edges(&material)? {
+                let root = root_in(
+                    read,
+                    &edge.scope.memory_space_id,
+                    &edge.source_revision.owner_ref,
+                )?;
+                if !root.method_dependents.iter().any(|existing| {
+                    existing.same_identity(&edge)
+                        && existing.owner_revision.owner_revision
+                            <= edge.owner_revision.owner_revision
+                }) {
+                    return Err(repair());
+                }
+            }
+        }
+        PRODUCER => {
+            let producer: ProceduralProducerBindingV1 = parse(value.clone())?;
+            if let ProceduralProducerSourceAuthorityV1::GovernedSource { source_revision } =
+                &producer.spec.source_authority
+            {
+                let root = root_in(
+                    read,
+                    &producer.spec.scope.memory_space_id,
+                    &source_revision.owner_ref,
+                )?;
+                let key = producer.spec.binding_key()?;
+                if !root
+                    .dependents
+                    .iter()
+                    .any(|item| item.binding_key == key && item.scope == producer.spec.scope)
+                {
+                    return Err(repair());
+                }
+            }
+        }
+        _ => {}
     }
     Ok(())
 }

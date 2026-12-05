@@ -86,7 +86,7 @@ impl ConversationKey {
         format!("{}__turn", self.storage_key())
     }
 
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.memory_space_id.is_empty() {
             return Err(Error::config(
                 "conversation_key",
@@ -345,6 +345,29 @@ pub enum TranscriptLifecycleTransition {
     Restore,
     Mask,
     DeleteRaw,
+}
+
+impl TranscriptLifecycleTransition {
+    /// The same lifecycle decision is used for a stored turn and bounded
+    /// aggregate counts when a whole conversation is withdrawn.
+    pub fn states_after(
+        self,
+        lifecycle: TranscriptLifecycleState,
+        redaction: TranscriptRedactionState,
+    ) -> (TranscriptLifecycleState, TranscriptRedactionState) {
+        use TranscriptLifecycleState as State;
+        use TranscriptRedactionState as Raw;
+        if lifecycle == State::RawDeleted {
+            return (lifecycle, redaction);
+        }
+        match self {
+            Self::Archive => (State::Archived, redaction),
+            Self::Restore if redaction == Raw::RawAvailable => (State::Active, redaction),
+            Self::Restore => (lifecycle, redaction),
+            Self::Mask => (State::Masked, Raw::Masked),
+            Self::DeleteRaw => (State::RawDeleted, Raw::RawDeleted),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1399,47 +1422,39 @@ impl TranscriptTurnRecord {
         transition: TranscriptLifecycleTransition,
         updated_at: u64,
     ) {
-        // Raw erasure is a terminal privacy decision, not a presentation state
-        // that archive, mask or restore may replace.
-        if self.lifecycle_state == TranscriptLifecycleState::RawDeleted {
+        let before = (self.lifecycle_state, self.redaction_state);
+        let after = transition.states_after(before.0, before.1);
+        if before == after {
             return;
         }
-        let prev_lifecycle = self.lifecycle_state;
-        let prev_redaction = self.redaction_state;
-        match transition {
-            TranscriptLifecycleTransition::Archive => {
-                self.lifecycle_state = TranscriptLifecycleState::Archived;
+        (self.lifecycle_state, self.redaction_state) = after;
+        if transition == TranscriptLifecycleTransition::DeleteRaw {
+            self.learning_evidence = None;
+            self.perception_source_uses.clear();
+            self.external_content_manifest = None;
+            self.tool_observations.clear();
+            for message in &mut self.input_messages {
+                message.redact_raw();
             }
-            TranscriptLifecycleTransition::Restore => {
-                if self.redaction_state == TranscriptRedactionState::RawAvailable {
-                    self.lifecycle_state = TranscriptLifecycleState::Active;
-                }
+            for assistant in &mut self.assistant_messages {
+                assistant.message.redact_raw();
             }
-            TranscriptLifecycleTransition::Mask => {
-                self.lifecycle_state = TranscriptLifecycleState::Masked;
-                self.redaction_state = TranscriptRedactionState::Masked;
-            }
-            TranscriptLifecycleTransition::DeleteRaw => {
-                self.lifecycle_state = TranscriptLifecycleState::RawDeleted;
-                self.redaction_state = TranscriptRedactionState::RawDeleted;
-                self.learning_evidence = None;
-                self.perception_source_uses.clear();
-                self.external_content_manifest = None;
-                self.tool_observations.clear();
-                for message in &mut self.input_messages {
-                    message.redact_raw();
-                }
-                for assistant in &mut self.assistant_messages {
-                    assistant.message.redact_raw();
-                }
-                for host_ref in &mut self.host_refs {
-                    host_ref.label = None;
-                }
+            for host_ref in &mut self.host_refs {
+                host_ref.label = None;
             }
         }
-        if self.lifecycle_state != prev_lifecycle || self.redaction_state != prev_redaction {
-            self.updated_at = updated_at;
-        }
+        self.updated_at = updated_at;
+    }
+
+    /// The same disclosure decision used when producing replay text and excerpts.
+    pub fn visible_message_content<'a>(
+        &self,
+        message: &'a TranscriptMessageRecord,
+        view: TranscriptReplayView,
+    ) -> Option<&'a str> {
+        query_and_repair::message_redaction_reason(self, message, view)
+            .is_none()
+            .then_some(message.content.as_str())
     }
 
     pub fn is_searchable_for_presentation(&self) -> bool {
@@ -1622,6 +1637,11 @@ pub struct TranscriptLifecycleReport {
     pub key: ConversationKey,
     pub transition: TranscriptLifecycleTransition,
     pub affected_turns: usize,
+    /// Canonical turn bodies still awaiting the physical rewrite of a committed
+    /// raw withdrawal. Zero means no pending turn rewrite. Filesystem garbage
+    /// collection and hardware secure erasure have their own evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_raw_reclamation_turns: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub affected_turn_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1748,6 +1768,8 @@ pub enum TranscriptCursorOperationKind {
     Catalog,
     Timeline,
     Search,
+    Replay,
+    Export,
 }
 
 impl TranscriptCursorOperationKind {
@@ -1756,6 +1778,8 @@ impl TranscriptCursorOperationKind {
             Self::Catalog => "catalog",
             Self::Timeline => "timeline",
             Self::Search => "search",
+            Self::Replay => "replay",
+            Self::Export => "export",
         }
     }
 }
@@ -2005,157 +2029,12 @@ impl TranscriptAnchor {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConversationCatalogHead {
-    pub key: ConversationKey,
-    pub mounted_subject_id: SubjectId,
-    pub revision: u64,
-    pub head_digest: String,
-    pub turn_count: u64,
-    pub message_count: u64,
-    pub lifecycle: TranscriptLifecycleAggregate,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_sequence: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_sequence: Option<u64>,
-    pub content_generation: u64,
-    pub index_generation: u64,
-    pub updated_at: u64,
-}
-
-impl ConversationCatalogHead {
-    pub fn validate(&self) -> Result<()> {
-        self.key.validate()?;
-        require_canonical_transcript_query_component(
-            &self.mounted_subject_id,
-            "mounted_subject_id",
-        )?;
-        if self.revision == 0
-            || !canonical_digest(&self.head_digest)
-            || self.updated_at == 0
-            || self.content_generation == 0
-            || self.content_generation != self.index_generation
-        {
-            return Err(Error::config(
-                TRANSCRIPT_QUERY_STAGE,
-                "catalog_head_identity_invalid",
-            ));
-        }
-        let positions = [self.first_sequence, self.last_sequence];
-        self.lifecycle
-            .validate(self.turn_count, self.message_count)?;
-        if self.turn_count == 0 {
-            if self.message_count != 0 {
-                return Err(Error::config(
-                    TRANSCRIPT_QUERY_STAGE,
-                    "empty_catalog_head_must_not_claim_messages",
-                ));
-            }
-            if positions.into_iter().flatten().next().is_some() {
-                return Err(Error::config(
-                    TRANSCRIPT_QUERY_STAGE,
-                    "empty_catalog_head_must_not_claim_sequence_bounds",
-                ));
-            }
-        } else {
-            let (Some(first_sequence), Some(last_sequence)) =
-                (self.first_sequence, self.last_sequence)
-            else {
-                return Err(Error::config(
-                    TRANSCRIPT_QUERY_STAGE,
-                    "nonempty_catalog_head_requires_sequence_bounds",
-                ));
-            };
-            if first_sequence == 0 || first_sequence > last_sequence {
-                return Err(Error::config(
-                    TRANSCRIPT_QUERY_STAGE,
-                    "catalog_head_bounds_invalid",
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TranscriptLifecycleStats {
-    pub turn_count: u64,
-    pub message_count: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_observed_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_observed_at: Option<u64>,
-}
-
-impl TranscriptLifecycleStats {
-    pub fn validate(&self) -> Result<()> {
-        if self.turn_count == 0 && self.message_count != 0 {
-            return Err(Error::config(
-                TRANSCRIPT_QUERY_STAGE,
-                "empty_lifecycle_stats_must_not_claim_messages",
-            ));
-        }
-        if self.message_count == 0 {
-            if self.first_observed_at.is_some() || self.last_observed_at.is_some() {
-                return Err(Error::config(
-                    TRANSCRIPT_QUERY_STAGE,
-                    "message_empty_lifecycle_stats_must_not_claim_time_bounds",
-                ));
-            }
-            return Ok(());
-        }
-        let (Some(first), Some(last)) = (self.first_observed_at, self.last_observed_at) else {
-            return Err(Error::config(
-                TRANSCRIPT_QUERY_STAGE,
-                "nonempty_lifecycle_stats_require_time_bounds",
-            ));
-        };
-        if first == 0 || first > last {
-            return Err(Error::config(
-                TRANSCRIPT_QUERY_STAGE,
-                "lifecycle_stats_time_bounds_invalid",
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TranscriptLifecycleAggregate {
-    pub active: TranscriptLifecycleStats,
-    pub archived: TranscriptLifecycleStats,
-    pub masked: TranscriptLifecycleStats,
-    pub raw_deleted: TranscriptLifecycleStats,
-}
-
-impl TranscriptLifecycleAggregate {
-    pub fn validate(&self, turn_count: u64, message_count: u64) -> Result<()> {
-        let stats = [self.active, self.archived, self.masked, self.raw_deleted];
-        for item in stats {
-            item.validate()?;
-        }
-        let aggregate_turn_count = stats.iter().try_fold(0_u64, |total, item| {
-            total
-                .checked_add(item.turn_count)
-                .ok_or_else(|| Error::config(TRANSCRIPT_QUERY_STAGE, "catalog_turn_count_overflow"))
-        })?;
-        let aggregate_message_count = stats.iter().try_fold(0_u64, |total, item| {
-            total.checked_add(item.message_count).ok_or_else(|| {
-                Error::config(TRANSCRIPT_QUERY_STAGE, "catalog_message_count_overflow")
-            })
-        })?;
-        if aggregate_turn_count != turn_count || aggregate_message_count != message_count {
-            return Err(Error::config(
-                TRANSCRIPT_QUERY_STAGE,
-                "catalog_lifecycle_aggregate_mismatch",
-            ));
-        }
-        Ok(())
-    }
-}
+mod catalog;
+pub(super) mod compaction;
+pub use catalog::{
+    ConversationCatalogHead, TranscriptCatalogDisclosure, TranscriptLifecycleAggregate,
+    TranscriptLifecycleStats,
+};
 
 #[cfg(test)]
 mod perception_replay_tests {
@@ -2265,6 +2144,7 @@ pub use self::query_and_repair::ConversationCatalogCandidatePage;
 pub use self::query_and_repair::ConversationCatalogEntry;
 #[allow(unused_imports)]
 pub use self::query_and_repair::ConversationCatalogPage;
+pub use self::query_and_repair::ConversationCatalogPreview;
 #[allow(unused_imports)]
 pub use self::query_and_repair::ConversationTranscriptStore;
 #[allow(unused_imports)]

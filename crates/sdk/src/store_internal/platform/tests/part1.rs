@@ -95,12 +95,40 @@ fn snapshot_post_image_rejects_raw_deleted_session_shadow_and_aux_attr() {
     );
     image.retain(|(namespace, _), _| namespace != ConversationTranscriptAuxManifest::NAMESPACE);
     let attr = snapshot_attr(&record);
+    let attr_key = transcript_attr_storage_key(&key, &record.subject, &attr);
+    let value = serde_json::to_value(&attr).unwrap();
+    let member = RecallIndexAddress::json(
+        "conversation_transcript_attr",
+        &attr_key,
+        1,
+        attr.updated_at,
+        &value,
+    )
+    .unwrap();
+    let indexed = ConversationTranscriptAuxManifest::build(
+        1,
+        &key.memory_space_id,
+        &record.subject,
+        &key.channel_id,
+        &key.conversation_id,
+        &record.turn_id,
+        vec![member],
+    )
+    .unwrap();
+    image.insert(
+        ("conversation_transcript_attr".to_string(), attr_key),
+        value,
+    );
+    assert!(validate_transcript_query_snapshot_closure(&image)
+        .unwrap_err()
+        .to_string()
+        .contains("missing_transcript_aux_membership"));
     image.insert(
         (
-            "conversation_transcript_attr".to_string(),
-            transcript_attr_storage_key(&key, &record.subject, &attr),
+            ConversationTranscriptAuxManifest::NAMESPACE.into(),
+            indexed.physical_key.clone(),
         ),
-        serde_json::to_value(attr).unwrap(),
+        serde_json::to_value(indexed).unwrap(),
     );
     assert_eq!(
         validate_transcript_query_snapshot_closure(&image)
@@ -112,7 +140,9 @@ fn snapshot_post_image_rejects_raw_deleted_session_shadow_and_aux_attr() {
 
 #[test]
 fn snapshot_rejects_noncanonical_or_orphan_transcript_attr_owner() {
-    let record = snapshot_deleted_record();
+    let delta = snapshot_source_delta();
+    let key = ConversationKey::from_delta("space-a", &delta).unwrap();
+    let record = TranscriptTurnRecord::from_delta(&key, 1, &delta, Vec::new(), 10).unwrap();
     let attr = snapshot_attr(&record);
     let mut image = BTreeMap::new();
     image.insert(
@@ -151,14 +181,14 @@ fn snapshot_rejects_noncanonical_or_orphan_transcript_attr_owner() {
     assert!(
         error
             .to_string()
-            .contains("transcript attr storage key or aux membership"),
+            .contains("missing_transcript_aux_membership"),
         "{error}"
     );
 }
 
 #[test]
 #[cfg(feature = "sqlite-store")]
-fn pfi2_producer_control_three_backend_consistency_and_persistent_reopen() {
+fn pfi2_producer_control_backend_consistency_and_persistent_reopen() {
     use crate::store_internal::procedural_feedback::control_procedural_producer;
     use crate::store_internal::schema::{
         PROCEDURAL_PRODUCER_BINDING_NAMESPACE as MATERIAL,
@@ -169,7 +199,6 @@ fn pfi2_producer_control_three_backend_consistency_and_persistent_reopen() {
     let profile = native_production_profile();
     let configs = [
         StoreBackendConfig::in_memory(profile).unwrap(),
-        StoreBackendConfig::file(root.0.join("file"), profile).unwrap(),
         StoreBackendConfig::sqlite(root.0.join("sqlite.db"), profile).unwrap(),
     ];
     for config in configs {
@@ -667,6 +696,10 @@ fn pfi2_transaction_wrappers_preserve_typed_capacity_and_busy_recovery() {
     for (error, expected) in [
         (
             Error::config("store_budget_exceeded", "synthetic-private-capacity"),
+            D::CapacityRejected,
+        ),
+        (
+            Error::storage_stage(crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE),
             D::CapacityRejected,
         ),
         (

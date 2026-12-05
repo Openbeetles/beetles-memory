@@ -1,9 +1,11 @@
 //! Immutable long-term owner version and head-manifest contracts.
 
 #[allow(unused_imports)]
+mod scope_builder;
 use crate::compact_runtime::CompactBTreeExt;
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactSortExt;
+pub use scope_builder::LongTermMemoryVersionScopeBuilder;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -1854,89 +1856,14 @@ impl LongTermMemoryVersionScopeManifest {
         transition_bindings: &[LongTermMemoryVersionTransitionBinding],
         max_retained_revisions_per_owner: usize,
     ) -> Result<Self> {
-        let validation = validate_scope_closure(
+        let mut builder = LongTermMemoryVersionScopeBuilder::new(
             memory_space_id,
             factual_owner_id,
-            heads,
-            materials,
-            transitions,
-            max_retained_revisions_per_owner,
-        );
-        if manifest_revision == 0 || !validation.accepted {
-            return Err(Error::config(
-                "long_term_version_scope_manifest",
-                format!("scope closure rejected: {:?}", validation.failures),
-            ));
-        }
-
-        let mut head_bindings = heads
-            .iter()
-            .map(LongTermMemoryVersionHeadBinding::from_head)
-            .collect::<Result<Vec<_>>>()?;
-        head_bindings.compact_sort();
-        if head_bindings
-            .windows(2)
-            .any(|pair| pair[0].owner_ref == pair[1].owner_ref)
-        {
-            return Err(Error::config(
-                "long_term_version_scope_manifest",
-                "scope contains duplicate head bindings",
-            ));
-        }
-
-        let mut transition_bindings = transition_bindings.to_vec();
-        transition_bindings.compact_sort();
-        if transition_bindings.len() != transitions.len()
-            || transition_bindings.windows(2).any(|pair| {
-                pair[0].predecessor == pair[1].predecessor
-                    || pair[0].control_revision_physical_key
-                        == pair[1].control_revision_physical_key
-            })
-        {
-            return Err(Error::config(
-                "long_term_version_scope_manifest",
-                "transition bindings must be an exact unique set",
-            ));
-        }
-        let transitions_by_predecessor = transitions
-            .iter()
-            .map(|transition| (transition.predecessor.clone(), transition))
-            .collect_btree_map();
-        if transitions_by_predecessor.len() != transitions.len()
-            || transition_bindings.iter().any(|binding| {
-                transitions_by_predecessor
-                    .get(&binding.predecessor)
-                    .is_none_or(|transition| binding.validate_for(transition).is_err())
-            })
-        {
-            return Err(Error::config(
-                "long_term_version_scope_manifest",
-                "transition bindings differ from the exact transition closure",
-            ));
-        }
-
-        Ok(Self {
-            schema_version: LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
-            physical_key: long_term_version_scope_manifest_key(memory_space_id, factual_owner_id)?,
-            memory_space_id: memory_space_id.to_owned(),
-            factual_owner_id: factual_owner_id.to_owned(),
             manifest_revision,
-            head_bindings: head_bindings.clone(),
-            transition_bindings: transition_bindings.clone(),
-            head_count: bounded_count("head_count", heads.len())?,
-            material_count: bounded_count("material_count", materials.len())?,
-            transition_count: bounded_count("transition_count", transitions.len())?,
-            closure_digest: scope_closure_digest(
-                memory_space_id,
-                factual_owner_id,
-                manifest_revision,
-                heads,
-                materials,
-                transitions,
-                &head_bindings,
-                &transition_bindings,
-            )?,
-        })
+            max_retained_revisions_per_owner,
+        )?;
+        builder.observe_component(heads, materials, transitions, transition_bindings)?;
+        builder.finish()
     }
 
     pub fn validate_exact(
@@ -2121,26 +2048,14 @@ fn scope_closure_digest(
     memory_space_id: &str,
     factual_owner_id: &str,
     manifest_revision: u64,
-    heads: &[LongTermMemoryHeadManifest],
-    materials: &[LongTermMemoryVersionMaterial],
-    transitions: &[GovernedOwnerTransition],
+    mut canonical_heads: Vec<LongTermMemoryHeadManifest>,
+    mut canonical_materials: Vec<(GovernedMemoryOwnerRef, u64, String)>,
+    mut canonical_transitions: Vec<GovernedOwnerTransition>,
     head_bindings: &[LongTermMemoryVersionHeadBinding],
     transition_bindings: &[LongTermMemoryVersionTransitionBinding],
 ) -> Result<String> {
-    let mut canonical_heads = heads.to_vec();
     canonical_heads.compact_sort_by(|left, right| left.owner_ref.cmp(&right.owner_ref));
-    let mut canonical_materials = materials
-        .iter()
-        .map(|material| {
-            (
-                &material.owner_ref,
-                material.owner_revision,
-                material.content_digest.as_str(),
-            )
-        })
-        .collect::<Vec<_>>();
     canonical_materials.compact_sort();
-    let mut canonical_transitions = transitions.to_vec();
     canonical_transitions.compact_sort();
     let mut canonical_head_bindings = head_bindings.to_vec();
     canonical_head_bindings.compact_sort();

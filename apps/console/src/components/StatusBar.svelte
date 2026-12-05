@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { LoaderCircle, Moon, Power, Sun } from "lucide-svelte";
+  import { LoaderCircle, RefreshCw } from "lucide-svelte";
   import type { ConsoleCopy } from "../lib/i18n";
-  import type { Theme } from "../lib/types";
+  import { SKIN_IDS, type Lang, type Theme } from "../lib/types";
+  import { profileLabel } from "../lib/view-model";
   import { windowDragRegion } from "../lib/window-drag";
 
   let {
     t,
+    lang = "zh-CN",
     theme,
     skillCount,
     enabledTransportCount,
@@ -19,6 +21,7 @@
     onRefresh,
   }: {
     t: ConsoleCopy;
+    lang?: Lang;
     theme: Theme;
     skillCount: number;
     enabledTransportCount: number;
@@ -34,32 +37,33 @@
 </script>
 
 <div class="statusbar" data-tauri-drag-region use:windowDragRegion>
-  <span class="sb-brand" data-tauri-drag-region>{t.statusbar.brand}</span>
   <div class="sb-telemetry" data-tauri-drag-region>
-    <span class={`sb-item ${backendConnected ? "ok" : "bad"}`} data-tauri-drag-region>
-      {t.statusbar.link}: {backendConnected ? t.labels.connected : t.labels.disconnected}
+    <span class={`sb-status-pill ${backendConnected ? "ok" : "bad"}`} data-tauri-drag-region>
+      <em class={`dot ${backendConnected ? "" : "blocked"}`}></em>
+      {backendConnected ? t.labels.backendOnline : t.labels.backendOffline}
     </span>
     {#if profile}
-      <span class="sb-sep" data-tauri-drag-region>│</span>
-      <span class="sb-item mono" data-tauri-drag-region title={profile}>
-        {t.statusbar.profile}: {profile}
+      <span class="sb-sep" data-tauri-drag-region>·</span>
+      <span class="sb-item" data-tauri-drag-region title={profile}>
+        {profileLabel(profile, lang)}
       </span>
     {/if}
   </div>
   <div class="sb-right" data-tauri-drag-region>
-    <div class="sb-theme-toggle" role="group" aria-label={t.actions.theme}>
-      <button class:active={theme === "light"} type="button" onclick={() => onThemeChange("light")} aria-label={t.actions.light} aria-pressed={theme === "light"}><Sun size={12} /></button>
-      <button class:active={theme === "dark"}  type="button" onclick={() => onThemeChange("dark")}  aria-label={t.actions.dark} aria-pressed={theme === "dark"}><Moon size={12} /></button>
+    <span class="sb-item" data-tauri-drag-region>{t.statusbar.skills} <strong>{skillCount}</strong></span>
+    <span class="sb-sep" data-tauri-drag-region>·</span>
+    <span class="sb-item" data-tauri-drag-region>{t.statusbar.transports} <strong>{enabledTransportCount}/{transportCount}</strong></span>
+    <span class="sb-sep" data-tauri-drag-region>·</span>
+    <span class="sb-item" data-tauri-drag-region>{t.statusbar.devices} <strong>{activeDeviceCount}/{deviceCount}</strong></span>
+    <div class="sb-skin-grid" role="radiogroup" aria-label={t.systemSettings.skinLabel}>
+      {#each SKIN_IDS as skinId}
+        <button class:active={theme === skinId} type="button" role="radio" aria-checked={theme === skinId} onclick={() => onThemeChange(skinId)}>
+          {t.systemSettings.skins[skinId].short}
+        </button>
+      {/each}
     </div>
-    <span class="sb-sep" data-tauri-drag-region>│</span>
-    <span class="sb-item" data-tauri-drag-region>{t.statusbar.skills}: {skillCount}</span>
-    <span class="sb-sep" data-tauri-drag-region>│</span>
-    <span class="sb-item" data-tauri-drag-region>{t.statusbar.transports}: {enabledTransportCount}/{transportCount}</span>
-    <span class="sb-sep" data-tauri-drag-region>│</span>
-    <span class="sb-item" data-tauri-drag-region>{t.statusbar.devices}: {activeDeviceCount}/{deviceCount}</span>
-    <span class="sb-sep" data-tauri-drag-region>│</span>
     <button class="sb-restart" type="button" onclick={onRefresh} disabled={loading}>
-      {#if loading}<LoaderCircle class="spin-icon" size={11} />{:else}<Power size={11} />{/if}
+      {#if loading}<LoaderCircle class="spin-icon" size={11} />{:else}<RefreshCw size={11} />{/if}
       {t.actions.apply}
     </button>
   </div>

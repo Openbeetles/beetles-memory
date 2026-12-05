@@ -3,9 +3,7 @@ use std::path::PathBuf;
 
 use bm_core::feature_gate::ProfileId;
 use bm_core::platform::MemorySystemKind;
-use bm_sdk::nonproduction_replay_harness::{
-    StoreBackendConfig, StoreBackendKind, StoreRepairPolicy, STORE_SCHEMA_ID,
-};
+use bm_sdk::nonproduction_replay_harness::{StoreBackendConfig, StoreBackendKind, STORE_SCHEMA_ID};
 
 fn temp_root(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
@@ -36,30 +34,14 @@ fn sqlite_backend_is_rejected_for_esp_profiles() {
 }
 
 #[test]
-fn file_backend_is_rejected_for_esp_profiles() {
-    let err = StoreBackendConfig::file(temp_root("esp-file"), ProfileId::EspStandaloneMemory)
-        .expect_err("esp standalone memory must not accept file store");
-
-    assert_eq!(err.stage(), "store_backend_config");
-    assert!(err.to_string().contains("embedded or in-memory"));
-
-    let err = StoreBackendConfig::file(temp_root("esp-embedded-file"), ProfileId::EspEmbeddedSdk)
-        .expect_err("esp embedded sdk must not accept file store");
-
-    assert_eq!(err.stage(), "store_backend_config");
-    assert!(err.to_string().contains("embedded or in-memory"));
-}
-
-#[test]
-fn desktop_and_server_profiles_accept_file_and_sqlite_backends() {
-    let file = StoreBackendConfig::file(
-        temp_root("desktop-file"),
+fn desktop_and_server_profiles_accept_sqlite() {
+    let desktop = StoreBackendConfig::sqlite(
+        temp_root("desktop-sqlite"),
         ProfileId::DesktopMacosEmbeddedSdk,
     )
-    .expect("desktop profile should accept file store");
-    assert_eq!(file.backend(), StoreBackendKind::File);
-    assert_eq!(file.schema_id(), STORE_SCHEMA_ID);
-    assert_eq!(file.repair_policy(), StoreRepairPolicy::ReportOnly);
+    .expect("desktop profile should accept SQLite store");
+    assert_eq!(desktop.backend(), StoreBackendKind::Sqlite);
+    assert_eq!(desktop.schema_id(), STORE_SCHEMA_ID);
 
     let linux_desktop = StoreBackendConfig::sqlite(
         temp_root("desktop-linux-sqlite").join("memory.sqlite3"),
@@ -85,21 +67,21 @@ fn desktop_and_server_profiles_accept_file_and_sqlite_backends() {
 fn path_budget_is_profile_specific_and_shorter_for_embedded_profiles() {
     let esp = StoreBackendConfig::embedded(ProfileId::EspEmbeddedSdk)
         .expect("esp embedded sdk should accept embedded store");
-    let desktop = StoreBackendConfig::file(
+    let desktop = StoreBackendConfig::sqlite(
         temp_root("desktop-path-budget"),
         ProfileId::DesktopMacosEmbeddedSdk,
     )
-    .expect("desktop profile should accept file store");
+    .expect("desktop profile should accept SQLite store");
     let server = StoreBackendConfig::sqlite(
         temp_root("server-path-budget").join("memory.sqlite3"),
         ProfileId::ServerLinuxDevFull,
     )
     .expect("server profile should accept sqlite store");
-    let linux_desktop = StoreBackendConfig::file(
+    let linux_desktop = StoreBackendConfig::sqlite(
         temp_root("desktop-linux-path-budget"),
         ProfileId::DesktopLinuxEmbeddedSdk,
     )
-    .expect("Linux desktop embedded profile should accept file store");
+    .expect("Linux desktop embedded profile should accept SQLite store");
 
     assert!(esp.path_budget().max_file_name_bytes < desktop.path_budget().max_file_name_bytes);
     assert!(desktop.path_budget().max_file_name_bytes < server.path_budget().max_file_name_bytes);

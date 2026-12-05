@@ -1,114 +1,12 @@
 mod support;
-use std::path::{Path, PathBuf};
 
 use bm_core::feature_gate::ProfileId;
 use bm_core::platform::Platform;
+use bm_sdk::nonproduction_replay_harness::StoreBackendConfig;
+#[cfg(feature = "sqlite-store")]
 use bm_sdk::nonproduction_replay_harness::{
-    MemoryStoreEvent, MemoryStoreEventKind, StoreBackendConfig, StoreEventLog, StoreEventScope,
-    StoreRepairPolicy,
+    MemoryStoreEvent, MemoryStoreEventKind, StoreEventLog, StoreEventScope,
 };
-
-fn first_file_with_extension(root: &Path, extension: &str) -> Option<PathBuf> {
-    for entry in std::fs::read_dir(root).expect("read directory") {
-        let entry = entry.expect("read directory entry");
-        let path = entry.path();
-        if path.is_dir() {
-            if let Some(found) = first_file_with_extension(&path, extension) {
-                return Some(found);
-            }
-        } else if path.extension().and_then(|value| value.to_str()) == Some(extension) {
-            return Some(path);
-        }
-    }
-    None
-}
-
-#[test]
-fn file_store_returns_structured_error_for_corrupt_json() {
-    let root =
-        std::env::temp_dir().join(format!("beetle-memory-corrupt-file-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let platform = support::open_store(
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).unwrap(),
-    )
-    .unwrap();
-    platform
-        .session_store()
-        .append("chat-a", "user", "hello")
-        .unwrap();
-
-    let corrupt_file =
-        first_file_with_extension(&root.join("kv").join("session").join("_v2"), "json")
-            .expect("session data json exists");
-    std::fs::write(&corrupt_file, b"{not-json").unwrap();
-
-    let err = platform
-        .session_store()
-        .load_recent("chat-a", 1)
-        .expect_err("corrupt json must not be silently converted into empty state");
-    assert_eq!(err.stage(), "file_store_json_read");
-}
-
-#[test]
-fn file_store_reports_or_repairs_only_safe_orphan_tmp_files() {
-    let root =
-        std::env::temp_dir().join(format!("beetle-memory-orphan-tmp-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let tmp = root.join("kv").join("session").join("orphan.tmp");
-    std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
-    std::fs::write(&tmp, b"partial").unwrap();
-
-    let report_only_store = support::open_store(
-        StoreBackendConfig::file(&root, support::native_persistent_profile())
-            .unwrap()
-            .with_repair_policy(StoreRepairPolicy::ReportOnly),
-    )
-    .unwrap();
-    let report_only = report_only_store.open_report();
-    assert!(report_only.repair.checked);
-    assert!(!report_only.repair.repaired);
-    assert!(tmp.exists());
-
-    let repaired_store = support::open_store(
-        StoreBackendConfig::file(&root, support::native_persistent_profile())
-            .unwrap()
-            .with_repair_policy(StoreRepairPolicy::RepairSafe),
-    )
-    .unwrap();
-    let repaired = repaired_store.open_report();
-    assert!(repaired.repair.repaired);
-    assert!(!tmp.exists());
-}
-
-#[test]
-fn file_store_rejects_truncated_jsonl_and_duplicate_events() {
-    let root = std::env::temp_dir().join(format!(
-        "beetle-memory-corrupt-jsonl-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    let platform = support::open_store(
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).unwrap(),
-    )
-    .unwrap();
-    let event = MemoryStoreEvent::new(
-        "evt-file-dup",
-        MemoryStoreEventKind::RuntimeLifecycle,
-        StoreEventScope::system("dup"),
-        1,
-    );
-    platform.append_event(event.clone()).unwrap();
-    let err = platform
-        .append_event(event)
-        .expect_err("duplicate event id must be rejected");
-    assert_eq!(err.stage(), "store_event_log");
-
-    std::fs::write(root.join("events").join("events.jsonl"), b"{not-json\n").unwrap();
-    let err = platform
-        .read_events()
-        .expect_err("truncated jsonl must not be silently ignored");
-    assert_eq!(err.stage(), "store_event_log");
-}
 
 #[cfg(feature = "sqlite-store")]
 #[test]

@@ -307,8 +307,8 @@ fn esp_standalone_and_embedded_sdk_have_distinct_visible_catalogs() {
     assert!(!embedded.lifecycle.maintain_full.visible);
     assert!(embedded.lifecycle.maintain_lightweight.visible);
     assert!(embedded.lifecycle.operator_diagnosis.visible);
-    assert!(embedded.export.visible);
-    assert!(embedded.import.visible);
+    assert!(!embedded.export.visible);
+    assert!(!embedded.import.visible);
     assert!(embedded.transcript_replay.visible);
     assert!(!embedded.replay.visible);
     assert!(!embedded.sqlite_index_recall.archive.visible);
@@ -452,9 +452,26 @@ fn embedded_sdk_profiles_expose_host_triggered_maintenance_recover_and_scoped_ar
     assert!(esp.lifecycle.recover.visible);
     assert!(!esp.lifecycle.maintain_full.visible);
     assert!(esp.lifecycle.maintain_lightweight.visible);
-    assert!(esp.export.visible);
-    assert!(esp.import.visible);
-    assert!(!esp.transcript_export.visible);
+    let private = MemoryPrivacyPolicy {
+        export_allowed: false,
+        ..privacy
+    };
+    let disabled = MemoryCapabilityPolicy {
+        export_enabled: false,
+        ..policy.clone()
+    };
+    for profile in [ProfileId::EspEmbeddedSdk, ProfileId::EspStandaloneMemory] {
+        let catalog = resolve_memory_capabilities(profile, &policy, &privacy).unwrap();
+        assert!(catalog.transcript_export.visible);
+        assert!(!catalog.export.visible);
+        assert!(!catalog.import.visible);
+        assert!(!catalog.lifecycle.export_snapshot.visible);
+        assert!(!catalog.lifecycle.import_snapshot.visible);
+        for (policy, privacy) in [(&policy, &private), (&disabled, &privacy)] {
+            let restricted = resolve_memory_capabilities(profile, policy, privacy).unwrap();
+            assert!(!restricted.transcript_export.visible);
+        }
+    }
 }
 
 #[test]
@@ -503,7 +520,13 @@ fn long_term_control_capabilities_follow_profile_and_policy_boundaries() {
             resolve_memory_capabilities(profile, &policy, &privacy).expect("compact catalog");
         assert!(catalog.long_term_control_inspect.visible);
         assert!(catalog.long_term_control_mutation.visible);
-        assert!(catalog.long_term_control_policy.visible);
+        assert_eq!(
+            catalog.long_term_control_policy.visible,
+            matches!(
+                profile,
+                ProfileId::LinuxDeviceStandaloneMemory | ProfileId::LinuxDeviceEmbeddedSdk
+            ),
+        );
         assert!(
             !catalog.long_term_control_bulk_forget.visible,
             "{} should hide destructive bulk forget",

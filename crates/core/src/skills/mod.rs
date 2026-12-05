@@ -32,6 +32,7 @@ mod capability_atoms;
 mod governed_runtime_contract;
 mod prompt_cache;
 mod runtime;
+pub(crate) use runtime::visit_runtime_skill_citations;
 mod tool_promotion;
 
 pub use tool_promotion::{

@@ -323,6 +323,7 @@ dependencies = [
  "hmac",
  "iana-time-zone",
  "jiff",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

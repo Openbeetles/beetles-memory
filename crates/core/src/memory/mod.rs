@@ -117,6 +117,7 @@ mod world_sense;
 mod write_candidate;
 mod write_coordination;
 
+pub use crate::constants::SESSION_SUMMARY_MAX_LEN;
 #[cfg(all(
     any(test, feature = "nonproduction-replay-harness"),
     not(any(target_arch = "xtensa", target_arch = "riscv32"))
@@ -360,8 +361,9 @@ pub use long_term_version::{
     LongTermMemoryHumanConfirmationEvidence, LongTermMemoryRetainedRevisionDigest,
     LongTermMemoryVersionHeadBinding, LongTermMemoryVersionMaterial,
     LongTermMemoryVersionMaterialImage, LongTermMemoryVersionOrigin,
-    LongTermMemoryVersionReadProjection, LongTermMemoryVersionScopeManifest,
-    LongTermMemoryVersionTransitionBinding, LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+    LongTermMemoryVersionReadProjection, LongTermMemoryVersionScopeBuilder,
+    LongTermMemoryVersionScopeManifest, LongTermMemoryVersionTransitionBinding,
+    LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
 };
 pub use maintenance::{
     run_post_reply_memory_maintenance, ContinuityCapsuleMaintenanceOutcome,
@@ -372,17 +374,17 @@ pub use memory_facet::{
     build_governed_evidence_document_facet_index_doc, build_long_term_memory_facet_index_doc,
     memory_facet_manifest_key, memory_facet_posting_key, scoped_memory_facet_owner_storage_key,
     validate_memory_facet_manifest, validate_memory_facet_post_image,
-    validate_memory_facet_posting, validate_memory_facet_read_chain, FacetCoverageSelectionReport,
-    FacetIndexRebuildReport, FacetRankFusionCandidateReport, FacetRankFusionReport,
-    FacetReportAudience, FacetReportView, HumanFacetSuggestion, MemoryFacet,
-    MemoryFacetContractValidation, MemoryFacetIndexDoc, MemoryFacetIndexManifest,
-    MemoryFacetNamespace, MemoryFacetOwnerVersion, MemoryFacetPostImageClosure,
-    MemoryFacetPostingDoc, MemoryFacetPostingRevision, MemoryFacetStatus,
-    MemoryFacetValidationError, MemoryFacetValue, QueryFacet, QueryFacetInput, QueryFacetMatchKind,
-    QueryFacetParseOutcome, QueryFacetParser, StructuredFacetParseOutcome, StructuredFacetParser,
-    TemporalAnchor, TemporalAnchorKind, TemporalAnchorPrecision,
-    MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS, MEMORY_FACET_INDEX_NAMESPACE,
-    MEMORY_FACET_POSTING_NAMESPACE, MEMORY_FACET_SCHEMA_VERSION,
+    validate_memory_facet_post_image_with_owners, validate_memory_facet_posting,
+    validate_memory_facet_read_chain, FacetCoverageSelectionReport, FacetIndexRebuildReport,
+    FacetRankFusionCandidateReport, FacetRankFusionReport, FacetReportAudience, FacetReportView,
+    HumanFacetSuggestion, MemoryFacet, MemoryFacetContractValidation, MemoryFacetIndexDoc,
+    MemoryFacetIndexManifest, MemoryFacetNamespace, MemoryFacetOwnerObservations,
+    MemoryFacetOwnerVersion, MemoryFacetPostImageClosure, MemoryFacetPostingDoc,
+    MemoryFacetPostingRevision, MemoryFacetStatus, MemoryFacetValidationError, MemoryFacetValue,
+    QueryFacet, QueryFacetInput, QueryFacetMatchKind, QueryFacetParseOutcome, QueryFacetParser,
+    StructuredFacetParseOutcome, StructuredFacetParser, TemporalAnchor, TemporalAnchorKind,
+    TemporalAnchorPrecision, MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS,
+    MEMORY_FACET_INDEX_NAMESPACE, MEMORY_FACET_POSTING_NAMESPACE, MEMORY_FACET_SCHEMA_VERSION,
 };
 pub(crate) use memory_governance::run_memory_governance_kernel;
 pub use memory_governance::{
@@ -434,9 +436,10 @@ pub use next_gen_contract::{
     redact_private_soul_graph_material, rerank_recall_with_temporal_graph,
     rerank_recall_with_temporal_graph_and_facets, scoped_memory_graph_storage_key,
     validate_memory_graph_post_image, validate_memory_graph_read_chain,
-    validate_memory_graph_revision_doc, validate_memory_graph_scope_manifest, AutopilotAuditReport,
-    CompactGraphIndex, CompactMemoryGraph, CompactSoulProfile, ConsolidationProposal,
-    CoreRevisionDiff, DeviceSyncProposal, DeviceTrustRecord, DroppedProjectionCandidate,
+    validate_memory_graph_revision_doc, validate_memory_graph_scope_manifest,
+    validate_memory_graph_snapshot_with_owners, AutopilotAuditReport, CompactGraphIndex,
+    CompactMemoryGraph, CompactSoulProfile, ConsolidationProposal, CoreRevisionDiff,
+    DeviceSyncProposal, DeviceTrustRecord, DroppedProjectionCandidate,
     EdgeMemoryApplianceGateReport, EdgeMemoryBudgetReport, EdgeRecoveryFixture,
     EncryptedSnapshotEnvelope, EvidenceBacklink, GraphFacetPropagationContext,
     GraphRecallCandidateScore, GraphRecallExpansionBudget, GraphRecallExpansionBudgetReport,
@@ -444,10 +447,10 @@ pub use next_gen_contract::{
     MemoryAutopilotPlan, MemoryGraphBacklinkMembership, MemoryGraphDependencyRef, MemoryGraphEdge,
     MemoryGraphEdgeKind, MemoryGraphEdgeMembership, MemoryGraphEvidence, MemoryGraphNode,
     MemoryGraphNodeKind, MemoryGraphNodeMembership, MemoryGraphOwnerBinding,
-    MemoryGraphPersistencePlan, MemoryGraphPostImageClosure, MemoryGraphReadChainValidation,
-    MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc, MemoryGraphScopeManifest,
-    MemoryGraphWritePlan, MemoryHygieneDiff, MemoryOperationSkill, NextGenCapabilityContract,
-    NextGenContractValidation, NextGenPhase, PrivacyVaultGateReport,
+    MemoryGraphOwnerObservations, MemoryGraphPersistencePlan, MemoryGraphPostImageClosure,
+    MemoryGraphReadChainValidation, MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc,
+    MemoryGraphScopeManifest, MemoryGraphWritePlan, MemoryHygieneDiff, MemoryOperationSkill,
+    NextGenCapabilityContract, NextGenContractValidation, NextGenPhase, PrivacyVaultGateReport,
     PrivateDisclosureIntegrityGuard, PrivateMaterialRedactionReport, ProceduralEvolutionGateReport,
     ProceduralMemoryPromotionInput, ProceduralMemoryPromotionPolicy,
     ProceduralMemoryPromotionReport, ProceduralMemoryRecordV2, ProcedureGenome,
@@ -859,25 +862,30 @@ pub use temperament_continuity::{
     TemperamentContinuityRefreshOutcome, TEMPERAMENT_CONTINUITY_SYSTEM_CONTRACT,
     TEMPERAMENT_CONTINUITY_TOTAL_CHAR_LIMIT,
 };
+pub use transcript::compaction::{
+    ConversationCompactionFold, ConversationCompactionModel, MemoryConversationCompactionReport,
+    MemoryConversationCompactionRequest, TranscriptCompactionCheckpoint,
+};
 pub use transcript::{
     filter_host_refs_for_transcript_view, transcript_cursor_governance_context_digest,
     transcript_message_is_query_index_eligible, ActorAttribution, CanonicalTurnAppendIntent,
     CanonicalTurnTranscriptCommitReport, ConversationCatalogCandidatePage,
-    ConversationCatalogEntry, ConversationCatalogHead, ConversationCatalogPage, ConversationKey,
-    ConversationTranscriptStore, DerivedMemoryPlane, DerivedMemoryRef, ExternalContentCategoryV1,
-    ExternalContentCompletenessV1, HostOpaqueRef, HostRefRelation, HostRefVisibility,
-    NormalizedTranscriptSearchQueryV1, PerceptionReplayOwnerV1, PerceptionReplyEvidenceV1,
-    RedactedTranscriptAssistantMessage, RedactedTranscriptMessage, RedactedTranscriptSlice,
-    RedactedTranscriptTurn, TranscriptActivityBucket, TranscriptActivityCandidate,
-    TranscriptActivityCandidateBucket, TranscriptActivityCandidateReport, TranscriptActivityQuery,
-    TranscriptActivityReport, TranscriptAnchor, TranscriptAppendIntent,
-    TranscriptAssistantMessageRecord, TranscriptAttrEnvelope, TranscriptAttrGovernance,
-    TranscriptAttrLink, TranscriptAttrRedactionPolicy, TranscriptAttrScope, TranscriptAttrSource,
+    ConversationCatalogEntry, ConversationCatalogHead, ConversationCatalogPage,
+    ConversationCatalogPreview, ConversationKey, ConversationTranscriptStore, DerivedMemoryPlane,
+    DerivedMemoryRef, ExternalContentCategoryV1, ExternalContentCompletenessV1, HostOpaqueRef,
+    HostRefRelation, HostRefVisibility, NormalizedTranscriptSearchQueryV1, PerceptionReplayOwnerV1,
+    PerceptionReplyEvidenceV1, RedactedTranscriptAssistantMessage, RedactedTranscriptMessage,
+    RedactedTranscriptSlice, RedactedTranscriptTurn, TranscriptActivityBucket,
+    TranscriptActivityCandidate, TranscriptActivityCandidateBucket,
+    TranscriptActivityCandidateReport, TranscriptActivityQuery, TranscriptActivityReport,
+    TranscriptAnchor, TranscriptAppendIntent, TranscriptAssistantMessageRecord,
+    TranscriptAttrEnvelope, TranscriptAttrGovernance, TranscriptAttrLink,
+    TranscriptAttrRedactionPolicy, TranscriptAttrScope, TranscriptAttrSource,
     TranscriptAttrSourceKind, TranscriptAttrTarget, TranscriptAttrValueKind,
-    TranscriptAttrWriteRejection, TranscriptAttrWriteReport, TranscriptCatalogLifecycle,
-    TranscriptCatalogQuery, TranscriptCommitReport, TranscriptConversationAlias,
-    TranscriptCursorDisclosurePolicyV1, TranscriptCursorOperationKind, TranscriptEvidenceRef,
-    TranscriptExternalContentManifestV1, TranscriptExternalContentUseV1,
+    TranscriptAttrWriteRejection, TranscriptAttrWriteReport, TranscriptCatalogDisclosure,
+    TranscriptCatalogLifecycle, TranscriptCatalogQuery, TranscriptCommitReport,
+    TranscriptConversationAlias, TranscriptCursorDisclosurePolicyV1, TranscriptCursorOperationKind,
+    TranscriptEvidenceRef, TranscriptExternalContentManifestV1, TranscriptExternalContentUseV1,
     TranscriptLifecycleAggregate, TranscriptLifecycleReport, TranscriptLifecycleRequest,
     TranscriptLifecycleState, TranscriptLifecycleStats, TranscriptLifecycleTransition,
     TranscriptLocator, TranscriptMessageRecord, TranscriptPerceptionSourceUseV1,
@@ -1469,6 +1477,19 @@ pub(crate) fn synthesize_session_message_records(
         .collect()
 }
 
+/// A chat alias and, when provided by a mounted store, its exact transcript address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveChatCandidate {
+    pub chat_id: String,
+    pub conversation: Option<ConversationKey>,
+}
+
+/// A visible archive message carries the chat that produced its source turn.
+pub struct ArchiveSessionMessage {
+    pub chat_id: String,
+    pub message: SessionMessageRecord,
+}
+
 /// 按 chat_id 的会话存储。实现由 platform 注入（如 StorageSessionStore）。
 pub trait SessionStore: Send + Sync {
     fn append(&self, chat_id: &str, role: &str, content: &str) -> Result<()>;
@@ -1494,6 +1515,41 @@ pub trait SessionStore: Send + Sync {
     fn clear(&self, chat_id: &str) -> Result<()>;
     /// 列举所有会话的 chat_id（如 sessions 目录下 *.jsonl 文件名去掉后缀）。用于 GET /api/sessions。
     fn list_chat_ids(&self) -> Result<Vec<String>>;
+    /// Candidate chats for archival recall. The operator directory remains independently pageable.
+    fn archive_candidate_chats(&self) -> Result<Vec<ArchiveChatCandidate>> {
+        self.list_chat_ids()?
+            .into_iter()
+            .map(|chat| self.archive_chat_for_id(&chat))
+            .collect()
+    }
+    fn archive_chat_for_id(&self, chat_id: &str) -> Result<ArchiveChatCandidate> {
+        Ok(ArchiveChatCandidate {
+            chat_id: chat_id.to_owned(),
+            conversation: None,
+        })
+    }
+    fn load_archive_messages(
+        &self,
+        chat: &ArchiveChatCandidate,
+        limit: usize,
+    ) -> Result<Vec<ArchiveSessionMessage>> {
+        Ok(self
+            .load_recent_records(&chat.chat_id, limit)?
+            .into_iter()
+            .map(|message| ArchiveSessionMessage {
+                chat_id: chat.chat_id.clone(),
+                message,
+            })
+            .collect())
+    }
+    fn archive_candidate_chat_limit(&self) -> Option<usize> {
+        None
+    }
+    /// Only a reader whose archive sources are the configured local files may use
+    /// their independent FTS cache. Mounted Store readers resolve current sources.
+    fn owns_state_directory_archive_sources(&self) -> bool {
+        false
+    }
     /// 删除指定 chat_id 的会话文件。默认调用 clear。
     fn delete(&self, chat_id: &str) -> Result<()> {
         self.clear(chat_id)

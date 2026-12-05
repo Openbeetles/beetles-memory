@@ -115,18 +115,10 @@ pub(crate) fn plan_transcript_learning_lifecycle(
             cancelled.terminal_at = Some(now_secs);
             cancelled.updated_at = now_secs;
             cancelled.validate()?;
-            if after.recent_terminal_jobs.len() >= MAX_POST_TURN_GOVERNANCE_RECENT_TERMINAL_JOBS {
-                return Err(Error::config(
-                    stage,
-                    "semantic terminal retention is exhausted",
-                ));
-            }
             after
                 .active_jobs
                 .retain(|reference| reference.job_id != job.job_id);
-            after
-                .recent_terminal_jobs
-                .push(PostTurnGovernanceJobRefV2::from_job(&cancelled));
+            append_terminal_ref(&mut after, &cancelled, stage)?;
             plan.preconditions.push(exact(
                 POST_TURN_GOVERNANCE_JOB_NAMESPACE,
                 &job.job_id,
@@ -140,12 +132,6 @@ pub(crate) fn plan_transcript_learning_lifecycle(
             ));
         }
         if after != before {
-            after.recent_terminal_jobs.compact_sort_by(|left, right| {
-                right
-                    .updated_at
-                    .cmp(&left.updated_at)
-                    .then_with(|| left.job_id.cmp(&right.job_id))
-            });
             after.index_revision =
                 checked_increment(before.index_revision, stage, "index revision overflow")?;
             after.updated_at = now_secs;
@@ -540,6 +526,107 @@ pub(crate) enum ProceduralIntentEnsureOutcome {
     AlreadyPresent,
 }
 
+pub(crate) fn plan_compaction_governance_job(
+    platform: &StorePlatform,
+    job: &PostTurnGovernanceJob,
+    now_secs: u64,
+    mutations: &mut Vec<StoreMutation>,
+    preconditions: &mut Vec<StoreJsonPrecondition>,
+) -> Result<()> {
+    job.validate()?;
+    preconditions.push(TranscriptLearningSource::semantic(job)?.read_precondition(platform)?);
+    if let Some(existing) = super::super::post_turn_governance::read_job(platform, &job.job_id)? {
+        if existing.identity != job.identity
+            || existing.transcript_sequence != job.transcript_sequence
+            || existing.transcript_digest != job.transcript_digest
+        {
+            return Err(Error::conflict(
+                "post_turn_learning_intents",
+                "governance job has divergent source authority",
+            ));
+        }
+        preconditions.push(exact_or_absent(
+            POST_TURN_GOVERNANCE_JOB_NAMESPACE,
+            &job.job_id,
+            Some(&existing),
+            "post_turn_learning_intents",
+        )?);
+        return Ok(());
+    }
+    plan_missing_semantic_job(platform, job, now_secs, mutations, preconditions)
+}
+
+fn plan_missing_semantic_job(
+    platform: &StorePlatform,
+    semantic_job: &PostTurnGovernanceJob,
+    now_secs: u64,
+    mutations: &mut Vec<StoreMutation>,
+    preconditions: &mut Vec<StoreJsonPrecondition>,
+) -> Result<()> {
+    let before_index = super::super::post_turn_governance::read_scope_index(
+        platform,
+        &semantic_job.scope_index_key,
+    )?;
+    let mut after_index = before_index
+        .clone()
+        .unwrap_or_else(|| PostTurnGovernanceScopeIndexV4::empty(&semantic_job.identity, now_secs));
+    if after_index.active_jobs.len() >= MAX_POST_TURN_GOVERNANCE_ACTIVE_JOBS {
+        return Err(Error::config(
+            "post_turn_learning_intents",
+            "semantic active job scope capacity is exhausted",
+        ));
+    }
+    after_index
+        .active_jobs
+        .push(PostTurnGovernanceJobRefV2::from_job(semantic_job));
+    after_index.active_jobs.compact_sort_by(|left, right| {
+        left.created_at
+            .cmp(&right.created_at)
+            .then_with(|| left.job_id.cmp(&right.job_id))
+    });
+    if before_index.is_some() {
+        after_index.index_revision = checked_increment(
+            after_index.index_revision,
+            "post_turn_learning_intents",
+            "semantic scope index revision overflow",
+        )?;
+    }
+    after_index.updated_at = now_secs;
+    after_index.validate()?;
+    preconditions.extend([
+        StoreJsonPrecondition::Absent {
+            namespace: POST_TURN_GOVERNANCE_JOB_NAMESPACE.to_string(),
+            key: semantic_job.job_id.clone(),
+        },
+        exact_or_absent(
+            POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+            &semantic_job.scope_index_key,
+            before_index.as_ref(),
+            "post_turn_learning_intents",
+        )?,
+    ]);
+    mutations.extend([
+        put_json(
+            POST_TURN_GOVERNANCE_JOB_NAMESPACE,
+            &semantic_job.job_id,
+            encode(semantic_job, "post_turn_learning_intents")?,
+        ),
+        put_json(
+            POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+            &semantic_job.scope_index_key,
+            encode(&after_index, "post_turn_learning_intents")?,
+        ),
+    ]);
+    append_binding_reference_mutation(
+        platform,
+        &semantic_job.execution_binding,
+        now_secs,
+        mutations,
+        preconditions,
+    )?;
+    Ok(())
+}
+
 pub(crate) fn ensure_post_turn_learning_intents(
     platform: &StorePlatform,
     scope: StoreEventScope,
@@ -622,66 +709,9 @@ pub(crate) fn ensure_post_turn_learning_intents(
         TranscriptLearningSource::procedural(job)?.require_precondition(&preconditions)?;
     }
     if semantic_existing.is_none() {
-        let before_index = super::super::post_turn_governance::read_scope_index(
+        plan_missing_semantic_job(
             platform,
-            &semantic_job.scope_index_key,
-        )?;
-        let mut after_index = before_index.clone().unwrap_or_else(|| {
-            PostTurnGovernanceScopeIndexV4::empty(&semantic_job.identity, now_secs)
-        });
-        if after_index.active_jobs.len() >= MAX_POST_TURN_GOVERNANCE_ACTIVE_JOBS
-            || after_index.recent_terminal_jobs.len()
-                >= MAX_POST_TURN_GOVERNANCE_RECENT_TERMINAL_JOBS
-        {
-            return Err(Error::config(
-                "post_turn_learning_intents",
-                "semantic job scope capacity or terminal retention is exhausted",
-            ));
-        }
-        after_index
-            .active_jobs
-            .push(PostTurnGovernanceJobRefV2::from_job(semantic_job));
-        after_index.active_jobs.compact_sort_by(|left, right| {
-            left.created_at
-                .cmp(&right.created_at)
-                .then_with(|| left.job_id.cmp(&right.job_id))
-        });
-        if before_index.is_some() {
-            after_index.index_revision = checked_increment(
-                after_index.index_revision,
-                "post_turn_learning_intents",
-                "semantic scope index revision overflow",
-            )?;
-        }
-        after_index.updated_at = now_secs;
-        after_index.validate()?;
-        preconditions.extend([
-            StoreJsonPrecondition::Absent {
-                namespace: POST_TURN_GOVERNANCE_JOB_NAMESPACE.to_string(),
-                key: semantic_job.job_id.clone(),
-            },
-            exact_or_absent(
-                POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
-                &semantic_job.scope_index_key,
-                before_index.as_ref(),
-                "post_turn_learning_intents",
-            )?,
-        ]);
-        mutations.extend([
-            put_json(
-                POST_TURN_GOVERNANCE_JOB_NAMESPACE,
-                &semantic_job.job_id,
-                encode(semantic_job, "post_turn_learning_intents")?,
-            ),
-            put_json(
-                POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
-                &semantic_job.scope_index_key,
-                encode(&after_index, "post_turn_learning_intents")?,
-            ),
-        ]);
-        append_binding_reference_mutation(
-            platform,
-            &semantic_job.execution_binding,
+            semantic_job,
             now_secs,
             &mut mutations,
             &mut preconditions,

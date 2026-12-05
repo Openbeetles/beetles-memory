@@ -1,3 +1,4 @@
+#![cfg(feature = "sqlite-store")]
 mod support;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,11 +11,9 @@ use bm_core::memory::{
 };
 use bm_core::platform::Platform;
 use bm_sdk::nonproduction_replay_harness::{
-    StoreBackendConfig, StorePlatform, StoreRepairPolicy, RUNTIME_SKILL_RECORD_NAMESPACE,
+    StoreBackendConfig, StorePlatform, RUNTIME_SKILL_RECORD_NAMESPACE,
 };
 use bm_sdk::MemoryPrivacyClass;
-use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug)]
 enum PersistentStateKind {
@@ -85,112 +84,6 @@ enum FootprintEntry {
     Symlink(PathBuf),
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum JournalState {
-    Committed,
-}
-
-#[derive(Serialize)]
-struct JournalJsonValue {
-    namespace: String,
-    key: String,
-    value: Option<serde_json::Value>,
-}
-
-#[derive(Serialize)]
-struct JournalBlobValue {
-    namespace: String,
-    key: String,
-    value: Option<Vec<u8>>,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum JournalEventsImage {
-    Append {
-        prefix_len: u64,
-        events: Vec<serde_json::Value>,
-    },
-}
-
-#[derive(Serialize)]
-struct JournalImage {
-    json: Vec<JournalJsonValue>,
-    blobs: Vec<JournalBlobValue>,
-    events: JournalEventsImage,
-}
-
-#[derive(Serialize)]
-struct Journal {
-    schema_version: u64,
-    transaction_id: String,
-    state: JournalState,
-    before: JournalImage,
-    after: JournalImage,
-    checksum: String,
-}
-
-fn write_committed_runtime_skill_journal(
-    root: &Path,
-    physical_key: &str,
-    before_value: serde_json::Value,
-    after_value: serde_json::Value,
-) {
-    write_committed_runtime_skill_journal_with_prefix(
-        root,
-        physical_key,
-        before_value,
-        after_value,
-        None,
-    );
-}
-
-fn write_committed_runtime_skill_journal_with_prefix(
-    root: &Path,
-    physical_key: &str,
-    before_value: serde_json::Value,
-    after_value: serde_json::Value,
-    event_prefix_len: Option<u64>,
-) {
-    let event_prefix_len = event_prefix_len.unwrap_or_else(|| {
-        std::fs::metadata(root.join("events").join("events.jsonl"))
-            .map(|metadata| metadata.len())
-            .unwrap_or(0)
-    });
-    let image = |value| JournalImage {
-        json: vec![JournalJsonValue {
-            namespace: RUNTIME_SKILL_RECORD_NAMESPACE.to_string(),
-            key: physical_key.to_string(),
-            value: Some(value),
-        }],
-        blobs: Vec::new(),
-        events: JournalEventsImage::Append {
-            prefix_len: event_prefix_len,
-            events: Vec::new(),
-        },
-    };
-    let transaction_id = "file-open-preflight-committed-journal".to_string();
-    let state = JournalState::Committed;
-    let before = image(before_value);
-    let after = image(after_value);
-    let checksum_input = serde_json::to_vec(&(2_u64, &transaction_id, state, &before, &after))
-        .expect("serialize file journal checksum input");
-    let journal = Journal {
-        schema_version: 2,
-        transaction_id,
-        state,
-        before,
-        after,
-        checksum: format!("{:x}", Sha256::digest(checksum_input)),
-    };
-    std::fs::write(
-        root.join(".beetle-memory.transaction"),
-        serde_json::to_vec(&journal).expect("serialize committed file journal"),
-    )
-    .expect("write committed file journal");
-}
-
 fn directory_footprint(root: &Path) -> BTreeMap<PathBuf, FootprintEntry> {
     fn collect(root: &Path, current: &Path, entries: &mut BTreeMap<PathBuf, FootprintEntry>) {
         let mut children = std::fs::read_dir(current)
@@ -233,14 +126,6 @@ fn directory_footprint(root: &Path) -> BTreeMap<PathBuf, FootprintEntry> {
     let mut entries = BTreeMap::new();
     collect(root, root, &mut entries);
     entries
-}
-
-fn hex_encode(value: &str) -> String {
-    value
-        .as_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 fn seed_and_tamper_facet(platform: &StorePlatform) {
@@ -301,501 +186,12 @@ fn exact_open_event_budget() -> StoreRuntimeBudget {
     }
 }
 
-fn exact_snapshot_budget(snapshot_max_bytes: usize) -> StoreRuntimeBudget {
-    StoreRuntimeBudget {
-        metric_source_max_items: 1,
-        event_log_max_items: 8,
-        kv_max_entries: 256,
-        blob_max_bytes: 4,
-        snapshot_max_bytes,
-        logical_namespace_max_bytes: 64,
-        logical_key_max_bytes: 64,
-        event_record_key_max_bytes: 64,
-        export_max_bytes: 1024 * 1024,
-        import_max_bytes: 1024 * 1024,
-    }
-}
-
-#[cfg(feature = "sqlite-store")]
 fn sqlite_sidecar_path(path: &Path, suffix: &str) -> PathBuf {
     let mut sidecar = path.as_os_str().to_os_string();
     sidecar.push(suffix);
     PathBuf::from(sidecar)
 }
 
-fn seed_file_state_without_manifest(root: &Path, state: PersistentStateKind) {
-    let platform = support::open_store(
-        StoreBackendConfig::file(root, support::native_persistent_profile()).expect("file config"),
-    )
-    .expect("initialize file store");
-    match state {
-        PersistentStateKind::Kv => platform
-            .session_store()
-            .append("manifest-admission", "user", "persisted kv state")
-            .expect("seed kv state"),
-        PersistentStateKind::Blob => platform
-            .state_fs()
-            .write("manifest-admission.bin", b"persisted blob state")
-            .expect("seed blob state"),
-        PersistentStateKind::Event | PersistentStateKind::Snapshot => {}
-    }
-    drop(platform);
-
-    if !matches!(state, PersistentStateKind::Event) {
-        let events = root.join("events").join("events.jsonl");
-        if events.exists() {
-            std::fs::remove_file(events).expect("remove unrelated events");
-        }
-    }
-    if matches!(state, PersistentStateKind::Snapshot) {
-        std::fs::write(
-            root.join("snapshots").join("persisted.snapshot"),
-            b"persisted snapshot state",
-        )
-        .expect("seed snapshot state");
-    }
-    std::fs::remove_file(root.join("manifest.json")).expect("remove file manifest");
-}
-
-#[test]
-fn file_store_rejects_missing_manifest_when_any_persistent_state_exists_without_mutation() {
-    for state in PersistentStateKind::ALL {
-        let root = temp_root("file", "missing", state);
-        seed_file_state_without_manifest(&root, state);
-        let before = directory_bytes(&root);
-
-        let error = match support::open_store(
-            StoreBackendConfig::file(&root, support::native_persistent_profile())
-                .expect("file config"),
-        ) {
-            Ok(_) => panic!(
-                "file store must reject missing manifest with {} state",
-                state.name()
-            ),
-            Err(error) => error,
-        };
-
-        assert_eq!(error.stage(), "file_store_manifest", "state={state:?}");
-        assert!(!root.join("manifest.json").exists(), "state={state:?}");
-        assert_eq!(directory_bytes(&root), before, "state={state:?}");
-        std::fs::remove_dir_all(root).expect("remove file test root");
-    }
-}
-
-#[test]
-fn file_store_rejects_unknown_manifest_fields_without_rewriting_bytes() {
-    let root = temp_root("file", "unknown-field", PersistentStateKind::Kv);
-    support::open_store(
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config"),
-    )
-    .expect("initialize file store");
-    let manifest_path = root.join("manifest.json");
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read initialized manifest"))
-            .expect("decode initialized manifest");
-    manifest
-        .as_object_mut()
-        .expect("manifest object")
-        .insert("unknownAuthorityField".to_string(), serde_json::json!(true));
-    let tampered = serde_json::to_vec_pretty(&manifest).expect("encode unknown-field manifest");
-    std::fs::write(&manifest_path, &tampered).expect("write unknown-field manifest");
-
-    let error = match support::open_store(
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config"),
-    ) {
-        Ok(_) => panic!("unknown manifest fields must fail closed"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "file_store_manifest");
-    assert_eq!(
-        std::fs::read(&manifest_path).expect("read rejected manifest"),
-        tampered,
-        "admission failure must not normalize or rewrite unknown schema"
-    );
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_requires_rebuild_for_v8_manifest_without_rewriting_bytes() {
-    let root = temp_root("file", "v8-fail-closed", PersistentStateKind::Kv);
-    support::open_store(
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config"),
-    )
-    .expect("initialize v12 file store");
-    let manifest_path = root.join("manifest.json");
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read v12 manifest"))
-            .expect("decode v12 manifest");
-    manifest["schema_id"] = serde_json::json!("beetle_memory_store_schema_v8");
-    manifest["schema_version"] = serde_json::json!(8);
-    let v8_bytes = serde_json::to_vec_pretty(&manifest).expect("encode v8 manifest fixture");
-    std::fs::write(&manifest_path, &v8_bytes).expect("write synthetic v8 manifest");
-
-    let error = match support::open_store(
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config"),
-    ) {
-        Ok(_) => panic!("v8 file store must require rebuild under v12"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "store_rebuild_required");
-    assert_eq!(
-        std::fs::read(&manifest_path).expect("read rejected v8 manifest"),
-        v8_bytes,
-        "v8 rejection must not migrate or rewrite the manifest"
-    );
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_rejects_malformed_typed_owner_before_any_open_mutation() {
-    let root = temp_root("file", "malformed-typed-owner", PersistentStateKind::Kv);
-    let config = StoreBackendConfig::file(&root, support::native_persistent_profile())
-        .expect("file config")
-        .with_repair_policy(StoreRepairPolicy::RepairSafe);
-    let platform = support::open_store(config.clone()).expect("initialize file store");
-    let owner = support::seed_runtime_skill(&platform, "file-open-preflight");
-    platform
-        .tamper_json_document_for_nonproduction_harness(
-            RUNTIME_SKILL_RECORD_NAMESPACE,
-            &owner.physical_key,
-            serde_json::json!({"unexpected": true}),
-        )
-        .expect("tamper typed runtime skill owner");
-    drop(platform);
-    let orphan_tmp = root
-        .join("kv")
-        .join(RUNTIME_SKILL_RECORD_NAMESPACE)
-        .join("orphan.tmp");
-    std::fs::write(&orphan_tmp, b"must survive rejected preflight")
-        .expect("write repair-safe orphan fixture");
-    let before = directory_footprint(&root);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("malformed typed owner must fail before file store open mutates state"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert_eq!(
-        directory_footprint(&root),
-        before,
-        "failed open admission must preserve the complete file-store footprint"
-    );
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_rejects_malformed_typed_journal_overlay_before_recovery_mutation() {
-    let root = temp_root("file", "malformed-journal-overlay", PersistentStateKind::Kv);
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    let platform = support::open_store(config.clone()).expect("initialize file store");
-    let owner = support::seed_runtime_skill(&platform, "file-journal-preflight");
-    let owner_value = serde_json::to_value(&owner).expect("serialize typed runtime skill owner");
-    drop(platform);
-    write_committed_runtime_skill_journal(
-        &root,
-        &owner.physical_key,
-        owner_value,
-        serde_json::json!({"unexpected": true}),
-    );
-    let before = directory_footprint(&root);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("malformed typed journal overlay must fail before recovery"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert_eq!(
-        directory_footprint(&root),
-        before,
-        "failed journal admission must preserve the complete file-store footprint"
-    );
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_journal_cannot_mask_a_malformed_physical_typed_owner() {
-    let root = temp_root("file", "journal-mask", PersistentStateKind::Kv);
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    let platform = support::open_store(config.clone()).expect("initialize file store");
-    let owner = support::seed_runtime_skill(&platform, "file-journal-physical-mask");
-    let owner_value = serde_json::to_value(&owner).expect("serialize typed runtime skill owner");
-    platform
-        .tamper_json_document_for_nonproduction_harness(
-            RUNTIME_SKILL_RECORD_NAMESPACE,
-            &owner.physical_key,
-            serde_json::json!({"unexpected": true}),
-        )
-        .expect("tamper physical typed owner");
-    drop(platform);
-    write_committed_runtime_skill_journal(
-        &root,
-        &owner.physical_key,
-        owner_value.clone(),
-        owner_value,
-    );
-    let before = directory_footprint(&root);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("valid journal images must not mask malformed physical typed bytes"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert_eq!(directory_footprint(&root), before);
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_rejects_a_missing_fixed_lock_without_creating_it() {
-    let root = temp_root("file", "missing-fixed-lock", PersistentStateKind::Kv);
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    support::open_store(config.clone()).expect("initialize file store");
-    let lock = root.join(".beetle-memory.lock");
-    std::fs::remove_file(&lock).expect("remove fixed lock fixture");
-    let before = directory_footprint(&root);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("existing store without its fixed lock owner must fail closed"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert_eq!(directory_footprint(&root), before);
-    assert!(!lock.exists());
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_rejects_reopen_without_open_event_capacity_and_preserves_bytes() {
-    let root = temp_root("file", "open-event-capacity", PersistentStateKind::Event);
-    let config = StoreBackendConfig::file(&root, support::native_persistent_profile())
-        .expect("file config")
-        .try_with_nonproduction_store_budget_limit(exact_open_event_budget())
-        .expect("valid exact open-event budget");
-    let platform = support::open_store(config.clone()).expect("initialize file store");
-    platform
-        .state_fs()
-        .write("a", b"1")
-        .expect("fill the final event slot");
-    drop(platform);
-    let before = directory_footprint(&root);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("reopen must reserve its required lifecycle event before mutation"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert_eq!(directory_footprint(&root), before);
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_rejects_reopen_without_open_event_byte_capacity_and_preserves_bytes() {
-    let root = temp_root(
-        "file",
-        "open-event-byte-capacity",
-        PersistentStateKind::Event,
-    );
-    let base_config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    support::open_store(base_config.clone()).expect("initialize file store");
-    let event_log = root.join("events").join("events.jsonl");
-    let first_open_event_bytes = usize::try_from(
-        std::fs::metadata(&event_log)
-            .expect("event log metadata")
-            .len(),
-    )
-    .expect("event log length");
-    assert!(first_open_event_bytes > 1);
-    let config = base_config
-        .try_with_nonproduction_store_budget_limit(exact_snapshot_budget(
-            first_open_event_bytes
-                .checked_mul(2)
-                .and_then(|value| value.checked_sub(1))
-                .expect("exact event byte budget"),
-        ))
-        .expect("valid exact event byte budget");
-    let before = directory_footprint(&root);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("reopen must reserve the required lifecycle event bytes before mutation"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert_eq!(directory_footprint(&root), before);
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_rejects_journal_event_prefix_between_json_and_newline_without_mutation() {
-    let root = temp_root(
-        "file",
-        "journal-event-prefix-boundary",
-        PersistentStateKind::Event,
-    );
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    let platform = support::open_store(config.clone()).expect("initialize file store");
-    let owner = support::seed_runtime_skill(&platform, "file-journal-event-prefix");
-    let owner_value = serde_json::to_value(&owner).expect("serialize runtime skill owner");
-    drop(platform);
-    let events_path = root.join("events").join("events.jsonl");
-    let events = std::fs::read(&events_path).expect("read event log");
-    assert_eq!(events.last(), Some(&b'\n'));
-    write_committed_runtime_skill_journal_with_prefix(
-        &root,
-        &owner.physical_key,
-        owner_value.clone(),
-        owner_value,
-        Some(u64::try_from(events.len() - 1).expect("event prefix length")),
-    );
-    let before = directory_footprint(&root);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("journal event prefix must end on an exact JSONL record boundary"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert_eq!(directory_footprint(&root), before);
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_rejects_unbounded_preflight_directory_entries_without_mutation() {
-    let root = temp_root(
-        "file",
-        "preflight-directory-entry-budget",
-        PersistentStateKind::Snapshot,
-    );
-    let config = StoreBackendConfig::file(&root, support::native_persistent_profile())
-        .expect("file config")
-        .try_with_nonproduction_store_budget_limit(exact_snapshot_budget(1024 * 1024))
-        .expect("bounded preflight directory budget");
-    support::open_store(config.clone()).expect("initialize file store");
-    let snapshots = root.join("snapshots");
-    for sequence in 0..300 {
-        std::fs::write(
-            snapshots.join(format!("orphan-{sequence:04}.tmp")),
-            b"orphan",
-        )
-        .expect("write orphan tmp");
-    }
-    let before = directory_footprint(&root);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("preflight must bound directory entries before collecting them"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert_eq!(directory_footprint(&root), before);
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_rejects_legacy_physical_json_address_before_any_open_mutation() {
-    let root = temp_root("file", "legacy-physical-json", PersistentStateKind::Kv);
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    let platform = support::open_store(config.clone()).expect("initialize file store");
-    let owner = support::seed_runtime_skill(&platform, "file-physical-preflight");
-    drop(platform);
-    let legacy_path = root
-        .join("kv")
-        .join(RUNTIME_SKILL_RECORD_NAMESPACE)
-        .join(format!("{}.json", hex_encode(&owner.physical_key)));
-    std::fs::write(
-        &legacy_path,
-        serde_json::to_vec(&owner).expect("serialize duplicate legacy owner"),
-    )
-    .expect("write legacy physical JSON address");
-    let before = directory_footprint(&root);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("legacy physical JSON address must fail before file store open"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert_eq!(
-        directory_footprint(&root),
-        before,
-        "legacy addressing rejection must preserve the complete file-store footprint"
-    );
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_rejects_malformed_facet_before_any_open_mutation() {
-    let root = temp_root("file", "malformed-facet", PersistentStateKind::Kv);
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    let platform = support::open_store(config.clone()).expect("initialize file store");
-    seed_and_tamper_facet(&platform);
-    drop(platform);
-    let before = directory_footprint(&root);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("malformed facet must fail complete-store open admission"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert_eq!(directory_footprint(&root), before);
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[test]
-fn file_store_rejects_unknown_journal_fields_before_any_open_mutation() {
-    let root = temp_root("file", "unknown-journal-field", PersistentStateKind::Kv);
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    let platform = support::open_store(config.clone()).expect("initialize file store");
-    let owner = support::seed_runtime_skill(&platform, "file-journal-exact-schema");
-    let owner_value = serde_json::to_value(&owner).expect("serialize runtime skill owner");
-    drop(platform);
-    write_committed_runtime_skill_journal(
-        &root,
-        &owner.physical_key,
-        owner_value.clone(),
-        owner_value,
-    );
-    let marker = root.join(".beetle-memory.transaction");
-    let mut journal: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&marker).expect("read journal"))
-            .expect("decode journal");
-    journal
-        .as_object_mut()
-        .expect("journal object")
-        .insert("unknown_authority".to_string(), serde_json::json!(true));
-    std::fs::write(
-        &marker,
-        serde_json::to_vec(&journal).expect("encode unknown-field journal"),
-    )
-    .expect("write unknown-field journal");
-    let before = directory_footprint(&root);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("unknown journal fields must fail exact-schema admission"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "memory_write_transaction_repair_required");
-    assert_eq!(directory_footprint(&root), before);
-    std::fs::remove_dir_all(root).expect("remove file test root");
-}
-
-#[cfg(feature = "sqlite-store")]
 fn seed_sqlite_state_without_schema(path: &Path, state: PersistentStateKind) {
     support::open_store(
         StoreBackendConfig::sqlite(path, support::native_persistent_profile())
@@ -847,7 +243,6 @@ fn seed_sqlite_state_without_schema(path: &Path, state: PersistentStateKind) {
     connection.execute_batch("COMMIT;").expect("commit fixture");
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_store_rejects_missing_schema_when_any_persistent_state_exists_without_mutation() {
     for state in PersistentStateKind::ALL {
@@ -895,7 +290,6 @@ fn sqlite_store_rejects_missing_schema_when_any_persistent_state_exists_without_
     }
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_store_rejects_unknown_manifest_fields_without_rewriting_schema_row() {
     let root = temp_root("sqlite", "unknown-field", PersistentStateKind::Kv);
@@ -941,7 +335,6 @@ fn sqlite_store_rejects_unknown_manifest_fields_without_rewriting_schema_row() {
     std::fs::remove_dir_all(root).expect("remove sqlite test root");
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_store_requires_rebuild_for_v8_manifest_without_rewriting_schema_row() {
     let root = temp_root("sqlite", "v8-fail-closed", PersistentStateKind::Kv);
@@ -996,9 +389,8 @@ fn sqlite_store_requires_rebuild_for_v8_manifest_without_rewriting_schema_row() 
     std::fs::remove_dir_all(root).expect("remove sqlite test root");
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
-fn sqlite_store_rejects_malformed_typed_owner_before_any_open_mutation() {
+fn sqlite_maintenance_rejects_malformed_typed_owner_without_modifying_the_store() {
     let root = temp_root("sqlite", "malformed-typed-owner", PersistentStateKind::Kv);
     std::fs::create_dir_all(&root).expect("create sqlite test root");
     let path = root.join("memory.sqlite3");
@@ -1011,7 +403,7 @@ fn sqlite_store_rejects_malformed_typed_owner_before_any_open_mutation() {
     let connection = rusqlite::Connection::open(&path).expect("open sqlite fixture");
     connection
         .execute(
-            "UPDATE bm_kv SET value_json = ?1 WHERE namespace = ?2 AND key = ?3",
+            "UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = ?2 AND key = ?3",
             rusqlite::params![
                 serde_json::json!({"unexpected": true}).to_string(),
                 RUNTIME_SKILL_RECORD_NAMESPACE,
@@ -1022,12 +414,15 @@ fn sqlite_store_rejects_malformed_typed_owner_before_any_open_mutation() {
     drop(connection);
     let before = directory_footprint(&root);
 
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("malformed typed owner must fail before SQLite store open mutates state"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "sqlite_store_open_preflight");
+    drop(support::open_store(config.clone()).expect("physical roots remain mountable"));
+    let report = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.namespace.as_deref() == Some(RUNTIME_SKILL_RECORD_NAMESPACE)),
+        "{report:?}"
+    );
     assert_eq!(
         directory_footprint(&root),
         before,
@@ -1036,7 +431,6 @@ fn sqlite_store_rejects_malformed_typed_owner_before_any_open_mutation() {
     std::fs::remove_dir_all(root).expect("remove sqlite test root");
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_store_rejects_sidecars_before_opening_the_database() {
     for suffix in ["-wal", "-shm", "-journal"] {
@@ -1062,7 +456,11 @@ fn sqlite_store_rejects_sidecars_before_opening_the_database() {
 
         assert_eq!(
             error.stage(),
-            "sqlite_store_open_preflight",
+            if suffix == "-journal" {
+                "sqlite_store_recovery_required"
+            } else {
+                "sqlite_store_open_preflight"
+            },
             "suffix={suffix}: {error}"
         );
         assert_eq!(
@@ -1074,7 +472,6 @@ fn sqlite_store_rejects_sidecars_before_opening_the_database() {
     }
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_store_rejects_sidecars_even_when_main_database_is_missing() {
     for suffix in ["-wal", "-shm", "-journal"] {
@@ -1096,14 +493,20 @@ fn sqlite_store_rejects_sidecars_even_when_main_database_is_missing() {
             Err(error) => error,
         };
 
-        assert_eq!(error.stage(), "sqlite_store_open_preflight");
+        assert_eq!(
+            error.stage(),
+            if suffix == "-journal" {
+                "sqlite_store_recovery_required"
+            } else {
+                "sqlite_store_open_preflight"
+            }
+        );
         assert_eq!(directory_footprint(&root), before);
         assert!(!path.exists());
         std::fs::remove_dir_all(root).expect("remove sqlite test root");
     }
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_store_rejects_an_existing_zero_byte_database_without_mutation() {
     let root = temp_root("sqlite", "zero-byte-main", PersistentStateKind::Kv);
@@ -1124,9 +527,8 @@ fn sqlite_store_rejects_an_existing_zero_byte_database_without_mutation() {
     std::fs::remove_dir_all(root).expect("remove sqlite test root");
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
-fn sqlite_store_rejects_reopen_without_open_event_capacity_and_preserves_bytes() {
+fn sqlite_store_accepts_reopen_without_open_event_capacity_and_preserves_bytes() {
     let root = temp_root("sqlite", "open-event-capacity", PersistentStateKind::Event);
     std::fs::create_dir_all(&root).expect("create sqlite test root");
     let path = root.join("memory.sqlite3");
@@ -1142,19 +544,14 @@ fn sqlite_store_rejects_reopen_without_open_event_capacity_and_preserves_bytes()
     drop(platform);
     let before = directory_footprint(&root);
 
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("reopen must reserve its required lifecycle event before mutation"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "sqlite_store_open_preflight");
+    let reopened = support::open_store(config).expect("clean reopen needs no event slot");
+    assert!(reopened.open_report().open_event_id.is_none());
     assert_eq!(directory_footprint(&root), before);
     std::fs::remove_dir_all(root).expect("remove sqlite test root");
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
-fn sqlite_store_rejects_malformed_facet_before_any_open_mutation() {
+fn sqlite_maintenance_rejects_malformed_facet_without_modifying_the_store() {
     let root = temp_root("sqlite", "malformed-facet", PersistentStateKind::Kv);
     std::fs::create_dir_all(&root).expect("create sqlite test root");
     let path = root.join("memory.sqlite3");
@@ -1165,17 +562,19 @@ fn sqlite_store_rejects_malformed_facet_before_any_open_mutation() {
     drop(platform);
     let before = directory_footprint(&root);
 
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("malformed facet must fail complete-store open admission"),
-        Err(error) => error,
-    };
-
-    assert_eq!(error.stage(), "sqlite_store_open_preflight");
+    drop(support::open_store(config.clone()).expect("physical roots remain mountable"));
+    let report = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.namespace.as_deref() == Some(MEMORY_FACET_INDEX_NAMESPACE)),
+        "{report:?}"
+    );
     assert_eq!(directory_footprint(&root), before);
     std::fs::remove_dir_all(root).expect("remove sqlite test root");
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_store_rejects_noncanonical_ddl_before_any_open_mutation() {
     let root = temp_root("sqlite", "noncanonical-ddl", PersistentStateKind::Kv);

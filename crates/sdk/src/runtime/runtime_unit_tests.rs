@@ -99,6 +99,7 @@ mod projection_budget_truncation_tests {
         for selected in 0..3 {
             let mut context = runtime
                 .load_projection_context(ProjectionContextInput {
+                    checkpoint: None,
                     request: &request,
                     lifecycle: &lifecycle,
                     runtime_budget: &runtime.runtime_budget(),
@@ -106,6 +107,7 @@ mod projection_budget_truncation_tests {
                     user_local_time: None,
                     subject_soul_selector: None,
                     subject_soul_read: None,
+                    brief_episodic_pulses: None,
                 })
                 .unwrap();
             match selected {
@@ -176,12 +178,12 @@ mod projection_budget_truncation_tests {
                 let mut base = envelope.clone();
                 base.expression_guidance = None;
                 base.protected_private_runtime_context.clear();
-                let budget = render_llm_runtime_projection_envelope(&base)
-                    .trim()
-                    .chars()
-                    .count();
-                envelope.rendered_block =
-                    render_bounded_llm_runtime_projection_envelope(&envelope, budget);
+                let baseline = render_llm_runtime_projection_envelope(&base);
+                envelope.rendered_block = render_bounded_llm_runtime_projection_envelope(
+                    &envelope,
+                    baseline.chars().count(),
+                );
+                assert_eq!(envelope.rendered_block, baseline);
                 assert!(!envelope.rendered_block.contains("chain-private-marker"));
                 assert_eq!(
                     runtime_projection_section_chars(
@@ -283,6 +285,7 @@ mod projection_budget_truncation_tests {
         let budget = runtime.runtime_budget();
         let context = runtime
             .load_projection_context(ProjectionContextInput {
+                checkpoint: None,
                 request: &request,
                 lifecycle: &lifecycle,
                 runtime_budget: &budget,
@@ -290,6 +293,7 @@ mod projection_budget_truncation_tests {
                 user_local_time: None,
                 subject_soul_selector: None,
                 subject_soul_read: None,
+                brief_episodic_pulses: None,
             })
             .unwrap();
         let audit = build_projection_audit(ProjectionAuditInput {
@@ -1191,13 +1195,13 @@ mod user_local_time_render_tests {
         let mut with = without.clone();
         with.user_local_time =
             Some(crate::UserLocalTimeContext::new(1_793_254_440, 28_800, "Asia/Shanghai").unwrap());
-        let clock_len = render_user_local_time_line(with.user_local_time.as_ref())
-            .chars()
-            .count();
+        let complete = render_llm_runtime_projection_envelope(&with);
+        let complete_len = complete.chars().count();
         let base_len = render_bounded_llm_runtime_projection_envelope(&without, 4096)
             .chars()
             .count();
-        for budget in base_len..base_len + clock_len {
+        assert!(complete_len > base_len);
+        for budget in base_len..complete_len {
             let rendered = render_bounded_llm_runtime_projection_envelope(&with, budget);
             assert_eq!(
                 rendered,
@@ -1206,9 +1210,10 @@ mod user_local_time_render_tests {
             assert!(!rendered.is_empty());
             assert!(!rendered.contains("14:14"));
         }
-        assert!(
-            render_bounded_llm_runtime_projection_envelope(&with, base_len + clock_len)
-                .contains("14:14:00 UTC+08:00 [Asia/Shanghai]")
+        assert!(complete.contains("14:14:00 UTC+08:00 [Asia/Shanghai]"));
+        assert_eq!(
+            render_bounded_llm_runtime_projection_envelope(&with, complete_len),
+            complete
         );
     }
 

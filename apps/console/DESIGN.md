@@ -1,63 +1,38 @@
 # Beetle Memory Console — UI 设计规范
 
-> 版本：4.6.0<br>
-> 最后更新：2026-08-05<br>
-> 风格基调：**克制仪器感 — 干净纸面 + 点缀信号色**<br>
+> 版本：9.0.0<br>
+> 最后更新：2026-11-27<br>
+> 风格基调：**Multi-Persona Skin Engine — 四套全维度异构人格皮肤（图标 · 核心装置 · 物理材质 · 角落小心机全量变形）**<br>
 > 运行时真源：[`src/app.css`](src/app.css)
 
 ---
 
-## 1. 设计原则
+## 1. 四套全维度人格皮肤（Persona Skins）
 
-| 原则 | 说明 |
-|------|------|
-| **功能叙事优先** | 服务七个真实功能面 |
-| **真实数据优先** | 只消费 `/console/*`；离线空态，禁止假健康 |
-| **纸面优先** | 面板白底；列表 flush；禁止嵌套灰盒 |
-| **边线克制** | `--bd` / `--rule` 尽量淡；结构面保留，装饰描边与短 KV 分割线可去掉 |
-| **信号色克制** | `--sig` 只用于激活条、底栏品牌、少量状态点缀；不渗进表面 wash |
-| **选中态统一** | 中性 `--s3` + inset/`border` 信号条；禁止 `--sig-lo` 铺底 |
-| **单行标题** | `PanelHeader` 只有 `title`（+ 可选 icon），禁止 eyebrow/label 双标题 |
-| **壳层无边框** | sidebar / topbar / statusbar 不加分隔边框 |
-| **间距统一** | 页面主网格 gap `12px` |
-| **安全可见** | 密钥发放、停用、退役必须有危险色与明确文案 |
+切换皮肤通过根容器 `data-skin` 与组件 `skin` 属性协同驱动，同时改变 **图标隐喻体系、核心意识装置、几何切角/键程、排版字体、开关形态与角落小心机**（侧栏导航项文字严格紧贴图标统一左对齐、右侧计数胶囊等宽右对齐，禁止 `<button>` 默认居中导致参差不齐）：
+
+| 皮肤 ID | 名称与世界观 | 专属核心装置 & 图标集 | 材质物理法则与角落小心机 |
+|------|------|------|------|
+| `liquid` | **流光液态（Liquid Glass）** | 流光玻璃意识球 + 超椭圆彩标图标集 | `22px~26px` 高饱和液态毛玻璃、顶部晶莹受光折边、无边框纯平色阶、空间流体极光 |
+| `teenage` | **机械造物（Field Lab）** | OP-1 双轴磁带记忆飞轮 + 硬件工程图标集 | 阳极氧化铝面板、面板右上角微缩十字螺丝 `+`、3D 物理键程键帽、机械方滑块拨杆、分段式 VU 存储电平条 |
+| `cyber` | **神经装甲（Tactical HUD）** | 八角 PRTS 战术相位雷达 & 脑电波 + 战术终端图标集 | `45°` 斜切装甲板 `clip-path`、全息微扫描线、右下角警戒三角 `◢`、菱形准星标题钉、加密信号柱 |
+| `archive` | **浮生典藏（Ink Archive）** | 《降临》水墨圆环星象罗盘 + 东方手稿篆印图标集 | 暖宣纸底纹、宋刻人文衬线、古籍线装双细栏框、圆形月洞图标徽、朱砂方印徽标 `记` 与标题落款小印 |
 
 ---
 
-## 2. 色彩
-
-- 表面：`--bg` / `--s0`…`--s5`；亮色 `--s1`/`--s2` 同为白，hover 用 `--s3`
-- 边框：中性 `--bd`（很淡）；行内分隔：`--rule`（更淡，只用于长列表/区块）
-- 语义：`--gn` / `--am` / `--rd` → `statusClass()` → `StatusBadge`
-- 暗色可选 corner ticks（`--tick`）；亮色 ticks 关闭
-
----
-
-## 3. 字体与图标
-
-- 数据：Share Tech Mono
-- 分组 / 关键数字：Orbitron（克制使用）
-- 侧栏：Unicode 字体符号（`NavIcon`），非 Material / Lucide
-
----
-
-## 4. Shell
+## 2. 空间结构
 
 ```
-200px | 1fr
-1fr | 28px
-sidebar | workspace
-statusbar
+[ Floating Liquid Glass Rail (244px) ]   [ Native Large-Title Topbar + Sanctum Capsule ]
+  - Squircle Emblem + Beetle Memory        [ Liquid Consciousness Orb + Flat Lobe Tiles ]
+  - Squircle Nav Groups                    [ Inset Grouped Lists | Engram Stream | Meter ]
+  - Sync Pill & Segmented Theme Pod
 ```
-
-导航三组：记忆核心 / 接入边界 / 系统。Topbar 面包屑：`分组 › 页面`。
 
 ---
 
-## 5. 约束
+## 3. 硬约束
 
-1. 文案走 `lib/i18n.ts`
-2. API 只走 `console-api.ts` / `api.ts`
-3. 保留 `.tauri` / `.macos` / `.windows`
-4. 禁止第二套 memory 读写路径
-5. 禁止 Atmosphere / 左侧状态色条 / 嵌套灰卡堆叠
+1. 文案走 `lib/i18n.ts`；API 只走 `console-api.ts` / `api.ts`
+2. 兼容 Tauri 桌面原生与 HTTP 静态双壳，保留 `.tauri` / `.macos` / `.windows`
+3. 禁止第二套 memory 读写路径与虚假指标

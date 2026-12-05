@@ -16,14 +16,41 @@ impl MemoryRuntime {
             subject_soul_selector,
             subject_soul_read,
             brief_episodic_pulses,
+            checkpoint,
         } = input;
         let platform = self.config.platform.as_ref();
-        let session_store = self.transcript_backed_session_store(
-            platform.session_store(),
+        let transcript_store = platform.conversation_transcript_store();
+        let as_of = match request.temporal_operation {
+            crate::MemoryRecallTemporalOperation::Current => None,
+            crate::MemoryRecallTemporalOperation::HistoricalAsOf { as_of_time } => Some(as_of_time),
+        };
+        let window = if checkpoint.is_some() || as_of.is_some() {
+            self.config.store_platform.clone().map(|platform| {
+                (
+                    platform,
+                    crate::store_internal::compaction::SessionWindow::Projection {
+                        through: checkpoint.map_or(0, |p| p.checkpoint.through_sequence),
+                        as_of,
+                    },
+                )
+            })
+        } else {
+            None
+        };
+        let session_store = self.transcript_backed_session_since(
+            transcript_store,
             TranscriptReplayView::ModelContext,
+            window,
         );
         let memory_store = platform.memory_store();
-        let session_summary_store = platform.session_summary_store();
+        // The bounded window's automatic summary has no proven prefix. A checked checkpoint
+        // occupies exactly one conversation-history slot after the other context is assembled.
+        let session_summary_store: Arc<dyn SessionSummaryStore> =
+            if checkpoint.is_some() || as_of.is_some() {
+                Arc::new(super::conversation_compaction::SuppressedSessionSummary)
+            } else {
+                platform.session_summary_store()
+            };
         let long_term_memory_store = self.config.long_term_memory_read_store.clone();
         let execution_state_store = platform.execution_state_store();
         let active_work_store = platform.active_work_store();
@@ -191,6 +218,10 @@ impl MemoryRuntime {
             continuity_capsule_store: continuity_capsule_store.as_ref(),
         });
         let mut context = context;
+        if let Some(row) = checkpoint.filter(|_| self.prompt_participation_plan().load_l1_session) {
+            context.summary_text =
+                (!row.checkpoint.summary.is_empty()).then(|| row.checkpoint.summary.clone());
+        }
         let include_working_continuity_projection =
             self.config.privacy_policy.prompt_projection_allowed
                 && lifecycle.admission.private_depth_allowed;
@@ -258,13 +289,34 @@ impl MemoryRuntime {
                 lifecycle_report,
             });
         }
+        #[cfg(feature = "sqlite-store")]
+        {
+            if let Some(path) = store_platform
+                .config()
+                .data_path()
+                .filter(|_| store_platform.config().backend() == crate::StoreBackendKind::Sqlite)
+            {
+                super::archive_stream::reclaim_workspace_for(path)?;
+            }
+            store_platform.reclaim_retired_archive_batch()?;
+        }
         let platform = self.config.platform.as_ref();
-        let session_store = self.transcript_backed_session_store(
-            platform.session_store(),
-            TranscriptReplayView::RawOwnerOnly,
+        let transcript = platform.conversation_transcript_store();
+        let key = self.active_transcript_key(transcript.as_ref())?;
+        let session_summary_store = store_platform.maintenance_summary_store(
+            &key,
+            &self.config.scoped_runtime.mounted_subject_id,
+            &self.config.scope.chat_id,
+        )?;
+        let session_store = self.transcript_backed_session_since(
+            transcript,
+            TranscriptReplayView::ModelContext,
+            Some((
+                store_platform.clone(),
+                crate::store_internal::compaction::SessionWindow::Maintenance,
+            )),
         );
         let memory_store = platform.memory_store();
-        let session_summary_store = platform.session_summary_store();
         let execution_state_store = platform.execution_state_store();
         let active_work_store = platform.active_work_store();
         let long_term_memory_store = self.config.long_term_memory_read_store.clone();
@@ -574,7 +626,6 @@ impl MemoryRuntime {
             .collect::<Vec<_>>();
         let conversation_alias = self.conversation_alias_from_delta(&request.turn)?;
         let platform = self.config.platform.as_ref();
-        let session_store = platform.session_store();
         let transcript_store = platform.conversation_transcript_store();
         let learning_evidence = self.build_post_turn_learning_evidence(&request, producer)?;
         let intake_authority = producer
@@ -610,7 +661,6 @@ impl MemoryRuntime {
             })
             .transpose()?;
         let plan = bm_core::memory::plan_canonical_turn_delta_with_transcript(
-            session_store.as_ref(),
             transcript_store.as_ref(),
             &self.config.memory_space_id,
             &request.turn,

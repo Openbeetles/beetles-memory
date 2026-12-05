@@ -160,13 +160,11 @@ export function storeLabel(store: string, currentLang: Lang): string {
   const zh: Record<string, string> = {
     "in-memory": "内存存储",
     embedded: "嵌入式存储",
-    file: "文件存储",
     sqlite: "SQLite 存储",
   };
   const en: Record<string, string> = {
     "in-memory": "in-memory backend",
     embedded: "embedded backend",
-    file: "file backend",
     sqlite: "SQLite backend",
   };
   return (currentLang === "zh-CN" ? zh : en)[store] ?? store;

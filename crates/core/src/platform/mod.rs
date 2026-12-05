@@ -6,8 +6,8 @@ use crate::memory::{
     InnerLifeStore, LongTermMemoryExtractionStateStore, MemoryStore, MentalPrivacyStore,
     OuterVoiceStore, PrivateDocStore, PrivateGardenStore, RelationshipConstitutionStore,
     RelationshipPortfolioStore, RelationshipTopologyStore, RemindAtStore, SelfAuthoredCoreStore,
-    SelfContinuityStore, SelfModelStore, SessionStore, SessionSummaryStore,
-    TemperamentContinuityStore, TurnContinuityEvidenceStore, TurnLedgerStore, WorldSenseStore,
+    SelfContinuityStore, SelfModelStore, SessionSummaryStore, TemperamentContinuityStore,
+    TurnContinuityEvidenceStore, TurnLedgerStore, WorldSenseStore,
 };
 use crate::task::TaskStore;
 use crate::task_execution::{TaskArtifactStore, TaskLearningStore, TaskRunStore};
@@ -90,7 +90,6 @@ pub trait Platform: Send + Sync {
     fn skill_meta_store(&self) -> Arc<dyn SkillMetaStore>;
     fn active_work_store(&self) -> Arc<dyn ActiveWorkStore>;
     fn memory_store(&self) -> Arc<dyn MemoryStore>;
-    fn session_store(&self) -> Arc<dyn SessionStore>;
     fn conversation_transcript_store(&self) -> Arc<dyn ConversationTranscriptStore>;
     fn session_summary_store(&self) -> Arc<dyn SessionSummaryStore>;
     fn long_term_memory_extraction_state_store(

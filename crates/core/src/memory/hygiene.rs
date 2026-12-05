@@ -19,8 +19,9 @@ use super::{
 
 const DAILY_AGGREGATE_MARKER: &str = "<!-- beetle:hygiene:daily-aggregate -->";
 const DAILY_PLACEHOLDER_MARKER: &str = "<!-- beetle:hygiene:daily-placeholder -->";
-const TRANSCRIPT_AGING_PREFIX: &str = "transcript-aging-";
-const TRANSCRIPT_AGING_MAX_CHATS: usize = 4;
+pub(super) fn is_retired_transcript_note(name: &str) -> bool {
+    name.starts_with("transcript-aging-")
+}
 const DAILY_AGGREGATE_MIN_AGE_DAYS: u64 = 7;
 
 pub struct MemoryHygieneContext<'a> {
@@ -68,11 +69,6 @@ struct DailyAggregateReport {
     archived_note_names: Vec<String>,
 }
 
-#[derive(Default)]
-struct TranscriptRollupReport {
-    chat_ids: Vec<String>,
-}
-
 pub fn run_memory_hygiene_jobs(
     ctx: MemoryHygieneContext<'_>,
     current_chat_id: &str,
@@ -84,22 +80,17 @@ pub fn run_memory_hygiene_jobs(
     } else {
         current_unix_secs()
     };
-    let daily_report =
-        aggregate_old_daily_notes(ctx.memory_store, effective_now_secs).unwrap_or_default();
-    let transcript_report = rollup_aging_transcripts(
-        ctx.session_store,
-        ctx.session_summary_store,
-        ctx.memory_store,
-    )
-    .unwrap_or_default();
+    let daily_report = retained_daily_notes(&ctx)
+        .and_then(|retained| {
+            aggregate_old_daily_notes(ctx.memory_store, effective_now_secs, &retained)
+        })
+        .unwrap_or_default();
     let mut outcome = MemoryHygieneOutcome {
         daily_notes_aggregated: daily_report.archived_note_names.len(),
-        transcripts_rolled_up: transcript_report.chat_ids.len(),
         // Session file removal belongs to the governed write-back plane; hygiene
         // can report it, but must not perform storage remove from post-reply jobs.
         sessions_gc: 0,
         daily_aggregate_targets: daily_report.aggregate_targets,
-        transcript_rollup_chat_ids: transcript_report.chat_ids,
         ..MemoryHygieneOutcome::default()
     };
     let factual_drafts = build_archive_reconcile_drafts(
@@ -169,15 +160,15 @@ pub fn inspect_memory_hygiene(
     } else {
         current_unix_secs()
     };
-    let daily_aggregate_candidates =
-        collect_daily_aggregate_groups(ctx.memory_store, effective_now_secs)
-            .unwrap_or_default()
-            .into_keys()
-            .map(|month_key| format!("{month_key}-archive.md"))
-            .collect::<Vec<_>>();
-    let transcript_rollup_candidates =
-        collect_transcript_rollup_candidates(ctx.session_store, ctx.session_summary_store)
-            .unwrap_or_default();
+    let daily_aggregate_candidates = retained_daily_notes(&ctx)
+        .and_then(|retained| {
+            collect_daily_aggregate_groups(ctx.memory_store, effective_now_secs, &retained)
+        })
+        .unwrap_or_default()
+        .into_keys()
+        .map(|month_key| format!("{month_key}-archive.md"))
+        .collect::<Vec<_>>();
+    let transcript_rollup_candidates = Vec::new();
     let reconcile_drafts = build_archive_reconcile_drafts(
         ctx.session_store,
         ctx.long_term_memory_store,
@@ -344,16 +335,37 @@ fn compact_factual_evidence_metadata(
     Ok((changed, topics))
 }
 
+fn retained_daily_notes(
+    ctx: &MemoryHygieneContext<'_>,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut notes = std::collections::BTreeSet::new();
+    let mut collect = |citations: &[String]| {
+        for citation in citations {
+            if let Some(name) = citation.strip_prefix("daily_note:") {
+                notes.insert(name.to_owned());
+            }
+        }
+    };
+    let facts = ctx.long_term_memory_store;
+    for fact in facts.list(facts.count()?)? {
+        collect(&fact.supporting_citations);
+    }
+    crate::skills::visit_runtime_skill_citations(ctx.skill_storage, &mut collect)?;
+    Ok(notes)
+}
+
 fn collect_daily_aggregate_groups(
     store: &dyn MemoryStore,
     now_secs: u64,
+    retained: &std::collections::BTreeSet<String>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
     let mut monthly: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
     for name in store.list_daily_note_names(usize::MAX)? {
         if !name.ends_with(".md")
             || name.contains("archive")
-            || name.starts_with(TRANSCRIPT_AGING_PREFIX)
+            || is_retired_transcript_note(&name)
+            || retained.contains(&name)
             || super::parse_daily_note_observed_at(&name).is_none()
         {
             continue;
@@ -377,9 +389,10 @@ fn collect_daily_aggregate_groups(
 fn aggregate_old_daily_notes(
     store: &dyn MemoryStore,
     now_secs: u64,
+    retained: &std::collections::BTreeSet<String>,
 ) -> Result<DailyAggregateReport> {
     let mut report = DailyAggregateReport::default();
-    for (month_key, mut names) in collect_daily_aggregate_groups(store, now_secs)? {
+    for (month_key, mut names) in collect_daily_aggregate_groups(store, now_secs, retained)? {
         if names.len() < 2 {
             continue;
         }
@@ -413,54 +426,6 @@ fn aggregate_old_daily_notes(
         }
     }
     Ok(report)
-}
-
-fn rollup_aging_transcripts(
-    session_store: &dyn SessionStore,
-    session_summary_store: &dyn SessionSummaryStore,
-    memory_store: &dyn MemoryStore,
-) -> Result<TranscriptRollupReport> {
-    let mut report = TranscriptRollupReport::default();
-    for chat_id in session_store
-        .list_chat_ids()?
-        .into_iter()
-        .take(TRANSCRIPT_AGING_MAX_CHATS)
-    {
-        let Some((summary, count)) = session_summary_store.get_with_count(&chat_id)? else {
-            continue;
-        };
-        if summary.trim().is_empty() {
-            continue;
-        }
-        let note_name = format!("{TRANSCRIPT_AGING_PREFIX}{}.md", short_chat_slug(&chat_id));
-        let content = format!(
-            "<!-- beetle:hygiene:transcript-rollup -->\nChat: {chat_id}\nMessages summarized: {count}\n\n{summary}"
-        );
-        memory_store.write_daily_note(&note_name, &content)?;
-        report.chat_ids.push(chat_id);
-    }
-    Ok(report)
-}
-
-fn collect_transcript_rollup_candidates(
-    session_store: &dyn SessionStore,
-    session_summary_store: &dyn SessionSummaryStore,
-) -> Result<Vec<String>> {
-    let mut chat_ids = Vec::new();
-    for chat_id in session_store
-        .list_chat_ids()?
-        .into_iter()
-        .take(TRANSCRIPT_AGING_MAX_CHATS)
-    {
-        let Some((summary, _)) = session_summary_store.get_with_count(&chat_id)? else {
-            continue;
-        };
-        if summary.trim().is_empty() {
-            continue;
-        }
-        chat_ids.push(chat_id);
-    }
-    Ok(chat_ids)
 }
 
 fn collect_factual_compaction_candidates(
@@ -628,14 +593,6 @@ fn render_hygiene_list(out: &mut String, title: &str, values: &[String]) {
     for value in values {
         let _ = writeln!(out, "- {}", value);
     }
-}
-
-fn short_chat_slug(chat_id: &str) -> String {
-    let slug = chat_id
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-        .collect::<String>();
-    slug.chars().take(24).collect()
 }
 
 #[cfg(test)]
@@ -965,7 +922,7 @@ mod tests {
         let store = StubMemoryStore::default();
         store.write_daily_note("2026-03-01.md", "第一天").unwrap();
         store.write_daily_note("2026-03-02.md", "第二天").unwrap();
-        let report = aggregate_old_daily_notes(&store, 1_775_000_000).unwrap();
+        let report = aggregate_old_daily_notes(&store, 1_775_000_000, &Default::default()).unwrap();
         assert_eq!(report.archived_note_names.len(), 2);
         assert_eq!(report.aggregate_targets, vec!["2026-03-archive.md"]);
         let aggregate = store.get_daily_note("2026-03-archive.md").unwrap();
@@ -977,17 +934,48 @@ mod tests {
     }
 
     #[test]
-    fn transcript_rollup_writes_daily_note() {
-        let session_store = StubSessionStore;
-        let summary_store = StubSummaryStore;
-        let memory_store = StubMemoryStore::default();
-        let report =
-            rollup_aging_transcripts(&session_store, &summary_store, &memory_store).unwrap();
-        assert_eq!(report.chat_ids, vec!["chat-1".to_string()]);
-        assert!(memory_store
-            .get_daily_note("transcript-aging-chat-1.md")
+    fn aggregation_preserves_the_complete_text_of_a_referenced_task_note() {
+        let store = StubMemoryStore::default();
+        let name = "2026-03-01-task-run.md";
+        let original = "<!-- beetle:task-learning-archive -->\n".to_owned()
+            + &"proof detail ".repeat(100)
+            + "last byte of task evidence";
+        store.write_daily_note(name, &original).unwrap();
+        let other = "2026-03-02-task-run.md";
+        store
+            .write_daily_note(other, "<!-- beetle:task-learning-archive -->\nsecond")
+            .unwrap();
+        store
+            .write_daily_note("2026-03-03.md", "ordinary daily note")
+            .unwrap();
+        let skills = StubSkillStorage::default();
+        let skill = format!("<!-- beetle:runtime-skill -->\n# Inspect the result\n\nTopic: verify\nStatus: active\nUpdated at: 1775000000\n\n## Procedure\nInspect completion evidence.\n\n## Provenance\n- daily_note:{name}");
+        skills
+            .write("runtime_skill__verify", skill.as_bytes())
+            .unwrap();
+        let outcome = run_memory_hygiene_jobs(
+            MemoryHygieneContext {
+                session_store: &StubSessionStore,
+                session_summary_store: &StubSummaryStore,
+                memory_store: &store,
+                turn_ledger_store: &StubTurnLedgerStore,
+                long_term_memory_store: &StubLongTermMemoryStore::default(),
+                skill_storage: &skills,
+            },
+            "chat-1",
+            MemoryProfile::Standard,
+            1_775_000_000,
+        );
+        assert_eq!(outcome.daily_notes_aggregated, 2);
+        assert!(store
+            .get_daily_note(other)
             .unwrap()
-            .contains("summary"));
+            .contains(DAILY_PLACEHOLDER_MARKER));
+        assert_eq!(store.get_daily_note(name).unwrap(), original);
+        assert!(!store
+            .get_daily_note("2026-03-archive.md")
+            .unwrap()
+            .contains(name));
     }
 
     #[test]

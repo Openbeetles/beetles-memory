@@ -8,6 +8,7 @@
 #![allow(unused_imports)]
 pub(crate) mod config;
 pub(crate) mod embedded_vfs;
+#[cfg(not(feature = "target-esp"))]
 pub(crate) mod embedded_wal;
 pub(crate) mod error;
 pub(crate) mod event;
@@ -16,6 +17,7 @@ pub(crate) mod mutation;
 pub(crate) mod procedural_selection;
 pub(crate) mod snapshot;
 pub(crate) mod storage_io;
+#[cfg(not(feature = "target-esp"))]
 pub(crate) mod wal_log;
 
 #[cfg(not(feature = "target-esp"))]
@@ -26,8 +28,6 @@ mod embedded;
 mod embedded_flash;
 #[cfg(not(feature = "target-esp"))]
 mod engine;
-#[cfg(not(feature = "target-esp"))]
-pub(crate) use engine::json_document_is_protected_owner;
 #[cfg(all(
     test,
     not(feature = "target-esp"),
@@ -35,11 +35,13 @@ pub(crate) use engine::json_document_is_protected_owner;
 ))]
 pub(crate) use engine::StoreScopedVisualMediaProjection;
 #[cfg(not(feature = "target-esp"))]
-pub(crate) use perception::scoped_visual_media_owners;
+pub(crate) use engine::{event_is_protected_owner, json_document_is_protected_owner};
 #[cfg(not(feature = "target-esp"))]
-mod file;
+pub(crate) use perception::scoped_visual_media_owners;
 #[cfg(all(not(feature = "target-esp"), not(target_os = "espidf")))]
 mod in_memory;
+#[cfg(not(feature = "target-esp"))]
+mod message_index;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod perception;
 #[cfg(not(feature = "target-esp"))]
@@ -56,19 +58,42 @@ pub(crate) mod recall_read;
 pub(crate) mod schema;
 #[cfg(all(not(feature = "target-esp"), feature = "sqlite-store"))]
 mod sqlite;
+#[cfg(feature = "sqlite-store")]
+mod sqlite_capacity_sample;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod subject_soul;
 #[cfg(not(feature = "target-esp"))]
 mod transaction;
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+pub(crate) use transaction::serialized_len;
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+pub(crate) mod archive_volume;
+#[cfg(all(not(feature = "target-esp"), feature = "sqlite-store"))]
+pub(crate) use transaction::event_matches_scoped_projection;
+pub(crate) mod transcript_cursor;
 #[cfg(not(feature = "target-esp"))]
 mod transcript_query;
+#[cfg(all(
+    test,
+    feature = "nonproduction-replay-harness",
+    not(feature = "target-esp")
+))]
+pub(crate) use transcript_query::{
+    catalog_head_key, catalog_state_key, TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+    TRANSCRIPT_CATALOG_STATE_NAMESPACE,
+};
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod transcript_window;
 
 pub(crate) use config::{enforce_event_key_budget, enforce_logical_key_budget, store_budget_error};
 pub use config::{
     profile_memory_system_kind, StoreBackendConfig, StoreBackendKind, StoreCapacityBudget,
-    StorePathBudget, StoreRepairPolicy,
+    StorePathBudget,
 };
-pub use error::{StoreOpenReport, StoreRepairReport};
+pub use error::{
+    SqliteOpenObservation, SqliteRepairOutcome, SqliteVerificationFinding,
+    SqliteVerificationReport, StoreMountMode, StoreOpenReport, StoreRepairReport,
+};
 pub use event::{
     MemoryStoreEvent, MemoryStoreEventKind, StoreEventLog, StoreEventScope,
     StorePhysicalOwningScope,
@@ -83,10 +108,12 @@ pub use mutation::{
 };
 #[cfg(any(test, feature = "nonproduction-replay-harness"))]
 pub use snapshot::StoreSnapshotBlob;
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+pub(crate) use snapshot::{ArchiveDataRow, ArchiveDocumentPolicy};
 pub use snapshot::{StoreSnapshot, StoreSnapshotJsonDoc};
 #[cfg(feature = "nonproduction-replay-harness")]
 pub use snapshot::{StoreSnapshotExportReport, StoreSnapshotImportReport};
-pub use storage_io::{DefaultVfsStorageIo, EmbeddedStorageIo};
+pub use storage_io::{DefaultVfsStorageIo, EmbeddedFileWriteCost, EmbeddedStorageIo};
 
 #[cfg(feature = "target-esp")]
 pub use crate::runtime::esp_compact::store::CompactEspStore as StorePlatform;
@@ -105,10 +132,10 @@ pub use engine::{
     StoreEngine, StoreScopedProjection, StoreScopedProjectionReplaceReport,
     StoreScopedProjectionReplaceRequest, StoreScopedProjectionRequest, StoreScopedProjectionScope,
 };
-#[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
-pub use file::FileStoreEngine;
 #[cfg(all(not(feature = "target-esp"), not(target_os = "espidf")))]
 pub use in_memory::InMemoryStoreEngine;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) use platform::compaction;
 #[cfg(not(feature = "target-esp"))]
 pub use platform::StorePlatform;
 #[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]

@@ -1,0 +1,800 @@
+use super::soul_ops::bare_hex_sha256;
+use super::store::CompactEspStore;
+use super::store::CompactMutation;
+use super::turn_transcript_ops::NS_TX_CONV;
+use super::MemoryRuntime;
+use bm_core::memory::{
+    canonical_turn_learning_digest, CanonicalTurnDelta, ConversationCatalogEntry, ConversationKey,
+    HostOpaqueRef, PostTurnLearningEvidenceV3, TranscriptCatalogLifecycle,
+    TranscriptLifecycleState, TranscriptLifecycleTransition, TranscriptRedactionState,
+    TranscriptReplayView, TranscriptTurnRecord,
+};
+use bm_core::{Error, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub(super) const NS_ORDER: &str = "tx_order";
+pub(super) const NS_SCOPE: &str = "tx_scope";
+const NS_TURN_ID: &str = "tx_id";
+const NS_APPLIED: &str = "tx_applied";
+
+fn invalid() -> Error {
+    Error::config_code("compact_esp_transcript", "transcript_reference_mismatch")
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct Boundary {
+    through: u64,
+    generation: u64,
+    at: u64,
+    action: TranscriptLifecycleTransition,
+}
+
+// Message disclosure uses the same authority gate for all public views.
+// RawOwnerOnly is the sole view that can include otherwise private messages.
+const CATALOG_VIEWS: [TranscriptReplayView; 2] = [
+    TranscriptReplayView::HostUi,
+    TranscriptReplayView::RawOwnerOnly,
+];
+pub(super) fn catalog_slot(
+    view: TranscriptReplayView,
+    lifecycle: TranscriptCatalogLifecycle,
+) -> usize {
+    2 * usize::from(view == TranscriptReplayView::RawOwnerOnly)
+        + usize::from(lifecycle == TranscriptCatalogLifecycle::ActiveAndArchived)
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Summary {
+    turns: u64,
+    messages: u64,
+    active: u64,
+    first: Option<u64>,
+    last: Option<u64>,
+    #[serde(default = "PreviewOrigin::unindexed")]
+    preview: PreviewOrigin,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+enum PreviewOrigin {
+    Unindexed,
+    #[default]
+    Empty,
+    Turn {
+        observed: u64,
+        sequence: u64,
+    },
+}
+impl PreviewOrigin {
+    fn unindexed() -> Self {
+        Self::Unindexed
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn older_catalog_slot_requires_a_verified_source_before_exposing_a_later_preview() {
+        let key = ConversationKey::new("space", "channel", "conversation").unwrap();
+        let mut old = Head::empty(&key);
+        old.views[0] = bm_core::compact_runtime::json::from_slice(
+            br#"{"turns":2,"messages":3,"active":2,"first":36,"last":48}"#,
+        )
+        .unwrap();
+        assert!(old.needs_preview_index());
+        assert_eq!(old.preview_origin(0), Some((1, 36)));
+        let mut rebuilt = old.start_preview_rebuild();
+        rebuilt.views[0] = old.views[0];
+        rebuilt.views[0].preview = PreviewOrigin::Turn {
+            observed: 48,
+            sequence: 2,
+        };
+        old.verify_rebuilt_views(&rebuilt).unwrap();
+        assert!(!rebuilt.needs_preview_index());
+        assert_eq!(rebuilt.preview_origin(0), Some((2, 48)));
+        rebuilt.views[0].messages -= 1;
+        assert!(old.verify_rebuilt_views(&rebuilt).is_err());
+    }
+}
+
+impl Summary {
+    fn observe(&mut self, turn: &TranscriptTurnRecord, view: TranscriptReplayView) {
+        let mut any = false;
+        for message in turn.visible_session_messages(view) {
+            any = true;
+            self.messages += 1;
+            self.first = Some(
+                self.first
+                    .map_or(message.observed_at, |t| t.min(message.observed_at)),
+            );
+            self.last = Some(
+                self.last
+                    .map_or(message.observed_at, |t| t.max(message.observed_at)),
+            );
+        }
+        if any {
+            if self.preview != PreviewOrigin::Unindexed {
+                if let Some(message) = turn.catalog_preview_message(view, false, None) {
+                    let candidate = (message.observed_at, turn.sequence);
+                    if !matches!(self.preview,PreviewOrigin::Turn{observed,sequence} if (observed,sequence)<=candidate)
+                    {
+                        self.preview = PreviewOrigin::Turn {
+                            observed: message.observed_at,
+                            sequence: turn.sequence,
+                        };
+                    }
+                }
+            }
+            self.turns += 1;
+            self.active += u64::from(turn.lifecycle_state == TranscriptLifecycleState::Active);
+        }
+    }
+}
+type TurnState = (TranscriptLifecycleState, TranscriptRedactionState);
+const STATES: [TurnState; 5] = [
+    (
+        TranscriptLifecycleState::Active,
+        TranscriptRedactionState::RawAvailable,
+    ),
+    (
+        TranscriptLifecycleState::Archived,
+        TranscriptRedactionState::RawAvailable,
+    ),
+    (
+        TranscriptLifecycleState::Archived,
+        TranscriptRedactionState::Masked,
+    ),
+    (
+        TranscriptLifecycleState::Masked,
+        TranscriptRedactionState::Masked,
+    ),
+    (
+        TranscriptLifecycleState::RawDeleted,
+        TranscriptRedactionState::RawDeleted,
+    ),
+];
+
+fn state_slot(state: TurnState) -> Result<usize> {
+    STATES.iter().position(|s| *s == state).ok_or_else(invalid)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Head {
+    pub key: ConversationKey,
+    pub revision: u64,
+    pub digest: String,
+    pub last: u64,
+    pub generation: u64,
+    pub messages: u64,
+    views: Box<[Summary; 4]>,
+    catalog_revisions: [u64; 4],
+    states: [u64; 5],
+    pub scrubbed_through: u64,
+    archive: Option<Boundary>,
+    mask: Option<Boundary>,
+    delete: Option<Boundary>,
+}
+
+impl Head {
+    pub(super) fn needs_preview_index(&self) -> bool {
+        self.views
+            .iter()
+            .any(|v| v.preview == PreviewOrigin::Unindexed)
+    }
+    pub(super) fn start_preview_rebuild(&self) -> Box<Self> {
+        let mut fresh = Box::new(self.clone());
+        *fresh.views = [Summary::default(); 4];
+        fresh
+    }
+    pub(super) fn verify_rebuilt_views(&self, rebuilt: &Head) -> Result<()> {
+        for (stored, new) in self.views.iter().zip(rebuilt.views.iter()) {
+            let mut expected = *stored;
+            if expected.preview == PreviewOrigin::Unindexed {
+                expected.preview = new.preview;
+            }
+            if expected != *new {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn preview_origin(&self, slot: usize) -> Option<(u64, u64)> {
+        let view = &self.views[slot];
+        match view.preview {
+            PreviewOrigin::Turn { sequence, observed } => Some((sequence, observed)),
+            PreviewOrigin::Empty => None,
+            // Older heads know the true time minimum. A single bounded read
+            // may prove a preview at that time until an explicit repair.
+            PreviewOrigin::Unindexed => view.first.map(|t| (self.visible_start(), t)),
+        }
+    }
+    fn empty(key: &ConversationKey) -> Self {
+        Self {
+            key: key.clone(),
+            revision: 0,
+            digest: String::new(),
+            last: 0,
+            generation: 0,
+            messages: 0,
+            views: Box::new([Summary::default(); 4]),
+            catalog_revisions: [0; 4],
+            states: [0; 5],
+            scrubbed_through: 0,
+            archive: None,
+            mask: None,
+            delete: None,
+        }
+    }
+    pub fn next(&self) -> Result<u64> {
+        self.last.checked_add(1).ok_or_else(invalid)
+    }
+    pub fn append(&mut self, turn: &TranscriptTurnRecord, digest: &str) -> Result<()> {
+        if turn.sequence != self.next()? || turn.key != self.key {
+            return Err(invalid());
+        }
+        self.last = turn.sequence;
+        let messages = (turn.input_messages.len() + turn.assistant_messages.len()) as u64;
+        self.messages = self.messages.checked_add(messages).ok_or_else(invalid)?;
+        let slot = state_slot((turn.lifecycle_state, turn.redaction_state))?;
+        self.states[slot] = self.states[slot].checked_add(1).ok_or_else(invalid)?;
+        self.observe(turn);
+        self.bump(digest.as_bytes())
+    }
+    pub fn observe(&mut self, turn: &TranscriptTurnRecord) {
+        if !turn.is_searchable_for_presentation() {
+            return;
+        }
+        for (i, view) in CATALOG_VIEWS.into_iter().enumerate() {
+            let base = 2 * i;
+            if turn.lifecycle_state == TranscriptLifecycleState::Active {
+                self.views[base].observe(turn, view);
+            }
+            self.views[base + 1].observe(turn, view);
+        }
+    }
+    pub fn visible_catalog(&self, slot: usize) -> ConversationCatalogEntry {
+        let v = &self.views[slot];
+        let revision = self.catalog_revisions[slot];
+        let digest = bare_hex_sha256(
+            "esp_disclosed_catalog",
+            &[
+                self.key.storage_key().as_bytes(),
+                &(slot as u64).to_be_bytes(),
+                &revision.to_be_bytes(),
+                &v.turns.to_be_bytes(),
+                &v.messages.to_be_bytes(),
+                &v.first.unwrap_or(0).to_be_bytes(),
+                &v.last.unwrap_or(0).to_be_bytes(),
+            ],
+        );
+        ConversationCatalogEntry {
+            key: self.key.clone(),
+            preview: None,
+            visible_turn_count: v.turns,
+            visible_message_count: v.messages,
+            first_visible_observed_at: v.first,
+            last_visible_observed_at: v.last,
+            archived: v.turns != 0 && v.active == 0,
+            head_revision: revision,
+            head_digest: format!("sha256:{digest}"),
+        }
+    }
+    pub fn visible_start(&self) -> u64 {
+        self.mask
+            .map_or(0, |m| m.through)
+            .max(self.delete.map_or(0, |m| m.through))
+            .saturating_add(1)
+    }
+    fn bump(&mut self, change: &[u8]) -> Result<()> {
+        self.revision = self.revision.checked_add(1).ok_or_else(invalid)?;
+        self.digest = format!(
+            "sha256:{}",
+            bare_hex_sha256(
+                "esp_transcript_head_revision",
+                &[
+                    self.digest.as_bytes(),
+                    self.key.storage_key().as_bytes(),
+                    &self.revision.to_be_bytes(),
+                    change
+                ]
+            )
+        );
+        Ok(())
+    }
+    pub fn revoke_generation(
+        &mut self,
+        action: TranscriptLifecycleTransition,
+        id: Option<&str>,
+        at: u64,
+    ) -> Result<()> {
+        self.generation = self.generation.checked_add(1).ok_or_else(invalid)?;
+        let change =
+            bm_core::compact_runtime::json::to_vec(&(action, id, at)).map_err(|_| invalid())?;
+        self.bump(&change)
+    }
+    pub fn bulk_transition(
+        &mut self,
+        action: TranscriptLifecycleTransition,
+        at: u64,
+    ) -> Result<u64> {
+        let mut counts = [0u64; 5];
+        let mut affected = 0u64;
+        for (slot, (prior, count)) in STATES.into_iter().zip(self.states).enumerate() {
+            let next = state_slot(action.states_after(prior.0, prior.1))?;
+            counts[next] = counts[next].checked_add(count).ok_or_else(invalid)?;
+            if next != slot {
+                affected = affected.checked_add(count).ok_or_else(invalid)?;
+            }
+        }
+        if affected == 0 {
+            return Ok(0);
+        }
+        self.states = counts;
+        self.revoke_generation(action, None, at)?;
+        let mark = Some(Boundary {
+            through: self.last,
+            generation: self.generation,
+            at,
+            action,
+        });
+        match action {
+            TranscriptLifecycleTransition::DeleteRaw => {
+                self.delete = mark;
+                *self.views = [Summary::default(); 4];
+            }
+            TranscriptLifecycleTransition::Mask => {
+                self.mask = mark;
+                *self.views = [Summary::default(); 4];
+            }
+            TranscriptLifecycleTransition::Archive => {
+                self.archive = mark;
+                for slots in self.views.chunks_exact_mut(2) {
+                    slots[0] = Summary::default();
+                    slots[1].active = 0;
+                }
+            }
+            TranscriptLifecycleTransition::Restore => {
+                self.archive = mark;
+                for slots in self.views.chunks_exact_mut(2) {
+                    slots[1].active = slots[1].turns;
+                    slots[0] = slots[1];
+                }
+            }
+        }
+        Ok(affected)
+    }
+    fn apply(&self, turn: &mut TranscriptTurnRecord, seen: u64) {
+        let mut marks = [self.archive, self.mask, self.delete];
+        marks.sort_unstable_by_key(|m| m.map_or(0, |v| v.generation));
+        for mark in marks.into_iter().flatten() {
+            if turn.sequence <= mark.through && seen < mark.generation {
+                turn.apply_lifecycle_transition(mark.action, mark.at);
+            }
+        }
+    }
+    pub fn pending_delete(&self) -> u64 {
+        self.delete
+            .map_or(0, |v| v.through)
+            .saturating_sub(self.scrubbed_through)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct AppliedState {
+    generation: u64,
+    active: bool,
+    raw_available: bool,
+}
+#[derive(Serialize, Deserialize)]
+pub(super) struct TurnReceipt {
+    pub sequence: u64,
+    pub input: String,
+    pub digest: String,
+}
+
+impl MemoryRuntime {
+    pub(super) fn head_key(&self, key: &ConversationKey) -> String {
+        bare_hex_sha256(
+            "esp_transcript_head",
+            &[
+                key.memory_space_id.as_bytes(),
+                self.config.subject_id.as_bytes(),
+                key.channel_id.as_bytes(),
+                key.conversation_id.as_bytes(),
+            ],
+        )
+    }
+    pub(super) fn owner_key(&self) -> String {
+        bare_hex_sha256(
+            "esp_transcript_owner",
+            &[
+                self.config.memory_space_id.as_bytes(),
+                self.config.subject_id.as_bytes(),
+            ],
+        )
+    }
+    pub(super) fn seq_key(&self, key: &ConversationKey, sequence: u64) -> String {
+        format!("{}:{sequence:016x}", self.head_key(key))
+    }
+    fn id_key(&self, key: &ConversationKey, id: &str) -> String {
+        bare_hex_sha256(
+            "esp_transcript_turn_id",
+            &[self.head_key(key).as_bytes(), id.as_bytes()],
+        )
+    }
+    #[inline(never)]
+    pub(super) fn read_head(&self, key: &ConversationKey) -> Result<Box<Head>> {
+        if key.memory_space_id != self.config.memory_space_id {
+            return Err(Error::config_code(
+                "conversation_transcript_scope",
+                "foreign_memory_space",
+            ));
+        }
+        let head = self
+            .config
+            .store
+            .get_json_boxed::<Head>(NS_TX_CONV, &self.head_key(key))?
+            .unwrap_or_else(|| Box::new(Head::empty(key)));
+        if &head.key != key {
+            return Err(invalid());
+        }
+        Ok(head)
+    }
+    pub(super) fn receipt(&self, key: &ConversationKey, id: &str) -> Result<Option<TurnReceipt>> {
+        self.config
+            .store
+            .get_json(NS_TURN_ID, &self.id_key(key, id))
+    }
+    pub(super) fn input_digest(
+        delta: &CanonicalTurnDelta,
+        refs: &[HostOpaqueRef],
+        evidence: Option<&PostTurnLearningEvidenceV3>,
+    ) -> Result<String> {
+        let host = bm_core::compact_runtime::json::to_vec(refs).map_err(|_| invalid())?;
+        Ok(bare_hex_sha256(
+            "esp_transcript_operation",
+            &[
+                canonical_turn_learning_digest(delta)?.as_bytes(),
+                &host,
+                evidence
+                    .map_or("", |e| e.learning_evidence_digest.as_str())
+                    .as_bytes(),
+            ],
+        ))
+    }
+    pub(super) fn check_receipt(
+        &self,
+        head: &Head,
+        id: &str,
+        input: &str,
+    ) -> Result<Option<TurnReceipt>> {
+        let receipt = self.receipt(&head.key, id)?;
+        if receipt
+            .as_ref()
+            .is_some_and(|r| r.sequence == 0 || r.sequence > head.last)
+        {
+            return Err(invalid());
+        }
+        if receipt.as_ref().is_some_and(|r| r.input != input) {
+            return Err(Error::config_code(
+                "memory_write_transaction",
+                "turn_operation_inputs_conflict",
+            ));
+        }
+        Ok(receipt)
+    }
+    pub(super) fn turn_records(
+        &self,
+        key: &ConversationKey,
+        record: &TranscriptTurnRecord,
+        input: String,
+    ) -> Result<(String, Vec<CompactMutation>)> {
+        let address = self.seq_key(key, record.sequence);
+        let put = super::compact_turn_doc::put_turn_record_serialized(&address, record)?;
+        let CompactMutation::PutJson { raw_json, .. } = &put else {
+            unreachable!()
+        };
+        let digest = format!("sha256:{:x}", Sha256::digest(raw_json));
+        let seal = CompactEspStore::put_json_serialized(
+            NS_TURN_ID,
+            &self.id_key(key, &record.turn_id),
+            &TurnReceipt {
+                sequence: record.sequence,
+                input,
+                digest: digest.clone(),
+            },
+        )?;
+        Ok((digest, vec![put, seal]))
+    }
+    pub(super) fn order_key(&self, slot: usize, observed: u64, key: &ConversationKey) -> String {
+        // 00 00 terminates a component; 00 01 represents an embedded NUL.
+        // This preserves the lexical ordering of arbitrary UTF-8 identifiers.
+        format!(
+            "{}:{}:{:016x}:{}\0\0{}",
+            self.owner_key(),
+            slot,
+            !observed,
+            key.conversation_id.replace('\0', "\0\u{1}"),
+            key.channel_id.replace('\0', "\0\u{1}")
+        )
+    }
+    pub(super) fn catalog_scope(&self, channel: Option<&str>) -> String {
+        let owner = self.owner_key();
+        channel.map_or(owner.clone(), |channel| {
+            bare_hex_sha256(
+                "esp_catalog_channel",
+                &[owner.as_bytes(), channel.as_bytes()],
+            )
+        })
+    }
+    pub(super) fn save_head(
+        &self,
+        old: &Head,
+        head: &mut Head,
+        records: &mut Vec<CompactMutation>,
+    ) -> Result<()> {
+        let key = &head.key;
+        let id = self.head_key(key);
+        let changed = std::array::from_fn::<_, 4, _>(|slot| old.views[slot] != head.views[slot]);
+        for (slot, changed) in changed.into_iter().enumerate() {
+            if !changed {
+                continue;
+            }
+            head.catalog_revisions[slot] = old.catalog_revisions[slot]
+                .checked_add(1)
+                .ok_or_else(invalid)?;
+            let old_order = old.views[slot].last.map(|t| self.order_key(slot, t, key));
+            let next_order = head.views[slot].last.map(|t| self.order_key(slot, t, key));
+            if old_order != next_order {
+                if let Some(key) = old_order {
+                    records.push(CompactMutation::DeleteJson {
+                        namespace: NS_ORDER.into(),
+                        key,
+                    });
+                }
+                if let Some(key) = next_order {
+                    records.push(CompactEspStore::put_json_serialized(NS_ORDER, &key, &id)?);
+                }
+            }
+        }
+        self.stage_cursor_key(records)?;
+        if changed.iter().any(|c| *c) {
+            for scope in [
+                self.catalog_scope(None),
+                self.catalog_scope(Some(&key.channel_id)),
+            ] {
+                let mut revisions = self
+                    .config
+                    .store
+                    .get_json::<[u64; 4]>(NS_SCOPE, &scope)?
+                    .unwrap_or_default();
+                for (slot, changed) in changed.into_iter().enumerate() {
+                    if changed {
+                        revisions[slot] = revisions[slot].checked_add(1).ok_or_else(invalid)?;
+                    }
+                }
+                records.push(CompactEspStore::put_json_serialized(
+                    NS_SCOPE, &scope, &revisions,
+                )?);
+            }
+        }
+        records.push(CompactEspStore::put_json_serialized(NS_TX_CONV, &id, head)?);
+        Ok(())
+    }
+    #[inline(always)]
+    pub(super) fn read_sequence(&self, head: &Head, seq: u64) -> Result<Box<TranscriptTurnRecord>> {
+        self.read_sequence_with_limit(head, seq, usize::MAX)
+    }
+
+    pub(super) fn read_sequence_with_limit(
+        &self,
+        head: &Head,
+        seq: u64,
+        limit: usize,
+    ) -> Result<Box<TranscriptTurnRecord>> {
+        let key = &head.key;
+        let skey = self.seq_key(key, seq);
+        let mut turn = self
+            .load_stored_turn_boxed(&skey, limit)?
+            .ok_or_else(invalid)?;
+        if turn.sequence != seq || turn.key != *key || turn.subject != self.config.subject_id {
+            return Err(invalid());
+        }
+        if head.generation != 0 {
+            let seen = self
+                .config
+                .store
+                .get_json::<AppliedState>(NS_APPLIED, &skey)?
+                .map_or(0, |state| state.generation);
+            head.apply(&mut turn, seen);
+        }
+        Ok(turn)
+    }
+    pub(super) fn materialize_turn(
+        &self,
+        head: &Head,
+        turn: &TranscriptTurnRecord,
+        records: &mut Vec<CompactMutation>,
+    ) -> Result<()> {
+        let skey = self.seq_key(&head.key, turn.sequence);
+        records.push(super::compact_turn_doc::put_turn_record_serialized(
+            &skey, turn,
+        )?);
+        let state = AppliedState {
+            generation: head.generation,
+            active: turn.lifecycle_state == TranscriptLifecycleState::Active,
+            raw_available: turn.redaction_state == TranscriptRedactionState::RawAvailable,
+        };
+        records.push(CompactEspStore::put_json_serialized(
+            NS_APPLIED, &skey, &state,
+        )?);
+        if turn.lifecycle_state == TranscriptLifecycleState::RawDeleted {
+            records.push(CompactMutation::DeleteJson {
+                namespace: super::turn_transcript_ops::NS_TX_ATTR.into(),
+                key: skey,
+            });
+        }
+        Ok(())
+    }
+    /// A projection references an already committed turn. Its indexed identity
+    /// and withdrawal marks are sufficient to decide source eligibility.
+    #[inline(never)]
+    pub(super) fn continuity_source_active(&self, key: &ConversationKey, id: &str) -> Result<bool> {
+        let Some(receipt) = self.receipt(key, id)? else {
+            return Ok(false);
+        };
+        let head = self.read_head(key)?;
+        if receipt.sequence < head.visible_start() || receipt.sequence > head.last {
+            return Ok(false);
+        }
+        let state = self
+            .config
+            .store
+            .get_json::<AppliedState>(NS_APPLIED, &self.seq_key(key, receipt.sequence))?
+            .unwrap_or(AppliedState {
+                generation: 0,
+                active: true,
+                raw_available: true,
+            });
+        if !state.raw_available {
+            return Ok(false);
+        }
+        Ok(head
+            .archive
+            .filter(|mark| mark.through >= receipt.sequence && mark.generation > state.generation)
+            .map_or(state.active, |mark| {
+                mark.action == TranscriptLifecycleTransition::Restore
+            }))
+    }
+    pub(super) fn attrs_changed(&self, head: &mut Head, changes: &[u8]) -> Result<()> {
+        head.generation = head.generation.checked_add(1).ok_or_else(invalid)?;
+        head.bump(changes)
+    }
+    pub(super) fn governed_turn(
+        &self,
+        head: &Head,
+        id: &str,
+    ) -> Result<Option<Box<TranscriptTurnRecord>>> {
+        let Some(receipt) = self.receipt(&head.key, id)? else {
+            return Ok(None);
+        };
+        let turn = self.read_sequence(head, receipt.sequence)?;
+        if turn.turn_id != id {
+            return Err(invalid());
+        }
+        Ok(Some(turn))
+    }
+    pub(super) fn change_transcript_state(
+        &self,
+        key: &ConversationKey,
+        id: Option<&str>,
+        transition: TranscriptLifecycleTransition,
+        now: u64,
+    ) -> Result<(usize, Vec<String>, u64)> {
+        let old = self.read_head(key)?;
+        if old.last == 0 {
+            return Ok((0, Vec::new(), 0));
+        }
+        let mut head = old.clone();
+        let mut records = Vec::new();
+        let mut affected = Vec::new();
+        let mut affected_sequence = None;
+        let count = if let Some(id) = id {
+            let Some(receipt) = self.receipt(key, id)? else {
+                return Ok((0, Vec::new(), head.pending_delete()));
+            };
+            let mut turn = self.read_sequence(&old, receipt.sequence)?;
+            let before = (turn.lifecycle_state, turn.redaction_state);
+            turn.apply_lifecycle_transition(transition, now);
+            if before == (turn.lifecycle_state, turn.redaction_state) {
+                return Ok((0, Vec::new(), head.pending_delete()));
+            }
+            let from = state_slot(before)?;
+            let to = state_slot((turn.lifecycle_state, turn.redaction_state))?;
+            head.states[from] = head.states[from].checked_sub(1).ok_or_else(invalid)?;
+            head.states[to] = head.states[to].checked_add(1).ok_or_else(invalid)?;
+            head.revoke_generation(transition, Some(id), now)?;
+            self.materialize_turn(&head, &turn, &mut records)?;
+            affected_sequence = Some(turn.sequence);
+            // Recompute per-view extrema by streaming each authoritative record,
+            // including the staged replacement. No turn array survives a read.
+            *head.views = [Summary::default(); 4];
+            for seq in 1..=head.last {
+                if seq == turn.sequence {
+                    head.observe(&turn)
+                } else {
+                    head.observe(self.read_sequence(&old, seq)?.as_ref())
+                }
+            }
+            affected.push(id.to_owned());
+            1
+        } else {
+            let affected = head.bulk_transition(transition, now)?;
+            if affected == 0 {
+                return Ok((0, Vec::new(), head.pending_delete()));
+            }
+            if transition == TranscriptLifecycleTransition::DeleteRaw && head.pending_delete() != 0
+            {
+                records.push(CompactEspStore::put_json_serialized(
+                    "tx_reclaim",
+                    &format!("{}:{}", self.owner_key(), self.head_key(key)),
+                    key,
+                )?);
+            }
+            usize::try_from(affected).map_err(|_| invalid())?
+        };
+        if let Some(swc) = self.build_swc_withdrawal_redo(key, transition, id, now)? {
+            records.push(swc);
+        }
+        self.retract_compaction(key, affected_sequence, &mut records)?;
+        self.save_head(&old, &mut head, &mut records)?;
+        if transition == TranscriptLifecycleTransition::DeleteRaw {
+            self.config.store.commit_reclamation(records)?;
+        } else {
+            self.config
+                .store
+                .commit_records("transcript-lifecycle", records, Vec::new())?;
+        }
+        Ok((count, affected, head.pending_delete()))
+    }
+    pub(super) fn reclaim_transcript_step(&self) -> Result<bool> {
+        let _guard = self.config.store.transcript_guard()?;
+        let Some((job, key)) = self
+            .config
+            .store
+            .list_json_prefix::<ConversationKey>(
+                "tx_reclaim",
+                &format!("{}:", self.owner_key()),
+                1,
+            )?
+            .pop()
+        else {
+            return Ok(false);
+        };
+        let mut head = self.read_head(&key)?;
+        let mut records = Vec::new();
+        if head.pending_delete() != 0 {
+            let sequence = head.scrubbed_through + 1;
+            let turn = self.read_sequence(&head, sequence)?;
+            if turn.lifecycle_state != TranscriptLifecycleState::RawDeleted {
+                return Err(invalid());
+            }
+            self.materialize_turn(&head, &turn, &mut records)?;
+            head.scrubbed_through = sequence;
+            records.push(CompactEspStore::put_json_serialized(
+                NS_TX_CONV,
+                &self.head_key(&key),
+                &head,
+            )?);
+        }
+        if head.pending_delete() == 0 {
+            records.push(CompactMutation::DeleteJson {
+                namespace: "tx_reclaim".into(),
+                key: job,
+            });
+        }
+        self.config.store.commit_reclamation(records)?;
+        Ok(true)
+    }
+}

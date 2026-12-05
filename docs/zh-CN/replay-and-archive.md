@@ -29,6 +29,33 @@ let imported = runtime.import_memory_space(MemorySpaceImportRequest {
 
 request scope 必须与 runtime 当前挂载的 `(memory_space_id, mounted_subject_id)` 精确一致，archive 也必须声明相同 typed scope 与 private-material policy。三者在任何 store read、import planning 或 replacement 之前完成校验。Continuity snapshot 只作为 Soul recovery 的内部载荷，不再是 SDK 公开传输格式。
 
+同一范围导出后如果又追加了聊天原文，回导旧归档会返回 `MemorySpaceImportConflict::TranscriptTurnsOmitted`，其中包含目标范围和被省略的轮数。目标保留现有记录，可在取到包含这些回合的归档后重试。整包导出和回导分别受当前 profile 的单次字节与条目预算约束。
+
+### SQLite 流式导出与新库恢复
+
+同一主体积累了大量事件时，可将归档分片写入绝对路径。回调收到已处理的事件数，返回 `ControlFlow::Break(())` 可取消。使用新的目标文件名，成功返回时文件已完整发布。
+
+```rust
+use std::{ops::ControlFlow, path::Path};
+use bm_sdk::{MemoryArchiveScope, MemorySpaceExportRequest, MemorySpacePrivateMaterialPolicy};
+
+let scope = MemoryArchiveScope::subject(runtime.memory_space_id(), runtime.subject_id())?;
+let policy = MemorySpacePrivateMaterialPolicy::ExcludePrivate;
+let request = MemorySpaceExportRequest { scope: scope.clone(), private_material_policy: policy };
+let archive = Path::new("/data/exports/subject.bm");
+let saved = runtime.export_memory_space_stream(request, archive, |_| ControlFlow::Continue(()))?;
+let restored = runtime.restore_memory_space_stream_to_new_sqlite(
+    scope, policy, archive, Path::new("/data/restored.sqlite3"), |_| ControlFlow::Continue(()),
+)?;
+assert_eq!(saved.sha256, restored.sha256);
+```
+
+事件、治理文档和显式媒体分帧读写，每帧须满足当前 profile 的操作预算。源库在导出期间提交变更会使本次发布返回冲突，重新发起导出即可。需要视觉材料时，使用 `export_memory_space_stream_with_visual_media` 并指定私有主体范围与 `IncludePrivate`。目标目录需支持同卷硬链接及私有暂存。恢复成功后可用 `MemoryStoreHandle::open` 打开新库。
+
+要把同一文件应用到已挂载的 SQLite 范围，调用 `runtime.import_memory_space_stream(scope, policy, archive, on_progress)`。恢复在同卷私有目录中验证归档，再分批准备本次恢复的数据，最后一次事务切换读者可见的范围。读取期间目标有新提交、归档省略目标已有原文，或回调取消时，原范围保留。
+
+按会话导出时，将上一页返回的游标原样传回同一操作，沿用相同的会话、权限、视图和页大小。首次请求后的追加留到下一次导出；撤源会使旧游标失效，此时应重新开始。
+
 ## Replay Inspection
 
 ```rust
@@ -123,7 +150,7 @@ target_runtime.import_memory_space(MemorySpaceImportRequest {
 
 source 与 target runtime 必须暴露完全相同的 `MemoryArchiveScope`。request scope、archive root scope 与 private-material policy 会在 replacement 前精确校验。Import 会在任何 backend mutation 之前重算 canonical archive root，并且只原子替换该 scope。
 
-`ExcludePrivate` 会按受治理 owner closure 成组排除 private material。policy 不一致、dependency closure 不完整、root 不一致或 scope 不一致时，都会在任何写入前 fail closed。Opaque archive 不公开 payload；调用方通过 `GovernedScopeArchiveRootV1` 读取 schema、精确 scope、policy、JSON/event count 与 byte count，以及 canonical `closure_sha256`。
+`ExcludePrivate` 会按受治理 owner closure 成组排除 private material。policy 不一致、dependency closure 不完整、root 不一致或 scope 不一致时，都会在任何写入前 fail closed。Opaque archive 不公开 payload；调用方通过 `GovernedScopeArchiveRootV2` 读取 schema、精确 scope、policy、JSON/event count 与 byte count，以及 canonical `closure_sha256`。
 
 Runtime Skill record 及其 scope manifest 是受保护的本地 procedural owner。无论请求哪一种 private-material policy，公开 memory-space archive 都不携带其 raw record 或权威 event。Import 必须精确保留 Store 内已有的本地 Runtime Skill owner，不能把 Runtime Skill 克隆到其他 Store 或 subject；受控 full-snapshot recovery 仍由独立的 owner-only 机制负责。0.8.0 同时排除内部 procedural source/job 审计事件：import 保留目标已有的受保护审计，并原子记录本地产生的来源变化，不移植源 Store 的审计权威。
 

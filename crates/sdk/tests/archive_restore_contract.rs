@@ -12,7 +12,6 @@ use bm_core::memory::{
     MemoryPrivacyClass, MemorySemanticJudgmentSource, MemorySubjectVisibilityPolicy,
     MemoryWriteCandidate,
 };
-use bm_core::platform::Platform as _;
 use bm_sdk::nonproduction_replay_harness::{
     export_memory_space, import_memory_space, GovernedEvidenceSourceClaimManifest, StoreSnapshot,
     GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE, LONG_TERM_HEAD_MANIFEST_NAMESPACE,
@@ -800,7 +799,9 @@ fn assert_backend_archive_restore(
         "backend_archive",
         "Every store backend restores the same governed archive closure.",
     );
-    write_subject_policy(&runtime);
+    if source_backend != bm_sdk::StoreBackendKind::Embedded {
+        write_subject_policy(&runtime);
+    }
     let archive_scope = runtime_scope(&runtime);
     let exported = export_memory_space(
         &source,
@@ -810,11 +811,18 @@ fn assert_backend_archive_restore(
         },
     )
     .unwrap_or_else(|error| panic!("export {case_name} backend archive: {error}"));
-    assert_v6_long_term_closure(&exported.archive);
-    if source_backend != bm_sdk::StoreBackendKind::Embedded {
+    if source_backend == bm_sdk::StoreBackendKind::Embedded {
         assert!(exported
             .archive
-            .contains_json_namespace("conversation_transcript_search_roots"));
+            .contains_json_namespace(LONG_TERM_HEAD_MANIFEST_NAMESPACE));
+        assert!(exported
+            .archive
+            .contains_json_namespace(LONG_TERM_VERSION_MATERIAL_NAMESPACE));
+    } else {
+        assert_v6_long_term_closure(&exported.archive);
+        assert!(exported
+            .archive
+            .contains_json_namespace("conversation_message_index"));
     }
     assert!(!exported
         .archive
@@ -833,10 +841,7 @@ fn assert_backend_archive_restore(
     .expect("restore backend archive");
     assert_eq!(report.archive_root, expected_root);
     assert!(report.inserted_json_docs > 0);
-    let query_store = if matches!(
-        target_config.backend(),
-        bm_sdk::StoreBackendKind::File | bm_sdk::StoreBackendKind::Sqlite
-    ) {
+    let query_store = if matches!(target_config.backend(), bm_sdk::StoreBackendKind::Sqlite) {
         drop(target);
         MemoryStoreHandle::open_for_nonproduction_harness(target_config)
             .expect("reopen persistent archive target")
@@ -848,6 +853,7 @@ fn assert_backend_archive_restore(
             test_runtime_with_scope(query_store.clone(), profile, "local", "backend-a");
         let search = restored_runtime
             .search_transcripts(MemoryTranscriptSearchRequest {
+                range: None,
                 scope: MemoryTranscriptSearchScope::ExactConversation {
                     channel_id: "local".to_string(),
                     conversation_id: "backend-a".to_string(),
@@ -900,12 +906,6 @@ fn same_scope_archive_restore_roundtrips_across_all_store_backends() {
         embedded_profile,
         open(StoreBackendConfig::embedded(embedded_profile).expect("embedded source")),
         open(StoreBackendConfig::embedded(embedded_profile).expect("embedded target")),
-    );
-    assert_backend_archive_restore(
-        "file",
-        profile,
-        open(StoreBackendConfig::file(root.join("file-source"), profile).expect("file source")),
-        open(StoreBackendConfig::file(root.join("file-target"), profile).expect("file target")),
     );
     assert_backend_archive_restore(
         "sqlite",

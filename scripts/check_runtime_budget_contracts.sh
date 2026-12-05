@@ -200,13 +200,15 @@ if rg -n 'Projection Budget|投影预算' apps/console/src crates/entry/src; the
   fail "UI/API must not call last_projection_chars a projection budget"
 fi
 
-if ! rg -n 'projection_source_budget' crates/sdk/src/runtime.rs >/dev/null; then
+if ! rg -n 'projection_source_budget' crates/sdk/src/runtime/projection_audit_helpers.rs >/dev/null; then
   fail "SDK projection source assembly must consume projection_source_budget"
 fi
 
-if ! rg -n 'projection_render_budget|projection_render_chars_for_request' crates/sdk/src/runtime.rs crates/llm-gateway/src >/dev/null; then
-  fail "projection render must consume projection_render_budget"
-fi
+for owner in crates/sdk/src/runtime/projection_execution_ops.rs crates/llm-gateway/src; do
+  if ! rg -n 'projection_render_budget|projection_render_chars_for_request' "$owner" >/dev/null; then
+    fail "projection render must consume projection_render_budget in $owner"
+  fi
+done
 
 for file in crates/core/src/budget.rs crates/sdk/src/lib.rs; do
   if ! rg -n 'GraphExpansionRuntimeBudget' "$file" >/dev/null; then
@@ -217,11 +219,11 @@ for file in crates/core/src/budget.rs crates/sdk/src/lib.rs; do
   fi
 done
 
-if ! rg -n 'graph_expansion_budget' crates/core/src/budget.rs crates/sdk/src/runtime.rs >/dev/null; then
+if ! rg -n 'graph_expansion_budget' crates/sdk/src/runtime/recall_execution_ops.rs >/dev/null; then
   fail "W4 graph expansion must consume RuntimeBudgetReport.graph_expansion_budget"
 fi
 
-for file in crates/core/src/budget.rs crates/sdk/src/runtime.rs; do
+for file in crates/core/src/budget.rs crates/sdk/src/runtime/formatting_helpers.rs; do
   if ! rg -n 'transcript_governance_budget' "$file" >/dev/null; then
     fail "SDK transcript replay/lifecycle/repair must consume transcript_governance_budget"
   fi
@@ -231,7 +233,7 @@ if rg -n 'profile.*transcript_page|transcript_page_size|host_refs_per_turn|max_a
   fail "StorePlatform must not own transcript governance profile budgets"
 fi
 
-if ! rg -n 'profiles_have_distinct_budget_reports' crates/core/src/budget.rs >/dev/null; then
+if ! rg -n 'profiles_have_distinct_budget_reports' crates/core/src/budget/tests.rs >/dev/null; then
   fail "runtime budget tests must cover profile-specific compiled reports"
 fi
 
@@ -239,11 +241,11 @@ if ! rg -n 'transcript_governance_budget_is_profile_owned_and_runtime_enforced' 
   fail "runtime budget tests must cover transcript governance budget ownership"
 fi
 
-if ! rg -n 'provider_limit_only_caps_render_budget' crates/core/src/budget.rs >/dev/null; then
+if ! rg -n 'provider_limit_only_caps_render_budget' crates/core/src/budget/tests.rs >/dev/null; then
   fail "runtime budget tests must cover W4 graph expansion budget ownership"
 fi
 
-if ! rg -n 'evidence_document_exact_read_closes_one_admitted_transaction' crates/core/src/budget.rs >/dev/null; then
+if ! rg -n 'evidence_document_exact_read_closes_one_admitted_transaction' crates/core/src/budget/tests.rs >/dev/null; then
   fail "runtime budget tests must keep evidence transaction admission and exact snapshot read aligned"
 fi
 
@@ -286,11 +288,11 @@ if ! rg -n 'NonproductionRuntimeBudgetLimits|compile_nonproduction_runtime_budge
   fail "nonproduction controls must use typed semantic limits and two-stage store preparation"
 fi
 
-cargo test -p bm-core --features nonproduction-replay-harness budget::tests
+cargo test -p bm-core --features nonproduction-replay-harness --lib budget::tests
 cargo test -p bm-sdk --features nonproduction-replay-harness --lib runtime_budget_admission_tests
 cargo test -p bm-sdk --features nonproduction-replay-harness --test runtime_budget_contract
-cargo test -p bm-sdk --features nonproduction-replay-harness --test memory_write_transaction_contract
+cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store --test memory_write_transaction_contract
 cargo test -p bm-store-contract-tests --features embedded-store,sqlite-store \
-  --test runtime_store_budget_contract
+  --test runtime_store_budget_contract --test in_memory_allocation_contract
 
 echo "check_runtime_budget_contracts: ok"

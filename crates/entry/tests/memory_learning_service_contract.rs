@@ -432,13 +432,9 @@ fn reopened_service_discovers_durable_capacity_without_an_old_job_report() {
             .unwrap()
             .as_nanos()
     ));
-    for backend in ["file", "sqlite"] {
+    {
         let profile = ProfileId::native_dev_full().unwrap();
-        let config = if backend == "file" {
-            StoreBackendConfig::file(root.join("file"), profile).unwrap()
-        } else {
-            StoreBackendConfig::sqlite(root.join("source.db"), profile).unwrap()
-        };
+        let config = StoreBackendConfig::sqlite(root.join("source.db"), profile).unwrap();
         let tools = AgentToolRegistrySnapshot::compact(
             "recovery-tools",
             "host",

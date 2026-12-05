@@ -1,17 +1,22 @@
 mod support;
 
+#[cfg(feature = "sqlite-store")]
+use bm_sdk::nonproduction_replay_harness::StoreBackendConfig;
 use bm_sdk::nonproduction_replay_harness::{
-    EmbeddedStoreEngine, FileStoreEngine, InMemoryStoreEngine, StoreBackendConfig,
-    StoreCapacityBudget, StoreEngine, StoreEngineMutation, StoreTransactionRequest,
+    EmbeddedStoreEngine, InMemoryStoreEngine, StoreCapacityBudget, StoreEngine,
+    StoreEngineMutation, StoreTransactionRequest,
 };
 use serde_json::json;
+#[cfg(feature = "sqlite-store")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const NAMESPACE: &str = "session";
 #[cfg(feature = "sqlite-store")]
 const KEY: &str = "p8-immutable-open-pin";
+#[cfg(feature = "sqlite-store")]
 static TEMP_PATH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(feature = "sqlite-store")]
 fn unique_temp_suffix() -> String {
     format!(
         "{}-{}-{}",
@@ -28,13 +33,6 @@ fn unique_temp_suffix() -> String {
 fn temp_sqlite_path() -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
         "beetle-memory-p8-immutable-open-pin-{}.sqlite3",
-        unique_temp_suffix()
-    ))
-}
-
-fn temp_file_root() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "beetle-memory-p8-immutable-capacity-{}",
         unique_temp_suffix()
     ))
 }
@@ -359,29 +357,12 @@ fn immutable_session_open_pins_generation_before_first_known_key_read_embedded()
 }
 
 #[test]
-fn immutable_session_open_pins_generation_before_first_known_key_read_file() {
-    let file_root = temp_file_root();
-    let config = StoreBackendConfig::file(&file_root, support::native_persistent_profile())
-        .expect("file config");
-    let (engine, _, _) = FileStoreEngine::open_with_capacity(&config, StoreCapacityBudget::full())
-        .expect("file engine");
-    assert_open_pins_generation_before_writer(&engine, "p8-immutable-open-pin-file");
-}
-
-#[test]
 fn immutable_session_root_and_owner_reads_never_mix_generations_on_guard_backends() {
     let in_memory = InMemoryStoreEngine::new(StoreCapacityBudget::full());
     assert_root_and_owner_never_mix_generations(&in_memory, &in_memory, "in-memory");
 
     let embedded = EmbeddedStoreEngine::new(StoreCapacityBudget::full());
     assert_root_and_owner_never_mix_generations(&embedded, &embedded, "embedded");
-
-    let file_root = temp_file_root();
-    let config = StoreBackendConfig::file(&file_root, support::native_persistent_profile())
-        .expect("file config");
-    let (file, _, _) = FileStoreEngine::open_with_capacity(&config, StoreCapacityBudget::full())
-        .expect("file engine");
-    assert_root_and_owner_never_mix_generations(&file, &file, "file");
 }
 
 #[test]
@@ -392,16 +373,6 @@ fn immutable_session_known_key_absence_order_budget_and_receipt_match_guard_back
     let embedded = EmbeddedStoreEngine::new(StoreCapacityBudget::full());
     assert_eq!(
         assert_known_key_budget_and_receipt(&embedded, "shared"),
-        expected
-    );
-
-    let file_root = temp_file_root();
-    let config = StoreBackendConfig::file(&file_root, support::native_persistent_profile())
-        .expect("file config");
-    let (file, _, _) = FileStoreEngine::open_with_capacity(&config, StoreCapacityBudget::full())
-        .expect("file engine");
-    assert_eq!(
-        assert_known_key_budget_and_receipt(&file, "shared"),
         expected
     );
 }
@@ -448,13 +419,6 @@ fn immutable_session_request_capacity_cannot_exceed_any_engine_capacity() {
     assert!(embedded
         .open_immutable_read_session(oversized_request)
         .is_err());
-
-    let file_root = temp_file_root();
-    let file_config = StoreBackendConfig::file(&file_root, support::native_persistent_profile())
-        .expect("file config");
-    let (file, _, _) =
-        FileStoreEngine::open_with_capacity(&file_config, engine_capacity).expect("file engine");
-    assert!(file.open_immutable_read_session(oversized_request).is_err());
 
     #[cfg(feature = "sqlite-store")]
     {

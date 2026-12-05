@@ -436,11 +436,6 @@ fn backend_config(backend: &str, role: &str, root: &Path) -> StoreBackendConfig 
         "embedded" => {
             StoreBackendConfig::embedded(ProfileId::EspEmbeddedSdk).expect("embedded config")
         }
-        "file" => StoreBackendConfig::file(
-            root.join(format!("{backend}-{role}")),
-            support::native_persistent_profile(),
-        )
-        .expect("file config"),
         "sqlite" => StoreBackendConfig::sqlite(
             root.join(format!("{backend}-{role}.sqlite3")),
             support::native_persistent_profile(),
@@ -831,7 +826,7 @@ fn scoped_archive_restore_is_exact_and_atomic_across_all_backends() {
         ArchiveScenario::ProtectedSoul,
     ] {
         let scenario_root = root.join(format!("{scenario:?}"));
-        for backend in ["in_memory", "embedded", "file"] {
+        for backend in ["in_memory", "embedded"] {
             assert_backend_scoped_archive_restore(backend, &scenario_root, scenario);
         }
         #[cfg(feature = "sqlite-store")]

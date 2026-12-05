@@ -92,6 +92,7 @@ impl MemoryMutationOperationIdentity {
 #[serde(tag = "plane", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MemoryMutationOperationKind {
     Write,
+    ConversationCompaction,
     LongTermControl { operation: LongTermControlOperation },
     SoulEvidence,
     SoulProvision,
@@ -113,6 +114,7 @@ impl MemoryMutationOperationKind {
     fn canonical_key(self) -> String {
         match self {
             Self::Write => "write".to_string(),
+            Self::ConversationCompaction => "conversation_compaction".to_string(),
             Self::LongTermControl { operation } => {
                 format!("long_term_control:{}", operation.as_str())
             }

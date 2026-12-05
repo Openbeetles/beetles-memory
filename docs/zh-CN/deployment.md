@@ -129,7 +129,7 @@ HTTP adapter 在 ingress 固定一份 fresh runtime budget report，并让 heade
 
 ## macOS Desktop App
 
-macOS 独立桌面形态由 Tauri App 承载。它不是打开外部 HTTP console 的空壳；App 进程内直接打开 `EntryRuntime`、file store 和本地 lifecycle，并通过 Tauri command 调用同一套 console facade。用户不需要先启动 `bm-http-console`。
+macOS 独立桌面形态由 Tauri App 承载。它不是打开外部 HTTP console 的空壳；App 进程内直接打开 `EntryRuntime`、SQLite 数据库和本地 lifecycle，并通过 Tauri command 调用同一套 console facade。用户不需要先启动 `bm-http-console`。
 
 开发态启动：
 
@@ -154,7 +154,7 @@ Tauri 开发态会自动启动共享 `apps/console` 前端；生产打包会先�
 ```bash
 cargo run --locked -p bm-http --features server-std,http-console-bin,profile-server-linux-memory-gateway --bin bm-http-console -- \
   --addr 127.0.0.1:8718 \
-  --store-path /var/lib/beetle-memory/http-console-store \
+  --store-path /var/lib/beetle-memory/http-console.sqlite3 \
   --connection-read-deadline-ms 5000 \
   --write-timeout-ms 5000
 ```
@@ -167,7 +167,7 @@ Linux device 改用 `profile-linux-device-standalone-memory`；macOS 本地 HTTP
 BM_AGENT_SKILL_DIRS=/path/to/project/.agents/skills:/path/to/user/skills \
   cargo run --locked -p bm-http --features server-std,http-console-bin,profile-server-linux-memory-gateway --bin bm-http-console -- \
   --addr 127.0.0.1:8718 \
-  --store-path /var/lib/beetle-memory/http-console-store \
+  --store-path /var/lib/beetle-memory/http-console.sqlite3 \
   --connection-read-deadline-ms 5000 \
   --write-timeout-ms 5000
 ```
@@ -329,6 +329,6 @@ Message 示例：
 4. 通过 `EntryTransportConfig` 配置 transport visibility。
 5. 在构造 `EntryTransportContext` 前，从真实 transport 边界派生 `EntryAuthDecision`；禁止把调用方可控布尔值或 loopback header 当成信任证据。
 6. 每个 Adapter V2 durable `Write`、`LongTermMutate` 与 `LongTermPolicy` 都提供稳定、非敏感的 idempotency key；其它 mutation 以 capability 声明的 non-durable 或 domain-owned 合同为准。
-7. file/sqlite store 持久化到 runtime 进程拥有的路径。
+7. 将 SQLite 数据库持久化到 runtime 进程拥有的绝对文件路径。
 8. 暴露协议前运行 `memory capabilities` 或 platform capability snapshot。
 9. 增加部署 smoke test：通过选定 entry surface 写入、召回并检查 capabilities。

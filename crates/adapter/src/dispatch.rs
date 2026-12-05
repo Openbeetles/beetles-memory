@@ -326,6 +326,50 @@ fn dispatch_adapter_command_with_services_in_lease(
         AdapterCommand::TranscriptAttrWrite(request) => AdapterSdkReport::TranscriptAttrWrite(
             Box::new(runtime.record_transcript_attrs(request)?),
         ),
+        AdapterCommand::ListConversations(args) => {
+            AdapterSdkReport::ListConversations(Box::new(args.execute(runtime)?))
+        }
+        AdapterCommand::QueryTranscriptTimeline(args) => {
+            AdapterSdkReport::QueryTranscriptTimeline(Box::new(args.execute(runtime)?))
+        }
+        AdapterCommand::SearchTranscripts(args) => {
+            AdapterSdkReport::SearchTranscripts(Box::new(args.execute(runtime)?))
+        }
+        AdapterCommand::CompactConversation(args) => {
+            let id = mutation_operation_id
+                .as_deref()
+                .expect("V2 durable operation was admitted");
+            let request = args.into_request(runtime, id)?;
+            let result = match runtime.compact_conversation(request) {
+                Ok(report) => report,
+                Err(error)
+                    if error.class() == Some(ErrorClass::Conflict)
+                        && matches!(
+                            error.stage(),
+                            "memory_mutation_receipt_replay" | "memory_mutation_operation_conflict"
+                        ) =>
+                {
+                    return Ok(AdapterResponse::Rejected {
+                        request_id,
+                        audit_id,
+                        error_key: AdapterErrorKey::MutationOperationConflict,
+                        reason: "mutation operation already identifies a different intent".into(),
+                    });
+                }
+                Err(error) => return Err(error),
+            };
+            let receipt = AdapterMutationReceiptV1::from_operation_id(id, &result.receipt);
+            if result.replayed {
+                return Ok(AdapterResponse::Replayed {
+                    request_id,
+                    audit_id,
+                    mutation_operation_id: id.into(),
+                    receipt,
+                });
+            }
+            committed_receipt = Some(receipt);
+            AdapterSdkReport::CompactConversation(Box::new(result))
+        }
         AdapterCommand::Capabilities => AdapterSdkReport::Capabilities(Box::new(
             AdapterCapabilityReportV2::for_runtime(runtime),
         )),

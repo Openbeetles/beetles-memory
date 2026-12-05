@@ -64,6 +64,38 @@ fn probe_payload_has_no_source_and_firmware_registration_attests_it() {
 }
 
 #[test]
+fn firmware_volatile_admission_requires_heap_but_accepts_a_missing_flash_device() {
+    let profile = ProfileId::EspEmbeddedSdk;
+    let open = |observation| {
+        RuntimeBudgetAuthority::with_firmware_probe(
+            profile,
+            StaticPlatformManifest::for_profile(profile, RuntimeStoreMedium::VolatileMemory),
+            None,
+            Arc::new(FirmwareProbe { observation }),
+            10,
+        )
+    };
+    let mut observation = valid_firmware_observation();
+    observation.storage_total_bytes = None;
+    observation.storage_available_bytes = None;
+    assert!(firmware_authority(observation.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("esp_storage_facts_incomplete"));
+    let report = open(observation.clone()).unwrap().current_report(10);
+    assert_eq!(
+        report.volatile_memory_headroom.unwrap().additional_bytes,
+        4 * 1024 * 1024
+    );
+    assert!(report.embedded_write_headroom.is_none());
+    observation.storage_total_bytes = Some(32 * 1024 * 1024);
+    assert!(open(observation)
+        .unwrap_err()
+        .to_string()
+        .contains("esp_storage_facts_incomplete"));
+}
+
+#[test]
 fn valid_esp_available_snapshot_is_accepted() {
     let authority = firmware_authority(valid_firmware_observation()).unwrap();
     let snapshot = authority.current_snapshot(10);

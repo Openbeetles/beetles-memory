@@ -81,23 +81,10 @@ impl MemoryRuntime {
                     } => (read_view, runtime_skill_materializer),
                 };
                 let read_view = Arc::new(read_view);
-                let fallback: Arc<dyn SessionStore> = read_view.clone();
-                let transcript_store: Arc<dyn ConversationTranscriptStore> = read_view.clone();
-                let session_store: Arc<dyn SessionStore> = match self
-                    .active_transcript_key(transcript_store.as_ref())
-                {
-                    Ok(key) => Arc::new(TranscriptBackedSessionStore {
-                        fallback,
-                        transcript_store,
-                        key,
-                        mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
-                        view: TranscriptReplayView::ModelContext,
-                    }),
-                    Err(error) => Arc::new(TranscriptKeyUnavailableSessionStore {
-                        fallback,
-                        reason: error.to_string(),
-                    }),
-                };
+                let session_store = self.transcript_backed_session_store(
+                    read_view.clone(),
+                    TranscriptReplayView::ModelContext,
+                );
                 let long_term_recall_closure = self.build_materialized_long_term_recall_states(
                     read_view.as_ref(),
                     request.temporal_operation,

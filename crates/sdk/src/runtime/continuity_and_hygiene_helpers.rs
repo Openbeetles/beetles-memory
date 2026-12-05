@@ -647,29 +647,6 @@ pub(super) fn transcript_record_matches_search_lifecycle(
     }
 }
 
-pub(super) fn transcript_message_is_visible(
-    transcript_store: &dyn ConversationTranscriptStore,
-    record: &TranscriptTurnRecord,
-    message_id: &str,
-    view: TranscriptReplayView,
-) -> Result<bool> {
-    let slice = redacted_transcript_candidate_slice(
-        transcript_store,
-        &record.key,
-        &record.subject,
-        std::slice::from_ref(record),
-        view,
-    )?;
-    Ok(slice.turns.first().is_some_and(|turn| {
-        turn.input_messages
-            .iter()
-            .chain(turn.assistant_messages.iter().map(|entry| &entry.message))
-            .any(|message| {
-                message.message_id == message_id && !message.redacted && message.content.is_some()
-            })
-    }))
-}
-
 pub(super) fn validate_transcript_attr_write_request(
     transcript_store: &dyn ConversationTranscriptStore,
     key: &ConversationKey,
@@ -962,221 +939,39 @@ pub(super) fn transcript_redaction_reasons(
     reasons
 }
 
-pub(super) struct TranscriptBackedSessionStore {
-    pub(super) fallback: Arc<dyn SessionStore>,
-    pub(super) transcript_store: Arc<dyn ConversationTranscriptStore>,
-    pub(super) key: ConversationKey,
-    pub(super) mounted_subject_id: String,
-    pub(super) view: TranscriptReplayView,
-}
-
-impl TranscriptBackedSessionStore {
-    pub(super) fn load_transcript_messages(
-        &self,
-        limit: usize,
-    ) -> Result<Option<Vec<SessionMessage>>> {
-        if limit == 0 {
-            return Ok(Some(Vec::new()));
-        }
-        let slice = self.transcript_store.redacted_replay(
-            &self.key,
-            &self.mounted_subject_id,
-            limit,
-            self.view,
-        )?;
-        if slice.audit.source_turns == 0 {
-            return Ok(None);
-        }
-        let mut messages = redacted_transcript_slice_to_session_messages(&slice);
-        if messages.len() > limit {
-            let keep_from = messages.len().saturating_sub(limit);
-            messages = messages.split_off(keep_from);
-        }
-        Ok(Some(messages))
-    }
-
-    pub(super) fn load_transcript_records(
-        &self,
-        limit: usize,
-    ) -> Result<Option<Vec<SessionMessageRecord>>> {
-        if limit == 0 {
-            return Ok(Some(Vec::new()));
-        }
-        let slice = self.transcript_store.redacted_replay(
-            &self.key,
-            &self.mounted_subject_id,
-            limit,
-            self.view,
-        )?;
-        if slice.audit.source_turns == 0 {
-            return Ok(None);
-        }
-        let mut records = redacted_transcript_slice_to_session_records(&slice, &self.key);
-        if records.len() > limit {
-            let keep_from = records.len().saturating_sub(limit);
-            records = records.split_off(keep_from);
-        }
-        Ok(Some(records))
-    }
-}
-
-pub(super) struct TranscriptKeyUnavailableSessionStore {
-    pub(super) fallback: Arc<dyn SessionStore>,
-    pub(super) reason: String,
-}
-
-impl TranscriptKeyUnavailableSessionStore {
-    pub(super) fn unavailable<T>(&self) -> Result<T> {
-        Err(Error::config(
-            "conversation_transcript_key_unavailable",
-            self.reason.clone(),
-        ))
-    }
-}
-
-impl SessionStore for TranscriptKeyUnavailableSessionStore {
-    fn append(&self, chat_id: &str, role: &str, content: &str) -> Result<()> {
-        self.fallback.append(chat_id, role, content)
-    }
-
-    fn append_batch(&self, chat_id: &str, messages: &[SessionMessage]) -> Result<()> {
-        self.fallback.append_batch(chat_id, messages)
-    }
-
-    fn load_recent(&self, _chat_id: &str, _n: usize) -> Result<Vec<SessionMessage>> {
-        self.unavailable()
-    }
-
-    fn load_recent_records(&self, _chat_id: &str, _n: usize) -> Result<Vec<SessionMessageRecord>> {
-        self.unavailable()
-    }
-
-    fn message_count(&self, _chat_id: &str) -> Result<usize> {
-        self.unavailable()
-    }
-
-    fn clear(&self, chat_id: &str) -> Result<()> {
-        self.fallback.clear(chat_id)
-    }
-
-    fn list_chat_ids(&self) -> Result<Vec<String>> {
-        self.unavailable()
-    }
-
-    fn delete(&self, chat_id: &str) -> Result<()> {
-        self.fallback.delete(chat_id)
-    }
-}
-
-impl SessionStore for TranscriptBackedSessionStore {
-    fn append(&self, chat_id: &str, role: &str, content: &str) -> Result<()> {
-        self.fallback.append(chat_id, role, content)
-    }
-
-    fn append_batch(&self, chat_id: &str, messages: &[SessionMessage]) -> Result<()> {
-        self.fallback.append_batch(chat_id, messages)
-    }
-
-    fn load_recent(&self, chat_id: &str, n: usize) -> Result<Vec<SessionMessage>> {
-        match self.load_transcript_messages(n)? {
-            Some(messages) => Ok(messages),
-            None => self.fallback.load_recent(chat_id, n),
-        }
-    }
-
-    fn load_recent_records(&self, chat_id: &str, n: usize) -> Result<Vec<SessionMessageRecord>> {
-        match self.load_transcript_records(n)? {
-            Some(records) => Ok(records),
-            None => self.fallback.load_recent_records(chat_id, n),
-        }
-    }
-
-    fn message_count(&self, chat_id: &str) -> Result<usize> {
-        match self.load_transcript_messages(usize::MAX)? {
-            Some(messages) => Ok(messages.len()),
-            None => self.fallback.message_count(chat_id),
-        }
-    }
-
-    fn clear(&self, chat_id: &str) -> Result<()> {
-        self.fallback.clear(chat_id)
-    }
-
-    fn list_chat_ids(&self) -> Result<Vec<String>> {
-        self.fallback.list_chat_ids()
-    }
-
-    fn delete(&self, chat_id: &str) -> Result<()> {
-        self.fallback.delete(chat_id)
-    }
-}
-
-pub(super) fn redacted_transcript_slice_to_session_messages(
-    slice: &bm_core::memory::RedactedTranscriptSlice,
-) -> Vec<SessionMessage> {
-    let mut messages = Vec::new();
-    for turn in &slice.turns {
-        for message in &turn.input_messages {
-            if let Some(content) = message.content.as_deref() {
-                messages.push(session_message_from_transcript_message(message, content));
-            }
-        }
-        for entry in &turn.assistant_messages {
-            let message = &entry.message;
-            if let Some(content) = message.content.as_deref() {
-                messages.push(session_message_from_transcript_message(message, content));
-            }
-        }
-    }
-    messages
-}
+pub(super) use crate::store_internal::transcript_window::{
+    redacted_transcript_slice_to_session_messages, session_message_from_transcript_message,
+};
 
 pub(super) fn redacted_transcript_slice_to_session_records(
     slice: &bm_core::memory::RedactedTranscriptSlice,
     key: &ConversationKey,
 ) -> Vec<SessionMessageRecord> {
-    let mut records = Vec::new();
-    for turn in &slice.turns {
-        for message in &turn.input_messages {
-            if let Some(content) = message.content.as_deref() {
-                records.push(session_record_from_transcript_message(
-                    key,
-                    &turn.turn_id,
-                    &turn.subject,
-                    message,
-                    content,
-                ));
-            }
-        }
-        for entry in &turn.assistant_messages {
-            let message = &entry.message;
-            if let Some(content) = message.content.as_deref() {
-                records.push(session_record_from_transcript_message(
-                    key,
-                    &turn.turn_id,
-                    &turn.subject,
-                    message,
-                    content,
-                ));
-            }
-        }
-    }
-    records
+    slice
+        .turns
+        .iter()
+        .flat_map(|turn| session_records_for_turn(key, turn))
+        .collect()
 }
 
-pub(super) fn session_message_from_transcript_message(
-    message: &bm_core::memory::RedactedTranscriptMessage,
-    content: &str,
-) -> SessionMessage {
-    SessionMessage::new(
-        message.message_id.clone(),
-        message.role.clone(),
-        content.to_string(),
-        message.observed_at,
-        message.observed_at,
-        message.actor.speaker_id.clone(),
-        message.actor.speaker_kind.clone(),
-    )
+pub(super) fn session_records_for_turn<'a>(
+    key: &'a ConversationKey,
+    turn: &'a bm_core::memory::RedactedTranscriptTurn,
+) -> impl Iterator<Item = SessionMessageRecord> + 'a {
+    turn.input_messages
+        .iter()
+        .chain(turn.assistant_messages.iter().map(|entry| &entry.message))
+        .filter_map(move |message| {
+            message.content.as_deref().map(|content| {
+                session_record_from_transcript_message(
+                    key,
+                    &turn.turn_id,
+                    &turn.subject,
+                    message,
+                    content,
+                )
+            })
+        })
 }
 
 pub(super) fn session_record_from_transcript_message(

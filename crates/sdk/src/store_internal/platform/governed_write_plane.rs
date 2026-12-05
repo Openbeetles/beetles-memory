@@ -49,7 +49,7 @@ pub(super) fn validate_recall_index_mutation_closure(
         CONVERSATION_RECALL_MANIFEST_NAMESPACE,
         CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE,
         CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE,
-        ARCHIVE_RECALL_MANIFEST_NAMESPACE,
+        ARCHIVE_RECALL_ADDRESS_NAMESPACE,
         CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
         ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE,
         TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,
@@ -118,9 +118,9 @@ pub(super) fn validate_recall_index_mutation_closure(
                         }
                         index.entries
                     }
-                    ARCHIVE_RECALL_MANIFEST_NAMESPACE => {
+                    ARCHIVE_RECALL_ADDRESS_NAMESPACE => {
                         let index =
-                            decode_typed_recall_index::<ArchiveRecallManifest>(key, value.clone())?;
+                            decode_typed_recall_index::<ArchiveRecallAddress>(key, value.clone())?;
                         if index.memory_space_id != batch.scope.memory_space_id
                             || index.mounted_subject_id != batch.scope.subject_id
                         {
@@ -253,7 +253,7 @@ pub(super) fn validate_recall_index_mutation_closure(
                     continue;
                 };
                 let digest = RecallIndexAddress::blob(namespace, key, 1, 0, value)?.content_sha256;
-                let expected_root = expected_blob_owner_recall_root(batch, namespace)?;
+                let expected_root = expected_blob_owner_recall_root(batch, namespace, key)?;
                 (
                     RecallIndexAddressKind::Blob,
                     namespace.as_str(),
@@ -269,7 +269,7 @@ pub(super) fn validate_recall_index_mutation_closure(
                 let Some(expected_index) = recall_index_namespace_for_blob_owner(namespace) else {
                     continue;
                 };
-                let expected_root = expected_blob_owner_recall_root(batch, namespace)?;
+                let expected_root = expected_blob_owner_recall_root(batch, namespace, key)?;
                 let previous_root = expected_root.clone();
                 (
                     RecallIndexAddressKind::Blob,
@@ -533,24 +533,24 @@ pub(super) fn expected_json_owner_recall_roots(
                         Error::config("recall_index_mutation_closure", error.to_string())
                     })?;
                 Ok((
-                    ArchiveRecallManifest::build(
-                        1,
+                    ArchiveRecallAddress::key(
                         &alias.memory_space_id,
                         &alias.mounted_subject_id,
-                        std::iter::empty(),
-                    )?
-                    .physical_key,
+                        RecallIndexAddressKind::Json,
+                        namespace,
+                        key,
+                    )?,
                     true,
                 ))
             }
             "session" | "session_summary" | "active_work" | "turn_ledger" => Ok((
-                ArchiveRecallManifest::build(
-                    1,
+                ArchiveRecallAddress::key(
                     &batch.scope.memory_space_id,
                     &batch.scope.subject_id,
-                    std::iter::empty(),
-                )?
-                .physical_key,
+                    RecallIndexAddressKind::Json,
+                    namespace,
+                    key,
+                )?,
                 true,
             )),
             "continuity_capsule" => {
@@ -632,15 +632,16 @@ pub(super) fn expected_json_owner_recall_roots(
 pub(super) fn expected_blob_owner_recall_root(
     batch: &StoreMutationBatch,
     namespace: &str,
+    key: &str,
 ) -> Result<String> {
     match namespace {
-        "daily" | "memory" => Ok(ArchiveRecallManifest::build(
-            1,
+        "daily" | "memory" => Ok(ArchiveRecallAddress::key(
             &batch.scope.memory_space_id,
             &batch.scope.subject_id,
-            std::iter::empty(),
-        )?
-        .physical_key),
+            RecallIndexAddressKind::Blob,
+            namespace,
+            key,
+        )?),
         _ => Err(Error::config(
             "recall_index_mutation_closure",
             format!("unsupported indexed blob owner {namespace}"),
@@ -658,7 +659,7 @@ pub(super) fn recall_index_namespace_for_json_owner(namespace: &str) -> Option<&
         | "session_summary"
         | "active_work"
         | "turn_ledger"
-        | "conversation_transcript_alias" => Some(ARCHIVE_RECALL_MANIFEST_NAMESPACE),
+        | "conversation_transcript_alias" => Some(ARCHIVE_RECALL_ADDRESS_NAMESPACE),
         "continuity_capsule" => Some(CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE),
         "task_run" => Some(ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE),
         "task_learning" => Some(TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE),
@@ -668,7 +669,7 @@ pub(super) fn recall_index_namespace_for_json_owner(namespace: &str) -> Option<&
 
 pub(super) fn recall_index_namespace_for_blob_owner(namespace: &str) -> Option<&'static str> {
     match namespace {
-        "daily" | "memory" => Some(ARCHIVE_RECALL_MANIFEST_NAMESPACE),
+        "daily" | "memory" => Some(ARCHIVE_RECALL_ADDRESS_NAMESPACE),
         _ => None,
     }
 }
@@ -1146,6 +1147,20 @@ pub(crate) fn long_term_source_dependency_addresses(
         crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE => {
             let material: LongTermMemoryVersionMaterial =
                 decode_transaction_dependency(value, "long-term material")?;
+            for source in material.governed_content.perception_sources {
+                use crate::store_internal::perception::{
+                    perception_episode_storage_key, PERCEPTION_EPISODE_NAMESPACE,
+                    PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
+                };
+                let key = perception_episode_storage_key(
+                    &source.memory_space_id,
+                    &source.subject_id,
+                    &source.source,
+                    &source.episode_id,
+                )?;
+                reads.push((PERCEPTION_EPISODE_NAMESPACE.into(), key.clone()));
+                reads.push((PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE.into(), key));
+            }
             for source in material.governed_content.transcript_sources {
                 let subject = source.subject_id.as_deref().ok_or_else(|| {
                     Error::config("long_term_source_closure", "source lacks subject")

@@ -26,10 +26,23 @@ upstream_base="${BM_LLM_GATEWAY_OPENAI_BASE_URL:-http://127.0.0.1:8000/v1}"
 bind_addr="${BM_LLM_GATEWAY_BIND:-127.0.0.1:18787}"
 model="${BM_LLM_GATEWAY_SMOKE_MODEL:-local}"
 gateway_base="http://${bind_addr}"
-log_file="${TMPDIR:-/tmp}/bm-llm-gateway-smoke.log"
+smoke_dir="$(mktemp -d "${TMPDIR:-/tmp}/bm-llm-gateway-smoke.XXXXXX")"
+smoke_dir="$(cd "$smoke_dir" && pwd -P)"
+log_file="$smoke_dir/gateway.log"
+gateway_pid=""
+cleanup() {
+  if [[ -n "$gateway_pid" ]]; then
+    kill "$gateway_pid" 2>/dev/null || true
+    wait "$gateway_pid" 2>/dev/null || true
+  fi
+  rm -rf "$smoke_dir"
+}
+trap cleanup EXIT
 
 auth_args=()
 gateway_env=(
+  "BM_MEMORY_STORE_MEMORY=0"
+  "BM_MEMORY_STORE_SQLITE=$smoke_dir/memory.sqlite3"
   "BM_LLM_GATEWAY_BIND=${bind_addr}"
   "BM_LLM_GATEWAY_OPENAI_BASE_URL=${upstream_base}"
 )
@@ -47,7 +60,6 @@ env "${gateway_env[@]}" cargo run --locked -p bm-llm-gateway --no-default-featur
   --features "server-async,client-reqwest,$production_feature" \
   >"$log_file" 2>&1 &
 gateway_pid=$!
-trap 'kill "$gateway_pid" >/dev/null 2>&1 || true' EXIT
 
 for _ in {1..80}; do
   if curl -fsS -m 1 "${gateway_base}/v1/models" >/dev/null 2>&1; then

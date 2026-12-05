@@ -427,6 +427,111 @@ fn remote_mcp_http_uses_configured_principal_and_capabilities() {
 }
 
 #[test]
+fn transcript_tool_authority_and_compaction_receipts_follow_the_authenticated_principal() {
+    use EntryOperationCapability::*;
+    let rpc = |runtime: &EntryRuntime, method: &str, params: serde_json::Value| {
+        let server = McpToolServer::new("transcript-tools", "local");
+        let body = serde_json::json!({"jsonrpc":"2.0","id":"t","method":method,"params":params});
+        let (result, response) =
+            serve_mcp_request(&server, runtime, authorized_json_request(&body.to_string()));
+        result.expect("serve authorized client");
+        response_json(&response)
+    };
+    let seed = |entry: &EntryRuntime| {
+        let runtime = entry.runtime();
+        let mut turn: bm_sdk::CanonicalTurnDelta = serde_json::from_str(include_str!(
+            "../../../fixtures/sdk-host-readiness/canonical-dialogue.json"
+        ))
+        .unwrap();
+        turn.subject = runtime.subject_id().to_owned();
+        turn.conversation.channel = "mcp-http".into();
+        turn.conversation.chat_id = "chat-remote".into();
+        turn.source.channel = turn.conversation.channel.clone();
+        runtime
+            .commit_transcript(bm_sdk::MemoryTranscriptCommitRequest {
+                turn,
+                host_refs: vec![],
+            })
+            .unwrap();
+    };
+    let read = remote_runtime([
+        McpProtocol,
+        ListConversations,
+        QueryTranscriptTimeline,
+        SearchTranscripts,
+    ]);
+    seed(&read);
+    let listed = rpc(&read, "tools/list", serde_json::json!({}));
+    let names: Vec<_> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for name in [
+        "list_conversations",
+        "query_transcript_timeline",
+        "search_transcripts",
+    ] {
+        assert!(names.contains(&name), "{listed}");
+    }
+    assert!(!names.contains(&"compact_conversation"));
+    for (name, args) in [
+        (
+            "list_conversations",
+            serde_json::json!({"range":{"start_inclusive":99,"end_exclusive":102}}),
+        ),
+        (
+            "query_transcript_timeline",
+            serde_json::json!({"conversation_id":"dialogue"}),
+        ),
+        (
+            "search_transcripts",
+            serde_json::json!({"query_text":"inventory"}),
+        ),
+    ] {
+        let response = rpc(
+            &read,
+            "tools/call",
+            serde_json::json!({"name":name,"arguments":args}),
+        );
+        assert_eq!(
+            response["result"]["structuredContent"]["status"], "accepted",
+            "{name}: {response}"
+        );
+        assert!(
+            response["result"]["structuredContent"]["result"]
+                .to_string()
+                .contains("dialogue"),
+            "{name}: {response}"
+        );
+    }
+    let forged = rpc(
+        &read,
+        "tools/call",
+        serde_json::json!({"name":"list_conversations","arguments":{"view":"raw_owner_only"}}),
+    );
+    assert_eq!(forged["result"]["isError"], true, "{forged}");
+    let compact = serde_json::json!({"name":"compact_conversation","arguments":{"channel_id":"mcp-http","conversation_id":"dialogue","through_sequence":1}});
+    let denied = rpc(&read, "tools/call", compact.clone());
+    assert_eq!(denied["error"]["code"], -32602, "{denied}");
+    let writer = remote_runtime([McpProtocol, CompactConversation]);
+    seed(&writer);
+    let missing_key = rpc(&writer, "tools/call", compact.clone());
+    assert_eq!(missing_key["result"]["isError"], true, "{missing_key}");
+    let mut keyed = compact;
+    keyed["_meta"] = serde_json::json!({"idempotencyKey":"compress-dialogue"});
+    let first = rpc(&writer, "tools/call", keyed.clone());
+    let replay = rpc(&writer, "tools/call", keyed);
+    let first = &first["result"]["structuredContent"];
+    let replay = &replay["result"]["structuredContent"];
+    assert_eq!(first["status"], "accepted", "{first}");
+    assert_eq!(replay["status"], "replayed", "{replay}");
+    assert!(first["receipt"].is_object(), "{first}");
+    assert_eq!(first["receipt"], replay["receipt"]);
+}
+
+#[test]
 fn remote_mcp_catalog_and_dispatch_share_one_request_capability_snapshot() {
     let runtime = remote_runtime([
         EntryOperationCapability::McpProtocol,

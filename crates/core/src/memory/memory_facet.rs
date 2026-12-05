@@ -612,20 +612,19 @@ struct FacetOwnerPostImageState {
     privacy: MemoryPrivacyClass,
 }
 
-pub fn validate_memory_facet_post_image(
-    closure: &MemoryFacetPostImageClosure,
-) -> GovernedPostImageValidation {
-    let memory_space_id = closure.memory_space_id.trim();
-    let long_term_owner_id = closure.long_term_owner_id.trim();
-    let subject_id = closure.mounted_subject_id.trim();
-    let mut failures = Vec::new();
-    if validate_memory_facet_scope(memory_space_id, subject_id).is_err() {
-        failures.push("memory_facet_post_image_scope_invalid".to_string());
-        return GovernedPostImageValidation::from_failures(failures);
-    }
-
-    let mut owners = BTreeMap::new();
-    for image in &closure.long_term_owners {
+#[derive(Default)]
+pub struct MemoryFacetOwnerObservations {
+    owners: BTreeMap<GovernedMemoryOwnerRef, FacetOwnerPostImageState>,
+    failures: Vec<String>,
+}
+impl MemoryFacetOwnerObservations {
+    pub fn observe_long_term(
+        &mut self,
+        image: &LongTermMemoryVersionMaterialImage,
+        memory_space_id: &str,
+        long_term_owner_id: &str,
+    ) {
+        let Self { owners, failures } = self;
         if !image.has_exact_physical_closure(memory_space_id, long_term_owner_id) {
             failures.push("memory_facet_owner_physical_key_drift".to_string());
         }
@@ -652,8 +651,13 @@ pub fn validate_memory_facet_post_image(
             }
         }
     }
-
-    for image in &closure.evidence_document_owners {
+    pub fn observe_evidence(
+        &mut self,
+        image: &GovernedDocumentImage<GovernedEvidenceDocument>,
+        memory_space_id: &str,
+        subject_id: &str,
+    ) {
+        let Self { owners, failures } = self;
         let logical_id = image
             .after
             .as_ref()
@@ -675,7 +679,7 @@ pub fn validate_memory_facet_post_image(
             failures.push("memory_facet_owner_revision_successor_drift".to_string());
         }
         let Some(owner) = image.after.as_ref() else {
-            continue;
+            return;
         };
         if validate_governed_evidence_document(owner).is_err()
             || owner.memory_space_id != memory_space_id
@@ -699,6 +703,43 @@ pub fn validate_memory_facet_post_image(
         {
             failures.push("memory_facet_owner_duplicate".to_string());
         }
+    }
+}
+
+pub fn validate_memory_facet_post_image(
+    closure: &MemoryFacetPostImageClosure,
+) -> GovernedPostImageValidation {
+    let mut observed = MemoryFacetOwnerObservations::default();
+    for image in &closure.long_term_owners {
+        observed.observe_long_term(
+            image,
+            closure.memory_space_id.trim(),
+            closure.long_term_owner_id.trim(),
+        );
+    }
+    for image in &closure.evidence_document_owners {
+        observed.observe_evidence(
+            image,
+            closure.memory_space_id.trim(),
+            closure.mounted_subject_id.trim(),
+        );
+    }
+    validate_memory_facet_post_image_with_owners(closure, observed)
+}
+
+pub fn validate_memory_facet_post_image_with_owners(
+    closure: &MemoryFacetPostImageClosure,
+    observed: MemoryFacetOwnerObservations,
+) -> GovernedPostImageValidation {
+    let memory_space_id = closure.memory_space_id.trim();
+    let subject_id = closure.mounted_subject_id.trim();
+    let MemoryFacetOwnerObservations {
+        owners,
+        mut failures,
+    } = observed;
+    if validate_memory_facet_scope(memory_space_id, subject_id).is_err() {
+        failures.push("memory_facet_post_image_scope_invalid".to_string());
+        return GovernedPostImageValidation::from_failures(failures);
     }
 
     let mut facet_owners = BTreeMap::new();

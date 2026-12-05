@@ -17,6 +17,7 @@ pub enum MemoryMutationSurface {
     GovernanceJob,
     RetentionCompaction,
     TranscriptCommit,
+    ConversationCompaction,
     TranscriptAttributes,
     TranscriptLifecycle,
     MemorySpaceImport,
@@ -35,7 +36,7 @@ pub enum MemoryMutationSurface {
 }
 
 impl MemoryMutationSurface {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::WriteWithOperation,
         Self::WriteWithoutOperation,
         Self::LongTermMutateWithOperation,
@@ -50,6 +51,7 @@ impl MemoryMutationSurface {
         Self::GovernanceJob,
         Self::RetentionCompaction,
         Self::TranscriptCommit,
+        Self::ConversationCompaction,
         Self::TranscriptAttributes,
         Self::TranscriptLifecycle,
         Self::MemorySpaceImport,
@@ -70,6 +72,7 @@ impl MemoryMutationSurface {
     pub const fn reliability(self) -> MemoryMutationReliability {
         match self {
             Self::WriteWithOperation
+            | Self::ConversationCompaction
             | Self::LongTermMutateWithOperation
             | Self::MemoryGovernancePolicy
             | Self::SubjectSoulEvidence

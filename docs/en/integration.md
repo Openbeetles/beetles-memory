@@ -49,16 +49,7 @@ let profile = ProfileId::DesktopMacosEmbeddedSdk;
 let store = MemoryStoreHandle::open(StoreBackendConfig::in_memory(profile)?)?;
 ```
 
-For durable desktop or server storage:
-
-```rust
-let store = MemoryStoreHandle::open(StoreBackendConfig::file(
-    "/var/lib/beetle-memory",
-    ProfileId::ServerLinuxMemoryGateway,
-)?)?;
-```
-
-For sqlite-backed storage:
+For durable desktop, Linux device or server storage, pass an absolute SQLite database path.
 
 ```rust
 let store = MemoryStoreHandle::open(StoreBackendConfig::sqlite(
@@ -67,7 +58,7 @@ let store = MemoryStoreHandle::open(StoreBackendConfig::sqlite(
 )?)?;
 ```
 
-Durable ESP firmware deployments (for example ESP-IDF LittleFS mounted at `/storage`) should use `StoreBackendConfig::embedded_persistent(root, profile)` together with a firmware resource probe; use `embedded(profile)` or `in_memory(profile)` only for volatile sessions or tests:
+Durable ESP firmware deployments (for example ESP-IDF LittleFS mounted at `/storage`) should use `StoreBackendConfig::embedded_persistent(root, profile)` together with a firmware resource probe; use `in_memory(profile)` only for volatile sessions or tests:
 
 ```rust
 let store = MemoryStoreHandle::open_with_firmware_resource_probe(

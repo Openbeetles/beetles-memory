@@ -1,7 +1,39 @@
 #![allow(unused_imports)]
 use super::*;
+use crate::store_internal::transcript_query::CatalogSelection;
+use bm_core::memory::{RedactedTranscriptSlice, TranscriptReplayView};
 
 impl ConversationTranscriptStore for StorePlatform {
+    fn canonical_conversation_counts(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+    ) -> Result<(usize, usize)> {
+        let mut head = self.load_catalog_head_exact(key, mounted_subject_id)?;
+        if head.is_none()
+            && self
+                .load_conversation_recall_manifest(key, mounted_subject_id)?
+                .1
+                .is_some()
+        {
+            head = Some(
+                self.load_catalog_head_exact(key, mounted_subject_id)?
+                    .ok_or_else(|| {
+                        Error::config(
+                            "conversation_transcript_head",
+                            "transcript has no catalog head for the mounted subject",
+                        )
+                    })?,
+            );
+        }
+        Ok(head.map_or((0, 0), |head| {
+            (
+                usize::try_from(head.turn_count).unwrap_or(usize::MAX),
+                usize::try_from(head.message_count).unwrap_or(usize::MAX),
+            )
+        }))
+    }
+
     fn append_turn_intent(
         &self,
         intent: &TranscriptAppendIntent,
@@ -21,14 +53,14 @@ impl ConversationTranscriptStore for StorePlatform {
         let owner_key = alias.storage_key();
         let value = bm_core::compact_runtime::json::to_value(alias)
             .map_err(|error| Error::config("archive_recall_manifest", error.to_string()))?;
-        let manifest_key = ArchiveRecallManifest::build(
-            1,
+        let manifest_key = ArchiveRecallAddress::key(
             &alias.memory_space_id,
             &alias.mounted_subject_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
-        let (previous, _) = self.load_typed_recall_index::<ArchiveRecallManifest>(&manifest_key)?;
+            RecallIndexAddressKind::Json,
+            "conversation_transcript_alias",
+            &owner_key,
+        )?;
+        let (previous, _) = self.load_typed_recall_index::<ArchiveRecallAddress>(&manifest_key)?;
         let previous_entries = previous
             .as_ref()
             .map(|index| index.entries.as_slice())
@@ -176,135 +208,99 @@ impl ConversationTranscriptStore for StorePlatform {
         Ok(records)
     }
 
+    fn recent_session_slice(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+        view: TranscriptReplayView,
+        limit: usize,
+    ) -> Result<RedactedTranscriptSlice> {
+        let (_, head, _) = self.load_conversation_recall_manifest(key, mounted_subject_id)?;
+        let Some(head) = head else {
+            if self
+                .load_catalog_head_exact(key, mounted_subject_id)?
+                .is_some()
+            {
+                return Err(Error::config(
+                    "conversation_transcript_head",
+                    "catalog references a missing transcript head",
+                ));
+            }
+            return Ok(RedactedTranscriptSlice::from_records(
+                key.clone(),
+                view,
+                &[],
+            ));
+        };
+        self.validate_conversation_manifest_subject(&head, mounted_subject_id)?;
+        let catalog = self
+            .load_catalog_head_exact(key, mounted_subject_id)?
+            .filter(|current| {
+                current.head_digest == head.head_digest && current.revision == head.revision
+            })
+            .ok_or_else(|| {
+                Error::conflict(
+                    "conversation_transcript_head",
+                    "transcript window changed or lost its catalog binding",
+                )
+            })?;
+        let limit = catalog.recent_visible_message_limit(view, limit);
+        if limit == 0 {
+            return Ok(RedactedTranscriptSlice::from_records(
+                key.clone(),
+                view,
+                &[],
+            ));
+        }
+        let slice = super::super::transcript_window::recent_session_slice(
+            key,
+            view,
+            limit,
+            head.page_count,
+            |page| {
+                self.load_validated_conversation_page_records(key, mounted_subject_id, &head, page)
+            },
+        )?;
+        let catalog = self.load_catalog_head_exact(key, mounted_subject_id)?;
+        if !catalog.is_some_and(|current| {
+            current.head_digest == head.head_digest && current.revision == head.revision
+        }) {
+            return Err(Error::conflict(
+                "conversation_transcript_head",
+                "transcript window changed or lost its catalog binding",
+            ));
+        }
+        Ok(slice)
+    }
+
     fn list_conversation_catalog(
         &self,
         mounted_subject_id: &str,
         query: &TranscriptCatalogQuery,
     ) -> Result<ConversationCatalogCandidatePage> {
-        query.validate()?;
-        let (_, root, _, pages) = self.load_catalog_pages(
-            &query.memory_space_id,
-            mounted_subject_id,
-            query.channel_id.as_deref(),
-        )?;
-        let Some(root) = root else {
-            return Ok(ConversationCatalogCandidatePage {
-                heads: Vec::new(),
-                next_cursor: None,
-                has_more: false,
-            });
+        self.catalog_page(mounted_subject_id, query)
+    }
+
+    fn conversation_keys_by_id(
+        &self,
+        subject: &str,
+        query: &TranscriptCatalogQuery,
+        id: &str,
+    ) -> Result<Vec<ConversationKey>> {
+        let selection = CatalogSelection {
+            space: &query.memory_space_id,
+            subject,
+            channel: None,
+            conversation: Some(id),
+            view: query.view,
+            include_archived: true,
         };
-        let keyring = self.ensure_query_keyring(
-            &query.memory_space_id,
-            mounted_subject_id,
-            query.channel_id.as_deref(),
-        )?;
-        let root_bytes = bm_core::compact_runtime::json::to_vec(&root).map_err(|error| {
-            Error::config("conversation_transcript_catalog_index", error.to_string())
-        })?;
-        let root_digest = format!("sha256:{:x}", Sha256::digest(root_bytes));
-        let kind = match query.lifecycle {
-            TranscriptCatalogLifecycle::ActiveOnly => "catalog_active",
-            TranscriptCatalogLifecycle::ActiveAndArchived => "catalog_active_archived",
-        };
-        let query_digest = format!(
-            "sha256:{:x}",
-            Sha256::digest(
-                format!(
-                    "catalog:{}:{}:{}:{:?}:{}",
-                    query.memory_space_id,
-                    query.governance_context_digest,
-                    query.channel_id.as_deref().unwrap_or("*"),
-                    query.lifecycle,
-                    query.limit,
-                )
-                .as_bytes()
-            )
-        );
-        let start = if let Some(cursor) = query.cursor.as_ref() {
-            let claims = decode_cursor(&keyring, cursor)?;
-            if claims.kind != kind
-                || claims.memory_space_id != query.memory_space_id
-                || claims.mounted_subject_id != mounted_subject_id
-                || claims.channel_id != query.channel_id.as_deref().unwrap_or("*")
-                || claims.head_revision != root.revision
-                || claims.head_digest != root_digest
-                || claims.query_digest != query_digest
-                || claims.limit != query.limit
-                || claims.lifecycle != format!("{:?}", query.lifecycle)
-                || claims.direction != "forward"
-                || claims.view_context != "candidate"
-                || claims.snapshot_upper_bound != root.entry_count
-                || claims.content_generation != root.revision
-                || claims.index_generation != root.revision
-                || claims.incarnation != keyring.incarnation
-                || claims.expires_at < current_unix_secs()
-            {
-                return Err(Error::config(
-                    "conversation_transcript_query_cursor_stale",
-                    "catalog cursor is stale or outside scope",
-                ));
-            }
-            usize::try_from(claims.position).unwrap_or(usize::MAX)
-        } else {
-            0
-        };
-        let mut heads = pages
+        Ok(self
+            .engine
+            .catalog_window(&selection, None, 2)?
             .into_iter()
-            .flat_map(|(_, page, _)| page.heads)
-            .filter(|head| match query.lifecycle {
-                TranscriptCatalogLifecycle::ActiveOnly => head.lifecycle.active.turn_count > 0,
-                TranscriptCatalogLifecycle::ActiveAndArchived => {
-                    head.lifecycle.active.turn_count > 0 || head.lifecycle.archived.turn_count > 0
-                }
-            })
-            .collect::<Vec<_>>();
-        if start > heads.len() {
-            return Err(Error::config(
-                "conversation_transcript_query_cursor_stale",
-                "catalog cursor position is outside snapshot",
-            ));
-        }
-        heads = heads.into_iter().skip(start).collect();
-        let has_more = heads.len() > query.limit;
-        heads.truncate(query.limit);
-        let next_position = start.saturating_add(heads.len());
-        let now = current_unix_secs();
-        let next_cursor = if has_more {
-            Some(encode_cursor(
-                &keyring,
-                &TranscriptQueryCursorClaimsV1 {
-                    schema_version: TRANSCRIPT_QUERY_INDEX_SCHEMA_VERSION,
-                    key_id: keyring.current.key_id.clone(),
-                    kind: kind.to_string(),
-                    direction: "forward".to_string(),
-                    query_digest: query_digest.clone(),
-                    lifecycle: format!("{:?}", query.lifecycle),
-                    view_context: "candidate".to_string(),
-                    limit: query.limit,
-                    memory_space_id: query.memory_space_id.clone(),
-                    mounted_subject_id: mounted_subject_id.to_string(),
-                    channel_id: query.channel_id.clone().unwrap_or_else(|| "*".to_string()),
-                    conversation_id: "*".to_string(),
-                    head_revision: root.revision,
-                    head_digest: root_digest,
-                    snapshot_upper_bound: root.entry_count,
-                    content_generation: root.revision,
-                    index_generation: root.revision,
-                    position: u64::try_from(next_position).unwrap_or(u64::MAX),
-                    incarnation: keyring.incarnation.clone(),
-                    issued_at: now,
-                    expires_at: now.saturating_add(604_800).min(keyring.current.expires_at),
-                },
-            )?)
-        } else {
-            None
-        };
-        Ok(ConversationCatalogCandidatePage {
-            heads,
-            next_cursor,
-            has_more,
-        })
+            .map(|head| head.key)
+            .collect())
     }
 
     fn query_transcript_timeline(
@@ -312,324 +308,7 @@ impl ConversationTranscriptStore for StorePlatform {
         mounted_subject_id: &str,
         query: &TranscriptTimelineQuery,
     ) -> Result<TranscriptTimelineCandidatePage> {
-        query.validate()?;
-        let (_, manifest, _) =
-            self.load_conversation_recall_manifest(&query.key, mounted_subject_id)?;
-        let manifest = manifest.ok_or_else(|| {
-            Error::config(
-                "conversation_transcript_timeline",
-                "conversation head not found",
-            )
-        })?;
-        let head = self
-            .load_catalog_head_exact(&query.key, mounted_subject_id)?
-            .ok_or_else(|| {
-                Error::config(
-                    "conversation_transcript_timeline",
-                    "conversation catalog head not found",
-                )
-            })?;
-        if head.revision != manifest.revision || head.head_digest != manifest.head_digest {
-            return Err(Error::config(
-                "conversation_transcript_timeline",
-                "catalog and transcript head identity differ",
-            ));
-        }
-        let keyring = self.ensure_query_keyring(
-            &query.key.memory_space_id,
-            mounted_subject_id,
-            Some(&query.key.channel_id),
-        )?;
-        let anchor_bytes =
-            bm_core::compact_runtime::json::to_vec(&query.anchor).map_err(|error| {
-                Error::config("conversation_transcript_query_cursor", error.to_string())
-            })?;
-        let query_digest = format!(
-            "sha256:{:x}",
-            Sha256::digest(
-                [
-                    b"timeline:".as_slice(),
-                    query.key.memory_space_id.as_bytes(),
-                    query.key.channel_id.as_bytes(),
-                    query.key.conversation_id.as_bytes(),
-                    mounted_subject_id.as_bytes(),
-                    query.governance_context_digest.as_bytes(),
-                    &anchor_bytes,
-                    query.limit.to_string().as_bytes(),
-                ]
-                .concat()
-            )
-        );
-        let cursor_claims = query
-            .cursor
-            .as_ref()
-            .map(|cursor| decode_cursor(&keyring, cursor))
-            .transpose()?;
-        if let Some(claims) = cursor_claims.as_ref() {
-            let direction_is_valid = matches!(
-                (claims.kind.as_str(), claims.direction.as_str()),
-                ("timeline_older", "backward") | ("timeline_newer", "forward")
-            );
-            if !direction_is_valid
-                || claims.memory_space_id != query.key.memory_space_id
-                || claims.mounted_subject_id != mounted_subject_id
-                || claims.channel_id != query.key.channel_id
-                || claims.conversation_id != query.key.conversation_id
-                || claims.incarnation != keyring.incarnation
-                || claims.expires_at < current_unix_secs()
-                || claims.head_revision > head.revision
-                || (claims.head_revision == head.revision && claims.head_digest != head.head_digest)
-                || claims.query_digest != query_digest
-                || claims.limit != query.limit
-                || claims.lifecycle != "active_and_archived"
-                || claims.view_context != "candidate"
-                || claims.snapshot_upper_bound > manifest.last_sequence
-                || claims.content_generation != head.content_generation
-                || claims.index_generation != head.index_generation
-            {
-                return Err(Error::config(
-                    "conversation_transcript_query_cursor_stale",
-                    "cursor scope, snapshot, incarnation, or expiry is stale",
-                ));
-            }
-        }
-        let snapshot_upper_bound = cursor_claims
-            .as_ref()
-            .map(|claims| claims.snapshot_upper_bound)
-            .unwrap_or(manifest.last_sequence);
-        let effective_anchor = cursor_claims.as_ref().map(|claims| claims.position);
-        let (turns, _, _) = if let Some(position) = effective_anchor {
-            if cursor_claims
-                .as_ref()
-                .is_some_and(|claims| claims.kind == "timeline_newer")
-            {
-                let turns = self.load_visible_timeline_forward(
-                    &query.key,
-                    mounted_subject_id,
-                    &manifest,
-                    position.saturating_add(1),
-                    query.limit,
-                )?;
-                (turns, true, false)
-            } else {
-                let turns = self.load_visible_timeline_backward(
-                    &query.key,
-                    mounted_subject_id,
-                    &manifest,
-                    position.saturating_sub(1),
-                    query.limit,
-                )?;
-                (turns, false, true)
-            }
-        } else {
-            match &query.anchor {
-                TranscriptTimelineAnchor::Latest => {
-                    let turns = self.load_visible_timeline_backward(
-                        &query.key,
-                        mounted_subject_id,
-                        &manifest,
-                        manifest.last_sequence,
-                        query.limit,
-                    )?;
-                    let has_older = turns.first().is_some_and(|turn| turn.sequence > 1);
-                    (turns, has_older, false)
-                }
-                TranscriptTimelineAnchor::Before(anchor) => {
-                    let end = anchor.locator.turn_sequence.saturating_sub(1);
-                    let turns = self.load_visible_timeline_backward(
-                        &query.key,
-                        mounted_subject_id,
-                        &manifest,
-                        end,
-                        query.limit,
-                    )?;
-                    let has_older = turns.first().is_some_and(|turn| turn.sequence > 1);
-                    (turns, has_older, end < manifest.last_sequence)
-                }
-                TranscriptTimelineAnchor::After(anchor) => {
-                    let start = anchor.locator.turn_sequence.saturating_add(1);
-                    let turns = self.load_visible_timeline_forward(
-                        &query.key,
-                        mounted_subject_id,
-                        &manifest,
-                        start,
-                        query.limit,
-                    )?;
-                    let has_newer = turns
-                        .last()
-                        .is_some_and(|turn| turn.sequence < manifest.last_sequence);
-                    (turns, start > 1, has_newer)
-                }
-                TranscriptTimelineAnchor::Around(anchor) => {
-                    let center = anchor.locator.turn_sequence;
-                    let older_limit = query.limit / 2;
-                    let mut turns = self.load_visible_timeline_backward(
-                        &query.key,
-                        mounted_subject_id,
-                        &manifest,
-                        center,
-                        older_limit.saturating_add(1),
-                    )?;
-                    let next = turns
-                        .last()
-                        .map(|turn| turn.sequence.saturating_add(1))
-                        .unwrap_or(center);
-                    let remaining = query.limit.saturating_sub(turns.len());
-                    turns.extend(self.load_visible_timeline_forward(
-                        &query.key,
-                        mounted_subject_id,
-                        &manifest,
-                        next,
-                        remaining,
-                    )?);
-                    let has_older = turns.first().is_some_and(|turn| turn.sequence > 1);
-                    let has_newer = turns
-                        .last()
-                        .is_some_and(|turn| turn.sequence < manifest.last_sequence);
-                    (turns, has_older, has_newer)
-                }
-                TranscriptTimelineAnchor::AroundSequence(sequence) => {
-                    let older_limit = query.limit / 2;
-                    let mut turns = self.load_visible_timeline_backward(
-                        &query.key,
-                        mounted_subject_id,
-                        &manifest,
-                        *sequence,
-                        older_limit.saturating_add(1),
-                    )?;
-                    let next = turns
-                        .last()
-                        .map(|turn| turn.sequence.saturating_add(1))
-                        .unwrap_or(*sequence);
-                    let remaining = query.limit.saturating_sub(turns.len());
-                    turns.extend(self.load_visible_timeline_forward(
-                        &query.key,
-                        mounted_subject_id,
-                        &manifest,
-                        next,
-                        remaining,
-                    )?);
-                    let has_older = turns.first().is_some_and(|turn| turn.sequence > 1);
-                    let has_newer = turns
-                        .last()
-                        .is_some_and(|turn| turn.sequence < manifest.last_sequence);
-                    (turns, has_older, has_newer)
-                }
-                TranscriptTimelineAnchor::FirstVisibleInRange(range) => {
-                    let Some(sequence) = self.first_visible_sequence_in_range(
-                        &query.key,
-                        mounted_subject_id,
-                        range,
-                    )?
-                    else {
-                        return Ok(TranscriptTimelineCandidatePage {
-                            head,
-                            turns: Vec::new(),
-                            older_cursor: None,
-                            newer_cursor: None,
-                            has_older: false,
-                            has_newer: false,
-                        });
-                    };
-                    let turns = self.load_visible_timeline_forward(
-                        &query.key,
-                        mounted_subject_id,
-                        &manifest,
-                        sequence,
-                        query.limit,
-                    )?;
-                    let has_newer = turns
-                        .last()
-                        .is_some_and(|turn| turn.sequence < manifest.last_sequence);
-                    (turns, sequence > 1, has_newer)
-                }
-            }
-        };
-        let has_older = match turns.first() {
-            Some(first) => self.has_visible_timeline_before(
-                &query.key,
-                mounted_subject_id,
-                &manifest,
-                first.sequence,
-            )?,
-            None => false,
-        };
-        let has_newer = match turns.last() {
-            Some(last) => self.has_visible_timeline_after_until(
-                &query.key,
-                mounted_subject_id,
-                &manifest,
-                last.sequence,
-                snapshot_upper_bound,
-            )?,
-            None => false,
-        };
-        let now = current_unix_secs();
-        let encode_timeline_cursor =
-            |kind: &str, direction: &str, position: u64| -> Result<TranscriptQueryCursor> {
-                encode_cursor(
-                    &keyring,
-                    &TranscriptQueryCursorClaimsV1 {
-                        schema_version: TRANSCRIPT_QUERY_INDEX_SCHEMA_VERSION,
-                        key_id: keyring.current.key_id.clone(),
-                        kind: kind.to_string(),
-                        direction: direction.to_string(),
-                        query_digest: query_digest.clone(),
-                        lifecycle: "active_and_archived".to_string(),
-                        view_context: "candidate".to_string(),
-                        limit: query.limit,
-                        memory_space_id: query.key.memory_space_id.clone(),
-                        mounted_subject_id: mounted_subject_id.to_string(),
-                        channel_id: query.key.channel_id.clone(),
-                        conversation_id: query.key.conversation_id.clone(),
-                        head_revision: cursor_claims
-                            .as_ref()
-                            .map(|claims| claims.head_revision)
-                            .unwrap_or(head.revision),
-                        head_digest: cursor_claims
-                            .as_ref()
-                            .map(|claims| claims.head_digest.clone())
-                            .unwrap_or_else(|| head.head_digest.clone()),
-                        snapshot_upper_bound,
-                        content_generation: cursor_claims
-                            .as_ref()
-                            .map(|claims| claims.content_generation)
-                            .unwrap_or(head.content_generation),
-                        index_generation: cursor_claims
-                            .as_ref()
-                            .map(|claims| claims.index_generation)
-                            .unwrap_or(head.index_generation),
-                        position,
-                        incarnation: keyring.incarnation.clone(),
-                        issued_at: now,
-                        expires_at: now.saturating_add(604_800).min(keyring.current.expires_at),
-                    },
-                )
-            };
-        let older_cursor = if has_older {
-            turns
-                .first()
-                .map(|turn| encode_timeline_cursor("timeline_older", "backward", turn.sequence))
-                .transpose()?
-        } else {
-            None
-        };
-        let newer_cursor = if has_newer {
-            turns
-                .last()
-                .map(|turn| encode_timeline_cursor("timeline_newer", "forward", turn.sequence))
-                .transpose()?
-        } else {
-            None
-        };
-        Ok(TranscriptTimelineCandidatePage {
-            head,
-            turns,
-            older_cursor,
-            newer_cursor,
-            has_older,
-            has_newer,
-        })
+        self.timeline_page(mounted_subject_id, query)
     }
 
     fn search_transcript(
@@ -637,7 +316,7 @@ impl ConversationTranscriptStore for StorePlatform {
         mounted_subject_id: &str,
         query: &TranscriptSearchQuery,
     ) -> Result<TranscriptSearchCandidatePage> {
-        self.search_transcript_impl(mounted_subject_id, query)
+        self.indexed_search(mounted_subject_id, query)
     }
 
     fn query_transcript_activity(
@@ -645,82 +324,52 @@ impl ConversationTranscriptStore for StorePlatform {
         mounted_subject_id: &str,
         query: &TranscriptActivityQuery,
     ) -> Result<TranscriptActivityCandidateReport> {
-        query.validate()?;
-        let head = self
-            .load_catalog_head_exact(&query.key, mounted_subject_id)?
-            .ok_or_else(|| {
-                Error::config(
-                    "conversation_transcript_activity",
-                    "conversation catalog head not found",
-                )
-            })?;
-        let mut buckets = Vec::with_capacity(query.ranges.len());
-        for range in &query.ranges {
-            let first_day = range.start_inclusive / 86_400;
-            let last_day = range.end_exclusive.saturating_sub(1) / 86_400;
-            let mut candidates = Vec::new();
-            for day in first_day..=last_day {
-                let root_key = time_root_key(&query.key, mounted_subject_id, day);
-                let Some(root_value) = self
-                    .engine
-                    .get_json_value(TRANSCRIPT_TIME_ROOT_NAMESPACE, &root_key)?
-                else {
-                    continue;
-                };
-                let root =
-                    bm_core::compact_runtime::json::from_value::<TranscriptTimePostingRootV1>(
-                        root_value,
-                    )
-                    .map_err(|error| {
-                        Error::config("conversation_transcript_time_index", error.to_string())
-                    })?;
-                let mut postings = Vec::new();
-                for page_id in 0..root.page_count {
-                    let key = time_posting_key(&query.key, mounted_subject_id, day, page_id);
-                    let value = self
-                        .engine
-                        .get_json_value(TRANSCRIPT_TIME_POSTING_NAMESPACE, &key)?
-                        .ok_or_else(|| {
-                            Error::config(
-                                "conversation_transcript_time_index",
-                                "time root references a missing page",
-                            )
-                        })?;
-                    let page = bm_core::compact_runtime::json::from_value::<
-                        TranscriptTimePostingPageV1,
-                    >(value)
-                    .map_err(|error| {
-                        Error::config("conversation_transcript_time_index", error.to_string())
-                    })?;
-                    postings.extend(page.locators);
-                }
-                for locator in postings.into_iter().filter(|locator| {
-                    locator.visible(query.lifecycle == TranscriptSearchLifecycle::ActiveAndArchived)
-                        && range.contains(locator.locator.observed_at)
-                }) {
-                    let record = self
-                        .get_turn(&query.key, mounted_subject_id, &locator.locator.turn_id)?
-                        .ok_or_else(|| {
-                            Error::config(
-                                "conversation_transcript_time_index",
-                                "posting references a missing turn",
-                            )
-                        })?;
-                    candidates.push(TranscriptActivityCandidate {
-                        record,
-                        message_id: locator.locator.message_id.unwrap_or_default(),
-                    });
-                }
+        self.activity_candidates(query, mounted_subject_id)
+    }
+
+    fn first_catalog_source(
+        &self,
+        subject: &str,
+        query: &TranscriptActivityQuery,
+        view: TranscriptReplayView,
+    ) -> Result<(ConversationCatalogHead, bool, Option<TranscriptTurnRecord>)> {
+        let mut matched = false;
+        let mut first = None;
+        let (head, _) = self.visit_activity_rows(query, subject, &mut |index, candidate| {
+            let visible = candidate
+                .record
+                .visible_session_messages(view)
+                .any(|m| m.message_id == candidate.message_id);
+            matched |= visible;
+            if visible
+                && candidate
+                    .record
+                    .catalog_preview_message(view, false, query.ranges.get(index).copied())
+                    .is_some()
+            {
+                first = Some(candidate.record);
+                Ok(std::ops::ControlFlow::Break(()))
+            } else {
+                Ok(std::ops::ControlFlow::Continue(()))
             }
-            buckets.push(TranscriptActivityCandidateBucket {
-                range: *range,
-                candidates,
-            });
+        })?;
+        if self.load_catalog_head_exact(&query.key, subject)?.as_ref() != Some(&head) {
+            return Err(Error::conflict(
+                "query.transcript.catalog",
+                "conversation changed during directory read",
+            ));
         }
-        Ok(TranscriptActivityCandidateReport {
-            head,
-            buckets,
-            budget_applied: false,
+        Ok((head, matched, first))
+    }
+
+    fn visit_transcript_activity(
+        &self,
+        subject: &str,
+        query: &TranscriptActivityQuery,
+        visit: &mut dyn FnMut(usize, TranscriptActivityCandidate) -> Result<()>,
+    ) -> Result<(ConversationCatalogHead, bool)> {
+        self.visit_activity_rows(query, subject, &mut |index, candidate| {
+            visit(index, candidate).map(std::ops::ControlFlow::Continue)
         })
     }
 
@@ -736,6 +385,18 @@ impl ConversationTranscriptStore for StorePlatform {
                 "turn count does not fit the platform",
             )
         })
+    }
+
+    fn redacted_replay_page(
+        &self,
+        key: &ConversationKey,
+        subject: &str,
+        cursor: Option<&str>,
+        limit: usize,
+        view: TranscriptReplayView,
+        governance_context_digest: &str,
+    ) -> Result<(RedactedTranscriptSlice, Option<String>, bool)> {
+        self.disclosed_replay_page(key, subject, cursor, limit, view, governance_context_digest)
     }
 
     fn list_turns_page(

@@ -45,9 +45,9 @@ fn native_production_profile() -> ProfileId {
     compile_error!("store preparation tests require a supported host target");
 }
 
-fn snapshot_deleted_record() -> TranscriptTurnRecord {
+fn snapshot_source_delta() -> CanonicalTurnDelta {
     use bm_core::memory::*;
-    let delta = CanonicalTurnDelta {
+    CanonicalTurnDelta {
         turn_id: "forged-deleted".into(),
         conversation: ConversationScope {
             channel: "desktop".into(),
@@ -75,11 +75,152 @@ fn snapshot_deleted_record() -> TranscriptTurnRecord {
         tool_observations: Vec::new(),
         external_content_used: false,
         candidate_ids: Vec::new(),
-    };
+    }
+}
+
+fn snapshot_deleted_record() -> TranscriptTurnRecord {
+    let delta = snapshot_source_delta();
     let key = ConversationKey::from_delta("space-a", &delta).unwrap();
     let mut record = TranscriptTurnRecord::from_delta(&key, 1, &delta, Vec::new(), 10).unwrap();
     record.apply_lifecycle_transition(TranscriptLifecycleTransition::DeleteRaw, 11);
     record
+}
+
+#[test]
+fn governance_source_count_uses_the_leased_turn_position_for_prefix_suffix_and_head() {
+    let platform =
+        StorePlatform::open(StoreBackendConfig::in_memory(native_production_profile()).unwrap())
+            .unwrap()
+            .with_runtime_event_scope(
+                StoreEventScope::new("agent-a", "owner-a", "desktop", "chat-a")
+                    .with_memory_space("space-a")
+                    .with_subject("subject-a")
+                    .with_conversation("conversation-a"),
+            );
+    let mut delta = snapshot_source_delta();
+    let key = ConversationKey::from_delta("space-a", &delta).unwrap();
+    let mut positions = Vec::new();
+    let mut total = 0;
+    // Cross one transcript page and vary each source's message count.
+    for index in 0..70 {
+        delta.turn_id = format!("leased-{index}");
+        delta.input_messages = (0..=index % 3)
+            .map(|i| TranscriptInputMessage::user(format!("turn {index} input {i}")))
+            .collect();
+        let record =
+            TranscriptTurnRecord::from_delta(&key, 0, &delta, Vec::new(), 100 + index).unwrap();
+        platform.append_turn(&record).unwrap();
+        total += record.input_messages.len() + record.assistant_messages.len();
+        positions.push(total);
+    }
+    for index in [0, 3, 34, 35, 63, 67, 69] {
+        let record = platform
+            .get_turn(&key, "subject-a", &format!("leased-{index}"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            platform.governance_source_message_count(&record).unwrap(),
+            positions[index],
+            "leased source {index}"
+        );
+    }
+}
+
+#[cfg(all(
+    target_os = "macos",
+    feature = "profile-desktop-macos-standalone-memory",
+    not(feature = "nonproduction-replay-harness")
+))]
+#[test]
+fn governed_recall_reads_only_the_registered_ledgers_for_visible_archive_chats() {
+    use crate::{
+        MemoryIdentity, MemoryRecallRequest, MemoryRecallTemporalOperation, MemoryRuntime,
+        MemoryScope, MemoryStoreHandle, MemoryTranscriptCommitRequest,
+    };
+    let store = MemoryStoreHandle::open(
+        StoreBackendConfig::in_memory(ProfileId::DesktopMacosStandaloneMemory).unwrap(),
+    )
+    .unwrap();
+    let mount = |subject: &str, channel: &str, chat: &str, conversation: &str| {
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("agent-a", "owner-a").unwrap())
+            .subject_id(subject)
+            .scope(
+                MemoryScope::new(channel, chat)
+                    .unwrap()
+                    .with_conversation_id(conversation)
+                    .unwrap(),
+            )
+            .store(store.clone())
+            .build()
+            .unwrap()
+    };
+    let reader = mount("subject-a", "desktop", "reader", "reader-room");
+    for (chat, conv) in [
+        ("evidence", "transcript-a"),
+        ("neighbor", "transcript-b"),
+        ("cross-channel", "transcript-c"),
+    ] {
+        let source = mount("subject-a", "desktop", chat, conv);
+        let mut turn = snapshot_source_delta();
+        turn.conversation.chat_id = chat.to_owned();
+        turn.conversation.conversation_id = Some(conv.into());
+        source
+            .commit_transcript(MemoryTranscriptCommitRequest {
+                turn,
+                host_refs: Vec::new(),
+            })
+            .unwrap();
+    }
+    for (subject, channel, chat, conv, marker) in [
+        (
+            "subject-a",
+            "desktop",
+            "evidence",
+            "transcript-a",
+            "ledgerquartz permissible",
+        ),
+        (
+            "subject-b",
+            "desktop",
+            "neighbor",
+            "transcript-b",
+            "ledgerquartz forbidden subject",
+        ),
+        (
+            "subject-a",
+            "alternate",
+            "cross-channel",
+            "transcript-c",
+            "ledgerquartz forbidden channel",
+        ),
+    ] {
+        let owner = mount(subject, channel, chat, conv);
+        let ledger = TurnLedger {
+            req_id: format!("req-{chat}"),
+            channel: channel.into(),
+            user_preview: marker.into(),
+            ..TurnLedger::default()
+        };
+        TurnLedgerStore::set(owner.config.store_platform.as_ref().unwrap(), chat, &ledger).unwrap();
+    }
+    let result = reader
+        .recall(MemoryRecallRequest {
+            query: "ledgerquartz".into(),
+            limit: 4,
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+            temporal_operation: MemoryRecallTemporalOperation::Current,
+        })
+        .unwrap();
+    let hits = result.working.archive_hits;
+    assert!(
+        hits.iter()
+            .any(|hit| hit.locator.chat_id.as_deref() == Some("evidence")
+                && hit.excerpt.contains("permissible")),
+        "{hits:?}"
+    );
+    assert!(hits.iter().all(|hit| !hit.excerpt.contains("forbidden")));
 }
 
 fn snapshot_attr(record: &TranscriptTurnRecord) -> TranscriptAttrEnvelope {
@@ -246,7 +387,7 @@ impl RuntimeResourceProbe for ControlledResourceProbe {
 
 #[cfg(feature = "nonproduction-replay-harness")]
 fn admission_test_platforms(
-    root: &std::path::Path,
+    _root: &std::path::Path,
     ttl_ms: u64,
 ) -> Vec<(String, StorePlatform, Arc<ControlledResourceProbe>)> {
     let host = native_production_profile();
@@ -259,17 +400,13 @@ fn admission_test_platforms(
             "embedded".to_string(),
             StoreBackendConfig::embedded(ProfileId::EspStandaloneMemory).expect("embedded config"),
         ),
-        (
-            "file".to_string(),
-            StoreBackendConfig::file(root.join("file"), host).expect("file config"),
-        ),
     ];
     #[cfg(feature = "sqlite-store")]
     let configs = configs
         .into_iter()
         .chain(std::iter::once((
             "sqlite".to_string(),
-            StoreBackendConfig::sqlite(root.join("sqlite.db"), host).expect("sqlite config"),
+            StoreBackendConfig::sqlite(_root.join("sqlite.db"), host).expect("sqlite config"),
         )))
         .collect::<Vec<_>>();
     configs

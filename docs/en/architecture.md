@@ -26,7 +26,7 @@ Host application or deployment process
 | Layer | Crates | Responsibility |
 | --- | --- | --- |
 | Memory kernel | `bm-core` | Memory planes, recall, projection, lifecycle, feature/profile contracts, skills as procedural memory, task and continuity primitives. |
-| Persistence | Private `bm-sdk` module | In-memory, file, sqlite, and embedded stores; event log; schema manifest; snapshot envelopes; repair reports. Hosts receive only `MemoryStoreHandle`. |
+| Persistence | Private `bm-sdk` module | In-memory, SQLite, and embedded flash stores; event log; schema manifest; snapshot envelopes; repair reports. Hosts receive only `MemoryStoreHandle`. |
 | SDK facade | `bm-sdk` | Public runtime builder, opaque `MemoryStoreHandle`, operation request/report types, and capability catalog. |
 | Replay/evolution | `bm-replay`, `bm-evolve` | Development fixture replay, cross-store validation, harness/benchmark acceptance gates, and proposal-only evolution sandbox. `nonproduction-replay-harness` is not a deployment capability. |
 | Entry runtime | `bm-entry` | Process-level opening of store/runtime plus identity, scope, auth, transport, and idempotency normalization. |
@@ -86,8 +86,8 @@ transport request
 
 Profiles are not labels; they are compile/runtime contracts:
 
-- ESP profiles can use `embedded` or `in-memory` stores and reject `file`/`sqlite`.
-- Linux device, desktop, and server profiles can use file or sqlite stores when matching features are enabled.
+- On ESP, `embedded_persistent` uses mounted flash and `in_memory` provides volatile storage.
+- Linux device, desktop, and server profiles can use SQLite databases when matching features are enabled.
 - Server gateway profiles can expose protocol adapters; embedded SDK profiles default to in-process use.
 - `profile-server-linux-dev-full` is a development profile with replay and benchmark acceptance surfaces; `nonproduction-replay-harness` is not deployable.
 

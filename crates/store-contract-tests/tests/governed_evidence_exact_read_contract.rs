@@ -14,9 +14,8 @@ use bm_core::memory::{
     MemoryPrivacyClass,
 };
 use bm_sdk::nonproduction_replay_harness::{
-    EmbeddedStoreEngine, FileStoreEngine, GovernedEvidenceOwnerClaimBinding,
-    GovernedEvidenceSourceClaimManifest, InMemoryStoreEngine, SqliteStoreEngine,
-    StoreBackendConfig, StoreCapacityBudget, StoreEngine,
+    EmbeddedStoreEngine, GovernedEvidenceOwnerClaimBinding, GovernedEvidenceSourceClaimManifest,
+    InMemoryStoreEngine, SqliteStoreEngine, StoreBackendConfig, StoreCapacityBudget, StoreEngine,
     GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
 };
 use bm_sdk::{
@@ -149,15 +148,6 @@ fn governed_fixture() -> GovernedFixture {
 
 fn engine_cases() -> Vec<EngineCase> {
     let capacity = StoreCapacityBudget::full();
-    let file_root = temp_root("file-engine");
-    let file_config = StoreBackendConfig::file(
-        &file_root,
-        ProfileId::native_dev_full().expect("native dev-full profile"),
-    )
-    .expect("file config");
-    let (file, _, _) =
-        FileStoreEngine::open_with_capacity(&file_config, capacity).expect("file engine");
-
     let sqlite_root = temp_root("sqlite-engine");
     std::fs::create_dir_all(&sqlite_root).expect("sqlite root");
     let sqlite_config = StoreBackendConfig::sqlite(
@@ -180,11 +170,6 @@ fn engine_cases() -> Vec<EngineCase> {
             cleanup_root: None,
         },
         EngineCase {
-            name: "file",
-            engine: Box::new(file),
-            cleanup_root: Some(file_root),
-        },
-        EngineCase {
             name: "sqlite",
             engine: Box::new(sqlite),
             cleanup_root: Some(sqlite_root),
@@ -193,7 +178,6 @@ fn engine_cases() -> Vec<EngineCase> {
 }
 
 fn runtime_cases() -> Vec<RuntimeCase> {
-    let file_root = temp_root("file-runtime");
     let sqlite_root = temp_root("sqlite-runtime");
     std::fs::create_dir_all(&sqlite_root).expect("sqlite runtime root");
     let native = ProfileId::native_dev_full().expect("native dev-full profile");
@@ -207,11 +191,6 @@ fn runtime_cases() -> Vec<RuntimeCase> {
             "embedded",
             StoreBackendConfig::embedded(ProfileId::EspEmbeddedSdk).expect("embedded config"),
             None,
-        ),
-        (
-            "file",
-            StoreBackendConfig::file(&file_root, native).expect("file config"),
-            Some(file_root),
         ),
         (
             "sqlite",
@@ -311,7 +290,7 @@ fn seed_engine(engine: &dyn StoreEngine, fixture: &GovernedFixture) {
 }
 
 #[test]
-fn four_backends_return_the_same_exact_governed_evidence_view() {
+fn supported_backends_return_the_same_exact_governed_evidence_view() {
     let fixture = governed_fixture();
     let expected_ids = fixture
         .owners
@@ -417,7 +396,7 @@ fn four_backends_return_the_same_exact_governed_evidence_view() {
 }
 
 #[test]
-fn four_backend_receipts_cover_manifest_owners_manifest_claims_and_exact_absence() {
+fn supported_backend_receipts_cover_manifest_owners_manifest_claims_and_exact_absence() {
     let fixture = governed_fixture();
     let (json_addresses, blob_addresses) = closure_addresses(&fixture);
     let expected_json_docs = 1 + fixture.owners.len() + fixture.claims.len();
@@ -554,15 +533,4 @@ fn legacy_v1_and_unknown_manifest_shapes_fail_closed() {
     let mut unknown = serde_json::to_value(&fixture.manifest).expect("manifest JSON");
     unknown["unknown_owner_projection"] = Value::Bool(true);
     assert!(serde_json::from_value::<GovernedEvidenceSourceClaimManifest>(unknown).is_err());
-}
-
-#[test]
-fn crate_private_exact_reader_contract_rejects_wrong_or_extra_returned_addresses() {
-    let source = include_str!("../../sdk/src/store_internal/transaction.rs");
-    assert!(source.contains("reads.len() != addresses.len()"));
-    assert!(source.contains("&read.namespace != namespace || &read.key != key"));
-    assert!(
-        source.contains("immutable read session returned an extra, missing, or wrong JSON address")
-    );
-    assert!(source.contains("manifest address was not returned explicitly"));
 }

@@ -38,55 +38,67 @@ printf '{"schema_id":"beetle_memory_store_v1"}\n' >"$store/manifest.json"
 printf '{"turn":"old"}\n' >"$store/kv/session/chat.json"
 printf '{"event":"old"}\n' >"$store/events/events.jsonl"
 
-dry_output="$(bash scripts/reset_development_runtime_memory.sh --target "$store" --backend file 2>&1)"
-printf '%s\n' "$dry_output" >"$out"
-grep -Fq "mode=dry-run" "$out"
-grep -Fq "backend=file" "$out"
-grep -Fq "target=$store" "$out"
-grep -Fq "before_entries=" "$out"
+expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$store"
+expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$store" --backend file
+expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$store" --backend sqlite --apply --confirm-development-reset
 test -f "$store/kv/session/chat.json"
 test -f "$store/events/events.jsonl"
+expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --backend sqlite
+expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$PWD" --backend sqlite
+expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$PWD/dev-docs" --backend sqlite
+expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$PWD/fixtures" --backend sqlite
 
-expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --backend file
-expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$store" --backend file --apply
-expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$PWD" --backend file
-expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$PWD/dev-docs" --backend file
-expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$PWD/fixtures" --backend file
+case "$(uname -s)" in
+  Darwin) export BM_HOST_PROFILE=profile-desktop-macos-standalone-memory ;;
+  Linux) export BM_HOST_PROFILE=profile-desktop-linux-embedded-sdk ;;
+  *) fail "this gate requires a native development profile" ;;
+esac
+sqlite="$tmp_root/memory"
+cargo run --locked --quiet -p bm-cli --no-default-features --features "$BM_HOST_PROFILE" --bin bm -- \
+  memory capabilities --profile "$BM_HOST_PROFILE" --store-sqlite "$sqlite" >/dev/null
+cp "$sqlite" "$tmp_root/expected"
 
-apply_output="$(bash scripts/reset_development_runtime_memory.sh --target "$store" --backend file --apply --confirm-development-reset 2>&1)"
-printf '%s\n' "$apply_output" >"$out"
-grep -Fq "mode=apply" "$out"
-grep -Fq "backend=file" "$out"
-grep -Fq "target=$store" "$out"
-grep -Fq "backup_path=" "$out"
-grep -Fq "after_entries=0" "$out"
-test -d "$store"
-test ! -e "$store/kv/session/chat.json"
-test ! -e "$store/events/events.jsonl"
+foreign="$tmp_root/foreign.sqlite3"
+python3 - "$foreign" <<'PYTHON'
+import sqlite3
+import sys
+with sqlite3.connect(sys.argv[1]) as connection:
+    connection.execute("CREATE TABLE foreign_owner (id INTEGER PRIMARY KEY)")
+PYTHON
+cp "$foreign" "$tmp_root/foreign-before"
+expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$foreign" --apply --confirm-development-reset
+grep -Fq 'stage: sqlite_store_schema' "$out"
+cmp "$foreign" "$tmp_root/foreign-before"
 
-sqlite="$tmp_root/memory.sqlite3"
-printf 'sqlite-store' >"$sqlite"
-printf 'wal' >"$sqlite-wal"
-printf 'shm' >"$sqlite-shm"
+outdated="$tmp_root/outdated.sqlite3"
+cp "$sqlite" "$outdated"
+python3 - "$outdated" <<'PYTHON'
+import sqlite3
+import sys
+with sqlite3.connect(sys.argv[1]) as connection:
+    connection.execute("UPDATE bm_schema SET schema_version = schema_version - 1")
+PYTHON
+cp "$outdated" "$tmp_root/outdated-before"
+expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$outdated" --apply --confirm-development-reset
+grep -Fq 'stage: store_rebuild_required' "$out"
+cmp "$outdated" "$tmp_root/outdated-before"
 
-sqlite_dry_output="$(bash scripts/reset_development_runtime_memory.sh --target "$sqlite" --backend sqlite 2>&1)"
-printf '%s\n' "$sqlite_dry_output" >"$out"
+expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$sqlite" --apply
+touch "$sqlite-journal"
+expect_fail "$out" bash scripts/reset_development_runtime_memory.sh --target "$sqlite" --apply --confirm-development-reset
+rm "$sqlite-journal"
+bash scripts/reset_development_runtime_memory.sh --target "$sqlite" --backend sqlite >"$out"
 grep -Fq "mode=dry-run" "$out"
 grep -Fq "backend=sqlite" "$out"
-grep -Fq "target=$sqlite" "$out"
-test -f "$sqlite"
-test -f "$sqlite-wal"
-test -f "$sqlite-shm"
+cmp "$sqlite" "$tmp_root/expected"
 
-sqlite_apply_output="$(bash scripts/reset_development_runtime_memory.sh --target "$sqlite" --backend sqlite --apply --confirm-development-reset 2>&1)"
-printf '%s\n' "$sqlite_apply_output" >"$out"
+bash scripts/reset_development_runtime_memory.sh --target "$sqlite" --backend sqlite --apply --confirm-development-reset >"$out"
 grep -Fq "mode=apply" "$out"
-grep -Fq "backend=sqlite" "$out"
-grep -Fq "backup_path=" "$out"
+grep -Fq "after_entries=0" "$out"
+backup="$(sed -n 's/^backup_path=//p' "$out")"
+cmp "$backup/$(basename "$sqlite")" "$tmp_root/expected"
 test ! -e "$sqlite"
-test ! -e "$sqlite-wal"
-test ! -e "$sqlite-shm"
 
-cargo test --locked -p bm-sdk --features nonproduction-replay-harness --test projection_audit_contract empty_store_projection_degrades_subject_mount_without_inventing_personality
+cargo test --locked -p bm-sdk --features nonproduction-replay-harness --test projection_audit_contract empty_store_projection_degrades_without_inventing_personality
 cargo test --locked -p bm-sdk --features nonproduction-replay-harness --test projection_audit_contract empty_store_greeting_projection_does_not_leak_identity_meta_terms
 cargo test --locked -p bm-sdk --features nonproduction-replay-harness --test sdk_runtime_flow runtime_projection_includes_private_planes_when_policy_allows_it

@@ -95,11 +95,11 @@ require_fixed "beetle-memory.platform.capability.v5" crates/sdk/src/capability_s
 require_fixed "transcript_search" dev-docs/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/capability.rs crates/sdk/src/capability_snapshot.rs
 require_fixed "transcript_activity" dev-docs/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/capability.rs crates/sdk/src/capability_snapshot.rs
 require_fixed "beetle_memory_store_schema_v11" dev-docs/conversation-transcript-substrate-plan.md
-require_fixed 'pub const STORE_SCHEMA_ID: &str = "beetle_memory_store_schema";' crates/sdk/src/store_internal/schema.rs
-require_fixed 'pub const STORE_SCHEMA_VERSION: u32 = 19;' crates/sdk/src/store_internal/schema.rs
+require_fixed 'pub const STORE_SCHEMA_ID: &str = "beetle_memory_store_schema";' crates/sdk/src/store_internal/manifest.rs
+require_fixed 'pub const STORE_SCHEMA_VERSION: u32 = 23;' crates/sdk/src/store_internal/manifest.rs
 require_fixed "CanonicalTurnAppendIntent" crates/core/src/memory/transcript.rs
 require_fixed "append_canonical_turn_intent" crates/core/src/memory/turn_commit.rs
-require_fixed "append_canonical_turn_intent" crates/sdk/src/store_internal/platform.rs
+require_fixed "append_canonical_turn_intent" crates/sdk/src/store_internal/platform/task_and_closure.rs
 require_fixed "validate_canonical_intake" crates/core/src/memory/transcript.rs
 require_fixed "validate_canonical_intake" crates/sdk/src/store_internal/procedural_selection.rs
 require_fixed "canonical_existing_turn_rejects_divergent_payload_without_mutation" crates/core/tests/conversation_transcript_contract.rs
@@ -120,11 +120,11 @@ require_regex "affected_turns=0.*changed=false|changed=false.*affected_turns=0" 
 require_fixed "long_term_extraction_records_transcript_derived_ref_for_lifecycle_impact" dev-docs/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "automatic_post_turn_extraction_records_transcript_derived_ref_for_lifecycle_impact" dev-docs/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "candidate_write_records_only_second_stage_accepted_derived_refs" dev-docs/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
-require_fixed "for source in &entry.transcript_sources" crates/sdk/src/runtime.rs
+require_fixed "for source in &entry.transcript_sources" crates/sdk/src/runtime/governed_indexes.rs
 require_fixed "candidate_derived_memory_ref_mutation" crates/sdk/src/runtime.rs
-require_fixed "SessionMessageRecord" dev-docs/conversation-transcript-governance-hardening-plan.md crates/core/src/memory/mod.rs crates/core/src/memory/archive_search.rs
+require_fixed "SessionMessageRecord" dev-docs/conversation-transcript-governance-hardening-plan.md crates/core/src/memory/mod.rs crates/core/src/memory/archive_search/live_sources.rs
 require_fixed "transcript_ref" dev-docs/conversation-transcript-governance-hardening-plan.md crates/core/src/memory/mod.rs crates/sdk/src/runtime.rs
-require_fixed "live_archive_transcript_hit_preserves_structured_transcript_evidence_ref" dev-docs/conversation-transcript-governance-hardening-plan.md crates/core/src/memory/archive_search.rs
+require_fixed "live_archive_transcript_hit_preserves_structured_transcript_evidence_ref" crates/core/src/memory/archive_search/tests.rs
 require_fixed "private_garden_self_work_records_private_garden_derived_refs_without_raw_content" dev-docs/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "plan_private_garden_derived_memory_ref_mutations" crates/sdk/src/runtime.rs
 require_fixed "lifecycle_report_sanitizes_host_refs_for_operator_view" dev-docs/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
@@ -135,7 +135,7 @@ require_fixed "transcript_backed_projection_honors_recent_message_limit" dev-doc
 require_fixed "fresh_runtime_does_not_fallback_to_session_shadow_after_transcript_mask" dev-docs/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "fresh_runtime_does_not_fallback_to_session_shadow_after_transcript_raw_delete" dev-docs/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "fresh_runtime_fails_closed_when_transcript_alias_is_corrupt" dev-docs/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
-require_fixed "conversation_transcript_key_unavailable" crates/sdk/src/runtime.rs
+require_fixed "conversation_transcript_key_unavailable" crates/sdk/src/runtime/transcript_session.rs
 require_fixed "conversation_transcript_alias" docs/en/api.md docs/zh-CN/api.md crates/sdk/src/store_internal/platform.rs crates/store-contract-tests/tests/conversation_transcript_store_contract.rs crates/sdk/src/lib.rs
 require_fixed "conversation_transcript_derived_ref" docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/lib.rs crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "transcript_governance_budget_is_profile_owned" dev-docs/conversation-transcript-governance-hardening-plan.md

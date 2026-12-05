@@ -1,0 +1,404 @@
+//! Sequential, bounded frames. The footer authenticates the order, kinds,
+//! sizes and SHA-256 of every frame, and the count of complete history events.
+use crate::snapshot::StoreSnapshotBlob;
+use crate::store_internal::ArchiveDataRow;
+use crate::MemorySpaceArchive;
+use bm_core::{Error, Result};
+use sha2::{Digest, Sha256};
+use std::io::{self, Read, Write};
+
+const MAGIC: &[u8; 8] = b"BMSCOPE\x02";
+const CONTROL_MORE: u8 = 1;
+const CONTROL_END: u8 = 2;
+const EVENT_MORE: u8 = 3;
+const EVENT_END: u8 = 4;
+const DOCUMENTS_START: u8 = 5;
+const DOC_MORE: u8 = 6;
+const DOC_END: u8 = 7;
+const BLOB_ADDRESS: u8 = 8;
+const BLOB_MORE: u8 = 9;
+const BLOB_END: u8 = 10;
+const FOOTER: u8 = 255;
+pub(super) const CHUNK: usize = 64 * 1024;
+const STAGE: &str = "memory_space_archive_wire";
+
+fn io(error: std::io::Error) -> Error {
+    Error::io(STAGE, error)
+}
+fn invalid(reason: &'static str) -> Error {
+    Error::config_code(STAGE, reason)
+}
+
+#[derive(Default)]
+struct Totals {
+    hash: Sha256,
+    frames: u64,
+    payload: u64,
+    events: u64,
+}
+
+impl Totals {
+    fn new() -> Self {
+        let mut total = Self::default();
+        total.hash.update(MAGIC);
+        total
+    }
+
+    fn account(&mut self, kind: u8, length: u32, digest: &[u8]) -> Result<()> {
+        self.hash.update([kind]);
+        self.hash.update(length.to_be_bytes());
+        self.hash.update(digest);
+        self.frames = self
+            .frames
+            .checked_add(1)
+            .ok_or_else(|| invalid("frame_count_overflow"))?;
+        self.payload = self
+            .payload
+            .checked_add(u64::from(length))
+            .ok_or_else(|| invalid("byte_count_overflow"))?;
+        if kind == EVENT_END {
+            self.events = self
+                .events
+                .checked_add(1)
+                .ok_or_else(|| invalid("event_count_overflow"))?;
+        }
+        Ok(())
+    }
+
+    fn footer(&self) -> [u8; 56] {
+        let mut bytes = [0; 56];
+        bytes[..8].copy_from_slice(&self.frames.to_be_bytes());
+        bytes[8..16].copy_from_slice(&self.payload.to_be_bytes());
+        bytes[16..24].copy_from_slice(&self.events.to_be_bytes());
+        bytes[24..].copy_from_slice(&self.hash.clone().finalize());
+        bytes
+    }
+
+    fn report(&self) -> super::MemorySpaceArchiveStreamReport {
+        super::MemorySpaceArchiveStreamReport {
+            payload_bytes: self.payload,
+            frames: self.frames,
+            events: self.events,
+            sha256: format!("{:x}", self.hash.clone().finalize()),
+        }
+    }
+}
+
+pub(super) struct Encoder<W> {
+    output: W,
+    totals: Totals,
+}
+
+impl<W: Write> Encoder<W> {
+    pub(super) fn new(mut output: W) -> Result<Self> {
+        output.write_all(MAGIC).map_err(io)?;
+        Ok(Self {
+            output,
+            totals: Totals::new(),
+        })
+    }
+
+    pub(super) fn control(&mut self, archive: &MemorySpaceArchive, limit: usize) -> Result<()> {
+        let envelope = crate::verified_archive_envelope(archive)?;
+        self.json_record(&envelope, CONTROL_MORE, CONTROL_END, limit)
+    }
+
+    fn json_record(
+        &mut self,
+        value: &impl serde::Serialize,
+        more: u8,
+        end: u8,
+        limit: usize,
+    ) -> Result<()> {
+        let mut record = ControlWriter {
+            encoder: self,
+            buffered: Vec::with_capacity(CHUNK.min(limit)),
+            remaining: limit,
+            more,
+        };
+        serde_json::to_writer(&mut record, value)
+            .map_err(|e| Error::config(STAGE, e.to_string()))?;
+        record.encoder.frame(end, &record.buffered)
+    }
+
+    pub(super) fn start_documents(&mut self, visual: bool) -> Result<()> {
+        self.frame(DOCUMENTS_START, &[u8::from(visual)])
+    }
+
+    pub(super) fn document(&mut self, row: ArchiveDataRow, limit: usize) -> Result<()> {
+        match row {
+            ArchiveDataRow::Json(document) => self.json_record(&document, DOC_MORE, DOC_END, limit),
+            ArchiveDataRow::Blob(blob) => {
+                let address = serde_json::to_vec(&(&blob.namespace, &blob.key))
+                    .map_err(|e| Error::config(STAGE, e.to_string()))?;
+                if address.len() > CHUNK || address.len().saturating_add(blob.value.len()) > limit {
+                    return Err(invalid("blob_exceeds_operation_budget"));
+                }
+                self.frame(BLOB_ADDRESS, &address)?;
+                self.bytes(&blob.value, BLOB_MORE, BLOB_END)
+            }
+        }
+    }
+
+    pub(super) fn event(&mut self, data: &[u8]) -> Result<()> {
+        self.bytes(data, EVENT_MORE, EVENT_END)
+    }
+
+    fn bytes(&mut self, data: &[u8], more: u8, end: u8) -> Result<()> {
+        if data.is_empty() {
+            return Err(invalid("empty_record"));
+        }
+        let mut parts = data.chunks(CHUNK).peekable();
+        while let Some(payload) = parts.next() {
+            self.frame(if parts.peek().is_some() { more } else { end }, payload)?;
+        }
+        Ok(())
+    }
+
+    fn frame(&mut self, kind: u8, payload: &[u8]) -> Result<()> {
+        let length = payload.len() as u32;
+        let digest = Sha256::digest(payload);
+        self.output.write_all(&[kind]).map_err(io)?;
+        self.output.write_all(&length.to_be_bytes()).map_err(io)?;
+        self.output.write_all(&digest).map_err(io)?;
+        self.output.write_all(payload).map_err(io)?;
+        self.totals.account(kind, length, &digest)
+    }
+
+    pub(super) fn finish(mut self) -> Result<super::MemorySpaceArchiveStreamReport> {
+        self.output.write_all(&[FOOTER]).map_err(io)?;
+        self.output.write_all(&self.totals.footer()).map_err(io)?;
+        self.output.flush().map_err(io)?;
+        Ok(self.totals.report())
+    }
+}
+
+/// Hold the final full chunk until more input arrives, so exact multiples of
+/// the chunk size still carry the final-frame tag without an empty sentinel.
+struct ControlWriter<'a, W> {
+    encoder: &'a mut Encoder<W>,
+    buffered: Vec<u8>,
+    remaining: usize,
+    more: u8,
+}
+
+impl<W: Write> Write for ControlWriter<'_, W> {
+    fn write(&mut self, mut input: &[u8]) -> io::Result<usize> {
+        let size = input.len();
+        self.remaining = self
+            .remaining
+            .checked_sub(size)
+            .ok_or_else(|| io::Error::other("control exceeds export budget"))?;
+        while !input.is_empty() {
+            if self.buffered.len() == CHUNK {
+                self.encoder
+                    .frame(self.more, &self.buffered)
+                    .map_err(io::Error::other)?;
+                self.buffered.clear();
+            }
+            let count = input.len().min(CHUNK - self.buffered.len());
+            self.buffered.extend_from_slice(&input[..count]);
+            input = &input[count..];
+        }
+        Ok(size)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(super) struct Decoder<R> {
+    input: R,
+    totals: Totals,
+    pending_kind: Option<u8>,
+}
+
+impl<R: Read> Decoder<R> {
+    pub(super) fn new(mut input: R) -> Result<Self> {
+        let mut magic = [0; 8];
+        input.read_exact(&mut magic).map_err(io)?;
+        if &magic != MAGIC {
+            return Err(invalid("invalid_format"));
+        }
+        Ok(Self {
+            input,
+            totals: Totals::new(),
+            pending_kind: None,
+        })
+    }
+
+    fn kind(&mut self) -> Result<u8> {
+        if let Some(kind) = self.pending_kind.take() {
+            return Ok(kind);
+        }
+        let mut kind = [0; 1];
+        self.input.read_exact(&mut kind).map_err(io)?;
+        Ok(kind[0])
+    }
+
+    fn frame(
+        &mut self,
+        kind: u8,
+        more: u8,
+        end: u8,
+        remaining: usize,
+        buffer: &mut Vec<u8>,
+    ) -> Result<()> {
+        if kind != more && kind != end {
+            return Err(invalid("unexpected_frame_kind"));
+        }
+        let mut length = [0; 4];
+        self.input.read_exact(&mut length).map_err(io)?;
+        let length = u32::from_be_bytes(length);
+        let count = length as usize;
+        if count == 0 || count > CHUNK || (kind == more && count != CHUNK) || count > remaining {
+            return Err(invalid("frame_exceeds_operation_budget"));
+        }
+        let mut digest = [0; 32];
+        self.input.read_exact(&mut digest).map_err(io)?;
+        let start = buffer.len();
+        buffer
+            .try_reserve_exact(count)
+            .map_err(|_| invalid("allocation_failed"))?;
+        buffer.resize(start + count, 0);
+        self.input.read_exact(&mut buffer[start..]).map_err(io)?;
+        if Sha256::digest(&buffer[start..])[..] != digest {
+            return Err(invalid("frame_digest_mismatch"));
+        }
+        self.totals.account(kind, length, &digest)
+    }
+
+    pub(super) fn control(&mut self, limit: usize) -> Result<MemorySpaceArchive> {
+        let mut reader = ControlReader {
+            decoder: self,
+            bytes: Vec::new(),
+            offset: 0,
+            ended: false,
+            remaining: limit,
+        };
+        let envelope = serde_json::from_reader(std::io::BufReader::new(&mut reader))
+            .map_err(|error| Error::config(STAGE, error.to_string()))?;
+        crate::admit_archive_envelope(envelope)
+    }
+
+    pub(super) fn document_policy(&mut self) -> Result<bool> {
+        let kind = self.kind()?;
+        if kind != DOCUMENTS_START {
+            return Err(invalid("missing_document_disclosure"));
+        }
+        let mut flag = Vec::new();
+        self.frame(kind, 0, DOCUMENTS_START, 1, &mut flag)?;
+        match flag.as_slice() {
+            [0] => Ok(false),
+            [1] => Ok(true),
+            _ => Err(invalid("invalid_document_disclosure")),
+        }
+    }
+
+    pub(super) fn next_document(
+        &mut self,
+        visual: bool,
+        limit: usize,
+    ) -> Result<Option<(ArchiveDataRow, usize)>> {
+        let kind = self.kind()?;
+        let start = self.totals.payload;
+        let document = match kind {
+            DOC_MORE | DOC_END => {
+                let bytes = self.record(kind, DOC_MORE, DOC_END, limit)?;
+                let doc = serde_json::from_slice(&bytes)
+                    .map_err(|error| Error::config(STAGE, error.to_string()))?;
+                ArchiveDataRow::Json(doc)
+            }
+            BLOB_ADDRESS if visual => {
+                let mut address = Vec::new();
+                self.frame(kind, 0, BLOB_ADDRESS, limit.min(CHUNK), &mut address)?;
+                let (namespace, key) = serde_json::from_slice(&address)
+                    .map_err(|error| Error::config(STAGE, error.to_string()))?;
+                let kind = self.kind()?;
+                let value = self.record(kind, BLOB_MORE, BLOB_END, limit - address.len())?;
+                ArchiveDataRow::Blob(StoreSnapshotBlob {
+                    namespace,
+                    key,
+                    value,
+                })
+            }
+            FOOTER | EVENT_MORE | EVENT_END => {
+                self.pending_kind = Some(kind);
+                return Ok(None);
+            }
+            _ => return Err(invalid("unexpected_document_kind")),
+        };
+        Ok(Some((document, (self.totals.payload - start) as usize)))
+    }
+
+    fn record(&mut self, mut kind: u8, more: u8, end: u8, limit: usize) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        loop {
+            self.frame(kind, more, end, limit - bytes.len(), &mut bytes)?;
+            if kind == end {
+                return Ok(bytes);
+            }
+            kind = self.kind()?;
+        }
+    }
+
+    pub(super) fn next_event(&mut self, limit: usize) -> Result<Option<Vec<u8>>> {
+        let kind = self.kind()?;
+        if kind != FOOTER {
+            return self.record(kind, EVENT_MORE, EVENT_END, limit).map(Some);
+        }
+        let mut expected = [0; 56];
+        self.input.read_exact(&mut expected).map_err(io)?;
+        if self.totals.footer() != expected {
+            return Err(invalid("footer_mismatch"));
+        }
+        if self.input.read(&mut [0; 1]).map_err(io)? != 0 {
+            return Err(invalid("trailing_data"));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn report(&self) -> super::MemorySpaceArchiveStreamReport {
+        self.totals.report()
+    }
+}
+
+/// Serde consumes one authenticated frame at a time. Parsing a control image
+/// requires its typed contents, never a second complete buffer of the envelope.
+struct ControlReader<'a, R> {
+    decoder: &'a mut Decoder<R>,
+    bytes: Vec<u8>,
+    offset: usize,
+    ended: bool,
+    remaining: usize,
+}
+impl<R: Read> Read for ControlReader<'_, R> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        if self.offset == self.bytes.len() {
+            if self.ended {
+                return Ok(0);
+            }
+            self.bytes.clear();
+            self.offset = 0;
+            let kind = self.decoder.kind().map_err(io::Error::other)?;
+            self.decoder
+                .frame(
+                    kind,
+                    CONTROL_MORE,
+                    CONTROL_END,
+                    self.remaining,
+                    &mut self.bytes,
+                )
+                .map_err(io::Error::other)?;
+            self.remaining -= self.bytes.len();
+            self.ended = kind == CONTROL_END;
+        }
+        let count = output.len().min(self.bytes.len() - self.offset);
+        output[..count].copy_from_slice(&self.bytes[self.offset..self.offset + count]);
+        self.offset += count;
+        Ok(count)
+    }
+}

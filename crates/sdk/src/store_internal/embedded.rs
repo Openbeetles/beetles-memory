@@ -117,7 +117,54 @@ struct EmbeddedImmutableReadSession<'a> {
     read: StoreReadSessionState,
 }
 
+impl EmbeddedStoreState {
+    fn catalog_window(
+        &self,
+        selection: &super::transcript_query::CatalogSelection<'_>,
+        after: Option<(u64, &str, &str)>,
+        limit: usize,
+    ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+        let ns = super::transcript_query::TRANSCRIPT_CATALOG_HEAD_NAMESPACE;
+        let rows = self
+            .json
+            .range((ns.to_owned(), String::new())..)
+            .take_while(|((namespace, _), _)| namespace == ns)
+            .map(|((_, key), value)| {
+                serde_json::from_slice(value)
+                    .map(|head| (key.clone(), head))
+                    .map_err(|err| Error::config("store_catalog_read_session", err.to_string()))
+            });
+        selection.select(rows, after, limit)
+    }
+}
+
 impl StoreImmutableReadSession for EmbeddedImmutableReadSession<'_> {
+    fn archive_address_keys(
+        &mut self,
+        prefix: &str,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        Ok(super::recall_index::archive_range_keys(
+            &self.state.json,
+            prefix,
+            after,
+            limit,
+        ))
+    }
+    fn recent_catalog_heads(
+        &mut self,
+        space: &str,
+        subject: &str,
+        channel: &str,
+        limit: usize,
+    ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+        self.state.catalog_window(
+            &super::transcript_query::CatalogSelection::recent(space, subject, channel),
+            None,
+            limit,
+        )
+    }
     fn read_json_known_keys(
         &mut self,
         addresses: &[(String, String)],
@@ -500,14 +547,14 @@ impl StoreEngine for EmbeddedStoreEngine {
                 &request.transaction_id,
                 state.events.len(),
                 self.capacity.event_log_max_items,
-                &plan.effective_request.mutations,
+                &plan.effective_mutations,
             )?;
             flash.commit_redo_wal(&wal)?;
         }
         apply_embedded_transaction_plan(
             &mut state,
             self.flash.is_some(),
-            &plan.effective_request.mutations,
+            &plan.effective_mutations,
         )?;
         Ok(plan.report)
     }
@@ -684,6 +731,18 @@ impl StoreEngine for EmbeddedStoreEngine {
             }
         }
         Ok(removed)
+    }
+
+    fn catalog_window(
+        &self,
+        selection: &super::transcript_query::CatalogSelection<'_>,
+        after: Option<(u64, &str, &str)>,
+        limit: usize,
+    ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .catalog_window(selection, after, limit)
     }
 
     fn list_json_keys(&self, namespace: &str) -> Result<Vec<String>> {

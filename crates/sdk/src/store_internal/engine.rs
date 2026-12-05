@@ -289,7 +289,8 @@ pub struct StoreScopedProjectionReplaceRequest {
 fn operation_kind_is_protected_owner(operation_kind: MemoryMutationOperationKind) -> bool {
     matches!(
         operation_kind,
-        MemoryMutationOperationKind::SoulEvidence
+        MemoryMutationOperationKind::ConversationCompaction
+            | MemoryMutationOperationKind::SoulEvidence
             | MemoryMutationOperationKind::SoulProvision
             | MemoryMutationOperationKind::SoulRevision
             | MemoryMutationOperationKind::SoulArchive
@@ -305,7 +306,10 @@ fn operation_kind_is_protected_owner(operation_kind: MemoryMutationOperationKind
 }
 
 pub(crate) fn json_document_is_protected_owner(namespace: &str, value: &Value) -> Result<bool> {
-    if namespace == super::procedural_selection::NAMESPACE
+    if matches!(
+        namespace,
+        super::compaction::CHECKPOINT | super::compaction::GOVERNANCE
+    ) || namespace == super::procedural_selection::NAMESPACE
         || crate::store_internal::schema::is_runtime_skill_protected_json_namespace(namespace)
         || crate::store_internal::schema::is_subject_soul_protected_json_namespace(namespace)
         || crate::store_internal::schema::is_relationship_source_protected_json_namespace(namespace)
@@ -348,7 +352,10 @@ pub(crate) fn json_document_is_protected_owner(namespace: &str, value: &Value) -
 }
 
 pub(crate) fn event_is_protected_owner(event: &MemoryStoreEvent) -> bool {
-    event.plane == super::procedural_feedback::EVENT_PLANE
+    matches!(
+        event.plane.as_str(),
+        super::compaction::CHECKPOINT | super::compaction::GOVERNANCE
+    ) || event.plane == super::procedural_feedback::EVENT_PLANE
         || event.plane == super::procedural_selection::NAMESPACE
         || crate::store_internal::schema::is_runtime_skill_protected_json_namespace(&event.plane)
         || event
@@ -365,6 +372,7 @@ pub(crate) fn event_is_protected_owner(event: &MemoryStoreEvent) -> bool {
                 || operation.starts_with("agent_tool_experience.")
                 || operation.starts_with("runtime_skill.")
                 || operation.starts_with("post_turn.procedural.")
+                || operation == "conversation.transcript.compact"
                 || operation == "conversation.transcript.lifecycle"
         })
 }
@@ -416,6 +424,11 @@ pub(crate) use super::manifest::materialize_metric_event_source;
 pub use super::manifest::StoreMetricEventSourceRead;
 
 pub trait StoreEngine: StoreEventLog {
+    #[cfg(feature = "sqlite-store")]
+    fn sqlite_archive_source(&self) -> Option<&super::sqlite::SqliteStoreEngine> {
+        None
+    }
+
     fn admission_authority(&self) -> &StoreAdmissionAuthority;
     fn read_metric_events(
         &self,
@@ -539,6 +552,55 @@ pub trait StoreEngine: StoreEventLog {
         );
         self.commit_transaction_admitted(&request, admission)
             .map(|report| report.changed_json == 1)
+    }
+    fn message_index_window(
+        &self,
+        query: &super::message_index::MessageSelection<'_>,
+        after: Option<&super::message_index::MessageIndexPosition>,
+        limit: usize,
+    ) -> Result<Vec<(String, super::message_index::MessageIndexCandidate)>> {
+        use super::message_index::{NAMESPACE, STAGE};
+        let start = query.first_key(after);
+        let mut keys = self.list_json_keys(NAMESPACE)?;
+        keys.sort_unstable();
+        let rows = keys
+            .into_iter()
+            .filter(|key| key.as_str() > start)
+            .map(|key| {
+                let value = self
+                    .get_json_value(NAMESPACE, &key)?
+                    .ok_or_else(|| Error::config(STAGE, "missing selected message index row"))?;
+                let row = serde_json::from_value(value)
+                    .map_err(|error| Error::config(STAGE, error.to_string()))?;
+                Ok((key, row))
+            });
+        query.portable_window(after, limit, rows)
+    }
+    fn catalog_window(
+        &self,
+        selection: &super::transcript_query::CatalogSelection<'_>,
+        after: Option<(u64, &str, &str)>,
+        limit: usize,
+    ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+        use super::transcript_query::TRANSCRIPT_CATALOG_HEAD_NAMESPACE;
+        let rows = self
+            .list_json_keys(TRANSCRIPT_CATALOG_HEAD_NAMESPACE)?
+            .into_iter()
+            .map(|key| {
+                let value = self
+                    .get_json_value(TRANSCRIPT_CATALOG_HEAD_NAMESPACE, &key)?
+                    .ok_or_else(|| {
+                        Error::config(
+                            "conversation_transcript_catalog_index",
+                            "missing selected catalog head",
+                        )
+                    })?;
+                let head = serde_json::from_value(value).map_err(|error| {
+                    Error::config("conversation_transcript_catalog_index", error.to_string())
+                })?;
+                Ok((key, head))
+            });
+        selection.select(rows, after, limit)
     }
     fn list_json_keys(&self, namespace: &str) -> Result<Vec<String>>;
     fn get_blob(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>>;

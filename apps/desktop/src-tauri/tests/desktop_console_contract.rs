@@ -175,19 +175,44 @@ fn desktop_console_mutates_skills_through_entry_runtime() {
 
 #[test]
 fn desktop_console_overview_includes_ollama_transparent_memory_store_events() {
+    const CHILD_DATABASE: &str = "BM_DESKTOP_CONTRACT_WRITER_DATABASE";
+    if let Some(path) = std::env::var_os(CHILD_DATABASE) {
+        let path = std::path::PathBuf::from(path);
+        assert!(path.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        let writer = runtime_for_store(path);
+        let changed = seed_memory_runtime_activity(&writer);
+        let metrics = writer.runtime().runtime_metrics_report().unwrap();
+        assert_eq!(
+            metrics.counters.write_changed_count,
+            u64::try_from(changed).unwrap()
+        );
+        return;
+    }
+
     let data_dir = test_store_dir("ollama-transparent-overview");
-    let transparent_runtime = runtime_for_store(data_dir.join("store"));
-    let changed = seed_memory_runtime_activity(&transparent_runtime);
-    let metrics = transparent_runtime
-        .runtime()
-        .runtime_metrics_report()
-        .unwrap();
-    assert_eq!(
-        metrics.counters.write_changed_count,
-        u64::try_from(changed).unwrap()
+    let state = DesktopConsoleState::open(desktop_config(data_dir.clone())).unwrap();
+    let database = &state
+        .ollama_transparent_config()
+        .memory_authority
+        .store_path;
+    assert!(
+        database.is_file(),
+        "desktop must open an ordinary SQLite database file"
     );
-    drop(transparent_runtime);
-    let state = DesktopConsoleState::open(desktop_config(data_dir)).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "desktop_console_overview_includes_ollama_transparent_memory_store_events",
+        ])
+        .env(CHILD_DATABASE, database)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
 
     let response = state
         .handle_console_request(DesktopConsoleRequest::get("/console/overview"))
@@ -195,10 +220,7 @@ fn desktop_console_overview_includes_ollama_transparent_memory_store_events() {
 
     assert_eq!(response.status_code, 200, "{}", response.body);
     let body: Value = serde_json::from_str(&response.body).expect("overview json");
-    assert_eq!(
-        body["overview"]["writesToday"]["value"],
-        changed.to_string()
-    );
+    assert_eq!(body["overview"]["writesToday"]["value"], "1");
     assert_eq!(body["overview"]["recall"]["value"], "0.0%");
     assert!(body["overview"]["projection"]["desc"]
         .as_str()
@@ -210,6 +232,8 @@ fn desktop_console_overview_includes_ollama_transparent_memory_store_events() {
             .unwrap_or_default()
             > 0
     );
+    drop(state);
+    std::fs::remove_dir_all(data_dir).unwrap();
 }
 
 #[test]
@@ -222,6 +246,25 @@ fn desktop_and_transparent_gateway_share_one_memory_authority() {
     assert_eq!(transparent.agent_id, desktop.agent_id);
     assert_eq!(transparent.channel, desktop.channel);
     assert_eq!(transparent.store_path, desktop.store_path);
+}
+
+#[test]
+fn desktop_refuses_an_existing_directory_without_changing_it() {
+    let data_dir = test_store_dir("old-store");
+    let config = desktop_config(data_dir.clone());
+    let store = config.memory.store_path.clone();
+    std::fs::create_dir(&store).unwrap();
+    let sentinel = store.join("old-material");
+    std::fs::write(&sentinel, b"preserve").unwrap();
+    let error = DesktopConsoleState::open(config)
+        .err()
+        .expect("directory must fail closed");
+    let diagnostic = error.to_string();
+    assert!(diagnostic.contains(store.to_str().unwrap()), "{diagnostic}");
+    assert!(diagnostic.contains("regular file"), "{diagnostic}");
+    assert_eq!(std::fs::read_dir(&store).unwrap().count(), 1);
+    assert_eq!(std::fs::read(sentinel).unwrap(), b"preserve");
+    std::fs::remove_dir_all(data_dir).unwrap();
 }
 
 #[test]
@@ -296,7 +339,7 @@ fn runtime_for_store(path: std::path::PathBuf) -> EntryRuntime {
             channel: "desktop".to_string(),
             chat_id: "local-desktop".to_string(),
         },
-        store: StoreBackendConfig::file(path, ProfileId::DesktopMacosStandaloneMemory)
+        store: StoreBackendConfig::sqlite(path, ProfileId::DesktopMacosStandaloneMemory)
             .expect("store config")
             .with_fsync(false),
         transports: EntryTransportConfig::all_disabled(),
@@ -390,7 +433,7 @@ fn learn_runtime_skill(path: std::path::PathBuf) -> Arc<MemoryRuntime> {
             .as_secs(),
     );
     let store = MemoryStoreHandle::open(
-        StoreBackendConfig::file(path, ProfileId::DesktopMacosStandaloneMemory)
+        StoreBackendConfig::sqlite(path, ProfileId::DesktopMacosStandaloneMemory)
             .unwrap()
             .with_fsync(false),
     )
@@ -603,7 +646,7 @@ fn learn_runtime_skill(path: std::path::PathBuf) -> Arc<MemoryRuntime> {
 fn finish_procedural_reconciliation(memory: &Arc<MemoryRuntime>, transition: &str) {
     // DesktopConsoleState owns EntryRuntime's official background service.
     // Observe its committed result instead of racing it with a second worker.
-    // The real desktop File Store fsyncs each bounded reconciliation page. This
+    // The desktop SQLite store persists each bounded reconciliation page. This
     // is a completion contract, not a ten-second throughput requirement.
     let started = std::time::Instant::now();
     let deadline = started + std::time::Duration::from_secs(60);

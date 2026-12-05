@@ -37,22 +37,22 @@ fi
 cargo test -p bm-store-contract-tests --features sqlite-store --test mutation_batch_contract
 cargo test -p bm-store-contract-tests --features sqlite-store --test manifest_admission_contract
 cargo test -p bm-store-contract-tests --features sqlite-store --test sqlite_store_contract
-cargo test -p bm-store-contract-tests --test file_transaction_recovery_contract
-cargo test -p bm-store-contract-tests --test file_primitive_concurrency_contract
-cargo test -p bm-store-contract-tests --test store_concurrency_contract
+cargo test -p bm-store-contract-tests --features sqlite-store --test sqlite_open_preflight_hardening_contract
+cargo test --locked -p bm-store-contract-tests --features sqlite-store --test mutation_operation_recovery_contract
+cargo test -p bm-store-contract-tests --features sqlite-store --test store_concurrency_contract
 cargo test -p bm-store-contract-tests --features sqlite-store --test sqlite_multiprocess_transaction_contract
-cargo test -p bm-sdk --features nonproduction-replay-harness --test memory_write_transaction_contract
+cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store --test memory_write_transaction_contract
 cargo test -p bm-core --test governed_evidence_document_contract
 cargo test -p bm-core --test evidence_document_budget_contract
 cargo test -p bm-core --test memory_graph_v2_contract
 cargo test -p bm-core --test post_image_closure_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness --test governed_evidence_document_runtime_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness --test memory_graph_v2_contract
-cargo test -p bm-sdk --features nonproduction-replay-harness --test archive_restore_contract
+cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store --test archive_restore_contract
 cargo test -p bm-core --test post_turn_learning_contract
 cargo test -p bm-core --test conversation_transcript_contract
 # SQLite is the existing indexed RuntimeSkill delivery transport. Keep the
-# File/InMemory receipt contracts in the same real integration-test target.
+# InMemory receipt contracts in the same real integration-test target.
 cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store,sqlite-index --test procedural_selection_receipt_contract
 
 candidate_body="$(
@@ -179,9 +179,7 @@ for required in \
   "batch_duplicate_source_identity_for_different_documents_fails_closed" \
   "cross_transaction_duplicate_source_identity_fails_closed_with_zero_delta" \
   "concurrent_writers_to_same_source_claim_allow_only_one_commit" \
-  "independent_file_store_platforms_allow_one_complete_evidence_source_claim_closure" \
   "independent_sqlite_store_platforms_allow_one_complete_evidence_source_claim_closure" \
-  "file_store_rejects_missing_manifest_when_any_persistent_state_exists_without_mutation" \
   "sqlite_store_rejects_missing_schema_when_any_persistent_state_exists_without_mutation" \
   "source_revision_update_atomically_replaces_the_claim" \
   "delete_atomically_removes_evidence_owner_facet_graph_membership_and_writes_lifecycle" \

@@ -8,9 +8,8 @@ use super::transcript::TranscriptTurnRecordAttachments;
 use super::{
     default_session_speaker_for_role, ActorAttribution, CanonicalTurnAppendIntent,
     CanonicalTurnTranscriptCommitReport, ConversationKey, ConversationTranscriptStore,
-    HostOpaqueRef, PostTurnLearningEvidenceV3, SessionMessage, SessionMessageRecord, SessionStore,
-    SubjectId, TranscriptAppendIntent, TranscriptCommitReport, TranscriptConversationAlias,
-    TranscriptTurnRecord, MAX_SESSION_ENTRIES,
+    HostOpaqueRef, PostTurnLearningEvidenceV3, SubjectId, TranscriptAppendIntent,
+    TranscriptCommitReport, TranscriptConversationAlias, TranscriptTurnRecord, MAX_SESSION_ENTRIES,
 };
 
 const CANONICAL_TURN_LEARNING_DIGEST_DOMAIN: &str = "canonical_turn_learning_digest_v2";
@@ -144,28 +143,6 @@ impl TranscriptInputMessage {
         self.speaker_id = speaker_id.into();
         self.speaker_kind = speaker_kind.into();
         self
-    }
-
-    fn into_session_message(
-        self,
-        message_id: String,
-        fallback_observed_at: u64,
-        created_at: u64,
-    ) -> SessionMessage {
-        let observed_at = if self.observed_at == 0 {
-            fallback_observed_at
-        } else {
-            self.observed_at
-        };
-        SessionMessage::new(
-            message_id,
-            self.role,
-            self.content,
-            observed_at,
-            created_at.max(observed_at),
-            self.speaker_id,
-            self.speaker_kind,
-        )
     }
 }
 
@@ -459,30 +436,24 @@ pub(crate) fn assistant_settlements_valid(
 }
 
 pub fn commit_canonical_turn_delta_with_transcript(
-    session_store: &dyn SessionStore,
     transcript_store: &dyn ConversationTranscriptStore,
     memory_space_id: &str,
     delta: &CanonicalTurnDelta,
     options: CanonicalTurnTranscriptCommitOptions,
 ) -> Result<CanonicalTurnTranscriptCommitReport> {
-    plan_canonical_turn_delta_with_transcript(
-        session_store,
-        transcript_store,
-        memory_space_id,
-        delta,
-        options,
-    )?
-    .commit_with(|intent| transcript_store.append_canonical_turn_intent(intent))
+    plan_canonical_turn_delta_with_transcript(transcript_store, memory_space_id, delta, options)?
+        .commit_with(|intent| transcript_store.append_canonical_turn_intent(intent))
 }
 
-/// One canonical Session + Transcript plan. The append seam carries local
+/// One canonical Transcript plan. The append seam carries local
 /// backend authority without putting that authority into serialized evidence.
-pub struct CanonicalTurnTranscriptCommitPlan {
+pub struct CanonicalTurnTranscriptCommitPlan<'store> {
+    store: &'store dyn ConversationTranscriptStore,
     append: Option<CanonicalTurnAppendIntent>,
     report: CanonicalTurnTranscriptCommitReport,
 }
 
-impl CanonicalTurnTranscriptCommitPlan {
+impl CanonicalTurnTranscriptCommitPlan<'_> {
     pub fn commit_with(
         self,
         append: impl FnOnce(&CanonicalTurnAppendIntent) -> Result<TranscriptCommitReport>,
@@ -491,8 +462,14 @@ impl CanonicalTurnTranscriptCommitPlan {
         if let Some(intent) = self.append {
             let transcript_commit = append(&intent)?;
             if !transcript_commit.committed {
+                let (_, messages) = self.store.canonical_conversation_counts(
+                    &intent.transcript.record.key,
+                    &intent.transcript.record.subject,
+                )?;
+                let window = messages.min(MAX_SESSION_ENTRIES);
                 report.session_commit.committed = false;
-                report.session_commit.after_count = report.session_commit.before_count;
+                report.session_commit.before_count = window;
+                report.session_commit.after_count = window;
                 report.session_commit.committed_messages.clear();
                 report.session_commit.skipped_reason = transcript_commit.skipped_reason.clone();
             }
@@ -502,13 +479,12 @@ impl CanonicalTurnTranscriptCommitPlan {
     }
 }
 
-pub fn plan_canonical_turn_delta_with_transcript(
-    session_store: &dyn SessionStore,
-    transcript_store: &dyn ConversationTranscriptStore,
+pub fn plan_canonical_turn_delta_with_transcript<'store>(
+    transcript_store: &'store dyn ConversationTranscriptStore,
     memory_space_id: &str,
     delta: &CanonicalTurnDelta,
     options: CanonicalTurnTranscriptCommitOptions,
-) -> Result<CanonicalTurnTranscriptCommitPlan> {
+) -> Result<CanonicalTurnTranscriptCommitPlan<'store>> {
     validate_assistant_messages(delta)?;
     let CanonicalTurnTranscriptCommitOptions {
         host_refs,
@@ -555,16 +531,14 @@ pub fn plan_canonical_turn_delta_with_transcript(
             ));
         }
     }
-    let recent_records =
-        session_store.load_recent_records(&delta.conversation.chat_id, usize::MAX)?;
-    let session_before = recent_records
-        .iter()
-        .map(SessionMessageRecord::as_message)
-        .collect::<Vec<_>>();
-    let before_count = session_before.len();
-    if let Some(existing) = transcript_store.get_turn(&key, &delta.subject, &delta.turn_id)? {
+    let existing = transcript_store.get_turn(&key, &delta.subject, &delta.turn_id)?;
+    let (observed_turn_count, message_count) =
+        transcript_store.canonical_conversation_counts(&key, &delta.subject)?;
+    let before_count = message_count.min(MAX_SESSION_ENTRIES);
+    if let Some(existing) = existing {
         existing.validate_canonical_intake()?;
         if existing.canonical_turn_digest != canonical_turn_learning_digest(delta)?
+            || existing.mounted_relationship_id != mounted_relationship_id
             || existing.host_refs != host_refs
             || existing.learning_evidence != learning_evidence
             || existing.perception_source_uses != perception_source_uses
@@ -585,8 +559,8 @@ pub fn plan_canonical_turn_delta_with_transcript(
             committed_messages: Vec::new(),
             skipped_reason: Some("conversation_transcript_turn_already_committed".to_string()),
         };
-        let transcript_count = transcript_store.turn_count(&key, &delta.subject)?;
         return Ok(CanonicalTurnTranscriptCommitPlan {
+            store: transcript_store,
             append: None,
             report: CanonicalTurnTranscriptCommitReport {
                 session_commit,
@@ -595,8 +569,8 @@ pub fn plan_canonical_turn_delta_with_transcript(
                     turn_id: delta.turn_id.clone(),
                     sequence: existing.sequence,
                     committed: false,
-                    before_count: transcript_count,
-                    after_count: transcript_count,
+                    before_count: observed_turn_count,
+                    after_count: observed_turn_count,
                     skipped_reason: Some(
                         "conversation_transcript_turn_already_committed".to_string(),
                     ),
@@ -606,6 +580,7 @@ pub fn plan_canonical_turn_delta_with_transcript(
     }
     if perception_retention.is_some_and(|ceiling| !ceiling.permits_durable_semantic()) {
         return Ok(CanonicalTurnTranscriptCommitPlan {
+            store: transcript_store,
             append: None,
             report: CanonicalTurnTranscriptCommitReport {
                 session_commit: SessionTurnCommitReport {
@@ -631,11 +606,10 @@ pub fn plan_canonical_turn_delta_with_transcript(
         ));
     }
     let prepared = prepare_canonical_turn_delta(before_count, delta);
-    let committed_inputs = prepared.messages.clone();
-    let (session_append, session_commit) =
-        plan_prepared_session_messages(&key, delta, prepared, now_secs);
+    let session_commit = plan_prepared_session_messages(&key, delta, &prepared, now_secs);
     if !session_commit.committed {
         return Ok(CanonicalTurnTranscriptCommitPlan {
+            store: transcript_store,
             append: None,
             report: CanonicalTurnTranscriptCommitReport {
                 session_commit,
@@ -643,7 +617,7 @@ pub fn plan_canonical_turn_delta_with_transcript(
             },
         });
     }
-    if committed_inputs.len() != session_commit.committed_messages.len() {
+    if prepared.messages.len() != session_commit.committed_messages.len() {
         return Err(crate::error::Error::config(
             "turn_transcript_commit",
             "session commit and transcript commit message count diverged",
@@ -653,7 +627,7 @@ pub fn plan_canonical_turn_delta_with_transcript(
         &key,
         0,
         delta,
-        &committed_inputs,
+        &prepared.messages,
         &session_commit.committed_messages,
         TranscriptTurnRecordAttachments {
             host_refs,
@@ -670,13 +644,12 @@ pub fn plan_canonical_turn_delta_with_transcript(
     };
     intent.validate()?;
     let atomic = CanonicalTurnAppendIntent {
-        session_chat_id: delta.conversation.chat_id.clone(),
-        session_before,
-        session_append,
+        observed_turn_count,
         transcript: intent,
     };
     atomic.validate()?;
     Ok(CanonicalTurnTranscriptCommitPlan {
+        store: transcript_store,
         append: Some(atomic),
         report: CanonicalTurnTranscriptCommitReport {
             session_commit,
@@ -733,70 +706,58 @@ fn prepare_canonical_turn_delta(
 fn plan_prepared_session_messages(
     key: &ConversationKey,
     delta: &CanonicalTurnDelta,
-    prepared: PreparedCanonicalTurnCommit,
+    prepared: &PreparedCanonicalTurnCommit,
     now: u64,
-) -> (Vec<SessionMessage>, SessionTurnCommitReport) {
+) -> SessionTurnCommitReport {
     let chat_id = delta.conversation.chat_id.as_str();
     if prepared.messages.is_empty() {
-        return (
-            Vec::new(),
-            SessionTurnCommitReport {
-                attempted: true,
-                committed: false,
-                chat_id: chat_id.to_string(),
-                before_count: prepared.before_count,
-                after_count: prepared.before_count,
-                committed_messages: Vec::new(),
-                skipped_reason: prepared.skipped_reason,
-            },
-        );
+        return SessionTurnCommitReport {
+            attempted: true,
+            committed: false,
+            chat_id: chat_id.to_string(),
+            before_count: prepared.before_count,
+            after_count: prepared.before_count,
+            committed_messages: Vec::new(),
+            skipped_reason: prepared.skipped_reason.clone(),
+        };
     }
 
-    let prepared_messages = prepared
+    let committed_messages = prepared
         .messages
-        .into_iter()
+        .iter()
         .enumerate()
         .map(|(index, message)| {
-            let authority = message.authority;
-            let message_id = canonical_turn_message_id(key, delta, index);
-            let session_message = message.into_session_message(message_id, now, now);
-            (session_message, authority)
+            let observed_at = if message.observed_at == 0 {
+                now
+            } else {
+                message.observed_at
+            };
+            CommittedSessionMessage {
+                message_id: canonical_turn_message_id(key, delta, index),
+                role: message.role.clone(),
+                authority: message.authority,
+                content_chars: message.content.chars().count(),
+                content_bytes: message.content.len(),
+                observed_at,
+                created_at: now.max(observed_at),
+                speaker_id: message.speaker_id.clone(),
+                speaker_kind: message.speaker_kind.clone(),
+            }
         })
-        .collect::<Vec<_>>();
-    let committed_messages = prepared_messages
-        .iter()
-        .map(|(message, authority)| CommittedSessionMessage {
-            message_id: message.message_id.clone(),
-            role: message.role.clone(),
-            authority: *authority,
-            content_chars: message.content.chars().count(),
-            content_bytes: message.content.len(),
-            observed_at: message.observed_at,
-            created_at: message.created_at,
-            speaker_id: message.speaker_id.clone(),
-            speaker_kind: message.speaker_kind.clone(),
-        })
-        .collect::<Vec<_>>();
-    let session_messages = prepared_messages
-        .into_iter()
-        .map(|(message, _)| message)
         .collect::<Vec<_>>();
     let after_count = prepared
         .before_count
-        .saturating_add(session_messages.len())
+        .saturating_add(committed_messages.len())
         .min(MAX_SESSION_ENTRIES);
-    (
-        session_messages,
-        SessionTurnCommitReport {
-            attempted: true,
-            committed: true,
-            chat_id: chat_id.to_string(),
-            before_count: prepared.before_count,
-            after_count,
-            committed_messages,
-            skipped_reason: None,
-        },
-    )
+    SessionTurnCommitReport {
+        attempted: true,
+        committed: true,
+        chat_id: chat_id.to_string(),
+        before_count: prepared.before_count,
+        after_count,
+        committed_messages,
+        skipped_reason: None,
+    }
 }
 
 fn canonical_turn_message_id(

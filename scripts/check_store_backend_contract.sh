@@ -32,8 +32,8 @@ assert_store_tree_includes() {
 
 cargo fmt --all -- --check
 cargo check --workspace --exclude bm-desktop
-cargo test --locked -p bm-store-contract-tests --test file_store_contract file_store_maps_long_logical_keys_to_profile_bounded_physical_paths
-cargo test --locked -p bm-store-contract-tests --test conversation_transcript_store_contract file_snapshot_export_import_preserves_long_transcript_keys_and_attrs
+cargo test --locked -p bm-store-contract-tests --features sqlite-store --test path_portability sqlite_store_treats_logical_keys_as_portable_store_keys
+cargo test --locked -p bm-store-contract-tests --features sqlite-store --test conversation_transcript_store_contract sqlite_snapshot_export_import_preserves_long_transcript_keys_and_attrs
 cargo test --locked -p bm-store-contract-tests --all-features --test governed_evidence_exact_read_contract
 cargo test --locked -p bm-store-contract-tests
 cargo test --locked -p bm-store-contract-tests --all-features

@@ -145,28 +145,44 @@ fn console_overview_aggregates_memory_runtime_events_from_the_store() {
 
 #[test]
 fn console_storage_metric_reports_memory_store_usage_over_host_total_storage() {
-    let store_path =
-        std::env::temp_dir().join(format!("bm-console-storage-metric-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&store_path);
-    fs::create_dir_all(&store_path).expect("store path");
-    fs::File::create(store_path.join("memory-store.bin"))
-        .expect("marker file")
-        .set_len(2 * 1024 * 1024)
-        .expect("marker len");
-
+    let database = std::env::temp_dir().join(format!(
+        "bm-console-storage-metric-{}-{}.sqlite3",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
     let mut config = config();
-    config.store = StoreBackendConfig::file(store_path, config.store.profile())
-        .expect("file store config")
+    config.store = StoreBackendConfig::sqlite(&database, config.store.profile())
+        .expect("SQLite store config")
         .with_fsync(false);
-
     let runtime = EntryRuntime::open(config).expect("runtime");
     let overview = runtime.console_overview().expect("console overview");
-
-    assert!(
-        overview.storage.value.starts_with("2.00 MB / "),
-        "storage metric must start with Beetle Memory store usage, got {}",
-        overview.storage.value
+    let bytes = fs::metadata(&database).unwrap().len();
+    assert!(bytes > 0);
+    let (used, _) = overview
+        .storage
+        .value
+        .split_once(" / ")
+        .expect("used / total storage");
+    let (value, unit) = used.split_once(' ').expect("number and unit");
+    let units = ["B", "KB", "MB", "GB"];
+    let power = units
+        .iter()
+        .position(|candidate| *candidate == unit)
+        .expect("storage unit");
+    let expected = bytes as f64 / 1024_f64.powi(power as i32);
+    assert_eq!(
+        value,
+        if power == 0 {
+            bytes.to_string()
+        } else {
+            format!("{expected:.2}")
+        }
     );
+    drop(runtime);
+    fs::remove_file(database).unwrap();
 }
 
 #[test]

@@ -12,12 +12,18 @@ documentation = "https://docs.rs/bm-sdk"
 name = "bm_sdk"
 path = "src/lib.rs"
 
+[[example]]
+name = "esp_sdk_resource_roots"
+path = "tests/esp_paged_store_contract/resource_roots.rs"
+crate-type = ["staticlib"]
+required-features = ["target-esp"]
+
 [features]
 default = []
 nonproduction-replay-harness = ["bm-core/nonproduction-replay-harness", "desktop-system-time"]
 desktop-system-time = ["dep:iana-time-zone", "dep:jiff"]
 sqlite-index = ["bm-core/sqlite-index"]
-sqlite-store = ["dep:rusqlite", "dep:windows-sys"]
+sqlite-store = ["dep:rusqlite", "dep:libc", "dep:windows-sys"]
 embedded-store = []
 target-esp = ["bm-core/target-esp"]
 profile-esp-standalone-memory = [
@@ -99,10 +105,15 @@ getrandom.workspace = true
 hmac.workspace = true
 rusqlite = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, optional = true, features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
+    "Win32_Security_Authorization",
+    "Win32_System_SystemServices",
 ] }
 
 [[test]]

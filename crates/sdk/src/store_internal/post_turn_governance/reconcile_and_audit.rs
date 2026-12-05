@@ -722,7 +722,29 @@ pub(super) fn replace_scope_index_ref(
     Ok(())
 }
 
-pub(super) fn append_terminal_ref(
+fn terminal_order(
+    left: &PostTurnGovernanceJobRefV2,
+    right: &PostTurnGovernanceJobRefV2,
+) -> std::cmp::Ordering {
+    right
+        .updated_at
+        .cmp(&left.updated_at)
+        .then_with(|| left.job_id.cmp(&right.job_id))
+}
+
+pub(crate) fn outside_recent_terminal_window<'a>(
+    candidate: &PostTurnGovernanceJobRefV2,
+    retained: impl Iterator<Item = &'a PostTurnGovernanceJobRefV2>,
+) -> bool {
+    candidate.status.is_terminal()
+        && retained
+            .filter(|entry| entry.status.is_terminal() && terminal_order(entry, candidate).is_lt())
+            .take(MAX_POST_TURN_GOVERNANCE_RECENT_TERMINAL_JOBS)
+            .count()
+            == MAX_POST_TURN_GOVERNANCE_RECENT_TERMINAL_JOBS
+}
+
+pub(crate) fn append_terminal_ref(
     index: &mut PostTurnGovernanceScopeIndexV4,
     job: &PostTurnGovernanceJob,
     stage: &'static str,
@@ -731,12 +753,6 @@ pub(super) fn append_terminal_ref(
         return Err(Error::config(
             stage,
             "terminal index ref requires terminal job",
-        ));
-    }
-    if index.recent_terminal_jobs.len() >= MAX_POST_TURN_GOVERNANCE_RECENT_TERMINAL_JOBS {
-        return Err(Error::config(
-            stage,
-            "governance terminal-receipt retention is exhausted",
         ));
     }
     if index
@@ -752,12 +768,11 @@ pub(super) fn append_terminal_ref(
     index
         .recent_terminal_jobs
         .push(PostTurnGovernanceJobRefV2::from_job(job));
-    index.recent_terminal_jobs.compact_sort_by(|left, right| {
-        right
-            .updated_at
-            .cmp(&left.updated_at)
-            .then_with(|| left.job_id.cmp(&right.job_id))
-    });
+    index.recent_terminal_jobs.compact_sort_by(terminal_order);
+    // Job records retain their authoritative receipts after leaving the recent window.
+    index
+        .recent_terminal_jobs
+        .truncate(MAX_POST_TURN_GOVERNANCE_RECENT_TERMINAL_JOBS);
     Ok(())
 }
 

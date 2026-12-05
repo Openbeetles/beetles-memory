@@ -1,0 +1,312 @@
+//! Reduce authoritative bodies to their proven facet revisions and privacy before validating the index.
+use super::*;
+
+pub(in super::super) fn validate_facet_post_image(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+) -> Result<()> {
+    facet_post_image(batch, before, after, None, &BTreeSet::new())
+}
+pub(in super::super) fn facet_post_image(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    source: Option<&dyn FactualSnapshotAuthority>,
+    external_owners: &BTreeSet<GovernedMemoryOwnerRef>,
+) -> Result<()> {
+    let source_withdrawal = batch_withdraws_transcript_sources(batch);
+    let facet_touched = !external_owners.is_empty()
+        || source_withdrawal
+        || batch_mutates_namespace(
+            batch,
+            crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        )
+        || batch_mutates_namespace(
+            batch,
+            crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        )
+        || batch_mutates_namespace(batch, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE)
+        || batch_mutates_namespace(batch, MEMORY_FACET_INDEX_NAMESPACE)
+        || batch_mutates_namespace(batch, MEMORY_FACET_POSTING_NAMESPACE);
+    if !facet_touched {
+        return Ok(());
+    }
+    let memory_space_id = batch.scope.memory_space_id.as_str();
+    let facet_owner_keys = batch_json_keys(batch, MEMORY_FACET_INDEX_NAMESPACE);
+    let facet_posting_keys = batch_json_keys(batch, MEMORY_FACET_POSTING_NAMESPACE);
+    let long_term_facet_transaction = external_owners
+        .iter()
+        .any(|owner| owner.owner_plane == GovernedMemoryOwnerPlane::LongTerm)
+        || source_withdrawal
+        || batch_mutates_namespace(
+            batch,
+            crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        )
+        || batch_mutates_namespace(
+            batch,
+            crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        )
+        || facet_owner_keys.iter().any(|key| {
+            [after, before].into_iter().any(|state| {
+                state
+                    .json
+                    .get(&(MEMORY_FACET_INDEX_NAMESPACE.to_string(), key.clone()))
+                    .and_then(|value| {
+                        bm_core::compact_runtime::json::from_value::<MemoryFacetIndexDoc>(
+                            value.clone(),
+                        )
+                        .ok()
+                    })
+                    .is_some_and(|doc| {
+                        doc.owner_ref.owner_plane == GovernedMemoryOwnerPlane::LongTerm
+                    })
+            })
+        })
+        || facet_posting_keys.iter().any(|key| {
+            [after, before].into_iter().any(|state| {
+                let value = state
+                    .json
+                    .get(&(MEMORY_FACET_POSTING_NAMESPACE.to_string(), key.clone()));
+                value.is_some_and(|value| {
+                    bm_core::compact_runtime::json::from_value::<MemoryFacetIndexManifest>(
+                        value.clone(),
+                    )
+                    .is_ok_and(|manifest| manifest.subject_id == memory_space_id)
+                        || bm_core::compact_runtime::json::from_value::<MemoryFacetPostingDoc>(
+                            value.clone(),
+                        )
+                        .is_ok_and(|posting| posting.subject_id == memory_space_id)
+                })
+            })
+        });
+    let subject_id = if long_term_facet_transaction {
+        memory_space_id
+    } else {
+        batch.scope.subject_id.as_str()
+    };
+    let manifest_key = memory_facet_manifest_key(memory_space_id, subject_id).map_err(|error| {
+        Error::config(
+            "memory_write_transaction_owner_facet_post_image_invalid",
+            format!("facet manifest key: {error:?}"),
+        )
+    })?;
+    let manifest = governed_image::<MemoryFacetIndexManifest>(
+        MEMORY_FACET_POSTING_NAMESPACE,
+        &manifest_key,
+        before,
+        after,
+    )?;
+
+    let mut owner_refs = BTreeSet::new();
+    let mut posting_keys = BTreeSet::new();
+    for value in [manifest.before.as_ref(), manifest.after.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        owner_refs.extend(
+            value
+                .owner_versions
+                .iter()
+                .map(|owner| owner.owner_ref.clone()),
+        );
+        posting_keys.extend(
+            value
+                .posting_revisions
+                .iter()
+                .map(|posting| posting.posting_key.clone()),
+        );
+    }
+
+    let mut facet_keys = batch_json_keys(batch, MEMORY_FACET_INDEX_NAMESPACE);
+    for owner_ref in owner_refs.clone() {
+        facet_keys.insert(
+            scoped_memory_facet_owner_storage_key(memory_space_id, subject_id, &owner_ref)
+                .map_err(|error| {
+                    Error::config(
+                        "memory_write_transaction_owner_facet_post_image_invalid",
+                        format!("facet owner key: {error:?}"),
+                    )
+                })?,
+        );
+    }
+    let mut facet_owners = Vec::new();
+    for key in facet_keys {
+        let image = governed_image::<MemoryFacetIndexDoc>(
+            MEMORY_FACET_INDEX_NAMESPACE,
+            &key,
+            before,
+            after,
+        )?;
+        if let Some(doc) = image.after.as_ref().or(image.before.as_ref()) {
+            owner_refs.insert(doc.owner_ref.clone());
+        }
+        facet_owners.push(image);
+    }
+
+    posting_keys.extend(batch_json_keys(batch, MEMORY_FACET_POSTING_NAMESPACE));
+    posting_keys.remove(&manifest_key);
+    let postings = posting_keys
+        .into_iter()
+        .map(|key| {
+            governed_image::<MemoryFacetPostingDoc>(
+                MEMORY_FACET_POSTING_NAMESPACE,
+                &key,
+                before,
+                after,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    for mutation in &batch.mutations {
+        match mutation {
+            StoreMutation::PutJson {
+                namespace, value, ..
+            } if namespace
+                == crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE =>
+            {
+                let material = bm_core::compact_runtime::json::from_value::<
+                    LongTermMemoryVersionMaterial,
+                >(value.clone())
+                .map_err(|error| {
+                    Error::config(
+                        "memory_write_transaction_post_image_decode_failed",
+                        error.to_string(),
+                    )
+                })?;
+                owner_refs.insert(material.owner_ref);
+            }
+            StoreMutation::PutJson {
+                namespace, value, ..
+            } if namespace == crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
+                let head =
+                    bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
+                        value.clone(),
+                    )
+                    .map_err(|error| {
+                        Error::config(
+                            "memory_write_transaction_post_image_decode_failed",
+                            error.to_string(),
+                        )
+                    })?;
+                owner_refs.insert(head.owner_ref);
+            }
+            StoreMutation::PutJson {
+                namespace,
+                value,
+                record_key,
+                ..
+            } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
+                let owner = bm_core::compact_runtime::json::from_value::<GovernedEvidenceDocument>(
+                    value.clone(),
+                )
+                .map_err(|error| {
+                    Error::config(
+                        "memory_write_transaction_post_image_decode_failed",
+                        error.to_string(),
+                    )
+                })?;
+                owner_refs.insert(GovernedMemoryOwnerRef::new(
+                    GovernedMemoryOwnerPlane::EvidenceDocument,
+                    owner.document_id,
+                ));
+                owner_refs.insert(GovernedMemoryOwnerRef::new(
+                    GovernedMemoryOwnerPlane::EvidenceDocument,
+                    record_key.clone(),
+                ));
+            }
+            StoreMutation::DeleteJson {
+                namespace,
+                record_key,
+                ..
+            } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
+                owner_refs.insert(GovernedMemoryOwnerRef::new(
+                    GovernedMemoryOwnerPlane::EvidenceDocument,
+                    record_key.clone(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    owner_refs.extend(external_owners.iter().cloned());
+    let mut observed = MemoryFacetOwnerObservations::default();
+    for owner_ref in owner_refs {
+        let physical = source
+            .map(|reader| reader.owner_state(memory_space_id, &owner_ref))
+            .transpose()?;
+        let before = physical.as_ref().unwrap_or(before);
+        let after = physical.as_ref().unwrap_or(after);
+        match owner_ref.owner_plane {
+            GovernedMemoryOwnerPlane::LongTerm => {
+                let image = governed_long_term_material_image(
+                    memory_space_id,
+                    memory_space_id,
+                    &owner_ref,
+                    before,
+                    after,
+                )?;
+                observed.observe_long_term(&image, memory_space_id, memory_space_id);
+                if let Some(material) = image.after.as_ref() {
+                    if let Some(facet) = facet_owners
+                        .iter()
+                        .filter_map(|im| im.after.as_ref())
+                        .find(|f| f.owner_ref == material.owner_ref)
+                    {
+                        let projected = project_long_term_evidence_from_image(after, material)?;
+                        let expected = build_long_term_memory_facet_index_doc(
+                            &projected,
+                            memory_space_id.to_string(),
+                            facet.subject_ids.clone(),
+                            facet.facet_index_revision,
+                        )
+                        .map_err(|error| {
+                            Error::config("long_term_source_facet", error.to_string())
+                        })?;
+                        if facet != &expected {
+                            return Err(Error::config(
+                                "long_term_source_facet",
+                                "facet differs from available owner evidence",
+                            ));
+                        }
+                    }
+                }
+            }
+            GovernedMemoryOwnerPlane::EvidenceDocument => {
+                let key =
+                    scoped_governed_evidence_document_key(memory_space_id, &owner_ref.owner_id)?;
+                let image = governed_image::<GovernedEvidenceDocument>(
+                    GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+                    &key,
+                    before,
+                    after,
+                )?;
+                observed.observe_evidence(&image, memory_space_id, subject_id);
+            }
+            _ => {
+                return Err(Error::config(
+                    "memory_write_transaction_owner_facet_post_image_invalid",
+                    format!(
+                        "unsupported governed facet owner plane {}",
+                        owner_ref.owner_plane.as_str()
+                    ),
+                ))
+            }
+        }
+    }
+    ensure_post_image_validation(
+        "memory_write_transaction_owner_facet_post_image_invalid",
+        validate_memory_facet_post_image_with_owners(
+            &MemoryFacetPostImageClosure {
+                memory_space_id: memory_space_id.to_string(),
+                long_term_owner_id: memory_space_id.to_string(),
+                mounted_subject_id: subject_id.to_string(),
+                long_term_owners: Vec::new(),
+                evidence_document_owners: Vec::new(),
+                facet_owners,
+                postings,
+                manifest,
+            },
+            observed,
+        ),
+    )
+}

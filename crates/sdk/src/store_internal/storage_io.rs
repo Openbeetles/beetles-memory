@@ -19,11 +19,28 @@ use crate::store_internal::embedded_vfs::{
     write_vfs_file_durable,
 };
 
+/// Facts for a single compact-store file operation on the mounted volume.
+/// Both numbers use the accounting domain of the firmware volume probe. The
+/// bound includes allocation rounding, metadata, atomic replacement and any
+/// transient copy required to persist the file and later retire it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmbeddedFileWriteCost {
+    pub available_bytes: u64,
+    pub max_additional_bytes: u64,
+}
+
 /// Host-injectable storage I/O contract for `StoreBackendKind::Embedded`.
 ///
 /// All relative paths are store-root-relative (`""` for the store root directory itself,
 /// `"mf.j"`, `"snap.b"`, `"wal.log"`, `"b/<digest>.b"`, etc.).
 pub trait EmbeddedStorageIo {
+    /// Observe current allocatable bytes and bound one new durable file.
+    /// Generic ESP VFS cannot determine the allocator or its COW/GC overhead.
+    /// Adapters with no verified upper bound can still read an existing store.
+    fn file_write_cost(&self, _file_bytes: usize) -> Result<Option<EmbeddedFileWriteCost>> {
+        Ok(None)
+    }
+
     fn ensure_dir(&self, rel_path: &str) -> Result<()>;
 
     fn file_exists(&self, rel_path: &str) -> Result<bool>;

@@ -466,8 +466,32 @@
   </div>
 
   {#if transparentAvailable}
-    <section class="panel gateway-transparent-panel">
+    <section class={`panel gateway-transparent-panel ${transparentState === "Active" ? "bridge-active" : ""}`}>
       <PanelHeader title={t.llmGatewayPanel.transparent.title} icon={Rocket} />
+
+      <div class="bridge-topology-strip" aria-hidden="true">
+        <div class="bridge-node"><span>Client</span><strong>Ollama App</strong></div>
+        <div class="bridge-link">
+          <svg viewBox="0 0 120 20">
+            <line x1="4" y1="10" x2="116" y2="10" class="bridge-wire" />
+            {#if transparentState === "Active"}
+              <circle r="2.6" class="atlas-impulse"><animateMotion dur="1.8s" repeatCount="indefinite" path="M 4 10 L 116 10" /></circle>
+            {/if}
+          </svg>
+          <i>{ollamaTransparent?.publicPort.bind ?? "127.0.0.1:11434"}</i>
+        </div>
+        <div class="bridge-node core"><span>Memory Front</span><strong>Beetle Memory</strong></div>
+        <div class="bridge-link">
+          <svg viewBox="0 0 120 20">
+            <line x1="4" y1="10" x2="116" y2="10" class="bridge-wire" />
+            {#if transparentState === "Active"}
+              <circle r="2.6" class="atlas-impulse violet"><animateMotion dur="2.1s" repeatCount="indefinite" path="M 4 10 L 116 10" /></circle>
+            {/if}
+          </svg>
+          <i>{ollamaTransparent?.upstreamPort.bind ?? "127.0.0.1:11435"}</i>
+        </div>
+        <div class="bridge-node"><span>Engine</span><strong>Upstream</strong></div>
+      </div>
 
       <div class="gateway-transparent-grid user-facing">
         <div class={`gateway-transparent-kv ${memoryFlow.status}`}>

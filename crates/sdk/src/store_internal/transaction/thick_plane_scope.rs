@@ -197,43 +197,6 @@ pub(super) fn thick_plane_json_belongs_to_scope(
                         && ledger.validate().is_ok()
                 })
             }
-            TRANSCRIPT_SEARCH_POSTING_NAMESPACE => bm_core::compact_runtime::json::from_value::<
-                TranscriptSearchPostingPageV1,
-            >(value.clone())
-            .is_ok_and(|page| {
-                page.memory_space_id == scope.memory_space_id
-                    && page.mounted_subject_id == mounted_subject_id
-                    && search_posting_key(
-                        &page.memory_space_id,
-                        &page.mounted_subject_id,
-                        &page.term_digest,
-                        page.page_id,
-                    ) == key
-            }),
-            TRANSCRIPT_SEARCH_ROOT_NAMESPACE => bm_core::compact_runtime::json::from_value::<
-                TranscriptSearchPostingRootV1,
-            >(value.clone())
-            .is_ok_and(|root| {
-                root.validate().is_ok()
-                    && root.memory_space_id == scope.memory_space_id
-                    && root.mounted_subject_id == mounted_subject_id
-                    && search_root_key(
-                        &root.memory_space_id,
-                        &root.mounted_subject_id,
-                        &root.term_digest,
-                    ) == key
-            }),
-            TRANSCRIPT_SEARCH_MESSAGE_MANIFEST_NAMESPACE => {
-                bm_core::compact_runtime::json::from_value::<TranscriptMessageSearchManifestV1>(
-                    value.clone(),
-                )
-                .is_ok_and(|manifest| {
-                    manifest.validate().is_ok()
-                        && manifest.locator.key.memory_space_id == scope.memory_space_id
-                        && manifest.locator.mounted_subject_id == mounted_subject_id
-                        && search_message_manifest_key(&manifest.locator) == key
-                })
-            }
             "memory_facet_indexes" => {
                 bm_core::compact_runtime::json::from_value::<MemoryFacetIndexDoc>(value.clone())
                     .is_ok_and(|facet| {

@@ -1,10 +1,9 @@
+#![cfg(feature = "sqlite-store")]
 mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-#[cfg(feature = "sqlite-store")]
 use std::thread;
-#[cfg(feature = "sqlite-store")]
 use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,11 +30,6 @@ fn temp_root(name: &str) -> PathBuf {
     ))
 }
 
-fn file_config(root: &Path) -> StoreBackendConfig {
-    StoreBackendConfig::file(root, support::native_persistent_profile()).expect("file config")
-}
-
-#[cfg(feature = "sqlite-store")]
 fn sqlite_config(path: &Path) -> StoreBackendConfig {
     StoreBackendConfig::sqlite(path, support::native_persistent_profile()).expect("sqlite config")
 }
@@ -98,72 +92,107 @@ fn assert_authoritative_pair(
     );
 }
 
-fn spawn_file_crash_worker(root: &Path, crash_point: &str) -> std::process::ExitStatus {
-    Command::new(std::env::current_exe().expect("test executable"))
-        .arg("--exact")
-        .arg("file_mutation_operation_crash_worker")
-        .arg("--nocapture")
-        .env("BM_OPERATION_FILE_WORKER", "1")
-        .env("BM_OPERATION_STORE_ROOT", root)
-        .env("BM_FILE_TRANSACTION_RECOVERY_WORKER", "1")
-        .env("BM_FILE_TRANSACTION_CRASH_POINT", crash_point)
-        .env("BM_FILE_TRANSACTION_CRASH_REQUIRES_OPERATION_PAIR", "1")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("spawn operation crash worker")
-}
-
 #[test]
-fn file_operation_pair_recovers_prepared_and_committed_process_crashes() {
-    for (crash_point, expected_first_outcome) in [
-        ("after_apply_before_commit", "committed"),
-        ("after_commit_before_cleanup", "replayed"),
-    ] {
-        let root = temp_root(crash_point);
-        let status = spawn_file_crash_worker(&root, crash_point);
-        assert!(!status.success(), "worker must terminate at {crash_point}");
-
-        let platform = support::open_store(file_config(&root)).expect("recover file store");
-        let runtime = support::runtime_for_scope(&platform, MEMORY_SPACE_ID, 100);
-        let outcome = runtime
-            .write_operation(OPERATION_ID, operation_request(&runtime))
-            .expect("retry recovered operation");
-        let receipt = match (expected_first_outcome, outcome) {
-            ("committed", MemoryMutationExecution::Committed { receipt, .. }) => receipt,
-            ("replayed", MemoryMutationExecution::Replayed { receipt }) => receipt,
-            (_, actual) => panic!("unexpected recovered operation outcome: {actual:?}"),
-        };
-        let replay = runtime
-            .write_operation(OPERATION_ID, operation_request(&runtime))
-            .expect("repeat recovered operation");
-        assert_eq!(
-            replay,
-            MemoryMutationExecution::Replayed {
-                receipt: receipt.clone()
-            }
-        );
-        assert_authoritative_pair(&platform, &receipt);
-    }
-}
-
-#[test]
-fn file_mutation_operation_crash_worker() {
-    if std::env::var_os("BM_OPERATION_FILE_WORKER").is_none() {
-        return;
-    }
-    let root = PathBuf::from(
-        std::env::var_os("BM_OPERATION_STORE_ROOT").expect("operation worker store root"),
-    );
-    let platform = support::open_store(file_config(&root)).expect("open operation worker store");
+fn sqlite_maintenance_preserves_an_unpaired_or_divergent_generic_mutation_operation() {
+    let root = temp_root("verify-operation-pair");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("store.db");
+    let config = sqlite_config(&path);
+    let platform = support::open_store(config.clone()).unwrap();
+    let limit = platform.capacity().kv_max_entries;
     let runtime = support::runtime_for_scope(&platform, MEMORY_SPACE_ID, 100);
-    runtime
+    let MemoryMutationExecution::Committed { receipt, .. } = runtime
         .write_operation(OPERATION_ID, operation_request(&runtime))
-        .expect("operation must terminate at the configured crash point");
-    panic!("operation did not terminate at the configured crash point");
+        .unwrap()
+    else {
+        panic!("commit synthetic factual operation")
+    };
+    let key = receipt.identity.storage_key();
+    drop(runtime);
+    drop(platform);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let (audit_rowid, audit): (i64, String) = db
+        .query_row(
+            "SELECT rowid,value_json FROM bm_kv WHERE namespace=?1 AND key=?2",
+            rusqlite::params![AUDIT_NAMESPACE, &key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let receipt_rowid: i64 = db
+        .query_row(
+            "SELECT rowid FROM bm_kv WHERE namespace=?1 AND key=?2",
+            rusqlite::params![RECEIPT_NAMESPACE, &key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    for large in [false, true] {
+        if large {
+            db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<=?1)
+                INSERT INTO bm_kv(namespace,key,value_json) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),'null' FROM n",
+                [i64::try_from(limit).unwrap()]).unwrap();
+        }
+        let valid = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+        assert!(valid.is_valid(), "intact generic operation: {valid:?}");
+        let original_receipt: String = db
+            .query_row(
+                "SELECT value_json FROM bm_kv WHERE rowid=?1",
+                [receipt_rowid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        for (delete_receipt, delete_audit) in [(false, true), (true, false), (false, false)] {
+            if delete_receipt || delete_audit {
+                let row = if delete_receipt {
+                    receipt_rowid
+                } else {
+                    audit_rowid
+                };
+                assert_eq!(
+                    db.execute("DELETE FROM bm_kv_rows WHERE rowid=?1", [row])
+                        .unwrap(),
+                    1
+                );
+            } else {
+                assert_eq!(db.execute("UPDATE bm_kv_rows SET value_json=json_set(value_json,'$.effect_plan_digest',?1) WHERE rowid=?2",rusqlite::params![format!("sha256:{}","f".repeat(64)),audit_rowid]).unwrap(),1);
+            }
+            let before = std::fs::read(&path).unwrap();
+            let report = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+            let witness = if delete_receipt {
+                audit_rowid
+            } else {
+                receipt_rowid
+            };
+            assert!(report.logical_complete && report.findings.iter().any(|f| !f.derived_index && f.stage=="memory_write_transaction_repair_required" && f.row_id==Some(witness)), "large={large} missing_receipt={delete_receipt} missing_audit={delete_audit} {report:?}");
+            assert!(
+                !bm_sdk::MemoryStoreHandle::repair_sqlite(&config)
+                    .unwrap()
+                    .repaired
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            if delete_receipt || delete_audit {
+                let (row, namespace, value) = if delete_receipt {
+                    (receipt_rowid, RECEIPT_NAMESPACE, &original_receipt)
+                } else {
+                    (audit_rowid, AUDIT_NAMESPACE, &audit)
+                };
+                db.execute(
+                    "INSERT INTO bm_kv(rowid,namespace,key,value_json) VALUES(?1,?2,?3,?4)",
+                    rusqlite::params![row, namespace, &key, value],
+                )
+                .unwrap();
+            } else {
+                db.execute(
+                    "UPDATE bm_kv_rows SET value_json=?1 WHERE rowid=?2",
+                    rusqlite::params![&audit, audit_rowid],
+                )
+                .unwrap();
+            }
+        }
+    }
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_multiprocess_same_operation_identity_converges_to_one_receipt() {
     const WORKERS: usize = 4;
@@ -243,7 +272,6 @@ fn sqlite_multiprocess_same_operation_identity_converges_to_one_receipt() {
     assert_authoritative_pair(&platform, &receipt);
 }
 
-#[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_mutation_operation_worker() {
     if std::env::var_os("BM_OPERATION_SQLITE_WORKER").is_none() {

@@ -1,6 +1,11 @@
 #![allow(unused_imports)]
+use super::factual_snapshot::FactualSnapshotAuthority;
 use super::*;
 use bm_core::compact_runtime::{CompactBTreeExt, CompactSortExt};
+use bm_core::memory::{
+    validate_memory_facet_post_image_with_owners, validate_memory_graph_snapshot_with_owners,
+    MemoryFacetOwnerObservations, MemoryGraphOwnerObservations,
+};
 
 pub(super) fn is_graph_namespace(namespace: &str) -> bool {
     matches!(
@@ -63,295 +68,9 @@ fn scoped_graph_state_keys(
         .collect()
 }
 
-pub(super) fn validate_facet_post_image(
-    batch: &StoreMutationBatch,
-    before: &BackendTransactionState,
-    after: &BackendTransactionState,
-) -> Result<()> {
-    let source_withdrawal = batch_withdraws_transcript_sources(batch);
-    let facet_touched = source_withdrawal
-        || batch_mutates_namespace(
-            batch,
-            crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-        )
-        || batch_mutates_namespace(
-            batch,
-            crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-        )
-        || batch_mutates_namespace(batch, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE)
-        || batch_mutates_namespace(batch, MEMORY_FACET_INDEX_NAMESPACE)
-        || batch_mutates_namespace(batch, MEMORY_FACET_POSTING_NAMESPACE);
-    if !facet_touched {
-        return Ok(());
-    }
-    let memory_space_id = batch.scope.memory_space_id.as_str();
-    let facet_owner_keys = batch_json_keys(batch, MEMORY_FACET_INDEX_NAMESPACE);
-    let facet_posting_keys = batch_json_keys(batch, MEMORY_FACET_POSTING_NAMESPACE);
-    let long_term_facet_transaction = source_withdrawal
-        || batch_mutates_namespace(
-            batch,
-            crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-        )
-        || batch_mutates_namespace(
-            batch,
-            crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-        )
-        || facet_owner_keys.iter().any(|key| {
-            [after, before].into_iter().any(|state| {
-                state
-                    .json
-                    .get(&(MEMORY_FACET_INDEX_NAMESPACE.to_string(), key.clone()))
-                    .and_then(|value| {
-                        bm_core::compact_runtime::json::from_value::<MemoryFacetIndexDoc>(
-                            value.clone(),
-                        )
-                        .ok()
-                    })
-                    .is_some_and(|doc| {
-                        doc.owner_ref.owner_plane == GovernedMemoryOwnerPlane::LongTerm
-                    })
-            })
-        })
-        || facet_posting_keys.iter().any(|key| {
-            [after, before].into_iter().any(|state| {
-                let value = state
-                    .json
-                    .get(&(MEMORY_FACET_POSTING_NAMESPACE.to_string(), key.clone()));
-                value.is_some_and(|value| {
-                    bm_core::compact_runtime::json::from_value::<MemoryFacetIndexManifest>(
-                        value.clone(),
-                    )
-                    .is_ok_and(|manifest| manifest.subject_id == memory_space_id)
-                        || bm_core::compact_runtime::json::from_value::<MemoryFacetPostingDoc>(
-                            value.clone(),
-                        )
-                        .is_ok_and(|posting| posting.subject_id == memory_space_id)
-                })
-            })
-        });
-    let subject_id = if long_term_facet_transaction {
-        memory_space_id
-    } else {
-        batch.scope.subject_id.as_str()
-    };
-    let manifest_key = memory_facet_manifest_key(memory_space_id, subject_id).map_err(|error| {
-        Error::config(
-            "memory_write_transaction_owner_facet_post_image_invalid",
-            format!("facet manifest key: {error:?}"),
-        )
-    })?;
-    let manifest = governed_image::<MemoryFacetIndexManifest>(
-        MEMORY_FACET_POSTING_NAMESPACE,
-        &manifest_key,
-        before,
-        after,
-    )?;
-
-    let mut owner_refs = BTreeSet::new();
-    let mut posting_keys = BTreeSet::new();
-    for value in [manifest.before.as_ref(), manifest.after.as_ref()]
-        .into_iter()
-        .flatten()
-    {
-        owner_refs.extend(
-            value
-                .owner_versions
-                .iter()
-                .map(|owner| owner.owner_ref.clone()),
-        );
-        posting_keys.extend(
-            value
-                .posting_revisions
-                .iter()
-                .map(|posting| posting.posting_key.clone()),
-        );
-    }
-
-    let mut facet_keys = batch_json_keys(batch, MEMORY_FACET_INDEX_NAMESPACE);
-    for owner_ref in owner_refs.clone() {
-        facet_keys.insert(
-            scoped_memory_facet_owner_storage_key(memory_space_id, subject_id, &owner_ref)
-                .map_err(|error| {
-                    Error::config(
-                        "memory_write_transaction_owner_facet_post_image_invalid",
-                        format!("facet owner key: {error:?}"),
-                    )
-                })?,
-        );
-    }
-    let mut facet_owners = Vec::new();
-    for key in facet_keys {
-        let image = governed_image::<MemoryFacetIndexDoc>(
-            MEMORY_FACET_INDEX_NAMESPACE,
-            &key,
-            before,
-            after,
-        )?;
-        if let Some(doc) = image.after.as_ref().or(image.before.as_ref()) {
-            owner_refs.insert(doc.owner_ref.clone());
-        }
-        facet_owners.push(image);
-    }
-
-    posting_keys.extend(batch_json_keys(batch, MEMORY_FACET_POSTING_NAMESPACE));
-    posting_keys.remove(&manifest_key);
-    let postings = posting_keys
-        .into_iter()
-        .map(|key| {
-            governed_image::<MemoryFacetPostingDoc>(
-                MEMORY_FACET_POSTING_NAMESPACE,
-                &key,
-                before,
-                after,
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    for mutation in &batch.mutations {
-        match mutation {
-            StoreMutation::PutJson {
-                namespace, value, ..
-            } if namespace
-                == crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE =>
-            {
-                let material = bm_core::compact_runtime::json::from_value::<
-                    LongTermMemoryVersionMaterial,
-                >(value.clone())
-                .map_err(|error| {
-                    Error::config(
-                        "memory_write_transaction_post_image_decode_failed",
-                        error.to_string(),
-                    )
-                })?;
-                owner_refs.insert(material.owner_ref);
-            }
-            StoreMutation::PutJson {
-                namespace, value, ..
-            } if namespace == crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
-                let head =
-                    bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
-                        value.clone(),
-                    )
-                    .map_err(|error| {
-                        Error::config(
-                            "memory_write_transaction_post_image_decode_failed",
-                            error.to_string(),
-                        )
-                    })?;
-                owner_refs.insert(head.owner_ref);
-            }
-            StoreMutation::PutJson {
-                namespace,
-                value,
-                record_key,
-                ..
-            } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
-                let owner = bm_core::compact_runtime::json::from_value::<GovernedEvidenceDocument>(
-                    value.clone(),
-                )
-                .map_err(|error| {
-                    Error::config(
-                        "memory_write_transaction_post_image_decode_failed",
-                        error.to_string(),
-                    )
-                })?;
-                owner_refs.insert(GovernedMemoryOwnerRef::new(
-                    GovernedMemoryOwnerPlane::EvidenceDocument,
-                    owner.document_id,
-                ));
-                owner_refs.insert(GovernedMemoryOwnerRef::new(
-                    GovernedMemoryOwnerPlane::EvidenceDocument,
-                    record_key.clone(),
-                ));
-            }
-            StoreMutation::DeleteJson {
-                namespace,
-                record_key,
-                ..
-            } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
-                owner_refs.insert(GovernedMemoryOwnerRef::new(
-                    GovernedMemoryOwnerPlane::EvidenceDocument,
-                    record_key.clone(),
-                ));
-            }
-            _ => {}
-        }
-    }
-    let mut long_term_owners = Vec::new();
-    let mut evidence_document_owners = Vec::new();
-    for owner_ref in owner_refs {
-        match owner_ref.owner_plane {
-            GovernedMemoryOwnerPlane::LongTerm => {
-                long_term_owners.push(governed_long_term_material_image(
-                    memory_space_id,
-                    memory_space_id,
-                    &owner_ref,
-                    before,
-                    after,
-                )?);
-            }
-            GovernedMemoryOwnerPlane::EvidenceDocument => {
-                let key =
-                    scoped_governed_evidence_document_key(memory_space_id, &owner_ref.owner_id)?;
-                evidence_document_owners.push(governed_image::<GovernedEvidenceDocument>(
-                    GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
-                    &key,
-                    before,
-                    after,
-                )?);
-            }
-            _ => {
-                return Err(Error::config(
-                    "memory_write_transaction_owner_facet_post_image_invalid",
-                    format!(
-                        "unsupported governed facet owner plane {}",
-                        owner_ref.owner_plane.as_str()
-                    ),
-                ));
-            }
-        }
-    }
-
-    for image in &long_term_owners {
-        let Some(material) = image.after.as_ref() else {
-            continue;
-        };
-        if let Some(facet) = facet_owners
-            .iter()
-            .filter_map(|image| image.after.as_ref())
-            .find(|facet| facet.owner_ref == material.owner_ref)
-        {
-            let projected = project_long_term_evidence_from_image(after, material)?;
-            let expected = build_long_term_memory_facet_index_doc(
-                &projected,
-                memory_space_id.to_string(),
-                facet.subject_ids.clone(),
-                facet.facet_index_revision,
-            )
-            .map_err(|error| Error::config("long_term_source_facet", error.to_string()))?;
-            if facet != &expected {
-                return Err(Error::config(
-                    "long_term_source_facet",
-                    "facet differs from available owner evidence",
-                ));
-            }
-        }
-    }
-
-    ensure_post_image_validation(
-        "memory_write_transaction_owner_facet_post_image_invalid",
-        validate_memory_facet_post_image(&MemoryFacetPostImageClosure {
-            memory_space_id: memory_space_id.to_string(),
-            long_term_owner_id: memory_space_id.to_string(),
-            mounted_subject_id: subject_id.to_string(),
-            long_term_owners,
-            evidence_document_owners,
-            facet_owners,
-            postings,
-            manifest,
-        }),
-    )
-}
+#[path = "facet_post_image.rs"]
+mod facet;
+pub(super) use facet::{facet_post_image, validate_facet_post_image};
 
 #[derive(Default)]
 struct GraphDependencyKeys {
@@ -399,6 +118,23 @@ pub(super) fn validate_graph_post_image(
     before: &BackendTransactionState,
     after: &BackendTransactionState,
     graph_repair_authorized: bool,
+) -> Result<()> {
+    graph_post_image(
+        batch,
+        before,
+        after,
+        graph_repair_authorized,
+        None,
+        &BTreeSet::new(),
+    )
+}
+pub(super) fn graph_post_image(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    graph_repair_authorized: bool,
+    source: Option<&dyn FactualSnapshotAuthority>,
+    external_owners: &BTreeSet<GovernedMemoryOwnerRef>,
 ) -> Result<()> {
     let graph_namespaces = [
         MEMORY_GRAPH_MANIFEST_NAMESPACE,
@@ -478,6 +214,8 @@ pub(super) fn validate_graph_post_image(
             graph_repair_authorized,
             &memory_space_id,
             &subject_id,
+            source,
+            external_owners,
         )?;
     }
     Ok(())
@@ -490,6 +228,8 @@ fn validate_graph_scope_post_image(
     graph_repair_authorized: bool,
     memory_space_id: &str,
     subject_id: &str,
+    source: Option<&dyn FactualSnapshotAuthority>,
+    external_owners: &BTreeSet<GovernedMemoryOwnerRef>,
 ) -> Result<()> {
     let graph_namespaces = [
         MEMORY_GRAPH_MANIFEST_NAMESPACE,
@@ -838,28 +578,68 @@ fn validate_graph_scope_post_image(
             governed_image::<EvidenceBacklink>(MEMORY_GRAPH_BACKLINK_NAMESPACE, &key, before, after)
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut long_term_owners = Vec::new();
-    let mut evidence_document_owners = Vec::new();
+    owner_refs.extend(external_owners.iter().cloned());
+    let mut observed = MemoryGraphOwnerObservations::default();
+    let (mut long_term_owners, mut evidence_document_owners) = (Vec::new(), Vec::new());
+    let mut source_availability_by_owner = BTreeMap::new();
     for owner_ref in owner_refs {
+        let physical = source
+            .map(|reader| reader.owner_state(memory_space_id, &owner_ref))
+            .transpose()?;
+        let before = physical.as_ref().unwrap_or(before);
+        let after = physical.as_ref().unwrap_or(after);
         match owner_ref.owner_plane {
             GovernedMemoryOwnerPlane::LongTerm => {
-                long_term_owners.push(governed_long_term_material_image(
+                let image = governed_long_term_material_image(
                     memory_space_id,
                     memory_space_id,
                     &owner_ref,
                     before,
                     after,
-                )?);
+                )?;
+                if let Some(material) = &image.after {
+                    let projected = project_long_term_evidence_from_image(after, material)?;
+                    source_availability_by_owner.insert(
+                        material.owner_ref.clone(),
+                        material
+                            .governed_content
+                            .transcript_sources
+                            .iter()
+                            .map(|source| {
+                                (
+                                    source.display_citation(),
+                                    projected.transcript_sources.contains(source),
+                                )
+                            })
+                            .collect_btree_map(),
+                    );
+                }
+                if source.is_some() {
+                    observed.observe_long_term(
+                        &image,
+                        memory_space_id,
+                        memory_space_id,
+                        subject_id,
+                        true,
+                    );
+                } else {
+                    long_term_owners.push(image);
+                }
             }
             GovernedMemoryOwnerPlane::EvidenceDocument => {
                 let key =
                     scoped_governed_evidence_document_key(memory_space_id, &owner_ref.owner_id)?;
-                evidence_document_owners.push(governed_image::<GovernedEvidenceDocument>(
+                let image = governed_image::<GovernedEvidenceDocument>(
                     GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
                     &key,
                     before,
                     after,
-                )?);
+                )?;
+                if source.is_some() {
+                    observed.observe_evidence(&image, memory_space_id, subject_id, true);
+                } else {
+                    evidence_document_owners.push(image);
+                }
             }
             _ => {
                 return Err(Error::config(
@@ -868,29 +648,8 @@ fn validate_graph_scope_post_image(
                         "unsupported governed graph owner plane {}",
                         owner_ref.owner_plane.as_str()
                     ),
-                ));
+                ))
             }
-        }
-    }
-
-    let mut source_availability_by_owner = BTreeMap::new();
-    for image in &long_term_owners {
-        if let Some(material) = &image.after {
-            let projected = project_long_term_evidence_from_image(after, material)?;
-            source_availability_by_owner.insert(
-                material.owner_ref.clone(),
-                material
-                    .governed_content
-                    .transcript_sources
-                    .iter()
-                    .map(|source| {
-                        (
-                            source.display_citation(),
-                            projected.transcript_sources.contains(source),
-                        )
-                    })
-                    .collect_btree_map(),
-            );
         }
     }
     let sources_by_node = node_memberships
@@ -960,27 +719,30 @@ fn validate_graph_scope_post_image(
         ));
     }
 
-    ensure_post_image_validation(
-        "memory_write_transaction_graph_post_image_invalid",
-        validate_memory_graph_post_image(&MemoryGraphPostImageClosure {
-            memory_space_id: memory_space_id.to_string(),
-            long_term_owner_id: memory_space_id.to_string(),
-            mounted_subject_id: subject_id.to_string(),
-            allow_missing_before_owners: graph_repair_authorized,
-            validate_transition_successors: true,
-            long_term_owners,
-            evidence_document_owners,
-            manifest,
-            revision,
-            node_memberships,
-            edge_memberships,
-            backlink_memberships,
-            indexes,
-            nodes,
-            edges,
-            backlinks,
-        }),
-    )
+    let closure = MemoryGraphPostImageClosure {
+        memory_space_id: memory_space_id.to_string(),
+        long_term_owner_id: memory_space_id.to_string(),
+        mounted_subject_id: subject_id.to_string(),
+        allow_missing_before_owners: graph_repair_authorized,
+        validate_transition_successors: true,
+        long_term_owners,
+        evidence_document_owners,
+        manifest,
+        revision,
+        node_memberships,
+        edge_memberships,
+        backlink_memberships,
+        indexes,
+        nodes,
+        edges,
+        backlinks,
+    };
+    let result = if source.is_some() {
+        validate_memory_graph_snapshot_with_owners(&closure, &observed)
+    } else {
+        validate_memory_graph_post_image(&closure)
+    };
+    ensure_post_image_validation("memory_write_transaction_graph_post_image_invalid", result)
 }
 
 pub(super) fn graph_transaction_scopes(
@@ -1330,275 +1092,6 @@ pub(super) fn validate_governed_owner_facet_closure(
                 .join(",")
         ),
     ))
-}
-
-pub(super) fn validate_complete_snapshot_facet_graph_closure(
-    snapshot_json: &BTreeMap<(String, String), serde_json::Value>,
-) -> Result<()> {
-    const SCOPE_BEARING_NAMESPACES: &[&str] = &[
-        crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-        crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-        crate::store_internal::schema::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
-        GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
-        GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
-        GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
-        CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE,
-        MEMORY_FACET_INDEX_NAMESPACE,
-        MEMORY_FACET_POSTING_NAMESPACE,
-        MEMORY_GRAPH_MANIFEST_NAMESPACE,
-        MEMORY_GRAPH_REVISION_NAMESPACE,
-        MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_INDEX_NAMESPACE,
-    ];
-    const FACET_INPUT_NAMESPACES: &[&str] = &[
-        crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-        crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-        GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
-        MEMORY_FACET_INDEX_NAMESPACE,
-        MEMORY_FACET_POSTING_NAMESPACE,
-    ];
-    const GRAPH_INPUT_NAMESPACES: &[&str] = &[
-        crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-        crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-        GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
-        MEMORY_GRAPH_MANIFEST_NAMESPACE,
-        MEMORY_GRAPH_REVISION_NAMESPACE,
-        MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_INDEX_NAMESPACE,
-    ];
-
-    fn exact_graph_document_membership_closure(
-        snapshot_json: &BTreeMap<(String, String), serde_json::Value>,
-    ) -> Result<()> {
-        let actual = |namespace: &str| {
-            snapshot_json
-                .keys()
-                .filter_map(|(candidate_namespace, key)| {
-                    (candidate_namespace == namespace).then_some(key.clone())
-                })
-                .collect_btree_set()
-        };
-        let expected_nodes = snapshot_json
-            .iter()
-            .filter(|((namespace, _), _)| namespace == MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE)
-            .map(|(_, value)| {
-                bm_core::compact_runtime::json::from_value::<MemoryGraphNodeMembership>(
-                    value.clone(),
-                )
-                .map(|membership| membership.document_key)
-                .map_err(|error| Error::config("store_snapshot_import", error.to_string()))
-            })
-            .try_collect_btree_set()?;
-        let expected_edges = snapshot_json
-            .iter()
-            .filter(|((namespace, _), _)| namespace == MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE)
-            .map(|(_, value)| {
-                bm_core::compact_runtime::json::from_value::<MemoryGraphEdgeMembership>(
-                    value.clone(),
-                )
-                .map(|membership| membership.document_key)
-                .map_err(|error| Error::config("store_snapshot_import", error.to_string()))
-            })
-            .try_collect_btree_set()?;
-        let expected_backlinks = snapshot_json
-            .iter()
-            .filter(|((namespace, _), _)| namespace == MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE)
-            .map(|(_, value)| {
-                bm_core::compact_runtime::json::from_value::<MemoryGraphBacklinkMembership>(
-                    value.clone(),
-                )
-                .map(|membership| membership.document_key)
-                .map_err(|error| Error::config("store_snapshot_import", error.to_string()))
-            })
-            .try_collect_btree_set()?;
-        for (namespace, expected) in [
-            (MEMORY_GRAPH_NODE_NAMESPACE, expected_nodes),
-            (MEMORY_GRAPH_EDGE_NAMESPACE, expected_edges),
-            (MEMORY_GRAPH_BACKLINK_NAMESPACE, expected_backlinks),
-        ] {
-            if actual(namespace) != expected {
-                return Err(Error::config(
-                    "store_snapshot_import",
-                    format!(
-                        "complete snapshot {namespace} documents must exactly equal membership-owned keys"
-                    ),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn scope_subjects(namespace: &str, value: &serde_json::Value) -> Result<Vec<(String, String)>> {
-        let memory_space_id = value
-            .get("memory_space_id")
-            .and_then(serde_json::Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                Error::config(
-                    "store_snapshot_import",
-                    format!("{namespace} is missing its exact memory-space scope"),
-                )
-            })?;
-        let mut subjects = Vec::new();
-        for field in ["factual_owner_id", "mounted_subject_id", "subject_id"] {
-            if let Some(subject_id) = value
-                .get(field)
-                .and_then(serde_json::Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-            {
-                subjects.push(subject_id.to_string());
-            }
-        }
-        if let Some(values) = value.get("subject_ids") {
-            let values = values.as_array().ok_or_else(|| {
-                Error::config(
-                    "store_snapshot_import",
-                    format!("{namespace} subject_ids must be an exact array"),
-                )
-            })?;
-            for subject_id in values {
-                let subject_id = subject_id
-                    .as_str()
-                    .filter(|value| !value.trim().is_empty())
-                    .ok_or_else(|| {
-                        Error::config(
-                            "store_snapshot_import",
-                            format!("{namespace} contains an invalid subject scope"),
-                        )
-                    })?;
-                subjects.push(subject_id.to_string());
-            }
-        }
-        subjects.compact_sort();
-        subjects.dedup();
-        if subjects.is_empty() {
-            return Err(Error::config(
-                "store_snapshot_import",
-                format!("{namespace} is missing its exact owner scope"),
-            ));
-        }
-        Ok(subjects
-            .into_iter()
-            .map(|subject_id| (memory_space_id.to_string(), subject_id))
-            .collect())
-    }
-
-    fn matches_scope(
-        namespace: &str,
-        value: &serde_json::Value,
-        memory_space_id: &str,
-        mounted_subject_id: &str,
-    ) -> Result<bool> {
-        if !SCOPE_BEARING_NAMESPACES.contains(&namespace) {
-            return Ok(false);
-        }
-        Ok(scope_subjects(namespace, value)?
-            .iter()
-            .any(|(space, subject)| space == memory_space_id && subject == mounted_subject_id))
-    }
-
-    fn batch_for_scope(
-        snapshot_json: &BTreeMap<(String, String), serde_json::Value>,
-        namespaces: &[&str],
-        memory_space_id: &str,
-        mounted_subject_id: &str,
-        operation: &str,
-    ) -> Result<StoreMutationBatch> {
-        let mutations = snapshot_json
-            .iter()
-            .filter_map(|((namespace, key), value)| {
-                if !namespaces.contains(&namespace.as_str()) {
-                    return None;
-                }
-                Some(
-                    matches_scope(namespace, value, memory_space_id, mounted_subject_id).map(
-                        |matches| {
-                            matches.then(|| StoreMutation::PutJson {
-                                namespace: namespace.clone(),
-                                key: key.clone(),
-                                value: value.clone(),
-                                event_kind: MemoryStoreEventKind::MemoryMaintenance,
-                                plane: namespace.clone(),
-                                record_key: if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE {
-                                    value
-                                        .get("document_id")
-                                        .and_then(serde_json::Value::as_str)
-                                        .unwrap_or(key)
-                                        .to_string()
-                                } else {
-                                    key.clone()
-                                },
-                            })
-                        },
-                    ),
-                )
-            })
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .flatten()
-            .collect();
-        Ok(StoreMutationBatch {
-            transaction_id: format!("{operation}:{memory_space_id}:{mounted_subject_id}"),
-            operation: operation.to_string(),
-            scope: StoreEventScope::system(operation)
-                .with_memory_space(memory_space_id)
-                .with_subject(mounted_subject_id),
-            mutations,
-        })
-    }
-
-    exact_graph_document_membership_closure(snapshot_json)?;
-
-    let mut scopes = BTreeSet::new();
-    for ((namespace, _), value) in snapshot_json {
-        if SCOPE_BEARING_NAMESPACES.contains(&namespace.as_str()) {
-            scopes.extend(scope_subjects(namespace, value)?);
-        }
-    }
-    if scopes.is_empty() {
-        return Ok(());
-    }
-
-    let state = BackendTransactionState {
-        json: snapshot_json.clone(),
-        blobs: BTreeMap::new(),
-        events: Vec::new(),
-    };
-    for (memory_space_id, mounted_subject_id) in scopes {
-        let facet_batch = batch_for_scope(
-            snapshot_json,
-            FACET_INPUT_NAMESPACES,
-            &memory_space_id,
-            &mounted_subject_id,
-            "store_snapshot_facet_validation",
-        )?;
-        if !facet_batch.mutations.is_empty() {
-            validate_facet_post_image(&facet_batch, &state, &state)?;
-        }
-
-        let graph_batch = batch_for_scope(
-            snapshot_json,
-            GRAPH_INPUT_NAMESPACES,
-            &memory_space_id,
-            &mounted_subject_id,
-            "store_snapshot_graph_validation",
-        )?;
-        let graph_closure_present = graph_batch.mutations.iter().any(|mutation| {
-            matches!(
-                mutation,
-                StoreMutation::PutJson { namespace, .. }
-                    if namespace.starts_with("memory_graph_")
-            )
-        });
-        if graph_closure_present {
-            validate_graph_post_image(&graph_batch, &state, &state, false)?;
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn append_thick_long_term_source_dependencies(

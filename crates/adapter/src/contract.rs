@@ -150,11 +150,16 @@ fn derived_idempotency_key(mode: &str, fields: &[&str]) -> String {
 }
 
 fn next_sequence(counter: &AtomicUsize) -> Result<usize, AdapterRequestIdentityError> {
-    counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-            value.checked_add(1)
-        })
-        .map_err(|_| AdapterRequestIdentityError::SequenceExhausted)
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current
+            .checked_add(1)
+            .ok_or(AdapterRequestIdentityError::SequenceExhausted)?;
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(previous) => return Ok(previous),
+            Err(observed) => current = observed,
+        }
+    }
 }
 
 const fn transport_identity_label(transport: TransportKind) -> &'static str {
@@ -186,13 +191,17 @@ pub enum AdapterOperation {
     LongTermPolicyDetail,
     LongTermPolicy,
     TranscriptAttrWrite,
+    ListConversations,
+    QueryTranscriptTimeline,
+    SearchTranscripts,
+    CompactConversation,
     Capabilities,
     Subscribe,
     Close,
 }
 
 impl AdapterOperation {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 22] = [
         Self::Write,
         Self::FinalizeTurn,
         Self::Recall,
@@ -208,6 +217,10 @@ impl AdapterOperation {
         Self::LongTermPolicyDetail,
         Self::LongTermPolicy,
         Self::TranscriptAttrWrite,
+        Self::ListConversations,
+        Self::QueryTranscriptTimeline,
+        Self::SearchTranscripts,
+        Self::CompactConversation,
         Self::Capabilities,
         Self::Subscribe,
         Self::Close,
@@ -230,6 +243,11 @@ impl AdapterOperation {
             Self::LongTermPolicyDetail => "long_term_policy_detail",
             Self::LongTermPolicy => "long_term_policy",
             Self::TranscriptAttrWrite => "transcript_attr_write",
+            Self::ListConversations => "list_conversations",
+            Self::QueryTranscriptTimeline => "query_transcript_timeline",
+            Self::SearchTranscripts => "search_transcripts",
+            Self::CompactConversation => "compact_conversation",
+
             Self::Capabilities => "capabilities",
             Self::Subscribe => "subscribe",
             Self::Close => "close",
@@ -245,8 +263,12 @@ impl AdapterOperation {
             | Self::LongTermMutate
             | Self::LongTermPolicy
             | Self::TranscriptAttrWrite
+            | Self::CompactConversation
             | Self::Close => true,
-            Self::Recall
+            Self::ListConversations
+            | Self::QueryTranscriptTimeline
+            | Self::SearchTranscripts
+            | Self::Recall
             | Self::Project
             | Self::Inspect
             | Self::Replay
@@ -261,15 +283,19 @@ impl AdapterOperation {
 
     pub const fn mutation_reliability(self) -> AdapterMutationReliability {
         match self {
-            Self::Write | Self::LongTermMutate | Self::LongTermPolicy => {
-                AdapterMutationReliability::DurableStoreReceipt
-            }
+            Self::Write
+            | Self::LongTermMutate
+            | Self::LongTermPolicy
+            | Self::CompactConversation => AdapterMutationReliability::DurableStoreReceipt,
             Self::FinalizeTurn
             | Self::Maintain
             | Self::Recover
             | Self::TranscriptAttrWrite
             | Self::Close => AdapterMutationReliability::ExplicitlyNonDurable,
-            Self::Recall
+            Self::ListConversations
+            | Self::QueryTranscriptTimeline
+            | Self::SearchTranscripts
+            | Self::Recall
             | Self::Project
             | Self::Inspect
             | Self::Replay
@@ -352,6 +378,9 @@ pub struct AdapterProtocolCapabilityBinding {
     pub long_term_mutation_visible: bool,
     pub long_term_policy_visible: bool,
     pub transcript_replay_visible: bool,
+    pub transcript_search_visible: bool,
+    pub transcript_activity_visible: bool,
+    pub transcript_compact_visible: bool,
     pub communication_adapter_visible: bool,
     pub cli_visible: bool,
     pub http_visible: bool,
@@ -378,6 +407,9 @@ impl AdapterProtocolCapabilityBinding {
             long_term_mutation_visible: catalog.long_term_control_mutation.visible,
             long_term_policy_visible: catalog.long_term_control_policy.visible,
             transcript_replay_visible: catalog.transcript_replay.visible,
+            transcript_search_visible: catalog.transcript_search.visible,
+            transcript_activity_visible: catalog.transcript_activity.visible,
+            transcript_compact_visible: catalog.transcript_compact.visible,
             communication_adapter_visible: catalog.communication_adapter.visible,
             cli_visible: catalog.adapter.cli.visible,
             http_visible: catalog.adapter.http.visible,
@@ -656,6 +688,11 @@ pub enum AdapterCommand {
     LongTermPolicyDetail(bm_sdk::MemoryLongTermPolicyDetailRequest),
     LongTermPolicy(MemoryLongTermPolicyRequest),
     TranscriptAttrWrite(MemoryTranscriptAttrWriteRequest),
+    ListConversations(crate::transcript::ListConversationsArguments),
+    QueryTranscriptTimeline(crate::transcript::QueryTranscriptTimelineArguments),
+    SearchTranscripts(crate::transcript::SearchTranscriptsArguments),
+    CompactConversation(crate::transcript::CompactConversationArguments),
+
     Capabilities,
     Close(MemoryCloseRequest),
 }
@@ -794,6 +831,11 @@ impl AdapterCommand {
             Self::LongTermPolicyDetail(_) => AdapterOperation::LongTermPolicyDetail,
             Self::LongTermPolicy(_) => AdapterOperation::LongTermPolicy,
             Self::TranscriptAttrWrite(_) => AdapterOperation::TranscriptAttrWrite,
+            Self::ListConversations(_) => AdapterOperation::ListConversations,
+            Self::QueryTranscriptTimeline(_) => AdapterOperation::QueryTranscriptTimeline,
+            Self::SearchTranscripts(_) => AdapterOperation::SearchTranscripts,
+            Self::CompactConversation(_) => AdapterOperation::CompactConversation,
+
             Self::Capabilities => AdapterOperation::Capabilities,
             Self::Close(_) => AdapterOperation::Close,
         }
@@ -818,6 +860,10 @@ impl AdapterCommand {
             Self::LongTermPolicyDetail(request) => serde_json::to_vec(request)?,
             Self::LongTermPolicy(request) => serde_json::to_vec(request)?,
             Self::TranscriptAttrWrite(request) => serde_json::to_vec(request)?,
+            Self::ListConversations(_)
+            | Self::QueryTranscriptTimeline(_)
+            | Self::SearchTranscripts(_) => Vec::new(),
+            Self::CompactConversation(request) => serde_json::to_vec(request)?,
             Self::Capabilities => Vec::new(),
             Self::Close(request) => serde_json::to_vec(request)?,
         };
@@ -909,6 +955,12 @@ pub enum AdapterSdkReport {
     LongTermPolicyDetail(Box<bm_sdk::MemoryLongTermPolicyDetailReport>),
     LongTermPolicy(Box<MemoryGovernancePolicyMutationReport>),
     TranscriptAttrWrite(Box<MemoryTranscriptAttrWriteReport>),
+    ListConversations(Box<bm_sdk::ConversationCatalogPage>),
+    QueryTranscriptTimeline(
+        Box<crate::transcript::TranscriptLookupResult<bm_sdk::TranscriptTimelinePage>>,
+    ),
+    SearchTranscripts(Box<crate::transcript::TranscriptLookupResult<bm_sdk::TranscriptSearchPage>>),
+    CompactConversation(Box<bm_sdk::MemoryConversationCompactionReport>),
     Capabilities(Box<AdapterCapabilityReportV2>),
     Close(Box<MemoryCloseReport>),
 }
@@ -931,6 +983,11 @@ impl AdapterSdkReport {
             Self::LongTermPolicyDetail(_) => "long_term_policy_detail",
             Self::LongTermPolicy(_) => "long_term_policy",
             Self::TranscriptAttrWrite(_) => "transcript_attr_write",
+            Self::ListConversations(_) => "list_conversations",
+            Self::QueryTranscriptTimeline(_) => "query_transcript_timeline",
+            Self::SearchTranscripts(_) => "search_transcripts",
+            Self::CompactConversation(_) => "compact_conversation",
+
             Self::Capabilities(_) => "capabilities",
             Self::Close(_) => "close",
         }
@@ -994,6 +1051,11 @@ impl std::fmt::Debug for AdapterSdkReport {
             Self::LongTermPolicyDetail(_) => "LongTermPolicyDetail",
             Self::LongTermPolicy(_) => "LongTermPolicy",
             Self::TranscriptAttrWrite(_) => "TranscriptAttrWrite",
+            Self::ListConversations(_) => "ListConversations",
+            Self::QueryTranscriptTimeline(_) => "QueryTranscriptTimeline",
+            Self::SearchTranscripts(_) => "SearchTranscripts",
+            Self::CompactConversation(_) => "CompactConversation",
+
             Self::Capabilities(_) => "Capabilities",
             Self::Close(_) => "Close",
         };

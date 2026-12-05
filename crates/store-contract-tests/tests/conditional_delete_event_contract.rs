@@ -1,9 +1,8 @@
 mod support;
 
 use bm_sdk::nonproduction_replay_harness::{
-    EmbeddedStoreEngine, FileStoreEngine, InMemoryStoreEngine, MemoryStoreEventKind,
-    StoreCapacityBudget, StoreEngine, StoreEngineMutation, StoreEventScope,
-    StoreTransactionRequest,
+    EmbeddedStoreEngine, InMemoryStoreEngine, MemoryStoreEventKind, StoreCapacityBudget,
+    StoreEngine, StoreEngineMutation, StoreEventScope, StoreTransactionRequest,
 };
 use serde_json::{json, Value};
 use std::hash::{Hash, Hasher};
@@ -12,6 +11,7 @@ const NAMESPACE: &str = "session";
 const JSON_KEY: &str = "conditional-delete-json";
 const BLOB_KEY: &str = "conditional-delete-blob";
 
+#[cfg(feature = "sqlite-store")]
 fn root(label: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
         "bm-{label}-{}-{}",
@@ -216,22 +216,6 @@ fn in_memory_and_embedded_known_key_reads_are_exact_bounded_and_absence_aware() 
             .expect_err("oversized requested value must fail before cloning it into the result");
         assert_eq!(error.stage(), "store_consistent_read_budget_exceeded");
     }
-}
-
-#[test]
-fn file_backend_resolves_conditional_delete_event_from_locked_before_image() {
-    let root = root("file-conditional-delete");
-    let config = bm_sdk::nonproduction_replay_harness::StoreBackendConfig::file(
-        &root,
-        support::native_persistent_profile(),
-    )
-    .expect("file config");
-    let (seed, _, _) = FileStoreEngine::open_with_capacity(&config, StoreCapacityBudget::full())
-        .expect("open seed instance");
-    let (deleter, _, _) = FileStoreEngine::open_with_capacity(&config, StoreCapacityBudget::full())
-        .expect("open delete instance");
-    assert_conditional_delete_hash_contract(&seed, &deleter, "file");
-    std::fs::remove_dir_all(root).expect("remove file root");
 }
 
 #[cfg(feature = "sqlite-store")]

@@ -17,7 +17,7 @@ use bm_sdk::{
     feature = "profile-desktop-windows-dev-full",
     feature = "profile-server-linux-dev-full"
 ))]
-fn assert_exact_governed_result(value: &serde_json::Value) {
+fn assert_sqlite_skill_selection(value: &serde_json::Value) {
     let result = value["result"].clone();
     let dto: bm_adapter::AdapterGovernedSafeReportV1 =
         serde_json::from_value(result.clone()).expect("strict adapter governed safe DTO");
@@ -25,6 +25,17 @@ fn assert_exact_governed_result(value: &serde_json::Value) {
         serde_json::to_value(dto).expect("serialize adapter governed safe DTO"),
         result
     );
+    let recall = &result["report"]["governed_recall"];
+    assert_eq!(
+        recall["authority"]["runtime_skill_transport"],
+        "indexed_sqlite"
+    );
+    let delivery = recall["procedural_delivery"].as_array().unwrap();
+    assert_eq!(delivery.len(), 1);
+    assert_eq!(delivery[0]["matched"], true);
+    assert_eq!(delivery[0]["selected"], true);
+    assert_eq!(delivery[0]["rendered"], false);
+    assert_eq!(delivery[0]["drop_reasons"], serde_json::json!([]));
 }
 
 fn host_profile_name() -> &'static str {
@@ -38,31 +49,15 @@ fn host_profile_name() -> &'static str {
     }
     #[cfg(target_os = "linux")]
     {
-        "profile-desktop-linux-embedded-sdk"
+        if cfg!(feature = "profile-server-linux-dev-full") {
+            "profile-server-linux-memory-gateway"
+        } else {
+            "profile-desktop-linux-embedded-sdk"
+        }
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         "profile-esp-embedded-sdk"
-    }
-}
-
-#[cfg(any(
-    feature = "profile-desktop-macos-dev-full",
-    feature = "profile-desktop-windows-dev-full",
-    feature = "profile-server-linux-dev-full"
-))]
-fn host_profile_id() -> ProfileId {
-    #[cfg(target_os = "macos")]
-    {
-        ProfileId::DesktopMacosStandaloneMemory
-    }
-    #[cfg(target_os = "windows")]
-    {
-        ProfileId::DesktopWindowsEmbeddedSdk
-    }
-    #[cfg(target_os = "linux")]
-    {
-        ProfileId::ServerLinuxMemoryGateway
     }
 }
 
@@ -80,9 +75,10 @@ fn seed_runtime_skill_fixture(
     summary: &str,
     content: &str,
 ) {
-    let profile = host_profile_id();
+    let profile =
+        bm_cli::parse_platform_profile_id(host_profile_name()).expect("native CLI profile");
     let store = MemoryStoreHandle::open(
-        StoreBackendConfig::file(store_root, profile)
+        StoreBackendConfig::sqlite(store_root, profile)
             .expect("fixture store config")
             .with_fsync(false),
     )
@@ -335,7 +331,7 @@ fn finalize_turn_command_is_public_and_uses_the_shared_json_contract() {
 ))]
 #[test]
 fn memory_cli_skill_management_uses_entry_runtime_facade() {
-    let root = unique_temp_dir("bm-cli-skill-management");
+    let root = unique_temp_dir("bm-cli-skill-management").with_extension("sqlite3");
     let store = root.to_string_lossy().to_string();
 
     seed_runtime_skill_fixture(
@@ -354,7 +350,7 @@ fn memory_cli_skill_management_uses_entry_runtime_facade() {
             "skill-list",
             "--profile",
             host_profile_name(),
-            "--store-file",
+            "--store-sqlite",
             &store,
             "--agent",
             "cli-skill-agent",
@@ -386,7 +382,7 @@ fn memory_cli_skill_management_uses_entry_runtime_facade() {
             "skill-edit",
             "--profile",
             host_profile_name(),
-            "--store-file",
+            "--store-sqlite",
             &store,
             "--agent",
             "cli-skill-agent",
@@ -424,7 +420,7 @@ fn memory_cli_skill_management_uses_entry_runtime_facade() {
             "skill-list",
             "--profile",
             host_profile_name(),
-            "--store-file",
+            "--store-sqlite",
             &store,
             "--agent",
             "cli-skill-agent",
@@ -457,7 +453,7 @@ fn memory_cli_skill_management_uses_entry_runtime_facade() {
             "skill-disable",
             "--profile",
             host_profile_name(),
-            "--store-file",
+            "--store-sqlite",
             &store,
             "--agent",
             "cli-skill-agent",
@@ -491,7 +487,7 @@ fn memory_cli_skill_management_uses_entry_runtime_facade() {
             "skill-retire",
             "--profile",
             host_profile_name(),
-            "--store-file",
+            "--store-sqlite",
             &store,
             "--agent",
             "cli-skill-agent",
@@ -514,6 +510,7 @@ fn memory_cli_skill_management_uses_entry_runtime_facade() {
     .expect("skill retire");
     let retired_json: serde_json::Value = serde_json::from_str(&retired).expect("retire json");
     assert_eq!(retired_json["mutation"]["accepted"], true);
+    std::fs::remove_file(root).unwrap();
 }
 
 #[test]
@@ -546,8 +543,8 @@ fn capabilities_output_contains_runtime_validation_and_adapter_catalog() {
     feature = "profile-server-linux-dev-full"
 ))]
 #[test]
-fn memory_cli_file_runtime_skill_projection_respects_transport_capability() {
-    let root = unique_temp_dir("bm-cli-entry-runtime");
+fn memory_cli_sqlite_runtime_skill_projection_respects_transport_capability() {
+    let root = unique_temp_dir("bm-cli-entry-runtime").with_extension("sqlite3");
     let store = root.to_string_lossy().to_string();
 
     seed_runtime_skill_fixture(
@@ -566,7 +563,7 @@ fn memory_cli_file_runtime_skill_projection_respects_transport_capability() {
             "recall",
             "--profile",
             host_profile_name(),
-            "--store-file",
+            "--store-sqlite",
             &store,
             "--agent",
             "cli-agent",
@@ -588,15 +585,7 @@ fn memory_cli_file_runtime_skill_projection_respects_transport_capability() {
     let recall_json: serde_json::Value = serde_json::from_str(&recall).expect("recall json");
     assert_eq!(recall_json["status"], "accepted");
     assert_eq!(recall_json["result"]["operation"], "recall");
-    assert_exact_governed_result(&recall_json);
-    assert_eq!(
-        recall_json["result"]["report"]["governed_recall"]["authority"]["runtime_skill_transport"],
-        "unavailable"
-    );
-    assert_eq!(
-        recall_json["result"]["report"]["governed_recall"]["procedural_delivery"],
-        serde_json::json!([])
-    );
+    assert_sqlite_skill_selection(&recall_json);
 
     let long_term = run_cli(
         [
@@ -604,7 +593,7 @@ fn memory_cli_file_runtime_skill_projection_respects_transport_capability() {
             "long-term-list",
             "--profile",
             host_profile_name(),
-            "--store-file",
+            "--store-sqlite",
             &store,
             "--agent",
             "cli-agent",
@@ -625,6 +614,7 @@ fn memory_cli_file_runtime_skill_projection_respects_transport_capability() {
         serde_json::from_str(&long_term).expect("long-term json");
     assert_eq!(long_term_json["status"], "accepted");
     assert!(long_term_json.get("total_visible").is_some());
+    std::fs::remove_file(root).unwrap();
 }
 
 #[test]
@@ -637,7 +627,7 @@ fn memory_cli_typed_factual_write_reopens_and_replays_without_duplicate_mutation
     let root = unique_temp_dir("bm-cli-factual-wire");
     std::fs::create_dir_all(&root).unwrap();
     let input = root.join("request.json");
-    let store = root.join("store");
+    let store = root.join("memory.sqlite3");
     let request = MemoryWriteRequest::Candidates {
         candidates: vec![MemoryWriteCandidate {
             candidate_id: "cli-factual-evidence".into(),
@@ -673,7 +663,7 @@ fn memory_cli_typed_factual_write_reopens_and_replays_without_duplicate_mutation
             command.into(),
             "--profile".into(),
             host_profile_name().into(),
-            "--store-file".into(),
+            "--store-sqlite".into(),
             store.to_string_lossy().into_owned(),
         ];
         args.extend(extra.iter().map(|arg| arg.to_string()));
@@ -717,14 +707,131 @@ fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()))
 }
 
+#[cfg(not(any(
+    feature = "profile-esp-standalone-memory",
+    feature = "profile-esp-embedded-sdk"
+)))]
+#[test]
+fn transcript_export_cli_publishes_complete_json_and_jsonl_without_overwriting_files() {
+    use bm_sdk::{
+        CanonicalTurnDelta, MemoryIdentity, MemoryRuntime, MemoryScope, MemoryStoreHandle,
+        MemoryTranscriptCommitRequest, StoreBackendConfig,
+    };
+    let dir = unique_temp_dir("bm-cli-transcript-export");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("fixture.sqlite3");
+    let profile = bm_cli::parse_platform_profile_id(host_profile_name()).unwrap();
+    let handle =
+        MemoryStoreHandle::open(StoreBackendConfig::sqlite(&path, profile).unwrap()).unwrap();
+    let runtime = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-main", "owner-default").unwrap())
+        .scope(MemoryScope::new("local", "chat-1").unwrap())
+        .store(handle)
+        .build()
+        .unwrap();
+    for seq in 1..=3 {
+        let mut turn: CanonicalTurnDelta = serde_json::from_str(include_str!(
+            "../../../fixtures/sdk-host-readiness/canonical-dialogue.json"
+        ))
+        .unwrap();
+        turn.subject = runtime.subject_id().into();
+        turn.turn_id = format!("turn-{seq}");
+        runtime
+            .commit_transcript(MemoryTranscriptCommitRequest {
+                turn,
+                host_refs: vec![],
+            })
+            .unwrap();
+    }
+    drop(runtime);
+    for ext in ["json", "jsonl"] {
+        let file = dir.join(format!("dialogue.{ext}"));
+        let export = || {
+            run_cli(
+                [
+                    "memory",
+                    "export-transcript",
+                    "--store-sqlite",
+                    path.to_str().unwrap(),
+                    "--profile",
+                    host_profile_name(),
+                    "--conversation-id",
+                    "dialogue",
+                    "--limit",
+                    "1",
+                    "--output",
+                    file.to_str().unwrap(),
+                ]
+                .into_iter()
+                .map(str::to_owned),
+            )
+        };
+        let report: serde_json::Value = serde_json::from_str(&export().unwrap()).unwrap();
+        assert_eq!(report["turns"], 3);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let rows: Vec<serde_json::Value> = if ext == "json" {
+            serde_json::from_str(&text).unwrap()
+        } else {
+            text.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        };
+        let ids: Vec<_> = rows
+            .iter()
+            .map(|row| row["turn_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["turn-1", "turn-2", "turn-3"]);
+        assert!(export().is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+    }
+    assert!(std::fs::read_dir(&dir).unwrap().all(|f| !f
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .ends_with(".tmp")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn memory_cli_rejects_the_retired_store_flag_and_relative_sqlite_paths() {
+    let retired = run_cli(
+        [
+            "memory",
+            "recall",
+            "--profile",
+            host_profile_name(),
+            "--store-file",
+            "old-store",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap_err();
+    assert!(retired.contains("unsupported memory option"), "{retired}");
+    let relative = run_cli(
+        [
+            "memory",
+            "recall",
+            "--profile",
+            host_profile_name(),
+            "--store-sqlite",
+            "memory.sqlite3",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap_err();
+    assert!(relative.contains("absolute"), "{relative}");
+}
+
 #[cfg(any(
     feature = "profile-desktop-macos-dev-full",
     feature = "profile-desktop-windows-dev-full",
     feature = "profile-server-linux-dev-full"
 ))]
 #[test]
-fn memory_cli_binary_can_reopen_file_store_across_processes() {
-    let root = unique_temp_dir("bm-cli-binary-entry-runtime");
+fn memory_cli_binary_can_reopen_sqlite_store_across_processes() {
+    let root = unique_temp_dir("bm-cli-binary-entry-runtime").with_extension("sqlite3");
     let store = root.to_string_lossy().to_string();
 
     seed_runtime_skill_fixture(
@@ -734,7 +841,7 @@ fn memory_cli_binary_can_reopen_file_store_across_processes() {
         "CLI binary entry runtime",
         "cli-entry",
         "CLI binary reopens a fixture persisted through the SDK owner.",
-        "1. Persist through the configured file store.\n2. Reopen from a second process.\n3. Consume governed recall only.",
+        "1. Persist through the configured SQLite store.\n2. Reopen from a second process.\n3. Consume governed recall only.",
     );
 
     let recall = std::process::Command::new(env!("CARGO_BIN_EXE_bm"))
@@ -743,7 +850,7 @@ fn memory_cli_binary_can_reopen_file_store_across_processes() {
             "recall",
             "--profile",
             host_profile_name(),
-            "--store-file",
+            "--store-sqlite",
             &store,
             "--agent",
             "cli-agent",
@@ -768,12 +875,6 @@ fn memory_cli_binary_can_reopen_file_store_across_processes() {
 
     let value: serde_json::Value = serde_json::from_slice(&recall.stdout).expect("recall json");
     assert_eq!(value["result"]["operation"], "recall");
-    assert_eq!(
-        value["result"]["report"]["governed_recall"]["authority"]["runtime_skill_transport"],
-        "unavailable"
-    );
-    assert_eq!(
-        value["result"]["report"]["governed_recall"]["procedural_delivery"],
-        serde_json::json!([])
-    );
+    assert_sqlite_skill_selection(&value);
+    std::fs::remove_file(root).unwrap();
 }

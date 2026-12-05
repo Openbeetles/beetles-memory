@@ -24,9 +24,12 @@ use bm_sdk::{
     SubjectSoulReadViewV1, SubjectSoulRevisionOriginV1, SubjectSoulRevisionProvenanceV1,
     SubjectSoulSourceAuthorityV1,
 };
+#[cfg(feature = "sqlite-store")]
 use std::path::PathBuf;
+#[cfg(feature = "sqlite-store")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(feature = "sqlite-store")]
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 // Exercise the ordinary public consumer path with both Soul and relationship
@@ -75,6 +78,13 @@ mod signed_turn_source_closure {
         assert!(receipt.soul_source_admission.is_some());
         let mut learning = PostTurnLearningInputV3::empty();
         learning.selection_receipt = Some(receipt);
+        canonical_request(runtime, learning)
+    }
+
+    pub(super) fn canonical_request(
+        runtime: &MemoryRuntime,
+        learning: PostTurnLearningInputV3,
+    ) -> MemoryTurnFinalizeRequest {
         MemoryTurnFinalizeRequest {
             turn: CanonicalTurnDelta {
                 turn_id: "signed-turn".into(),
@@ -147,6 +157,7 @@ mod signed_turn_source_closure {
         commit(&open(store), request, false);
     }
 
+    #[cfg(feature = "sqlite-store")]
     fn persistent(config: StoreBackendConfig) {
         let runtime = open(support::open_memory_store(config.clone()).unwrap());
         let request = prepare(&runtime);
@@ -156,13 +167,6 @@ mod signed_turn_source_closure {
         // roots itself, including the same durable receipt signing identity.
         let reopened = open(support::open_memory_store(config).unwrap());
         commit(&reopened, request, false);
-    }
-
-    #[test]
-    fn file_signed_turn_with_relationship_survives_store_reopen() {
-        let root = temp_root("source-closure-file");
-        persistent(StoreBackendConfig::file(&root, support::host_test_profile()).unwrap());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(feature = "sqlite-store")]
@@ -200,6 +204,7 @@ fn public_mutation_inventory_lists_every_durable_subject_soul_operation_family()
     }
 }
 
+#[cfg(feature = "sqlite-store")]
 fn temp_root(backend: &str) -> PathBuf {
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!(
@@ -633,6 +638,39 @@ fn public_lifecycle_archives_restores_and_resets_with_typed_authority_and_replay
         .expect("restore through SDK-owned self-governance authority");
     assert_eq!(restored.state_after, SubjectSoulLifecycleStateV1::Active);
 
+    let turn = signed_turn_source_closure::canonical_request(
+        &runtime,
+        bm_sdk::PostTurnLearningInputV3::empty(),
+    );
+    runtime
+        .finalize_turn(turn)
+        .expect("turn in the original Subject generation");
+    struct Marker;
+    impl bm_sdk::ConversationCompactionModel for Marker {
+        fn summarize(&mut self, _: &str, _: &str) -> bm_core::Result<String> {
+            Ok("checkpoint-original-generation".into())
+        }
+    }
+    let compaction = bm_sdk::MemoryConversationCompactionRequest {
+        key: bm_sdk::ConversationKey::new(runtime.memory_space_id(), "local", "chat-1").unwrap(),
+        through_sequence: 1,
+        operation: bm_sdk::MemoryMutationOperationIdentity::new(
+            "compaction-before-reset",
+            runtime.memory_space_id(),
+            runtime.subject_id(),
+            &runtime.scoped_runtime().actor_subject_id,
+            bm_sdk::MemoryMutationOperationKind::ConversationCompaction,
+        )
+        .unwrap(),
+        request_governance: true,
+    };
+    runtime
+        .compact_conversation_with_model(compaction.clone(), &mut Marker)
+        .unwrap();
+    assert!(
+        project_soul(&runtime, MemoryRecallTemporalOperation::Current)
+            .contains("checkpoint-original-generation")
+    );
     let expected = exact_soul_state(current_operator_soul(&runtime));
     let SubjectSoulExpectedStateV1::Exact { generation, .. } = expected else {
         unreachable!("helper returns exact")
@@ -666,6 +704,16 @@ fn public_lifecycle_archives_restores_and_resets_with_typed_authority_and_replay
     );
     assert_eq!(reset_report.generation, generation + 1);
     assert_eq!(reset_report.revision, None);
+    assert!(
+        !project_soul(&runtime, MemoryRecallTemporalOperation::Current)
+            .contains("checkpoint-original-generation")
+    );
+    assert!(
+        !runtime
+            .compact_conversation(compaction)
+            .unwrap()
+            .governance_requested
+    );
     assert_eq!(
         runtime
             .mutate_subject_soul(reset)
@@ -1343,85 +1391,6 @@ fn production_projection_recompiles_active_relationship_source_without_stored_so
     );
 }
 
-#[test]
-fn relationship_source_file_reopen_preserves_verified_current_root() {
-    let owner = "owner-file-relationship";
-    let agent = "agent-main";
-    let relationship_id = "relationship:file-primary";
-    let root = temp_root("file");
-    let config =
-        StoreBackendConfig::file(&root, support::host_test_profile()).expect("file store config");
-    let runtime = relationship_runtime_with_store(
-        owner,
-        agent,
-        relationship_id,
-        support::open_memory_store(config.clone()).expect("open file store"),
-    );
-    let committed = create_relationship_root(&runtime, owner, agent, relationship_id);
-    drop(runtime);
-
-    let reopened = relationship_runtime_with_store(
-        owner,
-        agent,
-        relationship_id,
-        support::open_memory_store(config).expect("reopen file store"),
-    );
-    let read = reopened
-        .read_relationship_source(RelationshipSourceReadRequestV1 {
-            memory_space_id: reopened.memory_space_id().to_string(),
-            relationship_id: relationship_id.to_string(),
-            mounted_subject_id: default_agent_subject_id(agent),
-            selector: RelationshipSourceReadSelectorV1::Current,
-        })
-        .expect("verified relationship after file reopen");
-    assert_eq!(read.selected_revision, 1);
-    assert_eq!(read.selected_source_digest, committed.source_digest);
-    assert_eq!(read.current_manifest_digest, committed.manifest_digest);
-    drop(reopened);
-    std::fs::remove_dir_all(root).expect("remove file test fixture");
-}
-
-#[test]
-fn subject_soul_file_reopen_preserves_projection_and_durable_provision_replay() {
-    let owner = "owner-file-soul";
-    let agent = "agent-main";
-    let root = temp_root("file-soul");
-    let config =
-        StoreBackendConfig::file(&root, support::host_test_profile()).expect("file store config");
-    let intent = SubjectSoulProvisionIntentV1::Founding {
-        operation_id: "file-soul-provision".to_string(),
-        human_actor_subject_id: primary_human_subject_id(owner),
-        charter: Box::new(founding_seed().canonicalize().expect("canonical seed")),
-        source_asserted_at: Some(1_700_000_000),
-    };
-    let runtime = single_agent_runtime_with_store(
-        owner,
-        agent,
-        support::open_memory_store(config.clone()).expect("open file store"),
-    );
-    let committed = runtime
-        .provision_subject_soul(intent.clone())
-        .expect("commit file Soul");
-    drop(runtime);
-
-    let reopened = single_agent_runtime_with_store(
-        owner,
-        agent,
-        support::open_memory_store(config).expect("reopen file store"),
-    );
-    let replayed = reopened
-        .provision_subject_soul(intent)
-        .expect("reopen provision replay");
-    assert_eq!(replayed.outcome, SubjectSoulMutationOutcomeV1::Replayed);
-    assert_eq!(replayed.transaction_id, committed.transaction_id);
-    assert!(
-        project_soul(&reopened, MemoryRecallTemporalOperation::Current)
-            .contains("curious before certain")
-    );
-    drop(reopened);
-    std::fs::remove_dir_all(root).expect("remove file Soul fixture");
-}
-
 #[cfg(feature = "sqlite-store")]
 #[test]
 fn relationship_source_sqlite_reopen_preserves_verified_current_root() {
@@ -1559,6 +1528,7 @@ fn partial_charter_in_memory_runtime_reopen_preserves_typed_projection() {
     assert_partial_charter_projection(&reopened);
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_persistent_partial_charter(config: StoreBackendConfig) {
     let runtime = single_agent_runtime_with_store(
         "partial-charter-owner",
@@ -1581,15 +1551,6 @@ fn assert_persistent_partial_charter(config: StoreBackendConfig) {
         .expect("durable replay");
     assert_eq!(replay.outcome, SubjectSoulMutationOutcomeV1::Replayed);
     assert_eq!(receipt.transaction_id, replay.transaction_id);
-}
-
-#[test]
-fn partial_charter_file_reopen_preserves_typed_projection() {
-    let root = temp_root("partial-charter-file");
-    assert_persistent_partial_charter(
-        StoreBackendConfig::file(&root, support::host_test_profile()).unwrap(),
-    );
-    std::fs::remove_dir_all(root).expect("remove synthetic file fixture");
 }
 
 #[cfg(feature = "sqlite-store")]

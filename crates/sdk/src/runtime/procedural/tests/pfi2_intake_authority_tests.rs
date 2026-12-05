@@ -327,7 +327,6 @@ fn pl3_public_intake_material_requires_own_claim_and_exact_source_fragment() {
         source_preconditions: context.source_preconditions,
     };
     plan_canonical_turn_delta_with_transcript(
-        platform.session_store().as_ref(),
         &platform,
         memory.memory_space_id(),
         &missing_job.turn,
@@ -437,7 +436,7 @@ fn pfi2_missing_subject_root_cannot_be_recreated_by_a_new_scope() {
     assert_eq!(
         connection
             .execute(
-                "DELETE FROM bm_kv WHERE namespace = ?1 AND key = ?2",
+                "DELETE FROM bm_kv_rows WHERE namespace = ?1 AND key = ?2",
                 rusqlite::params!["procedural_subject_validity_roots", key]
             )
             .unwrap(),
@@ -499,10 +498,9 @@ fn pfi2_producer_registration_persists_subject_root_without_assets() {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()),
     ));
     let profile = platform().config().profile;
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         let config = match backend {
             "memory" => crate::StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => crate::StoreBackendConfig::file(directory.0.join("file"), profile).unwrap(),
             "sqlite" => {
                 crate::StoreBackendConfig::sqlite(directory.0.join("sqlite.db"), profile).unwrap()
             }
@@ -707,7 +705,6 @@ fn pfi2_public_store_append_cannot_copy_a_durable_producer_grant() {
         .unwrap();
     let before = image(&platform);
     let plan = plan_canonical_turn_delta_with_transcript(
-        platform.session_store().as_ref(),
         &platform,
         memory.memory_space_id(),
         &forged_request.turn,
@@ -767,7 +764,6 @@ fn pfi2_intake_proof_is_exact_and_fenced_across_retry_and_revocation() {
             source_preconditions: context.source_preconditions,
         };
         let plan = plan_canonical_turn_delta_with_transcript(
-            platform.session_store().as_ref(),
             &platform,
             memory.memory_space_id(),
             &request.turn,
@@ -1112,7 +1108,6 @@ fn pfi2_governed_source_revision_fences_intake_and_claimed_application() {
         source_preconditions: context.source_preconditions,
     };
     let plan = plan_canonical_turn_delta_with_transcript(
-        platform.session_store().as_ref(),
         &platform,
         memory.memory_space_id(),
         &pending.turn,
@@ -1413,10 +1408,9 @@ fn pfi2_archive_plain_tool_turn_replacement_preserves_other_subject_queries() {
             .as_nanos()
     ));
     let profile = platform().config().profile;
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         let config = match backend {
             "memory" => crate::StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => crate::StoreBackendConfig::file(directory.join("file"), profile).unwrap(),
             "sqlite" => {
                 crate::StoreBackendConfig::sqlite(directory.join("sqlite.db"), profile).unwrap()
             }
@@ -1453,57 +1447,77 @@ fn pfi2_archive_plain_tool_turn_replacement_preserves_other_subject_queries() {
         let a = shared_source_runtime(&platform, "pfi2-agent", false);
         let scope =
             crate::MemoryArchiveScope::subject(a.memory_space_id(), a.subject_id()).unwrap();
-        let archive = crate::export_memory_space_from_platform_with_budget(
-            &platform,
-            crate::MemorySpaceExportRequest {
+        let round_trip = |policy| {
+            let archive = crate::export_memory_space_from_platform_with_budget(
+                &platform,
+                crate::MemorySpaceExportRequest {
+                    scope: scope.clone(),
+                    private_material_policy: policy,
+                },
+                None,
+            )?
+            .archive;
+            crate::import_memory_space_from_platform_with_budget(
+                &platform,
+                crate::MemorySpaceImportRequest {
+                    scope: scope.clone(),
+                    expected_private_material_policy: policy,
+                    archive,
+                },
+                None,
+            )
+        };
+        let error =
+            round_trip(crate::MemorySpacePrivateMaterialPolicy::ExcludePrivate).unwrap_err();
+        let bm_core::Error::Other { source, .. } = error else {
+            panic!("expected a typed omission conflict")
+        };
+        assert_eq!(
+            source.downcast_ref::<crate::MemorySpaceImportConflict>(),
+            Some(&crate::MemorySpaceImportConflict::TranscriptTurnsOmitted {
                 scope: scope.clone(),
-                private_material_policy: crate::MemorySpacePrivateMaterialPolicy::ExcludePrivate,
-            },
-            None,
-        )
-        .unwrap()
-        .archive;
-        crate::import_memory_space_from_platform_with_budget(
-            &platform,
-            crate::MemorySpaceImportRequest {
-                scope,
-                expected_private_material_policy:
-                    crate::MemorySpacePrivateMaterialPolicy::ExcludePrivate,
-                archive,
-            },
-            None,
-        )
-        .expect("plain tool observations are not protected learning authority");
+                turn_count: 1
+            })
+        );
+        assert_eq!(
+            platform
+                .read_json_namespace("conversation_transcript")
+                .unwrap(),
+            records
+        );
+        round_trip(crate::MemorySpacePrivateMaterialPolicy::IncludePrivate)
+            .expect("plain tool observations roundtrip with their retained transcript");
         drop(a);
         let platform = if backend == "memory" {
             platform
         } else {
             drop(platform);
-            StorePlatform::open(config).expect("other subject keyring survives reopen")
+            StorePlatform::open(config).expect("transcript query state survives reopen")
         };
         assert_eq!(
             platform
                 .read_json_namespace("conversation_transcript")
-                .unwrap()
-                .len(),
-            1
+                .unwrap(),
+            records
         );
-        let b = shared_source_runtime(&platform, "pfi2-agent-b", false);
-        let page = b
-            .query_transcript_timeline(crate::MemoryTranscriptTimelineRequest {
-                channel_id: b.scope().channel.clone(),
-                conversation_id: b.scope().chat_id.clone(),
-                anchor: TranscriptTimelineAnchor::Latest,
-                limit: 8,
-                cursor: None,
-                view: TranscriptReplayView::HostUi,
-            })
-            .unwrap();
-        assert_eq!(
-            page.page.turns.len(),
-            1,
-            "other subject retains a real query positive"
-        );
+        for agent in ["pfi2-agent", "pfi2-agent-b"] {
+            let memory = shared_source_runtime(&platform, agent, false);
+            let page = memory
+                .query_transcript_timeline(crate::MemoryTranscriptTimelineRequest {
+                    channel_id: memory.scope().channel.clone(),
+                    conversation_id: memory.scope().chat_id.clone(),
+                    anchor: TranscriptTimelineAnchor::Latest,
+                    limit: 8,
+                    cursor: None,
+                    view: TranscriptReplayView::HostUi,
+                })
+                .unwrap();
+            assert_eq!(
+                page.page.turns.len(),
+                1,
+                "{agent} retains its searchable turn"
+            );
+        }
     }
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -1525,10 +1539,9 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()),
     ));
     let profile = platform().config().profile;
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         let config = match backend {
             "memory" => crate::StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => crate::StoreBackendConfig::file(directory.0.join("file"), profile).unwrap(),
             "sqlite" => {
                 crate::StoreBackendConfig::sqlite(directory.0.join("sqlite.db"), profile).unwrap()
             }

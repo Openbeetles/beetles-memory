@@ -109,6 +109,64 @@ pub struct StoreSnapshotBlob {
     pub value: Vec<u8>,
 }
 
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+#[derive(Debug, PartialEq)]
+pub(crate) enum ArchiveDataRow {
+    Json(StoreSnapshotJsonDoc),
+    Blob(StoreSnapshotBlob),
+}
+
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+#[derive(Clone, Copy)]
+pub(crate) enum ArchiveDocumentPolicy {
+    Private {
+        visual: bool,
+        retained_revisions_per_owner: usize,
+    },
+    Public {
+        retained_revisions_per_owner: usize,
+    },
+}
+
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+impl ArchiveDocumentPolicy {
+    pub(crate) fn new(
+        policy: crate::MemorySpacePrivateMaterialPolicy,
+        visual: bool,
+        retained_revisions_per_owner: usize,
+    ) -> bm_core::Result<Self> {
+        match (policy, visual) {
+            (crate::MemorySpacePrivateMaterialPolicy::IncludePrivate, visual) => {
+                Ok(Self::Private {
+                    visual,
+                    retained_revisions_per_owner,
+                })
+            }
+            (crate::MemorySpacePrivateMaterialPolicy::ExcludePrivate, false) => Ok(Self::Public {
+                retained_revisions_per_owner,
+            }),
+            _ => Err(bm_core::Error::config_code(
+                "memory_space_archive_stream",
+                "visual_media_requires_private_scope",
+            )),
+        }
+    }
+    pub(crate) fn retained_revisions_per_owner(self) -> usize {
+        match self {
+            Self::Private {
+                retained_revisions_per_owner,
+                ..
+            }
+            | Self::Public {
+                retained_revisions_per_owner,
+            } => retained_revisions_per_owner,
+        }
+    }
+    pub(crate) fn visual(self) -> bool {
+        matches!(self, Self::Private { visual: true, .. })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StoreSnapshotExportReport {
     pub schema_id: String,

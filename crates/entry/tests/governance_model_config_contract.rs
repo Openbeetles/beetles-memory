@@ -112,68 +112,46 @@ fn revision_files(root: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn file_and_sqlite_configs_use_immutable_per_binding_revisions() {
-    const SQLITE_ENABLED: bool = cfg!(any(
-        feature = "profile-desktop-macos-standalone-memory",
-        feature = "profile-desktop-macos-embedded-sdk",
-        feature = "profile-desktop-macos-dev-full",
-        feature = "profile-desktop-windows-embedded-sdk",
-        feature = "profile-desktop-windows-dev-full",
-        feature = "profile-desktop-linux-embedded-sdk",
-        feature = "profile-linux-device-standalone-memory",
-        feature = "profile-server-linux-memory-gateway",
-        feature = "profile-server-linux-dev-full"
-    ));
-    for backend in ["file", "sqlite"] {
-        if backend == "sqlite" && !SQLITE_ENABLED {
-            continue;
-        }
-        let path = temp_store(backend);
-        let revision_root = append_suffix(&path, ".memory-governance-model");
-        let profile = support::host_production_profile();
-        let store = match backend {
-            "file" => StoreBackendConfig::file(&path, profile),
-            "sqlite" => StoreBackendConfig::sqlite(&path, profile),
-            _ => unreachable!(),
-        }
-        .expect("persistent store")
+fn sqlite_configs_use_immutable_per_binding_revisions() {
+    let path = temp_store("sqlite");
+    let revision_root = append_suffix(&path, ".memory-governance-model");
+    let profile = support::host_production_profile();
+    let store = StoreBackendConfig::sqlite(&path, profile)
+        .expect("SQLite store")
         .with_fsync(false);
+    let first = default_runtime(store.clone());
+    let saved = first
+        .console_update_governance_model(update(
+            EntryGovernanceModelProtocol::OpenAiCompatible,
+            "https://api.example.test/v1",
+        ))
+        .expect("save config");
+    assert!(saved.configured);
+    assert_eq!(saved.config_revision, Some(1));
+    assert_eq!(saved.auth_mode, Some(credential_env()));
+    drop(first);
 
-        let first = default_runtime(store.clone());
-        let saved = first
-            .console_update_governance_model(update(
-                EntryGovernanceModelProtocol::OpenAiCompatible,
-                "https://api.example.test/v1",
-            ))
-            .expect("save config");
-        assert!(saved.configured);
-        assert_eq!(saved.config_revision, Some(1));
-        assert_eq!(saved.auth_mode, Some(credential_env()));
-        drop(first);
+    let reopened = default_runtime(store);
+    assert_eq!(reopened.console_governance_model(), saved);
+    let revisions = revision_files(&revision_root);
+    assert_eq!(
+        revisions.len(),
+        1,
+        "SQLite must retain one immutable revision"
+    );
+    assert!(revisions[0].ends_with("revision-00000000000000000001.json"));
 
-        let reopened = default_runtime(store);
-        assert_eq!(reopened.console_governance_model(), saved);
-        let revisions = revision_files(&revision_root);
-        assert_eq!(
-            revisions.len(),
-            1,
-            "{backend} must retain one immutable revision"
-        );
-        assert!(revisions[0].ends_with("revision-00000000000000000001.json"));
-
-        drop(reopened);
-        let _ = fs::remove_dir_all(&revision_root);
-        let _ = fs::remove_dir_all(&path);
-        let _ = fs::remove_file(&path);
-    }
+    drop(reopened);
+    let _ = fs::remove_dir_all(&revision_root);
+    let _ = fs::remove_file(&path);
 }
 
 #[test]
 fn deployment_provider_config_is_shared_across_subject_chat_and_privacy_scopes() {
     let path = temp_store("binding-isolation");
     let revision_root = append_suffix(&path, ".memory-governance-model");
-    let store = StoreBackendConfig::file(&path, support::host_production_profile())
-        .expect("file store")
+    let store = StoreBackendConfig::sqlite(&path, support::host_production_profile())
+        .expect("SQLite store")
         .with_fsync(false);
 
     let subject_a = runtime(
@@ -230,15 +208,15 @@ fn deployment_provider_config_is_shared_across_subject_chat_and_privacy_scopes()
 
     drop(reopened_a);
     let _ = fs::remove_dir_all(&revision_root);
-    let _ = fs::remove_dir_all(&path);
+    let _ = fs::remove_file(&path);
 }
 
 #[test]
 fn concurrent_updates_reread_latest_revision_under_the_file_lock() {
     let path = temp_store("concurrent");
     let revision_root = append_suffix(&path, ".memory-governance-model");
-    let store = StoreBackendConfig::file(&path, support::host_production_profile())
-        .expect("file store")
+    let store = StoreBackendConfig::sqlite(&path, support::host_production_profile())
+        .expect("SQLite store")
         .with_fsync(false);
     let first = Arc::new(default_runtime(store.clone()));
     let second = Arc::new(default_runtime(store.clone()));
@@ -276,7 +254,7 @@ fn concurrent_updates_reread_latest_revision_under_the_file_lock() {
     assert_eq!(reopened.console_governance_model().config_revision, Some(2));
     drop(reopened);
     let _ = fs::remove_dir_all(&revision_root);
-    let _ = fs::remove_dir_all(&path);
+    let _ = fs::remove_file(&path);
 }
 
 #[test]
@@ -286,8 +264,8 @@ fn legacy_single_sidecar_requires_explicit_reset_without_mutation() {
     let revision_root = append_suffix(&path, ".memory-governance-model");
     let legacy_bytes = br#"{"schemaVersion":2,"bindingId":"old-global-sidecar"}"#;
     fs::write(&legacy_path, legacy_bytes).expect("legacy fixture");
-    let store = StoreBackendConfig::file(&path, support::host_production_profile())
-        .expect("file store")
+    let store = StoreBackendConfig::sqlite(&path, support::host_production_profile())
+        .expect("SQLite store")
         .with_fsync(false);
 
     let error = match EntryRuntime::open(EntryRuntimeConfig {
@@ -323,7 +301,7 @@ fn legacy_single_sidecar_requires_explicit_reset_without_mutation() {
     );
     assert!(!revision_root.exists());
 
-    let _ = fs::remove_dir_all(&path);
+    let _ = fs::remove_file(&path);
     fs::remove_file(legacy_path).expect("cleanup legacy fixture");
 }
 

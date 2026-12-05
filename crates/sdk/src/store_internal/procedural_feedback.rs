@@ -40,7 +40,7 @@ use crate::{
 };
 
 use super::post_turn_governance::{
-    append_binding_reference_mutation, GovernanceIntentEnsureOutcome,
+    append_binding_reference_mutation, append_terminal_ref, GovernanceIntentEnsureOutcome,
 };
 
 use super::schema::{
@@ -55,8 +55,8 @@ use super::transaction::BackendTransactionState;
 use super::{StoreMutationOperationOutcome, StoreMutationOperationPlan, StorePlatform};
 
 use bm_core::memory::{
-    MAX_POST_TURN_GOVERNANCE_ACTIVE_JOBS, MAX_POST_TURN_GOVERNANCE_RECENT_TERMINAL_JOBS,
-    POST_TURN_GOVERNANCE_JOB_NAMESPACE, POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+    MAX_POST_TURN_GOVERNANCE_ACTIVE_JOBS, POST_TURN_GOVERNANCE_JOB_NAMESPACE,
+    POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
 };
 
 const PROCEDURAL_RETRY_BASE_SECS: u64 = 5;
@@ -416,37 +416,42 @@ pub(crate) fn validate_reconciliation_checkpoint_in_state(
     job: &ProceduralFeedbackJobV2,
     state: &BackendTransactionState,
 ) -> Result<()> {
+    verify_reconciliation_checkpoint(job, |ns, key| {
+        Ok(state.json.get(&(ns.into(), key.into())).cloned())
+    })
+}
+
+fn verify_reconciliation_checkpoint(
+    job: &ProceduralFeedbackJobV2,
+    mut read: impl FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<()> {
     let stage = "procedural_reconciliation_checkpoint_proof";
     job.validate()?;
     let Some(authority) = &job.checkpoint_authority else {
         return Ok(());
     };
     let key = authority.operation.storage_key();
-    let receipt: MemoryMutationReceipt = state
-        .json
-        .get(&(
-            bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
-            key.clone(),
-        ))
-        .ok_or_else(|| Error::config(stage, "checkpoint mutation receipt is missing"))
-        .and_then(|value| decode(value.clone(), stage))?;
-    let audit: MemoryMutationAuditRecord = state
-        .json
-        .get(&(bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE.into(), key))
-        .ok_or_else(|| Error::config(stage, "checkpoint authoritative audit is missing"))
-        .and_then(|value| decode(value.clone(), stage))?;
+    let receipt: MemoryMutationReceipt = decode(
+        read(bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE, &key)?
+            .ok_or_else(|| Error::config(stage, "checkpoint mutation receipt is missing"))?,
+        stage,
+    )?;
+    let audit: MemoryMutationAuditRecord = decode(
+        read(bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE, &key)?
+            .ok_or_else(|| Error::config(stage, "checkpoint authoritative audit is missing"))?,
+        stage,
+    )?;
     validate_learning_mutation_proof(&receipt, &audit, stage)?;
     validate_reconciliation_checkpoint_commitment(job, &receipt)?;
     if let bm_core::memory::ProceduralLearningWorkV1::Reconcile { source } = &job.work {
-        let root: ProceduralSubjectValidityRootV1 = state
-            .json
-            .get(&(
-                PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE.into(),
-                source.scope.root_key()?,
-            ))
-            .cloned()
-            .ok_or_else(|| Error::config(stage, "checkpoint subject root missing"))
-            .and_then(|value| decode(value, stage))?;
+        let root: ProceduralSubjectValidityRootV1 = decode(
+            read(
+                PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
+                &source.scope.root_key()?,
+            )?
+            .ok_or_else(|| Error::config(stage, "checkpoint subject root missing"))?,
+            stage,
+        )?;
         // Historical pages retain their receipt proof. New epochs own current
         // source invalidation; they must not make old receipts look corrupt.
         if root.validity_epoch == source.target_epoch {
@@ -455,18 +460,12 @@ pub(crate) fn validate_reconciliation_checkpoint_in_state(
                     &source.scope,
                     checkpoint,
                     |namespace, key| {
-                        state
-                            .json
-                            .get(&(namespace.into(), key.into()))
-                            .cloned()
-                            .ok_or_else(|| {
-                                Error::config(
-                                    stage,
-                                    format!(
-                                        "method checkpoint dependency missing: {namespace}/{key}"
-                                    ),
-                                )
-                            })
+                        read(namespace, key)?.ok_or_else(|| {
+                            Error::config(
+                                stage,
+                                format!("method checkpoint dependency missing: {namespace}/{key}"),
+                            )
+                        })
                     },
                 )?;
             }
@@ -1619,8 +1618,6 @@ pub(crate) use self::source_withdrawal::claim_procedural_feedback_job;
 #[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::complete_procedural_feedback_job;
 #[allow(unused_imports)]
-pub(crate) use self::source_withdrawal::ensure_post_turn_learning_intents;
-#[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::list_due_procedural_feedback_jobs;
 #[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::plan_transcript_learning_lifecycle;
@@ -1644,6 +1641,10 @@ pub(crate) use self::source_withdrawal::ProceduralFeedbackCompletionInput;
 pub(crate) use self::source_withdrawal::ProceduralFeedbackCompletionOutcome;
 #[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::ProceduralIntentEnsureOutcome;
+#[allow(unused_imports)]
+pub(crate) use self::source_withdrawal::{
+    ensure_post_turn_learning_intents, plan_compaction_governance_job,
+};
 mod method_application;
 #[allow(unused_imports)]
 pub(crate) use self::method_application::method_application_preconditions;
@@ -1712,3 +1713,5 @@ use self::plan_helpers::validate_runtime_promotion_store_sources;
 use self::plan_helpers::validate_runtime_usage_store_sources;
 #[allow(unused_imports)]
 use self::plan_helpers::validate_scope;
+#[cfg(feature = "sqlite-store")]
+pub(crate) use self::plan_helpers::validate_subject_learning_graph;

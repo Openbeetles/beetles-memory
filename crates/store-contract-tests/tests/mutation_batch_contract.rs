@@ -1957,18 +1957,6 @@ fn embedded_graph_closure_rejects_a_preexisting_scoped_orphan_atomically() {
     assert_scoped_graph_orphan_rejected(config, "embedded");
 }
 
-#[test]
-fn file_graph_closure_rejects_a_preexisting_scoped_orphan_atomically() {
-    let root = evidence_source_claim_race_root("file-graph-orphan");
-    let config = StoreBackendConfig::file(
-        &root,
-        ProfileId::native_dev_full().expect("native dev-full profile"),
-    )
-    .expect("config");
-    assert_scoped_graph_orphan_rejected(config, "file");
-    std::fs::remove_dir_all(root).expect("remove file graph orphan store");
-}
-
 #[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_graph_closure_rejects_a_preexisting_scoped_orphan_atomically() {
@@ -3433,6 +3421,7 @@ fn conditional_batch_absent_precondition_rejects_existing_json_without_changes()
     );
 }
 
+#[cfg(feature = "sqlite-store")]
 fn json_contains_owner_ref(value: &serde_json::Value, expected: &GovernedMemoryOwnerRef) -> bool {
     match value {
         serde_json::Value::Object(fields) => {
@@ -3454,6 +3443,7 @@ fn json_contains_owner_ref(value: &serde_json::Value, expected: &GovernedMemoryO
     }
 }
 
+#[cfg(feature = "sqlite-store")]
 fn evidence_source_claim_race_plan(
     owner: &GovernedEvidenceDocument,
     transaction_id: &str,
@@ -3476,6 +3466,7 @@ fn evidence_source_claim_race_plan(
     )
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_independent_store_platform_evidence_source_claim_race(
     config: StoreBackendConfig,
     cleanup_root: &std::path::Path,
@@ -3714,6 +3705,7 @@ fn assert_independent_store_platform_evidence_source_claim_race(
     std::fs::remove_dir_all(cleanup_root).expect("remove evidence race store");
 }
 
+#[cfg(feature = "sqlite-store")]
 fn evidence_source_claim_race_root(backend: &str) -> std::path::PathBuf {
     let suffix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3723,18 +3715,6 @@ fn evidence_source_claim_race_root(backend: &str) -> std::path::PathBuf {
         "beetle-memory-{backend}-evidence-source-race-{}-{suffix}",
         std::process::id()
     ))
-}
-
-#[test]
-fn independent_file_store_platforms_allow_one_complete_evidence_source_claim_closure() {
-    let root = evidence_source_claim_race_root("file");
-    let config = StoreBackendConfig::file(
-        &root,
-        ProfileId::native_dev_full().expect("native dev-full profile"),
-    )
-    .expect("file backend config");
-
-    assert_independent_store_platform_evidence_source_claim_race(config, &root, "file");
 }
 
 #[cfg(feature = "sqlite-store")]

@@ -195,7 +195,7 @@ fn source_claim_manifest_key_is_scope_bound() {
 #[test]
 fn store_schema_identity_keeps_a_stable_name_and_rejects_old_generations() {
     assert_eq!(STORE_SCHEMA_ID, "beetle_memory_store_schema");
-    assert_eq!(STORE_SCHEMA_VERSION, 21);
+    assert_eq!(STORE_SCHEMA_VERSION, 23);
     assert!(validate_store_schema_identity(STORE_SCHEMA_ID, STORE_SCHEMA_VERSION, "test").is_ok());
     assert!(validate_store_schema_identity(STORE_SCHEMA_ID, 20, "test").is_err());
     assert!(validate_store_schema_identity(STORE_SCHEMA_ID, 19, "test").is_err());

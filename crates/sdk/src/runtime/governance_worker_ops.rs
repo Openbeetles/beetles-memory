@@ -400,13 +400,13 @@ impl MemoryRuntime {
         &self,
         query: RuntimeMetricsQuery,
     ) -> Result<RuntimeMetricsReport> {
-        self.runtime_metrics_report_with_file_stores(query, &[])
+        self.runtime_metrics_report_with_sqlite_stores(query, &[])
     }
 
-    pub fn runtime_metrics_report_with_file_stores(
+    pub fn runtime_metrics_report_with_sqlite_stores(
         &self,
         query: RuntimeMetricsQuery,
-        external_file_store_roots: &[PathBuf],
+        external_sqlite_paths: &[PathBuf],
     ) -> Result<RuntimeMetricsReport> {
         let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
@@ -417,7 +417,7 @@ impl MemoryRuntime {
         let runtime_budget = self.runtime_budget();
         let acquisition = crate::store::acquire_runtime_metric_events(
             store_platform,
-            external_file_store_roots,
+            external_sqlite_paths,
             &runtime_budget,
         )?;
         bm_core::metrics::build_runtime_metrics_report(
@@ -510,20 +510,53 @@ impl MemoryRuntime {
 
     pub(super) fn transcript_backed_session_store(
         &self,
-        fallback: Arc<dyn SessionStore>,
+        transcript_store: Arc<dyn ConversationTranscriptStore>,
         view: TranscriptReplayView,
     ) -> Arc<dyn SessionStore> {
-        let transcript_store = self.config.platform.conversation_transcript_store();
-        match self.active_transcript_key(transcript_store.as_ref()) {
-            Ok(key) => Arc::new(TranscriptBackedSessionStore {
-                fallback,
+        self.transcript_backed_session_since(transcript_store, view, None)
+    }
+
+    pub(super) fn transcript_backed_session_since(
+        &self,
+        transcript_store: Arc<dyn ConversationTranscriptStore>,
+        view: TranscriptReplayView,
+        session_window: Option<(
+            StorePlatform,
+            crate::store_internal::compaction::SessionWindow,
+        )>,
+    ) -> Arc<dyn SessionStore> {
+        let planned = (|| -> Result<TranscriptBackedSessionStore> {
+            let key = self.active_transcript_key(transcript_store.as_ref())?;
+            let catalog_query = bm_core::memory::TranscriptCatalogQuery {
+                view,
+                memory_space_id: key.memory_space_id.clone(),
+                governance_context_digest: self.transcript_query_governance_context_digest(
+                    TranscriptCursorOperationKind::Catalog,
+                    self.capabilities.transcript_replay,
+                    view,
+                )?,
+                channel_id: Some(key.channel_id.clone()),
+                lifecycle: bm_core::memory::TranscriptCatalogLifecycle::ActiveAndArchived,
+                limit: self
+                    .runtime_budget()
+                    .transcript_governance_budget
+                    .query_budget()
+                    .result_page_size,
+                cursor: None,
+            };
+            Ok(TranscriptBackedSessionStore {
                 transcript_store,
                 key,
+                active_chat_id: self.config.scope.chat_id.clone(),
                 mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
                 view,
-            }),
+                catalog_query,
+                session_window,
+            })
+        })();
+        match planned {
+            Ok(store) => Arc::new(store),
             Err(error) => Arc::new(TranscriptKeyUnavailableSessionStore {
-                fallback,
                 reason: error.to_string(),
             }),
         }

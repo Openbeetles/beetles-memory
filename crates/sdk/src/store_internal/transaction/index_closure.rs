@@ -430,7 +430,7 @@ pub(super) fn serialized_json_len(value: &Value) -> Result<usize> {
     serialized_len(value)
 }
 
-pub(super) fn serialized_len(value: &impl serde::Serialize) -> Result<usize> {
+pub(crate) fn serialized_len(value: &impl serde::Serialize) -> Result<usize> {
     struct CountingWriter(usize);
     impl std::io::Write for CountingWriter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

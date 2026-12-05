@@ -169,12 +169,6 @@ pub(crate) fn reconcile_governance_intents(
     let mut after_index = before_index
         .clone()
         .unwrap_or_else(|| PostTurnGovernanceScopeIndexV4::empty(identity, now_secs));
-    if after_index.recent_terminal_jobs.len() >= MAX_POST_TURN_GOVERNANCE_RECENT_TERMINAL_JOBS {
-        return Err(Error::config(
-            "post_turn_governance_reconcile",
-            "exact governance scope terminal-receipt retention is exhausted",
-        ));
-    }
     if after_index
         .reconciliation_cursor(&identity.conversation_id)
         .is_some_and(|cursor| cursor_sequence <= cursor.sequence)
@@ -1805,8 +1799,6 @@ mod yield_and_discovery;
 #[allow(unused_imports)]
 pub(crate) use self::reconcile_and_audit::append_binding_reference_mutation;
 #[allow(unused_imports)]
-use self::reconcile_and_audit::append_terminal_ref;
-#[allow(unused_imports)]
 use self::reconcile_and_audit::binding_snapshot_has_exact_revision_ref;
 #[allow(unused_imports)]
 use self::reconcile_and_audit::binding_snapshots_share_canonical_identity;
@@ -1846,6 +1838,8 @@ pub(crate) use self::reconcile_and_audit::read_job;
 pub(crate) use self::reconcile_and_audit::read_scope_index;
 #[allow(unused_imports)]
 use self::reconcile_and_audit::replace_scope_index_ref;
+#[allow(unused_imports)]
+pub(crate) use self::reconcile_and_audit::{append_terminal_ref, outside_recent_terminal_window};
 #[cfg(not(feature = "target-esp"))]
 pub(crate) use self::yield_and_discovery::{
     list_subject_active_governance_jobs, yield_claimed_governance_job,

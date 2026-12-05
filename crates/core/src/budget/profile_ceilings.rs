@@ -119,6 +119,7 @@ pub(super) fn compile_evidence_document_budget(
     memory_core_budget: MemoryCoreBudget,
     runtime_job_budget: RuntimeJobBudget,
     store_budget: StoreRuntimeBudget,
+    working_set: StoreWorkingSetBudget,
 ) -> EvidenceDocumentRuntimeBudget {
     let max_total_bytes_per_transaction = store_budget.snapshot_max_bytes / 2;
     let max_document_bytes =
@@ -126,8 +127,11 @@ pub(super) fn compile_evidence_document_budget(
     let max_document_body_bytes = max_document_bytes.min(MAX_GOVERNED_EVIDENCE_DOCUMENT_BODY_BYTES);
     let max_documents_per_transaction = runtime_job_budget
         .maintenance_batch_max_items
-        .min(store_budget.event_log_max_items)
-        .min(store_budget.kv_max_entries / EVIDENCE_DOCUMENT_KV_ENTRY_ENVELOPE_PER_DOCUMENT)
+        .min(working_set.max_transaction_events)
+        .min(
+            working_set.max_transaction_addresses
+                / EVIDENCE_DOCUMENT_KV_ENTRY_ENVELOPE_PER_DOCUMENT,
+        )
         .max(1);
     EvidenceDocumentRuntimeBudget {
         max_document_bytes,
@@ -230,6 +234,7 @@ pub(super) fn storage_scale(
 #[derive(Clone, Copy)]
 pub(super) struct ProfileBudgetCeiling {
     pub(super) memory_floor_bytes: u64,
+    pub(super) store_working_set: StoreWorkingSetBudget,
     pub(super) storage_floor_bytes: u64,
     pub(super) memory_core_budget: MemoryCoreBudget,
     pub(super) graph_expansion_budget: GraphExpansionRuntimeBudget,
@@ -260,6 +265,7 @@ pub(super) struct ProfileBudgetCeiling {
 pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetCeiling {
     match profile {
         ProfileId::EspEmbeddedSdk => profile_budget(ProfileBudgetSpec {
+            store_working_set: StoreWorkingSetBudget::new(256 * 1024, 512, 256),
             memory_floor_bytes: 2 * MB,
             storage_floor_bytes: 4 * MB,
             records: 512,
@@ -282,6 +288,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_eval_recall_multi_hop_allowed: false,
         }),
         ProfileId::EspStandaloneMemory => profile_budget(ProfileBudgetSpec {
+            store_working_set: StoreWorkingSetBudget::new(MB, 1024, 512),
             memory_floor_bytes: 4 * MB,
             storage_floor_bytes: 8 * MB,
             records: 4096,
@@ -304,6 +311,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_eval_recall_multi_hop_allowed: false,
         }),
         ProfileId::LinuxDeviceEmbeddedSdk => profile_budget(ProfileBudgetSpec {
+            store_working_set: StoreWorkingSetBudget::new(8 * MB, 2048, 1024),
             memory_floor_bytes: 256 * MB,
             storage_floor_bytes: 128 * MB,
             records: 4096,
@@ -326,6 +334,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_eval_recall_multi_hop_allowed: false,
         }),
         ProfileId::LinuxDeviceStandaloneMemory => profile_budget(ProfileBudgetSpec {
+            store_working_set: StoreWorkingSetBudget::new(16 * MB, 4096, 2048),
             memory_floor_bytes: 512 * MB,
             storage_floor_bytes: 256 * MB,
             records: 12_000,
@@ -350,6 +359,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
         ProfileId::DesktopMacosEmbeddedSdk
         | ProfileId::DesktopLinuxEmbeddedSdk
         | ProfileId::DesktopWindowsEmbeddedSdk => profile_budget(ProfileBudgetSpec {
+            store_working_set: StoreWorkingSetBudget::new(32 * MB, 4096, 4096),
             memory_floor_bytes: 512 * MB,
             storage_floor_bytes: 256 * MB,
             records: 4096,
@@ -372,6 +382,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_eval_recall_multi_hop_allowed: false,
         }),
         ProfileId::DesktopMacosStandaloneMemory => profile_budget(ProfileBudgetSpec {
+            store_working_set: StoreWorkingSetBudget::new(64 * MB, 8192, 8192),
             memory_floor_bytes: 1024 * MB,
             storage_floor_bytes: 512 * MB,
             records: 20_000,
@@ -394,6 +405,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_eval_recall_multi_hop_allowed: false,
         }),
         ProfileId::ServerLinuxMemoryGateway => profile_budget(ProfileBudgetSpec {
+            store_working_set: StoreWorkingSetBudget::new(96 * MB, 16_384, 8192),
             memory_floor_bytes: 1024 * MB,
             storage_floor_bytes: 1024 * MB,
             records: 40_000,
@@ -418,6 +430,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
         ProfileId::DesktopMacosDevFull
         | ProfileId::DesktopWindowsDevFull
         | ProfileId::ServerLinuxDevFull => profile_budget(ProfileBudgetSpec {
+            store_working_set: StoreWorkingSetBudget::new(128 * MB, 16_384, 16_384),
             memory_floor_bytes: 2048 * MB,
             storage_floor_bytes: 2048 * MB,
             records: 80_000,
@@ -446,6 +459,7 @@ pub(super) const MB: u64 = 1024 * 1024;
 
 pub(super) struct ProfileBudgetSpec {
     pub(super) memory_floor_bytes: u64,
+    pub(super) store_working_set: StoreWorkingSetBudget,
     pub(super) storage_floor_bytes: u64,
     pub(super) records: usize,
     pub(super) retained_long_term_revisions_per_owner: usize,
@@ -470,6 +484,7 @@ pub(super) struct ProfileBudgetSpec {
 pub(super) const fn profile_budget(spec: ProfileBudgetSpec) -> ProfileBudgetCeiling {
     ProfileBudgetCeiling {
         memory_floor_bytes: spec.memory_floor_bytes,
+        store_working_set: spec.store_working_set,
         storage_floor_bytes: spec.storage_floor_bytes,
         memory_core_budget: MemoryCoreBudget {
             profile_max_records: spec.records,

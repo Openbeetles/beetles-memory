@@ -724,10 +724,41 @@ pub(crate) fn validate_agent_tool_experience_transaction_post_image(
     )
 }
 
+pub(crate) fn verify_stored_governance_method(
+    job: &bm_core::memory::PostTurnGovernanceJob,
+    mut read: impl FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<()> {
+    use bm_core::memory::{PostTurnGovernanceJobStatusV2, PostTurnGovernanceMethodApplicationV1};
+    if job.status == PostTurnGovernanceJobStatusV2::Succeeded
+        && job.receipt.as_ref().is_some_and(|r| {
+            matches!(
+                r.method_application,
+                PostTurnGovernanceMethodApplicationV1::Applied { .. }
+            )
+        })
+    {
+        super::post_turn_governance::verify_semantic_method_application(job, |ns, key| {
+            Ok(read(ns, key)?.unwrap_or(serde_json::Value::Null))
+        })?;
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_agent_tool_experience_store_image(
     state: &BackendTransactionState,
     budget: AgentToolExperienceStoreBudget,
     stage: &'static str,
+) -> Result<()> {
+    validate_experience_graph(state, budget, stage, |namespace, key| {
+        Ok(state.json.get(&(namespace.into(), key.into())).cloned())
+    })
+}
+
+pub(crate) fn validate_experience_graph(
+    state: &BackendTransactionState,
+    budget: AgentToolExperienceStoreBudget,
+    stage: &'static str,
+    mut read: impl FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
 ) -> Result<()> {
     if budget.max_owners_per_subject == 0
         || budget.max_revisions_per_owner == 0
@@ -799,25 +830,7 @@ pub(crate) fn validate_agent_tool_experience_store_image(
             continue;
         }
         let job: bm_core::memory::PostTurnGovernanceJob = decode(value, stage)?;
-        if job.status == bm_core::memory::PostTurnGovernanceJobStatusV2::Succeeded
-            && job.receipt.as_ref().is_some_and(|receipt| {
-                matches!(
-                    receipt.method_application,
-                    bm_core::memory::PostTurnGovernanceMethodApplicationV1::Applied { .. }
-                )
-            })
-        {
-            super::post_turn_governance::verify_semantic_method_application(
-                &job,
-                |namespace, key| {
-                    Ok(state
-                        .json
-                        .get(&(namespace.into(), key.into()))
-                        .cloned()
-                        .unwrap_or(serde_json::Value::Null))
-                },
-            )?;
-        }
+        verify_stored_governance_method(&job, &mut read)?;
     }
     for material in &materials {
         for source in material
@@ -829,13 +842,7 @@ pub(crate) fn validate_agent_tool_experience_store_image(
             super::post_turn_governance::verify_semantic_method_source(
                 source,
                 material,
-                |namespace, key| {
-                    Ok(state
-                        .json
-                        .get(&(namespace.into(), key.into()))
-                        .cloned()
-                        .unwrap_or(serde_json::Value::Null))
-                },
+                |namespace, key| Ok(read(namespace, key)?.unwrap_or(serde_json::Value::Null)),
             )?;
         }
     }

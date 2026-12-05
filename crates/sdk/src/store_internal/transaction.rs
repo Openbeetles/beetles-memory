@@ -59,9 +59,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::store_internal::recall_index::{
-    ArchiveRecallManifest, ConversationRecallManifest, ConversationTranscriptAuxManifest,
+    ArchiveRecallAddress, ConversationRecallManifest, ConversationTranscriptAuxManifest,
     ConversationTranscriptPageIndex, TypedRecallIndex, ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE,
-    ARCHIVE_RECALL_MANIFEST_NAMESPACE, CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
+    ARCHIVE_RECALL_ADDRESS_NAMESPACE, CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
     CONVERSATION_RECALL_MANIFEST_NAMESPACE, CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE,
     CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE, TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,
 };
@@ -80,15 +80,10 @@ use crate::store_internal::schema::{
 };
 
 use crate::store_internal::transcript_query::{
-    catalog_page_key, catalog_root_key, keyring_key, message_locators, search_message_manifest_key,
-    search_posting_key, search_root_key, term_digest, time_posting_key, time_root_key,
-    TranscriptCatalogPageV1, TranscriptCatalogRootV1, TranscriptMessageSearchManifestV1,
-    TranscriptQueryKeyringV1, TranscriptSearchPostingPageV1, TranscriptSearchPostingRootV1,
-    TranscriptTimePostingPageV1, TranscriptTimePostingRootV1, TRANSCRIPT_CATALOG_PAGE_NAMESPACE,
-    TRANSCRIPT_CATALOG_ROOT_NAMESPACE, TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
-    TRANSCRIPT_SEARCH_MESSAGE_MANIFEST_NAMESPACE, TRANSCRIPT_SEARCH_POSTING_NAMESPACE,
-    TRANSCRIPT_SEARCH_ROOT_NAMESPACE, TRANSCRIPT_TIME_POSTING_NAMESPACE,
-    TRANSCRIPT_TIME_ROOT_NAMESPACE,
+    catalog_head_key, catalog_state_key, keyring_key, message_locators,
+    search_message_manifest_key, term_digest, TranscriptCatalogState, TranscriptQueryKeyringV1,
+    TRANSCRIPT_CATALOG_HEAD_NAMESPACE, TRANSCRIPT_CATALOG_STATE_NAMESPACE,
+    TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
 };
 
 use crate::store_internal::{
@@ -139,7 +134,10 @@ pub struct StoreTransactionAdmission {
     runtime_budget_authority: Option<Arc<bm_core::budget::RuntimeBudgetAuthority>>,
     report_id: String,
     operation_capacity: StoreCapacityBudget,
-    resource_snapshot: Option<bm_core::resource::RuntimeResourceSnapshot>,
+    #[cfg(not(target_os = "espidf"))]
+    pub(super) memory_sample: Option<super::in_memory::MemoryWriteSample>,
+    #[cfg(feature = "sqlite-store")]
+    sqlite_sample: Option<super::sqlite_capacity_sample::SqliteWriteSample>,
 }
 
 #[derive(Clone, Debug)]
@@ -164,26 +162,50 @@ impl PartialEq for StoreAdmissionAuthority {
 impl Eq for StoreAdmissionAuthority {}
 
 impl StoreTransactionAdmission {
-    pub(crate) fn from_runtime_budget(
+    pub(super) fn from_validated_runtime_budget(
         report: &bm_core::budget::RuntimeBudgetReport,
         runtime_budget_authority: Arc<bm_core::budget::RuntimeBudgetAuthority>,
         authority: &StoreAdmissionAuthority,
-    ) -> Result<Self> {
-        report.validate_for_admission(current_admission_unix_secs())?;
-        let report_id = report.report_id.clone();
-        if report_id.trim().is_empty() {
-            return Err(Error::config(
-                "memory_write_transaction_resource_admission",
-                "runtime budget admission report id is required",
-            ));
+    ) -> Self {
+        let mut operation_capacity = StoreCapacityBudget::from_runtime_budget(report.store_budget);
+        if matches!(
+            report.store_medium,
+            bm_core::budget::RuntimeStoreMedium::VolatileMemory
+                | bm_core::budget::RuntimeStoreMedium::PersistentFilesystem
+        ) {
+            operation_capacity.kv_max_entries = operation_capacity
+                .kv_max_entries
+                .min(report.store_working_set.max_transaction_addresses);
+            operation_capacity.event_log_max_items = operation_capacity
+                .event_log_max_items
+                .min(report.store_working_set.max_transaction_events);
         }
-        Ok(Self {
+        Self {
             authority: authority.clone(),
+            #[cfg(not(target_os = "espidf"))]
+            memory_sample: (report.store_medium
+                == bm_core::budget::RuntimeStoreMedium::VolatileMemory)
+                .then(|| super::in_memory::MemoryWriteSample {
+                    started_at: runtime_budget_authority
+                        .volatile_sample_started_at(&report.report_id),
+                    additional_bytes: report
+                        .volatile_memory_headroom
+                        .map(|headroom| headroom.additional_bytes),
+                    working_set: report.store_working_set,
+                    #[cfg(feature = "nonproduction-replay-harness")]
+                    explicit_count_limits: report
+                        .limited_by
+                        .iter()
+                        .any(|reason| reason == "nonproduction_store_budget_limit"),
+                }),
             runtime_budget_authority: Some(runtime_budget_authority),
-            report_id,
-            operation_capacity: StoreCapacityBudget::from_runtime_budget(report.store_budget),
-            resource_snapshot: Some(report.resource_snapshot.clone()),
-        })
+            report_id: report.report_id.clone(),
+            operation_capacity,
+            #[cfg(feature = "sqlite-store")]
+            sqlite_sample: Some(
+                super::sqlite_capacity_sample::SqliteWriteSample::from_report(report),
+            ),
+        }
     }
 
     #[cfg(any(test, feature = "nonproduction-replay-harness"))]
@@ -194,9 +216,12 @@ impl StoreTransactionAdmission {
         Self {
             authority: authority.clone(),
             runtime_budget_authority: None,
+            #[cfg(not(target_os = "espidf"))]
+            memory_sample: None,
             report_id: "nonproduction-replay-harness".to_string(),
             operation_capacity,
-            resource_snapshot: None,
+            #[cfg(feature = "sqlite-store")]
+            sqlite_sample: None,
         }
     }
 
@@ -206,6 +231,22 @@ impl StoreTransactionAdmission {
 
     pub const fn operation_capacity(&self) -> StoreCapacityBudget {
         self.operation_capacity
+    }
+
+    #[cfg(feature = "sqlite-store")]
+    pub(crate) fn has_sqlite_growth_sample(&self) -> bool {
+        self.sqlite_sample.is_some()
+    }
+
+    #[cfg(feature = "sqlite-store")]
+    pub(crate) fn sqlite_growth_budget(
+        &self,
+        current_main_bytes: u64,
+        allocation_unit_bytes: u64,
+    ) -> Result<Option<u64>> {
+        self.sqlite_sample
+            .map(|sample| sample.remaining(current_main_bytes, allocation_unit_bytes))
+            .transpose()
     }
 
     pub(crate) fn validate_inside_engine_fence(
@@ -219,29 +260,10 @@ impl StoreTransactionAdmission {
                 "transaction admission was issued by a different store authority",
             ));
         }
-        let now_secs = current_admission_unix_secs();
-        if self
-            .resource_snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.stale || snapshot.is_expired(now_secs))
-        {
-            return Err(Error::Other {
-                stage: "memory_write_transaction_resource_admission",
-                source: Box::new(bm_core::RuntimeBudgetReadmissionRequired::StaleOrExpired),
-            });
-        }
         if let Some(runtime_budget_authority) = &self.runtime_budget_authority {
-            let current = runtime_budget_authority.current_report(now_secs);
-            current.validate_for_admission(now_secs)?;
-            if current.report_id != self.report_id
-                || StoreCapacityBudget::from_runtime_budget(current.store_budget)
-                    != self.operation_capacity
-            {
-                return Err(Error::Other {
-                    stage: "memory_write_transaction_resource_admission",
-                    source: Box::new(bm_core::RuntimeBudgetReadmissionRequired::Superseded),
-                });
-            }
+            runtime_budget_authority
+                .validate_cached_admission(&self.report_id, current_admission_unix_secs())
+                .map_err(|error| error.with_stage("memory_write_transaction_resource_admission"))?;
         }
         if !engine_capacity.admits_runtime_budget(self.operation_capacity.into_runtime_budget()) {
             return Err(Error::config(
@@ -365,6 +387,17 @@ impl ConditionalDeleteEventTemplate {
 
     pub(crate) fn event_id(&self) -> &str {
         &self.event_id
+    }
+
+    #[cfg(not(target_os = "espidf"))]
+    pub(super) fn memory_input_parts(
+        &self,
+    ) -> (&StoreEventScope, &BTreeMap<String, String>, [&String; 3]) {
+        (
+            &self.scope,
+            &self.payload,
+            [&self.event_id, &self.plane, &self.record_key],
+        )
     }
 
     pub(crate) fn materialize_json(&self, before_image: &Value) -> Result<MemoryStoreEvent> {
@@ -721,6 +754,30 @@ pub struct StoreReadReceipt {
 }
 
 pub trait StoreImmutableReadSession {
+    /// Read a bounded activity-ordered window on the same pinned backend generation.
+    fn archive_address_keys(
+        &mut self,
+        _prefix: &str,
+        _after: &str,
+        _limit: usize,
+    ) -> Result<Vec<String>> {
+        Err(Error::config(
+            "store_catalog_read_session",
+            "pinned archive address range unavailable",
+        ))
+    }
+    fn recent_catalog_heads(
+        &mut self,
+        _space: &str,
+        _subject: &str,
+        _channel: &str,
+        _limit: usize,
+    ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+        Err(Error::config(
+            "store_catalog_read_session",
+            "pinned transcript directory is unavailable",
+        ))
+    }
     fn read_json_known_keys(
         &mut self,
         addresses: &[(String, String)],
@@ -1047,14 +1104,14 @@ impl StoreReadSessionState {
         )
     }
 
-    #[cfg_attr(feature = "target-esp", allow(dead_code))]
+    #[cfg(feature = "sqlite-store")]
     pub(crate) fn remaining_json_bytes(&self) -> usize {
         self.capacity
             .snapshot_max_bytes
             .saturating_sub(self.json_bytes)
     }
 
-    #[cfg_attr(feature = "target-esp", allow(dead_code))]
+    #[cfg(feature = "sqlite-store")]
     pub(crate) fn remaining_blob_bytes(&self) -> usize {
         self.capacity.blob_max_bytes.saturating_sub(self.blob_bytes)
     }
@@ -1181,6 +1238,18 @@ pub(crate) struct StoreBackendUsage {
     pub(crate) event_count: usize,
 }
 
+impl StoreBackendUsage {
+    /// The planner bounds the touched post-image for media which govern total
+    /// growth from measured bytes. Existing history consumes no work in this operation.
+    pub(crate) fn touched(state: &BackendTransactionState) -> Self {
+        Self {
+            kv_entries: state.json.len().saturating_add(state.blobs.len()),
+            blob_bytes: state.blobs.values().map(Vec::len).sum(),
+            event_count: 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct StoreTransactionContext {
     pub(crate) touched: BackendTransactionState,
@@ -1190,9 +1259,7 @@ pub(crate) struct StoreTransactionContext {
 
 #[derive(Clone, Debug)]
 pub(crate) struct StoreTransactionPlan {
-    pub(crate) effective_request: StoreTransactionRequest,
-    #[cfg_attr(feature = "target-esp", allow(dead_code))]
-    pub(crate) next_touched: BackendTransactionState,
+    pub(crate) effective_mutations: Vec<StoreEngineMutation>,
     pub(crate) report: StoreTransactionReport,
 }
 
@@ -1326,9 +1393,9 @@ pub(crate) fn apply_transaction(
             "transaction JSON read-set exceeds the pinned operation budget",
         ));
     }
-    let effective = materialize_conditional_mutations(request, current)?;
-    validate_preconditions(capacity, &effective.preconditions, &current.json)?;
-    validate_blob_preconditions(capacity, &effective.blob_preconditions, &current.blobs)?;
+    let effective_mutations = materialize_conditional_mutations(request, current)?;
+    validate_preconditions(capacity, &request.preconditions, &current.json)?;
+    validate_blob_preconditions(capacity, &request.blob_preconditions, &current.blobs)?;
 
     let mut next = current.clone();
     let mut changed_json = BTreeSet::new();
@@ -1338,7 +1405,7 @@ pub(crate) fn apply_transaction(
     let mut mutated_json = BTreeSet::new();
     let mut mutated_blobs = BTreeSet::new();
 
-    for mutation in &effective.mutations {
+    for mutation in &effective_mutations {
         match mutation {
             StoreEngineMutation::PutJson {
                 namespace,
@@ -1413,14 +1480,14 @@ pub(crate) fn apply_transaction(
         current,
         &next,
         &request.transaction_id,
-        &effective.preconditions,
+        &request.preconditions,
     )?;
     source_fences.extend(
         super::procedural_feedback::transcript_control::validate_transition(
             current,
             &next,
             &request.transaction_id,
-            &effective.preconditions,
+            &request.preconditions,
         )?,
     );
     source_fences.extend(
@@ -1428,20 +1495,20 @@ pub(crate) fn apply_transaction(
             current,
             &next,
             &request.transaction_id,
-            &effective.preconditions,
+            &request.preconditions,
             request.procedural_mutation_authority.as_ref(),
         )?,
     );
     procedural_tx_gate::validate_procedural_feedback_mutations(
-        &effective.mutations,
-        &effective.preconditions,
+        &effective_mutations,
+        &request.preconditions,
         current,
         &next,
         request.procedural_mutation_authority.as_ref(),
         &source_fences,
     )?;
     if !request.procedural_authority_initialization
-        && effective.mutations.iter().any(|mutation| matches!(mutation,
+        && effective_mutations.iter().any(|mutation| matches!(mutation,
             StoreEngineMutation::PutJson { namespace, .. } | StoreEngineMutation::DeleteJson { namespace, .. }
                 if namespace == super::procedural_selection::NAMESPACE))
     {
@@ -1484,8 +1551,7 @@ pub(crate) fn apply_transaction(
                 | super::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE
         )
     };
-    let actual_methods = effective
-        .mutations
+    let actual_methods = effective_mutations
         .iter()
         .filter_map(|mutation| {
             let (namespace, key, value) = match mutation {
@@ -1503,7 +1569,7 @@ pub(crate) fn apply_transaction(
             is_method_namespace(namespace).then_some(((namespace, key), value))
         })
         .collect_btree_map();
-    let declared_methods = effective
+    let declared_methods = request
         .governed_batch
         .iter()
         .flat_map(|batch| &batch.mutations)
@@ -1523,17 +1589,17 @@ pub(crate) fn apply_transaction(
         .collect_btree_map();
     if (!actual_methods.is_empty() || !declared_methods.is_empty())
         && (actual_methods != declared_methods
-            || effective
+            || request
                 .governed_batch
                 .as_ref()
-                .is_none_or(|batch| batch.transaction_id != effective.transaction_id))
+                .is_none_or(|batch| batch.transaction_id != request.transaction_id))
     {
         return Err(Error::config(
             "method_transaction_authority",
             "method owners require their exact governed transaction closure",
         ));
     }
-    if let Some(batch) = effective.governed_batch.as_deref() {
+    if let Some(batch) = request.governed_batch.as_deref() {
         for mutation in &batch.mutations {
             if let crate::StoreMutation::PutJson {
                 namespace,
@@ -1621,8 +1687,7 @@ pub(crate) fn apply_transaction(
         next_event_count,
     );
     Ok(StoreTransactionPlan {
-        effective_request: effective,
-        next_touched: next,
+        effective_mutations,
         report: StoreTransactionReport {
             transaction_id: request.transaction_id.clone(),
             changed_json: changed_json.len(),
@@ -1648,8 +1713,6 @@ use self::dependency_addresses::content_hash_from_bytes;
 use self::dependency_addresses::decode_typed_recall_manifest_scope;
 #[allow(unused_imports)]
 pub(crate) use self::dependency_addresses::event_matches_scoped_projection;
-#[allow(unused_imports)]
-pub(crate) use self::dependency_addresses::existing_scoped_search_owner_is_replaceable;
 #[allow(unused_imports)]
 pub(crate) use self::dependency_addresses::json_document_matches_scoped_projection;
 #[allow(unused_imports)]
@@ -1696,6 +1759,12 @@ pub(crate) use self::dependency_addresses::validate_scoped_recall_manifest_docum
 pub(crate) use self::dependency_addresses::validate_snapshot_recall_manifest_documents;
 #[allow(unused_imports)]
 pub(crate) use self::dependency_addresses::validate_typed_recall_manifest_closure;
+#[cfg(feature = "sqlite-store")]
+pub(crate) use self::dependency_addresses::{is_recall_manifest, verify_recall_manifest};
+#[cfg(not(target_os = "espidf"))]
+pub(crate) use dependency_addresses::{
+    scoped_projection_from_addresses, scoped_projection_json_addresses_with_admission, ScopedRowUse,
+};
 mod index_closure;
 #[allow(unused_imports)]
 use self::index_closure::bounded_serialized_len;
@@ -1712,7 +1781,7 @@ use self::index_closure::scoped_graph_dependency_addresses;
 #[allow(unused_imports)]
 use self::index_closure::serialized_json_len;
 #[allow(unused_imports)]
-use self::index_closure::serialized_len;
+pub(crate) use self::index_closure::serialized_len;
 #[allow(unused_imports)]
 use self::index_closure::update_read_digest;
 #[allow(unused_imports)]

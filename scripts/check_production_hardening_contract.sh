@@ -15,8 +15,8 @@ case "$(uname -s)" in
 esac
 
 cargo test --locked -p bm-core --features sqlite-index --test sqlite_index_state_dir_contract
-cargo test --locked -p bm-store-contract-tests --test runtime_store_budget_contract
-cargo test --locked -p bm-store-contract-tests --test file_store_contract
+cargo test --locked -p bm-store-contract-tests --features sqlite-store --test runtime_store_budget_contract
+cargo test --locked -p bm-store-contract-tests --features sqlite-store --test sqlite_open_preflight_hardening_contract
 cargo test --locked -p bm-store-contract-tests --features sqlite-store --test sqlite_store_contract
 cargo test --locked -p bm-entry --test runtime_contract entry_runtime
 cargo test --locked -p bm-mcp --features server-stdio --bin bm-mcp-server mcp_server

@@ -2,6 +2,7 @@
 
 mod support;
 
+#[cfg(feature = "sqlite-store")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bm_core::memory::{
@@ -439,6 +440,7 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
     assert!(!safe_detail.contains(PRIVATE_EVIDENCE), "{safe_detail}");
 }
 
+#[cfg(feature = "sqlite-store")]
 fn temp_path(label: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
         "bm-psv1-{label}-{}-{}",
@@ -697,17 +699,6 @@ fn in_memory_runtime_reopen_preserves_subject_visibility() {
 }
 
 #[test]
-fn file_runtime_reopen_preserves_subject_visibility() {
-    let root = temp_path("file");
-    assert_subject_visibility(|| {
-        support::open_memory_store(
-            StoreBackendConfig::file(&root, support::host_test_profile()).expect("config"),
-        )
-        .expect("file store")
-    });
-}
-
-#[test]
 #[cfg(feature = "sqlite-store")]
 fn sqlite_runtime_reopen_preserves_subject_visibility() {
     let path = temp_path("sqlite").with_extension("sqlite3");
@@ -838,7 +829,7 @@ fn assert_cross_subject_source_proof(open: impl Fn() -> MemoryStoreHandle) {
             before
         );
     }
-    // File/SQLite drop every handle before reopening; InMemory rebuilds the
+    // SQLite drops every handle before reopening; InMemory rebuilds the
     // runtimes against the same handle, since it intentionally has no disk.
     let reopened = open();
     assert_views(&reopened, "reopened");
@@ -882,17 +873,6 @@ fn in_memory_cross_subject_source_proof_preserves_private_writes_and_projection(
 }
 
 #[test]
-fn file_cross_subject_source_proof_preserves_private_writes_and_projection() {
-    let directory = SourceProofTestDirectory::new("source-proof-file");
-    assert_cross_subject_source_proof(|| {
-        support::open_memory_store(
-            StoreBackendConfig::file(&directory.0, support::host_test_profile()).unwrap(),
-        )
-        .unwrap()
-    });
-}
-
-#[test]
 #[cfg(feature = "sqlite-store")]
 fn sqlite_cross_subject_source_proof_preserves_private_writes_and_projection() {
     let directory = SourceProofTestDirectory::new("source-proof-sqlite");
@@ -908,8 +888,10 @@ fn sqlite_cross_subject_source_proof_preserves_private_writes_and_projection() {
     });
 }
 
+#[cfg(feature = "sqlite-store")]
 struct SourceProofTestDirectory(std::path::PathBuf);
 
+#[cfg(feature = "sqlite-store")]
 impl SourceProofTestDirectory {
     fn new(label: &str) -> Self {
         let path = temp_path(label);
@@ -918,6 +900,7 @@ impl SourceProofTestDirectory {
     }
 }
 
+#[cfg(feature = "sqlite-store")]
 impl Drop for SourceProofTestDirectory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

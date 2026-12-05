@@ -60,8 +60,8 @@ fn runtime(path: &std::path::Path) -> EntryRuntime {
             channel: "external-ai".to_string(),
             chat_id: "chat-a".to_string(),
         },
-        store: StoreBackendConfig::file(path, profile)
-            .expect("file store")
+        store: StoreBackendConfig::sqlite(path, profile)
+            .expect("SQLite store")
             .with_fsync(false),
         transports: EntryTransportConfig::all_disabled(),
         auth: EntryAuthConfig::disabled_for_local(),
@@ -150,8 +150,7 @@ struct FakeOpenAiServer {
     calls: Arc<AtomicUsize>,
     malformed_long_term_responses: Arc<AtomicUsize>,
     response_status: Arc<AtomicUsize>,
-    persona_calls: Arc<AtomicUsize>,
-    method_calls: Arc<AtomicUsize>,
+    learning: Arc<LearningModelObservations>,
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -198,17 +197,14 @@ impl FakeOpenAiServer {
         let calls = Arc::new(AtomicUsize::new(0));
         let malformed_long_term_responses = Arc::new(AtomicUsize::new(0));
         let response_status = Arc::new(AtomicUsize::new(if auth_rejected { 401 } else { 0 }));
-        let persona_calls = Arc::new(AtomicUsize::new(0));
-        let method_calls = Arc::new(AtomicUsize::new(0));
-        let thread_persona_calls = Arc::clone(&persona_calls);
-        let thread_method_calls = Arc::clone(&method_calls);
+        let learning = Arc::new(LearningModelObservations::default());
+        let thread_learning = Arc::clone(&learning);
         let stop = Arc::new(AtomicBool::new(false));
         let thread_calls = Arc::clone(&calls);
         let thread_malformed_responses = Arc::clone(&malformed_long_term_responses);
         let thread_response_status = Arc::clone(&response_status);
         let thread_stop = Arc::clone(&stop);
-        let failures_remaining = Arc::new(AtomicUsize::new(failures));
-        let thread_failures = Arc::clone(&failures_remaining);
+        let mut failures_remaining = failures;
         let handle = std::thread::spawn(move || {
             while !thread_stop.load(Ordering::Acquire) {
                 match listener.accept() {
@@ -233,18 +229,14 @@ impl FakeOpenAiServer {
                                 .expect("fake authorization rejection");
                             continue;
                         }
-                        let should_fail = thread_failures
-                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
-                                remaining.checked_sub(1)
-                            })
-                            .is_ok();
-                        if should_fail {
+                        if failures_remaining > 0 {
+                            failures_remaining -= 1;
                             let response = "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
                             stream.write_all(response.as_bytes()).expect("fake failure");
                             continue;
                         }
                         let content = if production_learning {
-                            pl3_model_response(&body, &thread_persona_calls, &thread_method_calls)
+                            pl3_model_response(&body, &thread_learning)
                         } else if body.contains("private garden") {
                             "null".to_string()
                         } else if malformed_long_term_output
@@ -283,8 +275,7 @@ impl FakeOpenAiServer {
             calls,
             malformed_long_term_responses,
             response_status,
-            persona_calls,
-            method_calls,
+            learning,
             stop,
             handle: Some(handle),
         }
@@ -766,13 +757,19 @@ fn shutdown_during_model_call_prevents_post_shutdown_memory_completion() {
 const PL3_OBSERVATION: &str =
     "I consistently value honest uncertainty and repair grounded in evidence.";
 const PL3_GROWTH: &str = "evidence-grounded candor before certainty";
+const PL3_RELATIONSHIP_OBSERVATION: &str =
+    "When we review a decision together I count on you to tell me early when we are unsure.";
+const PL3_RELATIONSHIP_GROWTH: &str = "early uncertainty signals in our review partnership";
 const PL3_MATERIAL: &str = "Calculate a checksum and compare it with the authenticated expected checksum before accepting a file.";
 
-fn pl3_model_response(
-    body: &str,
-    persona_calls: &AtomicUsize,
-    method_calls: &AtomicUsize,
-) -> String {
+#[derive(Default)]
+struct LearningModelObservations {
+    persona_calls: AtomicUsize,
+    method_calls: AtomicUsize,
+    saw_relationship_evidence: AtomicBool,
+}
+
+fn pl3_model_response(body: &str, learning: &LearningModelObservations) -> String {
     let wire: serde_json::Value = serde_json::from_str(body).unwrap();
     let messages = wire["messages"].as_array().unwrap();
     let system = messages
@@ -788,26 +785,43 @@ fn pl3_model_response(
         .collect::<Vec<_>>()
         .join("\n");
     if system.contains("persona interpretation") {
-        persona_calls.fetch_add(1, Ordering::SeqCst);
+        learning.persona_calls.fetch_add(1, Ordering::SeqCst);
         let input: serde_json::Value = serde_json::from_str(&user).unwrap();
+        let (scope, quote, value, posture) = if input["relationship_id"].is_string() {
+            (
+                "active_relationship",
+                PL3_RELATIONSHIP_OBSERVATION,
+                "",
+                PL3_RELATIONSHIP_GROWTH,
+            )
+        } else {
+            ("subject", PL3_OBSERVATION, PL3_GROWTH, "")
+        };
         let observation = input["observations"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|observation| observation["text"] == PL3_OBSERVATION)
+            .find(|observation| observation["text"] == quote)
             .unwrap();
         assert!(
-            !user.contains(PL3_GROWTH),
+            !user.contains(PL3_GROWTH) && !user.contains(PL3_RELATIONSHIP_GROWTH),
             "derived personality must not be relabelled as canonical observation"
         );
-        serde_json::json!({"decision":"growth", "scope":"subject", "priority_order":[], "value_orientation":PL3_GROWTH,
-            "relationship_posture":"", "supporting_observations":[{"message_id":observation["message_id"],"quote":PL3_OBSERVATION}],
-            "counter_observations":[]}).to_string()
+        serde_json::json!({
+            "decision": "growth",
+            "scope": scope,
+            "priority_order": [],
+            "value_orientation": value,
+            "relationship_posture": posture,
+            "supporting_observations": [{"message_id": observation["message_id"], "quote": quote}],
+            "counter_observations": [],
+        })
+        .to_string()
     } else if system.contains("method learning extraction") {
-        method_calls.fetch_add(1, Ordering::SeqCst);
+        learning.method_calls.fetch_add(1, Ordering::SeqCst);
         assert!(user.contains(PL3_MATERIAL));
         assert!(
-            !user.contains(PL3_GROWTH),
+            !user.contains(PL3_GROWTH) && !user.contains(PL3_RELATIONSHIP_GROWTH),
             "method extraction cannot consume Soul private growth"
         );
         serde_json::json!([{"task_signature":"verify_file", "procedure":"1. Calculate the checksum.\n2. Compare with the authenticated expected checksum and reject mismatches.",
@@ -815,10 +829,18 @@ fn pl3_model_response(
     } else if system.contains("compact private self-model") {
         assert!(user.contains(PL3_GROWTH));
         serde_json::json!({"continuity_anchor":"I preserve evidence-grounded candor before certainty.","value_orientation":PL3_GROWTH}).to_string()
+    } else if system.contains("inward autonomy runtime") {
+        if let Some((_, relationship)) = user.split_once("## Exact Relationship Evidence") {
+            let evidence = relationship.split("Source ids").next().unwrap();
+            if evidence.contains(PL3_RELATIONSHIP_GROWTH) {
+                learning
+                    .saw_relationship_evidence
+                    .store(true, Ordering::SeqCst);
+            }
+        }
+        "{}".into()
     } else if system.contains("private garden") {
         "null".into()
-    } else if system.contains("inward autonomy runtime") {
-        "{}".into()
     } else {
         "[]".into()
     }
@@ -947,7 +969,12 @@ fn pl3_service_turn(
     let signed = pl3_projection(runtime, Some(&turn_id));
     let mut learning = PostTurnLearningInputV3::empty();
     learning.selection_receipt = Some(signed.report().selection_receipt().unwrap().clone());
-    let mut observations = vec![TranscriptInputMessage::user(PL3_OBSERVATION)];
+    let observation = if runtime.scoped_runtime().relationship_scope.is_some() {
+        PL3_RELATIONSHIP_OBSERVATION
+    } else {
+        PL3_OBSERVATION
+    };
+    let mut observations = vec![TranscriptInputMessage::user(observation)];
     if ordinal == 0 {
         observations.insert(0, TranscriptInputMessage::user(PL3_MATERIAL));
         learning.method_learning_inputs = vec![MethodLearningInputV1 {
@@ -1072,10 +1099,9 @@ fn assert_pl3_service_result(
             .contains(&learned.candidates[0].procedure),
         "unadopted method was prematurely delivered"
     );
-    assert!(!pl3_projection(other, None)
-        .provider_payload()
-        .system_memory_block()
-        .contains(PL3_GROWTH));
+    let other_projection = pl3_projection(other, None);
+    let other_prompt = other_projection.provider_payload().system_memory_block();
+    assert!(!other_prompt.contains(PL3_GROWTH));
     let safe = runtime
         .read_subject_soul(SubjectSoulReadRequestV1 {
             target_subject_id: runtime.subject_id().into(),
@@ -1083,9 +1109,17 @@ fn assert_pl3_service_result(
             view: SubjectSoulReadViewV1::OperatorSafe,
         })
         .unwrap();
-    assert!(!serde_json::to_string(&safe).unwrap().contains(PL3_GROWTH));
-    assert!(fake.persona_calls.load(Ordering::SeqCst) >= 4);
-    assert!(fake.method_calls.load(Ordering::SeqCst) > 0);
+    let operator_view = serde_json::to_string(&safe).unwrap();
+    assert!(!operator_view.contains(PL3_GROWTH));
+    for output in [
+        projected.provider_payload().system_memory_block(),
+        other_prompt,
+        &operator_view,
+    ] {
+        assert!(!output.contains(PL3_RELATIONSHIP_GROWTH));
+    }
+    assert!(fake.learning.persona_calls.load(Ordering::SeqCst) >= 4);
+    assert!(fake.learning.method_calls.load(Ordering::SeqCst) > 0);
 }
 
 fn pl3_other_subject(
@@ -1115,12 +1149,13 @@ fn pl3_other_subject(
 
 #[test]
 fn entry_official_service_learns_methods_and_persona_from_canonical_sources() {
+    use bm_sdk::{MemoryRuntime, SubjectScopedRuntime};
     let root = temp_store("pl3-entry-consumer");
     let entry = runtime(&root);
     let fake = FakeOpenAiServer::start_with_learning();
     configure_model(&entry, &fake);
     let store = bm_sdk::MemoryStoreHandle::open(
-        StoreBackendConfig::file(&root, support::host_production_profile())
+        StoreBackendConfig::sqlite(&root, support::host_production_profile())
             .unwrap()
             .with_fsync(false),
     )
@@ -1130,17 +1165,59 @@ fn entry_official_service_learns_methods_and_persona_from_canonical_sources() {
     for ordinal in 0..4 {
         pl3_service_turn(entry.runtime(), &capability, ordinal);
     }
-    let other = pl3_other_subject(entry.runtime(), store);
-    assert_pl3_service_result(entry.runtime(), &other, &fake);
+    assert_eq!(fake.learning.persona_calls.load(Ordering::SeqCst), 4);
+    assert!(fake
+        .learning
+        .saw_relationship_evidence
+        .load(Ordering::SeqCst));
+    let before = pl3_projection(entry.runtime(), None);
+    let prompt = before.provider_payload().system_memory_block();
+    assert!(!prompt.contains(PL3_RELATIONSHIP_GROWTH));
+    assert!(!prompt.contains(PL3_GROWTH));
     entry
         .shutdown_memory_learning_service(Instant::now() + Duration::from_secs(2))
         .unwrap();
+
+    let identity = entry.runtime().identity();
+    let subject = Arc::new(
+        MemoryRuntime::builder()
+            .identity(identity.clone())
+            .scope(entry.runtime().scope().clone())
+            .subject_registry(entry.runtime().subject_registry().clone())
+            .scoped_runtime(
+                SubjectScopedRuntime::single_agent_default(
+                    &identity.owner_id,
+                    &identity.agent_id,
+                    None,
+                )
+                .unwrap(),
+            )
+            .store(store.clone())
+            .build()
+            .unwrap(),
+    );
+    subject.upsert_agent_tool_registry(pl3_registry()).unwrap();
+    let governor = pl3_governor(&subject, store.clone());
+    let (service, _attachment) = start_pl3_service(&subject, &governor, &fake);
+    for ordinal in 4..8 {
+        pl3_service_turn(&subject, &capability, ordinal);
+    }
+    service
+        .shutdown(Instant::now() + Duration::from_secs(2))
+        .unwrap();
+    let other = pl3_other_subject(entry.runtime(), store);
+    assert_pl3_service_result(entry.runtime(), &other, &fake);
 }
 
-#[test]
-fn attached_official_service_learns_on_existing_multi_subject_runtime() {
+fn start_pl3_service(
+    runtime: &Arc<bm_sdk::MemoryRuntime>,
+    governor: &bm_sdk::MemoryRuntime,
+    fake: &FakeOpenAiServer,
+) -> (
+    bm_entry::MemoryLearningService,
+    bm_entry::MemoryLearningAttachment,
+) {
     use bm_entry::*;
-    use bm_sdk::*;
     struct Binding(String);
     impl GovernanceBindingSource for Binding {
         fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
@@ -1168,6 +1245,17 @@ fn attached_official_service_learns_on_existing_multi_subject_runtime() {
             panic!("loopback needs no credentials")
         }
     }
+    MemoryLearningService::builder(runtime.clone())
+        .control_authorities(governor.learning_service_control_authorities().unwrap())
+        .binding_source(Arc::new(Binding(fake.endpoint())))
+        .credential_resolver(Arc::new(NoSecret))
+        .start()
+        .unwrap()
+}
+
+#[test]
+fn attached_official_service_learns_on_existing_multi_subject_runtime() {
+    use bm_sdk::*;
     let fake = FakeOpenAiServer::start_with_learning();
     let store = MemoryStoreHandle::open(
         StoreBackendConfig::in_memory(support::host_production_profile()).unwrap(),
@@ -1187,6 +1275,10 @@ fn attached_official_service_learns_on_existing_multi_subject_runtime() {
             .scope(MemoryScope::new("desktop.embedded", "service-chat").unwrap())
             .store(store.clone())
             .subject_registry(registry)
+            .scoped_runtime(
+                SubjectScopedRuntime::single_agent_default("service-owner", "service-agent", None)
+                    .unwrap(),
+            )
             .build()
             .unwrap(),
     );
@@ -1194,12 +1286,7 @@ fn attached_official_service_learns_on_existing_multi_subject_runtime() {
     let governor = pl3_governor(&runtime, store.clone());
     let other_governor = pl3_governor(&other, store);
     let capability = pl3_material_capability(&runtime, &governor);
-    let (service, _attachment) = MemoryLearningService::builder(runtime.clone())
-        .control_authorities(governor.learning_service_control_authorities().unwrap())
-        .binding_source(Arc::new(Binding(fake.endpoint())))
-        .credential_resolver(Arc::new(NoSecret))
-        .start()
-        .unwrap();
+    let (service, _attachment) = start_pl3_service(&runtime, &governor, &fake);
     let _other_attachment = service
         .attach_runtime(
             other.clone(),

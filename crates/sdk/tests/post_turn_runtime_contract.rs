@@ -2,7 +2,6 @@
 
 mod support;
 
-use bm_core::platform::Platform as _;
 use bm_sdk::{
     CanonicalTurnDelta, ConversationScope, MemoryProjectionRequest, MemoryTranscriptExportRequest,
     MemoryTranscriptReplayRequest, MemoryTurnDeliveryStatus, MemoryTurnFinalizeRequest,

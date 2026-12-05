@@ -817,9 +817,35 @@ impl MemoryRuntime {
     }
 
     pub fn refresh_runtime_resource_snapshot(&self) -> Result<RuntimeResourceSnapshot> {
-        self.store_platform_for_memory_space("runtime_resource_snapshot_refresh")?
-            .refresh_runtime_resource_snapshot(current_resource_unix_secs())
-            .map(|report| report.resource_snapshot)
+        let store = self.store_platform_for_memory_space("runtime_resource_snapshot_refresh")?;
+        let report = store.refresh_runtime_resource_snapshot(current_resource_unix_secs())?;
+        if self
+            .capabilities
+            .procedural_learning
+            .selection_receipt
+            .visible
+            && self.config.procedural_selection_signer.get().is_none()
+            && report
+                .filesystem_headroom
+                .is_some_and(|space| space.writable_growth_bytes > 0)
+        {
+            match store.selection_signer_for_mount(
+                &self.config.memory_space_id,
+                self.config.clock.now_secs(),
+                &report,
+                true,
+            ) {
+                Ok(Some(signer)) => {
+                    let _ = self.config.procedural_selection_signer.set(signer);
+                }
+                Ok(None) => {}
+                Err(error)
+                    if error.stage()
+                        == crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(report.resource_snapshot)
     }
 
     pub fn agent_tool_registries(&self) -> Vec<AgentToolRegistrySnapshot> {

@@ -29,6 +29,31 @@ let imported = runtime.import_memory_space(MemorySpaceImportRequest {
 
 The request scope must exactly match the runtime's mounted `(memory_space_id, mounted_subject_id)`, and the archive must declare that same typed scope and private-material policy. All three identities are validated before store reads, import planning, or replacement. Continuity snapshots are internal Soul-recovery payloads and are not a public SDK transfer format.
 
+### Streaming a SQLite archive
+
+Use an absolute path in an existing directory on a volume that supports private staging and hard links. The SDK publishes the finished file after checking the source revision. The callback receives the number of processed events and may return `ControlFlow::Break(())` to cancel.
+
+```rust
+use std::{ops::ControlFlow, path::Path};
+use bm_sdk::{MemoryArchiveScope, MemorySpaceExportRequest, MemorySpacePrivateMaterialPolicy};
+
+let scope = MemoryArchiveScope::subject(runtime.memory_space_id(), runtime.subject_id())?;
+let policy = MemorySpacePrivateMaterialPolicy::ExcludePrivate;
+let archive = Path::new("/data/exports/subject.bm");
+let request = MemorySpaceExportRequest { scope: scope.clone(), private_material_policy: policy };
+let saved = runtime.export_memory_space_stream(request, archive, |_| ControlFlow::Continue(()))?;
+let restored = runtime.restore_memory_space_stream_to_new_sqlite(
+    scope, policy, archive, Path::new("/data/restored.sqlite3"), |_| ControlFlow::Continue(()),
+)?;
+assert_eq!(saved.sha256, restored.sha256);
+```
+
+A new destination supports event histories spanning multiple transactions. Events, governed documents and explicitly requested media are transferred in frames within the active profile's operation budget. For explicit visual media, use `export_memory_space_stream_with_visual_media` with a private subject scope and `IncludePrivate`.
+
+Use `runtime.import_memory_space_stream(scope, policy, archive, on_progress)` to apply an archive to a mounted SQLite store. The SDK verifies the archive in private storage on the same volume, prepares the selected scope in batches, then switches readers to the restored scope in one transaction. A concurrent target commit or omitted retained transcript causes a conflict and preserves the target.
+
+When paging a conversation export, pass the returned cursor to the same operation with the same conversation, disclosure context and page size. Later appends appear in a fresh export. Restart the export if a source withdrawal invalidates its cursor.
+
 ## Replay Inspection
 
 ```rust
@@ -123,7 +148,7 @@ target_runtime.import_memory_space(MemorySpaceImportRequest {
 
 The source and target runtimes must expose the same exact `MemoryArchiveScope`. The requested scope, the archive root scope, and the private-material policy are validated before replacement. Import recomputes the canonical archive root before any backend mutation and atomically replaces only that scope.
 
-`ExcludePrivate` removes private material as a governed owner closure. A policy mismatch, incomplete dependency closure, root mismatch, or scope mismatch fails closed before any write. The opaque archive keeps its payload private; callers use `GovernedScopeArchiveRootV1` for schema, exact scope, policy, JSON/event counts and byte counts, and the canonical `closure_sha256`.
+`ExcludePrivate` removes private material as a governed owner closure. A policy mismatch, incomplete dependency closure, root mismatch, or scope mismatch fails closed before any write. The opaque archive keeps its payload private; callers use `GovernedScopeArchiveRootV2` for schema, exact scope, policy, JSON/event counts and byte counts, and the canonical `closure_sha256`.
 
 Runtime Skill records and their scope manifests are protected local procedural owners. Public memory-space archives never carry their raw records or authoritative events, regardless of the requested private-material policy. Import preserves an existing local Runtime Skill owner exactly and cannot clone a Runtime Skill into another Store or subject; controlled full-snapshot recovery remains a separate owner-only mechanism. In 0.8.0, this protection also excludes internal procedural source/job audit events: import keeps the target's existing protected audit and atomically records locally derived source changes, without transplanting source audit authority.
 

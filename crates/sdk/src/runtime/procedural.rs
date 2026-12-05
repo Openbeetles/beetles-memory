@@ -875,7 +875,6 @@ impl MemoryRuntime {
             return Err(feedback_error(Key::RepairRequired));
         }
         let plan = bm_core::memory::plan_canonical_turn_delta_with_transcript(
-            self.config.platform.session_store().as_ref(),
             transcript_store.as_ref(),
             &self.config.memory_space_id,
             &request.turn,

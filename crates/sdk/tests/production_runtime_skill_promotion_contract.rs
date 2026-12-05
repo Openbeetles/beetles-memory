@@ -463,6 +463,25 @@ fn method_request(
     input
 }
 
+#[cfg(feature = "nonproduction-replay-harness")]
+fn verify_large_learning_store(db: &rusqlite::Connection, config: &StoreBackendConfig) {
+    let rows = i64::try_from(
+        support::open_memory_store(config.clone())
+            .unwrap()
+            .capacity()
+            .kv_max_entries,
+    )
+    .unwrap()
+        + 1;
+    db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?1)
+        INSERT INTO bm_kv(namespace,key,value_json) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),'null' FROM n",[rows]).unwrap();
+    let report = bm_sdk::MemoryStoreHandle::verify_sqlite(config).unwrap();
+    assert!(
+        report.is_valid() && report.checked_json > rows as u64,
+        "{report:?}"
+    );
+}
+
 fn test_directory(label: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
         "bm-runtime-promotion-{label}-{}-{}",
@@ -665,11 +684,10 @@ fn two_accepted_production_turns_create_one_runtime_skill_and_project_it_after_r
 fn pfi2_governed_method_source_cannot_register_as_a_usage_witness() {
     use bm_core::memory::*;
     let path = test_directory("governed-usage-authority");
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         let profile = support::host_test_profile();
         let config = match backend {
             "memory" => StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => StoreBackendConfig::file(path.join(backend), profile).unwrap(),
             "sqlite" => StoreBackendConfig::sqlite(path.join("source.db"), profile).unwrap(),
             _ => unreachable!(),
         };
@@ -812,7 +830,7 @@ fn pfi2_governed_method_source_cannot_register_as_a_usage_witness() {
         drop(memory);
         if backend != "memory" {
             drop(store);
-            store = support::open_memory_store(config).unwrap();
+            store = support::open_memory_store(config.clone()).unwrap();
         }
         let after = store.export_replay_snapshot().unwrap();
         assert!(
@@ -833,6 +851,33 @@ fn pfi2_governed_method_source_cannot_register_as_a_usage_witness() {
             }),
             "reopen may append only Store-open lifecycle events"
         );
+        if backend == "sqlite" {
+            let db_path = path.join("source.db");
+            let db = rusqlite::Connection::open(&db_path).unwrap();
+            verify_large_learning_store(&db, &config);
+            assert!(
+                db.execute(
+                    "DELETE FROM bm_kv_rows WHERE namespace='procedural_source_dependents'
+                AND json_array_length(value_json,'$.dependents')>0",
+                    []
+                )
+                .unwrap()
+                    > 0
+            );
+            let original = std::fs::read(&db_path).unwrap();
+            let repair = bm_sdk::MemoryStoreHandle::repair_sqlite(&config).unwrap();
+            assert!(
+                !repair.repaired
+                    && repair.verification.logical_complete
+                    && repair.verification.findings.iter().any(|f| f.stage
+                        == "procedural_source_closure_repair_required"
+                        && f.namespace.as_deref() == Some("procedural_producer_bindings")
+                        && f.row_id.is_some()
+                        && !f.derived_index),
+                "{repair:?}"
+            );
+            assert!(std::fs::read(&db_path).unwrap() == original);
+        }
     }
     std::fs::remove_dir_all(path).unwrap();
 }
@@ -842,7 +887,8 @@ fn pfi2_governed_method_source_cannot_register_as_a_usage_witness() {
 fn pfi2_public_reconciliation_status_rejects_corrupt_subject_root_without_disclosure() {
     const MARKER: &str = "synthetic-private-corrupt-root-48371";
     let path = test_directory("status-corrupt-root");
-    let config = StoreBackendConfig::file(&path, support::host_test_profile()).unwrap();
+    let config =
+        StoreBackendConfig::sqlite(path.join("store.db"), support::host_test_profile()).unwrap();
     let store = support::open_memory_store(config.clone()).unwrap();
     let memory = runtime(
         store.clone(),
@@ -864,22 +910,19 @@ fn pfi2_public_reconciliation_status_rejects_corrupt_subject_root_without_disclo
         .iter()
         .find(|doc| doc.namespace == "procedural_subject_validity_roots")
         .unwrap();
-    let mut physical = None;
-    for shard in std::fs::read_dir(path.join("kv").join(&original.namespace).join("_v2")).unwrap() {
-        for entry in std::fs::read_dir(shard.unwrap().path()).unwrap() {
-            let file = entry.unwrap().path();
-            let value: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            if value == original.value {
-                assert!(physical.replace(file).is_none());
-            }
-        }
-    }
-    let physical = physical.expect("exact synthetic root on real File backend");
+    let connection = rusqlite::Connection::open(path.join("store.db")).unwrap();
     let mut corrupt = original.value.clone();
     corrupt["state"] = serde_json::json!({"kind": MARKER});
-    let bytes = serde_json::to_vec(&corrupt).unwrap();
-    std::fs::write(&physical, &bytes).unwrap();
+    let bytes = serde_json::to_string(&corrupt).unwrap();
+    assert_eq!(
+        connection
+            .execute(
+                "UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = ?2 AND key = ?3",
+                (&bytes, &original.namespace, &original.key)
+            )
+            .unwrap(),
+        1
+    );
     let error = memory
         .procedural_reconciliation_status(request())
         .unwrap_err();
@@ -891,15 +934,23 @@ fn pfi2_public_reconciliation_status_rejects_corrupt_subject_root_without_disclo
     assert_eq!(typed.operation, ProceduralLearningSdkOperation::Status);
     assert_eq!(typed.key, ProceduralLearningErrorKeyV1::RepairRequired);
     assert_eq!(
-        std::fs::read(&physical).unwrap(),
+        connection
+            .query_row(
+                "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
+                (&original.namespace, &original.key),
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
         bytes,
         "inspection never repairs or rewrites a corrupt root"
     );
     drop(memory);
     drop(store);
+    drop(support::open_memory_store(config.clone()).unwrap());
+    let verified = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
     assert!(
-        support::open_memory_store(config).is_err(),
-        "reopen also fails closed"
+        verified.logical_complete && !verified.is_valid(),
+        "{verified:?}"
     );
     std::fs::remove_dir_all(path).unwrap();
 }
@@ -929,6 +980,7 @@ fn pfi2_feedback_owner_capacity_is_not_store_corruption() {
         };
         assert!(accepted_turns > 0);
         for ordinal in 0..=accepted_turns {
+            memory.refresh_runtime_resource_snapshot().unwrap();
             let id = format!("owner-capacity-{ordinal}");
             let mut input = request(&memory, &id);
             let group = &mut input.learning.agent_tool_feedback[0];
@@ -1012,12 +1064,11 @@ fn pfi2_feedback_owner_capacity_is_not_store_corruption() {
 }
 
 #[test]
-fn production_promotion_keeps_one_owner_and_its_sources_on_three_backends() {
+fn production_promotion_keeps_one_owner_and_its_sources_on_supported_backends() {
     let path = test_directory("backends");
     let profile = support::host_test_profile();
     for config in [
         StoreBackendConfig::in_memory(profile).unwrap(),
-        StoreBackendConfig::file(path.join("file"), profile).unwrap(),
         StoreBackendConfig::sqlite(path.join("sqlite.db"), profile).unwrap(),
     ] {
         let store = support::open_memory_store(config.clone()).unwrap();
@@ -1136,22 +1187,26 @@ fn pfi2_runtime_usage_requires_its_exact_retained_application_on_reopen() {
         4,
     )
     .unwrap();
-    connection.execute("UPDATE bm_kv SET value_json = ?1 WHERE namespace = 'runtime_skill_records' AND key = ?2",
+    connection.execute("UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = 'runtime_skill_records' AND key = ?2",
         rusqlite::params![serde_json::to_string(&forged).unwrap(), owner_key]).unwrap();
-    connection.execute("UPDATE bm_kv SET value_json = ?1 WHERE namespace = 'runtime_skill_scope_manifests' AND key = ?2",
+    connection.execute("UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = 'runtime_skill_scope_manifests' AND key = ?2",
         rusqlite::params![serde_json::to_string(&forged_manifest).unwrap(), manifest_key]).unwrap();
     drop(connection);
-    assert!(support::open_memory_store(config.clone()).is_err(),
-        "resealing a current owner and manifest must not change the outcome of its immutable usage evidence");
+    drop(support::open_memory_store(config.clone()).unwrap());
+    let verified = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+    assert!(
+        verified.logical_complete && !verified.is_valid(),
+        "resealing the owner cannot change its immutable usage evidence: {verified:?}"
+    );
     let connection = rusqlite::Connection::open(&database).unwrap();
-    connection.execute("UPDATE bm_kv SET value_json = ?1 WHERE namespace = 'runtime_skill_records' AND key = ?2",
+    connection.execute("UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = 'runtime_skill_records' AND key = ?2",
         rusqlite::params![original_owner, owner_key]).unwrap();
-    connection.execute("UPDATE bm_kv SET value_json = ?1 WHERE namespace = 'runtime_skill_scope_manifests' AND key = ?2",
+    connection.execute("UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = 'runtime_skill_scope_manifests' AND key = ?2",
         rusqlite::params![original_manifest, manifest_key]).unwrap();
     assert_eq!(
         connection
             .execute(
-                "DELETE FROM bm_kv WHERE namespace = ?1 AND key = ?2",
+                "DELETE FROM bm_kv_rows WHERE namespace = ?1 AND key = ?2",
                 rusqlite::params!["procedural_feedback_application_ledgers", usage_job]
             )
             .unwrap(),
@@ -1162,8 +1217,12 @@ fn pfi2_runtime_usage_requires_its_exact_retained_application_on_reopen() {
         .query_row("SELECT COUNT(*) FROM bm_kv", [], |row| row.get(0))
         .unwrap();
     drop(connection);
-    let result = support::open_memory_store(config);
-    assert!(result.is_err(), "a retained positive usage summary without its exact application must fail closed on Store-open");
+    drop(support::open_memory_store(config.clone()).expect("bounded metadata mount"));
+    let verified = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+    assert!(
+        verified.logical_complete && !verified.is_valid(),
+        "missing positive usage application must fail verification: {verified:?}"
+    );
     let connection = rusqlite::Connection::open(&database).unwrap();
     let after: i64 = connection
         .query_row("SELECT COUNT(*) FROM bm_kv", [], |row| row.get(0))
@@ -1718,11 +1777,10 @@ fn verify_controlled_skill_revision(control: &str) {
 #[test]
 fn pfi2_skill_availability_changes_reconcile_exact_revisions_without_losing_the_owner() {
     let path = test_directory("skill-control-reconciliation");
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         let profile = support::host_test_profile();
         let config = match backend {
             "memory" => StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => StoreBackendConfig::file(path.join("file"), profile).unwrap(),
             "sqlite" => StoreBackendConfig::sqlite(path.join("sqlite.db"), profile).unwrap(),
             _ => unreachable!(),
         };
@@ -1873,8 +1931,15 @@ fn checkpoint_proof_attack(attack: &str) {
     job.validate()
         .expect("attack must pass standalone canonical validation");
     let connection = rusqlite::Connection::open(path.join("store.db")).unwrap();
+    #[cfg(feature = "nonproduction-replay-harness")]
+    if attack == "missing-page-receipt" {
+        let config =
+            StoreBackendConfig::sqlite(path.join("store.db"), support::host_test_profile())
+                .unwrap();
+        verify_large_learning_store(&connection, &config);
+    }
     if attack == "reseal" {
-        assert_eq!(connection.execute("UPDATE bm_kv SET value_json = ?1 WHERE namespace = 'procedural_feedback_jobs' AND key = ?2",
+        assert_eq!(connection.execute("UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = 'procedural_feedback_jobs' AND key = ?2",
             rusqlite::params![serde_json::to_string(&job).unwrap(), &job.job_id]).unwrap(), 1);
     } else {
         let key = job
@@ -1883,7 +1948,7 @@ fn checkpoint_proof_attack(attack: &str) {
             .unwrap()
             .operation
             .storage_key();
-        assert_eq!(connection.execute("DELETE FROM bm_kv WHERE namespace IN ('memory_mutation_receipts', 'memory_mutation_audits') AND key = ?1", [&key]).unwrap(), 2);
+        assert_eq!(connection.execute("DELETE FROM bm_kv_rows WHERE namespace IN ('memory_mutation_receipts', 'memory_mutation_audits') AND key = ?1", [&key]).unwrap(), 2);
     }
     let image = || {
         let mut statement = connection
@@ -1939,10 +2004,14 @@ fn checkpoint_proof_attack(attack: &str) {
     drop(engine);
     drop(memory);
     let before = std::fs::read(path.join("store.db")).unwrap();
-    let reopened = support::open_memory_store(
-        StoreBackendConfig::sqlite(path.join("store.db"), support::host_test_profile()).unwrap(),
+    let config =
+        StoreBackendConfig::sqlite(path.join("store.db"), support::host_test_profile()).unwrap();
+    drop(support::open_memory_store(config.clone()).unwrap());
+    let verified = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+    assert!(
+        verified.logical_complete && !verified.is_valid(),
+        "unpublished checkpoint must be bound to its prior atomic page receipt: {verified:?}"
     );
-    assert!(reopened.is_err(), "unpublished checkpoint must be bound to its prior atomic page receipt, not only its own digest");
     assert_eq!(
         std::fs::read(path.join("store.db")).unwrap(),
         before,
@@ -1955,10 +2024,9 @@ fn checkpoint_proof_attack(attack: &str) {
 fn pfi2_reconciliation_pages_reopen_without_reauthorizing_withdrawn_history() {
     let path = test_directory("reconciliation-pages");
     let profile = support::host_test_profile();
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         let config = match backend {
             "memory" => StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => StoreBackendConfig::file(path.join("file"), profile).unwrap(),
             "sqlite" => StoreBackendConfig::sqlite(path.join("sqlite.db"), profile).unwrap(),
             _ => unreachable!(),
         };
@@ -2107,13 +2175,12 @@ fn pfi2_new_feedback_never_reuses_fully_withdrawn_method_sources() {
         AgentToolExperienceBodyV1, AgentToolExperienceRevisionMaterialV4, AgentToolExperienceStatus,
     };
     let path = test_directory("new-feedback-after-withdrawal");
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         for previously_promoted in [true, false] {
             let profile = support::host_test_profile();
             let label = format!("{backend}-{previously_promoted}");
             let config = match backend {
                 "memory" => StoreBackendConfig::in_memory(profile).unwrap(),
-                "file" => StoreBackendConfig::file(path.join(&label), profile).unwrap(),
                 "sqlite" => {
                     StoreBackendConfig::sqlite(path.join(format!("{label}.db")), profile).unwrap()
                 }
@@ -2360,11 +2427,10 @@ fn pfi2_reversible_claim_narrowing_restores_exact_applied_method_sources() {
         panic!("finite fixture did not finish reconciliation");
     }
     let path = test_directory("restore-method-contributions");
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         let profile = support::host_test_profile();
         let config = match backend {
             "memory" => StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => StoreBackendConfig::file(path.join("file"), profile).unwrap(),
             "sqlite" => StoreBackendConfig::sqlite(path.join("sqlite.db"), profile).unwrap(),
             _ => unreachable!(),
         };
@@ -2699,108 +2765,81 @@ fn assert_withdrawn_retained_proof(source: &MemoryStoreHandle, root: &std::path:
         .usage_outcome
         .retained_contributions
         .is_empty());
-    for backend in ["file", "sqlite"] {
-        for attack in ["erase", "replace"] {
-            let path = root.join(format!("withdrawn-{backend}-{attack}"));
-            let config = if backend == "file" {
-                StoreBackendConfig::file(&path, support::host_test_profile()).unwrap()
-            } else {
-                StoreBackendConfig::sqlite(&path, support::host_test_profile()).unwrap()
-            };
-            // File has no indexed RuntimeSkill delivery. Prepare its proof from
-            // the real SQLite execution above via the existing synthetic harness;
-            // admission/open still exercise the actual File backend, not a mock.
-            let store = support::open_memory_store(config.clone()).unwrap();
-            store.import_replay_snapshot(&snapshot).unwrap();
-            drop(store);
-            let positive = support::open_memory_store(config.clone()).unwrap();
-            assert!(positive
-                .export_replay_snapshot()
-                .unwrap()
-                .json_docs
-                .iter()
-                .any(|doc| doc == owner_doc));
-            drop(positive);
-            let mut lifecycle = owner.lifecycle.clone();
-            if attack == "erase" {
-                lifecycle.usage_outcome.retained_contributions.clear();
-            } else {
-                lifecycle.usage_outcome.retained_contributions[0].content_digest =
-                    format!("sha256:{}", "f".repeat(64));
-            }
-            let forged = RuntimeSkillOwnerRecord::build(
-                &owner.memory_space_id,
-                owner.owning_scope.clone(),
-                owner.creation_ref.clone(),
-                owner.owner_revision,
-                owner.intrinsic_contract.clone(),
-                owner.procedural_content.clone(),
-                lifecycle,
-                owner.privacy_class,
-            )
-            .unwrap();
-            let forged_manifest = RuntimeSkillScopeManifest::build(
-                manifest.revision,
-                &manifest.memory_space_id,
-                manifest.owning_scope.clone(),
-                [RuntimeSkillOwnerBinding::from_record(&forged).unwrap()],
-                16,
-            )
-            .unwrap();
-            let replacements = [
-                (owner_doc, serde_json::to_value(forged).unwrap()),
-                (manifest_doc, serde_json::to_value(forged_manifest).unwrap()),
-            ];
-            if backend == "sqlite" {
-                let connection = rusqlite::Connection::open(&path).unwrap();
-                for (doc, value) in &replacements {
-                    assert_eq!(connection.execute("UPDATE bm_kv SET value_json = ?1 WHERE namespace = ?2 AND key = ?3",
-                        rusqlite::params![serde_json::to_string(value).unwrap(), &doc.namespace, &doc.key]).unwrap(), 1);
-                }
-            } else {
-                for (doc, value) in &replacements {
-                    let mut exact = None;
-                    for shard in
-                        std::fs::read_dir(path.join("kv").join(&doc.namespace).join("_v2")).unwrap()
-                    {
-                        for file in std::fs::read_dir(shard.unwrap().path()).unwrap() {
-                            let file = file.unwrap().path();
-                            let before: serde_json::Value =
-                                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-                            if before == doc.value {
-                                assert!(exact.replace(file).is_none());
-                            }
-                        }
-                    }
-                    std::fs::write(
-                        exact.expect("exact synthetic owner document"),
-                        serde_json::to_vec(value).unwrap(),
-                    )
-                    .unwrap();
-                }
-            }
-            fn bytes(path: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
-                if path.is_file() {
-                    return vec![(path.to_owned(), std::fs::read(path).unwrap())];
-                }
-                let mut files = Vec::new();
-                for entry in std::fs::read_dir(path).unwrap() {
-                    files.extend(bytes(&entry.unwrap().path()));
-                }
-                files.sort_by(|a, b| a.0.cmp(&b.0));
-                files
-            }
-            let before = bytes(&path);
-            assert!(
-                support::open_memory_store(config).is_err(),
-                "{backend}/{attack}: zero active contributions cannot erase retained authority"
-            );
-            assert_eq!(
-                bytes(&path),
-                before,
-                "failed open cannot rewrite or initialize proof"
-            );
+    for attack in ["erase", "replace"] {
+        let path = root.join(format!("withdrawn-{attack}.db"));
+        let config = StoreBackendConfig::sqlite(&path, support::host_test_profile()).unwrap();
+        // Start each tamper case from the same verified durable state.
+        let store = support::open_memory_store(config.clone()).unwrap();
+        store.import_replay_snapshot(&snapshot).unwrap();
+        drop(store);
+        let positive = support::open_memory_store(config.clone()).unwrap();
+        assert!(positive
+            .export_replay_snapshot()
+            .unwrap()
+            .json_docs
+            .iter()
+            .any(|doc| doc == owner_doc));
+        drop(positive);
+        let mut lifecycle = owner.lifecycle.clone();
+        if attack == "erase" {
+            lifecycle.usage_outcome.retained_contributions.clear();
+        } else {
+            lifecycle.usage_outcome.retained_contributions[0].content_digest =
+                format!("sha256:{}", "f".repeat(64));
         }
+        let forged = RuntimeSkillOwnerRecord::build(
+            &owner.memory_space_id,
+            owner.owning_scope.clone(),
+            owner.creation_ref.clone(),
+            owner.owner_revision,
+            owner.intrinsic_contract.clone(),
+            owner.procedural_content.clone(),
+            lifecycle,
+            owner.privacy_class,
+        )
+        .unwrap();
+        let forged_manifest = RuntimeSkillScopeManifest::build(
+            manifest.revision,
+            &manifest.memory_space_id,
+            manifest.owning_scope.clone(),
+            [RuntimeSkillOwnerBinding::from_record(&forged).unwrap()],
+            16,
+        )
+        .unwrap();
+        let replacements = [
+            (owner_doc, serde_json::to_value(forged).unwrap()),
+            (manifest_doc, serde_json::to_value(forged_manifest).unwrap()),
+        ];
+        {
+            let connection = rusqlite::Connection::open(&path).unwrap();
+            for (doc, value) in &replacements {
+                assert_eq!(
+                    connection
+                        .execute(
+                            "UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = ?2 AND key = ?3",
+                            rusqlite::params![
+                                serde_json::to_string(value).unwrap(),
+                                &doc.namespace,
+                                &doc.key
+                            ]
+                        )
+                        .unwrap(),
+                    1
+                );
+            }
+        }
+        let before = std::fs::read(&path).unwrap();
+        drop(support::open_memory_store(config.clone()).unwrap());
+        let verified = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+        assert!(
+            verified.logical_complete && !verified.is_valid(),
+            "{attack}: missing retained authority: {verified:?}"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "failed open cannot rewrite or initialize proof"
+        );
     }
 }
 
@@ -3367,201 +3406,197 @@ fn runtime_builder_rejects_duplicate_project_workspace_conversation_authorities_
 
 #[cfg(feature = "nonproduction-replay-harness")]
 #[test]
-fn file_and_sqlite_reopen_reject_forged_runtime_promotion_source_commitments() {
+fn sqlite_maintenance_rejects_forged_runtime_promotion_source_commitments() {
     use bm_core::skills::{
         RuntimeSkillOwnerBinding, RuntimeSkillOwnerRecord, RuntimeSkillScopeManifest,
     };
     let root = test_directory("source-open");
     let profile = support::host_test_profile();
-    for backend in ["file", "sqlite"] {
-        for corruption in [
-            "unknown-source",
-            "other-subject-source",
-            "generic-source-kind",
-        ] {
-            let case = root.join(format!("{backend}-{corruption}"));
-            std::fs::create_dir_all(&case).unwrap();
-            let store_path = if backend == "file" {
-                case.join("store")
-            } else {
-                case.join("store.db")
-            };
-            let config = if backend == "file" {
-                StoreBackendConfig::file(&store_path, profile).unwrap()
-            } else {
-                StoreBackendConfig::sqlite(&store_path, profile).unwrap()
-            };
-            let store = support::open_memory_store(config.clone()).unwrap();
-            let clock = Arc::new(Clock(AtomicU64::new(1_800_000_000)));
-            let memory = Arc::new(runtime(store.clone(), clock.clone()));
-            seed_method_candidate(&memory);
-            for turn in ["open-first", "open-second"] {
-                complete_request(&memory, task_request(&memory, turn), 1);
-                clock.0.fetch_add(2, Ordering::SeqCst);
+    for corruption in [
+        "unknown-source",
+        "other-subject-source",
+        "generic-source-kind",
+    ] {
+        let case = root.join(corruption);
+        std::fs::create_dir_all(&case).unwrap();
+        let store_path = case.join("store.db");
+        let config = StoreBackendConfig::sqlite(&store_path, profile).unwrap();
+        let store = support::open_memory_store(config.clone()).unwrap();
+        let clock = Arc::new(Clock(AtomicU64::new(1_800_000_000)));
+        let memory = Arc::new(runtime(store.clone(), clock.clone()));
+        seed_method_candidate(&memory);
+        for turn in ["open-first", "open-second"] {
+            complete_request(&memory, task_request(&memory, turn), 1);
+            clock.0.fetch_add(2, Ordering::SeqCst);
+        }
+        assert_eq!(
+            skills(&memory).len(),
+            1,
+            "real production promotion positive"
+        );
+        let mut subjects =
+            SubjectRegistry::single_agent_default("promotion-owner", "promotion-agent").unwrap();
+        subjects
+            .upsert_subject(SubjectDescriptor::agent_persona(
+                default_agent_subject_id("agent-b"),
+                "Agent B",
+            ))
+            .unwrap();
+        let other = Arc::new(TestRuntime::new(
+            MemoryRuntime::builder()
+                .identity(MemoryIdentity::new("agent-b", "promotion-owner").unwrap())
+                .scope(MemoryScope::new("sdk.direct", "other-chat").unwrap())
+                .subject_registry(subjects)
+                .store(store.clone())
+                .clock(clock.clone())
+                .capability_policy(MemoryCapabilityPolicy::strict_profile())
+                .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+                .agent_tool_registry(registry())
+                .build()
+                .unwrap(),
+            store.clone(),
+            registry(),
+        ));
+        let mut other_input = request(&other, "other-subject-source");
+        other_input.turn.conversation.chat_id = "other-chat".into();
+        other_input.turn.conversation.conversation_id = Some("other-chat".into());
+        let other_job_id = complete_request(&other, other_input, 1).0;
+        let snapshot = store.export_replay_snapshot().unwrap();
+        let owner_doc = snapshot
+            .json_docs
+            .iter()
+            .find(|doc| doc.namespace == "runtime_skill_records")
+            .unwrap();
+        let owner: RuntimeSkillOwnerRecord =
+            serde_json::from_value(owner_doc.value.clone()).unwrap();
+        let manifest_doc = snapshot
+            .json_docs
+            .iter()
+            .find(|doc| {
+                doc.namespace == "runtime_skill_scope_manifests"
+                    && doc.value["memory_space_id"] == owner.memory_space_id
+                    && doc.value["owning_scope"]
+                        == serde_json::to_value(&owner.owning_scope).unwrap()
+            })
+            .unwrap();
+        let manifest: RuntimeSkillScopeManifest =
+            serde_json::from_value(manifest_doc.value.clone()).unwrap();
+        let mut intrinsic = owner.intrinsic_contract.clone();
+        match corruption {
+            "unknown-source" => {
+                intrinsic.evidence_bindings[0].safe_ref =
+                    format!("procedural_feedback_job:sha256:{}", "f".repeat(64))
             }
-            assert_eq!(
-                skills(&memory).len(),
-                1,
-                "real production promotion positive"
-            );
-            let mut subjects =
-                SubjectRegistry::single_agent_default("promotion-owner", "promotion-agent")
+            "other-subject-source" => {
+                let other_job = snapshot
+                    .json_docs
+                    .iter()
+                    .find(|doc| {
+                        doc.namespace == "procedural_feedback_jobs" && doc.key == other_job_id
+                    })
                     .unwrap();
-            subjects
-                .upsert_subject(SubjectDescriptor::agent_persona(
-                    default_agent_subject_id("agent-b"),
-                    "Agent B",
-                ))
-                .unwrap();
-            let other = Arc::new(TestRuntime::new(
-                MemoryRuntime::builder()
-                    .identity(MemoryIdentity::new("agent-b", "promotion-owner").unwrap())
-                    .scope(MemoryScope::new("sdk.direct", "other-chat").unwrap())
-                    .subject_registry(subjects)
-                    .store(store.clone())
-                    .clock(clock.clone())
-                    .capability_policy(MemoryCapabilityPolicy::strict_profile())
-                    .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
-                    .agent_tool_registry(registry())
-                    .build()
-                    .unwrap(),
-                store.clone(),
-                registry(),
-            ));
-            let mut other_input = request(&other, "other-subject-source");
-            other_input.turn.conversation.chat_id = "other-chat".into();
-            other_input.turn.conversation.conversation_id = Some("other-chat".into());
-            let other_job_id = complete_request(&other, other_input, 1).0;
-            let snapshot = store.export_replay_snapshot().unwrap();
-            let owner_doc = snapshot
-                .json_docs
-                .iter()
-                .find(|doc| doc.namespace == "runtime_skill_records")
-                .unwrap();
-            let owner: RuntimeSkillOwnerRecord =
-                serde_json::from_value(owner_doc.value.clone()).unwrap();
-            let manifest_doc = snapshot
-                .json_docs
-                .iter()
-                .find(|doc| {
-                    doc.namespace == "runtime_skill_scope_manifests"
-                        && doc.value["memory_space_id"] == owner.memory_space_id
-                        && doc.value["owning_scope"]
-                            == serde_json::to_value(&owner.owning_scope).unwrap()
-                })
-                .unwrap();
-            let manifest: RuntimeSkillScopeManifest =
-                serde_json::from_value(manifest_doc.value.clone()).unwrap();
-            let mut intrinsic = owner.intrinsic_contract.clone();
-            match corruption {
-                "unknown-source" => {
-                    intrinsic.evidence_bindings[0].safe_ref =
-                        format!("procedural_feedback_job:sha256:{}", "f".repeat(64))
-                }
-                "other-subject-source" => {
-                    let other_job = snapshot
-                        .json_docs
+                intrinsic.evidence_bindings[0].safe_ref = other_job_id;
+                let other_job: bm_core::memory::ProceduralFeedbackJobV2 =
+                    serde_json::from_value(other_job.value.clone()).unwrap();
+                intrinsic.evidence_bindings[0].source_digest = other_job
+                    .feedback_source()
+                    .unwrap()
+                    .learning_evidence_digest
+                    .clone();
+            }
+            _ => intrinsic.evidence_bindings[0].kind = RuntimeSkillEvidenceKind::GovernedEvidence,
+        }
+        let forged = RuntimeSkillOwnerRecord::build(
+            &owner.memory_space_id,
+            owner.owning_scope.clone(),
+            owner.creation_ref.clone(),
+            owner.owner_revision,
+            intrinsic,
+            owner.procedural_content.clone(),
+            owner.lifecycle.clone(),
+            owner.privacy_class,
+        )
+        .unwrap();
+        let forged_manifest = RuntimeSkillScopeManifest::build(
+            manifest.revision,
+            &manifest.memory_space_id,
+            manifest.owning_scope.clone(),
+            vec![RuntimeSkillOwnerBinding::from_record(&forged).unwrap()],
+            memory
+                .runtime_budget()
+                .governed_state_budget
+                .max_retained_runtime_skill_owners_per_scope,
+        )
+        .unwrap();
+        let replacements = [
+            (
+                owner_doc.namespace.clone(),
+                owner_doc.key.clone(),
+                owner_doc.value.clone(),
+                serde_json::to_value(forged).unwrap(),
+            ),
+            (
+                manifest_doc.namespace.clone(),
+                manifest_doc.key.clone(),
+                manifest_doc.value.clone(),
+                serde_json::to_value(forged_manifest).unwrap(),
+            ),
+        ];
+        drop(other);
+        drop(memory);
+        drop(store);
+        let positive_reopen = support::open_memory_store(config.clone()).unwrap();
+        assert!(positive_reopen
+            .export_replay_snapshot()
+            .unwrap()
+            .json_docs
+            .iter()
+            .any(|doc| doc.namespace == "runtime_skill_records"));
+        drop(positive_reopen);
+        if corruption == "unknown-source" {
+            let db = rusqlite::Connection::open(&store_path).unwrap();
+            verify_large_learning_store(&db, &config);
+        }
+        // Deliberate corruption of only this synthetic backend's two exact
+        // current-owner documents. Historical ledger/MOR/source rows stay intact.
+        {
+            let connection = rusqlite::Connection::open(&store_path).unwrap();
+            for (namespace, key, _, after) in &replacements {
+                assert_eq!(
+                    connection
+                        .execute(
+                            "UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = ?2 AND key = ?3",
+                            rusqlite::params![
+                                serde_json::to_string(after).unwrap(),
+                                namespace,
+                                key
+                            ]
+                        )
+                        .unwrap(),
+                    1
+                );
+            }
+        }
+        drop(support::open_memory_store(config.clone()).expect("clean roots allow bounded reopen"));
+        let verified = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+        assert!(
+            verified.logical_complete && !verified.is_valid(),
+            "maintenance accepted {corruption} with forged source commitments: {verified:?}"
+        );
+        if corruption == "unknown-source" {
+            let original = std::fs::read(&store_path).unwrap();
+            let repair = bm_sdk::MemoryStoreHandle::repair_sqlite(&config).unwrap();
+            assert!(
+                !repair.repaired
+                    && repair.verification.logical_complete
+                    && repair
+                        .verification
+                        .findings
                         .iter()
-                        .find(|doc| {
-                            doc.namespace == "procedural_feedback_jobs" && doc.key == other_job_id
-                        })
-                        .unwrap();
-                    intrinsic.evidence_bindings[0].safe_ref = other_job_id;
-                    let other_job: bm_core::memory::ProceduralFeedbackJobV2 =
-                        serde_json::from_value(other_job.value.clone()).unwrap();
-                    intrinsic.evidence_bindings[0].source_digest = other_job
-                        .feedback_source()
-                        .unwrap()
-                        .learning_evidence_digest
-                        .clone();
-                }
-                _ => {
-                    intrinsic.evidence_bindings[0].kind = RuntimeSkillEvidenceKind::GovernedEvidence
-                }
-            }
-            let forged = RuntimeSkillOwnerRecord::build(
-                &owner.memory_space_id,
-                owner.owning_scope.clone(),
-                owner.creation_ref.clone(),
-                owner.owner_revision,
-                intrinsic,
-                owner.procedural_content.clone(),
-                owner.lifecycle.clone(),
-                owner.privacy_class,
-            )
-            .unwrap();
-            let forged_manifest = RuntimeSkillScopeManifest::build(
-                manifest.revision,
-                &manifest.memory_space_id,
-                manifest.owning_scope.clone(),
-                vec![RuntimeSkillOwnerBinding::from_record(&forged).unwrap()],
-                memory
-                    .runtime_budget()
-                    .governed_state_budget
-                    .max_retained_runtime_skill_owners_per_scope,
-            )
-            .unwrap();
-            let replacements = [
-                (
-                    owner_doc.namespace.clone(),
-                    owner_doc.key.clone(),
-                    owner_doc.value.clone(),
-                    serde_json::to_value(forged).unwrap(),
-                ),
-                (
-                    manifest_doc.namespace.clone(),
-                    manifest_doc.key.clone(),
-                    manifest_doc.value.clone(),
-                    serde_json::to_value(forged_manifest).unwrap(),
-                ),
-            ];
-            drop(other);
-            drop(memory);
-            drop(store);
-            let positive_reopen = support::open_memory_store(config.clone()).unwrap();
-            assert!(positive_reopen
-                .export_replay_snapshot()
-                .unwrap()
-                .json_docs
-                .iter()
-                .any(|doc| doc.namespace == "runtime_skill_records"));
-            drop(positive_reopen);
-            // Deliberate corruption of only this synthetic backend's two exact
-            // current-owner documents. Historical ledger/MOR/source rows stay intact.
-            if backend == "sqlite" {
-                let connection = rusqlite::Connection::open(&store_path).unwrap();
-                for (namespace, key, _, after) in &replacements {
-                    assert_eq!(connection.execute("UPDATE bm_kv SET value_json = ?1 WHERE namespace = ?2 AND key = ?3",
-                        rusqlite::params![serde_json::to_string(after).unwrap(), namespace, key]).unwrap(), 1);
-                }
-            } else {
-                for (namespace, _, before, after) in &replacements {
-                    let mut exact_path = None;
-                    for shard in
-                        std::fs::read_dir(store_path.join("kv").join(namespace).join("_v2"))
-                            .unwrap()
-                    {
-                        for entry in std::fs::read_dir(shard.unwrap().path()).unwrap() {
-                            let path = entry.unwrap().path();
-                            let value: serde_json::Value =
-                                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-                            if value == *before {
-                                assert!(
-                                    exact_path.replace(path).is_none(),
-                                    "one exact physical owner address"
-                                );
-                            }
-                        }
-                    }
-                    std::fs::write(
-                        exact_path.expect("validated exact synthetic document"),
-                        serde_json::to_vec(after).unwrap(),
-                    )
-                    .unwrap();
-                }
-            }
-            let result = support::open_memory_store(config);
-            assert!(result.is_err(), "{backend} open must reject {corruption} even with canonical current owner/manifest digests and intact historical ledgers");
+                        .any(|f| !f.derived_index && f.row_id.is_some()),
+                "{repair:?}"
+            );
+            assert!(std::fs::read(&store_path).unwrap() == original);
         }
     }
     std::fs::remove_dir_all(root).unwrap();
@@ -3715,36 +3750,11 @@ fn successive_source_deletion_accepts_a_proven_already_erased_promotion() {
     drop(memory);
     drop(store);
     let reopened = support::open_memory_store(config).unwrap();
-    let mut reopened_state = reopened.export_replay_snapshot().unwrap();
-    let open_event = reopened_state
-        .events
-        .pop()
-        .expect("Store-open lifecycle event");
-    let initial_open = final_state
-        .events
-        .iter()
-        .find(|event| {
-            event.kind == nonproduction_replay_harness::MemoryStoreEventKind::RuntimeLifecycle
-                && event.scope == nonproduction_replay_harness::StoreEventScope::system("open")
-        })
-        .expect("original Store-open event is the nonempty lifecycle control");
-    assert!(
-        !final_state
-            .events
-            .iter()
-            .any(|event| event.event_id == open_event.event_id),
-        "reopen records a fresh lifecycle event identity"
-    );
-    let mut expected_open = initial_open.clone();
-    expected_open.event_id.clone_from(&open_event.event_id);
-    expected_open.timestamp_unix_secs = open_event.timestamp_unix_secs;
+    assert!(reopened.open_report().open_event_id.is_none());
     assert_eq!(
-        open_event, expected_open,
-        "only the normal open event id/time may change; scope, schema and payload remain exact"
-    );
-    assert_eq!(
-        reopened_state, final_state,
-        "all documents, blobs, receipt/tombstone and historical events survive reopen exactly"
+        reopened.export_replay_snapshot().unwrap(),
+        final_state,
+        "bounded reopen preserves every document, blob, receipt, tombstone and historical event"
     );
     drop(reopened);
     std::fs::remove_dir_all(path).unwrap();
@@ -3774,7 +3784,7 @@ fn successive_source_deletion_rejects_missing_owner_without_creation_withdrawal(
     assert!(
         connection
             .execute(
-                "DELETE FROM bm_kv WHERE namespace = 'runtime_skill_records'",
+                "DELETE FROM bm_kv_rows WHERE namespace = 'runtime_skill_records'",
                 []
             )
             .unwrap()
@@ -3783,7 +3793,7 @@ fn successive_source_deletion_rejects_missing_owner_without_creation_withdrawal(
     assert!(
         connection
             .execute(
-                "DELETE FROM bm_kv WHERE namespace = 'runtime_skill_scope_manifests'",
+                "DELETE FROM bm_kv_rows WHERE namespace = 'runtime_skill_scope_manifests'",
                 []
             )
             .unwrap()

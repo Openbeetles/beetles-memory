@@ -197,8 +197,10 @@ pub use runtime::perception_memory::{
     BeetleVisualInferenceClient, BeetleVisualInferenceRequest, BeetleVisualInferenceResponse,
     VisualMemoryDeleteReport, VisualMemoryEntry, VisualMemoryObservationDecision,
 };
+mod conversation_lookup;
 mod store;
 mod store_internal;
+pub use conversation_lookup::ConversationIdResolution;
 
 #[cfg(not(feature = "target-esp"))]
 use ops::MemorySpaceScope;
@@ -224,13 +226,13 @@ pub use bm_core::agent::{ActiveWorkKind, ActiveWorkRecord, ForegroundWorkStatus}
 #[cfg(feature = "nonproduction-replay-harness")]
 pub use bm_core::budget::NonproductionRuntimeBudgetLimits;
 pub use bm_core::budget::{
-    AdapterRuntimeBudget, FacetRecallRuntimeBudget, GovernedStateRuntimeBudget,
-    GraphExpansionRuntimeBudget, LlmGatewayBudget, MaintenanceBudget, MemoryCoreBudget,
-    MutationOperationReceiptCapacityExhaustion, MutationOperationReceiptQuota,
+    AdapterRuntimeBudget, EmbeddedWriteHeadroom, FacetRecallRuntimeBudget, FilesystemHeadroom,
+    GovernedStateRuntimeBudget, GraphExpansionRuntimeBudget, LlmGatewayBudget, MaintenanceBudget,
+    MemoryCoreBudget, MutationOperationReceiptCapacityExhaustion, MutationOperationReceiptQuota,
     MutationOperationReceiptRetentionPolicy, ProjectionRenderBudget, ProjectionSourceBudget,
     ProviderModelContextLimit, RecallDeliveryRuntimeBudget, RuntimeBudgetReadmissionRequired,
     RuntimeBudgetReport, RuntimeJobBudget, RuntimeRetentionQuotaReport, StoreRuntimeBudget,
-    TranscriptGovernanceBudget,
+    StoreWorkingSetBudget, TranscriptGovernanceBudget, VolatileMemoryHeadroom,
 };
 pub use bm_core::feature_gate::{ProfileId, RoleFeature, TargetFeature};
 pub use bm_core::llm::{
@@ -306,26 +308,26 @@ pub use bm_core::memory::{
     system_governor_subject_id, validate_subject_soul_post_image,
     validate_subject_soul_review_boundaries_v1, ActorAttribution, AssistantMessageSettlement,
     CanonicalTurnDelta, CommittedSessionMessage, ConversationCatalogEntry, ConversationCatalogPage,
-    ConversationKey, ConversationScope, DeferredGovernanceJobStatus, DeferredGovernanceJobSummary,
-    DeferredGovernanceQueueReport, DerivedMemoryPlane, DerivedMemoryRef, GovernedWriteDecision,
-    HostOpaqueRef, HostRefRelation, HostRefVisibility, HumanSoulLifecycleConfirmationV1,
-    LongTermInvalidationContract, LongTermInvalidationReasonCode, MemoryCandidateContent,
-    MemoryCandidateSemanticDecision, MemoryCandidateSemanticJudgment, MemoryCandidateTarget,
-    MemoryEvidenceAuthority, MemoryGovernancePolicyMutation, MemoryGovernancePolicyRef,
-    MemoryGovernanceSelector, MemoryGovernanceSuppressionDuration, MemoryLongTermControlDecision,
-    MemoryLongTermControlView, MemoryLongTermGovernancePolicy, MemoryLongTermMutation,
-    MemoryLongTermSelector, MemoryLongTermTarget, MemoryMutationEffect,
-    MemoryMutationOperationKind, MemoryMutationReceipt, MemoryPlaneGovernanceReport,
-    MemoryPrivacyClass, MemorySemanticJudgmentSource, MemorySubjectVisibilityPolicy,
-    MemoryTurnDeliveryStatus, MemoryTurnProtocol, MemoryTurnSource, MemoryWriteAuthority,
-    MemoryWriteCandidate, MemoryWriteDomain, PostTurnGovernanceAttemptAuthorityV3,
-    PostTurnGovernanceBindingRevisionIndexV1, PostTurnGovernanceBindingRevisionRefV1,
-    PostTurnGovernanceBindingSnapshotV1, PostTurnGovernanceDecisionDispositionV1,
-    PostTurnGovernanceDecisionSummaryV1, PostTurnGovernanceErrorClassV2,
-    PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceExecutionBlockAuthorityV1,
-    PostTurnGovernanceExecutionBlockReasonV1, PostTurnGovernanceFailureCode,
-    PostTurnGovernanceFailureStage, PostTurnGovernanceIdentityV2, PostTurnGovernanceJob,
-    PostTurnGovernanceJobRefV2, PostTurnGovernanceJobStatusV2,
+    ConversationCatalogPreview, ConversationKey, ConversationScope, DeferredGovernanceJobStatus,
+    DeferredGovernanceJobSummary, DeferredGovernanceQueueReport, DerivedMemoryPlane,
+    DerivedMemoryRef, GovernedWriteDecision, HostOpaqueRef, HostRefRelation, HostRefVisibility,
+    HumanSoulLifecycleConfirmationV1, LongTermInvalidationContract, LongTermInvalidationReasonCode,
+    MemoryCandidateContent, MemoryCandidateSemanticDecision, MemoryCandidateSemanticJudgment,
+    MemoryCandidateTarget, MemoryEvidenceAuthority, MemoryGovernancePolicyMutation,
+    MemoryGovernancePolicyRef, MemoryGovernanceSelector, MemoryGovernanceSuppressionDuration,
+    MemoryLongTermControlDecision, MemoryLongTermControlView, MemoryLongTermGovernancePolicy,
+    MemoryLongTermMutation, MemoryLongTermSelector, MemoryLongTermTarget, MemoryMutationEffect,
+    MemoryMutationOperationIdentity, MemoryMutationOperationKind, MemoryMutationReceipt,
+    MemoryPlaneGovernanceReport, MemoryPrivacyClass, MemorySemanticJudgmentSource,
+    MemorySubjectVisibilityPolicy, MemoryTurnDeliveryStatus, MemoryTurnProtocol, MemoryTurnSource,
+    MemoryWriteAuthority, MemoryWriteCandidate, MemoryWriteDomain,
+    PostTurnGovernanceAttemptAuthorityV3, PostTurnGovernanceBindingRevisionIndexV1,
+    PostTurnGovernanceBindingRevisionRefV1, PostTurnGovernanceBindingSnapshotV1,
+    PostTurnGovernanceDecisionDispositionV1, PostTurnGovernanceDecisionSummaryV1,
+    PostTurnGovernanceErrorClassV2, PostTurnGovernanceExecutionBindingV1,
+    PostTurnGovernanceExecutionBlockAuthorityV1, PostTurnGovernanceExecutionBlockReasonV1,
+    PostTurnGovernanceFailureCode, PostTurnGovernanceFailureStage, PostTurnGovernanceIdentityV2,
+    PostTurnGovernanceJob, PostTurnGovernanceJobRefV2, PostTurnGovernanceJobStatusV2,
     PostTurnGovernanceMethodApplicationV1, PostTurnGovernancePrivacyAuthorityV1,
     PostTurnGovernanceProviderProtocolV1, PostTurnGovernanceReceiptV4,
     PostTurnGovernanceReconciliationCursorV1, PostTurnGovernanceScopeIndexV4,
@@ -401,6 +403,10 @@ pub use bm_core::memory::{
     TaskLearningUsageFeedbackV1, ToolExecutionCountsV1, ToolExecutionFactV1, ToolExecutionOutcome,
     ToolMethodEvidenceV1, GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION,
     LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+};
+pub use bm_core::memory::{
+    ConversationCompactionModel, MemoryConversationCompactionReport,
+    MemoryConversationCompactionRequest, TranscriptCompactionCheckpoint,
 };
 pub use bm_core::metrics::{
     RuntimeMetricCounters, RuntimeMetricEvidenceSummary, RuntimeMetricsQuery, RuntimeMetricsReport,
@@ -588,6 +594,8 @@ pub(crate) use ops::{
     MemoryGovernanceJobRetryReport, MemoryGovernanceJobRetryRequest, MemoryGovernanceJobRunRequest,
     MemoryGovernanceReconcileReport, MemoryGovernanceReconcileRequest,
 };
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+pub use runtime::MemorySpaceArchiveStreamReport;
 pub use runtime::{
     MemoryAuditEvent, MemoryAuditSink, MemoryClock, MemoryIdentity, MemoryRuntime,
     MemoryRuntimeBuilder, MemoryRuntimeConfig, MemoryScope, NoopMemoryAuditSink,
@@ -596,9 +604,13 @@ pub use runtime::{
 #[cfg(feature = "nonproduction-replay-harness")]
 pub use store::NonproductionStorePreparation;
 pub use store::{
-    profile_memory_system_kind, DefaultVfsStorageIo, EmbeddedStorageIo, MemoryStoreHandle,
-    StoreBackendConfig, StoreBackendKind, StoreCapacityBudget, StoreOpenReport, StorePathBudget,
-    StoreRepairPolicy, StoreRepairReport,
+    profile_memory_system_kind, DefaultVfsStorageIo, EmbeddedFileWriteCost, EmbeddedStorageIo,
+    MemoryStoreHandle, SqliteOpenObservation, SqliteRepairOutcome, SqliteVerificationFinding,
+    SqliteVerificationReport, StoreBackendConfig, StoreBackendKind, StoreCapacityBudget,
+    StoreMountMode, StoreOpenReport, StorePathBudget, StoreRepairReport,
+};
+pub use store_internal::mutation::{
+    InMemoryMutationCapacity, SqliteMutationCapacity, StoreMutationBudgetReport,
 };
 
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -633,8 +645,6 @@ pub mod nonproduction_replay_harness {
         GovernedEvidenceOwnerClaimBinding, GovernedEvidenceSourceClaimManifest,
         GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
     };
-    #[cfg(not(feature = "target-esp"))]
-    pub use crate::store_internal::FileStoreEngine;
     #[cfg(not(target_os = "espidf"))]
     pub use crate::store_internal::InMemoryStoreEngine;
     #[cfg(feature = "sqlite-store")]
@@ -645,9 +655,9 @@ pub mod nonproduction_replay_harness {
         MemoryStoreEventKind, StoreBackendConfig, StoreBackendKind, StoreBlobAddress,
         StoreCapacityBudget, StoreConsistentBlobRead, StoreConsistentJsonRead,
         StoreConsistentReadRequest, StoreConsistentReadResult, StoreEngine, StoreEngineMutation,
-        StoreEventLog, StoreEventScope, StoreJsonAddress, StoreJsonPrecondition, StoreMutation,
-        StoreMutationBatch, StoreMutationBatchReport, StoreMutationBudgetReport, StoreOpenReport,
-        StorePathBudget, StorePhysicalOwningScope, StorePlatform, StoreRepairPolicy,
+        StoreEventLog, StoreEventScope, StoreJsonAddress, StoreJsonPrecondition, StoreMountMode,
+        StoreMutation, StoreMutationBatch, StoreMutationBatchReport, StoreMutationBudgetReport,
+        StoreOpenReport, StorePathBudget, StorePhysicalOwningScope, StorePlatform,
         StoreRepairReport, StoreSchemaManifest, StoreScopedProjectionReplaceReport,
         StoreScopedProjectionReplaceRequest, StoreScopedProjectionScope, StoreSnapshot,
         StoreSnapshotBlob, StoreSnapshotExportReport, StoreSnapshotImportReport,
@@ -687,6 +697,12 @@ pub(crate) fn export_memory_space_with_visual_media_from_platform_with_budget(
     request: MemorySpaceExportRequest,
     runtime_budget: Option<&RuntimeBudgetReport>,
 ) -> Result<MemorySpaceExportReport> {
+    require_visual_archive_scope(&request)?;
+    export_memory_space_from_platform_impl(platform, request, runtime_budget, true)
+}
+
+#[cfg(not(feature = "target-esp"))]
+fn require_visual_archive_scope(request: &MemorySpaceExportRequest) -> Result<()> {
     if request.private_material_policy != MemorySpacePrivateMaterialPolicy::IncludePrivate
         || !matches!(request.scope, MemoryArchiveScope::Subject { .. })
     {
@@ -695,7 +711,7 @@ pub(crate) fn export_memory_space_with_visual_media_from_platform_with_budget(
             "explicit visual media export requires a private subject scope",
         ));
     }
-    export_memory_space_from_platform_impl(platform, request, runtime_budget, true)
+    Ok(())
 }
 
 #[cfg(not(feature = "target-esp"))]
@@ -719,14 +735,13 @@ fn export_memory_space_from_platform_impl(
         }),
         MemoryArchiveScope::SharedProgram { .. } => None,
     };
-    let (mut snapshot, projection_report) = if include_visual_media {
-        platform
-            .export_memory_space_projection_with_visual_media_report(&store_scope, runtime_budget)?
-    } else {
-        platform.export_memory_space_projection_with_report(&store_scope, runtime_budget)?
-    };
-    let mut privacy_redactions = if let Some(subject_scope) = &subject_scope {
-        project_memory_space_snapshot(
+    let (mut snapshot, projection_report) = platform.export_memory_space_projection_impl(
+        &store_scope,
+        runtime_budget,
+        include_visual_media,
+    )?;
+    let (mut privacy_redactions, _) = if let Some(subject_scope) = &subject_scope {
+        project_subject_archive(
             &mut snapshot,
             subject_scope,
             private_material_policy.includes_private(),
@@ -735,7 +750,10 @@ fn export_memory_space_from_platform_impl(
             projection_report.max_retained_long_term_revisions_per_owner,
         )?
     } else {
-        project_shared_program_snapshot(&mut snapshot, &store_scope, private_material_policy)?
+        (
+            project_shared_program_snapshot(&mut snapshot, &store_scope, private_material_policy)?,
+            ArchiveEventDisclosure::default(),
+        )
     };
     if !private_material_policy.includes_private() {
         privacy_redactions =
@@ -810,11 +828,11 @@ const MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VerifiedMemorySpaceArchiveEnvelopeV1 {
+struct VerifiedMemorySpaceArchiveEnvelopeV1<R, S> {
     envelope_schema_id: String,
     envelope_schema_version: u32,
-    root: GovernedScopeArchiveRootV2,
-    snapshot: StoreSnapshot,
+    root: R,
+    snapshot: S,
 }
 
 #[cfg(not(feature = "target-esp"))]
@@ -922,21 +940,33 @@ fn verify_memory_space_archive_closure(
 pub(crate) fn encode_verified_memory_space_archive(
     archive: &MemorySpaceArchive,
 ) -> Result<Vec<u8>> {
-    verify_memory_space_archive_closure(archive.root(), archive.snapshot())?;
-    let envelope = VerifiedMemorySpaceArchiveEnvelopeV1 {
-        envelope_schema_id: MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_ID.to_string(),
-        envelope_schema_version: MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_VERSION,
-        root: archive.root().clone(),
-        snapshot: archive.snapshot().clone(),
-    };
+    let envelope = verified_archive_envelope(archive)?;
     bm_core::compact_runtime::json::to_vec(&envelope)
         .map_err(|error| Error::config("memory_space_archive_codec", error.to_string()))
 }
 
+fn verified_archive_envelope(
+    archive: &MemorySpaceArchive,
+) -> Result<VerifiedMemorySpaceArchiveEnvelopeV1<&GovernedScopeArchiveRootV2, &StoreSnapshot>> {
+    verify_memory_space_archive_closure(archive.root(), archive.snapshot())?;
+    Ok(VerifiedMemorySpaceArchiveEnvelopeV1 {
+        envelope_schema_id: MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_ID.to_string(),
+        envelope_schema_version: MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_VERSION,
+        root: archive.root(),
+        snapshot: archive.snapshot(),
+    })
+}
+
 pub(crate) fn decode_verified_memory_space_archive(bytes: &[u8]) -> Result<MemorySpaceArchive> {
-    let envelope: VerifiedMemorySpaceArchiveEnvelopeV1 =
+    let envelope: VerifiedMemorySpaceArchiveEnvelopeV1<GovernedScopeArchiveRootV2, StoreSnapshot> =
         bm_core::compact_runtime::json::from_slice(bytes)
             .map_err(|error| Error::config("memory_space_archive_codec", error.to_string()))?;
+    admit_archive_envelope(envelope)
+}
+
+fn admit_archive_envelope(
+    envelope: VerifiedMemorySpaceArchiveEnvelopeV1<GovernedScopeArchiveRootV2, StoreSnapshot>,
+) -> Result<MemorySpaceArchive> {
     if envelope.envelope_schema_id != MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_ID
         || envelope.envelope_schema_version != MEMORY_SPACE_ARCHIVE_ENVELOPE_SCHEMA_VERSION
     {

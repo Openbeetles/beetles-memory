@@ -72,7 +72,8 @@ fn seed(runtime: &MemoryRuntime) {
 }
 
 #[test]
-fn public_archive_preserves_local_runtime_owners_without_cross_store_cloning_on_three_backends() {
+fn public_archive_preserves_local_runtime_owners_without_cross_store_cloning_on_supported_backends()
+{
     let path = std::env::temp_dir().join(format!(
         "bm-runtime-public-protection-{}-{}",
         std::process::id(),
@@ -85,7 +86,6 @@ fn public_archive_preserves_local_runtime_owners_without_cross_store_cloning_on_
     let profile = support::host_test_profile();
     let configs = [
         StoreBackendConfig::in_memory(profile).unwrap(),
-        StoreBackendConfig::file(path.join("file"), profile).unwrap(),
         StoreBackendConfig::sqlite(path.join("sqlite.db"), profile).unwrap(),
     ];
     for config in configs {

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 pub mod agent_rules;
+mod transcript_export;
 
 use agent_rules::{render_agent_rules_export, AgentRulesExportRequest, AgentRulesTarget};
 use bm_adapter::{
@@ -23,8 +24,7 @@ use bm_sdk::{
     MemoryLongTermPolicyRequest, MemoryLongTermTarget, MemoryPrivacyPolicy,
     MemoryProjectionRequest, MemoryRecallRequest, MemoryReplayRequest,
     MemoryTranscriptAttrWriteRequest, PressureLevel, ProfileId, RuntimeLifecycleModeInput,
-    RuntimeSkillOwnerLocator, RuntimeSkillOwningScope, StoreBackendConfig, StoreBackendKind,
-    TranscriptAttrEnvelope,
+    RuntimeSkillOwnerLocator, RuntimeSkillOwningScope, StoreBackendConfig, TranscriptAttrEnvelope,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -195,7 +195,7 @@ where
             render_platform_capability_snapshot(profile)
         }
         _ => {
-            Err("usage: bm memory <command> [options] | bm platform capability-snapshot --profile <profile-feature-id> | bm agent-rules export --target <target> --gateway-url <url> --mcp-url <url>".to_string())
+            Err("usage: bm memory <command> [options] | bm memory export-transcript --conversation-id <id> --output <file.jsonl|file.json> [store options] | bm platform capability-snapshot --profile <profile-feature-id> | bm agent-rules export --target <target> --gateway-url <url> --mcp-url <url>".to_string())
         }
     }
 }
@@ -251,6 +251,9 @@ fn run_memory_cli(args: &[String]) -> Result<String, String> {
     let (command, rest) = args
         .split_first()
         .ok_or_else(|| "usage: bm memory <command> [options]".to_string())?;
+    if command == "export-transcript" {
+        return transcript_export::run(rest);
+    }
     let operation = command_operation(command)?;
     let options = CliOptions::parse(rest)?;
     if is_skill_command(command) && !options.name.trim().is_empty() {
@@ -259,7 +262,7 @@ fn run_memory_cli(args: &[String]) -> Result<String, String> {
                 .to_string(),
         );
     }
-    let entry = EntryRuntime::open(options.entry_config()).map_err(|err| err.to_string())?;
+    let entry = EntryRuntime::open(options.entry_config()?).map_err(|err| err.to_string())?;
     if is_skill_command(command) {
         return run_skill_cli(&entry, command, &options);
     }
@@ -430,10 +433,15 @@ fn command_operation(command: &str) -> Result<AdapterOperation, String> {
         .ok_or_else(|| format!("unsupported memory command: {command}"))
 }
 
+enum CliStore {
+    InMemory,
+    Sqlite(PathBuf),
+    Embedded(PathBuf),
+}
+
 struct CliOptions {
     profile: ProfileId,
-    store_backend: StoreBackendKind,
-    store_path: Option<PathBuf>,
+    store: CliStore,
     agent: String,
     owner: String,
     channel: String,
@@ -472,8 +480,7 @@ struct CliTranscriptAttrWritePayload {
 impl CliOptions {
     fn parse(args: &[String]) -> Result<Self, String> {
         let mut profile = None;
-        let mut store_backend = StoreBackendKind::InMemory;
-        let mut store_path = None;
+        let mut store = CliStore::InMemory;
         let mut agent = "agent-main".to_string();
         let mut owner = "owner-default".to_string();
         let mut channel = "local".to_string();
@@ -506,16 +513,11 @@ impl CliOptions {
                             .ok_or_else(|| format!("unsupported platform profile: {raw}"))?,
                     );
                 }
-                "--store-file" => {
-                    store_backend = StoreBackendKind::File;
-                    store_path = Some(PathBuf::from(next_value(args, &mut index, key)?));
-                }
                 "--store-sqlite" => {
-                    store_backend = StoreBackendKind::Sqlite;
-                    store_path = Some(PathBuf::from(next_value(args, &mut index, key)?));
+                    store = CliStore::Sqlite(next_value(args, &mut index, key)?.into());
                 }
                 "--store-embedded" => {
-                    store_backend = StoreBackendKind::Embedded;
+                    store = CliStore::Embedded(next_value(args, &mut index, key)?.into());
                 }
                 "--agent" => agent = next_value(args, &mut index, key)?.to_string(),
                 "--owner" => owner = next_value(args, &mut index, key)?.to_string(),
@@ -578,8 +580,7 @@ impl CliOptions {
         })?;
         Ok(Self {
             profile,
-            store_backend,
-            store_path,
+            store,
             agent,
             owner,
             channel,
@@ -603,10 +604,16 @@ impl CliOptions {
         })
     }
 
-    fn entry_config(&self) -> EntryRuntimeConfig {
+    fn entry_config(&self) -> Result<EntryRuntimeConfig, String> {
         let mut capability = MemoryCapabilityPolicy::strict_profile();
         capability.communication_adapter_enabled = true;
-        EntryRuntimeConfig {
+        let store = match &self.store {
+            CliStore::InMemory => StoreBackendConfig::in_memory(self.profile),
+            CliStore::Sqlite(path) => StoreBackendConfig::sqlite(path, self.profile),
+            CliStore::Embedded(root) => StoreBackendConfig::embedded_persistent(root, self.profile),
+        }
+        .map_err(|error| error.to_string())?;
+        Ok(EntryRuntimeConfig {
             identity: EntryIdentity {
                 agent_id: self.agent.clone(),
                 owner_id: self.owner.clone(),
@@ -616,18 +623,13 @@ impl CliOptions {
                 channel: self.channel.clone(),
                 chat_id: self.chat.clone(),
             },
-            store: StoreBackendConfig::for_backend(
-                self.store_backend,
-                self.store_path.clone(),
-                self.profile,
-            )
-            .expect("validated CLI store configuration"),
+            store,
             transports: EntryTransportConfig::all_disabled().with_cli(true),
             auth: EntryAuthConfig::disabled_for_local(),
             idempotency: EntryIdempotencyConfig { max_keys: 1024 },
             privacy: MemoryPrivacyPolicy::standard_private_boundary(),
             capability,
-        }
+        })
     }
 
     fn runtime_skill_scope(&self) -> Result<RuntimeSkillOwningScope, String> {
@@ -897,6 +899,15 @@ fn render_sdk_report(report: AdapterSdkReport) -> Result<String, String> {
         .map_err(|error| error.to_string());
     }
     let value = match report {
+        AdapterSdkReport::ListConversations(page) => json!({"status":"accepted","result":page}),
+        AdapterSdkReport::QueryTranscriptTimeline(result) => {
+            json!({"status":"accepted","result":result})
+        }
+        AdapterSdkReport::SearchTranscripts(page) => json!({"status":"accepted","result":page}),
+        AdapterSdkReport::CompactConversation(result) => json!({
+            "status":"accepted","result":{"through_sequence":result.through_sequence,
+            "governance_requested":result.governance_requested}
+        }),
         AdapterSdkReport::Write(report) => json!({
             "status": "accepted",
             "operation": report.operation,

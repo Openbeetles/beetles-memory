@@ -1,0 +1,42 @@
+//! Public SDK roots for the Xtensa FatLTO size and static stack gate.
+use bm_sdk::{MemoryRuntime, MemoryRuntimeBuilder, MemoryStoreHandle};
+#[no_mangle]
+pub extern "C" fn esp_sdk_probe(index: u32) -> *const () {
+    match index {
+        0 => MemoryStoreHandle::open_with_firmware_resource_probe as *const (),
+        1 => MemoryRuntimeBuilder::build as *const (),
+        2 => MemoryRuntime::recall as *const (),
+        3 => MemoryRuntime::eval_recall as *const (),
+        4 => MemoryRuntime::project as *const (),
+        5 => MemoryRuntime::project_brief as *const (),
+        6 => MemoryRuntime::project_safe as *const (),
+        7 => MemoryRuntime::project_with_subject_soul_selector as *const (),
+        8 => MemoryRuntime::commit_transcript as *const (),
+        9 => MemoryRuntime::finalize_turn as *const (),
+        10 => MemoryRuntime::finalize_turn_batch as *const (),
+        11 => MemoryRuntime::list_conversations as *const (),
+        12 => MemoryRuntime::replay_transcript as *const (),
+        13 => MemoryRuntime::query_transcript_timeline as *const (),
+        14 => MemoryRuntime::export_transcript as *const (),
+        15 => MemoryRuntime::request_transcript_lifecycle as *const (),
+        16 => MemoryRuntime::repair_transcript as *const (),
+        17 => MemoryRuntime::record_transcript_attrs as *const (),
+        18 => MemoryRuntime::maintain as *const (),
+        19 => MemoryRuntime::run_retention_compaction as *const (),
+        20 => MemoryRuntime::recover as *const (),
+        21 => MemoryRuntime::inspect as *const (),
+        22 => MemoryRuntime::close as *const (),
+        23 => MemoryRuntime::read_subject_soul as *const (),
+        24 => MemoryRuntime::provision_subject_soul as *const (),
+        25 => MemoryRuntime::mutate_subject_soul as *const (),
+        26 => MemoryRuntime::export_subject_soul_operator_safe as *const (),
+        27 => MemoryRuntime::disclose_subject_soul_governed as *const (),
+        28 => MemoryRuntime::control_relationship_source as *const (),
+        29 => MemoryRuntime::read_relationship_source as *const (),
+        30 => MemoryRuntime::list_long_term_memory as *const (),
+        31 => MemoryRuntime::deferred_governance_report as *const (),
+        32 => MemoryRuntime::compact_conversation as *const (),
+        33 => MemoryRuntime::compact_conversation_with_model as *const (),
+        _ => core::ptr::null(),
+    }
+}

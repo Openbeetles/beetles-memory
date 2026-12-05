@@ -81,12 +81,41 @@ pub enum StoreMutation {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StoreMutationBudgetReport {
     pub admission_report_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sqlite: Option<SqliteMutationCapacity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_memory: Option<InMemoryMutationCapacity>,
     pub required_events: usize,
     pub remaining_events: usize,
     pub required_kv_entries: usize,
     pub remaining_kv_entries: usize,
     pub required_blob_bytes: usize,
     pub remaining_blob_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InMemoryMutationCapacity {
+    /// 提交前后 Store 持有的堆分配上界，包含索引、容器及其分配余量。
+    pub resident_bytes_before: u64,
+    pub resident_bytes_after: u64,
+    /// 写锁内本事务预留的附加峰值，包括物化、验证和增长中的索引或事件数组。
+    pub staging_peak_bytes: u64,
+    /// 当前 RAM 观测扣除安全水位及采样后已提交的增长上界。
+    pub available_additional_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SqliteMutationCapacity {
+    /// 扣除安全水位和采样后主库增长，本笔事务可用的字节数。
+    pub available_growth_bytes: u64,
+    /// 从事务开始到提交完成，主库回滚日志实际占用的最大逻辑字节数。
+    pub rollback_journal_peak_bytes: u64,
+    /// 当前数据库所在卷的分配单元。
+    pub allocation_unit_bytes: u64,
+    /// 主库新增空间与回滚日志分别按分配单元取整后，事务内最大的合计增长。
+    pub peak_allocated_growth_bytes: u64,
+    /// 执行完 SQL 到 COMMIT 前观测到的主库页数净增量，按页长折算，只在提交成功时返回。
+    pub main_growth_bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

@@ -151,13 +151,19 @@ pub(crate) fn read_vfs_file_bounded(
         if n == 0 {
             break;
         }
-        out.extend_from_slice(&chunk[..n]);
-        if out.len() > max_bytes {
+        if n > max_bytes.saturating_sub(out.len()) {
             return Err(store_budget_error(format!(
                 "{stage} file {} exceeds max bytes {max_bytes}",
                 path.display()
             )));
         }
+        let next = out.len() + n;
+        if next > out.capacity() {
+            let capacity = next.max(out.capacity().saturating_mul(2)).min(max_bytes);
+            out.try_reserve_exact(capacity - out.len())
+                .map_err(|_| store_budget_error("VFS read allocation unavailable"))?;
+        }
+        out.extend_from_slice(&chunk[..n]);
     }
     Ok(Some(out))
 }

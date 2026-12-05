@@ -3,6 +3,7 @@
 mod support;
 
 use std::collections::BTreeSet;
+#[cfg(feature = "sqlite-store")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bm_core::memory::{GovernedOwnerRevisionRef, LongTermMemoryStaleHint};
@@ -25,16 +26,16 @@ use bm_sdk::{
     MemorySubjectVisibilityPolicy, MemoryWriteRequest, P8SameClosureSafeCounterfactualV1,
     P8SemanticNegativeOnlyProofKindV2, P8SemanticOffRunExecutionMode, P8SemanticOffRunFeatureState,
     P8SemanticOffRunKey, P8SemanticOffRunRequest, P8SemanticSafeCandidateKind,
-    ParsedLongTermMemoryExtraction, RuntimeLifecycleModeInput, StoreBackendConfig,
+    ParsedLongTermMemoryExtraction, RuntimeLifecycleModeInput,
 };
 #[cfg(feature = "sqlite-store")]
 use bm_sdk::{
     RuntimeSkillCapabilityAffinity, RuntimeSkillFailureMode, RuntimeSkillPremise,
-    RuntimeSkillPremiseRequirement, RuntimeSkillWrite,
+    RuntimeSkillPremiseRequirement, RuntimeSkillWrite, StoreBackendConfig,
 };
-use support::{
-    empty_store_platform, host_test_profile, open_memory_store, seeded_store_platform, test_runtime,
-};
+#[cfg(feature = "sqlite-store")]
+use support::open_memory_store;
+use support::{empty_store_platform, host_test_profile, seeded_store_platform, test_runtime};
 #[cfg(feature = "sqlite-store")]
 use support::{governed_runtime_skill_write, runtime_skill_subject_scope};
 
@@ -541,6 +542,7 @@ fn p8_forgetting_off_run_uses_only_pre_operation_opaque_binding_after_real_forge
         }));
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_p8_forgetting_backend_session_receipt(platform: MemoryStoreHandle) {
     let profile = host_test_profile();
     let runtime = test_runtime(platform.clone(), profile);
@@ -579,24 +581,6 @@ fn assert_p8_forgetting_backend_session_receipt(platform: MemoryStoreHandle) {
     assert!(forgetting.negative_proof().is_some());
     assert_eq!(report.baseline().payload().session_open_count(), 1);
     assert_eq!(report.baseline().payload().receipt_count(), 1);
-}
-
-#[test]
-fn p8_forgetting_file_backend_binds_real_post_image_session_receipt() {
-    let profile = host_test_profile();
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("wall clock")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "beetle-p8-forget-file-{}-{nonce}",
-        std::process::id()
-    ));
-    let platform =
-        open_memory_store(StoreBackendConfig::file(&root, profile).expect("file backend config"))
-            .expect("file backend");
-    assert_p8_forgetting_backend_session_receipt(platform);
-    std::fs::remove_dir_all(root).expect("remove test-owned file backend");
 }
 
 #[cfg(feature = "sqlite-store")]

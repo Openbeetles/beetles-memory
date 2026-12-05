@@ -1,17 +1,19 @@
 use std::io::{self, Write};
 
+#[cfg(not(feature = "target-esp"))]
 use bm_core::feature_gate::ProfileId;
+#[cfg(not(feature = "target-esp"))]
 use bm_core::platform::MemorySystemKind;
 use bm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::store_internal::config::{
-    profile_memory_system_kind, StoreBackendKind, StoreCapacityBudget,
-};
+use crate::store_internal::config::StoreCapacityBudget;
+#[cfg(not(feature = "target-esp"))]
+use crate::store_internal::config::{profile_memory_system_kind, StoreBackendKind};
 use crate::store_internal::event::{MemoryStoreEvent, StorePhysicalOwningScope};
 
 pub const STORE_SCHEMA_ID: &str = "beetle_memory_store_schema";
-pub const STORE_SCHEMA_VERSION: u32 = 21;
+pub const STORE_SCHEMA_VERSION: u32 = 23;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -24,6 +26,7 @@ pub enum StoreProjectionScope {
     },
 }
 
+#[cfg(not(feature = "target-esp"))]
 pub(crate) fn validate_store_schema_identity(
     schema_id: &str,
     schema_version: u32,
@@ -53,6 +56,7 @@ pub struct StoreSchemaManifest {
     pub last_opened_at_unix_secs: u64,
 }
 
+#[cfg(not(feature = "target-esp"))]
 impl StoreSchemaManifest {
     pub fn new(backend: StoreBackendKind, profile: ProfileId, now_secs: u64) -> Self {
         Self {

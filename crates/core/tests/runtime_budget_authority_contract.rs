@@ -12,8 +12,9 @@ use bm_core::resource::{
     RuntimeResourceObservation, RuntimeResourceProbe, RuntimeResourceProbeSource,
     RuntimeResourceSnapshot, RuntimeResourceUnavailableReason,
 };
-use bm_core::{RuntimeBudgetAuthority, RuntimeBudgetReport};
+use bm_core::{RuntimeBudgetAuthority, RuntimeBudgetReadmissionRequired, RuntimeBudgetReport};
 use std::collections::VecDeque;
+use std::error::Error as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -113,6 +114,199 @@ fn authority(
         limits,
         now_secs,
     )
+}
+
+#[test]
+fn a_cached_filesystem_observation_cannot_be_paired_with_a_later_file_size() {
+    struct Sample;
+    impl bm_core::resource::StoreFileSample for Sample {
+        fn committed_bytes(&self) -> u64 {
+            4096
+        }
+    }
+    struct CachedProbe;
+    impl RuntimeResourceProbe for CachedProbe {
+        fn probe(&self, _: u64) -> bm_core::Result<RuntimeResourceObservation> {
+            let mut observation = available_observation(10, 10_000, PressureLevel::Normal, GIB);
+            observation.storage_total_bytes = Some(2 * GIB);
+            observation.storage_available_bytes = Some(GIB);
+            Ok(observation)
+        }
+        fn begin_store_file_sample(&self) -> Option<Box<dyn bm_core::resource::StoreFileSample>> {
+            Some(Box::new(Sample))
+        }
+    }
+    let owner = RuntimeBudgetAuthority::with_nonproduction_host_probe(
+        native_profile(),
+        StaticPlatformManifest::for_profile(
+            native_profile(),
+            RuntimeStoreMedium::PersistentFilesystem,
+        ),
+        None,
+        Arc::new(CachedProbe),
+        NonproductionRuntimeBudgetLimits::new(),
+        10,
+    )
+    .unwrap();
+    assert_eq!(
+        owner.current_snapshot(10).sampled_store_file_bytes,
+        Some(4096)
+    );
+    assert_eq!(
+        owner
+            .refresh(11)
+            .unwrap()
+            .resource_snapshot
+            .sampled_store_file_bytes,
+        None
+    );
+    assert!(owner.refresh(20).is_err());
+}
+
+#[test]
+fn filesystem_headroom_reports_the_observed_capacity_above_the_reserve() {
+    const MIB: u64 = 1024 * 1024;
+    let profile = native_profile();
+    let mut input = compiler_fixture(profile);
+    input.static_platform_manifest =
+        StaticPlatformManifest::for_profile(profile, RuntimeStoreMedium::PersistentFilesystem);
+    input.resource_snapshot.unavailable_reason =
+        Some(RuntimeResourceUnavailableReason::MemoryUnavailable);
+
+    for (total, available, reserve, writable) in [
+        (16 * MIB, 12 * MIB, 8 * MIB, 4 * MIB),
+        (16 * MIB, 8 * MIB, 8 * MIB, 0),
+        (16 * MIB, 1, 8 * MIB, 0),
+        (1_000_000_001, 20_000_000, 10_000_001, 9_999_999),
+        (
+            u64::MAX,
+            u64::MAX,
+            u64::MAX / 100 + 1,
+            u64::MAX - (u64::MAX / 100 + 1),
+        ),
+    ] {
+        input.resource_snapshot.storage_total_bytes = Some(total);
+        input.resource_snapshot.storage_available_bytes = Some(available);
+        let headroom = compile_runtime_budget(input.clone())
+            .filesystem_headroom
+            .unwrap();
+        assert_eq!(headroom.total_bytes, total);
+        assert_eq!(headroom.available_bytes, available);
+        assert_eq!(headroom.reserve_bytes, reserve);
+        assert_eq!(headroom.writable_growth_bytes, writable);
+    }
+
+    for (total, available) in [
+        (None, None),
+        (None, Some(1)),
+        (Some(2), None),
+        (Some(0), Some(0)),
+        (Some(1), Some(2)),
+    ] {
+        input.resource_snapshot.storage_total_bytes = total;
+        input.resource_snapshot.storage_available_bytes = available;
+        assert!(compile_runtime_budget(input.clone())
+            .filesystem_headroom
+            .is_none());
+    }
+
+    input.resource_snapshot.storage_total_bytes = Some(16 * MIB);
+    input.resource_snapshot.storage_available_bytes = Some(12 * MIB);
+    input.resource_snapshot.unavailable_reason =
+        Some(RuntimeResourceUnavailableReason::StorageUnavailable);
+    assert!(compile_runtime_budget(input.clone())
+        .filesystem_headroom
+        .is_none());
+    input.resource_snapshot.unavailable_reason = None;
+    for (profile, medium) in [
+        (profile, RuntimeStoreMedium::VolatileMemory),
+        (ProfileId::EspEmbeddedSdk, RuntimeStoreMedium::EmbeddedFlash),
+    ] {
+        input.profile = profile;
+        input.static_platform_manifest = StaticPlatformManifest::for_profile(profile, medium);
+        assert!(compile_runtime_budget(input.clone())
+            .filesystem_headroom
+            .is_none());
+    }
+}
+
+#[test]
+fn filesystem_headroom_recovers_on_refresh_and_cached_admission_does_not_probe() {
+    let mut low = available_observation(10, 1_000, PressureLevel::Normal, 8 * GIB);
+    low.storage_total_bytes = Some(16 * GIB);
+    low.storage_available_bytes = Some(1);
+    let mut recovered = low.clone();
+    recovered.observed_at_unix_secs = 11;
+    recovered.storage_available_bytes = Some(12 * GIB);
+    let probe = SequenceProbe::new([low, recovered]);
+    let authority = RuntimeBudgetAuthority::with_nonproduction_host_probe(
+        native_profile(),
+        StaticPlatformManifest::for_profile(
+            native_profile(),
+            RuntimeStoreMedium::PersistentFilesystem,
+        ),
+        None,
+        Arc::new(probe.clone()),
+        NonproductionRuntimeBudgetLimits::new(),
+        10,
+    )
+    .unwrap();
+
+    let pinned = authority.current_report_shared(10);
+    assert!(Arc::ptr_eq(&pinned, &authority.current_report_shared(10)));
+    let opened = authority.current_report(10);
+    assert_eq!(opened.filesystem_headroom.unwrap().writable_growth_bytes, 0);
+    authority
+        .validate_cached_admission(&opened.report_id, 10)
+        .unwrap();
+    assert!(authority.cached_report_shared(11).is_none());
+    let stale = authority
+        .validate_cached_admission(&opened.report_id, 11)
+        .unwrap_err();
+    assert_eq!(
+        stale.source().unwrap().downcast_ref(),
+        Some(&RuntimeBudgetReadmissionRequired::StaleOrExpired)
+    );
+    assert_eq!(probe.calls(), 1);
+
+    let refreshed = authority.refresh(11).unwrap();
+    let headroom = refreshed.filesystem_headroom.unwrap();
+    assert_eq!(
+        headroom.writable_growth_bytes,
+        12 * GIB - (16 * GIB).div_ceil(100)
+    );
+    assert_eq!(refreshed.store_budget, authority.admission_store_ceiling());
+    let superseded = authority
+        .validate_cached_admission(&opened.report_id, 11)
+        .unwrap_err();
+    assert_eq!(
+        superseded.source().unwrap().downcast_ref(),
+        Some(&RuntimeBudgetReadmissionRequired::Superseded)
+    );
+    authority
+        .validate_cached_admission(&refreshed.report_id, 11)
+        .unwrap();
+    assert_eq!(probe.calls(), 2);
+
+    let mut tampered = refreshed;
+    tampered
+        .filesystem_headroom
+        .as_mut()
+        .unwrap()
+        .writable_growth_bytes += 1;
+    assert_eq!(
+        tampered.validate_for_admission(11).unwrap_err().stage(),
+        "runtime_budget_admission"
+    );
+
+    assert_eq!(pinned.report_id, opened.report_id);
+    assert!(!Arc::ptr_eq(&pinned, &authority.current_report_shared(11)));
+    let unavailable = authority.current_report(12);
+    assert_eq!(
+        unavailable.resource_snapshot.unavailable_reason,
+        Some(RuntimeResourceUnavailableReason::ProbeFailed)
+    );
+    assert!(unavailable.filesystem_headroom.is_none());
 }
 
 #[test]

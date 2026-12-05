@@ -99,7 +99,7 @@ pub struct RuntimeBudgetLease {
 
 struct RuntimeBudgetLeaseInner {
     authority: Arc<RuntimeBudgetAuthority>,
-    report: RuntimeBudgetReport,
+    report: Arc<RuntimeBudgetReport>,
     state: AtomicU8,
 }
 
@@ -132,7 +132,7 @@ impl RuntimeBudgetLease {
             return Ok(Self { inner });
         }
         let now_secs = current_resource_unix_secs();
-        let report = authority.current_report(now_secs);
+        let report = authority.current_report_shared(now_secs);
         if report.resource_snapshot.stale || report.resource_snapshot.is_expired(now_secs) {
             return Err(Error::config(
                 "runtime_budget_lease",
@@ -151,13 +151,19 @@ impl RuntimeBudgetLease {
     pub(crate) fn active_report(
         authority: &Arc<RuntimeBudgetAuthority>,
     ) -> Option<RuntimeBudgetReport> {
+        Self::active_report_shared(authority).map(|report| (*report).clone())
+    }
+
+    pub(crate) fn active_report_shared(
+        authority: &Arc<RuntimeBudgetAuthority>,
+    ) -> Option<Arc<RuntimeBudgetReport>> {
         ACTIVE_RUNTIME_BUDGET_LEASES.with(|active| {
             active
                 .borrow()
                 .iter()
                 .rev()
                 .find(|frame| Arc::ptr_eq(&frame.inner.authority, authority))
-                .map(|frame| frame.inner.report.clone())
+                .map(|frame| Arc::clone(&frame.inner.report))
         })
     }
 

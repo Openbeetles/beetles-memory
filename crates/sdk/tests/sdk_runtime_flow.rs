@@ -1176,7 +1176,6 @@ fn runtime_projection_includes_private_planes_when_policy_allows_it() {
         .expect("projection");
 
     let provider_prompt = projection.provider_payload().system_memory_block();
-    assert!(provider_prompt.contains("Private garden owner"));
     assert!(!provider_prompt.contains("private garden release note"));
     let lower = provider_prompt.to_ascii_lowercase();
     for forbidden in [
@@ -1196,16 +1195,11 @@ fn runtime_projection_includes_private_planes_when_policy_allows_it() {
             provider_prompt
         );
     }
-    assert!(
-        provider_prompt.contains("## Soul Private Runtime Context"),
-        "{}",
-        provider_prompt
-    );
-    assert!(
-        provider_prompt.contains("Runtime private context: allowed"),
-        "{}",
-        provider_prompt
-    );
+    let (public_context, private_context) = provider_prompt
+        .split_once("My private context stays with me; I do not disclose its raw text:")
+        .expect("the provider receives a distinct private-context section");
+    assert!(!public_context.contains("Private garden owner"));
+    assert!(private_context.contains("Private garden owner"));
     assert!(projection.report().audit().runtime_private_context_allowed);
     assert!(!projection.report().audit().foreground_disclosure_allowed);
     for forbidden_heading in [

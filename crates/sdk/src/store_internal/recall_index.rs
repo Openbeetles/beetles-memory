@@ -14,7 +14,7 @@ pub(crate) const CONVERSATION_RECALL_MANIFEST_NAMESPACE: &str = "conversation_re
 pub(crate) const CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE: &str = "conversation_transcript_pages";
 pub(crate) const CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE: &str =
     "conversation_transcript_aux_manifests";
-pub(crate) const ARCHIVE_RECALL_MANIFEST_NAMESPACE: &str = "archive_recall_manifests";
+pub(crate) const ARCHIVE_RECALL_ADDRESS_NAMESPACE: &str = "archive_recall_addresses";
 pub(crate) const CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE: &str =
     "continuity_capsule_scope_indexes";
 pub(crate) const ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE: &str = "active_task_run_by_chat_indexes";
@@ -22,7 +22,7 @@ pub(crate) const TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE: &str = "task_learning_by
 
 pub(crate) const CONVERSATION_TRANSCRIPT_PAGE_SIZE: usize = 64;
 pub(crate) const MAX_CONVERSATION_TRANSCRIPT_AUX_ENTRIES: usize = 128;
-pub(crate) const MAX_ARCHIVE_RECALL_ENTRIES: usize = 512;
+
 pub(crate) const MAX_CONTINUITY_SCOPE_RECALL_ENTRIES: usize = 16;
 pub(crate) const MAX_ACTIVE_TASK_RUN_RECALL_ENTRIES: usize = 16;
 pub(crate) const MAX_TASK_LEARNING_RECALL_ENTRIES: usize = 64;
@@ -498,13 +498,9 @@ typed_recall_index!(
         turn_id
     }
 );
-typed_recall_index!(
-    ArchiveRecallManifest,
-    "archive_recall_manifest_v1",
-    ARCHIVE_RECALL_MANIFEST_NAMESPACE,
-    MAX_ARCHIVE_RECALL_ENTRIES,
-    { memory_space_id, mounted_subject_id }
-);
+mod archive_address;
+pub(crate) use archive_address::{map_keys as archive_range_keys, ArchiveRecallAddress};
+
 typed_recall_index!(
     ContinuityCapsuleScopeIndex,
     "continuity_capsule_scope_index_v1",
@@ -684,7 +680,7 @@ mod tests {
         let address =
             RecallIndexAddress::json("owner", "key", 1, 10, &serde_json::json!({"body": true}))
                 .unwrap();
-        let index = ArchiveRecallManifest::build(1, "space", "subject", [address]).unwrap();
+        let index = ArchiveRecallAddress::from_address(1, "space", "subject", address).unwrap();
         index.validate().unwrap();
 
         let mut old = index.clone();
@@ -750,7 +746,8 @@ mod tests {
             Box::new({
                 let address = address.clone();
                 move || {
-                    ArchiveRecallManifest::build(1, "ms", "subject", [address.clone()])?.validate()
+                    ArchiveRecallAddress::from_address(1, "ms", "subject", address.clone())?
+                        .validate()
                 }
             }),
             Box::new({

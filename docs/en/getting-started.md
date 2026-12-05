@@ -117,4 +117,4 @@ Each standalone example owns a local ignored lockfile. Generate it once after de
 - Read [Architecture](architecture.md) before changing crate boundaries or adding a transport.
 - Read [Integration Guide](integration.md) to embed the SDK into a Rust host.
 - Read [Deployment Guide](deployment.md) to run through `bm-entry` and protocol adapters.
-- Read [CLI Usage](cli-usage.md) for local operator commands and file/sqlite smoke tests.
+- Read [CLI Usage](cli-usage.md) for local operator commands and SQLite smoke tests.

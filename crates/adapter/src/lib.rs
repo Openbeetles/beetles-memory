@@ -5,6 +5,7 @@ mod dispatch;
 mod error;
 mod payload;
 mod policy;
+pub mod transcript;
 
 pub use contract::{
     AdapterAuthContext, AdapterCapabilityReportV2, AdapterCommand, AdapterEnvelope, AdapterEvent,

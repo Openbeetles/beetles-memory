@@ -108,21 +108,15 @@ fn apply_shared_memory_runtime_env(config: &mut GatewayConfig) -> bm_llm_gateway
     let profile = config.entry.store.profile();
     let store = if env_truthy("BM_MEMORY_STORE_MEMORY") {
         StoreBackendConfig::in_memory(profile).map(|store| store.with_fsync(false))
-    } else if let Ok(path) = std::env::var("BM_MEMORY_STORE_SQLITE") {
+    } else if let Some(path) = std::env::var_os("BM_MEMORY_STORE_SQLITE") {
         StoreBackendConfig::sqlite(
             memory_store_path_from_env("BM_MEMORY_STORE_SQLITE", path)?,
             profile,
         )
         .map(|store| store.with_fsync(true))
-    } else if let Ok(path) = std::env::var("BM_MEMORY_STORE_FILE") {
-        StoreBackendConfig::file(
-            memory_store_path_from_env("BM_MEMORY_STORE_FILE", path)?,
-            profile,
-        )
-        .map(|store| store.with_fsync(true))
     } else {
         return Err(GatewayError::invalid_config(
-            "memory store backend must be explicit: set BM_MEMORY_STORE_MEMORY=1 or an absolute BM_MEMORY_STORE_FILE/BM_MEMORY_STORE_SQLITE",
+            "memory store backend must be explicit: set BM_MEMORY_STORE_MEMORY=1 or an absolute BM_MEMORY_STORE_SQLITE",
         ));
     }
     .map_err(|error| GatewayError::invalid_config(error.to_string()))?;
@@ -153,7 +147,10 @@ fn apply_shared_memory_runtime_env(config: &mut GatewayConfig) -> bm_llm_gateway
     Ok(())
 }
 
-fn memory_store_path_from_env(name: &str, raw: String) -> bm_llm_gateway::Result<PathBuf> {
+fn memory_store_path_from_env(
+    name: &str,
+    raw: std::ffi::OsString,
+) -> bm_llm_gateway::Result<PathBuf> {
     let path = PathBuf::from(raw);
     if path.is_absolute() {
         Ok(path)
@@ -228,16 +225,23 @@ mod tests {
     }
 
     #[test]
+    fn gateway_does_not_select_a_legacy_file_directory() {
+        let _lock = store_env_lock();
+        let _guards = clear_store_env();
+        std::env::set_var(
+            "BM_MEMORY_STORE_FILE",
+            std::env::temp_dir().join("old-store"),
+        );
+        let mut config = GatewayConfig::default_for_local_dev();
+        let error = apply_shared_memory_runtime_env(&mut config)
+            .expect_err("SQLite or memory must be selected explicitly");
+        assert!(error.to_string().contains("explicit"), "{error}");
+    }
+
+    #[test]
     fn llm_gateway_rejects_relative_persistent_store_path() {
         let _lock = store_env_lock();
         let _guards = clear_store_env();
-        std::env::set_var("BM_MEMORY_STORE_FILE", "target/gateway-store");
-        let mut config = GatewayConfig::default_for_local_dev();
-        let error = apply_shared_memory_runtime_env(&mut config)
-            .expect_err("relative file store path must fail");
-        assert!(error.to_string().contains("absolute"), "{error}");
-
-        std::env::remove_var("BM_MEMORY_STORE_FILE");
         std::env::set_var("BM_MEMORY_STORE_SQLITE", "target/gateway.sqlite3");
         let mut config = GatewayConfig::default_for_local_dev();
         let error = apply_shared_memory_runtime_env(&mut config)

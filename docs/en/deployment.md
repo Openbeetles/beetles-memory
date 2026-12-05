@@ -129,7 +129,7 @@ Example recall body:
 
 ## macOS Desktop App
 
-The macOS standalone desktop shape is hosted by the Tauri app. It is not a wrapper around an external HTTP console; the app process opens `EntryRuntime`, the file store, and the local lifecycle directly, then calls the same console facade through Tauri commands. Users do not need to start `bm-http-console` first.
+The macOS standalone desktop shape is hosted by the Tauri app. It is not a wrapper around an external HTTP console; the app process opens `EntryRuntime`, the SQLite database, and the local lifecycle directly, then calls the same console facade through Tauri commands. Users do not need to start `bm-http-console` first.
 
 Development:
 
@@ -154,7 +154,7 @@ This repository provides the formal `bm-http-console` executable for Linux serve
 ```bash
 cargo run --locked -p bm-http --features server-std,http-console-bin,profile-server-linux-memory-gateway --bin bm-http-console -- \
   --addr 127.0.0.1:8718 \
-  --store-path /var/lib/beetle-memory/http-console-store \
+  --store-path /var/lib/beetle-memory/http-console.sqlite3 \
   --connection-read-deadline-ms 5000 \
   --write-timeout-ms 5000
 ```
@@ -167,7 +167,7 @@ To mount host-managed standard Agent Skill directories in standalone deployments
 BM_AGENT_SKILL_DIRS=/path/to/project/.agents/skills:/path/to/user/skills \
   cargo run --locked -p bm-http --features server-std,http-console-bin,profile-server-linux-memory-gateway --bin bm-http-console -- \
   --addr 127.0.0.1:8718 \
-  --store-path /var/lib/beetle-memory/http-console-store \
+  --store-path /var/lib/beetle-memory/http-console.sqlite3 \
   --connection-read-deadline-ms 5000 \
   --write-timeout-ms 5000
 ```
@@ -329,6 +329,6 @@ Example message:
 4. Configure transport visibility through `EntryTransportConfig`.
 5. Derive `EntryAuthDecision` from the real transport boundary before constructing `EntryTransportContext`; never accept caller-controlled booleans or loopback headers as trust evidence.
 6. Supply stable, non-sensitive idempotency keys for every Adapter V2 durable `Write`, `LongTermMutate`, and `LongTermPolicy`; inspect capabilities for explicitly non-durable or domain-owned mutations.
-7. Persist file/sqlite stores under a path owned by the runtime process.
+7. Keep the SQLite database at an absolute file path owned by the runtime process.
 8. Run `memory capabilities` or the platform capability snapshot before exposing a protocol.
 9. Add a deployment smoke test that writes, recalls, and checks capabilities through the selected entry surface.

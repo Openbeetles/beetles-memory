@@ -59,6 +59,16 @@ pub fn tool_specs() -> Vec<McpToolSpec> {
     vec![
         tool("memory_capabilities", AdapterOperation::Capabilities, &[]),
         governed_tool("memory_finalize_turn", AdapterOperation::FinalizeTurn),
+        governed_tool("list_conversations", AdapterOperation::ListConversations),
+        governed_tool(
+            "query_transcript_timeline",
+            AdapterOperation::QueryTranscriptTimeline,
+        ),
+        governed_tool("search_transcripts", AdapterOperation::SearchTranscripts),
+        governed_tool(
+            "compact_conversation",
+            AdapterOperation::CompactConversation,
+        ),
         governed_tool("memory_recall", AdapterOperation::Recall),
         governed_tool("memory_project", AdapterOperation::Project),
         tool(
@@ -294,6 +304,13 @@ fn mcp_operation_visible(catalog: &MemoryCapabilityCatalog, operation: AdapterOp
         AdapterOperation::Write
         | AdapterOperation::FinalizeTurn
         | AdapterOperation::TranscriptAttrWrite => catalog.write.visible,
+        AdapterOperation::ListConversations | AdapterOperation::QueryTranscriptTimeline => {
+            catalog.transcript_replay.visible && catalog.projection.visible
+        }
+        AdapterOperation::SearchTranscripts => {
+            catalog.transcript_search.visible && catalog.projection.visible
+        }
+        AdapterOperation::CompactConversation => catalog.transcript_compact.visible,
         AdapterOperation::Recall => catalog.recall.visible,
         AdapterOperation::Project => catalog.projection.visible,
         AdapterOperation::Maintain => catalog.maintenance.visible,
@@ -1362,6 +1379,10 @@ fn mcp_tool_input_schema(tool: &McpToolSpec) -> Value {
 #[cfg(feature = "server-stdio")]
 fn tool_description(name: &str) -> &'static str {
     match name {
+        "list_conversations" => "List conversations visible to the model. An optional UTC range selects conversations with visible activity.",
+        "query_transcript_timeline" => "Page through model-visible messages in one conversation. Supply the channel to disambiguate a shared conversation ID.",
+        "search_transcripts" => "Search model-visible conversation messages by text and optional UTC range.",
+        "compact_conversation" => "Summarize the visible prefix through a sequence. Requires write permission and a V2 idempotency key.",
         "memory_capabilities" => "Return the visible Beetle Memory capability surface.",
         "memory_finalize_turn" => {
             "Commit one canonical turn through the runtime-owned transcript and post-turn path."
@@ -1436,6 +1457,10 @@ fn render_tool_result(response: AdapterResponse<AdapterSdkReport>) -> McpToolRes
                     AdapterSdkReport::Recall(_) | AdapterSdkReport::Project(_) => {
                         unreachable!("governed DTO handled above")
                     }
+                    AdapterSdkReport::ListConversations(page) => json!({"status":"accepted","result":page}).to_string(),
+                    AdapterSdkReport::QueryTranscriptTimeline(page) => json!({"status":"accepted","result":page}).to_string(),
+                    AdapterSdkReport::SearchTranscripts(page) => json!({"status":"accepted","result":page}).to_string(),
+                    AdapterSdkReport::CompactConversation(result) => json!({"status":"accepted","result":{"through_sequence":result.through_sequence,"governance_requested":result.governance_requested},"receipt":receipt}).to_string(),
                     AdapterSdkReport::Capabilities(report) => json!({
                         "status": "accepted",
                         "profile": report.profile.as_str(),

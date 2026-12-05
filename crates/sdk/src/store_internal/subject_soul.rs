@@ -639,39 +639,68 @@ fn find_precondition<'a>(
         })
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct StoreOpenClosureCertificate {
     digest: String,
-    owners_with_artifacts: BTreeSet<(String, String, String)>,
-    relationships_with_artifacts: BTreeSet<(String, String)>,
+    owners: CertifiedOwners,
 }
 
+#[derive(Clone, Debug)]
+enum CertifiedOwners {
+    Scan {
+        soul: BTreeSet<(String, String, String)>,
+        relationships: BTreeSet<(String, String)>,
+    },
+    #[cfg(feature = "sqlite-store")]
+    Sqlite(super::sqlite::soul_scope::OwnerProof),
+}
 impl StoreOpenClosureCertificate {
+    #[cfg(feature = "sqlite-store")]
+    pub(crate) fn sqlite(proof: super::sqlite::soul_scope::OwnerProof, generation: u64) -> Self {
+        let mut h = Sha256::new();
+        h.update(b"sqlite_subject_soul_scope_proof_v1");
+        h.update(proof.id);
+        h.update(generation.to_be_bytes());
+        Self {
+            digest: format!("{:x}", h.finalize()),
+            owners: CertifiedOwners::Sqlite(proof),
+        }
+    }
     pub(crate) fn digest(&self) -> &str {
         &self.digest
     }
-
     pub(crate) fn proves_zero_artifacts(
         &self,
         memory_space_id: &str,
         subject_id: &str,
         soul_id: &str,
     ) -> bool {
-        !self.owners_with_artifacts.contains(&(
-            memory_space_id.to_string(),
-            subject_id.to_string(),
-            soul_id.to_string(),
-        ))
+        match &self.owners {
+            CertifiedOwners::Scan { soul, .. } => !soul.contains(&(
+                memory_space_id.to_owned(),
+                subject_id.to_owned(),
+                soul_id.to_owned(),
+            )),
+            #[cfg(feature = "sqlite-store")]
+            CertifiedOwners::Sqlite(proof) => {
+                proof.proves_absence(memory_space_id, Some(subject_id), soul_id)
+            }
+        }
     }
-
     pub(crate) fn proves_zero_relationship_artifacts(
         &self,
         memory_space_id: &str,
         relationship_id: &str,
     ) -> bool {
-        !self
-            .relationships_with_artifacts
-            .contains(&(memory_space_id.to_string(), relationship_id.to_string()))
+        match &self.owners {
+            CertifiedOwners::Scan { relationships, .. } => {
+                !relationships.contains(&(memory_space_id.to_owned(), relationship_id.to_owned()))
+            }
+            #[cfg(feature = "sqlite-store")]
+            CertifiedOwners::Sqlite(proof) => {
+                proof.proves_absence(memory_space_id, None, relationship_id)
+            }
+        }
     }
 }
 
@@ -713,15 +742,31 @@ pub(crate) fn build_subject_soul_open_certificate(
             json.insert((namespace.to_string(), key), value);
         }
     }
+    verify_protected_authorities(
+        json,
+        capacity,
+        || closure_error("protected authority exceeds bounded Store capacity"),
+        |ns, key| engine.get_json_value(ns, key),
+    )
+}
+
+/// Complete protected roots with their exact source and operation evidence.
+/// Both portable stores and the SQLite maintenance cursor use this proof.
+pub(crate) fn verify_protected_authorities(
+    mut json: BTreeMap<(String, String), Value>,
+    capacity: StoreCapacityBudget,
+    exhausted: fn() -> Error,
+    mut read: impl FnMut(&str, &str) -> Result<Option<Value>>,
+) -> Result<StoreOpenClosureCertificate> {
     for address in subject_soul_source_addresses(&json)? {
-        if !json.contains_key(&address) && json.len() >= capacity.kv_max_entries {
-            return Err(closure_error(
-                "Soul source closure exceeds bounded Store capacity",
-            ));
+        if json.contains_key(&address) {
+            continue;
         }
-        let value = engine
-            .get_json_value(&address.0, &address.1)?
-            .ok_or_else(|| closure_error("Soul source is missing"))?;
+        if json.len() >= capacity.kv_max_entries {
+            return Err(exhausted());
+        }
+        let value =
+            read(&address.0, &address.1)?.ok_or_else(|| closure_error("Soul source is missing"))?;
         json.insert(address, value);
     }
     let result_keys = json
@@ -741,13 +786,13 @@ pub(crate) fn build_subject_soul_open_certificate(
             bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE,
         ] {
             let address = (namespace.to_string(), key.clone());
-            if !json.contains_key(&address) && json.len() >= capacity.kv_max_entries {
-                return Err(Error::config(
-                    "store_subject_soul_open_closure",
-                    "protected Subject Soul closure plus receipt/audit lineage exceeds bounded store capacity",
-                ));
+            if json.contains_key(&address) {
+                continue;
             }
-            let value = engine.get_json_value(namespace, &key)?.ok_or_else(|| {
+            if json.len() >= capacity.kv_max_entries {
+                return Err(exhausted());
+            }
+            let value = read(namespace, &key)?.ok_or_else(|| {
                 closure_error("durable Soul result is missing receipt/audit lineage")
             })?;
             json.insert(address, value);
@@ -1521,8 +1566,10 @@ fn validate_subject_soul_closure_map(
     }
     Ok(StoreOpenClosureCertificate {
         digest: format!("{:x}", hasher.finalize()),
-        owners_with_artifacts,
-        relationships_with_artifacts,
+        owners: CertifiedOwners::Scan {
+            soul: owners_with_artifacts,
+            relationships: relationships_with_artifacts,
+        },
     })
 }
 

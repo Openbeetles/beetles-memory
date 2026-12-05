@@ -180,126 +180,6 @@ fn mutation_receipts_are_pinned_and_capacity_exhaustion_fails_closed_without_evi
     );
 }
 
-#[test]
-fn file_store_reopen_replays_persisted_mutation_operation_receipt() {
-    let store_dir = SyntheticStoreDir::create("file-reopen");
-    let config = StoreBackendConfig::file(&store_dir.0, native_production_profile())
-        .unwrap()
-        .with_fsync(false);
-    let identity = MemoryMutationOperationIdentity::new(
-        "operation-file-reopen",
-        "memory-space-main",
-        "subject-main",
-        "actor-main",
-        MemoryMutationOperationKind::Write,
-    )
-    .unwrap();
-    let intent_digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let now = current_unix_secs();
-
-    let committed_receipt = {
-        let platform = StorePlatform::open(config.clone()).expect("first file store open");
-        let operation = StoreMutationOperationPlan::new(
-            identity.clone(),
-            intent_digest,
-            MemoryMutationEffect::Changed,
-            1,
-            "actor-main",
-            now,
-        )
-        .unwrap();
-        let batch = StoreMutationBatch {
-            transaction_id: operation.transaction_id().to_string(),
-            operation: "write.procedural".to_string(),
-            scope: StoreEventScope::new("agent", "owner", "local", "chat")
-                .with_memory_space(identity.memory_space_id())
-                .with_subject(identity.mounted_subject_id()),
-            mutations: vec![StoreMutation::PutJson {
-                namespace: "skill_meta".to_string(),
-                key: "order".to_string(),
-                value: serde_json::json!(["persisted-operation-effect"]),
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: "skill_meta".to_string(),
-                record_key: "order".to_string(),
-            }],
-        };
-        let authority = platform.runtime_budget_authority();
-        let lease = crate::RuntimeBudgetLease::issue(Arc::clone(&authority)).unwrap();
-        let outcome = lease
-            .execute(&authority, || {
-                platform.commit_memory_mutation_operation_with_runtime_budget(
-                    batch,
-                    &[],
-                    operation,
-                    lease.report(),
-                )
-            })
-            .expect("commit file operation");
-        let StoreMutationOperationOutcome::Committed { receipt, .. } = outcome else {
-            panic!("first file operation must commit")
-        };
-        receipt
-    };
-
-    let reopened = StorePlatform::open(config).expect("reopen file store");
-    let replay_operation = StoreMutationOperationPlan::new(
-        identity.clone(),
-        intent_digest,
-        MemoryMutationEffect::Changed,
-        1,
-        "actor-main",
-        now.saturating_add(1),
-    )
-    .unwrap();
-    let replay_batch = StoreMutationBatch {
-        transaction_id: replay_operation.transaction_id().to_string(),
-        operation: "write.procedural".to_string(),
-        scope: StoreEventScope::new("agent", "owner", "local", "chat")
-            .with_memory_space(identity.memory_space_id())
-            .with_subject(identity.mounted_subject_id()),
-        mutations: Vec::new(),
-    };
-    let authority = reopened.runtime_budget_authority();
-    let lease = crate::RuntimeBudgetLease::issue(Arc::clone(&authority)).unwrap();
-    let replay = lease
-        .execute(&authority, || {
-            reopened.commit_memory_mutation_operation_with_runtime_budget(
-                replay_batch,
-                &[],
-                replay_operation,
-                lease.report(),
-            )
-        })
-        .expect("replay reopened file operation");
-    let StoreMutationOperationOutcome::Replayed { receipt } = replay else {
-        panic!("reopened file operation must replay")
-    };
-    assert_eq!(receipt, committed_receipt);
-    let persisted_operation_documents = [
-        MEMORY_MUTATION_RECEIPT_NAMESPACE,
-        MEMORY_MUTATION_AUDIT_NAMESPACE,
-    ]
-    .into_iter()
-    .flat_map(|namespace| {
-        reopened
-            .read_json_namespace(namespace)
-            .expect("read persisted operation namespace")
-    })
-    .collect::<Vec<_>>();
-    assert!(
-        !serde_json::to_string(&persisted_operation_documents)
-            .expect("encode persisted operation documents")
-            .contains("operation-file-reopen"),
-        "durable operation records must not persist the raw caller operation id"
-    );
-    assert_eq!(
-        reopened
-            .json_get::<serde_json::Value>("skill_meta", "order")
-            .unwrap(),
-        Some(serde_json::json!(["persisted-operation-effect"]))
-    );
-}
-
 #[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_store_reopen_replays_persisted_mutation_operation_receipt() {
@@ -561,7 +441,7 @@ fn prepared_store_rejects_a_report_that_expired_before_open() {
 
 #[test]
 #[cfg(feature = "nonproduction-replay-harness")]
-fn canonical_session_backfill_never_adopts_another_subject_owner() {
+fn canonical_same_chat_and_turn_id_are_isolated_by_mounted_subject() {
     let root = SyntheticStoreDir::create("cross-subject-session-backfill");
     for (backend, platform, _) in admission_test_platforms(&root.0, 60_000) {
         let scoped = |subject: &str| {
@@ -594,7 +474,7 @@ fn canonical_session_backfill_never_adopts_another_subject_owner() {
             now_secs: 101,
         };
         let positive =
-            commit_canonical_turn_delta_with_transcript(&a, &a, "space-a", &delta, options())
+            commit_canonical_turn_delta_with_transcript(&a, "space-a", &delta, options())
                 .expect("subject a positive");
         assert!(positive.session_commit.committed);
         assert!(
@@ -603,28 +483,31 @@ fn canonical_session_backfill_never_adopts_another_subject_owner() {
                 .expect("positive transcript")
                 .committed
         );
-        let before = a
-            .export_store_snapshot()
-            .expect("before cross-subject attempt");
         let b = scoped("subject-b");
         delta.subject = "subject-b".into();
-        delta.turn_id = "turn-b".into();
-        commit_canonical_turn_delta_with_transcript(&b, &b, "space-a", &delta, options())
-            .expect_err(
-            "same-chat dedupe cannot promote another subject's Session evidence into Transcript",
-        );
-        let after = b
-            .export_store_snapshot()
-            .expect("after cross-subject rejection");
+        let other = commit_canonical_turn_delta_with_transcript(&b, "space-a", &delta, options())
+            .unwrap_or_else(|error| panic!("{backend}: isolated subject: {error}"));
         assert_eq!(
-            after.state_fingerprint(),
-            before.state_fingerprint(),
-            "{backend}: cross-subject backfill state"
+            (
+                other.session_commit.before_count,
+                other.session_commit.after_count
+            ),
+            (0, 2)
         );
-        assert_eq!(
-            after.event_fingerprint(),
-            before.event_fingerprint(),
-            "{backend}: cross-subject backfill events"
+        let key = ConversationKey::from_delta("space-a", &delta).unwrap();
+        let one = a
+            .get_turn(&key, "subject-a", &delta.turn_id)
+            .unwrap()
+            .unwrap();
+        let two = b
+            .get_turn(&key, "subject-b", &delta.turn_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(one.sequence, 1);
+        assert_eq!(two.sequence, 1);
+        assert_ne!(
+            one.input_messages[0].message_id,
+            two.input_messages[0].message_id
         );
     }
 }
@@ -722,7 +605,6 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
         .expect("alias");
         let error = commit_canonical_turn_delta_with_transcript(
             &platform,
-            &platform,
             "space-a",
             &delta,
             CanonicalTurnTranscriptCommitOptions {
@@ -758,7 +640,6 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
         );
         let positive = commit_canonical_turn_delta_with_transcript(
             &platform,
-            &platform,
             "space-a",
             &delta,
             CanonicalTurnTranscriptCommitOptions {
@@ -783,7 +664,6 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
         let key = ConversationKey::from_delta("space-a", &delta).expect("key");
         let committed = platform.export_store_snapshot().expect("committed");
         let retry = commit_canonical_turn_delta_with_transcript(
-            &platform,
             &platform,
             "space-a",
             &delta,
@@ -810,30 +690,7 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
             TranscriptTurnRecord::from_delta(&key, 0, &racing_delta, Vec::new(), 102)
                 .expect("canonical racing record");
         let racing_intent = CanonicalTurnAppendIntent {
-            session_chat_id: "chat-a".into(),
-            session_before: SessionStore::load_recent(&platform, "chat-a", usize::MAX)
-                .expect("capture exact session"),
-            session_append: racing_record
-                .input_messages
-                .iter()
-                .chain(
-                    racing_record
-                        .assistant_messages
-                        .iter()
-                        .map(|item| &item.message),
-                )
-                .map(|message| {
-                    SessionMessage::new(
-                        &message.message_id,
-                        &message.role,
-                        &message.content,
-                        message.observed_at,
-                        message.created_at,
-                        &message.actor.speaker_id,
-                        &message.actor.speaker_kind,
-                    )
-                })
-                .collect(),
+            observed_turn_count: platform.turn_count(&key, "subject-a").unwrap(),
             transcript: TranscriptAppendIntent {
                 record: racing_record,
                 conversation_alias: None,
@@ -842,12 +699,17 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
         racing_intent
             .validate()
             .expect("valid pending intent before competing write");
-        SessionStore::append(&platform, "chat-a", "user", "competing session append wins")
-            .expect("real competing session write");
+        let mut competing = delta.clone();
+        competing.turn_id = "competing-canonical".into();
+        let competing_record =
+            TranscriptTurnRecord::from_delta(&key, 0, &competing, Vec::new(), 102).unwrap();
+        platform
+            .append_turn(&competing_record)
+            .expect("real competing transcript commit");
         let competed = platform.export_store_snapshot().expect("competed snapshot");
         let error = platform
             .append_canonical_turn_intent(&racing_intent)
-            .expect_err("stale exact session cannot commit any part of the new turn");
+            .expect_err("stale conversation head cannot commit any part of the new turn");
         assert_eq!(error.stage(), "canonical_turn_intake");
         let rejected_race = platform
             .export_store_snapshot()
@@ -860,7 +722,7 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
             rejected_race.event_fingerprint(),
             competed.event_fingerprint()
         );
-        if backend == "file" || backend == "sqlite" {
+        if backend == "sqlite" {
             let config = platform.config.clone();
             drop(platform);
             let reopened = StorePlatform::open_with_nonproduction_probe(
@@ -869,8 +731,8 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
             )
             .expect("atomic intake reopen");
             assert_eq!(
-                SessionStore::message_count(&reopened, "chat-a").expect("session count"),
-                4
+                SessionStore::message_count(&reopened, "chat-a").expect("untouched sentinel"),
+                1
             );
             assert!(reopened
                 .get_turn(&key, "subject-a", "turn-a")
@@ -998,7 +860,7 @@ fn procedural_selection_authority_prepare_cas_protection_and_backend_reopen() {
                 .state_fingerprint(),
             snapshot.state_fingerprint()
         );
-        if backend == "file" || backend == "sqlite" {
+        if backend == "sqlite" {
             let config = platform.config.clone();
             drop(platform);
             let reopened = StorePlatform::open_with_nonproduction_probe(
@@ -1155,7 +1017,7 @@ fn all_backend_fences_reject_a_fresh_but_superseded_authority_report() {
             .current_store_transaction_admission()
             .expect("fresh admission");
         probe.contract_memory_budget();
-        platform
+        let contracted = platform
             .refresh_runtime_resource_snapshot(current_unix_secs())
             .expect("refresh contracted authority report");
         let error = platform
@@ -1167,9 +1029,10 @@ fn all_backend_fences_reject_a_fresh_but_superseded_authority_report() {
             "memory_write_transaction_resource_admission",
             "backend={name}: {error}"
         );
-        assert!(error
-            .to_string()
-            .contains("current exact runtime authority"));
+        assert_eq!(
+            std::error::Error::source(&error).and_then(|source| source.downcast_ref()),
+            Some(&bm_core::budget::RuntimeBudgetReadmissionRequired::Superseded),
+        );
         let safe = crate::ProceduralLearningSdkError::from_owner_error(
             crate::ProceduralLearningSdkOperation::ProducerControl,
             &error,
@@ -1187,13 +1050,38 @@ fn all_backend_fences_reject_a_fresh_but_superseded_authority_report() {
             .get_json_value("admission_contract", name)
             .unwrap()
             .is_none());
+        if platform.config().backend() == StoreBackendKind::InMemory {
+            let headroom = contracted
+                .volatile_memory_headroom
+                .expect("sampled host RAM");
+            assert_eq!(headroom.available_bytes, headroom.reserve_bytes);
+            assert_eq!(headroom.additional_bytes, 0);
+            let current = platform.current_store_transaction_admission().unwrap();
+            let limit = platform
+                .engine
+                .commit_transaction_admitted(&admission_write_request(name), &current)
+                .expect_err("a current report with zero staging headroom must reject the write");
+            assert_eq!(limit.stage(), "store_medium_capacity");
+            assert!(platform
+                .engine
+                .get_json_value("admission_contract", name)
+                .unwrap()
+                .is_none());
+            probe
+                .memory_available_bytes
+                .store(headroom.reserve_bytes + 16 * 1024 * 1024, Ordering::Release);
+            let restored = platform
+                .refresh_runtime_resource_snapshot(current_unix_secs())
+                .unwrap();
+            assert!(restored.volatile_memory_headroom.unwrap().additional_bytes > 0);
+        }
         let fresh = platform
             .current_store_transaction_admission()
-            .expect("readmit contracted budget");
+            .expect("obtain an admission with writable capacity");
         platform
             .engine
             .commit_transaction_admitted(&admission_write_request(name), &fresh)
-            .expect("replanned write under the contracted budget must commit");
+            .unwrap_or_else(|error| panic!("{name}: newly admitted write must commit: {error}"));
         assert!(platform
             .engine
             .get_json_value("admission_contract", name)

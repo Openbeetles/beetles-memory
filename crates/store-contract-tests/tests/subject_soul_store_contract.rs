@@ -1,34 +1,44 @@
 mod support;
 
 use bm_core::feature_gate::ProfileId;
+#[cfg(feature = "sqlite-store")]
 use bm_core::memory::SubjectSoulOwnedDocumentV1;
+#[cfg(feature = "sqlite-store")]
+use bm_sdk::nonproduction_replay_harness::StoreEngine;
 use bm_sdk::nonproduction_replay_harness::{
-    MemoryStoreEventKind, StoreBackendConfig, StoreCapacityBudget, StoreEngine, StoreEventScope,
+    MemoryStoreEventKind, StoreBackendConfig, StoreCapacityBudget, StoreEventScope,
     StoreJsonPrecondition, StoreMutation, StoreMutationBatch, STORE_SCHEMA_ID,
     STORE_SCHEMA_VERSION,
 };
+#[cfg(feature = "sqlite-store")]
 use bm_sdk::{
-    default_agent_subject_id, primary_human_subject_id, system_governor_subject_id,
-    HumanSoulLifecycleConfirmationV1, MemoryIdentity, MemoryRuntime, MemoryScope,
-    MemoryStoreHandle, RelationshipAccessConstraintV1, RelationshipDisclosureCeilingV1,
-    RelationshipSourceClausesV1, RelationshipSourceControlAuthorityV1,
-    RelationshipSourceControlErrorKeyV1, RelationshipSourceControlIntentActionV1,
-    RelationshipSourceControlIntentV1, RelationshipSourceControlOutcomeV1,
-    RelationshipSourceExpectedStateV1, RelationshipSourceReadRequestV1,
-    RelationshipSourceReadSelectorV1, SubjectRegistry, SubjectRelationshipGraph,
-    SubjectRelationshipKind, SubjectSoulExpectedStateV1, SubjectSoulFoundingCharterSeedV1,
-    SubjectSoulLifecycleActionV1, SubjectSoulLifecycleAuthorityV1, SubjectSoulLifecycleErrorKey,
+    default_agent_subject_id, MemoryIdentity, MemoryRuntime, MemoryScope, MemoryStoreHandle,
+    RelationshipAccessConstraintV1, RelationshipDisclosureCeilingV1, RelationshipSourceClausesV1,
+    RelationshipSourceControlAuthorityV1, RelationshipSourceControlErrorKeyV1,
+    RelationshipSourceControlIntentActionV1, RelationshipSourceControlIntentV1,
+    RelationshipSourceControlOutcomeV1, RelationshipSourceExpectedStateV1,
+    RelationshipSourceReadRequestV1, RelationshipSourceReadSelectorV1, SubjectRegistry,
+    SubjectRelationshipGraph, SubjectRelationshipKind,
+};
+use bm_sdk::{
+    primary_human_subject_id, system_governor_subject_id, HumanSoulLifecycleConfirmationV1,
+    SubjectSoulExpectedStateV1, SubjectSoulFoundingCharterSeedV1, SubjectSoulLifecycleActionV1,
+    SubjectSoulLifecycleAuthorityV1, SubjectSoulLifecycleErrorKey,
     SubjectSoulLifecycleMutationRequestV1, SubjectSoulLifecycleStateV1,
     SubjectSoulMutationOutcomeV1, SubjectSoulProvisionIntentV1, SubjectSoulReadOutcomeV1,
     SubjectSoulReadRequestV1, SubjectSoulReadSelectorV1, SubjectSoulReadViewV1,
     SubjectSoulTerminalActionV1, VerifiedSubjectSoulReadViewV1,
 };
 use serde_json::json;
+#[cfg(feature = "sqlite-store")]
 use std::path::PathBuf;
+#[cfg(feature = "sqlite-store")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(feature = "sqlite-store")]
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(feature = "sqlite-store")]
 fn temp_root(backend: &str, scenario: &str) -> PathBuf {
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!(
@@ -39,14 +49,13 @@ fn temp_root(backend: &str, scenario: &str) -> PathBuf {
     root
 }
 
-fn orphan_subject_soul_value() -> serde_json::Value {
-    json!({
-        "memory_space_id": "space:test",
-        "subject_id": "subject:agent-a",
-        "soul_id": "soul-a",
-        "generation": 1,
-        "body": "orphan subject Soul material"
-    })
+#[cfg(feature = "sqlite-store")]
+fn subject_request(runtime: &bm_sdk::MemoryRuntime) -> SubjectSoulReadRequestV1 {
+    SubjectSoulReadRequestV1 {
+        target_subject_id: runtime.scoped_runtime().mounted_subject_id.clone(),
+        selector: SubjectSoulReadSelectorV1::Current,
+        view: SubjectSoulReadViewV1::OperatorSafe,
+    }
 }
 
 fn founding_intent(operation_id: &str) -> SubjectSoulProvisionIntentV1 {
@@ -75,6 +84,7 @@ fn founding_intent(operation_id: &str) -> SubjectSoulProvisionIntentV1 {
     }
 }
 
+#[cfg(feature = "sqlite-store")]
 fn relationship_runtime_for_scope(
     platform: &bm_sdk::nonproduction_replay_harness::StorePlatform,
     relationship_id: &str,
@@ -111,6 +121,7 @@ fn relationship_runtime_for_scope(
     runtime
 }
 
+#[cfg(feature = "sqlite-store")]
 fn relationship_clauses(extra_repair: Option<&str>) -> RelationshipSourceClausesV1 {
     let mut repair_commitments = vec!["repair before escalation".to_string()];
     if let Some(extra) = extra_repair {
@@ -129,6 +140,7 @@ fn relationship_clauses(extra_repair: Option<&str>) -> RelationshipSourceClauses
     }
 }
 
+#[cfg(feature = "sqlite-store")]
 fn create_relationship_root(
     runtime: &MemoryRuntime,
     relationship_id: &str,
@@ -156,6 +168,7 @@ fn create_relationship_root(
         .expect("create relationship source and Soul projection")
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_active_double_root_snapshot(
     platform: &bm_sdk::nonproduction_replay_harness::StorePlatform,
     relationship_revision: u64,
@@ -189,6 +202,7 @@ fn assert_active_double_root_snapshot(
     );
 }
 
+#[cfg(feature = "sqlite-store")]
 fn run_active_double_root_reopen_and_stale_zero_change(config: StoreBackendConfig) {
     let relationship_id = "relationship:store-double-root";
     {
@@ -334,6 +348,7 @@ fn exact_expected_state(view: &VerifiedSubjectSoulReadViewV1) -> SubjectSoulExpe
     }
 }
 
+#[cfg(feature = "sqlite-store")]
 fn exact_selector(view: &VerifiedSubjectSoulReadViewV1) -> SubjectSoulReadSelectorV1 {
     SubjectSoulReadSelectorV1::Exact {
         generation: view.generation,
@@ -345,6 +360,7 @@ fn exact_selector(view: &VerifiedSubjectSoulReadViewV1) -> SubjectSoulReadSelect
     }
 }
 
+#[cfg(feature = "sqlite-store")]
 fn founding_raw_addresses(
     platform: &bm_sdk::nonproduction_replay_harness::StorePlatform,
 ) -> Vec<(String, String)> {
@@ -354,6 +370,7 @@ fn founding_raw_addresses(
         .collect()
 }
 
+#[cfg(feature = "sqlite-store")]
 fn founding_raw_documents(
     platform: &bm_sdk::nonproduction_replay_harness::StorePlatform,
 ) -> Vec<(String, String, serde_json::Value)> {
@@ -372,6 +389,7 @@ fn founding_raw_documents(
         .collect()
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_addresses_absent(
     platform: &bm_sdk::nonproduction_replay_harness::StorePlatform,
     addresses: &[(String, String)],
@@ -389,6 +407,7 @@ fn assert_addresses_absent(
     }
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_reseed_replaced_or_removed_old_generation(
     platform: &bm_sdk::nonproduction_replay_harness::StorePlatform,
     old_documents: &[(String, String, serde_json::Value)],
@@ -561,6 +580,7 @@ fn assert_terminated_exact(
     assert_eq!(terminal.terminal_action, terminal_action);
 }
 
+#[cfg(feature = "sqlite-store")]
 fn destructive_authority(
     target_subject_id: &str,
     expected_generation: u64,
@@ -582,6 +602,7 @@ fn destructive_authority(
     }
 }
 
+#[cfg(feature = "sqlite-store")]
 fn run_archive_restore_reseed_delete_reopen(config: StoreBackendConfig) {
     {
         let platform = support::open_store(config.clone()).expect("open lifecycle store");
@@ -774,7 +795,7 @@ fn run_archive_restore_reseed_delete_reopen(config: StoreBackendConfig) {
 #[test]
 fn store_schema_identity_is_current() {
     assert_eq!(STORE_SCHEMA_ID, "beetle_memory_store_schema");
-    assert_eq!(STORE_SCHEMA_VERSION, 21);
+    assert_eq!(STORE_SCHEMA_VERSION, 23);
 }
 
 #[test]
@@ -915,86 +936,6 @@ fn subject_soul_budget_overflow_rejects_the_entire_owner_closure() {
     );
 }
 
-#[test]
-fn file_reopen_preserves_founding_head_material_envelopes_and_receipt() {
-    let root = temp_root("file", "founding-reopen");
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    {
-        let platform = support::open_store(config.clone()).expect("open file store");
-        let runtime = support::runtime_for_scope(&platform, "space:test", 100);
-        let report = runtime
-            .provision_subject_soul(founding_intent("store-file-founding"))
-            .expect("commit file founding Soul");
-        assert_eq!(report.outcome, SubjectSoulMutationOutcomeV1::Committed);
-        assert_current_founding(&runtime);
-    }
-    let reopened = support::open_store(config).expect("reopen file Store v10 closure");
-    let runtime = support::runtime_for_scope(&reopened, "space:test", 101);
-    assert_current_founding(&runtime);
-    std::fs::remove_dir_all(root).expect("remove file fixture");
-}
-
-#[test]
-fn file_reopen_preserves_reset_tombstone_and_no_terminated_raw_body() {
-    let root = temp_root("file", "reset-reopen");
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    let selector;
-    {
-        let platform = support::open_store(config.clone()).expect("open file store");
-        let runtime = support::runtime_for_scope(&platform, "space:test", 100);
-        runtime
-            .provision_subject_soul(founding_intent("store-file-reset-founding"))
-            .expect("commit file founding Soul");
-        selector = reset_founding_and_assert_raw_purge(&platform, &runtime, "store-file-reset");
-    }
-    let reopened = support::open_store(config).expect("reopen reset file closure");
-    let runtime = support::runtime_for_scope(&reopened, "space:test", 101);
-    let SubjectSoulReadSelectorV1::Exact {
-        generation,
-        revision,
-        ref material_digest,
-    } = selector
-    else {
-        unreachable!("reset helper returns exact selector")
-    };
-    assert_terminated_exact(
-        &runtime,
-        selector.clone(),
-        generation,
-        revision,
-        material_digest,
-        SubjectSoulTerminalActionV1::Reset,
-    );
-    let reopened_snapshot = reopened
-        .export_store_snapshot()
-        .expect("snapshot reopened reset closure");
-    assert!(reopened_snapshot.json_docs.iter().all(|document| !matches!(
-        document.namespace.as_str(),
-        "subject_soul_revision_materials" | "self_authored_core" | "core_revision_ledger"
-    )));
-    std::fs::remove_dir_all(root).expect("remove file fixture");
-}
-
-#[test]
-fn file_reopen_closes_archive_restore_reseed_and_terminal_delete_lifecycle() {
-    let root = temp_root("file", "full-lifecycle-reopen");
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    run_archive_restore_reseed_delete_reopen(config);
-    std::fs::remove_dir_all(root).expect("remove file fixture");
-}
-
-#[test]
-fn file_reopen_preserves_active_relationship_double_root_and_stale_zero_change() {
-    let root = temp_root("file", "active-double-root-reopen");
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    run_active_double_root_reopen_and_stale_zero_change(config);
-    std::fs::remove_dir_all(root).expect("remove file fixture");
-}
-
 #[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_reopen_preserves_founding_head_material_envelopes_and_receipt() {
@@ -1014,6 +955,47 @@ fn sqlite_reopen_preserves_founding_head_material_envelopes_and_receipt() {
     let runtime = support::runtime_for_scope(&reopened, "space:test", 101);
     assert_current_founding(&runtime);
     std::fs::remove_file(path).expect("remove sqlite fixture");
+}
+
+#[cfg(feature = "sqlite-store")]
+#[test]
+fn sqlite_large_store_verifies_exact_soul_authority_and_finds_a_missing_source() {
+    let path = temp_root("sqlite", "large-governed-authority");
+    let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile()).unwrap();
+    {
+        let platform = support::open_store(config.clone()).unwrap();
+        let runtime = support::runtime_for_scope(&platform, "space:test", 100);
+        runtime
+            .provision_subject_soul(founding_intent("large-sqlite-founding"))
+            .unwrap();
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4100)
+       INSERT INTO bm_kv(namespace,key,value_json) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),json_quote(hex(zeroblob(500))) FROM n",[]).unwrap();
+    let before = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+    assert!(
+        before.is_valid() && before.checked_json > 4100,
+        "{before:?}"
+    );
+    assert_eq!(db.execute("DELETE FROM bm_kv_rows WHERE rowid=(SELECT rowid FROM bm_kv WHERE namespace='subject_soul_scope_manifests' LIMIT 1)",[]).unwrap(),1);
+    drop(db);
+    let bytes = std::fs::read(&path).unwrap();
+    let result = bm_sdk::MemoryStoreHandle::repair_sqlite(&config).unwrap();
+    assert!(
+        !result.repaired
+            && result.verification.logical_complete
+            && result
+                .verification
+                .findings
+                .iter()
+                .any(|f| !f.derived_index && f.row_id.is_some()),
+        "{result:?}"
+    );
+    assert!(
+        std::fs::read(&path).unwrap() == bytes,
+        "maintenance changed the damaged protected root"
+    );
+    std::fs::remove_file(path).unwrap();
 }
 
 #[cfg(feature = "sqlite-store")]
@@ -1079,134 +1061,65 @@ fn sqlite_reopen_preserves_active_relationship_double_root_and_stale_zero_change
     std::fs::remove_file(path).expect("remove sqlite fixture");
 }
 
-#[test]
-fn file_reopen_rejects_orphan_subject_soul_address_before_open_mutation() {
-    let root = temp_root("file", "orphan-open");
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    drop(support::open_store(config.clone()).expect("initialize file store"));
-
-    let (engine, _, _) = support::open_file_engine(&config).expect("open raw file engine");
-    engine
-        .put_json_value(
-            "self_model",
-            "space:test/subject:agent-a/soul:soul-a/generation:1/self-model",
-            orphan_subject_soul_value(),
-        )
-        .expect("inject orphan through nonproduction raw engine");
-    drop(engine);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("orphan subject Soul address must fail file reopen"),
-        Err(error) => error,
-    };
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert!(!error.to_string().is_empty());
-    std::fs::remove_dir_all(root).expect("remove file fixture");
-}
-
-#[test]
-fn file_reopen_rejects_partial_subject_soul_roots_before_open_mutation() {
-    let root = temp_root("file", "partial-roots-open");
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    {
-        let platform = support::open_store(config.clone()).expect("open file store");
-        let runtime = support::runtime_for_scope(&platform, "space:test", 100);
-        runtime
-            .provision_subject_soul(founding_intent("store-file-partial-roots"))
-            .expect("commit founding Soul before corruption");
-    }
-
-    let (engine, _, _) = support::open_file_engine(&config).expect("open raw file engine");
-    let manifest_keys = engine
-        .list_json_keys("subject_soul_scope_manifests")
-        .expect("list manifest keys");
-    assert_eq!(manifest_keys.len(), 1);
-    assert!(
-        engine
-            .delete_json_value("subject_soul_scope_manifests", &manifest_keys[0])
-            .expect("delete manifest root"),
-        "fixture must remove the manifest half of the root pair"
-    );
-    drop(engine);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("partial Subject Soul root pair must fail file reopen"),
-        Err(error) => error,
-    };
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert!(!error.to_string().is_empty());
-    std::fs::remove_dir_all(root).expect("remove file fixture");
-}
-
-#[test]
-fn file_reopen_rejects_subject_soul_digest_corruption_before_open_mutation() {
-    let root = temp_root("file", "digest-corruption-open");
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    {
-        let platform = support::open_store(config.clone()).expect("open file store");
-        let runtime = support::runtime_for_scope(&platform, "space:test", 100);
-        runtime
-            .provision_subject_soul(founding_intent("store-file-digest-corruption"))
-            .expect("commit founding Soul before corruption");
-    }
-
-    let (engine, _, _) = support::open_file_engine(&config).expect("open raw file engine");
-    let manifest_keys = engine
-        .list_json_keys("subject_soul_scope_manifests")
-        .expect("list manifest keys");
-    assert_eq!(manifest_keys.len(), 1);
-    let mut manifest = engine
-        .get_json_value("subject_soul_scope_manifests", &manifest_keys[0])
-        .expect("read manifest root")
-        .expect("manifest root exists");
-    manifest["closure_digest"] = json!("0".repeat(64));
-    engine
-        .put_json_value("subject_soul_scope_manifests", &manifest_keys[0], manifest)
-        .expect("inject digest-corrupt manifest through raw engine");
-    drop(engine);
-
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("digest-corrupt Subject Soul closure must fail file reopen"),
-        Err(error) => error,
-    };
-    assert_eq!(error.stage(), "file_store_open_preflight");
-    assert!(!error.to_string().is_empty());
-    std::fs::remove_dir_all(root).expect("remove file fixture");
-}
-
 #[cfg(feature = "sqlite-store")]
 #[test]
-fn sqlite_reopen_rejects_orphan_subject_soul_address_before_open_mutation() {
+fn sqlite_read_and_maintenance_reject_orphan_subject_soul_address() {
     let root = temp_root("sqlite", "orphan-open");
     let config = StoreBackendConfig::sqlite(&root, support::native_persistent_profile())
         .expect("sqlite config");
-    drop(support::open_store(config.clone()).expect("initialize sqlite store"));
+    let (space, subject, soul) = {
+        let clean = support::open_store(config.clone()).unwrap();
+        let runtime = support::runtime_for_scope(&clean, "space:test", 100);
+        let SubjectSoulReadOutcomeV1::ImplicitUnseeded {
+            memory_space_id,
+            subject_id,
+            soul_id,
+            ..
+        } = runtime
+            .read_subject_soul(subject_request(&runtime))
+            .unwrap()
+        else {
+            panic!("fresh owner must be pristine")
+        };
+        (memory_space_id, subject_id, soul_id)
+    };
 
     let (engine, _) = support::open_sqlite_engine(&config).expect("open raw sqlite engine");
     engine
         .put_json_value(
             "self_model",
             "space:test/subject:agent-a/soul:soul-a/generation:1/self-model",
-            orphan_subject_soul_value(),
+            json!({"memory_space_id":space,"subject_id":subject,"soul_id":soul,"generation":1,"body":"orphan Subject Soul material"}),
         )
         .expect("inject orphan through nonproduction raw engine");
     drop(engine);
 
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("orphan subject Soul address must fail sqlite reopen"),
-        Err(error) => error,
-    };
-    assert_eq!(error.stage(), "sqlite_store_open_preflight");
-    assert!(!error.to_string().is_empty());
+    let before = std::fs::read(&root).unwrap();
+    let platform =
+        support::open_store(config.clone()).expect("clean native roots remain mountable");
+    let runtime = support::runtime_for_scope(&platform, "space:test", 100);
+    let error = runtime
+        .read_subject_soul(subject_request(&runtime))
+        .expect_err("affected Soul owner must fail closed");
+    assert_eq!(
+        error.key,
+        bm_core::memory::SubjectSoulLifecycleErrorKey::RepairRequired,
+        "{error:?}"
+    );
+    let maintenance = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+    assert!(!maintenance.is_valid(), "{maintenance:?}");
+    assert!(
+        std::fs::read(&root).unwrap() == before,
+        "maintenance and Runtime open must preserve the database"
+    );
+    drop(runtime);
+    drop(platform);
     std::fs::remove_file(root).expect("remove sqlite fixture");
 }
 
 #[cfg(feature = "sqlite-store")]
 #[test]
-fn sqlite_reopen_rejects_partial_subject_soul_roots_before_open_mutation() {
+fn sqlite_read_and_maintenance_reject_partial_subject_soul_roots() {
     let path = temp_root("sqlite", "partial-roots-open");
     let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile())
         .expect("sqlite config");
@@ -1231,18 +1144,32 @@ fn sqlite_reopen_rejects_partial_subject_soul_roots_before_open_mutation() {
     );
     drop(engine);
 
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("partial Subject Soul root pair must fail sqlite reopen"),
-        Err(error) => error,
-    };
-    assert_eq!(error.stage(), "sqlite_store_open_preflight");
-    assert!(!error.to_string().is_empty());
+    let before = std::fs::read(&path).unwrap();
+    let platform =
+        support::open_store(config.clone()).expect("clean native roots remain mountable");
+    let runtime = support::runtime_for_scope(&platform, "space:test", 100);
+    let error = runtime
+        .read_subject_soul(subject_request(&runtime))
+        .expect_err("affected Soul owner must fail closed");
+    assert_eq!(
+        error.key,
+        bm_core::memory::SubjectSoulLifecycleErrorKey::RepairRequired,
+        "{error:?}"
+    );
+    let maintenance = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+    assert!(!maintenance.is_valid(), "{maintenance:?}");
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "maintenance and Runtime open must preserve the database"
+    );
+    drop(runtime);
+    drop(platform);
     std::fs::remove_file(path).expect("remove sqlite fixture");
 }
 
 #[cfg(feature = "sqlite-store")]
 #[test]
-fn sqlite_reopen_rejects_subject_soul_digest_corruption_before_open_mutation() {
+fn sqlite_read_and_maintenance_reject_subject_soul_digest_corruption() {
     let path = temp_root("sqlite", "digest-corruption-open");
     let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile())
         .expect("sqlite config");
@@ -1269,11 +1196,25 @@ fn sqlite_reopen_rejects_subject_soul_digest_corruption_before_open_mutation() {
         .expect("inject digest-corrupt manifest through raw engine");
     drop(engine);
 
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("digest-corrupt Subject Soul closure must fail sqlite reopen"),
-        Err(error) => error,
-    };
-    assert_eq!(error.stage(), "sqlite_store_open_preflight");
-    assert!(!error.to_string().is_empty());
+    let before = std::fs::read(&path).unwrap();
+    let platform =
+        support::open_store(config.clone()).expect("clean native roots remain mountable");
+    let runtime = support::runtime_for_scope(&platform, "space:test", 100);
+    let error = runtime
+        .read_subject_soul(subject_request(&runtime))
+        .expect_err("affected Soul owner must fail closed");
+    assert_eq!(
+        error.key,
+        bm_core::memory::SubjectSoulLifecycleErrorKey::RepairRequired,
+        "{error:?}"
+    );
+    let maintenance = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+    assert!(!maintenance.is_valid(), "{maintenance:?}");
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "maintenance and Runtime open must preserve the database"
+    );
+    drop(runtime);
+    drop(platform);
     std::fs::remove_file(path).expect("remove sqlite fixture");
 }

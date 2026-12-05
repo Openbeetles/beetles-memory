@@ -1,6 +1,14 @@
 #![allow(unused_imports)]
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
+mod scope_roots;
+pub(crate) use self::scope_roots::scoped_projection_root_addresses;
+mod transcript_query;
+pub(super) use self::transcript_query::scoped_transcript_query_dependency_addresses;
+
 #[cfg(feature = "nonproduction-replay-harness")]
 pub(crate) fn validate_restore_post_image_blob_bytes(
     capacity: StoreCapacityBudget,
@@ -27,9 +35,8 @@ pub(crate) fn validate_restore_post_image_blob_bytes(
 pub(super) fn materialize_conditional_mutations(
     request: &StoreTransactionRequest,
     current: &BackendTransactionState,
-) -> Result<StoreTransactionRequest> {
-    let mut effective = request.clone();
-    effective.mutations.clear();
+) -> Result<Vec<StoreEngineMutation>> {
+    let mut effective = Vec::with_capacity(request.mutations.len());
     for mutation in &request.mutations {
         match mutation {
             StoreEngineMutation::DeleteJsonIfPresent {
@@ -40,11 +47,11 @@ pub(super) fn materialize_conditional_mutations(
                 let Some(before_image) = current.json.get(&(namespace.clone(), key.clone())) else {
                     continue;
                 };
-                effective.mutations.push(StoreEngineMutation::DeleteJson {
+                effective.push(StoreEngineMutation::DeleteJson {
                     namespace: namespace.clone(),
                     key: key.clone(),
                 });
-                effective.mutations.push(StoreEngineMutation::AppendEvent {
+                effective.push(StoreEngineMutation::AppendEvent {
                     event: Box::new(event_template.materialize_json(before_image)?),
                 });
             }
@@ -57,15 +64,15 @@ pub(super) fn materialize_conditional_mutations(
                 else {
                     continue;
                 };
-                effective.mutations.push(StoreEngineMutation::DeleteBlob {
+                effective.push(StoreEngineMutation::DeleteBlob {
                     namespace: namespace.clone(),
                     key: key.clone(),
                 });
-                effective.mutations.push(StoreEngineMutation::AppendEvent {
+                effective.push(StoreEngineMutation::AppendEvent {
                     event: Box::new(event_template.materialize_blob(before_image)),
                 });
             }
-            _ => effective.mutations.push(mutation.clone()),
+            _ => effective.push(mutation.clone()),
         }
     }
     Ok(effective)
@@ -98,6 +105,8 @@ pub(super) fn backend_budget_report(
     let capacity = admission.operation_capacity();
     StoreMutationBudgetReport {
         admission_report_id: admission.report_id().to_string(),
+        sqlite: None,
+        in_memory: None,
         required_events: next_event_count.saturating_sub(current.event_count),
         remaining_events: capacity
             .event_log_max_items
@@ -414,53 +423,27 @@ pub(crate) fn json_document_matches_scoped_projection(
                     ) == key
             })
         }
-        TRANSCRIPT_CATALOG_PAGE_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value::<TranscriptCatalogPageV1>(value.clone())
-                .is_ok_and(|page| {
-                    page.validate().is_ok()
-                        && page.memory_space_id == scope.memory_space_id
-                        && page.mounted_subject_id == mounted_subject_id
-                        && catalog_page_key(
-                            &page.memory_space_id,
-                            &page.mounted_subject_id,
-                            page.channel_id.as_deref(),
-                            page.page_id,
-                        ) == key
-                })
+        TRANSCRIPT_CATALOG_HEAD_NAMESPACE => {
+            serde_json::from_value::<bm_core::memory::ConversationCatalogHead>(value.clone())
+                .is_ok_and(|head| head.validate().is_ok()
+                    && head.key.memory_space_id == scope.memory_space_id && head.mounted_subject_id == mounted_subject_id
+                    && catalog_head_key(&head.key, mounted_subject_id) == key)
         }
-        TRANSCRIPT_CATALOG_ROOT_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value::<TranscriptCatalogRootV1>(value.clone())
+        TRANSCRIPT_CATALOG_STATE_NAMESPACE => {
+            bm_core::compact_runtime::json::from_value::<TranscriptCatalogState>(value.clone())
                 .is_ok_and(|root| {
                     root.memory_space_id == scope.memory_space_id
                         && root.mounted_subject_id == mounted_subject_id
-                        && catalog_root_key(
+                        && catalog_state_key(
                             &root.memory_space_id,
                             &root.mounted_subject_id,
                             root.channel_id.as_deref(),
                         ) == key
                 })
         }
-        TRANSCRIPT_TIME_POSTING_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value::<TranscriptTimePostingPageV1>(value.clone())
-                .is_ok_and(|page| {
-                    page.key.memory_space_id == scope.memory_space_id
-                        && page.mounted_subject_id == mounted_subject_id
-                        && time_posting_key(
-                            &page.key,
-                            &page.mounted_subject_id,
-                            page.utc_day,
-                            page.page_id,
-                        ) == key
-                })
-        }
-        TRANSCRIPT_TIME_ROOT_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value::<TranscriptTimePostingRootV1>(value.clone())
-                .is_ok_and(|root| {
-                    root.validate().is_ok()
-                        && root.key.memory_space_id == scope.memory_space_id
-                        && root.mounted_subject_id == mounted_subject_id
-                        && time_root_key(&root.key, &root.mounted_subject_id, root.utc_day) == key
-                })
+        crate::store_internal::message_index::NAMESPACE => {
+            serde_json::from_value::<crate::store_internal::message_index::MessageIndexRow>(value.clone()).is_ok_and(|row|
+                row.locator.key.memory_space_id==scope.memory_space_id && row.locator.mounted_subject_id==mounted_subject_id && row.validate(key).is_ok())
         }
         TRANSCRIPT_QUERY_KEYRING_NAMESPACE => {
             bm_core::compact_runtime::json::from_value::<TranscriptQueryKeyringV1>(value.clone())
@@ -471,7 +454,7 @@ pub(crate) fn json_document_matches_scoped_projection(
                         && keyring_key(&keyring.memory_space_id) == key
                 })
         }
-        ARCHIVE_RECALL_MANIFEST_NAMESPACE
+        ARCHIVE_RECALL_ADDRESS_NAMESPACE
         | CONVERSATION_RECALL_MANIFEST_NAMESPACE
         | CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE
         | CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE => {
@@ -547,63 +530,6 @@ pub(crate) fn event_matches_scoped_projection(
 /// from the current text. A replacement may claim such an already-known address
 /// only through its canonical search owner and exact same-scope root.
 #[cfg_attr(feature = "target-esp", allow(dead_code))]
-pub(crate) fn existing_scoped_search_owner_is_replaceable(
-    namespace: &str,
-    key: &str,
-    value: &Value,
-    scope: &crate::StoreScopedProjectionScope,
-    mut read_json: impl FnMut(&str, &str) -> Result<Option<Value>>,
-) -> Result<bool> {
-    if !matches!(
-        namespace,
-        TRANSCRIPT_SEARCH_ROOT_NAMESPACE | TRANSCRIPT_SEARCH_POSTING_NAMESPACE
-    ) || !json_document_matches_scoped_projection(namespace, key, value, scope)
-    {
-        return Ok(false);
-    }
-    if namespace == TRANSCRIPT_SEARCH_ROOT_NAMESPACE {
-        let root: TranscriptSearchPostingRootV1 =
-            bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| {
-                Error::config("store_scoped_projection", "invalid existing search root")
-            })?;
-        root.validate()?;
-        return Ok(true);
-    }
-    let page: TranscriptSearchPostingPageV1 =
-        bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| {
-            Error::config("store_scoped_projection", "invalid existing search posting")
-        })?;
-    let root_key = search_root_key(
-        &page.memory_space_id,
-        &page.mounted_subject_id,
-        &page.term_digest,
-    );
-    let root_value = read_json(TRANSCRIPT_SEARCH_ROOT_NAMESPACE, &root_key)?.ok_or_else(|| {
-        Error::config(
-            "store_scoped_projection",
-            "existing search posting has no exact root",
-        )
-    })?;
-    if !json_document_matches_scoped_projection(
-        TRANSCRIPT_SEARCH_ROOT_NAMESPACE,
-        &root_key,
-        &root_value,
-        scope,
-    ) {
-        return Ok(false);
-    }
-    let root: TranscriptSearchPostingRootV1 =
-        bm_core::compact_runtime::json::from_value(root_value).map_err(|_| {
-            Error::config("store_scoped_projection", "invalid existing search root")
-        })?;
-    root.validate()?;
-    page.validate_for_root(&root)?;
-    for entry in &page.locators {
-        entry.locator.validate()?;
-    }
-    Ok(true)
-}
-
 pub(crate) fn read_scoped_projection_from_parts(
     request: &crate::StoreScopedProjectionRequest,
     capacity: StoreCapacityBudget,
@@ -612,17 +538,35 @@ pub(crate) fn read_scoped_projection_from_parts(
 ) -> Result<crate::StoreScopedProjection> {
     let scoped_addresses =
         scoped_projection_json_addresses(&request.json_namespaces, json, &request.scope, capacity)?;
+    scoped_projection_from_addresses(
+        &request.scope,
+        request.include_events,
+        capacity,
+        json,
+        events,
+        scoped_addresses,
+    )
+}
+
+pub(crate) fn scoped_projection_from_addresses(
+    scope: &crate::StoreScopedProjectionScope,
+    include_events: bool,
+    capacity: StoreCapacityBudget,
+    json: &BTreeMap<(String, String), Value>,
+    events: &[MemoryStoreEvent],
+    scoped_addresses: BTreeSet<(String, String)>,
+) -> Result<crate::StoreScopedProjection> {
     let scoped_json = scoped_addresses
         .into_iter()
         .filter_map(|address| json.get(&address).cloned().map(|value| (address, value)))
         .collect_btree_map();
-    validate_scoped_recall_manifest_documents(&scoped_json, &BTreeMap::new(), &request.scope)?;
-    validate_scoped_control_plane_documents(&scoped_json, &request.scope, capacity.kv_max_entries)?;
+    validate_scoped_recall_manifest_documents(&scoped_json, &BTreeMap::new(), scope)?;
+    validate_scoped_control_plane_documents(&scoped_json, scope, capacity.kv_max_entries)?;
     let mut scoped_events = Vec::new();
-    if request.include_events {
+    if include_events {
         for event in events
             .iter()
-            .filter(|event| event_matches_scoped_projection(event, &request.scope))
+            .filter(|event| event_matches_scoped_projection(event, scope))
         {
             if scoped_events.len() == capacity.event_log_max_items {
                 return Err(Error::config(
@@ -657,7 +601,7 @@ pub(crate) fn read_scoped_projection_from_parts(
         ));
     }
     Ok(crate::StoreScopedProjection {
-        scope: request.scope.clone(),
+        scope: scope.clone(),
         receipt: scoped_projection_receipt(&json_docs, &scoped_events)?,
         json_docs,
         events: scoped_events,
@@ -671,6 +615,27 @@ pub(crate) fn scoped_projection_json_addresses(
     scope: &crate::StoreScopedProjectionScope,
     capacity: StoreCapacityBudget,
 ) -> Result<BTreeSet<(String, String)>> {
+    scoped_projection_json_addresses_with_admission(
+        json_namespaces,
+        json,
+        scope,
+        capacity,
+        |_, _, _| Ok(()),
+    )
+}
+
+pub(crate) enum ScopedRowUse {
+    Inspect,
+    Retain,
+}
+
+pub(crate) fn scoped_projection_json_addresses_with_admission(
+    json_namespaces: &[String],
+    json: &BTreeMap<(String, String), Value>,
+    scope: &crate::StoreScopedProjectionScope,
+    capacity: StoreCapacityBudget,
+    mut admit: impl FnMut(&(String, String), &Value, ScopedRowUse) -> Result<()>,
+) -> Result<BTreeSet<(String, String)>> {
     scoped_projection_root_addresses(json_namespaces, scope)?;
     let namespaces = json_namespaces
         .iter()
@@ -678,21 +643,32 @@ pub(crate) fn scoped_projection_json_addresses(
         .collect_btree_set();
     let mut scoped = BTreeMap::new();
     let mut scoped_bytes = 0_usize;
-    for (address, value) in json.iter().filter(|((namespace, key), value)| {
-        namespaces.contains(namespace.as_str())
-            && json_document_matches_scoped_projection(namespace, key, value, scope)
-    }) {
+    for (address, value) in json
+        .iter()
+        .filter(|((namespace, _), _)| namespaces.contains(namespace.as_str()))
+    {
+        admit(address, value, ScopedRowUse::Inspect)?;
+        if !json_document_matches_scoped_projection(&address.0, &address.1, value, scope) {
+            continue;
+        }
+        admit(address, value, ScopedRowUse::Retain)?;
         admit_scoped_projection_value(&mut scoped_bytes, scoped.len(), value, capacity)?;
         scoped.insert(address.clone(), value.clone());
     }
     loop {
-        let dependencies = scoped_projection_dependency_addresses(&scoped, json_namespaces, scope)?;
+        let dependencies = scoped_projection_dependency_addresses(
+            &scoped,
+            json_namespaces,
+            scope,
+            capacity.kv_max_entries,
+        )?;
         let mut changed = false;
         for address in dependencies {
             if scoped.contains_key(&address) {
                 continue;
             }
             if let Some(value) = json.get(&address) {
+                admit(&address, value, ScopedRowUse::Retain)?;
                 admit_scoped_projection_value(&mut scoped_bytes, scoped.len(), value, capacity)?;
                 scoped.insert(address, value.clone());
                 changed = true;
@@ -733,6 +709,7 @@ pub(crate) fn scoped_projection_dependency_addresses(
     scoped_json: &BTreeMap<(String, String), Value>,
     json_namespaces: &[String],
     scope: &crate::StoreScopedProjectionScope,
+    max_entries: usize,
 ) -> Result<Vec<(String, String)>> {
     let namespaces = json_namespaces
         .iter()
@@ -764,223 +741,13 @@ pub(crate) fn scoped_projection_dependency_addresses(
         scoped_json,
         &namespaces,
         scope,
+        max_entries,
     )?);
     addresses.extend(procedural_tx_gate::scoped_procedural_dependency_addresses(
         scoped_json,
         &namespaces,
         scope,
     )?);
-    Ok(addresses.into_iter().collect())
-}
-
-pub(super) fn scoped_transcript_query_dependency_addresses(
-    scoped_json: &BTreeMap<(String, String), Value>,
-    namespaces: &BTreeSet<&str>,
-    scope: &crate::StoreScopedProjectionScope,
-) -> Result<Vec<(String, String)>> {
-    let Some(mounted_subject_id) = scope.mounted_subject_id() else {
-        return Ok(Vec::new());
-    };
-    let mut addresses = BTreeSet::new();
-    for ((namespace, _), value) in scoped_json {
-        match namespace.as_str() {
-            TRANSCRIPT_CATALOG_ROOT_NAMESPACE => {
-                let root = bm_core::compact_runtime::json::from_value::<TranscriptCatalogRootV1>(
-                    value.clone(),
-                )
-                .map_err(|error| {
-                    Error::config("store_scoped_projection", format!("catalog root: {error}"))
-                })?;
-                if root.memory_space_id != scope.memory_space_id
-                    || root.mounted_subject_id != mounted_subject_id
-                {
-                    return Err(Error::config(
-                        "store_scoped_projection",
-                        "transcript catalog root is outside projection scope",
-                    ));
-                }
-                if namespaces.contains(TRANSCRIPT_CATALOG_PAGE_NAMESPACE) {
-                    addresses.extend((0..root.page_count).map(|page_id| {
-                        (
-                            TRANSCRIPT_CATALOG_PAGE_NAMESPACE.to_string(),
-                            catalog_page_key(
-                                &root.memory_space_id,
-                                &root.mounted_subject_id,
-                                root.channel_id.as_deref(),
-                                page_id,
-                            ),
-                        )
-                    }));
-                }
-            }
-            TRANSCRIPT_CATALOG_PAGE_NAMESPACE => {
-                let page = bm_core::compact_runtime::json::from_value::<TranscriptCatalogPageV1>(
-                    value.clone(),
-                )
-                .map_err(|error| {
-                    Error::config("store_scoped_projection", format!("catalog page: {error}"))
-                })?;
-                page.validate()?;
-                for head in page.heads {
-                    if namespaces.contains(TRANSCRIPT_CATALOG_ROOT_NAMESPACE) {
-                        addresses.insert((
-                            TRANSCRIPT_CATALOG_ROOT_NAMESPACE.to_string(),
-                            catalog_root_key(
-                                &head.key.memory_space_id,
-                                &head.mounted_subject_id,
-                                Some(&head.key.channel_id),
-                            ),
-                        ));
-                    }
-                    if namespaces.contains(CONVERSATION_RECALL_MANIFEST_NAMESPACE) {
-                        addresses.insert((
-                            CONVERSATION_RECALL_MANIFEST_NAMESPACE.to_string(),
-                            ConversationRecallManifest::build(
-                                1,
-                                &head.key.memory_space_id,
-                                &head.mounted_subject_id,
-                                &head.key.channel_id,
-                                &head.key.conversation_id,
-                                0,
-                                0,
-                            )?
-                            .physical_key,
-                        ));
-                    }
-                }
-            }
-            CONVERSATION_RECALL_MANIFEST_NAMESPACE => {
-                let manifest = bm_core::compact_runtime::json::from_value::<
-                    ConversationRecallManifest,
-                >(value.clone())
-                .map_err(|error| {
-                    Error::config(
-                        "store_scoped_projection",
-                        format!("conversation head: {error}"),
-                    )
-                })?;
-                if namespaces.contains(CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE) {
-                    for page_id in 0..manifest.page_count {
-                        addresses.insert((
-                            CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE.to_string(),
-                            ConversationTranscriptPageIndex::build(
-                                1,
-                                &manifest.memory_space_id,
-                                &manifest.mounted_subject_id,
-                                &manifest.channel_id,
-                                &manifest.conversation_id,
-                                &format!("{page_id:020}"),
-                                std::iter::empty(),
-                            )?
-                            .physical_key,
-                        ));
-                    }
-                }
-            }
-            "conversation_transcript" => {
-                let record = bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(
-                    value.clone(),
-                )
-                .map_err(|error| {
-                    Error::config("store_scoped_projection", format!("transcript: {error}"))
-                })?;
-                if namespaces.contains(CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE) {
-                    addresses.insert((
-                        CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE.to_string(),
-                        ConversationTranscriptAuxManifest::build(
-                            1,
-                            &record.key.memory_space_id,
-                            &record.subject,
-                            &record.key.channel_id,
-                            &record.key.conversation_id,
-                            &record.turn_id,
-                            std::iter::empty(),
-                        )?
-                        .physical_key,
-                    ));
-                }
-                for (locator, content, _) in message_locators(&record) {
-                    if namespaces.contains(TRANSCRIPT_SEARCH_MESSAGE_MANIFEST_NAMESPACE) {
-                        addresses.insert((
-                            TRANSCRIPT_SEARCH_MESSAGE_MANIFEST_NAMESPACE.to_string(),
-                            search_message_manifest_key(&locator),
-                        ));
-                    }
-                    if namespaces.contains(TRANSCRIPT_TIME_ROOT_NAMESPACE) {
-                        addresses.insert((
-                            TRANSCRIPT_TIME_ROOT_NAMESPACE.to_string(),
-                            time_root_key(
-                                &record.key,
-                                &record.subject,
-                                locator.observed_at / 86_400,
-                            ),
-                        ));
-                    }
-                    if record.is_searchable_for_presentation()
-                        && namespaces.contains(TRANSCRIPT_SEARCH_ROOT_NAMESPACE)
-                    {
-                        for term in TranscriptSearchNormalizerV1::index_terms(
-                            content,
-                            MAX_TRANSCRIPT_INDEX_TERMS_PER_MESSAGE,
-                        )? {
-                            addresses.insert((
-                                TRANSCRIPT_SEARCH_ROOT_NAMESPACE.to_string(),
-                                search_root_key(
-                                    &record.key.memory_space_id,
-                                    &record.subject,
-                                    &term_digest(&term),
-                                ),
-                            ));
-                        }
-                    }
-                }
-            }
-            TRANSCRIPT_TIME_ROOT_NAMESPACE => {
-                let root =
-                    bm_core::compact_runtime::json::from_value::<TranscriptTimePostingRootV1>(
-                        value.clone(),
-                    )
-                    .map_err(|error| {
-                        Error::config("store_scoped_projection", format!("time root: {error}"))
-                    })?;
-                if namespaces.contains(TRANSCRIPT_TIME_POSTING_NAMESPACE) {
-                    addresses.extend((0..root.page_count).map(|page_id| {
-                        (
-                            TRANSCRIPT_TIME_POSTING_NAMESPACE.to_string(),
-                            time_posting_key(
-                                &root.key,
-                                &root.mounted_subject_id,
-                                root.utc_day,
-                                page_id,
-                            ),
-                        )
-                    }));
-                }
-            }
-            TRANSCRIPT_SEARCH_ROOT_NAMESPACE => {
-                let root = bm_core::compact_runtime::json::from_value::<
-                    TranscriptSearchPostingRootV1,
-                >(value.clone())
-                .map_err(|error| {
-                    Error::config("store_scoped_projection", format!("search root: {error}"))
-                })?;
-                if namespaces.contains(TRANSCRIPT_SEARCH_POSTING_NAMESPACE) {
-                    addresses.extend((0..root.page_count).map(|page_id| {
-                        (
-                            TRANSCRIPT_SEARCH_POSTING_NAMESPACE.to_string(),
-                            search_posting_key(
-                                &root.memory_space_id,
-                                &root.mounted_subject_id,
-                                &root.term_digest,
-                                page_id,
-                            ),
-                        )
-                    }));
-                }
-            }
-            _ => {}
-        }
-    }
     Ok(addresses.into_iter().collect())
 }
 
@@ -1159,9 +926,9 @@ pub(super) fn decode_typed_recall_manifest_scope(
                 manifest.entries,
             ))
         }
-        ARCHIVE_RECALL_MANIFEST_NAMESPACE => {
+        ARCHIVE_RECALL_ADDRESS_NAMESPACE => {
             let manifest = crate::store_internal::recall_index::decode_typed_recall_index::<
-                ArchiveRecallManifest,
+                ArchiveRecallAddress,
             >(manifest_key, manifest_value.clone())?;
             Ok((
                 manifest.memory_space_id,
@@ -1205,16 +972,9 @@ pub(super) fn validate_recall_owner_namespace(
             entry.namespace.as_str(),
             "conversation_transcript_attr" | "conversation_transcript_derived_ref"
         ),
-        ARCHIVE_RECALL_MANIFEST_NAMESPACE => matches!(
-            entry.namespace.as_str(),
-            "session"
-                | "session_summary"
-                | "active_work"
-                | "turn_ledger"
-                | "conversation_transcript_alias"
-                | "daily"
-                | "memory"
-        ),
+        ARCHIVE_RECALL_ADDRESS_NAMESPACE => {
+            ArchiveRecallAddress::OWNER_NAMESPACES.contains(&entry.namespace.as_str())
+        }
         CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE => entry.namespace == "continuity_capsule",
         ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE => entry.namespace == "task_run",
         TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE => entry.namespace == "task_learning",
@@ -1279,151 +1039,6 @@ pub(super) fn validate_canonical_recall_json_owner(
         }
     }
     Ok(())
-}
-
-pub(crate) fn scoped_projection_root_addresses(
-    json_namespaces: &[String],
-    scope: &crate::StoreScopedProjectionScope,
-) -> Result<Vec<(String, String)>> {
-    let namespaces = json_namespaces
-        .iter()
-        .map(String::as_str)
-        .collect_btree_set();
-    let mut addresses = BTreeSet::new();
-    let runtime_skill_selected = namespaces.contains(RUNTIME_SKILL_RECORD_NAMESPACE)
-        || namespaces.contains(RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE);
-    if runtime_skill_selected {
-        if !namespaces.contains(RUNTIME_SKILL_RECORD_NAMESPACE)
-            || !namespaces.contains(RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE)
-        {
-            return Err(Error::config(
-                "store_scoped_projection",
-                "runtime-skill projection requires its scope manifest and owner-record namespaces",
-            ));
-        }
-        addresses.insert((
-            RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE.to_string(),
-            runtime_skill_scope_manifest_key(
-                &scope.memory_space_id,
-                &scope.runtime_skill_owning_scope(),
-            )?,
-        ));
-    }
-    let Some(mounted_subject_id) = scope.mounted_subject_id() else {
-        return Ok(addresses.into_iter().collect());
-    };
-    let experience_namespaces = [
-        AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
-        AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
-        AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
-    ];
-    if experience_namespaces
-        .iter()
-        .any(|namespace| namespaces.contains(namespace))
-    {
-        if !experience_namespaces
-            .iter()
-            .all(|namespace| namespaces.contains(namespace))
-        {
-            return Err(Error::config(
-                "store_scoped_projection",
-                "Agent Tool projection requires material, head, and scope namespaces",
-            ));
-        }
-        addresses.insert((
-            AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE.into(),
-            agent_tool_experience_scope_manifest_key(
-                &scope.memory_space_id,
-                &AgentToolExperienceOwningScopeV1::Subject {
-                    mounted_subject_id: mounted_subject_id.to_string(),
-                },
-            )?,
-        ));
-    }
-    let long_term_owner_id = scope.memory_space_id.as_str();
-    let long_term_selected = namespaces.contains(LONG_TERM_VERSION_MATERIAL_NAMESPACE)
-        || namespaces.contains(LONG_TERM_HEAD_MANIFEST_NAMESPACE)
-        || namespaces.contains(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE);
-    if long_term_selected {
-        if !namespaces.contains(LONG_TERM_VERSION_MATERIAL_NAMESPACE)
-            || !namespaces.contains(LONG_TERM_HEAD_MANIFEST_NAMESPACE)
-            || !namespaces.contains(LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE)
-        {
-            return Err(Error::config(
-                "store_scoped_projection",
-                "long-term projection requires scope-manifest, head-manifest, and material namespaces",
-            ));
-        }
-        addresses.insert((
-            LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE.to_string(),
-            long_term_version_scope_manifest_key(&scope.memory_space_id, long_term_owner_id)?,
-        ));
-    }
-    if namespaces.contains("archive_recall_manifests") {
-        let manifest = ArchiveRecallManifest::build(
-            1,
-            &scope.memory_space_id,
-            mounted_subject_id,
-            std::iter::empty(),
-        )?;
-        addresses.insert((
-            ArchiveRecallManifest::NAMESPACE.to_string(),
-            manifest.physical_key,
-        ));
-    }
-    if namespaces.contains(MEMORY_FACET_POSTING_NAMESPACE) {
-        for facet_scope_id in [long_term_owner_id, mounted_subject_id] {
-            addresses.insert((
-                MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-                memory_facet_manifest_key(&scope.memory_space_id, facet_scope_id)
-                    .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?,
-            ));
-        }
-    }
-    if namespaces.contains("memory_graph_manifests") {
-        addresses.insert((
-            "memory_graph_manifests".to_string(),
-            memory_graph_scope_manifest_key(&scope.memory_space_id, mounted_subject_id),
-        ));
-    }
-    if namespaces.contains(GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE) {
-        addresses.insert((
-            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
-            governed_evidence_source_claim_manifest_key(
-                &scope.memory_space_id,
-                mounted_subject_id,
-            )?,
-        ));
-    }
-    if namespaces.contains(CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE) {
-        addresses.insert((
-            CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE.to_string(),
-            control_plane_scope_manifest_key(&scope.memory_space_id, long_term_owner_id)?,
-        ));
-    }
-    let transcript_query_selected = [
-        TRANSCRIPT_CATALOG_PAGE_NAMESPACE,
-        TRANSCRIPT_CATALOG_ROOT_NAMESPACE,
-        TRANSCRIPT_TIME_POSTING_NAMESPACE,
-        TRANSCRIPT_TIME_ROOT_NAMESPACE,
-        TRANSCRIPT_SEARCH_POSTING_NAMESPACE,
-        TRANSCRIPT_SEARCH_ROOT_NAMESPACE,
-        TRANSCRIPT_SEARCH_MESSAGE_MANIFEST_NAMESPACE,
-        TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
-    ]
-    .into_iter()
-    .any(|namespace| namespaces.contains(namespace));
-    if transcript_query_selected {
-        addresses.insert((
-            TRANSCRIPT_CATALOG_ROOT_NAMESPACE.to_string(),
-            catalog_root_key(&scope.memory_space_id, mounted_subject_id, None),
-        ));
-        addresses.insert((
-            TRANSCRIPT_QUERY_KEYRING_NAMESPACE.to_string(),
-            keyring_key(&scope.memory_space_id),
-        ));
-    }
-    Ok(addresses.into_iter().collect())
 }
 
 pub(super) fn scoped_relationship_dependency_addresses(
@@ -1559,6 +1174,24 @@ pub(super) fn scoped_manifest_dependency_addresses(
                         "store_scoped_projection",
                         "long-term head manifest differs from the exact projection scope",
                     ));
+                }
+                // A posting manifest lists publicly projectable owner versions. The complete
+                // factual source still includes the facet of an active private owner.
+                if head.terminal_transition_ref.is_none()
+                    && namespaces.contains(bm_core::memory::MEMORY_FACET_INDEX_NAMESPACE)
+                {
+                    let facet = bm_core::memory::scoped_memory_facet_owner_storage_key(
+                        &head.memory_space_id,
+                        &head.factual_owner_id,
+                        &head.owner_ref,
+                    )
+                    .map_err(|error| {
+                        Error::config(
+                            "store_scoped_projection",
+                            format!("facet owner key: {error:?}"),
+                        )
+                    })?;
+                    addresses.insert((bm_core::memory::MEMORY_FACET_INDEX_NAMESPACE.into(), facet));
                 }
                 if namespaces.contains(LONG_TERM_VERSION_MATERIAL_NAMESPACE) {
                     for retained in head.retained_revision_digests {
@@ -1708,7 +1341,7 @@ pub(super) fn scoped_typed_recall_index_addresses(
             CONVERSATION_RECALL_MANIFEST_NAMESPACE
                 | CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE
                 | CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE
-                | ARCHIVE_RECALL_MANIFEST_NAMESPACE
+                | ARCHIVE_RECALL_ADDRESS_NAMESPACE
                 | CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE
                 | ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE
                 | TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE
@@ -1745,7 +1378,7 @@ pub(crate) fn validate_scoped_recall_manifest_documents(
             CONVERSATION_RECALL_MANIFEST_NAMESPACE
                 | CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE
                 | CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE
-                | ARCHIVE_RECALL_MANIFEST_NAMESPACE
+                | ARCHIVE_RECALL_ADDRESS_NAMESPACE
                 | CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE
                 | ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE
                 | TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE
@@ -1777,78 +1410,76 @@ pub(crate) fn validate_snapshot_recall_manifest_documents(
     blobs: &BTreeMap<(String, String), Vec<u8>>,
 ) -> Result<()> {
     for ((namespace, key), value) in json {
-        if !matches!(
-            namespace.as_str(),
-            CONVERSATION_RECALL_MANIFEST_NAMESPACE
-                | CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE
-                | CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE
-                | ARCHIVE_RECALL_MANIFEST_NAMESPACE
-                | CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE
-                | ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE
-                | TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE
-        ) {
-            continue;
+        if is_recall_manifest(namespace) {
+            verify_recall_manifest(
+                namespace,
+                key,
+                value,
+                |ns, k| Ok(json.get(&(ns.to_owned(), k.to_owned())).cloned()),
+                |ns, k| Ok(blobs.get(&(ns.to_owned(), k.to_owned())).cloned()),
+            )?;
         }
-        let (memory_space_id, explicit_subject_id, entries) =
-            decode_typed_recall_manifest_scope(namespace, key, value)?;
-        let mounted_subject_id = match explicit_subject_id {
-            Some(subject_id) => subject_id,
-            None => {
-                let Some(first_entry) = entries.first() else {
-                    continue;
-                };
-                let owner_kind = match first_entry.kind {
-                    crate::store_internal::recall_index::RecallIndexAddressKind::Json => "json",
-                    crate::store_internal::recall_index::RecallIndexAddressKind::Blob => "blob",
-                };
-                let binding_key = recall_owner_scope_binding_key(
-                    owner_kind,
-                    &first_entry.namespace,
-                    &first_entry.key,
-                )?;
-                let binding_value = json
-                    .get(&(
-                        RECALL_OWNER_SCOPE_BINDING_NAMESPACE.to_string(),
-                        binding_key,
-                    ))
-                    .ok_or_else(|| {
-                        Error::config(
-                            "typed_recall_manifest_closure",
-                            "recall manifest owner is missing its scope binding",
-                        )
-                    })?;
-                let binding =
-                    bm_core::compact_runtime::json::from_value::<RecallOwnerScopeBinding>(
-                        binding_value.clone(),
-                    )
-                    .map_err(|error| {
-                        Error::config(
-                            "typed_recall_manifest_closure",
-                            format!("recall owner scope binding decode failed: {error}"),
-                        )
-                    })?;
-                binding.validate()?;
-                binding.mounted_subject_id
-            }
-        };
-        let scope =
-            crate::StoreScopedProjectionScope::subject(memory_space_id, mounted_subject_id)?;
-        validate_typed_recall_manifest_closure(
-            namespace,
-            key,
-            value,
-            &scope,
-            |owner_namespace, owner_key| {
-                Ok(json
-                    .get(&(owner_namespace.to_string(), owner_key.to_string()))
-                    .cloned())
-            },
-            |owner_namespace, owner_key| {
-                Ok(blobs
-                    .get(&(owner_namespace.to_string(), owner_key.to_string()))
-                    .cloned())
-            },
-        )?;
     }
     Ok(())
+}
+
+pub(crate) fn is_recall_manifest(namespace: &str) -> bool {
+    matches!(
+        namespace,
+        CONVERSATION_RECALL_MANIFEST_NAMESPACE
+            | CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE
+            | CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE
+            | ARCHIVE_RECALL_ADDRESS_NAMESPACE
+            | CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE
+            | ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE
+            | TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE
+    )
+}
+
+pub(crate) fn verify_recall_manifest(
+    namespace: &str,
+    key: &str,
+    value: &Value,
+    mut read_json: impl FnMut(&str, &str) -> Result<Option<Value>>,
+    read_blob: impl FnMut(&str, &str) -> Result<Option<Vec<u8>>>,
+) -> Result<()> {
+    let (memory_space_id, explicit_subject_id, entries) =
+        decode_typed_recall_manifest_scope(namespace, key, value)?;
+    let mounted_subject_id = match explicit_subject_id {
+        Some(subject_id) => subject_id,
+        None => {
+            let Some(first_entry) = entries.first() else {
+                return Ok(());
+            };
+            let owner_kind = match first_entry.kind {
+                crate::store_internal::recall_index::RecallIndexAddressKind::Json => "json",
+                crate::store_internal::recall_index::RecallIndexAddressKind::Blob => "blob",
+            };
+            let binding_key = recall_owner_scope_binding_key(
+                owner_kind,
+                &first_entry.namespace,
+                &first_entry.key,
+            )?;
+            let binding_value = read_json(RECALL_OWNER_SCOPE_BINDING_NAMESPACE, &binding_key)?
+                .ok_or_else(|| {
+                    Error::config(
+                        "typed_recall_manifest_closure",
+                        "recall manifest owner is missing its scope binding",
+                    )
+                })?;
+            let binding = bm_core::compact_runtime::json::from_value::<RecallOwnerScopeBinding>(
+                binding_value,
+            )
+            .map_err(|error| {
+                Error::config(
+                    "typed_recall_manifest_closure",
+                    format!("recall owner scope binding decode failed: {error}"),
+                )
+            })?;
+            binding.validate()?;
+            binding.mounted_subject_id
+        }
+    };
+    let scope = crate::StoreScopedProjectionScope::subject(memory_space_id, mounted_subject_id)?;
+    validate_typed_recall_manifest_closure(namespace, key, value, &scope, read_json, read_blob)
 }

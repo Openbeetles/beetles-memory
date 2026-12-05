@@ -83,14 +83,12 @@ impl MemoryRuntime {
             mode_input: RuntimeLifecycleModeInput::default(),
         };
         let platform = self.config.platform.as_ref();
-        let mut source_turns =
-            store_platform.list_turns(&transcript.key, &transcript.subject, usize::MAX)?;
-        source_turns.retain(|record| record.sequence <= transcript.sequence);
+        let source_count = store_platform.governance_source_message_count(&transcript)?;
         let session_store: Arc<dyn SessionStore> =
             Arc::new(long_term_sources::GovernanceTurnSession::new(
                 &self.config.scope.chat_id,
                 &transcript,
-                &source_turns,
+                source_count,
             ));
         let session_summary_store = platform.session_summary_store();
         let mut disclosure_http = GovernanceDisclosureHttpClient {
@@ -727,7 +725,7 @@ impl MemoryRuntime {
         }
         let platform = self.config.platform.as_ref();
         let session_store = self.transcript_backed_session_store(
-            platform.session_store(),
+            platform.conversation_transcript_store(),
             TranscriptReplayView::OperatorAudit,
         );
         let memory_store = platform.memory_store();
@@ -859,7 +857,7 @@ impl MemoryRuntime {
         );
         let platform = self.config.platform.as_ref();
         let session_store = self.transcript_backed_session_store(
-            platform.session_store(),
+            platform.conversation_transcript_store(),
             TranscriptReplayView::OperatorAudit,
         );
         let memory_store = platform.memory_store();
@@ -1016,10 +1014,8 @@ impl MemoryRuntime {
         );
         let key = ConversationKey::from_delta(&self.config.memory_space_id, &request.turn)?;
         let platform = self.config.platform.as_ref();
-        let session_store = platform.session_store();
         let transcript_store = platform.conversation_transcript_store();
         let core_report = commit_canonical_turn_delta_with_transcript(
-            session_store.as_ref(),
             transcript_store.as_ref(),
             &self.config.memory_space_id,
             &request.turn,
@@ -1086,12 +1082,18 @@ impl MemoryRuntime {
         let transcript_store = self.config.platform.conversation_transcript_store();
         let runtime_budget = self.runtime_budget();
         let limit = transcript_replay_limit(&runtime_budget, request.limit);
+        let disclosure = self.transcript_query_governance_context_digest(
+            TranscriptCursorOperationKind::Replay,
+            self.transcript_replay_visibility(request.view),
+            request.view,
+        )?;
         let (mut slice, next_cursor, has_more) = transcript_store.redacted_replay_page(
             &key,
             &self.config.scoped_runtime.mounted_subject_id,
             request.cursor.as_deref(),
             limit,
             request.view,
+            &disclosure,
         )?;
         apply_transcript_governance_budget_to_slice(
             &mut slice,
@@ -1108,204 +1110,6 @@ impl MemoryRuntime {
                 RuntimeLifecycleEffect::RunReplayInspection,
                 false,
                 "transcript_replay_completed",
-            )?,
-        })
-    }
-
-    pub fn list_conversations(
-        &self,
-        request: MemoryConversationListRequest,
-    ) -> Result<MemoryConversationListReport> {
-        self.ensure_transcript_query_visible(
-            "query.transcript.catalog",
-            self.capabilities.transcript_replay,
-            request.view,
-        )?;
-        let lifecycle = self.start_lifecycle(
-            RuntimeLifecycleOperation::Replay,
-            RuntimeLifecycleTrigger::ReplayInspection,
-            RuntimeLifecycleModeInput::default(),
-        );
-        let runtime_budget = self.runtime_budget();
-        let query_budget = runtime_budget.transcript_governance_budget.query_budget();
-        let governance_context_digest = self.transcript_query_governance_context_digest(
-            TranscriptCursorOperationKind::Catalog,
-            self.capabilities.transcript_replay,
-            request.view,
-        )?;
-        let query = bm_core::memory::TranscriptCatalogQuery {
-            memory_space_id: self.config.memory_space_id.clone(),
-            governance_context_digest,
-            channel_id: request.channel_id,
-            lifecycle: request.lifecycle,
-            limit: request.limit.max(1).min(query_budget.result_page_size),
-            cursor: request.cursor,
-        };
-        query.validate()?;
-        let mounted_subject_id = &self.config.scoped_runtime.mounted_subject_id;
-        let candidates = self
-            .config
-            .platform
-            .conversation_transcript_store()
-            .list_conversation_catalog(mounted_subject_id, &query)?;
-        candidates.validate_for_query(mounted_subject_id, &query)?;
-        let mut conversations = Vec::with_capacity(candidates.heads.len());
-        for head in candidates.heads {
-            let include_archived = matches!(
-                query.lifecycle,
-                bm_core::memory::TranscriptCatalogLifecycle::ActiveAndArchived
-            );
-            let visible_turn_count =
-                head.lifecycle
-                    .active
-                    .turn_count
-                    .saturating_add(if include_archived {
-                        head.lifecycle.archived.turn_count
-                    } else {
-                        0
-                    });
-            if visible_turn_count == 0 {
-                continue;
-            }
-            let visible_message_count =
-                head.lifecycle
-                    .active
-                    .message_count
-                    .saturating_add(if include_archived {
-                        head.lifecycle.archived.message_count
-                    } else {
-                        0
-                    });
-            let visible_time_bounds = [
-                Some(head.lifecycle.active),
-                include_archived.then_some(head.lifecycle.archived),
-            ]
-            .into_iter()
-            .flatten()
-            .filter(|stats| stats.turn_count > 0);
-            let first_visible_observed_at = visible_time_bounds
-                .clone()
-                .filter_map(|stats| stats.first_observed_at)
-                .min();
-            let last_visible_observed_at = visible_time_bounds
-                .filter_map(|stats| stats.last_observed_at)
-                .max();
-            conversations.push(bm_core::memory::ConversationCatalogEntry {
-                key: head.key,
-                visible_turn_count,
-                visible_message_count,
-                first_visible_observed_at,
-                last_visible_observed_at,
-                archived: head.lifecycle.active.turn_count == 0
-                    && head.lifecycle.archived.turn_count > 0,
-                head_revision: head.revision,
-                head_digest: head.head_digest,
-            });
-        }
-        self.audit(
-            "query.transcript.catalog",
-            true,
-            "transcript_catalog_query_completed",
-        );
-        Ok(MemoryConversationListReport {
-            page: bm_core::memory::ConversationCatalogPage {
-                conversations,
-                next_cursor: candidates.next_cursor,
-                has_more: candidates.has_more,
-            },
-            lifecycle_report: self.finish_lifecycle_success(
-                lifecycle,
-                RuntimeLifecycleEventKind::RuntimeLifecycle,
-                RuntimeLifecycleEffect::RunReplayInspection,
-                false,
-                "transcript_catalog_query_completed",
-            )?,
-        })
-    }
-
-    pub fn query_transcript_timeline(
-        &self,
-        request: MemoryTranscriptTimelineRequest,
-    ) -> Result<MemoryTranscriptTimelineReport> {
-        self.ensure_transcript_query_visible(
-            "query.transcript.timeline",
-            self.capabilities.transcript_replay,
-            request.view,
-        )?;
-        let mounted_subject_id = &self.config.scoped_runtime.mounted_subject_id;
-        validate_timeline_anchor_subject(&request.anchor, mounted_subject_id)?;
-        let lifecycle = self.start_lifecycle(
-            RuntimeLifecycleOperation::Replay,
-            RuntimeLifecycleTrigger::ReplayInspection,
-            RuntimeLifecycleModeInput::default(),
-        );
-        let runtime_budget = self.runtime_budget();
-        let query_budget = runtime_budget.transcript_governance_budget.query_budget();
-        let governance_context_digest = self.transcript_query_governance_context_digest(
-            TranscriptCursorOperationKind::Timeline,
-            self.capabilities.transcript_replay,
-            request.view,
-        )?;
-        let query = bm_core::memory::TranscriptTimelineQuery {
-            key: ConversationKey::new(
-                self.config.memory_space_id.clone(),
-                request.channel_id,
-                request.conversation_id,
-            )?,
-            governance_context_digest,
-            anchor: request.anchor,
-            limit: request.limit.max(1).min(query_budget.result_page_size),
-            cursor: request.cursor,
-        };
-        query.validate()?;
-        let transcript_store = self.config.platform.conversation_transcript_store();
-        let candidates = transcript_store.query_transcript_timeline(mounted_subject_id, &query)?;
-        validate_transcript_candidate_head(
-            &candidates.head,
-            &query.key.memory_space_id,
-            mounted_subject_id,
-            Some(&query.key),
-            "query.transcript.timeline",
-        )?;
-        validate_transcript_candidate_records(
-            &candidates.turns,
-            &query.key,
-            mounted_subject_id,
-            "query.transcript.timeline",
-        )?;
-        let mut slice = redacted_transcript_candidate_slice(
-            transcript_store.as_ref(),
-            &query.key,
-            mounted_subject_id,
-            &candidates.turns,
-            request.view,
-        )?;
-        apply_transcript_governance_budget_to_slice(
-            &mut slice,
-            runtime_budget.transcript_governance_budget,
-        );
-        self.audit(
-            "query.transcript.timeline",
-            true,
-            "transcript_timeline_query_completed",
-        );
-        Ok(MemoryTranscriptTimelineReport {
-            page: bm_core::memory::TranscriptTimelinePage {
-                key: query.key,
-                head_revision: candidates.head.revision,
-                head_digest: candidates.head.head_digest,
-                turns: slice.turns,
-                older_cursor: candidates.older_cursor,
-                newer_cursor: candidates.newer_cursor,
-                has_older: candidates.has_older,
-                has_newer: candidates.has_newer,
-            },
-            lifecycle_report: self.finish_lifecycle_success(
-                lifecycle,
-                RuntimeLifecycleEventKind::RuntimeLifecycle,
-                RuntimeLifecycleEffect::RunReplayInspection,
-                false,
-                "transcript_timeline_query_completed",
             )?,
         })
     }
@@ -1365,6 +1169,8 @@ impl MemoryRuntime {
             },
         };
         let query = TranscriptSearchQuery {
+            view: request.view,
+            range: request.range,
             scope,
             governance_context_digest,
             query: normalized,

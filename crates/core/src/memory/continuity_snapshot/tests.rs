@@ -2,7 +2,7 @@ use super::*;
 use crate::memory::{
     CoreRevisionActionKind, CoreRevisionOutcome, CoreRevisionRecord, CoreRevisionRecordChange,
     ExecutionStatus, LongTermMemoryConfidence, LongTermMemoryFreshness, LongTermMemorySourceScope,
-    LongTermMemorySourceType, LongTermMemoryStaleHint, MemoryPrivacyClass, SessionMessage,
+    LongTermMemorySourceType, LongTermMemoryStaleHint, MemoryPrivacyClass,
 };
 use std::sync::Mutex;
 
@@ -235,28 +235,6 @@ impl SelfContinuityStore for StubSelfContinuityStore {
     fn clear(&self, _chat_id: &str) -> Result<()> {
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
-    }
-}
-
-struct StubSessionStore {
-    chat_ids: Vec<String>,
-}
-
-impl SessionStore for StubSessionStore {
-    fn append(&self, _chat_id: &str, _role: &str, _content: &str) -> Result<()> {
-        Ok(())
-    }
-
-    fn load_recent(&self, _chat_id: &str, _n: usize) -> Result<Vec<SessionMessage>> {
-        Ok(Vec::new())
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        Ok(())
-    }
-
-    fn list_chat_ids(&self) -> Result<Vec<String>> {
-        Ok(self.chat_ids.clone())
     }
 }
 
@@ -876,13 +854,6 @@ fn full_restore_import_does_not_override_newer_local_summary() {
 
 #[test]
 fn select_active_chat_ids_prefers_preferred_and_requested_subject_anchor() {
-    let session_store = StubSessionStore {
-        chat_ids: vec![
-            "chat-stale".to_string(),
-            "chat-recent".to_string(),
-            "chat-preferred".to_string(),
-        ],
-    };
     let continuity_store = MultiSelfContinuityStore {
         entries: [(
             TEST_SUBJECT_ID.to_string(),
@@ -943,7 +914,6 @@ fn select_active_chat_ids_prefers_preferred_and_requested_subject_anchor() {
     };
     let selected = select_active_continuity_snapshot_chat_ids(
         TEST_SUBJECT_ID,
-        &session_store,
         &continuity_store,
         &portfolio_store,
         &topology_store,
@@ -962,9 +932,6 @@ fn select_active_chat_ids_prefers_preferred_and_requested_subject_anchor() {
 fn select_active_chat_ids_is_bound_to_requested_subject_in_both_directions() {
     let board_subject_id = TEST_SUBJECT_ID;
     let current_subject_id = "subject:current";
-    let session_store = StubSessionStore {
-        chat_ids: vec!["chat-board".to_string(), "chat-current".to_string()],
-    };
     let continuity_store = MultiSelfContinuityStore {
         entries: [
             (
@@ -997,7 +964,6 @@ fn select_active_chat_ids_is_bound_to_requested_subject_in_both_directions() {
     let select = |subject_id| {
         select_active_continuity_snapshot_chat_ids(
             subject_id,
-            &session_store,
             &continuity_store,
             &portfolio_store,
             &topology_store,

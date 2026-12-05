@@ -35,8 +35,6 @@ impl ScopedSourceClosure {
 }
 
 pub(crate) struct PreparedSourceClosure {
-    #[cfg_attr(feature = "target-esp", allow(dead_code))]
-    pub(crate) transaction_id: String,
     pub(crate) documents: Vec<StoreSnapshotJsonDoc>,
     pub(crate) before: BTreeMap<Address, Option<serde_json::Value>>,
     pub(crate) events: Vec<MemoryStoreEvent>,
@@ -298,7 +296,6 @@ pub(crate) fn prepare(
             ));
         }
         return Ok(PreparedSourceClosure {
-            transaction_id: transaction_id(&request.scope),
             documents: Vec::new(),
             before: BTreeMap::new(),
             events: Vec::new(),
@@ -406,7 +403,6 @@ pub(crate) fn prepare(
         })
         .collect();
     Ok(PreparedSourceClosure {
-        transaction_id: closure.batch.transaction_id.clone(),
         documents: closure.derived_documents.clone(),
         before: derived_before,
         events: closure.derived_events.clone(),
@@ -420,6 +416,13 @@ fn preserve_local_transcript_sources(
 ) -> Result<()> {
     let retained =
         crate::store_internal::transaction::retained_feedback_transcript_keys(observed, STAGE)?;
+    let mut incoming_turns: BTreeMap<_, _> = request
+        .json_docs
+        .iter_mut()
+        .filter(|doc| doc.namespace == "conversation_transcript")
+        .map(|doc| (doc.key.as_str(), &mut doc.value))
+        .collect();
+    let mut omitted_turns = 0;
     let mut changed = false;
     for document in &observed.json_docs {
         if document.namespace != "conversation_transcript" {
@@ -429,12 +432,9 @@ fn preserve_local_transcript_sources(
             bm_core::compact_runtime::json::from_value(document.value.clone())
                 .map_err(|_| Error::config(STAGE, "invalid actual transcript source"))?;
         actual.validate_canonical_intake()?;
-        let incoming = request.json_docs.iter_mut().find(|candidate| {
-            candidate.namespace == document.namespace && candidate.key == document.key
-        });
-        if let Some(incoming) = incoming {
+        if let Some(incoming) = incoming_turns.remove(document.key.as_str()) {
             let projected: TranscriptTurnRecord =
-                bm_core::compact_runtime::json::from_value(incoming.value.clone())
+                bm_core::compact_runtime::json::from_value(incoming.clone())
                     .map_err(|_| Error::config(STAGE, "invalid incoming transcript projection"))?;
             if projected != crate::public_procedural_transcript_projection(&actual) {
                 return Err(Error::Other {
@@ -442,8 +442,8 @@ fn preserve_local_transcript_sources(
                     source: Box::new(crate::MemorySpaceImportConflict::ExistingTranscriptDiffers),
                 });
             }
-            if incoming.value != document.value {
-                incoming.value = document.value.clone();
+            if *incoming != document.value {
+                *incoming = document.value.clone();
                 changed = true;
             }
         } else if actual.learning_evidence.is_some()
@@ -456,7 +456,23 @@ fn preserve_local_transcript_sources(
                     crate::MemorySpaceImportConflict::ProtectedTranscriptSourceMissing,
                 ),
             });
+        } else {
+            omitted_turns += 1;
         }
+    }
+    if omitted_turns != 0 {
+        let subject = observed
+            .scope
+            .mounted_subject_id()
+            .ok_or_else(|| Error::config(STAGE, "transcript in a non-subject projection"))?;
+        let scope = crate::MemoryArchiveScope::subject(&observed.scope.memory_space_id, subject)?;
+        return Err(Error::Other {
+            stage: "memory_space_import",
+            source: Box::new(crate::MemorySpaceImportConflict::TranscriptTurnsOmitted {
+                scope,
+                turn_count: omitted_turns,
+            }),
+        });
     }
     if changed {
         let mut snapshot = StoreSnapshot::new(

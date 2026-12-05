@@ -926,6 +926,7 @@ pub(super) struct PostTurnPrivateGardenPlanningInput<'a> {
 }
 
 pub(super) struct ProjectionContextInput<'a> {
+    pub(super) checkpoint: Option<&'a crate::store_internal::compaction::StoredCheckpoint>,
     pub(super) request: &'a MemoryProjectionRequest,
     pub(super) lifecycle: &'a RuntimeLifecycleReport,
     pub(super) runtime_budget: &'a RuntimeBudgetReport,

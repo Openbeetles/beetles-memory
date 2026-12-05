@@ -49,15 +49,15 @@ fn archive_source_closure_real_backends_fence_phantoms_and_derived_capacity() {
     let scope =
         StoreScopedProjectionScope::subject(memory.memory_space_id(), memory.subject_id()).unwrap();
     let (snapshot, _) = source
-        .export_memory_space_projection_with_report(&scope, None)
+        .export_memory_space_projection_impl(&scope, None, false)
         .unwrap();
     assert!(!snapshot.json_docs.is_empty());
     assert!(snapshot.json_docs.iter().all(|doc| doc.namespace
         != crate::store_internal::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE));
     #[cfg(not(feature = "sqlite-store"))]
-    let backends = ["memory", "embedded", "file"];
+    let backends = ["memory", "embedded"];
     #[cfg(feature = "sqlite-store")]
-    let backends = ["memory", "embedded", "file", "sqlite"];
+    let backends = ["memory", "embedded", "sqlite"];
     for backend in backends {
         for case in ["capacity", "phantom", "success"] {
             let config = match backend {
@@ -66,8 +66,6 @@ fn archive_source_closure_real_backends_fence_phantoms_and_derived_capacity() {
                     StoreBackendConfig::embedded(bm_core::feature_gate::ProfileId::EspEmbeddedSdk)
                         .unwrap()
                 }
-                "file" => StoreBackendConfig::file(root.join(format!("{backend}-{case}")), profile)
-                    .unwrap(),
                 "sqlite" => {
                     StoreBackendConfig::sqlite(root.join(format!("{backend}-{case}.db")), profile)
                         .unwrap()
@@ -78,6 +76,7 @@ fn archive_source_closure_real_backends_fence_phantoms_and_derived_capacity() {
             let mut request = StoreScopedProjectionReplaceRequest {
                 scope: scope.clone(),
                 json_namespaces: store_memory_space_archive_json_namespaces()
+                    .filter(|ns| *ns != crate::store_internal::perception::PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE)
                     .map(str::to_owned)
                     .collect(),
                 json_docs: snapshot.json_docs.clone(),
@@ -113,6 +112,16 @@ fn archive_source_closure_real_backends_fence_phantoms_and_derived_capacity() {
                 target.engine.append_event(event).unwrap();
             }
             let before = target.export_store_snapshot().unwrap();
+            let replace = |budget| {
+                let admission = crate::store_internal::transaction::StoreTransactionAdmission::for_nonproduction_harness(
+                    budget, target.engine.admission_authority(),
+                );
+                // Subject archives own the visual media address even if this
+                // particular archive carries no media.
+                target
+                    .engine
+                    .replace_scoped_projection_with_visual_media(&request, &[], &admission)
+            };
             if case == "capacity" {
                 let input_bytes = request
                     .json_docs
@@ -126,29 +135,20 @@ fn archive_source_closure_real_backends_fence_phantoms_and_derived_capacity() {
                         .sum::<usize>();
                 let mut constrained = capacity;
                 constrained.snapshot_max_bytes = input_bytes;
-                let error = target
-                    .engine
-                    .replace_scoped_projection_with_capacity(&request, constrained)
-                    .unwrap_err();
+                let error = replace(constrained).unwrap_err();
                 assert_eq!(
                     error.stage(),
                     "store_budget_exceeded",
                     "{backend}: {error:?}"
                 );
             } else if case == "phantom" {
-                let error = target
-                    .engine
-                    .replace_scoped_projection_with_capacity(&request, capacity)
-                    .unwrap_err();
+                let error = replace(capacity).unwrap_err();
                 assert!(
                     matches!(error, Error::Conflict { .. }),
                     "{backend}: {error:?}"
                 );
             } else {
-                target
-                    .engine
-                    .replace_scoped_projection_with_capacity(&request, capacity)
-                    .unwrap();
+                replace(capacity).unwrap();
                 assert!(!target
                     .read_json_namespace(
                         crate::store_internal::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE
@@ -163,22 +163,13 @@ fn archive_source_closure_real_backends_fence_phantoms_and_derived_capacity() {
                     "{backend}/{case}: partial archive write"
                 );
             }
-            if matches!(backend, "file" | "sqlite") {
+            if backend == "sqlite" {
                 drop(target);
                 let reopened = StorePlatform::open(config).unwrap();
                 if case != "success" {
                     let after = reopened.export_store_snapshot().unwrap();
-                    assert_eq!(after.json_docs, before.json_docs);
-                    assert_eq!(after.blobs, before.blobs);
-                    assert!(after.events.starts_with(&before.events));
-                    for event in &after.events[before.events.len()..] {
-                        assert_eq!(event.kind, MemoryStoreEventKind::RuntimeLifecycle);
-                        assert_eq!(event.scope, StoreEventScope::system("open"));
-                        assert_eq!(
-                            event.payload.get("success").map(String::as_str),
-                            Some("true")
-                        );
-                    }
+                    assert!(reopened.open_report().open_event_id.is_none());
+                    assert_eq!(after, before);
                 } else {
                     assert!(!reopened
                         .read_json_namespace(

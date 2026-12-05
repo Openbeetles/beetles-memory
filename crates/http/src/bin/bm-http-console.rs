@@ -128,8 +128,8 @@ struct ConsoleServerOptions {
 impl ConsoleServerOptions {
     fn from_args(mut args: impl Iterator<Item = String>) -> bm_sdk::Result<Self> {
         let mut addr = "127.0.0.1:8718".to_string();
-        let mut store = None;
-        let mut file_store_requested = false;
+        let mut requested_backend = None;
+        let mut store_path = None;
         let mut connection_read_deadline_ms = None;
         let mut write_timeout_ms = None;
         let mut workers = 8;
@@ -146,15 +146,9 @@ impl ConsoleServerOptions {
                     let value = args.next().ok_or_else(|| {
                         bm_sdk::Error::config("http_console_args", "--store requires a value")
                     })?;
-                    store = match value.as_str() {
-                        "file" => {
-                            file_store_requested = true;
-                            None
-                        }
-                        "memory" | "in-memory" => {
-                            file_store_requested = false;
-                            Some(ConsoleStore::InMemory)
-                        }
+                    requested_backend = match value.as_str() {
+                        "sqlite" => Some(bm_sdk::StoreBackendKind::Sqlite),
+                        "memory" | "in-memory" => Some(bm_sdk::StoreBackendKind::InMemory),
                         other => {
                             return Err(bm_sdk::Error::config(
                                 "http_console_args",
@@ -167,8 +161,7 @@ impl ConsoleServerOptions {
                     let path = args.next().ok_or_else(|| {
                         bm_sdk::Error::config("http_console_args", "--store-path requires a value")
                     })?;
-                    file_store_requested = false;
-                    store = Some(ConsoleStore::File(memory_store_path_from_arg(path)?));
+                    store_path = Some(memory_store_path_from_arg(path)?);
                 }
                 "--connection-read-deadline-ms" => {
                     connection_read_deadline_ms = Some(parse_timeout_ms(
@@ -224,19 +217,17 @@ impl ConsoleServerOptions {
             }
         }
 
-        let store = match store {
-            Some(store) => store,
-            None if file_store_requested => {
-                return Err(bm_sdk::Error::config(
-                    "http_console_args",
-                    "--store file requires --store-path with an absolute path",
-                ))
+        let store = match (requested_backend, store_path) {
+            (Some(bm_sdk::StoreBackendKind::InMemory), None) => ConsoleStore::InMemory,
+            (Some(bm_sdk::StoreBackendKind::InMemory), Some(_)) => {
+                return Err(bm_sdk::Error::config("http_console_args", "--store memory cannot use --store-path"))
             }
-            None => {
-                return Err(bm_sdk::Error::config(
-                    "http_console_args",
-                    "memory store backend must be explicit: use --store memory or --store-path with an absolute path",
-                ))
+            (_, Some(path)) => ConsoleStore::Sqlite(path),
+            (Some(_), None) => {
+                return Err(bm_sdk::Error::config("http_console_args", "--store sqlite requires --store-path with an absolute path"))
+            }
+            (None, None) => {
+                return Err(bm_sdk::Error::config("http_console_args", "memory store backend must be explicit: use --store memory or --store-path with an absolute SQLite database path"))
             }
         };
         let connection_read_deadline = connection_read_deadline_ms.ok_or_else(|| {
@@ -338,14 +329,14 @@ fn http_console_profile() -> bm_sdk::Result<ProfileId> {
 
 #[derive(Clone, Debug)]
 enum ConsoleStore {
-    File(PathBuf),
+    Sqlite(PathBuf),
     InMemory,
 }
 
 impl ConsoleStore {
     fn store_config(&self, profile: ProfileId) -> bm_sdk::Result<StoreBackendConfig> {
         match self {
-            Self::File(path) => StoreBackendConfig::file(path, profile),
+            Self::Sqlite(path) => StoreBackendConfig::sqlite(path, profile),
             Self::InMemory => {
                 StoreBackendConfig::in_memory(profile).map(|config| config.with_fsync(false))
             }
@@ -354,14 +345,14 @@ impl ConsoleStore {
 
     fn backend_label(&self) -> &'static str {
         match self {
-            Self::File(_) => "file",
+            Self::Sqlite(_) => "sqlite",
             Self::InMemory => "in-memory",
         }
     }
 
     fn path_label(&self) -> String {
         match self {
-            Self::File(path) => path.display().to_string(),
+            Self::Sqlite(path) => path.display().to_string(),
             Self::InMemory => "(volatile)".to_string(),
         }
     }
@@ -369,7 +360,7 @@ impl ConsoleStore {
 
 fn print_usage() {
     println!(
-        "Usage: bm-http-console [--addr 127.0.0.1:8718] [--store file|memory] [--store-path PATH] --connection-read-deadline-ms N --write-timeout-ms N [--workers N] [--max-in-flight N]"
+        "Usage: bm-http-console [--addr 127.0.0.1:8718] [--store sqlite|memory] [--store-path PATH] --connection-read-deadline-ms N --write-timeout-ms N [--workers N] [--max-in-flight N]"
     );
 }
 
@@ -488,11 +479,16 @@ mod tests {
     }
 
     #[test]
-    fn http_console_rejects_file_store_without_absolute_path() {
+    fn http_console_rejects_sqlite_store_without_absolute_path() {
+        let error =
+            ConsoleServerOptions::from_args(["--store", "file"].into_iter().map(str::to_owned))
+                .expect_err("retired directory backend must fail");
+        assert!(error.to_string().contains("unsupported store"), "{error}");
+
         let error = ConsoleServerOptions::from_args(
-            vec!["--store".to_string(), "file".to_string()].into_iter(),
+            vec!["--store".to_string(), "sqlite".to_string()].into_iter(),
         )
-        .expect_err("file store without path must fail");
+        .expect_err("SQLite store without path must fail");
         assert!(error.to_string().contains("--store-path"), "{error}");
 
         let error = ConsoleServerOptions::from_args(
@@ -502,8 +498,34 @@ mod tests {
             ]
             .into_iter(),
         )
-        .expect_err("relative file store path must fail");
+        .expect_err("relative SQLite database path must fail");
         assert!(error.to_string().contains("absolute"), "{error}");
+    }
+
+    #[test]
+    fn http_console_accepts_an_explicit_sqlite_database() {
+        let path = std::env::temp_dir().join("bm-http-console.sqlite3");
+        let options = ConsoleServerOptions::from_args(
+            [
+                "--store",
+                "sqlite",
+                "--store-path",
+                path.to_str().unwrap(),
+                "--connection-read-deadline-ms",
+                "1000",
+                "--write-timeout-ms",
+                "1000",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .expect("SQLite database");
+        let store = options
+            .store
+            .store_config(http_console_profile().unwrap())
+            .unwrap();
+        assert_eq!(store.backend(), bm_sdk::StoreBackendKind::Sqlite);
+        assert_eq!(store.data_path(), Some(path.as_path()));
     }
 
     #[test]

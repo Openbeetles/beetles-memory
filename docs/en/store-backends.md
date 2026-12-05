@@ -7,9 +7,7 @@ The private `bm-sdk` persistence kernel owns memory persistence. Integrators sel
 | Backend | Constructor | Suitable for | Constraints |
 | --- | --- | --- | --- |
 | In-memory | `StoreBackendConfig::in_memory(profile)` | Tests, examples, short-lived hosts, compact ESP smoke paths | Volatile process-local state |
-| File | `StoreBackendConfig::file(root, profile)` | Linux devices, desktop hosts, lightweight standalone deployments | Rejected by ESP profiles |
 | SQLite | `StoreBackendConfig::sqlite(path, profile)` | Linux device, desktop, and server hosts that need durable indexed storage | Requires sqlite-capable profile/store features; rejected by ESP profiles |
-| Embedded (volatile) | `StoreBackendConfig::embedded(profile)` | Volatile in-process mode for ESP and small devices | Uses embedded capacity budgets; not persisted across power cycles |
 | Embedded (Flash persistent) | `StoreBackendConfig::embedded_persistent(root, profile)` | Durable MCU Flash VFS deployments (such as ESP-IDF LittleFS) | Fits within 31-byte relative path limits without `canonicalize`/`flock`; streams event appends and reads blobs on demand |
 
 ## Opening A Store
@@ -27,19 +25,13 @@ let open_report = store.open_report();
 
 Keep the `StoreOpenReport` in startup diagnostics. It carries schema and repair findings that operators need before the runtime starts accepting writes.
 
-## Repair Policy
+The desktop app and its transparent Ollama gateway share one SQLite database at the configured path. Opening an existing directory, a foreign database, or an incompatible Beetle Memory schema returns an error and preserves the original. To start fresh, choose a separate, unused database path.
 
-`StoreRepairPolicy::ReportOnly` is the default and is appropriate for diagnosis and release gates. Use `StoreRepairPolicy::RepairSafe` only when the runtime is allowed to perform safe repairs after schema and snapshot checks pass.
+## Mount status
 
-```rust
-use bm_sdk::{StoreBackendConfig, StoreRepairPolicy};
+`open_report().mount_mode` reports the state observed during open. At the storage floor, an existing SQLite database can open in `ReadOnlyCapacity` mode so authorized history remains readable. The Store returns `open_event_id` only when it recorded an open event. After freeing space, call `runtime.refresh_runtime_resource_snapshot()?` on the same runtime and retry the write. Check `open_report().repair` for the findings from this open.
 
-let config = StoreBackendConfig::file("/var/lib/beetle-memory", profile)?
-    .with_repair_policy(StoreRepairPolicy::ReportOnly)
-    .with_fsync(true);
-```
-
-## 0.12.0 Schema Admission: Store v17
+## Historical 0.12.0 Schema Admission: Store v17
 
 The 0.12.0 source accepts only Store v17. Ordered assistant messages, per-message settlement, exact turn identity, Session shadow, transcript attrs/auxiliary material, host-reference labels, and indexes are validated as one governed closure. `DeleteRaw` clears affected raw content and dependent session summary text in that closure. Store v16 fails closed on open: no compatibility read, automatic migration, dual write, or silent replacement. A complete old Store remains with its matching old source tag; any data transition requires a separate owner decision. Archive import does not migrate schema. See the [0.12.0 source release notes](release-notes-0.12.0.md).
 
@@ -67,23 +59,17 @@ The 0.7.0 source accepts Store v13 and immutable long-term material v5 only. Sto
 
 There is no migration API, compatibility reader, dual write, or automatic migration. Store v12 and earlier generations, partial v13 state, orphaned owners/dependencies and foreign schemas fail closed. Older disposable development data must be explicitly recreated by its owner; this release does not delete real data. Public archive export/import is neither a schema migration nor a way to carry signing authority or revive protected Runtime Skill owners.
 
-## File Path Budget
+## Capacity and key limits
 
-Logical store keys are not filesystem paths. The file backend maps each logical key to a bounded physical address using the profile's `StorePathBudget`, with short digest file names plus a sidecar key index. `list_*_keys`, snapshot export/import, replay, and delete still operate on logical keys.
+The profile limits the size of logical keys, individual records, transactions and archive operations. SQLite also measures the filesystem that holds the database. The reserve is the greater of 8 MiB and 1% of the volume size rounded up to a whole byte. Read the measured free space, reserve and remaining growth allowance from `runtime.runtime_budget().filesystem_headroom`.
 
-Do not encode transcript IDs, conversation IDs, attr IDs, or host refs directly into file names. Platform-specific filename and relative-path budgets belong to the private `bm-sdk` persistence kernel, not adapter crates.
-
-## Capacity And Key Budget
-
-`StoreRuntimeBudget` is compiled by Beetle Memory and converted into `StoreCapacityBudget` before the backend opens. The budget covers KV, blob, snapshot, event count, logical namespace/key bytes, event record key bytes, and dedicated export/import byte limits.
-
-Every backend enforces the same budget contract. Oversized logical keys, event record keys, snapshot imports, exports, or cumulative blobs fail with structured `store_budget_exceeded` errors; backends must not truncate keys or silently drop memory.
+For a committed SQLite write, `transaction.budget_report.sqlite` reports main database growth, peak rollback journal size and peak combined growth rounded to filesystem allocation units. If a transaction would cross the reserve, the SDK returns `store_medium_capacity` and rolls it back. After freeing space, refresh the runtime's resource snapshot and retry.
 
 ## Ownership Rules
 
 Allowed:
 
-- Choose backend type, data path, fsync, and repair policy.
+- Choose the backend and data path. Embedded flash also accepts an fsync policy.
 - Read `StoreOpenReport`, `StoreRepairReport`, lifecycle reports, and operator diagnosis.
 - Use `MemoryRuntime::export_memory_space` / `import_memory_space` with an exact `MemoryArchiveScope` for atomic archive replacement.
 

@@ -324,6 +324,7 @@ pub(in super::super) mod tests {
         ProfileId::native_dev_full().expect("native test profile")
     }
 
+    #[cfg(feature = "sqlite-store")]
     fn persistent_profile() -> ProfileId {
         #[cfg(target_os = "macos")]
         return ProfileId::DesktopMacosEmbeddedSdk;
@@ -793,42 +794,6 @@ pub(in super::super) mod tests {
         commit_and_read_unseeded(&platform);
     }
 
-    #[test]
-    fn file_reopen_preserves_typed_unseeded_closure_and_durable_result() {
-        let root = std::env::temp_dir().join(format!(
-            "bm-spv1-file-reopen-{}-{}",
-            std::process::id(),
-            current_unix_secs()
-        ));
-        let config = super::super::super::StoreBackendConfig::file(&root, persistent_profile())
-            .expect("file config");
-        {
-            let platform = StorePlatform::open(config.clone()).expect("open file store");
-            commit_and_read_unseeded(&platform);
-        }
-        let reopened = StorePlatform::open(config).expect("reopen file store");
-        let authority = reopened.runtime_budget_authority();
-        let lease = crate::RuntimeBudgetLease::issue(Arc::clone(&authority)).expect("budget lease");
-        let read = reopened
-            .read_verified_subject_soul(
-                "space-spv1",
-                "soul-spv1",
-                &SubjectSoulReadRequestV1 {
-                    target_subject_id: "agent-spv1".to_string(),
-                    selector: SubjectSoulReadSelectorV1::Current,
-                    view: SubjectSoulReadViewV1::OperatorSafe,
-                },
-                lease.report(),
-            )
-            .expect("reopen verified read");
-        assert!(matches!(
-            read.outcome,
-            SubjectSoulReadOutcomeV1::Verified { .. }
-        ));
-        drop(reopened);
-        std::fs::remove_dir_all(root).expect("remove file test store");
-    }
-
     #[cfg(feature = "sqlite-store")]
     #[test]
     fn sqlite_reopen_preserves_typed_unseeded_closure_and_durable_result() {
@@ -862,6 +827,37 @@ pub(in super::super) mod tests {
             read.outcome,
             SubjectSoulReadOutcomeV1::Verified { .. }
         ));
+        // The pinned owner now exists. A different operation cannot reuse
+        // the original creation's receipt to claim that it is still absent.
+        let new_identity = reopened
+            .commit_subject_soul_mutation_with_runtime_budget(
+                unseeded_plan(&reopened, "spv1-different-create"),
+                lease.report(),
+            )
+            .expect_err("new creation cannot replay another operation");
+        assert_eq!(
+            new_identity.into_store_error().stage(),
+            "subject_soul_store_expected_state"
+        );
+
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(db.execute(
+            "UPDATE bm_kv SET value_json=json_set(value_json,'$.content_digest',?1) WHERE namespace=?2",
+            rusqlite::params!["0".repeat(64), SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE],
+        ).unwrap(), 1);
+        drop(db);
+        let before = std::fs::read(&path).unwrap();
+        let corrupt = reopened
+            .commit_subject_soul_mutation_with_runtime_budget(
+                unseeded_plan(&reopened, "spv1-unseeded-create"),
+                lease.report(),
+            )
+            .expect_err("an invalid durable result cannot turn into a replay");
+        assert_eq!(
+            corrupt.into_store_error().stage(),
+            "subject_soul_store_repair_required"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         drop(reopened);
         std::fs::remove_file(path).expect("remove sqlite test store");
     }

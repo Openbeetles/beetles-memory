@@ -6,18 +6,18 @@ Profiles bind a target platform to a runtime role. They control feature selectio
 
 | Profile feature | Target | Role | Store posture | Adapter posture |
 | --- | --- | --- | --- | --- |
-| `profile-esp-standalone-memory` | ESP | standalone memory | embedded (including `embedded_persistent`) or in-memory | compact entry surface plus local/client transports allowed by capability policy |
-| `profile-esp-embedded-sdk` | ESP | embedded SDK | embedded (including `embedded_persistent`) or in-memory | in-process SDK by default |
-| `profile-linux-device-standalone-memory` | Linux device | standalone memory | file or sqlite | local/device entry surface |
-| `profile-linux-device-embedded-sdk` | Linux device | embedded SDK | file, sqlite, or in-memory | in-process SDK by default; never inherits board OS time zone unless injected via `UserLocalTimeProvider` |
-| `profile-desktop-macos-standalone-memory` | macOS | standalone desktop app | file or sqlite | in-process Tauri commands, optional local transports, and the loopback LLM Gateway used by transparent Ollama |
-| `profile-desktop-macos-embedded-sdk` | macOS | embedded SDK | file, sqlite, or in-memory | in-process SDK plus local entry surface |
-| `profile-desktop-macos-dev-full` | macOS | nonproduction development full | sqlite, file, or in-memory | full adapter, LLM gateway, replay, and benchmark validation surfaces |
-| `profile-desktop-windows-embedded-sdk` | Windows | embedded SDK | file, sqlite, or in-memory | in-process SDK plus local entry surface |
-| `profile-desktop-windows-dev-full` | Windows | nonproduction development full | sqlite, file, or in-memory | full adapter, LLM gateway, replay, and benchmark validation surfaces |
-| `profile-desktop-linux-embedded-sdk` | Linux desktop | embedded SDK | file, sqlite, or in-memory | in-process SDK plus local entry surface; never a server gateway |
-| `profile-server-linux-memory-gateway` | Linux server | memory gateway | sqlite or file | HTTP, WebSocket, MCP, A2A, and LLM gateway server surfaces are profile-allowed; runtime visibility still depends on capability policy and transport config |
-| `profile-server-linux-dev-full` | Linux server | development full profile | sqlite, file, or in-memory | full adapter, LLM gateway server, and replay validation surfaces are profile-allowed; runtime visibility still depends on capability policy and transport config |
+| `profile-esp-standalone-memory` | ESP | standalone memory | `embedded_persistent` or in-memory | compact entry surface plus local/client transports allowed by capability policy |
+| `profile-esp-embedded-sdk` | ESP | embedded SDK | `embedded_persistent` or in-memory | in-process SDK by default |
+| `profile-linux-device-standalone-memory` | Linux device | standalone memory | SQLite | local/device entry surface |
+| `profile-linux-device-embedded-sdk` | Linux device | embedded SDK | SQLite or in-memory | in-process SDK by default; never inherits board OS time zone unless injected via `UserLocalTimeProvider` |
+| `profile-desktop-macos-standalone-memory` | macOS | standalone desktop app | SQLite | in-process Tauri commands, optional local transports, and the loopback LLM Gateway used by transparent Ollama |
+| `profile-desktop-macos-embedded-sdk` | macOS | embedded SDK | SQLite or in-memory | in-process SDK plus local entry surface |
+| `profile-desktop-macos-dev-full` | macOS | nonproduction development full | SQLite or in-memory | full adapter, LLM gateway, replay, and benchmark validation surfaces |
+| `profile-desktop-windows-embedded-sdk` | Windows | embedded SDK | SQLite or in-memory | in-process SDK plus local entry surface |
+| `profile-desktop-windows-dev-full` | Windows | nonproduction development full | SQLite or in-memory | full adapter, LLM gateway, replay, and benchmark validation surfaces |
+| `profile-desktop-linux-embedded-sdk` | Linux desktop | embedded SDK | SQLite or in-memory | in-process SDK plus local entry surface; never a server gateway |
+| `profile-server-linux-memory-gateway` | Linux server | memory gateway | SQLite | HTTP, WebSocket, MCP, A2A, and LLM gateway server surfaces are profile-allowed; runtime visibility still depends on capability policy and transport config |
+| `profile-server-linux-dev-full` | Linux server | development full profile | SQLite or in-memory | full adapter, LLM gateway server, and replay validation surfaces are profile-allowed; runtime visibility still depends on capability policy and transport config |
 
 ## Naming
 
@@ -35,8 +35,8 @@ cargo run --locked -p bm-cli --bin bm --no-default-features \
 - Select at most one `target-*` feature per build.
 - Select at most one `role-*` feature per build.
 - ESP profiles must not enable `sqlite-index`.
-- ESP profiles may use `embedded` or `in-memory` store backends.
-- ESP profiles reject `file` and `sqlite` store backends.
+- ESP profiles may use `embedded_persistent` or `in-memory` store backends.
+- SQLite requires a non-ESP profile.
 - Linux device, desktop, and server profiles can use sqlite when the matching profile/store features are enabled.
 - Embedded SDK profiles expose host-triggered maintenance, recover, and governed scoped `MemorySpaceArchive` export/import (including `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes` verified byte persistence) to the in-process host; the SDK never starts a background worker on its own.
 - Desktop embedded SDK profiles own an 8,192-item event-log ceiling. Transcript replay/export remains cursor-paginated; the larger ceiling supports long host sessions without making the log unbounded.

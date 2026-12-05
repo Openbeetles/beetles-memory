@@ -24,7 +24,6 @@ use crate::store_internal::storage_io::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreBackendKind {
     InMemory,
-    File,
     Sqlite,
     Embedded,
 }
@@ -33,17 +32,10 @@ impl StoreBackendKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InMemory => "in_memory",
-            Self::File => "file",
             Self::Sqlite => "sqlite",
             Self::Embedded => "embedded",
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StoreRepairPolicy {
-    ReportOnly,
-    RepairSafe,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,7 +256,6 @@ pub struct StoreBackendConfig {
     pub(crate) event_scope: StoreEventScope,
     pub(crate) data_path: Option<PathBuf>,
     pub(crate) path_budget: StorePathBudget,
-    pub(crate) repair_policy: StoreRepairPolicy,
     pub(crate) fsync: bool,
     pub(crate) lock_timeout: Duration,
     pub(crate) schema_id: &'static str,
@@ -281,7 +272,6 @@ impl StoreBackendConfig {
     ) -> Result<Self> {
         match (backend, data_path) {
             (StoreBackendKind::InMemory, None) => Self::in_memory(profile),
-            (StoreBackendKind::File, Some(path)) => Self::file(path, profile),
             (StoreBackendKind::Sqlite, Some(path)) => Self::sqlite(path, profile),
             (StoreBackendKind::Embedded, Some(path)) => Self::embedded_persistent(path, profile),
             (StoreBackendKind::Embedded, None) => Self::embedded(profile),
@@ -289,7 +279,7 @@ impl StoreBackendConfig {
                 "store_backend_config",
                 "backend_rejects_data_path",
             )),
-            (StoreBackendKind::File | StoreBackendKind::Sqlite, None) => Err(Error::config(
+            (StoreBackendKind::Sqlite, None) => Err(Error::config(
                 "store_backend_config",
                 "persistent_backend_requires_data_path",
             )),
@@ -298,10 +288,6 @@ impl StoreBackendConfig {
 
     pub fn in_memory(profile: ProfileId) -> Result<Self> {
         Self::new(StoreBackendKind::InMemory, profile, None)
-    }
-
-    pub fn file(root: impl Into<PathBuf>, profile: ProfileId) -> Result<Self> {
-        Self::new(StoreBackendKind::File, profile, Some(root.into()))
     }
 
     pub fn sqlite(path: impl Into<PathBuf>, profile: ProfileId) -> Result<Self> {
@@ -340,10 +326,6 @@ impl StoreBackendConfig {
         self.path_budget
     }
 
-    pub const fn repair_policy(&self) -> StoreRepairPolicy {
-        self.repair_policy
-    }
-
     pub const fn fsync(&self) -> bool {
         self.fsync
     }
@@ -354,11 +336,6 @@ impl StoreBackendConfig {
 
     pub const fn schema_id(&self) -> &'static str {
         self.schema_id
-    }
-
-    pub fn with_repair_policy(mut self, repair_policy: StoreRepairPolicy) -> Self {
-        self.repair_policy = repair_policy;
-        self
     }
 
     pub fn with_fsync(mut self, fsync: bool) -> Self {
@@ -440,7 +417,6 @@ impl StoreBackendConfig {
             event_scope: StoreEventScope::system(memory_system_kind.as_str()),
             data_path,
             path_budget,
-            repair_policy: StoreRepairPolicy::ReportOnly,
             fsync: true,
             lock_timeout: Duration::from_secs(5),
             schema_id: STORE_SCHEMA_ID,
@@ -456,13 +432,14 @@ fn validate_data_path(
     data_path: Option<&std::path::Path>,
 ) -> Result<()> {
     match (backend, data_path) {
-        (
-            StoreBackendKind::File | StoreBackendKind::Sqlite | StoreBackendKind::Embedded,
-            Some(path),
-        ) if !path.is_absolute() => Err(Error::config(
-            "store_backend_config",
-            "persistent store data_path must be absolute",
-        )),
+        (StoreBackendKind::Sqlite | StoreBackendKind::Embedded, Some(path))
+            if !path.is_absolute() =>
+        {
+            Err(Error::config(
+                "store_backend_config",
+                "persistent store data_path must be absolute",
+            ))
+        }
         (StoreBackendKind::Embedded, Some(path)) => {
             let Some(raw) = path.to_str() else {
                 return Err(Error::config(
@@ -516,11 +493,16 @@ pub(crate) fn open_runtime_budget_authority(
                 now_secs,
             )
         } else {
+            let host = host_resource_probe(config)?;
+            let probe: Arc<dyn RuntimeResourceProbe> = match firmware_probe {
+                Some(observations) => Arc::new(NonproductionHostStoreProbe { host, observations }),
+                None => Arc::new(host),
+            };
             RuntimeBudgetAuthority::with_nonproduction_host_probe(
                 config.profile,
                 manifest,
                 None,
-                firmware_probe.unwrap_or(Arc::new(host_resource_probe(config)?)),
+                probe,
                 limits,
                 now_secs,
             )
@@ -549,9 +531,7 @@ pub(crate) fn open_runtime_budget_authority(
 const fn runtime_store_medium(backend: StoreBackendKind) -> RuntimeStoreMedium {
     match backend {
         StoreBackendKind::InMemory => RuntimeStoreMedium::VolatileMemory,
-        StoreBackendKind::File | StoreBackendKind::Sqlite => {
-            RuntimeStoreMedium::PersistentFilesystem
-        }
+        StoreBackendKind::Sqlite => RuntimeStoreMedium::PersistentFilesystem,
         StoreBackendKind::Embedded => RuntimeStoreMedium::EmbeddedFlash,
     }
 }
@@ -560,19 +540,42 @@ fn host_resource_probe(config: &StoreBackendConfig) -> Result<HostRuntimeResourc
     match runtime_store_medium(config.backend) {
         RuntimeStoreMedium::VolatileMemory => Ok(HostRuntimeResourceProbe::for_volatile_memory()),
         RuntimeStoreMedium::PersistentFilesystem => {
-            HostRuntimeResourceProbe::for_persistent_filesystem(
-                config.data_path.as_ref().ok_or_else(|| {
-                    Error::config(
-                        "runtime_budget_authority_config",
-                        "persistent_store_requires_data_path",
-                    )
-                })?,
-            )
+            let path = config.data_path.as_ref().ok_or_else(|| {
+                Error::config(
+                    "runtime_budget_authority_config",
+                    "persistent_store_requires_data_path",
+                )
+            })?;
+            #[cfg(feature = "sqlite-store")]
+            if config.backend == StoreBackendKind::Sqlite {
+                return HostRuntimeResourceProbe::for_persistent_file(
+                    path,
+                    super::sqlite_capacity_sample::begin,
+                );
+            }
+            HostRuntimeResourceProbe::for_persistent_filesystem(path)
         }
         RuntimeStoreMedium::EmbeddedFlash => Err(Error::config(
             "runtime_budget_authority_config",
             "host_profile_cannot_use_embedded_flash",
         )),
+    }
+}
+
+#[cfg(feature = "nonproduction-replay-harness")]
+struct NonproductionHostStoreProbe {
+    host: HostRuntimeResourceProbe,
+    observations: Arc<dyn RuntimeResourceProbe>,
+}
+
+#[cfg(feature = "nonproduction-replay-harness")]
+impl RuntimeResourceProbe for NonproductionHostStoreProbe {
+    fn probe(&self, now_secs: u64) -> Result<bm_core::resource::RuntimeResourceObservation> {
+        self.observations.probe(now_secs)
+    }
+
+    fn begin_store_file_sample(&self) -> Option<Box<dyn bm_core::resource::StoreFileSample>> {
+        self.host.begin_store_file_sample()
     }
 }
 
@@ -591,24 +594,17 @@ pub(crate) fn resolve_store_capacity(
 }
 
 fn validate_backend_profile(backend: StoreBackendKind, profile: ProfileId) -> Result<()> {
-    if profile_is_esp(profile) {
-        match backend {
-            StoreBackendKind::Sqlite => {
-                return Err(Error::config(
-                    "store_backend_config",
-                    "target-esp profiles must not use sqlite store",
-                ));
-            }
-            StoreBackendKind::File => {
-                return Err(Error::config(
-                    "store_backend_config",
-                    "target-esp profiles must use embedded or in-memory store",
-                ));
-            }
-            StoreBackendKind::InMemory | StoreBackendKind::Embedded => {}
-        }
+    match (profile_is_esp(profile), backend) {
+        (true, StoreBackendKind::Sqlite) => Err(Error::config(
+            "store_backend_config",
+            "target-esp profiles must not use sqlite store",
+        )),
+        (false, StoreBackendKind::Embedded) => Err(Error::config(
+            "store_backend_config",
+            "embedded flash requires an ESP profile",
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 pub const fn profile_memory_system_kind(profile: ProfileId) -> MemorySystemKind {

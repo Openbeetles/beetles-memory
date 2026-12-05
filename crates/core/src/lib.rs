@@ -31,8 +31,9 @@ pub mod tools;
 pub mod util;
 
 pub use budget::{
-    EvidenceDocumentRuntimeBudget, GovernedStateRuntimeBudget, RuntimeBudgetAuthority,
-    RuntimeBudgetReadmissionRequired, RuntimeBudgetReport,
+    EmbeddedWriteHeadroom, EvidenceDocumentRuntimeBudget, FilesystemHeadroom,
+    GovernedStateRuntimeBudget, RuntimeBudgetAuthority, RuntimeBudgetReadmissionRequired,
+    RuntimeBudgetReport, StoreWorkingSetBudget, VolatileMemoryHeadroom,
 };
 pub use error::{Error, ErrorClass, Result};
 pub use platform::Platform;

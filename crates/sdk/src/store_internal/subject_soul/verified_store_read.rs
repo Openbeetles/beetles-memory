@@ -789,8 +789,13 @@ impl StorePlatform {
             runtime_budget,
         )?;
         result
-            .map(|result| {
-                if result.identity != *identity {
+            .map(|(result, transaction_id)| {
+                result
+                    .validate_contract()
+                    .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))?;
+                if result.identity != *identity
+                    || result.committed_report.transaction_id.as_deref() != Some(&transaction_id)
+                {
                     return Err(SubjectSoulStoreFailure::repair(
                         "Soul preflight result identity mismatch",
                     ));
@@ -823,9 +828,13 @@ impl StorePlatform {
                 runtime_budget,
             )?;
         result
-            .map(|result| {
+            .map(|(result, transaction_id)| {
+                result
+                    .validate_contract()
+                    .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))?;
                 if result.identity != *identity
                     || result.committed_report.intent_digest != intent_digest
+                    || result.committed_report.transaction_id != transaction_id
                 {
                     return Err(SubjectSoulStoreFailure::repair(
                         "relationship preflight result identity/intent mismatch",
@@ -848,7 +857,7 @@ impl StorePlatform {
         intent_digest: &str,
         result_namespace: &str,
         runtime_budget: &RuntimeBudgetReport,
-    ) -> std::result::Result<Option<T>, SubjectSoulStoreFailure> {
+    ) -> std::result::Result<Option<(T, String)>, SubjectSoulStoreFailure> {
         identity
             .validate_contract()
             .map_err(SubjectSoulStoreFailure::from_store)?;
@@ -908,7 +917,7 @@ impl StorePlatform {
                     ));
                 }
                 bm_core::compact_runtime::json::from_value(result.clone())
-                    .map(Some)
+                    .map(|result| Some((result, receipt.transaction_id)))
                     .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))
             }
             _ => Err(SubjectSoulStoreFailure::repair(
@@ -934,6 +943,15 @@ impl StorePlatform {
                         &plan.source.relationship_id,
                     )
             {
+                // A committed creation has occupied this address. Only its exact
+                // receipt, audit and durable result can satisfy a retry.
+                if let Some(result) = self.preflight_relationship_source_operation(
+                    &plan.durable_result.identity,
+                    &plan.durable_result.committed_report.intent_digest,
+                    runtime_budget,
+                )? {
+                    return Ok(RelationshipSourceStoreMutationOutcome::Replayed { result });
+                }
                 return Err(expected_state_failure(
                     "pristine relationship source is not proven by the pinned Store-open closure certificate",
                 ));
@@ -1113,6 +1131,15 @@ impl StorePlatform {
                         &plan.post_image.head.soul_id,
                     )
             {
+                // A committed creation has occupied this address. Only its exact
+                // receipt, audit and durable result can satisfy a retry.
+                if let Some(result) = self.preflight_subject_soul_operation(
+                    &plan.durable_result.identity,
+                    &plan.full_intent_digest,
+                    runtime_budget,
+                )? {
+                    return Ok(SubjectSoulStoreMutationOutcome::Replayed { result });
+                }
                 return Err(expected_state_failure(
                     "pristine Subject Soul is not proven by the pinned Store-open closure certificate",
                 ));

@@ -49,16 +49,7 @@ let profile = ProfileId::DesktopMacosEmbeddedSdk;
 let store = MemoryStoreHandle::open(StoreBackendConfig::in_memory(profile)?)?;
 ```
 
-持久化 desktop 或 server storage：
-
-```rust
-let store = MemoryStoreHandle::open(StoreBackendConfig::file(
-    "/var/lib/beetle-memory",
-    ProfileId::ServerLinuxMemoryGateway,
-)?)?;
-```
-
-SQLite storage：
+桌面、Linux 设备或服务器需要持久化时，传入 SQLite 数据库文件的绝对路径。
 
 ```rust
 let store = MemoryStoreHandle::open(StoreBackendConfig::sqlite(
@@ -67,7 +58,7 @@ let store = MemoryStoreHandle::open(StoreBackendConfig::sqlite(
 )?)?;
 ```
 
-ESP 持久化固件（如挂载在 `/storage` 的 ESP-IDF LittleFS）应使用 `StoreBackendConfig::embedded_persistent(root, profile)` 并注册真实固件资源探针；仅在测试或无需断电保留时使用 `embedded(profile)` 或 `in_memory(profile)`：
+ESP 持久化固件（如挂载在 `/storage` 的 ESP-IDF LittleFS）应使用 `StoreBackendConfig::embedded_persistent(root, profile)` 并注册真实固件资源探针；仅在测试或无需断电保留时使用 `in_memory(profile)`：
 
 ```rust
 let store = MemoryStoreHandle::open_with_firmware_resource_probe(

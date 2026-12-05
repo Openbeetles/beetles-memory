@@ -26,7 +26,7 @@ bm-entry <- bm-cli / bm-http / bm-wss / bm-mcp / bm-a2a
 | 层 | Crates | 责任 |
 | --- | --- | --- |
 | 记忆内核 | `bm-core` | 记忆平面、召回、投影、生命周期、feature/profile 合同、skill as procedural memory、task 与 continuity primitives。 |
-| 持久化 | 私有 `bm-sdk` 模块 | in-memory、file、sqlite、embedded stores；event log；schema manifest；snapshot envelopes；repair reports。宿主只拿到 `MemoryStoreHandle`。 |
+| 持久化 | 私有 `bm-sdk` 模块 | in-memory、SQLite 与嵌入式 flash 存储；event log；schema manifest；snapshot envelopes；repair reports。宿主只拿到 `MemoryStoreHandle`。 |
 | SDK facade | `bm-sdk` | 公开 runtime builder、不透明 `MemoryStoreHandle`、operation request/report types 和 capability catalog。 |
 | Replay/evolution | `bm-replay`, `bm-evolve` | 开发用 fixture replay、cross-store validation、harness/benchmark 验收门禁和 proposal-only evolution sandbox。`nonproduction-replay-harness` 不是部署能力。 |
 | Entry runtime | `bm-entry` | 进程级 store/runtime opening，以及 identity、scope、auth、transport、idempotency 归一化。 |
@@ -86,8 +86,8 @@ transport request
 
 Profile 不是标签，而是编译和运行合同：
 
-- ESP profile 可以使用 `embedded` 或 `in-memory` store，并拒绝 `file`/`sqlite`。
-- Linux device、desktop、server profile 在启用对应 features 后可以使用 file 或 sqlite store。
+- ESP 上使用 `embedded_persistent` 将记忆写入已挂载的 flash，使用 `in_memory` 保存易失数据。
+- Linux device、desktop、server profile 在启用对应 features 后可以使用 SQLite 数据库。
 - Server gateway profile 可以暴露协议 adapters；embedded SDK profile 默认走进程内 SDK。
 - `profile-server-linux-dev-full` 是具有 replay 和 benchmark 验收表面的开发 profile；`nonproduction-replay-harness` 不可部署。
 

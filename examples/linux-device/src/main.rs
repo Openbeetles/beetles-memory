@@ -8,7 +8,7 @@ use bm_sdk::{
 };
 
 fn main() -> bm_sdk::Result<()> {
-    let root = unique_temp_dir("beetle-memory-linux-device-entry");
+    let path = unique_temp_database("beetle-memory-linux-device-entry");
     let mut capability = MemoryCapabilityPolicy::strict_profile();
     capability.communication_adapter_enabled = true;
     let runtime = EntryRuntime::open(EntryRuntimeConfig {
@@ -21,7 +21,7 @@ fn main() -> bm_sdk::Result<()> {
             channel: "device".to_string(),
             chat_id: "chat-1".to_string(),
         },
-        store: StoreBackendConfig::file(root, ProfileId::LinuxDeviceStandaloneMemory)?
+        store: StoreBackendConfig::sqlite(&path, ProfileId::LinuxDeviceStandaloneMemory)?
             .with_fsync(false),
         transports: EntryTransportConfig::all_enabled(),
         auth: EntryAuthConfig::disabled_for_local(),
@@ -41,6 +41,8 @@ fn main() -> bm_sdk::Result<()> {
         }),
     )?;
     assert_eq!(recall.status.as_str(), "accepted");
+    drop(runtime);
+    std::fs::remove_file(path).map_err(|error| bm_sdk::Error::io("example_cleanup", error))?;
     println!("linux-device entry smoke passed");
     Ok(())
 }
@@ -63,10 +65,10 @@ fn context(
     )
 }
 
-fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
+fn unique_temp_database(prefix: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()))
+    std::env::temp_dir().join(format!("{prefix}-{}-{nanos}.sqlite3", std::process::id()))
 }

@@ -4,6 +4,7 @@ mod support;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
+#[cfg(feature = "sqlite-store")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bm_core::platform::Platform as _;
@@ -351,7 +352,7 @@ impl LlmClient for AutonomousRevisionLlm {
         _tool_choice: ToolChoicePolicy,
     ) -> Result<LlmResponse> {
         let content = if system.contains("persona interpretation") {
-            persona_interpretation(messages, false)
+            persona_interpretation(messages)
         } else if system.contains("private garden") {
             "null".to_string()
         } else if system.contains("inward autonomy runtime") {
@@ -476,7 +477,7 @@ impl LlmClient for PlaneAwareStaticLlm {
         _tool_choice: ToolChoicePolicy,
     ) -> Result<LlmResponse> {
         let content = if system.contains("persona interpretation") {
-            persona_interpretation(messages, false)
+            persona_interpretation(messages)
         } else if system.contains("private garden") {
             "null".to_string()
         } else if system.contains("inward autonomy runtime") {
@@ -521,7 +522,7 @@ impl LlmClient for ConflictInjectingLlm {
     ) -> Result<LlmResponse> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let content = if system.contains("persona interpretation") {
-            persona_interpretation(messages, false)
+            persona_interpretation(messages)
         } else if system.contains("private garden") {
             r#"{"writes":[{"path":"journal/conflict.md","content":"planned private value"}]}"#
                 .to_string()
@@ -627,6 +628,7 @@ impl LlmClient for LifecycleRevokingLlm {
     }
 }
 
+#[cfg(feature = "sqlite-store")]
 fn persistent_test_root(label: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
         "bm-sdk-post-turn-governance-{label}-{}-{}",
@@ -638,6 +640,7 @@ fn persistent_test_root(label: &str) -> std::path::PathBuf {
     ))
 }
 
+#[cfg(feature = "sqlite-store")]
 fn binding_runtime_with_clock(store: MemoryStoreHandle, now_secs: u64) -> MemoryRuntime {
     MemoryRuntime::builder()
         .identity(MemoryIdentity::new("agent-main", "owner-default").expect("identity"))
@@ -652,6 +655,7 @@ fn binding_runtime_with_clock(store: MemoryStoreHandle, now_secs: u64) -> Memory
         .expect("binding runtime")
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_independent_open_claim(config: StoreBackendConfig) {
     let profile = support::host_test_profile();
     let first_store = support::open_memory_store(config.clone()).expect("first open");
@@ -716,6 +720,7 @@ fn assert_independent_open_claim(config: StoreBackendConfig) {
     assert_eq!(results.iter().filter(|result| result.is_err()).count(), 1);
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_independent_open_binding_install(config: StoreBackendConfig) {
     let first_store = support::open_memory_store(config.clone()).expect("first open");
     let second_store = support::open_memory_store(config).expect("second open");
@@ -790,6 +795,7 @@ fn assert_independent_open_binding_install(config: StoreBackendConfig) {
     assert_eq!(revision_ref["createdAt"], binding_doc.value["createdAt"]);
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_independent_open_conflicting_binding_install(config: StoreBackendConfig) {
     let first_store = support::open_memory_store(config.clone()).expect("first open");
     let second_store = support::open_memory_store(config).expect("second open");
@@ -833,6 +839,7 @@ fn assert_independent_open_conflicting_binding_install(config: StoreBackendConfi
     );
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_persistent_atomic_completion(config: StoreBackendConfig) {
     let profile = support::host_test_profile();
     let first_store = support::open_memory_store(config.clone()).expect("first open");
@@ -1036,20 +1043,34 @@ fn create_autonomous_relationship_source(
 
 fn seed_stable_persona_evidence(
     runtime: &MemoryRuntime,
-    clock: &AdjustableMemoryClock,
+    platform: MemoryStoreHandle,
+    clock: &Arc<AdjustableMemoryClock>,
     subject_observations: u64,
-) {
-    // Separate canonical subject and relationship observations. Relationship-local
-    // evidence never supplies the board-level growth authority.
+) -> MemoryRuntime {
+    // The projection receipt binds each observation to its actual mount.
+    let subject_runtime = MemoryRuntime::builder()
+        .identity(runtime.identity().clone())
+        .scope(runtime.scope().clone())
+        .store(platform)
+        .clock(clock.clone())
+        .subject_registry(runtime.subject_registry().clone())
+        .subject_relationship_graph(runtime.subject_relationship_graph().clone())
+        .scoped_runtime(SubjectScopedRuntime {
+            relationship_scope: None,
+            ..runtime.scoped_runtime().clone()
+        })
+        .build()
+        .expect("mount the same subject outside its active relationship");
     for sequence in 0..subject_observations {
         clock.set(1_800_000_080 + sequence);
-        run_public_persona_turn(runtime, &CanonicalPersonaSeedLlm { relationship: false }, finalize_request(
+        run_public_persona_turn(&subject_runtime, &CanonicalPersonaSeedLlm, finalize_request(
             runtime.subject_id(), "chat-a", &format!("subject-observation-{sequence}"),
             "I have consistently observed that you value evidence before certainty and truthful repair before compliance.",
         )).expect("canonical subject observation");
     }
     seed_stable_persona_evidence_at(runtime, clock, 1_800_000_090);
     clock.set(1_800_000_100);
+    subject_runtime
 }
 
 fn seed_stable_persona_evidence_at(
@@ -1059,7 +1080,7 @@ fn seed_stable_persona_evidence_at(
 ) {
     for sequence in 0..4 {
         clock.set(at + sequence);
-        run_public_persona_turn(runtime, &CanonicalPersonaSeedLlm { relationship: true }, finalize_request(
+        run_public_persona_turn(runtime, &CanonicalPersonaSeedLlm, finalize_request(
             runtime.subject_id(), "chat-a", &format!("relationship-observation-{at}-{sequence}"),
             "In this relationship I consistently prefer respectful boundaries and truthful repair.",
         )).expect("canonical relationship observation");
@@ -1116,7 +1137,7 @@ fn assert_production_autonomous_revision(
     let founding_digest = founding.material_digest.clone().expect("founding digest");
 
     clock.set(1_800_000_100);
-    seed_stable_persona_evidence(&runtime, &clock, 5);
+    seed_stable_persona_evidence(&runtime, platform.clone(), &clock, 5);
 
     run_public_persona_turn(
         &runtime,
@@ -1215,6 +1236,7 @@ fn production_post_turn_adopts_self_governed_revision_without_overwriting_foundi
     );
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_persistent_autonomous_revision_reopen(
     config: StoreBackendConfig,
     owner: &str,
@@ -1274,19 +1296,6 @@ fn assert_persistent_autonomous_revision_reopen(
     );
 }
 
-#[test]
-fn production_autonomous_revision_survives_file_reopen() {
-    let root = persistent_test_root("file-autonomous-revision");
-    let config = StoreBackendConfig::file(&root, support::host_test_profile())
-        .expect("file autonomous config");
-    assert_persistent_autonomous_revision_reopen(
-        config,
-        "owner-file-autonomous-revision",
-        "relationship:file-autonomous-revision",
-    );
-    std::fs::remove_dir_all(root).expect("remove file autonomous store");
-}
-
 #[cfg(feature = "sqlite-store")]
 #[test]
 fn production_autonomous_revision_survives_sqlite_reopen() {
@@ -1329,7 +1338,9 @@ fn assert_production_autonomous_bootstrap(
         relationship_id,
     );
     clock.set(1_800_000_100);
-    seed_stable_persona_evidence(&runtime, &clock, 2);
+    // The fourth subject observation enables bootstrap. Relationship turns
+    // leave the subject explicitly unseeded while it has only three.
+    let subject_runtime = seed_stable_persona_evidence(&runtime, platform.clone(), &clock, 3);
 
     let llm = AutonomousRevisionLlm::default();
     run_public_persona_turn(
@@ -1367,7 +1378,7 @@ fn assert_production_autonomous_bootstrap(
 
     clock.set(1_800_000_200);
     let bootstrap_request = admit_soul_turn(
-        &runtime,
+        &subject_runtime,
         finalize_request(
             &mounted_subject_id,
             "window-autonomous-bootstrap-rev1",
@@ -1375,7 +1386,7 @@ fn assert_production_autonomous_bootstrap(
             "I have consistently observed that you value evidence before certainty and truthful repair before compliance. Please preserve truthful repair before compliance.",
         ),
     );
-    run_public_persona_turn(&runtime, &llm, bootstrap_request.clone())
+    run_public_persona_turn(&subject_runtime, &llm, bootstrap_request.clone())
         .expect("production self-authored bootstrap revision");
     assert_eq!(llm.autonomy_calls.load(Ordering::SeqCst), 2);
     let current = runtime
@@ -1398,7 +1409,7 @@ fn assert_production_autonomous_bootstrap(
         .clone()
         .expect("bootstrap material digest");
 
-    run_public_persona_turn(&runtime, &llm, bootstrap_request)
+    run_public_persona_turn(&subject_runtime, &llm, bootstrap_request)
         .expect("same bootstrap operation replays without a second revision");
     let replayed = runtime
         .read_subject_soul(SubjectSoulReadRequestV1 {
@@ -1431,6 +1442,7 @@ fn production_post_turn_bootstraps_self_authored_revision_from_explicit_unseeded
     );
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_persistent_autonomous_bootstrap_reopen(
     config: StoreBackendConfig,
     owner: &str,
@@ -1488,19 +1500,6 @@ fn assert_persistent_autonomous_bootstrap_reopen(
                 && view.origin
                     == Some(bm_core::memory::SubjectSoulRevisionOriginV1::SelfAuthoredBootstrap)
     ));
-}
-
-#[test]
-fn production_autonomous_bootstrap_survives_file_reopen() {
-    let root = persistent_test_root("file-autonomous-bootstrap");
-    let config = StoreBackendConfig::file(&root, support::host_test_profile())
-        .expect("file autonomous bootstrap config");
-    assert_persistent_autonomous_bootstrap_reopen(
-        config,
-        "owner-file-autonomous-bootstrap",
-        "relationship:file-autonomous-bootstrap",
-    );
-    std::fs::remove_dir_all(root).expect("remove file autonomous bootstrap store");
 }
 
 #[cfg(feature = "sqlite-store")]
@@ -3217,25 +3216,30 @@ fn production_projection_audit_counts_only_delivered_tool_hints() {
     runtime
         .upsert_agent_tool_registry(registry.clone())
         .unwrap();
-    let mut observed_positive = false;
-    let mut observed_budget_drop = false;
-    for budget in [128, 512, 8192] {
-        let output = runtime
-            .project(bm_sdk::MemoryProjectionRequest {
-                binding: bm_sdk::ProceduralProjectionBindingV1::Preview,
-                temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
-                user_query: "unpack archive".into(),
-                system_max_len: budget,
-                recent_messages_limit: 8,
-                pressure: PressureLevel::Normal,
-                mode_input: RuntimeLifecycleModeInput::default(),
-                structured_query_facets: vec![],
-                tool_registry_refs: vec![registry.registry_ref()],
-            })
-            .expect("bounded projection");
+    let project = |budget| {
+        runtime.project(bm_sdk::MemoryProjectionRequest {
+            binding: bm_sdk::ProceduralProjectionBindingV1::Preview,
+            temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+            user_query: "unpack archive".into(),
+            system_max_len: budget,
+            recent_messages_limit: 8,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: vec![],
+            tool_registry_refs: vec![registry.registry_ref()],
+        })
+    };
+    let error = project(128)
+        .err()
+        .expect("mandatory boundaries exceed this budget");
+    assert_eq!(error.stage(), "memory_projection");
+    assert!(error
+        .to_string()
+        .contains("required subject, privacy, and work boundaries"));
+    for (budget, expected_hints) in [(768, 0), (8192, 1)] {
+        let output = project(budget).expect("bounded projection");
         let delivered = output.provider_payload().agent_tool_hints().len();
-        observed_positive |= delivered > 0;
-        observed_budget_drop |= delivered == 0;
+        assert_eq!(delivered, expected_hints);
         assert_eq!(
             output.report().audit().agent_tool_selected_count,
             delivered,
@@ -3245,7 +3249,6 @@ fn production_projection_audit_counts_only_delivered_tool_hints() {
             assert!(output.report().audit().agent_tool_rejection_count > 0);
         }
     }
-    assert!(observed_positive && observed_budget_drop);
 }
 
 #[test]
@@ -3690,19 +3693,6 @@ fn production_experience_memory_reopen_history_and_isolation() {
     assert_experience_history_and_isolation(store);
 }
 
-#[test]
-fn production_experience_file_reopen_history_and_isolation() {
-    let root = persistent_test_root("experience-read-history");
-    let config = StoreBackendConfig::file(&root, support::host_test_profile()).expect("config");
-    {
-        let store = MemoryStoreHandle::open(config.clone()).expect("first open");
-        let (id, registry) = seed_reopen_procedural_job(store.clone());
-        complete_reopened_procedural_job(store, &id, registry);
-    }
-    assert_experience_history_and_isolation(MemoryStoreHandle::open(config).expect("reopen"));
-    std::fs::remove_dir_all(root).expect("remove synthetic Store");
-}
-
 #[cfg(feature = "sqlite-store")]
 #[test]
 fn production_experience_sqlite_reopen_history_and_isolation() {
@@ -3943,20 +3933,6 @@ fn in_memory_runtime_recreation_preserves_procedural_job_and_evidence() {
     let store = MemoryStoreHandle::open(config).expect("in-memory Store");
     let (job_id, registry) = seed_reopen_procedural_job(store.clone());
     complete_reopened_procedural_job(store, &job_id, registry);
-}
-
-#[test]
-fn file_reopen_preserves_procedural_job_and_evidence() {
-    let root = persistent_test_root("file-procedural-reopen");
-    let config =
-        StoreBackendConfig::file(&root, support::host_test_profile()).expect("file config");
-    let (job_id, registry) = {
-        let first = MemoryStoreHandle::open(config.clone()).expect("first file Store");
-        seed_reopen_procedural_job(first)
-    };
-    let reopened = MemoryStoreHandle::open(config).expect("reopened file Store");
-    complete_reopened_procedural_job(reopened, &job_id, registry);
-    std::fs::remove_dir_all(root).expect("remove file procedural Store");
 }
 
 #[cfg(feature = "sqlite-store")]
@@ -4340,39 +4316,6 @@ fn concurrent_claim_has_one_winner_and_pins_first_attempt_authority() {
     assert_eq!(winner.job.attempt_authority, Some(authority));
 }
 
-#[test]
-fn independent_file_opens_still_allow_only_one_claim_winner() {
-    let profile = support::host_test_profile();
-    let root = persistent_test_root("file-claim");
-    {
-        let config = StoreBackendConfig::file(&root, profile).expect("file config");
-        assert_independent_open_claim(config);
-    }
-    std::fs::remove_dir_all(&root).expect("remove file claim store");
-}
-
-#[test]
-fn independent_file_opens_idempotently_install_the_same_first_binding() {
-    let profile = support::host_test_profile();
-    let root = persistent_test_root("file-binding-install");
-    {
-        let config = StoreBackendConfig::file(&root, profile).expect("file config");
-        assert_independent_open_binding_install(config);
-    }
-    std::fs::remove_dir_all(&root).expect("remove file binding Store");
-}
-
-#[test]
-fn independent_file_opens_reject_divergent_first_binding_identity() {
-    let profile = support::host_test_profile();
-    let root = persistent_test_root("file-binding-conflict");
-    {
-        let config = StoreBackendConfig::file(&root, profile).expect("file config");
-        assert_independent_open_conflicting_binding_install(config);
-    }
-    std::fs::remove_dir_all(&root).expect("remove file binding conflict Store");
-}
-
 fn assert_binding_snapshot_survives_runtime_reopen(
     first_store: MemoryStoreHandle,
     reopened_store: MemoryStoreHandle,
@@ -4468,17 +4411,6 @@ fn in_memory_runtime_recreation_preserves_exact_binding_snapshot() {
         .expect("in-memory binding config");
     let store = MemoryStoreHandle::open(config).expect("in-memory Store");
     assert_binding_snapshot_survives_runtime_reopen(store.clone(), store);
-}
-
-#[test]
-fn file_reopen_preserves_exact_binding_snapshot() {
-    let root = persistent_test_root("file-binding-reopen");
-    let config =
-        StoreBackendConfig::file(&root, support::host_test_profile()).expect("file binding config");
-    let first = MemoryStoreHandle::open(config.clone()).expect("first file Store");
-    let reopened = MemoryStoreHandle::open(config).expect("reopened file Store");
-    assert_binding_snapshot_survives_runtime_reopen(first, reopened);
-    std::fs::remove_dir_all(root).expect("remove file binding Store");
 }
 
 #[cfg(feature = "sqlite-store")]
@@ -4673,17 +4605,6 @@ fn snapshot_import_rejects_bound_job_without_exact_binding_snapshot() {
         .expect("target remains unchanged");
     assert_eq!(after.json_docs, before.json_docs);
     assert_eq!(after.events, before.events);
-}
-
-#[test]
-fn file_reopen_preserves_atomic_memory_and_terminal_receipt() {
-    let profile = support::host_test_profile();
-    let root = persistent_test_root("file-complete");
-    {
-        let config = StoreBackendConfig::file(&root, profile).expect("file config");
-        assert_persistent_atomic_completion(config);
-    }
-    std::fs::remove_dir_all(&root).expect("remove file completion store");
 }
 
 #[cfg(feature = "sqlite-store")]
@@ -5561,6 +5482,7 @@ fn governed_derived_projection_in_memory_uses_standard_provider_and_safe_surface
     );
 }
 
+#[cfg(feature = "sqlite-store")]
 fn assert_governed_derived_projection_reopen(config: StoreBackendConfig) {
     let clock = Arc::new(AdjustableMemoryClock::new(1_800_000_000));
     let digest = prepare_governed_derived_projection(
@@ -5576,15 +5498,6 @@ fn assert_governed_derived_projection_reopen(config: StoreBackendConfig) {
         "relationship:derived-projection",
         &digest,
     );
-}
-
-#[test]
-fn governed_derived_projection_survives_file_reopen() {
-    let root = persistent_test_root("derived-projection-file");
-    assert_governed_derived_projection_reopen(
-        StoreBackendConfig::file(&root, support::host_test_profile()).unwrap(),
-    );
-    std::fs::remove_dir_all(root).expect("remove synthetic file fixture");
 }
 
 #[cfg(feature = "sqlite-store")]
@@ -5642,17 +5555,16 @@ fn admit_soul_turn(
     request
 }
 
-fn persona_interpretation(messages: &[Message], relationship: bool) -> String {
+fn persona_interpretation(messages: &[Message]) -> String {
     let input: serde_json::Value =
         serde_json::from_str(&messages[0].content).expect("canonical persona observations");
     let observation = &input["observations"][0];
-    // Natural values use their own typed dimension; no governance-domain order
-    // is invented for a turn that contains only a value observation.
-    if !relationship
-        && !observation["text"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("value evidence before certainty and truthful repair before compliance")
+    let relationship = input["relationship_id"].is_string();
+    let text = observation["text"]
+        .as_str()
+        .expect("canonical observation text");
+    if !text.contains("value evidence before certainty and truthful repair before compliance")
+        && !(relationship && text.contains("respectful boundaries and truthful repair"))
     {
         return serde_json::json!({"decision": "no_change"}).to_string();
     }
@@ -5717,9 +5629,7 @@ fn run_public_persona_turn(
     Ok(())
 }
 
-struct CanonicalPersonaSeedLlm {
-    relationship: bool,
-}
+struct CanonicalPersonaSeedLlm;
 impl LlmClient for CanonicalPersonaSeedLlm {
     fn chat(
         &self,
@@ -5730,7 +5640,7 @@ impl LlmClient for CanonicalPersonaSeedLlm {
         _: ToolChoicePolicy,
     ) -> Result<LlmResponse> {
         let content = if system.contains("persona interpretation") {
-            persona_interpretation(messages, self.relationship)
+            persona_interpretation(messages)
         } else if system.contains("inward autonomy runtime") {
             "{}".into()
         } else if system.contains("long-term memory") {
@@ -6058,17 +5968,6 @@ fn assert_old_pending_learning_preserves_correction(
             updated
         );
     }
-}
-
-#[test]
-fn file_reopen_fences_pending_learning_after_correction_and_allows_new_source() {
-    let root = std::env::temp_dir().join(format!("bm-lci-causal-file-{}", std::process::id()));
-    assert_old_pending_learning_preserves_correction(
-        false,
-        Some(StoreBackendConfig::file(&root, support::host_test_profile()).unwrap()),
-        false,
-    );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(feature = "sqlite-store")]

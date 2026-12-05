@@ -111,7 +111,7 @@ impl StorePlatform {
         Ok((count_mutations, preconditions))
     }
 
-    pub(super) fn broad_visual_retention_blocked_at(
+    pub(crate) fn broad_visual_retention_blocked_at(
         &self,
         memory_space_id: &str,
         subject_id: &str,

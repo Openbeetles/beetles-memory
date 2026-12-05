@@ -7,9 +7,7 @@
 | Backend | Constructor | 适用场景 | 约束 |
 | --- | --- | --- | --- |
 | In-memory | `StoreBackendConfig::in_memory(profile)` | 测试、示例、短生命周期宿主、ESP compact smoke 路径 | 进程内易失状态 |
-| File | `StoreBackendConfig::file(root, profile)` | Linux device、desktop host、轻量 standalone deployment | ESP profile 拒绝 |
 | SQLite | `StoreBackendConfig::sqlite(path, profile)` | 需要持久化 indexed storage 的 Linux device/desktop/server host | 需要 sqlite-capable profile/store feature；ESP profile 拒绝 |
-| Embedded (易失) | `StoreBackendConfig::embedded(profile)` | ESP 和小容量设备的进程内易失模式 | 使用 embedded capacity budgets，断电不落盘 |
 | Embedded (Flash 持久化) | `StoreBackendConfig::embedded_persistent(root, profile)` | ESP LittleFS 等 MCU Flash VFS 持久化运行 | 遵循 31 字节相对路径预算，无 `canonicalize`/`flock`，blob 按需读盘、事件日志流式追加 |
 
 ## 打开 Store
@@ -27,19 +25,15 @@ let open_report = store.open_report();
 
 启动诊断里要保留 `StoreOpenReport`。它包含 schema 与 repair finding，operator 需要在 runtime 接受写入前看到这些信息。
 
-## Repair Policy
+桌面应用与透明 Ollama 网关共用配置路径上的同一个 SQLite 数据库。打开已有目录、外来数据库或 schema 不匹配的 Beetle Memory 库时会报错并保留原件。需要新库时，显式选择另一个未占用的数据库路径。
 
-`StoreRepairPolicy::ReportOnly` 是默认策略，适合诊断和 release gate。只有当 runtime 允许在 schema 和 snapshot 检查通过后执行安全修复时，才使用 `StoreRepairPolicy::RepairSafe`。
+## 挂载状态
 
-```rust
-use bm_sdk::{StoreBackendConfig, StoreRepairPolicy};
+`open_report().mount_mode` 给出打开时的状态。已有 SQLite 数据库达到安全水位时，SDK 可用 `ReadOnlyCapacity` 挂载。此时可以读取已获授权的历史，`open_event_id` 只在 Store 实际记录打开事件时返回。释放空间后，通过 `runtime.refresh_runtime_resource_snapshot()?` 更新原 Runtime 的预算，再重试写入。`open_report().repair` 提供本次打开的检查结果。
 
-let config = StoreBackendConfig::file("/var/lib/beetle-memory", profile)?
-    .with_repair_policy(StoreRepairPolicy::ReportOnly)
-    .with_fsync(true);
-```
+SQLite v22 将全库检查放在显式维护入口。可直接对数据库配置调用 `MemoryStoreHandle::verify_sqlite(&config)`，查看 `physical_complete`、`logical_complete` 和 `findings`。需要重建可从权威记录推导的索引时，调用 `MemoryStoreHandle::repair_sqlite(&config)` 并检查返回的 `repaired` 和核验报告。权威记录缺失或核验未完成时，修复会保留原件。
 
-## 0.12.0 Schema 准入：Store v17
+## 历史 0.12.0 Schema 准入：Store v17
 
 0.12.0 源码只接受 Store v17。有序助手消息、逐条结算状态、精确 turn 身份、Session shadow、transcript attrs/aux、host ref label 与索引按同一受治理闭包校验。`DeleteRaw` 在该闭包中清除受影响原文及依赖的 session summary 文本。打开 Store v16 必须明确失败：不兼容读取、不自动迁移、不双写，也不静默建立替代 Store。完整旧 Store 只能由匹配的旧源码 tag 读取；数据过渡须由 owner 另行决定。Archive import 不承担 schema migration。详见 [0.12.0 源码发布说明](release-notes-0.12.0.md)。
 
@@ -67,23 +61,17 @@ Store v14 把持久 producer revision、当前主体有效性、精确受治理�
 
 不提供 migration API、compatibility reader、双写或 automatic migration。Store v12 及更早代、partial v13 state、孤儿 owner/dependency 与 foreign schema 均 fail closed。可丢弃的旧开发数据由其 owner 明确重建，本版本不自动删除真实数据。公开 archive export/import 不是 schema migration，也不能搬运 signing authority 或复活 protected Runtime Skill owner。
 
-## File Path Budget
+## 容量与键长限制
 
-logical store key 不是 filesystem path。file backend 会按 profile 的 `StorePathBudget` 把 logical key 映射到受限 physical address：短 digest 文件名加 sidecar key index。`list_*_keys`、snapshot export/import、replay 和 delete 仍然只暴露 logical key。
+Profile 限制逻辑键、单条记录、事务及归档操作的大小。SQLite 还会采样数据库所在的文件系统。安全水位取 8 MiB 与卷总量 1% 向上取整到字节两者中的较大值。可通过 `runtime.runtime_budget().filesystem_headroom` 查看已测得的可用空间、安全水位和可增长字节数。
 
-不要把 transcript ID、conversation ID、attr ID 或 host ref 直接编码进文件名。平台差异化的 filename / relative-path budget 属于私有 `bm-sdk` persistence kernel，不属于 adapter crate。
-
-## Capacity And Key Budget
-
-`StoreRuntimeBudget` 由 Beetle Memory 编译，并在打开 backend 前转换成 `StoreCapacityBudget`。预算覆盖 KV、blob、snapshot、event count、logical namespace/key bytes、event record key bytes，以及独立的 export/import byte limit。
-
-所有 backend 执行同一套预算合同。超长 logical key、event record key、snapshot import、export 或累计 blob 超限时，必须返回结构化 `store_budget_exceeded`；backend 不能截断 key，也不能静默丢记忆。
+SQLite 提交成功后，`transaction.budget_report.sqlite` 给出主库净增长、回滚日志峰值，以及两者按分配单元取整后的合计占用峰值。若事务会越过水位，SDK 返回 `store_medium_capacity` 并回滚。释放空间后可刷新原 Runtime 的资源采样，再重试。
 
 ## Ownership Rules
 
 允许：
 
-- 选择 backend type、data path、fsync 和 repair policy。
+- 选择后端与数据路径。嵌入式 Flash 还可配置 fsync。
 - 读取 `StoreOpenReport`、`StoreRepairReport`、lifecycle report 和 operator diagnosis。
 - 使用 `MemoryRuntime::export_memory_space` / `import_memory_space` 和精确 `MemoryArchiveScope` 做原子 archive replacement。
 

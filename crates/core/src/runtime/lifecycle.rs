@@ -290,7 +290,11 @@ pub struct RuntimeLifecycleReport {
     pub operation: RuntimeLifecycleOperation,
     pub trigger: RuntimeLifecycleTrigger,
     pub admission: RuntimeLifecycleAdmission,
+    /// Correlation ID assigned when the operation starts.
     pub event_id: String,
+    /// The matching Store event, when the operation actually recorded one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit_event_id: Option<String>,
     pub started_at_unix_secs: u64,
     pub finished_at_unix_secs: u64,
     pub success: bool,
@@ -306,6 +310,7 @@ impl RuntimeLifecycleReport {
             trigger: admission.trigger,
             admission,
             event_id: next_lifecycle_event_id(),
+            audit_event_id: None,
             started_at_unix_secs,
             finished_at_unix_secs: started_at_unix_secs,
             success: false,

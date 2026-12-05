@@ -48,6 +48,7 @@ Commands：
 | `project` | 生成模型上下文 memory block。 |
 | `inspect` | 返回 operator inspection 数据。 |
 | `replay` | 检查某个 chat 的 turn replay。 |
+| `export-transcript` | 将一个会话允许导出的全部轮次写入新的 JSON 或 JSONL 文件。 |
 | `long-term-list` | 列出或按 topic 查询 accepted long-term memory。 |
 | `long-term-detail` | 通过 `--record-id` 查看一条长期记忆详情。 |
 | `long-term-delete` | 通过 `--record-id` 删除一条长期记忆并产生 tombstone/audit report。 |
@@ -67,9 +68,8 @@ Commands：
 | Option | 默认值 |
 | --- | --- |
 | `--profile <profile-feature-id>` | required；无默认值 |
-| `--store-file <path>` | none |
 | `--store-sqlite <path>` | none |
-| `--store-embedded` | false |
+| `--store-embedded <absolute-flash-root>` | none |
 | `--agent <id>` | `agent-main` |
 | `--owner <id>` | `owner-default` |
 | `--channel <name>` | `local` |
@@ -80,6 +80,13 @@ Commands：
 | `--record-id <id>` | empty |
 | `--topic <text>` | empty |
 
+```bash
+bm memory export-transcript --profile "$BM_HOST_PROFILE" --store-sqlite /data/memory.sqlite3 \
+  --channel local --conversation-id example --limit 8 --output ./example.jsonl
+```
+
+文件扩展名选择格式，`--limit` 指定每页轮数。成功后命令返回输出路径与导出轮数。已有同名文件会保留。
+
 ## 长期记忆控制
 
 这些命令只调用 Memory SDK 的 accepted long-term memory 控制面，不读取或修改宿主本地数据库。`long-term-delete` 会从 active recall/projection 中移除目标记忆，并写入 tombstone/audit；`long-term-policy-suppress` 影响后续长期记忆写入，不 retroactively 删除已有记忆。
@@ -88,7 +95,7 @@ Commands：
 bm \
   memory long-term-list \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --query preferred_editor \
   --limit 8
 ```
@@ -97,7 +104,7 @@ bm \
 bm \
   memory long-term-detail \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --record-id ltm-preferred-editor
 ```
 
@@ -105,7 +112,7 @@ bm \
 bm \
   memory long-term-delete \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --record-id ltm-preferred-editor \
   --reason "user requested deletion"
 ```
@@ -115,7 +122,7 @@ bm \
   memory long-term-policy-suppress \
   --idempotency-key suppress-temporary-preferences-1 \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --topic 'temporary-*' \
   --reason "user does not want temporary preferences remembered"
 ```
@@ -128,7 +135,7 @@ bm \
 bm \
   memory transcript-attr-write \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --input /tmp/transcript-attrs.json \
   --reason "record provider-reported per-message usage"
 ```
@@ -148,7 +155,7 @@ post-turn learning worker 创建；以下命令只查看或修改已经存在的
 bm \
   memory skill-list \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --runtime-skill-subject agent:agent-main \
   --query release
 ```
@@ -157,7 +164,7 @@ bm \
 bm \
   memory skill-edit \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --chat chat-1 \
   --runtime-skill-subject agent:agent-main \
   --runtime-skill-owner-id <owner-id> \
@@ -170,13 +177,13 @@ bm \
 3. inspect changelog"
 ```
 
-## 使用 File Store 召回
+## 从 SQLite 数据库召回
 
 ```bash
 bm \
   memory recall \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --chat chat-1 \
   --query "release artifacts" \
   --limit 4
@@ -188,7 +195,7 @@ bm \
 bm \
   memory project \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --chat chat-1 \
   --query "How should this host release?" \
   --max-len 4096
@@ -204,6 +211,6 @@ CLI 不提供通用的 memory `export` 或 `import` 命令。受治理的 scope 
 bm \
   memory close \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --reason "operator shutdown"
 ```

@@ -1,9 +1,10 @@
 use super::*;
+#[cfg(feature = "nonproduction-replay-harness")]
+use crate::runtime::runtime_builder_ops::recall_immutable_session_observer_tests::ObservedStoreEngine;
 
 #[cfg(feature = "nonproduction-replay-harness")]
 #[test]
 fn pfi2_skill_control_rejects_foreign_owner_before_reading_its_body() {
-    use crate::runtime::recall_immutable_session_observer_tests::ObservedStoreEngine;
     use crate::store_internal::schema::RUNTIME_SKILL_RECORD_NAMESPACE;
     let base = platform();
     let a = shared_source_runtime(&base, "pfi2-agent", false);
@@ -65,7 +66,6 @@ fn pfi2_skill_control_rejects_foreign_owner_before_reading_its_body() {
 #[cfg(feature = "nonproduction-replay-harness")]
 #[test]
 fn pfi2_corrupt_source_dependent_index_never_reads_other_subject_bodies() {
-    use crate::runtime::recall_immutable_session_observer_tests::ObservedStoreEngine;
     use crate::store_internal::schema::{
         PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE as LEDGER,
         PROCEDURAL_FEEDBACK_JOB_NAMESPACE, PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE as INDEX,
@@ -81,10 +81,9 @@ fn pfi2_corrupt_source_dependent_index_never_reads_other_subject_bodies() {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()),
     ));
     let profile = platform().config().profile;
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         let config = match backend {
             "memory" => crate::StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => crate::StoreBackendConfig::file(directory.0.join("file"), profile).unwrap(),
             "sqlite" => {
                 crate::StoreBackendConfig::sqlite(directory.0.join("sqlite.db"), profile).unwrap()
             }
@@ -257,10 +256,9 @@ fn pfi2_source_delete_is_atomic_irreversible_and_reopen_preserves_identity() {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()),
     ));
     let profile = platform().config().profile;
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         let config = match backend {
             "memory" => crate::StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => crate::StoreBackendConfig::file(directory.0.join("file"), profile).unwrap(),
             "sqlite" => {
                 crate::StoreBackendConfig::sqlite(directory.0.join("sqlite.db"), profile).unwrap()
             }
@@ -565,8 +563,35 @@ fn pfi2_human_confirmation_requires_the_actual_human_actor() {
     ));
 }
 
+#[cfg(feature = "sqlite-store")]
+fn set_test_sqlite_document(
+    db: &rusqlite::Connection,
+    doc: &crate::StoreSnapshotJsonDoc,
+    raw: &str,
+) {
+    assert_eq!(
+        db.execute(
+            "UPDATE bm_kv_rows SET value_json = ?1 WHERE namespace = ?2 AND key = ?3",
+            (raw, &doc.namespace, &doc.key)
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[cfg(feature = "sqlite-store")]
+fn test_sqlite_document(db: &rusqlite::Connection, doc: &crate::StoreSnapshotJsonDoc) -> String {
+    db.query_row(
+        "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
+        (&doc.namespace, &doc.key),
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[cfg(feature = "sqlite-store")]
 #[test]
-fn pfi2_corrupt_file_source_returns_only_safe_typed_error() {
+fn pfi2_corrupt_sqlite_source_returns_only_safe_typed_error() {
     const PRIVATE_MARKER: &str = "synthetic-private-source-value-31415";
     struct SyntheticDirectory(std::path::PathBuf);
     impl Drop for SyntheticDirectory {
@@ -579,7 +604,8 @@ fn pfi2_corrupt_file_source_returns_only_safe_typed_error() {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()),
     ));
     let platform = StorePlatform::open(
-        crate::StoreBackendConfig::file(&root.0, platform().config().profile).unwrap(),
+        crate::StoreBackendConfig::sqlite(root.0.join("store.db"), platform().config().profile)
+            .unwrap(),
     )
     .unwrap();
     let governor = runtime(&platform, &system_governor_subject_id("pfi2-owner"));
@@ -665,28 +691,9 @@ fn pfi2_corrupt_file_source_returns_only_safe_typed_error() {
         .unwrap();
     let mut corrupted = doc.value.clone();
     corrupted["authority"] = serde_json::Value::String(PRIVATE_MARKER.into());
-    let mut physical_path = None;
-    for shard in std::fs::read_dir(
-        root.0
-            .join("kv")
-            .join(GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE)
-            .join("_v2"),
-    )
-    .unwrap()
-    {
-        for entry in std::fs::read_dir(shard.unwrap().path()).unwrap() {
-            let path = entry.unwrap().path();
-            let value: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            if value == doc.value {
-                assert!(physical_path.replace(path).is_none());
-            }
-        }
-    }
-    // Corrupt only the exact synthetic source, never a user-supplied Store.
-    let physical_path = physical_path.unwrap();
-    let corrupted_bytes = serde_json::to_vec(&corrupted).unwrap();
-    std::fs::write(&physical_path, &corrupted_bytes).unwrap();
+    let db = rusqlite::Connection::open(root.0.join("store.db")).unwrap();
+    let corrupted_bytes = serde_json::to_string(&corrupted).unwrap();
+    set_test_sqlite_document(&db, &doc, &corrupted_bytes);
     let unaffected_image = || {
         (
             crate::store_internal::schema::store_json_namespaces()
@@ -720,7 +727,7 @@ fn pfi2_corrupt_file_source_returns_only_safe_typed_error() {
     );
     assert!(std::error::Error::source(typed).is_none());
     assert_eq!(unaffected_image(), before);
-    assert_eq!(std::fs::read(physical_path).unwrap(), corrupted_bytes);
+    assert_eq!(test_sqlite_document(&db, &doc), corrupted_bytes);
 }
 
 #[test]
@@ -771,8 +778,9 @@ fn pfi2_producer_errors_identify_the_actual_public_operation() {
     assert_eq!(image(&platform), before);
 }
 
+#[cfg(feature = "sqlite-store")]
 #[test]
-fn pfi2_public_procedural_file_errors_preserve_classification_without_leaking() {
+fn pfi2_public_procedural_sqlite_errors_preserve_classification_without_leaking() {
     use crate::{ProceduralLearningErrorKeyV1 as Key, ProceduralLearningSdkOperation as Operation};
     struct SyntheticDirectory(std::path::PathBuf);
     impl Drop for SyntheticDirectory {
@@ -789,7 +797,8 @@ fn pfi2_public_procedural_file_errors_preserve_classification_without_leaking() 
             .as_nanos()
     )));
     let platform = StorePlatform::open(
-        crate::StoreBackendConfig::file(&root.0, platform().config().profile).unwrap(),
+        crate::StoreBackendConfig::sqlite(root.0.join("store.db"), platform().config().profile)
+            .unwrap(),
     )
     .unwrap();
     let governor = runtime(&platform, &system_governor_subject_id("pfi2-owner"));
@@ -815,47 +824,39 @@ fn pfi2_public_procedural_file_errors_preserve_classification_without_leaking() 
                 && doc.key == reference.material_key()
         })
         .unwrap();
-    let mut physical_path = None;
-    for shard in std::fs::read_dir(root.0.join("kv").join(&material.namespace).join("_v2")).unwrap()
-    {
-        for entry in std::fs::read_dir(shard.unwrap().path()).unwrap() {
-            let path = entry.unwrap().path();
-            let value: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            if value == material.value {
-                assert!(physical_path.replace(path).is_none());
-            }
-        }
-    }
-    let path = physical_path.unwrap();
-    let bytes = std::fs::read(&path).unwrap();
-    let held = root.0.join("synthetic-held-producer");
+    let path = root.0.join("store.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let original = test_sqlite_document(&db, material);
     let mut observations = Vec::new();
     for (io_failure, expected) in [(true, Key::StoreUnavailable), (false, Key::RepairRequired)] {
         if io_failure {
-            std::fs::rename(&path, &held).unwrap();
-            std::fs::create_dir(&path).unwrap();
+            db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         } else {
-            std::fs::write(&path, br#"{"synthetic-private-producer-marker":true}"#).unwrap();
+            set_test_sqlite_document(
+                &db,
+                material,
+                r#"{"synthetic-private-producer-marker":true}"#,
+            );
         }
         let issued = governor
             .procedural_submission_capability(&reference)
             .err()
             .unwrap();
         let finalized = memory
-            .finalize_turn_with_procedural_evidence(&capability, request(&memory, "file-negative"))
+            .finalize_turn_with_procedural_evidence(
+                &capability,
+                request(&memory, "sqlite-negative"),
+            )
             .err()
             .unwrap();
         if io_failure {
-            assert!(path.is_dir());
-            std::fs::remove_dir(&path).unwrap();
-            std::fs::rename(&held, &path).unwrap();
+            db.execute_batch("ROLLBACK").unwrap();
         } else {
             assert_eq!(
-                std::fs::read(&path).unwrap(),
-                br#"{"synthetic-private-producer-marker":true}"#
+                test_sqlite_document(&db, material),
+                r#"{"synthetic-private-producer-marker":true}"#
             );
-            std::fs::write(&path, &bytes).unwrap();
+            set_test_sqlite_document(&db, material, &original);
         }
         assert_eq!(
             image(&platform),
@@ -889,7 +890,10 @@ fn pfi2_public_procedural_file_errors_preserve_classification_without_leaking() 
     }
     assert!(
         memory
-            .finalize_turn_with_procedural_evidence(&capability, request(&memory, "file-negative"))
+            .finalize_turn_with_procedural_evidence(
+                &capability,
+                request(&memory, "sqlite-negative")
+            )
             .unwrap()
             .transcript_commit
             .unwrap()
@@ -977,6 +981,7 @@ fn pfi2_public_finalize_expired_real_lease_is_safe_and_zero_write() {
     );
 }
 
+#[cfg(feature = "sqlite-store")]
 #[test]
 fn pfi2_public_finalize_redacts_corrupt_transcript_intake_errors() {
     struct SyntheticDirectory(std::path::PathBuf);
@@ -990,7 +995,8 @@ fn pfi2_public_finalize_redacts_corrupt_transcript_intake_errors() {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     )));
     let platform = StorePlatform::open(
-        crate::StoreBackendConfig::file(&root.0, platform().config().profile).unwrap(),
+        crate::StoreBackendConfig::sqlite(root.0.join("store.db"), platform().config().profile)
+            .unwrap(),
     )
     .unwrap();
     let governor = runtime(&platform, &system_governor_subject_id("pfi2-owner"));
@@ -1014,30 +1020,19 @@ fn pfi2_public_finalize_redacts_corrupt_transcript_intake_errors() {
         .iter()
         .find(|doc| doc.namespace == "conversation_transcript")
         .unwrap();
-    let mut physical_path = None;
-    for shard in std::fs::read_dir(root.0.join("kv").join(&doc.namespace).join("_v2")).unwrap() {
-        for entry in std::fs::read_dir(shard.unwrap().path()).unwrap() {
-            let path = entry.unwrap().path();
-            let value: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            if value == doc.value {
-                assert!(physical_path.replace(path).is_none());
-            }
-        }
-    }
-    let path = physical_path.unwrap();
-    let bytes = std::fs::read(&path).unwrap();
+    let db = rusqlite::Connection::open(root.0.join("store.db")).unwrap();
+    let original = test_sqlite_document(&db, doc);
     let mut corrupted = doc.value.clone();
     const MARKER: &str = "synthetic-private-transcript-state-92653";
     corrupted["lifecycle_state"] = serde_json::Value::String(MARKER.into());
-    let corrupted_bytes = serde_json::to_vec(&corrupted).unwrap();
-    std::fs::write(&path, &corrupted_bytes).unwrap();
+    let corrupted_bytes = serde_json::to_string(&corrupted).unwrap();
+    set_test_sqlite_document(&db, doc, &corrupted_bytes);
     let error = memory
         .finalize_turn_with_procedural_evidence(&capability, candidate)
         .err()
         .unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), corrupted_bytes);
-    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(test_sqlite_document(&db, doc), corrupted_bytes);
+    set_test_sqlite_document(&db, doc, &original);
     assert_eq!(
         image(&platform),
         before,
@@ -1288,64 +1283,28 @@ fn pfi2_capability_survives_reopen_but_not_store_recreation_at_the_same_path() {
     ));
     std::fs::create_dir_all(&root.0).unwrap();
     let profile = platform().config().profile;
-    for sqlite in [false, true] {
-        let directory = root.0.join(if sqlite { "sqlite" } else { "file" });
-        std::fs::create_dir_all(&directory).unwrap();
-        let config = if sqlite {
-            crate::StoreBackendConfig::sqlite(directory.join("synthetic.db"), profile).unwrap()
-        } else {
-            crate::StoreBackendConfig::file(directory.join("synthetic-store"), profile).unwrap()
-        };
-        let (capability, original) = {
-            let platform = StorePlatform::open(config.clone()).unwrap();
-            let governor = runtime(&platform, &system_governor_subject_id("pfi2-owner"));
-            let registered = grant(&governor);
-            (
-                governor
-                    .procedural_submission_capability(&registered.binding.revision_ref().unwrap())
-                    .unwrap(),
-                registered.binding,
-            )
-        };
-        {
-            let reopened = StorePlatform::open(config.clone()).unwrap();
-            let memory = runtime(&reopened, &default_agent_subject_id("pfi2-agent"));
-            assert!(
-                memory
-                    .finalize_turn_with_procedural_evidence(
-                        &capability,
-                        request(&memory, "reopen-positive")
-                    )
-                    .unwrap()
-                    .transcript_commit
-                    .unwrap()
-                    .committed
-            );
-        }
-        // Deliberately replace only this test-owned synthetic Store after all
-        // handles close. No real or user-supplied path is accepted here.
-        std::fs::remove_dir_all(&directory).unwrap();
-        std::fs::create_dir_all(&directory).unwrap();
-        let recreated = StorePlatform::open(config).unwrap();
-        let governor = runtime(&recreated, &system_governor_subject_id("pfi2-owner"));
-        let memory = runtime(&recreated, &default_agent_subject_id("pfi2-agent"));
+    let directory = root.0.join("sqlite");
+    let config =
+        crate::StoreBackendConfig::sqlite(directory.join("synthetic.db"), profile).unwrap();
+    let (capability, original) = {
+        let platform = StorePlatform::open(config.clone()).unwrap();
+        let governor = runtime(&platform, &system_governor_subject_id("pfi2-owner"));
         let registered = grant(&governor);
-        assert_eq!(
-            registered.binding, original,
-            "same-time reprovision must not accidentally distinguish the test by grant payload"
-        );
-        let before = image(&recreated);
-        assert!(memory.finalize_turn_with_procedural_evidence(&capability, request(&memory, "stale-incarnation")).is_err(),
-                "the old reporting capability must not authorize a new Store at the same filesystem path");
-        assert_eq!(image(&recreated), before);
-        let fresh = governor
-            .procedural_submission_capability(&registered.binding.revision_ref().unwrap())
-            .unwrap();
+        (
+            governor
+                .procedural_submission_capability(&registered.binding.revision_ref().unwrap())
+                .unwrap(),
+            registered.binding,
+        )
+    };
+    {
+        let reopened = StorePlatform::open(config.clone()).unwrap();
+        let memory = runtime(&reopened, &default_agent_subject_id("pfi2-agent"));
         assert!(
             memory
                 .finalize_turn_with_procedural_evidence(
-                    &fresh,
-                    request(&memory, "new-incarnation-positive")
+                    &capability,
+                    request(&memory, "reopen-positive")
                 )
                 .unwrap()
                 .transcript_commit
@@ -1353,6 +1312,43 @@ fn pfi2_capability_survives_reopen_but_not_store_recreation_at_the_same_path() {
                 .committed
         );
     }
+    // Deliberately replace only this test-owned synthetic Store after all
+    // handles close. No real or user-supplied path is accepted here.
+    std::fs::remove_dir_all(&directory).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    let recreated = StorePlatform::open(config).unwrap();
+    let governor = runtime(&recreated, &system_governor_subject_id("pfi2-owner"));
+    let memory = runtime(&recreated, &default_agent_subject_id("pfi2-agent"));
+    let registered = grant(&governor);
+    assert_eq!(
+        registered.binding, original,
+        "same-time reprovision must not accidentally distinguish the test by grant payload"
+    );
+    let before = image(&recreated);
+    assert!(
+        memory
+            .finalize_turn_with_procedural_evidence(
+                &capability,
+                request(&memory, "stale-incarnation")
+            )
+            .is_err(),
+        "the old reporting capability must not authorize a new Store at the same filesystem path"
+    );
+    assert_eq!(image(&recreated), before);
+    let fresh = governor
+        .procedural_submission_capability(&registered.binding.revision_ref().unwrap())
+        .unwrap();
+    assert!(
+        memory
+            .finalize_turn_with_procedural_evidence(
+                &fresh,
+                request(&memory, "new-incarnation-positive")
+            )
+            .unwrap()
+            .transcript_commit
+            .unwrap()
+            .committed
+    );
 }
 
 #[test]
@@ -1368,10 +1364,9 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()),
     ));
     let profile = platform().config().profile;
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         let config = match backend {
             "memory" => crate::StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => crate::StoreBackendConfig::file(directory.0.join("file"), profile).unwrap(),
             "sqlite" => {
                 crate::StoreBackendConfig::sqlite(directory.0.join("sqlite.db"), profile).unwrap()
             }
@@ -1722,7 +1717,7 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
             if backend == "sqlite" {
                 let consumer = runtime(&reopened, &default_agent_subject_id("pfi2-agent"));
                 let connection = rusqlite::Connection::open(directory.0.join("sqlite.db")).unwrap();
-                assert_eq!(connection.execute("DELETE FROM bm_kv WHERE namespace IN ('memory_mutation_receipts','memory_mutation_audits') AND key = ?1",
+                assert_eq!(connection.execute("DELETE FROM bm_kv_rows WHERE namespace IN ('memory_mutation_receipts','memory_mutation_audits') AND key = ?1",
                         [page.receipt.identity.storage_key()]).unwrap(), 2);
                 let corrupt = image(&reopened);
                 assert!(
@@ -1765,10 +1760,9 @@ fn pfi2_authority_cancellation_is_atomic_and_survives_persistent_reopen() {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()),
     ));
     let profile = platform().config().profile;
-    for backend in ["memory", "file", "sqlite"] {
+    for backend in ["memory", "sqlite"] {
         let config = match backend {
             "memory" => crate::StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => crate::StoreBackendConfig::file(root.0.join("file"), profile).unwrap(),
             "sqlite" => {
                 crate::StoreBackendConfig::sqlite(root.0.join("sqlite.db"), profile).unwrap()
             }

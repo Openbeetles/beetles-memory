@@ -9,13 +9,11 @@ use bm_core::runtime::{
     RuntimeLifecycleEffect, RuntimeLifecycleOperation, RuntimeLifecycleTrigger,
 };
 use bm_core::{Error, Result};
-use sha2::{Digest, Sha256};
 
 use super::governance_maint::NS_GOV_JOB;
 use super::store::CompactEspStore;
-use super::turn_transcript_ops::NS_TX_CONV;
+use super::store::CompactMutation;
 use super::MemoryRuntime;
-use crate::store_internal::embedded_wal::EmbeddedRedoRecord;
 use crate::store_internal::event::MemoryStoreEventKind;
 use crate::{
     MemoryConsolidationReport, MemoryConsolidationState, MemoryProceduralLearningIntentReport,
@@ -61,7 +59,7 @@ impl MemoryRuntime {
     pub(super) fn build_swc_redo_for_pulses(
         &self,
         pulses: Vec<EpisodicContinuityPulseV1>,
-    ) -> Result<Option<EmbeddedRedoRecord>> {
+    ) -> Result<Option<CompactMutation>> {
         if pulses.is_empty() {
             return Ok(None);
         }
@@ -91,14 +89,13 @@ impl MemoryRuntime {
         &self,
         key: &ConversationKey,
         transition: TranscriptLifecycleTransition,
-        turn_ids: &[String],
+        id: Option<&str>,
         now: u64,
-    ) -> Result<Option<EmbeddedRedoRecord>> {
+    ) -> Result<Option<CompactMutation>> {
         if !matches!(
             transition,
             TranscriptLifecycleTransition::Mask | TranscriptLifecycleTransition::DeleteRaw
-        ) || turn_ids.is_empty()
-        {
+        ) {
             return Ok(None);
         }
         let swc_key =
@@ -110,13 +107,23 @@ impl MemoryRuntime {
         else {
             return Ok(None);
         };
-        let targets: Vec<(&str, &str, &str)> = turn_ids
+        let ids: Vec<String> = swc
+            .pulses
             .iter()
-            .map(|tid| {
+            .filter(|p| {
+                p.source_channel_id == key.channel_id
+                    && p.source_conversation_id == key.conversation_id
+                    && id.is_none_or(|id| id == p.source_turn_id)
+            })
+            .map(|p| p.source_turn_id.clone())
+            .collect();
+        let targets: Vec<_> = ids
+            .iter()
+            .map(|id| {
                 (
                     key.channel_id.as_str(),
                     key.conversation_id.as_str(),
-                    tid.as_str(),
+                    id.as_str(),
                 )
             })
             .collect();
@@ -149,17 +156,17 @@ impl MemoryRuntime {
         else {
             return Ok(None);
         };
-        swc.pulses.retain(|p| {
-            let Ok(ckey) = ConversationKey::new(
-                self.config.memory_space_id.clone(),
-                p.source_channel_id.clone(),
-                p.source_conversation_id.clone(),
-            ) else {
-                return false;
-            };
-            let tkey = Self::tx_turn_key(&ckey, &p.source_turn_id);
-            self.is_stored_turn_active(&tkey)
-        });
+        let pulses = std::mem::take(&mut swc.pulses);
+        for pulse in pulses {
+            let key = ConversationKey::new(
+                &self.config.memory_space_id,
+                &pulse.source_channel_id,
+                &pulse.source_conversation_id,
+            )?;
+            if self.continuity_source_active(&key, &pulse.source_turn_id)? {
+                swc.pulses.push(pulse);
+            }
+        }
         let rel_id = self.active_continuity_relationship_id();
         Ok(swc.render_continuity_prose(
             &self.config.scope.channel,
@@ -176,15 +183,16 @@ impl MemoryRuntime {
 
 struct EspBatchAccumulator {
     first_key: ConversationKey,
-    turns: Vec<bm_core::memory::TranscriptTurnRecord>,
+    before: Box<super::transcript_head::Head>,
+    head: Box<super::transcript_head::Head>,
     now: u64,
-    redo_records: Vec<EmbeddedRedoRecord>,
+    redo_records: Vec<CompactMutation>,
     events: Vec<crate::store_internal::event::MemoryStoreEvent>,
     pulses: Vec<EpisodicContinuityPulseV1>,
     turn_reports: Vec<TranscriptCommitReport>,
     committed_count: usize,
     replayed_count: usize,
-    latest_delivered: Option<(Box<MemoryTurnFinalizeRequest>, String, u64, String)>,
+    latest_delivered: Option<(usize, String, u64, String)>,
     combined_candidates: Vec<String>,
     combined_tool_calls: u32,
 }
@@ -193,21 +201,22 @@ impl MemoryRuntime {
     #[inline(never)]
     pub fn finalize_turn_batch(
         &self,
-        request: MemoryTurnBatchFinalizeRequest,
+        mut request: MemoryTurnBatchFinalizeRequest,
     ) -> Result<MemoryTurnBatchFinalizeReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("finalize_turn_batch", self.capabilities.write)?;
         Self::validate_esp_batch_items(&request.items)?;
+        let _guard = self.config.store.transcript_guard()?;
         let mut acc = self.init_esp_batch_accumulator(&request)?;
-        for item in &request.items {
-            self.process_esp_batch_item(&mut acc, item, request.pressure, request.mode_input)?;
+        for (index, item) in request.items.iter().enumerate() {
+            self.process_esp_batch_item(&mut acc, item, index)?;
         }
         let pulses_recorded = acc.pulses.len();
         let committed_count = acc.committed_count;
         let replayed_count = acc.replayed_count;
         let first_turn_id = request.items[0].turn.turn_id.clone();
         let (consolidation, turn_reports, conv_id) =
-            self.commit_esp_batch_accumulator(acc, &first_turn_id)?;
+            self.commit_esp_batch_accumulator(acc, &first_turn_id, &mut request)?;
         if committed_count > 0 {
             *self
                 .last_conversation_id
@@ -271,10 +280,11 @@ impl MemoryRuntime {
     ) -> Result<Box<EspBatchAccumulator>> {
         let first_key =
             ConversationKey::from_delta(&self.config.memory_space_id, &request.items[0].turn)?;
-        let turns = self.list_conversation_turns(&first_key)?;
+        let head = self.read_head(&first_key)?;
         Ok(Box::new(EspBatchAccumulator {
             first_key,
-            turns,
+            before: head.clone(),
+            head,
             now: self.config.clock.now_secs().max(1),
             redo_records: Vec::new(),
             events: Vec::new(),
@@ -293,8 +303,7 @@ impl MemoryRuntime {
         &self,
         acc: &mut EspBatchAccumulator,
         item: &crate::MemoryTurnBatchFinalizeItem,
-        pressure: crate::PressureLevel,
-        mode_input: bm_core::runtime::RuntimeLifecycleModeInput,
+        index: usize,
     ) -> Result<()> {
         let key = Box::new(ConversationKey::from_delta(
             &self.config.memory_space_id,
@@ -306,42 +315,22 @@ impl MemoryRuntime {
                 "all turns in a batch must belong to the same conversation",
             ));
         }
-        let (single_req, evidence) =
-            self.build_esp_batch_item_evidence(item, pressure, mode_input)?;
-        if let Some(existing) = acc.turns.iter().find(|t| t.turn_id == item.turn.turn_id) {
+        let evidence = self.verify_and_build_learning_evidence(&item.turn, &item.learning)?;
+        let input = Self::input_digest(&item.turn, &[], Some(&evidence))?;
+        if let Some(existing) = self.check_receipt(&acc.head, &item.turn.turn_id, &input)? {
             acc.replayed_count += 1;
             acc.turn_reports.push(TranscriptCommitReport {
                 key: *key,
-                turn_id: existing.turn_id.clone(),
+                turn_id: item.turn.turn_id.clone(),
                 sequence: existing.sequence,
                 committed: false,
-                before_count: acc.turns.len(),
-                after_count: acc.turns.len(),
+                before_count: acc.head.last as usize,
+                after_count: acc.head.last as usize,
                 skipped_reason: Some("duplicate_turn_id".to_owned()),
             });
             return Ok(());
         }
-        self.append_new_esp_batch_turn(acc, key, item, single_req, evidence)
-    }
-
-    #[inline(never)]
-    fn build_esp_batch_item_evidence(
-        &self,
-        item: &crate::MemoryTurnBatchFinalizeItem,
-        pressure: crate::PressureLevel,
-        mode_input: bm_core::runtime::RuntimeLifecycleModeInput,
-    ) -> Result<(
-        Box<MemoryTurnFinalizeRequest>,
-        Box<bm_core::memory::PostTurnLearningEvidenceV3>,
-    )> {
-        let single_req = Box::new(MemoryTurnFinalizeRequest {
-            turn: item.turn.clone(),
-            learning: item.learning.clone(),
-            pressure,
-            mode_input,
-        });
-        let evidence = self.verify_and_build_learning_evidence(&single_req)?;
-        Ok((single_req, evidence))
+        self.append_new_esp_batch_turn(acc, key, item, index, evidence, input)
     }
 
     #[inline(never)]
@@ -350,12 +339,13 @@ impl MemoryRuntime {
         acc: &mut EspBatchAccumulator,
         key: Box<ConversationKey>,
         item: &crate::MemoryTurnBatchFinalizeItem,
-        single_req: Box<MemoryTurnFinalizeRequest>,
+        index: usize,
         evidence: Box<bm_core::memory::PostTurnLearningEvidenceV3>,
+        input: String,
     ) -> Result<()> {
-        let before_count = acc.turns.len();
-        let next_seq = acc.turns.last().map_or(1, |t| t.sequence.saturating_add(1));
-        let record = Self::build_turn_record_boxed(
+        let before_count = acc.head.last as usize;
+        let next_seq = acc.head.next()?;
+        let record = self.build_turn_record_boxed(
             &key,
             next_seq,
             &item.turn,
@@ -363,15 +353,10 @@ impl MemoryRuntime {
             Some(evidence),
             acc.now,
         )?;
-        let tkey = Self::tx_turn_key(&key, &record.turn_id);
-        let put_turn = super::compact_turn_doc::put_turn_record_serialized(&tkey, &record)?;
-        let tx_digest = match &put_turn {
-            EmbeddedRedoRecord::PutJson { raw_json, .. } => {
-                format!("sha256:{:x}", Sha256::digest(raw_json))
-            }
-            _ => String::new(),
-        };
-        acc.redo_records.push(put_turn);
+        let tkey = self.seq_key(&key, next_seq);
+        let (tx_digest, puts) = self.turn_records(&key, &record, input)?;
+        acc.head.append(&record, &tx_digest)?;
+        acc.redo_records.extend(puts);
         acc.events.push(self.make_store_event(
             "tx-batch-commit",
             MemoryStoreEventKind::MemoryWrite,
@@ -387,9 +372,8 @@ impl MemoryRuntime {
             .combined_tool_calls
             .saturating_add(item.learning.tool_call_count);
         if item.turn.delivery_status == MemoryTurnDeliveryStatus::Delivered {
-            acc.latest_delivered = Some((single_req, record.turn_id.clone(), next_seq, tx_digest));
+            acc.latest_delivered = Some((index, record.turn_id.clone(), next_seq, tx_digest));
         }
-        acc.turns.push(*record);
         acc.committed_count += 1;
         acc.turn_reports.push(TranscriptCommitReport {
             key: *key,
@@ -397,36 +381,44 @@ impl MemoryRuntime {
             sequence: next_seq,
             committed: true,
             before_count,
-            after_count: acc.turns.len(),
+            after_count: acc.head.last as usize,
             skipped_reason: None,
         });
         Ok(())
     }
 
     #[inline(never)]
+    fn take_latest_delivered(
+        batch: &mut MemoryTurnBatchFinalizeRequest,
+        index: usize,
+    ) -> Box<MemoryTurnFinalizeRequest> {
+        let item = batch.items.swap_remove(index);
+        Box::new(MemoryTurnFinalizeRequest {
+            turn: item.turn,
+            learning: item.learning,
+            pressure: batch.pressure,
+            mode_input: batch.mode_input,
+        })
+    }
+    #[inline(never)]
     fn commit_esp_batch_accumulator(
         &self,
         mut acc: Box<EspBatchAccumulator>,
         first_turn_id: &str,
+        request: &mut MemoryTurnBatchFinalizeRequest,
     ) -> Result<(
         MemoryConsolidationReport,
         Vec<TranscriptCommitReport>,
         String,
     )> {
         let consolidation = if acc.committed_count > 0 {
-            let cat = Self::build_catalog_entry(&acc.first_key, acc.turns.iter(), acc.turns.len());
-            acc.redo_records.push(CompactEspStore::put_json_serialized(
-                NS_TX_CONV,
-                &Self::tx_conv_key(&acc.first_key),
-                &cat,
-            )?);
+            self.save_head(&acc.before, &mut acc.head, &mut acc.redo_records)?;
             let pulses = std::mem::take(&mut acc.pulses);
             if let Some(swc_rec) = self.build_swc_redo_for_pulses(pulses)? {
                 acc.redo_records.push(swc_rec);
             }
-            if let Some((mut gov_req, last_tid, last_seq, last_digest)) =
-                acc.latest_delivered.take()
-            {
+            if let Some((index, last_tid, last_seq, last_digest)) = acc.latest_delivered.take() {
+                let mut gov_req = Self::take_latest_delivered(request, index);
                 gov_req.turn.candidate_ids = std::mem::take(&mut acc.combined_candidates);
                 gov_req.learning.tool_call_count = acc.combined_tool_calls;
                 acc.redo_records

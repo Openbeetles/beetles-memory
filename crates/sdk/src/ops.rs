@@ -436,6 +436,9 @@ impl ProceduralLearningSdkError {
             })
         };
         let (key, disposition) = match error {
+            error if error.stage() == crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE => {
+                (Key::BudgetExceeded, Disposition::CapacityRejected)
+            }
             Error::Other { source, .. } => {
                 if let Some(typed) = classify_nested(source.as_ref()) {
                     return typed;
@@ -1897,13 +1900,12 @@ pub struct MemoryGovernanceJobResumeRequest {
     pub job_id: String,
 }
 
+mod archive_digest;
 mod governance_and_soul_ops;
 #[allow(unused_imports)]
 use self::governance_and_soul_ops::archive_root_digest;
 #[allow(unused_imports)]
 use self::governance_and_soul_ops::bounded_archive_count;
-#[allow(unused_imports)]
-use self::governance_and_soul_ops::canonical_archive_json;
 #[allow(unused_imports)]
 use self::governance_and_soul_ops::hash_archive_field;
 #[allow(unused_imports)]

@@ -16,6 +16,7 @@ pub struct MemoryCapabilityPolicy {
     pub transcript_replay_enabled: bool,
     pub transcript_search_enabled: bool,
     pub transcript_activity_enabled: bool,
+    pub transcript_compact_enabled: bool,
     pub replay_enabled: bool,
     pub export_enabled: bool,
     pub import_enabled: bool,
@@ -41,6 +42,7 @@ impl MemoryCapabilityPolicy {
             transcript_replay_enabled: true,
             transcript_search_enabled: true,
             transcript_activity_enabled: true,
+            transcript_compact_enabled: true,
             replay_enabled: true,
             export_enabled: true,
             import_enabled: true,
@@ -88,6 +90,17 @@ pub struct MemoryPrivacyPolicy {
 }
 
 impl MemoryPrivacyPolicy {
+    pub(crate) fn disclosure_flags(&self) -> [u8; 6] {
+        [
+            self.prompt_projection_allowed as u8,
+            self.private_plane_projection_allowed as u8,
+            self.governance_model_disclosure_allowed as u8,
+            self.operator_inspection_allowed as u8,
+            self.export_allowed as u8,
+            self.import_allowed as u8,
+        ]
+    }
+
     pub const fn standard_private_boundary() -> Self {
         Self {
             prompt_projection_allowed: true,
@@ -349,6 +362,7 @@ pub struct MemoryCapabilityCatalog {
     pub transcript_search: MemoryOperationVisibility,
     pub transcript_activity: MemoryOperationVisibility,
     pub transcript_export: MemoryOperationVisibility,
+    pub transcript_compact: MemoryOperationVisibility,
     pub replay: MemoryOperationVisibility,
     pub export: MemoryOperationVisibility,
     pub import: MemoryOperationVisibility,
@@ -382,6 +396,7 @@ impl MemoryCapabilityCatalog {
             transcript_search: MemoryOperationVisibility::hidden(),
             transcript_activity: MemoryOperationVisibility::hidden(),
             transcript_export: MemoryOperationVisibility::hidden(),
+            transcript_compact: MemoryOperationVisibility::hidden(),
             replay: MemoryOperationVisibility::hidden(),
             export: MemoryOperationVisibility::hidden(),
             import: MemoryOperationVisibility::hidden(),
@@ -469,6 +484,15 @@ impl MemoryCapabilityCatalog {
                 policy.export_enabled,
                 true,
                 privacy.export_allowed,
+            ),
+            transcript_compact: visible(
+                profile_kind.transcript_replay_allowed,
+                true,
+                policy.transcript_compact_enabled
+                    && policy.write_enabled
+                    && policy.projection_enabled,
+                true,
+                privacy.prompt_projection_allowed,
             ),
             replay: visible(
                 profile_kind.replay_allowed,
@@ -999,7 +1023,7 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
             transcript_replay_allowed: true,
             transcript_search_allowed: false,
             transcript_activity_allowed: false,
-            transcript_export_allowed: false,
+            transcript_export_allowed: true,
             replay_allowed: false,
             export_allowed: false,
             import_allowed: false,
@@ -1062,7 +1086,7 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
             transcript_replay_allowed: true,
             transcript_search_allowed: false,
             transcript_activity_allowed: false,
-            transcript_export_allowed: false,
+            transcript_export_allowed: true,
             replay_allowed: false,
             export_allowed: false,
             import_allowed: false,

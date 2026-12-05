@@ -58,21 +58,23 @@ fn duplicate_event_ids_are_rejected() {
     assert!(err.to_string().contains("duplicate"));
 }
 
+#[cfg(feature = "sqlite-store")]
 #[test]
-fn file_store_can_reopen_without_runtime_event_id_collision() {
+fn sqlite_store_can_reopen_without_runtime_event_id_collision() {
     let root = std::env::temp_dir().join(format!(
         "beetle-memory-reopen-event-id-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&root);
 
-    let config = StoreBackendConfig::file(
-        &root,
+    let config = StoreBackendConfig::sqlite(
+        root.join("memory.sqlite3"),
         ProfileId::native_dev_full().expect("native dev-full profile"),
     )
     .unwrap();
     support::open_store(config.clone()).expect("first open");
     support::open_store(config).expect("second open must not collide on runtime event id");
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

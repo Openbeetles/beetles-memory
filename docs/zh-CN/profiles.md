@@ -6,18 +6,18 @@ Profile 把目标平台和运行角色绑定在一起。它控制 feature select
 
 | Profile feature | 目标 | 角色 | Store 姿态 | Adapter 姿态 |
 | --- | --- | --- | --- | --- |
-| `profile-esp-standalone-memory` | ESP | standalone memory | embedded（含 `embedded_persistent`）或 in-memory | capability policy 允许的 compact entry surface 和本地/client transport |
-| `profile-esp-embedded-sdk` | ESP | embedded SDK | embedded（含 `embedded_persistent`）或 in-memory | 默认 in-process SDK |
-| `profile-linux-device-standalone-memory` | Linux device | standalone memory | file 或 sqlite | 本地/device entry surface |
-| `profile-linux-device-embedded-sdk` | Linux device | embedded SDK | file、sqlite 或 in-memory | 默认 in-process SDK；不读取宿主系统时区，由宿主按需注入 `UserLocalTimeProvider` |
-| `profile-desktop-macos-standalone-memory` | macOS | standalone desktop app | file 或 sqlite | in-process Tauri command、可选本地 transport，以及透明 Ollama 使用的 loopback LLM Gateway |
-| `profile-desktop-macos-embedded-sdk` | macOS | embedded SDK | file、sqlite 或 in-memory | in-process SDK 加本地 entry surface |
-| `profile-desktop-macos-dev-full` | macOS | nonproduction development full | sqlite、file 或 in-memory | 完整 adapter、LLM gateway、replay 与 benchmark validation surface |
-| `profile-desktop-windows-embedded-sdk` | Windows | embedded SDK | file、sqlite 或 in-memory | in-process SDK 加本地 entry surface |
-| `profile-desktop-windows-dev-full` | Windows | nonproduction development full | sqlite、file 或 in-memory | 完整 adapter、LLM gateway、replay 与 benchmark validation surface |
-| `profile-desktop-linux-embedded-sdk` | Linux 桌面 | embedded SDK | file、sqlite 或 in-memory | in-process SDK 加本地 entry surface；绝不等同 server gateway |
-| `profile-server-linux-memory-gateway` | Linux server | memory gateway | sqlite 或 file | 允许 HTTP、WebSocket、MCP、A2A 与 LLM gateway server surface；运行时 visible 仍取决于 capability policy 和 transport config |
-| `profile-server-linux-dev-full` | Linux server | development full profile | sqlite、file 或 in-memory | 允许完整 adapter、LLM gateway server 和 replay validation surface；运行时 visible 仍取决于 capability policy 和 transport config |
+| `profile-esp-standalone-memory` | ESP | standalone memory | `embedded_persistent` 或 in-memory | capability policy 允许的 compact entry surface 和本地/client transport |
+| `profile-esp-embedded-sdk` | ESP | embedded SDK | `embedded_persistent` 或 in-memory | 默认 in-process SDK |
+| `profile-linux-device-standalone-memory` | Linux device | standalone memory | SQLite | 本地/device entry surface |
+| `profile-linux-device-embedded-sdk` | Linux device | embedded SDK | SQLite 或 in-memory | 默认 in-process SDK；不读取宿主系统时区，由宿主按需注入 `UserLocalTimeProvider` |
+| `profile-desktop-macos-standalone-memory` | macOS | standalone desktop app | SQLite | in-process Tauri command、可选本地 transport，以及透明 Ollama 使用的 loopback LLM Gateway |
+| `profile-desktop-macos-embedded-sdk` | macOS | embedded SDK | SQLite 或 in-memory | in-process SDK 加本地 entry surface |
+| `profile-desktop-macos-dev-full` | macOS | nonproduction development full | SQLite 或 in-memory | 完整 adapter、LLM gateway、replay 与 benchmark validation surface |
+| `profile-desktop-windows-embedded-sdk` | Windows | embedded SDK | SQLite 或 in-memory | in-process SDK 加本地 entry surface |
+| `profile-desktop-windows-dev-full` | Windows | nonproduction development full | SQLite 或 in-memory | 完整 adapter、LLM gateway、replay 与 benchmark validation surface |
+| `profile-desktop-linux-embedded-sdk` | Linux 桌面 | embedded SDK | SQLite 或 in-memory | in-process SDK 加本地 entry surface；绝不等同 server gateway |
+| `profile-server-linux-memory-gateway` | Linux server | memory gateway | SQLite | 允许 HTTP、WebSocket、MCP、A2A 与 LLM gateway server surface；运行时 visible 仍取决于 capability policy 和 transport config |
+| `profile-server-linux-dev-full` | Linux server | development full profile | SQLite 或 in-memory | 允许完整 adapter、LLM gateway server 和 replay validation surface；运行时 visible 仍取决于 capability policy 和 transport config |
 
 ## 命名
 
@@ -35,8 +35,8 @@ cargo run --locked -p bm-cli --bin bm --no-default-features \
 - 每次构建最多选择一个 `target-*` feature。
 - 每次构建最多选择一个 `role-*` feature。
 - ESP profile 不能启用 `sqlite-index`。
-- ESP profile 可以使用 `embedded` 或 `in-memory` store backend。
-- ESP profile 会拒绝 `file` 和 `sqlite` store backend。
+- ESP profile 可以使用 `embedded_persistent` 或 `in-memory` store backend。
+- SQLite 需要非 ESP profile。
 - Linux device、desktop 和 server profile 在启用对应 profile/store feature 后可以使用 sqlite。
 - Embedded SDK profile 对进程内宿主开放 host-triggered maintenance、recover 与受治理 scoped `MemorySpaceArchive` 导出/导入（含 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes` 验签持久化编解码）；SDK 不会自行启动后台 worker。
 - Desktop embedded SDK profile 的 event log 上限为 8,192 项。Transcript replay/export 仍按 cursor 分页；提高上限是为了支撑长会话，不会把日志改成无界存储。

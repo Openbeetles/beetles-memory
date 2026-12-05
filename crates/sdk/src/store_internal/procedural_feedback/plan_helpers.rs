@@ -5,6 +5,16 @@ pub(crate) fn validate_procedural_feedback_store_image(
     state: &BackendTransactionState,
     stage: &'static str,
 ) -> Result<()> {
+    validate_subject_learning_graph(state, stage, |namespace, key| {
+        Ok(state.json.get(&(namespace.into(), key.into())).cloned())
+    })
+}
+
+pub(crate) fn validate_subject_learning_graph(
+    state: &BackendTransactionState,
+    stage: &'static str,
+    mut read: impl FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<()> {
     let mut jobs = BTreeMap::<String, Box<ProceduralFeedbackJobV2>>::new();
     let mut indexes = BTreeMap::<String, Box<ProceduralFeedbackScopeIndexV2>>::new();
     let mut subject_roots = BTreeMap::<String, Box<ProceduralSubjectValidityRootV1>>::new();
@@ -295,7 +305,7 @@ pub(crate) fn validate_procedural_feedback_store_image(
         ));
     }
     for job in jobs.values() {
-        validate_reconciliation_checkpoint_in_state(job, state)?;
+        verify_reconciliation_checkpoint(job, &mut read)?;
         let ledger = ledgers.get(&job.job_id);
         if matches!(
             job.work,
@@ -478,22 +488,18 @@ pub(crate) fn validate_procedural_feedback_store_image(
                 ));
             }
             validate_method_application_state(material, ledger, job, |namespace, key| {
-                state
-                    .json
-                    .get(&(namespace.into(), key.into()))
-                    .cloned()
-                    .ok_or_else(|| {
-                        Error::config(
-                            stage,
-                            format!("method application dependency missing: {namespace}/{key}"),
-                        )
-                    })
+                read(namespace, key)?.ok_or_else(|| {
+                    Error::config(
+                        stage,
+                        format!("method application dependency missing: {namespace}/{key}"),
+                    )
+                })
             })?;
         }
     }
     for owner in &runtime_owners {
         validate_runtime_usage_store_sources(owner, &jobs, &ledgers, stage)?;
-        validate_runtime_promotion_store_sources(owner, state, &jobs, &ledgers, stage)?;
+        validate_runtime_promotion_store_sources(owner, &mut read, &jobs, &ledgers, stage)?;
     }
     Ok(())
 }
@@ -604,7 +610,7 @@ pub(super) fn validate_runtime_usage_store_sources(
 
 pub(super) fn validate_runtime_promotion_store_sources(
     owner: &bm_core::skills::RuntimeSkillOwnerRecord,
-    state: &BackendTransactionState,
+    mut read: impl FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
     jobs: &BTreeMap<String, Box<ProceduralFeedbackJobV2>>,
     ledgers: &BTreeMap<String, Box<ProceduralFeedbackApplicationLedgerV3>>,
     stage: &'static str,
@@ -705,17 +711,14 @@ pub(super) fn validate_runtime_promotion_store_sources(
             continue;
         }
         let source = TranscriptLearningSource::procedural(job)?;
-        let value = state
-            .json
-            .get(&("conversation_transcript".to_string(), source.storage_key()))
-            .ok_or_else(|| {
-                Error::config(
-                    stage,
-                    "active runtime promotion source transcript is missing",
-                )
-            })?;
-        source.validate_record(value)?;
-        let turn: bm_core::memory::TranscriptTurnRecord = decode(value.clone(), stage)?;
+        let value = read("conversation_transcript", &source.storage_key())?.ok_or_else(|| {
+            Error::config(
+                stage,
+                "active runtime promotion source transcript is missing",
+            )
+        })?;
+        source.validate_record(&value)?;
+        let turn: bm_core::memory::TranscriptTurnRecord = decode(value, stage)?;
         let evidence = turn
             .learning_evidence
             .as_ref()
@@ -739,16 +742,9 @@ pub(super) fn validate_runtime_promotion_store_sources(
             accepted.0.owner_revision,
         )?;
         let material: AgentToolExperienceRevisionMaterialV4 = decode(
-            state
-                .json
-                .get(&(
-                    AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_string(),
-                    material_key,
-                ))
-                .ok_or_else(|| {
-                    Error::config(stage, "active runtime promotion source material is missing")
-                })?
-                .clone(),
+            read(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE, &material_key)?.ok_or_else(|| {
+                Error::config(stage, "active runtime promotion source material is missing")
+            })?,
             stage,
         )?;
         if material.content_digest != *accepted.1 || material.owner_ref != *experience_owner_ref {
@@ -758,10 +754,7 @@ pub(super) fn validate_runtime_promotion_store_sources(
             ));
         }
         let adopted = read_method_adopted_materials(&turn, |namespace, key| {
-            state
-                .json
-                .get(&(namespace.into(), key.into()))
-                .cloned()
+            read(namespace, key)?
                 .ok_or_else(|| Error::config(stage, "adopted source material is missing"))
         })?;
         let tasks =
@@ -1453,7 +1446,6 @@ mod tests {
             source_preconditions: vec![],
         };
         plan_canonical_turn_delta_with_transcript(
-            platform.session_store().as_ref(),
             platform,
             "space:test",
             &delta,

@@ -8,10 +8,10 @@ use bm_core::skills::{
     RuntimeSkillScopeManifest,
 };
 #[cfg(feature = "sqlite-store")]
-use bm_sdk::nonproduction_replay_harness::SqliteStoreEngine;
+use bm_sdk::nonproduction_replay_harness::{SqliteStoreEngine, StoreSchemaManifest};
 use bm_sdk::nonproduction_replay_harness::{
-    FileStoreEngine, StoreCapacityBudget, StorePlatform, StoreRepairReport, StoreSchemaManifest,
-    RUNTIME_SKILL_RECORD_NAMESPACE, RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
+    StoreCapacityBudget, StorePlatform, RUNTIME_SKILL_RECORD_NAMESPACE,
+    RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
 };
 use bm_sdk::{
     GovernedRuntimeSkillWriteInput, MemoryCapabilityPolicy, MemoryClock, MemoryIdentity,
@@ -179,12 +179,6 @@ pub fn read_runtime_skill_owner(
 
 fn runtime_capacity_for_profile(profile: ProfileId) -> Result<StoreCapacityBudget> {
     open_store(StoreBackendConfig::in_memory(profile)?).map(|platform| platform.capacity())
-}
-
-pub fn open_file_engine(
-    config: &StoreBackendConfig,
-) -> Result<(FileStoreEngine, StoreRepairReport, StoreSchemaManifest)> {
-    FileStoreEngine::open_with_capacity(config, runtime_capacity_for_profile(config.profile())?)
 }
 
 #[cfg(feature = "sqlite-store")]

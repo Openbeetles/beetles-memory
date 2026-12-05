@@ -1372,6 +1372,7 @@ fn esp_real_runtime_rejects_every_feedback_class_before_store_but_accepts_empty_
         .is_some_and(|report| report.committed));
 }
 
+#[cfg(feature = "sqlite-store")]
 fn persistent_reopen(config: StoreBackendConfig) {
     let time = clock();
     let receipt = {
@@ -1422,25 +1423,6 @@ fn root(label: &str) -> std::path::PathBuf {
             .unwrap()
             .as_nanos()
     ))
-}
-
-#[test]
-fn file_reopen_keeps_unexpired_selection_receipt_authority() {
-    let root = root("file");
-    persistent_reopen(StoreBackendConfig::file(&root, support::host_test_profile()).unwrap());
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn file_runtime_skill_transport_is_explicitly_unavailable_without_false_selection() {
-    let root = root("runtime-file");
-    assert_unavailable_runtime_skill_transport(
-        support::open_memory_store(
-            StoreBackendConfig::file(&root, support::host_test_profile()).unwrap(),
-        )
-        .unwrap(),
-    );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(feature = "sqlite-store")]

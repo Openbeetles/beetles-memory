@@ -189,6 +189,13 @@ impl StorePlatform {
                 "prepared store report identity, freshness, probe source, or medium changed before open",
             ));
         }
+        let open_event = build_runtime_event(&preparation.config, "open", now_secs);
+        let sampled_existing_sqlite = preparation.config.backend == StoreBackendKind::Sqlite
+            && current_report
+                .resource_snapshot
+                .sampled_store_file_bytes
+                .is_some_and(|size| size > 0);
+        let open_preflight = StoreOpenPreflight::new(capacity, &preparation, open_event.clone());
         let StorePlatformPreparation {
             config,
             runtime_budget_authority,
@@ -198,18 +205,13 @@ impl StorePlatform {
             store_medium: _,
             consumption: _,
         } = preparation;
-        let open_event = build_runtime_event(&config, "open", now_secs);
+        let mut sqlite_mount = None;
         let (engine, repair, schema_manifest): (
             Arc<dyn StoreEngine>,
             StoreRepairReport,
             StoreSchemaManifest,
         ) = {
             let admission_authority = StoreAdmissionAuthority::new();
-            let open_preflight = StoreOpenPreflight::new(
-                capacity,
-                &current_report.governed_state_budget,
-                open_event.clone(),
-            );
             match config.backend {
                 StoreBackendKind::InMemory => {
                     in_memory_engine(&config, capacity, admission_authority.clone(), now_secs)?
@@ -236,53 +238,83 @@ impl StorePlatform {
                         )
                     }
                 }
-                StoreBackendKind::File => file_engine(
-                    &config,
-                    capacity,
-                    admission_authority.clone(),
-                    &open_preflight,
-                )?,
                 StoreBackendKind::Sqlite => {
-                    let (engine, manifest) = sqlite_engine(
+                    let (engine, manifest, observation, certificate) = sqlite_engine(
                         &config,
                         capacity,
                         admission_authority.clone(),
                         &open_preflight,
                     )?;
+                    sqlite_mount = Some((observation, certificate));
                     (engine, StoreRepairReport::clean(), manifest)
                 }
             }
         };
         let report = StoreOpenReport {
+            sqlite: sqlite_mount.as_ref().map(|(o, _)| *o),
             backend: config.backend.as_str().to_string(),
-            schema_id: STORE_SCHEMA_ID.to_string(),
+            schema_id: schema_manifest.schema_id.clone(),
+            schema_version: schema_manifest.schema_version,
+            mount_mode: crate::StoreMountMode::ReadWrite,
+            open_event_id: None,
             repair,
         };
-        let subject_soul_open_closure_certificate = Arc::new(
-            build_subject_soul_open_certificate(engine.as_ref(), capacity).map_err(|error| {
-                Error::config("store_subject_soul_open_closure", error.to_string())
-            })?,
-        );
-        let platform = Self {
+        let clean_sqlite = report.sqlite.is_some_and(|o| !o.created);
+        let certificate = if let Some((_, certificate)) = sqlite_mount {
+            certificate
+        } else {
+            validate_transcript_query_engine_open_closure(engine.as_ref())
+                .map_err(|e| Error::config("store_transcript_query_open_closure", e.to_string()))?;
+            validate_post_turn_governance_engine_open_closure(engine.as_ref())
+                .map_err(|e| Error::config("store_governance_job_open_closure", e.to_string()))?;
+            validate_procedural_feedback_engine_open_closure(engine.as_ref())
+                .map_err(|e| Error::config("store_procedural_job_open_closure", e.to_string()))?;
+            build_subject_soul_open_certificate(engine.as_ref(), capacity)
+                .map_err(|e| Error::config("store_subject_soul_open_closure", e.to_string()))?
+        };
+        let subject_soul_open_closure_certificate = Arc::new(certificate);
+        let mut platform = Self {
             config,
             capacity,
             engine,
             transaction_mutex: Arc::new(Mutex::new(())),
             schema_manifest,
-            open_report: report.clone(),
+            open_report: report,
+            read_only_cursor_seed: None,
             runtime_budget_authority,
             subject_soul_open_closure_certificate,
         };
-        validate_transcript_query_engine_open_closure(platform.engine.as_ref()).map_err(
-            |error| Error::config("store_transcript_query_open_closure", error.to_string()),
-        )?;
-        validate_post_turn_governance_engine_open_closure(platform.engine.as_ref()).map_err(
-            |error| Error::config("store_governance_job_open_closure", error.to_string()),
-        )?;
-        validate_procedural_feedback_engine_open_closure(platform.engine.as_ref()).map_err(
-            |error| Error::config("store_procedural_job_open_closure", error.to_string()),
-        )?;
-        platform.append_validated_event(open_event)?;
+        let recovered_read_only = if platform
+            .open_report
+            .sqlite
+            .is_some_and(|o| o.recovered_journal_bytes > 0)
+        {
+            let r = platform.refresh_runtime_resource_snapshot(now_secs)?;
+            r.filesystem_headroom
+                .is_none_or(|s| s.writable_growth_bytes == 0)
+                || r.resource_snapshot.sampled_store_file_bytes.is_none()
+        } else {
+            false
+        };
+        if open_preflight.clean_read_only_mount || recovered_read_only {
+            platform.open_report.mount_mode = crate::StoreMountMode::ReadOnlyCapacity;
+        } else if !clean_sqlite {
+            let event_id = open_event.event_id.clone();
+            match platform.append_validated_event(open_event) {
+                Ok(()) => platform.open_report.open_event_id = Some(event_id),
+                Err(error)
+                    if sampled_existing_sqlite
+                        && error.stage() == super::super::error::STORE_MEDIUM_CAPACITY_STAGE =>
+                {
+                    platform.open_report.mount_mode = crate::StoreMountMode::ReadOnlyCapacity;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if platform.open_report.mount_mode == crate::StoreMountMode::ReadOnlyCapacity {
+            platform.read_only_cursor_seed = Some(Arc::new(query_keyring::MountCursorSeed::new()?));
+        }
+        let report = platform.open_report.clone();
         Ok((platform, report))
     }
 
@@ -308,23 +340,73 @@ impl StorePlatform {
             .map_err(|_| Error::config(stage, "transaction mutex poisoned"))
     }
 
-    #[cfg(not(feature = "target-esp"))]
-    pub(crate) fn read_file_metric_events(
-        root: impl AsRef<Path>,
-        capacity: StoreCapacityBudget,
-    ) -> Result<StoreMetricEventSourceRead> {
-        crate::store_internal::file::read_metric_events_from_root(root.as_ref(), capacity)
+    #[cfg(feature = "sqlite-store")]
+    pub(crate) fn verify_sqlite(
+        config: &StoreBackendConfig,
+    ) -> Result<super::super::error::SqliteVerificationReport> {
+        if config.backend != StoreBackendKind::Sqlite {
+            return Err(Error::config_code(
+                "sqlite_store_verify",
+                "sqlite_store_required",
+            ));
+        }
+        let preparation = StorePlatformPreparation::prepare(config.clone(), None)?;
+        let budget = &preparation.runtime_budget;
+        super::super::sqlite::verify::run(
+            config,
+            StoreCapacityBudget::from_runtime_budget(budget.store_budget),
+            &budget.governed_state_budget,
+            |snapshot, capacity| {
+                let _ = validate_subject_soul_open_snapshot(snapshot)?;
+                validate_snapshot_import_contract(snapshot, &budget.governed_state_budget, capacity)
+            },
+        )
     }
 
-    #[cfg(feature = "target-esp")]
-    pub(crate) fn read_file_metric_events(
-        _root: impl AsRef<Path>,
-        _capacity: StoreCapacityBudget,
+    #[cfg(feature = "sqlite-store")]
+    pub(crate) fn repair_sqlite(
+        config: &StoreBackendConfig,
+    ) -> Result<super::super::error::SqliteRepairOutcome> {
+        if config.backend != StoreBackendKind::Sqlite {
+            return Err(Error::config_code(
+                "sqlite_store_repair",
+                "sqlite_store_required",
+            ));
+        }
+        let prep = StorePlatformPreparation::prepare(config.clone(), None)?;
+        let budget = &prep.runtime_budget;
+        let capacity = StoreCapacityBudget::from_runtime_budget(budget.store_budget);
+        let preflight = StoreOpenPreflight::new(
+            capacity,
+            &prep,
+            build_runtime_event(config, "open", current_unix_secs()),
+        );
+        super::super::sqlite::repair::run(
+            config,
+            capacity,
+            &preflight,
+            &budget.governed_state_budget,
+            |snapshot, capacity| {
+                validate_subject_soul_open_snapshot(snapshot)?;
+                validate_snapshot_import_contract(snapshot, &budget.governed_state_budget, capacity)
+            },
+        )
+    }
+
+    pub(crate) fn read_sqlite_metric_events(
+        path: &Path,
+        capacity: StoreCapacityBudget,
     ) -> Result<StoreMetricEventSourceRead> {
-        Err(Error::config_code(
-            "store_metric_events",
-            "file_backend_disabled_on_esp",
-        ))
+        #[cfg(feature = "sqlite-store")]
+        return crate::store_internal::sqlite::metrics::read_external(path, capacity);
+        #[cfg(not(feature = "sqlite-store"))]
+        {
+            let _ = (path, capacity);
+            Err(Error::config_code(
+                "store_metric_events",
+                "sqlite_backend_disabled",
+            ))
+        }
     }
 
     #[inline(never)]
@@ -458,7 +540,7 @@ impl StorePlatform {
             (StoreBackendKind::InMemory | StoreBackendKind::Embedded, None) => {
                 format!("process:{:p}", Arc::as_ptr(&self.engine))
             }
-            (StoreBackendKind::File | StoreBackendKind::Sqlite, None) => "path:missing".to_string(),
+            (StoreBackendKind::Sqlite, None) => "path:missing".to_string(),
         };
         format!(
             "sha256:{:x}",
@@ -1130,6 +1212,11 @@ impl StorePlatform {
         validate_batch_mutation_namespaces(&batch, &preconditions, |namespace, key| {
             self.engine.get_blob(namespace, key)
         })?;
+        if batch.mutations.iter().any(|change|matches!(change,StoreMutation::PutJson {namespace,..}
+            if matches!(namespace.as_str(),super::compaction::CHECKPOINT|super::compaction::GOVERNANCE)))
+            && mutation_operation.is_none_or(|plan|plan.identity().operation_kind()!=MemoryMutationOperationKind::ConversationCompaction) {
+            return Err(Error::config_code(super::compaction::STAGE,"checkpoint_requires_governed_operation"));
+        }
         let subject_soul_authorized =
             mutation_operation.is_some_and(StoreMutationOperationPlan::subject_soul_authorized);
         validate_protected_json_mutation_preconditions(

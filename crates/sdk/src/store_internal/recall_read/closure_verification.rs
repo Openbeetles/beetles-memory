@@ -298,50 +298,6 @@ impl SessionSummaryStore for RecallReadView {
     }
 }
 
-impl SessionStore for RecallReadView {
-    fn append(&self, _chat_id: &str, _role: &str, _content: &str) -> Result<()> {
-        self.reject_write()
-    }
-
-    fn load_recent(&self, chat_id: &str, n: usize) -> Result<Vec<SessionMessage>> {
-        let mut messages = self
-            .json::<Vec<SessionMessage>>("session", chat_id)?
-            .unwrap_or_default();
-        if messages.len() > n {
-            messages = messages.split_off(messages.len() - n);
-        }
-        Ok(messages)
-    }
-
-    fn load_recent_records(&self, chat_id: &str, n: usize) -> Result<Vec<SessionMessageRecord>> {
-        Ok(self
-            .load_recent(chat_id, n)?
-            .into_iter()
-            .map(SessionMessageRecord::from)
-            .collect())
-    }
-
-    fn message_count(&self, chat_id: &str) -> Result<usize> {
-        Ok(self
-            .json::<Vec<SessionMessage>>("session", chat_id)?
-            .map_or(0, |messages| messages.len()))
-    }
-
-    fn clear(&self, _chat_id: &str) -> Result<()> {
-        self.reject_write()
-    }
-
-    fn list_chat_ids(&self) -> Result<Vec<String>> {
-        Ok(self
-            .json
-            .iter()
-            .filter_map(|((namespace, key), value)| {
-                (namespace == "session" && value.is_some()).then_some(key.clone())
-            })
-            .collect())
-    }
-}
-
 impl MemoryStore for RecallReadView {
     fn get_memory(&self) -> Result<String> {
         Ok(self
@@ -391,7 +347,12 @@ impl ActiveWorkStore for RecallReadView {
 
 impl TurnLedgerStore for RecallReadView {
     fn get(&self, chat_id: &str) -> Result<Option<TurnLedger>> {
-        self.json("turn_ledger", chat_id)
+        let ledger = self.json::<TurnLedger>("turn_ledger", chat_id)?;
+        Ok(ledger.filter(|ledger| {
+            self.archive_catalog
+                .as_ref()
+                .is_some_and(|scope| ledger.channel == scope.channel)
+        }))
     }
 
     fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
@@ -594,7 +555,80 @@ impl LongTermMemoryReadStore for RecallReadView {
     }
 }
 
+impl RecallReadView {
+    fn materialized_transcript_page(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+        page_id: u64,
+    ) -> Result<Vec<TranscriptTurnRecord>> {
+        let mut records = Vec::new();
+        let page_id_string = format!("{page_id:020}");
+        let page_key = ConversationTranscriptPageIndex::build(
+            1,
+            &key.memory_space_id,
+            mounted_subject_id,
+            &key.channel_id,
+            &key.conversation_id,
+            &page_id_string,
+            std::iter::empty(),
+        )?
+        .physical_key;
+        let page = self
+            .json::<ConversationTranscriptPageIndex>(
+                ConversationTranscriptPageIndex::NAMESPACE,
+                &page_key,
+            )?
+            .ok_or_else(|| {
+                Error::config(
+                    "recall_read_view",
+                    "conversation head references a missing transcript page",
+                )
+            })?;
+        page.validate()?;
+        for entry in page.entries {
+            let record = self
+                .json::<TranscriptTurnRecord>(&entry.namespace, &entry.key)?
+                .ok_or_else(|| {
+                    Error::config(
+                        "recall_read_view",
+                        "transcript page references a missing turn",
+                    )
+                })?;
+            if record.key != *key || record.subject != mounted_subject_id {
+                return Err(Error::config(
+                    "recall_read_view",
+                    "conversation transcript owner differs from requested subject",
+                ));
+            }
+            records.push(record);
+        }
+        records.compact_sort_by_key(|record| record.sequence);
+        Ok(records)
+    }
+}
+
 impl ConversationTranscriptStore for RecallReadView {
+    fn canonical_conversation_counts(
+        &self,
+        key: &ConversationKey,
+        subject: &str,
+    ) -> Result<(usize, usize)> {
+        use crate::store_internal::transcript_query::{
+            catalog_head_key, TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+        };
+        let head = self.json::<bm_core::memory::ConversationCatalogHead>(
+            TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+            &catalog_head_key(key, subject),
+        )?;
+        Ok(head.map_or((0, 0), |head| {
+            (
+                usize::try_from(head.turn_count).unwrap_or(usize::MAX),
+                usize::try_from(head.message_count).unwrap_or(usize::MAX),
+            )
+        }))
+    }
+
     fn append_canonical_turn_intent(
         &self,
         _intent: &bm_core::memory::CanonicalTurnAppendIntent,
@@ -637,10 +671,10 @@ impl ConversationTranscriptStore for RecallReadView {
         mounted_subject_id: &str,
         turn_id: &str,
     ) -> Result<Option<TranscriptTurnRecord>> {
-        Ok(self
-            .list_turns(key, mounted_subject_id, usize::MAX)?
-            .into_iter()
-            .find(|record| record.turn_id == turn_id))
+        self.json(
+            "conversation_transcript",
+            &crate::store_internal::transcript_turn_storage_key(key, mounted_subject_id, turn_id),
+        )
     }
 
     fn list_turns(
@@ -685,62 +719,113 @@ impl ConversationTranscriptStore for RecallReadView {
         let first_page = first_sequence.saturating_sub(1) / page_size;
         let mut records = Vec::new();
         for page_id in first_page..head.page_count {
-            let page_id_string = format!("{page_id:020}");
-            let page_key = ConversationTranscriptPageIndex::build(
-                1,
-                &key.memory_space_id,
-                mounted_subject_id,
-                &key.channel_id,
-                &key.conversation_id,
-                &page_id_string,
-                std::iter::empty(),
-            )?
-            .physical_key;
-            let page = self
-                .json::<ConversationTranscriptPageIndex>(
-                    ConversationTranscriptPageIndex::NAMESPACE,
-                    &page_key,
-                )?
-                .ok_or_else(|| {
-                    Error::config(
-                        "recall_read_view",
-                        "conversation head references a missing transcript page",
-                    )
-                })?;
-            page.validate()?;
-            for entry in page.entries {
-                let record = self
-                    .json::<TranscriptTurnRecord>(&entry.namespace, &entry.key)?
-                    .ok_or_else(|| {
-                        Error::config(
-                            "recall_read_view",
-                            "transcript page references a missing turn",
-                        )
-                    })?;
-                if record.key != *key || record.subject != mounted_subject_id {
-                    return Err(Error::config(
-                        "recall_read_view",
-                        "conversation transcript owner differs from requested subject",
-                    ));
-                }
-                if record.sequence >= first_sequence {
-                    records.push(record);
-                }
-            }
+            records.extend(
+                self.materialized_transcript_page(key, mounted_subject_id, page_id)?
+                    .into_iter()
+                    .filter(|r| r.sequence >= first_sequence),
+            );
         }
         records.compact_sort_by_key(|record| record.sequence);
         Ok(records)
     }
 
+    fn recent_session_slice(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+        view: TranscriptReplayView,
+        limit: usize,
+    ) -> Result<RedactedTranscriptSlice> {
+        let physical_key = ConversationRecallManifest::build(
+            1,
+            &key.memory_space_id,
+            mounted_subject_id,
+            &key.channel_id,
+            &key.conversation_id,
+            0,
+            0,
+        )?
+        .physical_key;
+        let head = self.json::<ConversationRecallManifest>(
+            ConversationRecallManifest::NAMESPACE,
+            &physical_key,
+        )?;
+        let Some(head) = head else {
+            return Ok(RedactedTranscriptSlice::from_records(
+                key.clone(),
+                view,
+                &[],
+            ));
+        };
+        use crate::store_internal::transcript_query::{
+            catalog_head_key, TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+        };
+        let catalog = self
+            .json::<bm_core::memory::ConversationCatalogHead>(
+                TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+                &catalog_head_key(key, mounted_subject_id),
+            )?
+            .ok_or_else(|| {
+                Error::config("recall_read_view", "pinned transcript has no catalog head")
+            })?;
+        let limit = catalog.recent_visible_message_limit(view, limit);
+        let page_count = head.page_count;
+        crate::store_internal::transcript_window::recent_session_slice(
+            key,
+            view,
+            limit,
+            page_count,
+            |page| self.materialized_transcript_page(key, mounted_subject_id, page),
+        )
+    }
+
     fn list_conversation_catalog(
         &self,
-        _mounted_subject_id: &str,
-        _query: &TranscriptCatalogQuery,
+        subject: &str,
+        query: &TranscriptCatalogQuery,
     ) -> Result<ConversationCatalogCandidatePage> {
-        Err(Error::config(
-            "recall_read_view",
-            "catalog candidates require the Store query-index read owner",
-        ))
+        let heads = self.archive_candidate_heads(subject, query)?;
+        if !self
+            .archive_catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.complete && catalog.heads.len() <= query.limit)
+        {
+            return Err(Error::config(
+                "store_catalog_read_session",
+                "complete directory exceeds the materialized archive window",
+            ));
+        }
+        Ok(ConversationCatalogCandidatePage {
+            heads,
+            has_more: false,
+            next_cursor: None,
+        })
+    }
+
+    fn archive_candidate_heads(
+        &self,
+        subject: &str,
+        query: &TranscriptCatalogQuery,
+    ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+        query.validate()?;
+        let catalog = self.archive_catalog.as_ref().ok_or_else(|| {
+            Error::config(
+                "store_catalog_read_session",
+                "archive window was not materialized",
+            )
+        })?;
+        if catalog.space != query.memory_space_id
+            || catalog.subject != subject
+            || Some(catalog.channel.as_str()) != query.channel_id.as_deref()
+            || query.cursor.is_some()
+            || query.lifecycle != bm_core::memory::TranscriptCatalogLifecycle::ActiveAndArchived
+        {
+            return Err(Error::config(
+                "store_catalog_read_session",
+                "archive window does not match the governed scope",
+            ));
+        }
+        Ok(catalog.heads.iter().take(query.limit).cloned().collect())
     }
 
     fn query_transcript_timeline(
@@ -777,7 +862,8 @@ impl ConversationTranscriptStore for RecallReadView {
     }
 
     fn turn_count(&self, key: &ConversationKey, mounted_subject_id: &str) -> Result<usize> {
-        Ok(self.list_turns(key, mounted_subject_id, usize::MAX)?.len())
+        self.canonical_conversation_counts(key, mounted_subject_id)
+            .map(|(turns, _)| turns)
     }
 
     fn list_turns_page(

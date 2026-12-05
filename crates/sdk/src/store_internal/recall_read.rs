@@ -150,6 +150,7 @@ impl MaterializedRuntimeSkillScopeClosure {
 )]
 pub(crate) struct RecallImmutableReadContext<'a> {
     session: Box<dyn StoreImmutableReadSession + 'a>,
+    archive_catalog: Option<MaterializedArchiveCatalog>,
     final_receipt: RefCell<Option<StoreReadReceipt>>,
     catalog_mode: bool,
     catalog_scope_root: Option<(
@@ -241,6 +242,7 @@ impl<'a> RecallImmutableReadContext<'a> {
     pub(crate) fn new(session: Box<dyn StoreImmutableReadSession + 'a>) -> Self {
         Self {
             session,
+            archive_catalog: None,
             final_receipt: RefCell::new(None),
             catalog_mode: false,
             catalog_scope_root: None,
@@ -1431,17 +1433,112 @@ impl RecallImmutableReadContext<'_> {
         &mut self,
         physical_key: &str,
     ) -> Result<Option<T>> {
+        self.materialize_selected_index::<T>(physical_key, |_| true)
+    }
+
+    pub(crate) fn materialize_transcript_catalog_head(
+        &mut self,
+        key: &ConversationKey,
+        subject: &str,
+    ) -> Result<Option<bm_core::memory::ConversationCatalogHead>> {
+        use super::transcript_query::{catalog_head_key, TRANSCRIPT_CATALOG_HEAD_NAMESPACE};
+        self.read_json_value(
+            TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+            &catalog_head_key(key, subject),
+        )?
+        .map(bm_core::compact_runtime::json::from_value)
+        .transpose()
+        .map_err(|error| Error::config("production_recall_materialize", error.to_string()))
+    }
+
+    pub(crate) fn materialize_archive_catalog(
+        &mut self,
+        space: &str,
+        subject: &str,
+        channel: &str,
+        limit: usize,
+    ) -> Result<Vec<ConversationKey>> {
+        use super::transcript_query::{
+            catalog_state_key, TranscriptCatalogState, TRANSCRIPT_CATALOG_STATE_NAMESPACE,
+        };
+        let state_key = catalog_state_key(space, subject, Some(channel));
+        let state: Option<TranscriptCatalogState> = self
+            .read_json_value(TRANSCRIPT_CATALOG_STATE_NAMESPACE, &state_key)?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| Error::config("store_catalog_read_session", error.to_string()))?;
+        let count = if let Some(state) = &state {
+            state.validate(space, subject, Some(channel))?;
+            state.active_or_archived_count
+        } else {
+            0
+        };
+        let heads = self
+            .session
+            .recent_catalog_heads(space, subject, channel, limit)?;
+        if heads.len() as u64 != count.min(limit as u64) {
+            return Err(Error::config(
+                "store_catalog_read_session",
+                "scoped directory window differs from the pinned catalog count",
+            ));
+        }
+        let keys = heads.iter().map(|head| head.key.clone()).collect();
+        self.archive_catalog = Some(MaterializedArchiveCatalog {
+            space: space.to_owned(),
+            subject: subject.to_owned(),
+            channel: channel.to_owned(),
+            complete: count <= limit as u64,
+            heads,
+        });
+        Ok(keys)
+    }
+
+    pub(crate) fn materialize_daily_archive(&mut self, space: &str, subject: &str) -> Result<()> {
+        use super::recall_index::ArchiveRecallAddress;
+        let prefix = ArchiveRecallAddress::prefix(space, subject, Some("daily"))?;
+        let mut after = String::new();
+        loop {
+            let keys = self.session.archive_address_keys(&prefix, &after, 16)?;
+            let done = keys.len() < 16;
+            for key in keys {
+                if key <= after || !key.starts_with(&prefix) {
+                    return Err(Error::config(
+                        "store_catalog_read_session",
+                        "archive range returned an invalid address",
+                    ));
+                }
+                self.materialize_typed_index::<ArchiveRecallAddress>(&key)?
+                    .ok_or_else(|| {
+                        Error::config(
+                            "store_catalog_read_session",
+                            "archive range references missing owner",
+                        )
+                    })?;
+                after = key;
+            }
+            if done {
+                return Ok(());
+            }
+        }
+    }
+
+    pub(crate) fn materialize_selected_index<T: TypedRecallIndex>(
+        &mut self,
+        physical_key: &str,
+        select: impl Fn(&super::recall_index::RecallIndexAddress) -> bool,
+    ) -> Result<Option<T>> {
         let Some(index) = self.read_typed_index::<T>(physical_key)? else {
             return Ok(None);
         };
         let json_addresses = index
             .entries()
             .iter()
+            .filter(|entry| select(entry))
             .filter(|entry| entry.kind == super::recall_index::RecallIndexAddressKind::Json)
             .map(|entry| (entry.namespace.clone(), entry.key.clone()))
             .collect::<Vec<_>>();
         self.read_json_values(&json_addresses)?;
-        for entry in index.entries() {
+        for entry in index.entries().iter().filter(|entry| select(entry)) {
             match entry.kind {
                 super::recall_index::RecallIndexAddressKind::Json => {
                     let value = self
@@ -1604,6 +1701,7 @@ impl RecallImmutableReadContext<'_> {
 
     pub(crate) fn take_materialized_view(&mut self) -> RecallReadView {
         RecallReadView {
+            archive_catalog: self.archive_catalog.take(),
             json: std::mem::take(&mut self.json_cache),
             blobs: std::mem::take(&mut self.blob_cache),
             long_term_owner_closures: std::mem::take(&mut self.long_term_owner_closures),
@@ -1673,6 +1771,7 @@ fn verify_entry_digest<T: TypedRecallIndex>(
 
 #[derive(Clone, Default)]
 pub(crate) struct RecallReadView {
+    archive_catalog: Option<MaterializedArchiveCatalog>,
     json: BTreeMap<(String, String), Option<serde_json::Value>>,
     blobs: BTreeMap<(String, String), Option<Vec<u8>>>,
     long_term_owner_closures: BTreeMap<GovernedMemoryOwnerRef, MaterializedLongTermOwnerClosure>,
@@ -1684,6 +1783,15 @@ pub(crate) struct RecallReadView {
     >,
     runtime_skill_premise_evidence: BTreeMap<GovernedOwnerRevisionRef, bool>,
     runtime_skill_task_evidence: BTreeMap<(PremiseTypedSource, String), (String, String, String)>,
+}
+
+#[derive(Clone)]
+struct MaterializedArchiveCatalog {
+    space: String,
+    subject: String,
+    channel: String,
+    complete: bool,
+    heads: Vec<bm_core::memory::ConversationCatalogHead>,
 }
 
 pub(crate) struct RecallReadJsonDoc {

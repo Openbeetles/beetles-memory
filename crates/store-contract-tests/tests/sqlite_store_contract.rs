@@ -15,6 +15,63 @@ use bm_core::memory::{
 use bm_core::platform::Platform;
 use bm_sdk::nonproduction_replay_harness::{StoreBackendConfig, StorePlatform};
 
+#[test]
+fn sqlite_primitive_json_blob_and_event_respect_the_same_native_writer_lock() {
+    use bm_sdk::nonproduction_replay_harness::{
+        MemoryStoreEvent, MemoryStoreEventKind, StoreEngine, StoreEventLog, StoreEventScope,
+    };
+    let path = std::env::temp_dir().join(format!(
+        "bm-sqlite-primitive-lock-{}.db",
+        std::process::id()
+    ));
+    let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile())
+        .unwrap()
+        .with_lock_timeout(std::time::Duration::ZERO);
+    let (engine, _) = support::open_sqlite_engine(&config).unwrap();
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer
+        .execute_batch("BEGIN IMMEDIATE; INSERT INTO bm_kv(namespace,key,value_json) VALUES('session','competing','true');")
+        .unwrap();
+    let event = MemoryStoreEvent::new(
+        "primitive-event",
+        MemoryStoreEventKind::MemoryWrite,
+        StoreEventScope::new("agent", "owner", "test", "chat"),
+        1,
+    )
+    .with_plane("session")
+    .with_record_key("primitive");
+    assert!(engine
+        .put_json_value("session", "primitive", serde_json::json!(true))
+        .is_err());
+    assert!(engine.put_blob("artifacts", "primitive", b"bytes").is_err());
+    assert!(engine.append_event(event.clone()).is_err());
+    assert_eq!(engine.get_json_value("session", "primitive").unwrap(), None);
+    assert_eq!(engine.get_blob("artifacts", "primitive").unwrap(), None);
+    assert!(engine.read_events().unwrap().is_empty());
+    writer.execute_batch("COMMIT").unwrap();
+    engine
+        .put_json_value("session", "primitive", serde_json::json!(true))
+        .unwrap();
+    engine.put_blob("artifacts", "primitive", b"bytes").unwrap();
+    engine.append_event(event.clone()).unwrap();
+    assert_eq!(
+        engine.get_json_value("session", "competing").unwrap(),
+        Some(serde_json::json!(true))
+    );
+    assert_eq!(
+        engine.get_json_value("session", "primitive").unwrap(),
+        Some(serde_json::json!(true))
+    );
+    assert_eq!(
+        engine.get_blob("artifacts", "primitive").unwrap().unwrap(),
+        b"bytes"
+    );
+    assert_eq!(engine.read_events().unwrap(), [event]);
+    drop(writer);
+    drop(engine);
+    std::fs::remove_file(path).unwrap();
+}
+
 fn seed_governed_archive(
     platform: &StorePlatform,
     memory_space_id: &str,
@@ -161,7 +218,7 @@ fn sqlite_store_rejects_profile_mismatch_on_existing_database() {
 }
 
 #[test]
-fn sqlite_store_consumes_event_key_and_blob_budgets() {
+fn sqlite_store_bounds_each_request_and_accumulates_committed_history() {
     let root = std::env::temp_dir().join(format!(
         "beetle-memory-sqlite-store-budget-{}",
         std::process::id()
@@ -174,40 +231,30 @@ fn sqlite_store_consumes_event_key_and_blob_budgets() {
         .expect("tiny sqlite budget must be a valid semantic contraction");
     let platform = support::open_store(config).unwrap();
 
-    platform
-        .state_fs()
-        .write("first", b"12")
-        .expect("open event plus first write reaches the event cap");
+    platform.state_fs().write("first", b"12").unwrap();
+    platform.state_fs().write("second", b"12").unwrap();
+    platform.state_fs().write("third", b"1").unwrap();
+    assert_eq!(
+        platform.state_fs().read("second").unwrap().as_deref(),
+        Some(&b"12"[..])
+    );
+    assert_eq!(
+        platform.state_fs().read("third").unwrap().as_deref(),
+        Some(&b"1"[..])
+    );
     let err = platform
-        .state_fs()
-        .write("second", b"1")
-        .expect_err("sqlite event cap must reject the write before mutating state");
+        .read_events()
+        .expect_err("one unpaged history read must stay within its event budget");
     assert_eq!(err.stage(), "store_budget_exceeded");
     assert!(err.to_string().contains("event log"));
-    assert_eq!(platform.state_fs().read("second").unwrap(), None);
 
-    let root = std::env::temp_dir().join(format!(
-        "beetle-memory-sqlite-store-blob-budget-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    let path = root.join("memory.sqlite3");
-    let mut blob_budget = tiny_store_budget();
-    blob_budget.event_log_max_items = 8;
-    let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile())
-        .unwrap()
-        .try_with_nonproduction_store_budget_limit(blob_budget)
-        .expect("blob sqlite budget must be a valid semantic contraction");
-    let platform = support::open_store(config).unwrap();
-
-    platform.state_fs().write("a", b"12").unwrap();
-    platform.state_fs().write("b", b"12").unwrap();
     let err = platform
         .state_fs()
-        .write("c", b"1")
-        .expect_err("sqlite must enforce cumulative blob budget");
+        .write("oversized", b"12345")
+        .expect_err("a single SQLite write must fit the blob budget");
     assert_eq!(err.stage(), "store_budget_exceeded");
     assert!(err.to_string().contains("blob bytes"));
+    assert_eq!(platform.state_fs().read("oversized").unwrap(), None);
 
     let oversized_key = "k".repeat(65);
     let err = platform

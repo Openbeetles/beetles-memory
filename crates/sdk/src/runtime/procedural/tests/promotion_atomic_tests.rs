@@ -22,7 +22,6 @@ fn primitive_method_material_delete_requires_governed_transaction() {
     let profile = ProfileId::native_dev_full().unwrap();
     let configs = vec![
         StoreBackendConfig::in_memory(profile).unwrap(),
-        StoreBackendConfig::file(root.join("file"), profile).unwrap(),
         #[cfg(feature = "sqlite-store")]
         StoreBackendConfig::sqlite(root.join("sqlite.db"), profile).unwrap(),
     ];
@@ -602,7 +601,7 @@ fn pfi2_store_rejects_resealed_terminal_skill_resurrection() {
             .unwrap()
             .as_nanos()
     ));
-    for (backend, primitive) in ["memory", "file"]
+    for (backend, primitive) in ["memory"]
         .into_iter()
         .chain(cfg!(feature = "sqlite-store").then_some("sqlite"))
         .flat_map(|backend| [false, true].map(|primitive| (backend, primitive)))
@@ -610,9 +609,6 @@ fn pfi2_store_rejects_resealed_terminal_skill_resurrection() {
         let profile = ProfileId::native_dev_full().unwrap();
         let config = match backend {
             "memory" => StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => {
-                StoreBackendConfig::file(root.join(format!("file-{primitive}")), profile).unwrap()
-            }
             "sqlite" => {
                 StoreBackendConfig::sqlite(root.join(format!("sqlite-{primitive}.db")), profile)
                     .unwrap()
@@ -888,7 +884,27 @@ fn procedural_ledger_reads_reject_current_request_key_and_byte_budget_overruns()
     }
 }
 
+fn open_at_sqlite_watermark(config: StoreBackendConfig) -> StorePlatform {
+    use bm_core::resource::{
+        HostRuntimeResourceProbe, RuntimeResourceObservation, RuntimeResourceProbe,
+    };
+    struct FullVolume(HostRuntimeResourceProbe);
+    impl RuntimeResourceProbe for FullVolume {
+        fn probe(&self, now: u64) -> bm_core::Result<RuntimeResourceObservation> {
+            let mut sample = self.0.probe(now)?;
+            sample.storage_total_bytes = Some(16 * 1024 * 1024);
+            sample.storage_available_bytes = Some(8 * 1024 * 1024);
+            Ok(sample)
+        }
+    }
+    let host =
+        HostRuntimeResourceProbe::for_persistent_filesystem(config.data_path.as_ref().unwrap())
+            .unwrap();
+    StorePlatform::open_with_nonproduction_probe(config, Arc::new(FullVolume(host))).unwrap()
+}
+
 #[test]
+#[cfg(feature = "sqlite-store")]
 fn production_promotion_completion_budget_failure_is_atomic_and_recoverable() {
     let root = std::env::temp_dir().join(format!(
         "bm-promotion-budget-{}-{}",
@@ -898,7 +914,9 @@ fn production_promotion_completion_budget_failure_is_atomic_and_recoverable() {
             .unwrap()
             .as_nanos()
     ));
-    let config = StoreBackendConfig::file(&root, ProfileId::native_dev_full().unwrap()).unwrap();
+    let config =
+        StoreBackendConfig::sqlite(root.join("store.db"), ProfileId::native_dev_full().unwrap())
+            .unwrap();
     let (platform, memory, input) = fixture(config.clone());
     fill_with_durable_observation_jobs(&platform, &memory, 0, minimum_valid_store_entries());
     // Filling is a real mutation of the shared experience manifest. Replan
@@ -908,20 +926,12 @@ fn production_promotion_completion_budget_failure_is_atomic_and_recoverable() {
         .unwrap()
         .unwrap();
     let input = completion_input(&platform, &memory, &job);
-    let before = platform.export_store_snapshot().unwrap();
     let scope = memory.memory_write_transaction_scope();
-    let mut capacity = memory.runtime_budget().store_budget;
-    capacity.kv_max_entries = before.json_docs.len() + before.blobs.len();
-    let constrained = config
-        .clone()
-        .try_with_nonproduction_store_budget_limit(capacity)
-        .unwrap();
     drop(memory);
     drop(platform);
-    let limited = StorePlatform::open(constrained).unwrap();
+    let limited = open_at_sqlite_watermark(config.clone());
     let before_commit = limited.export_store_snapshot().unwrap();
-    // Opening is setup and has its own lifecycle event. The rejected
-    // completion must leave this already-open Store completely unchanged.
+    // Pin the complete domain image before the attempted write.
     let limited_budget = limited.current_runtime_budget(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -933,7 +943,7 @@ fn production_promotion_completion_budget_failure_is_atomic_and_recoverable() {
             .unwrap_err();
     assert_eq!(
         error.stage(),
-        "memory_write_transaction_preflight_failed",
+        crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE,
         "actual post-image capacity must reject this otherwise valid plan: {error}"
     );
     let after_rejection = limited.export_store_snapshot().unwrap();
@@ -1051,14 +1061,13 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
             .build()
             .unwrap()
     };
-    for backend in ["memory", "file"]
+    for backend in ["memory"]
         .into_iter()
         .chain(cfg!(feature = "sqlite-store").then_some("sqlite"))
     {
         let profile = ProfileId::native_dev_full().unwrap();
         let config = match backend {
             "memory" => StoreBackendConfig::in_memory(profile).unwrap(),
-            "file" => StoreBackendConfig::file(root.join("file"), profile).unwrap(),
             "sqlite" => StoreBackendConfig::sqlite(root.join("sqlite.db"), profile).unwrap(),
             _ => unreachable!(),
         };
@@ -1081,17 +1090,67 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
             .unwrap();
         let snapshot = platform.export_store_snapshot().unwrap();
         let mut capacity = memory.runtime_budget().store_budget;
+        drop(memory);
+        drop(platform);
+        if backend == "sqlite" {
+            let limited = open_at_sqlite_watermark(config.clone());
+            let runtime = Arc::new(build(&limited, false));
+            let engine = crate::MemoryLearningEngine::attach(runtime.clone()).unwrap();
+            let before = limited.export_store_snapshot().unwrap();
+            let error = engine
+                .run_due_cycle(
+                    crate::MemoryLearningCycleRequest {
+                        lease_owner: "actual-capacity-worker".into(),
+                        lease_duration_secs: 60,
+                    },
+                    &mut NoProvider,
+                )
+                .unwrap_err();
+            let typed = crate::ProceduralLearningSdkError::from_owner_error(
+                crate::ProceduralLearningSdkOperation::ApplyFeedback,
+                &error,
+            );
+            assert_eq!(
+                typed.disposition,
+                crate::ProceduralLearningSdkErrorDisposition::CapacityRejected,
+                "{error:?}"
+            );
+            assert_eq!(
+                limited.export_store_snapshot().unwrap(),
+                before,
+                "physical watermark refused even the lease write"
+            );
+            drop(engine);
+            drop(runtime);
+            drop(limited);
+            let reopened = StorePlatform::open(config).unwrap();
+            let ready =
+                crate::MemoryLearningEngine::attach(Arc::new(build(&reopened, false))).unwrap();
+            let resumed = ready
+                .run_due_cycle(
+                    crate::MemoryLearningCycleRequest {
+                        lease_owner: "restored-medium".into(),
+                        lease_duration_secs: 60,
+                    },
+                    &mut NoProvider,
+                )
+                .unwrap();
+            assert!(
+                matches!(
+                    resumed,
+                    crate::MemoryLearningCycleOutcome::ProceduralReconciliation(_)
+                ),
+                "{resumed:?}"
+            );
+            continue;
+        }
         capacity.kv_max_entries = snapshot.json_docs.len() + snapshot.blobs.len();
         let limited_config = config
             .clone()
             .try_with_nonproduction_store_budget_limit(capacity)
             .unwrap();
-        drop(memory);
-        drop(platform);
         let limited = StorePlatform::open(limited_config.clone()).unwrap();
-        if backend == "memory" {
-            limited.import_store_snapshot(&snapshot).unwrap();
-        }
+        limited.import_store_snapshot(&snapshot).unwrap();
         let runtime = Arc::new(build(&limited, false));
         let engine = crate::MemoryLearningEngine::attach(runtime.clone()).unwrap();
         let before = limited.export_store_snapshot().unwrap();
@@ -1144,9 +1203,7 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
         drop(runtime);
         drop(limited);
         let reopened = StorePlatform::open(limited_config).unwrap();
-        if backend == "memory" {
-            reopened.import_store_snapshot(&after).unwrap();
-        }
+        reopened.import_store_snapshot(&after).unwrap();
         let blocked_runtime = build(&reopened, false);
         drop(report);
         let status = blocked_runtime
@@ -1172,9 +1229,7 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
         drop(blocked_runtime);
         drop(reopened);
         let restored = StorePlatform::open(config).unwrap();
-        if backend == "memory" {
-            restored.import_store_snapshot(&retained).unwrap();
-        }
+        restored.import_store_snapshot(&retained).unwrap();
         let governor = build(&restored, true);
         governor
             .resume_procedural_reconciliation(crate::MemoryProceduralReconciliationResumeRequest {
@@ -1239,7 +1294,7 @@ fn pfi2_reconciliation_retry_exhaustion_is_a_valid_discoverable_block() {
             .unwrap()
             .as_nanos()
     ));
-    for backend in ["memory", "file"]
+    for backend in ["memory"]
         .into_iter()
         .chain(cfg!(feature = "sqlite-store").then_some("sqlite"))
     {
@@ -1251,7 +1306,6 @@ fn pfi2_reconciliation_retry_exhaustion_is_a_valid_discoverable_block() {
             let label = format!("{backend}-{class:?}");
             let config = match backend {
                 "memory" => StoreBackendConfig::in_memory(profile).unwrap(),
-                "file" => StoreBackendConfig::file(root.join(&label), profile).unwrap(),
                 _ => StoreBackendConfig::sqlite(root.join(format!("{label}.db")), profile).unwrap(),
             };
             let (mut platform, memory, input) = fixture(config.clone());

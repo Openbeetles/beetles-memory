@@ -1220,7 +1220,6 @@ fn store_label(backend: StoreBackendKind) -> &'static str {
     match backend {
         StoreBackendKind::InMemory => "in-memory",
         StoreBackendKind::Embedded => "embedded",
-        StoreBackendKind::File => "file",
         StoreBackendKind::Sqlite => "sqlite",
     }
 }

@@ -1,5 +1,9 @@
 #![cfg(feature = "nonproduction-replay-harness")]
 
+#[path = "conversation_transcript_runtime_contract/catalog_disclosure.rs"]
+mod catalog_disclosure;
+#[path = "conversation_transcript_runtime_contract/compaction.rs"]
+mod compaction;
 mod support;
 
 use bm_core::platform::Platform as _;
@@ -295,6 +299,7 @@ fn repeated_turns_reopen_contract(mut open: impl FnMut() -> bm_sdk::MemoryStoreH
         }
         let search = runtime
             .search_transcripts(MemoryTranscriptSearchRequest {
+                range: None,
                 scope: MemoryTranscriptSearchScope::ExactConversation {
                     channel_id: "llm.gateway".into(),
                     conversation_id: "conversation-a".into(),
@@ -333,25 +338,6 @@ fn repeated_turns_reopen_contract(mut open: impl FnMut() -> bm_sdk::MemoryStoreH
 fn repeated_turns_survive_in_memory_runtime_recreation() {
     let store = empty_store_platform(support::host_test_profile());
     repeated_turns_reopen_contract(|| store.clone());
-}
-
-#[test]
-fn repeated_turns_survive_file_close_reopen() {
-    let root = std::env::temp_dir().join(format!(
-        "bm-repeat-file-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    repeated_turns_reopen_contract(|| {
-        support::open_memory_store(
-            bm_sdk::StoreBackendConfig::file(&root, support::host_test_profile()).unwrap(),
-        )
-        .unwrap()
-    });
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -480,7 +466,7 @@ fn finalize_turn_commits_conversation_transcript_in_runtime_memory_space() {
             .session_store()
             .message_count("chat-a")
             .unwrap(),
-        2
+        0
     );
 }
 
@@ -890,7 +876,7 @@ fn projection_does_not_fallback_to_session_shadow_after_transcript_mask() {
             .session_store()
             .message_count("chat-a")
             .unwrap(),
-        2
+        0
     );
     assert!(!projection
         .provider_payload()
@@ -1016,7 +1002,7 @@ fn fresh_runtime_does_not_fallback_to_session_shadow_after_transcript_mask() {
             .session_store()
             .message_count("chat-a")
             .unwrap(),
-        2
+        0
     );
     assert!(!projection
         .provider_payload()
@@ -1078,7 +1064,7 @@ fn fresh_runtime_does_not_fallback_to_session_shadow_after_transcript_raw_delete
             .session_store()
             .message_count("chat-a")
             .unwrap(),
-        2
+        0
     );
     assert!(!format!("{:?}", inspect.working).contains("fresh runtime deleted"));
 }
@@ -1110,7 +1096,7 @@ fn import_rejects_tampered_transcript_alias_before_runtime_projection() {
             .session_store()
             .message_count("chat-a")
             .unwrap(),
-        2
+        0
     );
 
     let mut snapshot = platform.replay_harness().export_store_snapshot().unwrap();
@@ -1218,12 +1204,12 @@ fn recall_inspect_and_maintenance_do_not_fallback_to_session_shadow_after_transc
             .session_store()
             .message_count("chat-a")
             .unwrap(),
-        2
+        0
     );
 }
 
 #[test]
-fn runtime_lifecycle_request_deletes_raw_transcript_without_deleting_session_shadow() {
+fn runtime_lifecycle_request_deletes_raw_transcript_and_leaves_no_session_copy() {
     let profile = support::host_test_profile();
     let platform = empty_store_platform(profile);
     let runtime = test_runtime_with_scope_and_subject(
@@ -1268,7 +1254,7 @@ fn runtime_lifecycle_request_deletes_raw_transcript_without_deleting_session_sha
             .session_store()
             .message_count("chat-a")
             .unwrap(),
-        2
+        0
     );
 }
 
@@ -1946,6 +1932,62 @@ fn memory_space_export_redacts_raw_conversation_transcript_by_default() {
 }
 
 #[test]
+fn archived_scope_cannot_replace_turns_appended_since_export() {
+    let profile = support::host_test_profile();
+    let runtime = test_runtime_with_scope_and_subject(
+        empty_store_platform(profile),
+        profile,
+        "llm.gateway",
+        "chat-a",
+        "subject-default",
+    );
+    let scope =
+        MemoryArchiveScope::subject(runtime.memory_space_id(), runtime.subject_id()).unwrap();
+    let export = || {
+        runtime
+            .export_memory_space(MemorySpaceExportRequest {
+                scope: scope.clone(),
+                private_material_policy: MemorySpacePrivateMaterialPolicy::IncludePrivate,
+            })
+            .unwrap()
+            .archive
+    };
+    let append = |id: &str| {
+        let mut turn = finalize_request(id, "response").turn;
+        turn.turn_id = id.into();
+        runtime
+            .commit_transcript(MemoryTranscriptCommitRequest {
+                turn,
+                host_refs: Vec::new(),
+            })
+            .unwrap();
+    };
+    append("retained");
+    let archive = export();
+    append("local-first");
+    append("local-second");
+    let before = export();
+    let error = runtime
+        .import_memory_space(MemorySpaceImportRequest {
+            scope: scope.clone(),
+            expected_private_material_policy: MemorySpacePrivateMaterialPolicy::IncludePrivate,
+            archive,
+        })
+        .expect_err("a snapshot omitting two local turns must be rejected atomically");
+    let bm_sdk::Error::Other { source, .. } = error else {
+        panic!("unexpected archive error {error}")
+    };
+    assert_eq!(
+        source.downcast_ref::<bm_sdk::MemorySpaceImportConflict>(),
+        Some(&bm_sdk::MemorySpaceImportConflict::TranscriptTurnsOmitted {
+            scope: scope.clone(),
+            turn_count: 2
+        })
+    );
+    assert_eq!(export().root(), before.root());
+}
+
+#[test]
 fn private_subject_archive_roundtrips_transcript_query_closure_with_fresh_cursor_authority() {
     let profile = support::host_test_profile();
     let source_store = empty_store_platform(profile);
@@ -1989,13 +2031,9 @@ fn private_subject_archive_roundtrips_transcript_query_closure_with_fresh_cursor
         })
         .unwrap();
     for namespace in [
-        "conversation_transcript_catalog_pages",
-        "conversation_transcript_catalog_roots",
-        "conversation_transcript_time_postings",
-        "conversation_transcript_time_roots",
-        "conversation_transcript_search_postings",
-        "conversation_transcript_search_roots",
-        "conversation_transcript_search_message_manifests",
+        "conversation_catalog_heads",
+        "conversation_catalog_states",
+        "conversation_message_index",
     ] {
         assert!(exported.archive.contains_json_namespace(namespace));
     }
@@ -2022,6 +2060,7 @@ fn private_subject_archive_roundtrips_transcript_query_closure_with_fresh_cursor
 
     let restored_search = target
         .search_transcripts(MemoryTranscriptSearchRequest {
+            range: None,
             scope: MemoryTranscriptSearchScope::ExactConversation {
                 channel_id: "llm.gateway".to_string(),
                 conversation_id: "conversation-a".to_string(),
@@ -2290,7 +2329,49 @@ fn runtime_replay_and_export_transcript_support_cursor_pages() {
         .unwrap();
     assert_eq!(export.slice.view, TranscriptReplayView::Export);
     assert!(export.has_more);
-    assert!(export.next_cursor.is_some());
+    let cursor = export.next_cursor.expect("next export cursor");
+    let resume = |cursor: &str| {
+        runtime.export_transcript(MemoryTranscriptExportRequest {
+            memory_space_id: runtime.memory_space_id().into(),
+            channel_id: "llm.gateway".into(),
+            conversation_id: "conversation-a".into(),
+            limit: 1,
+            cursor: Some(cursor.into()),
+        })
+    };
+    assert!(runtime
+        .replay_transcript(MemoryTranscriptReplayRequest {
+            memory_space_id: runtime.memory_space_id().into(),
+            channel_id: "llm.gateway".into(),
+            conversation_id: "conversation-a".into(),
+            limit: 1,
+            view: TranscriptReplayView::Export,
+            cursor: Some(cursor.clone()),
+        })
+        .is_err());
+    let mut third = finalize_request("第三页", "已记录第三页。");
+    third.turn.turn_id = "cursor-append-third".into();
+    runtime
+        .finalize_turn_with_inline_governance(None, None, third)
+        .unwrap();
+    let end = resume(&cursor).unwrap();
+    assert_eq!(end.slice.turns.len(), 1);
+    assert_eq!(end.slice.turns[0].sequence, 2);
+    assert!(!end.has_more);
+    runtime
+        .request_transcript_lifecycle(MemoryTranscriptLifecycleRequest {
+            memory_space_id: runtime.memory_space_id().into(),
+            channel_id: "llm.gateway".into(),
+            conversation_id: "conversation-a".into(),
+            turn_id: Some(first.slice.turns[0].turn_id.clone()),
+            transition: TranscriptLifecycleTransition::Mask,
+            reason: "withdraw a previously exported page".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        resume(&cursor).unwrap_err().stage(),
+        "conversation_transcript_query_cursor_stale"
+    );
 }
 
 #[test]
@@ -2498,6 +2579,7 @@ fn transcript_search_cursor_pages_are_stable_without_overlap_or_omission() {
     loop {
         let page = runtime
             .search_transcripts(MemoryTranscriptSearchRequest {
+                range: None,
                 scope: MemoryTranscriptSearchScope::ExactConversation {
                     channel_id: key.channel_id.clone(),
                     conversation_id: key.conversation_id.clone(),
@@ -2628,7 +2710,7 @@ fn manual_transcript_commit_does_not_adopt_same_text_from_session_shadow() {
             .session_store()
             .message_count("chat-a")
             .unwrap(),
-        4
+        2
     );
     let replay = runtime
         .replay_transcript(MemoryTranscriptReplayRequest {
@@ -2705,7 +2787,7 @@ fn finalize_turn_preserves_new_evidence_despite_same_text_in_session_shadow() {
 }
 
 #[test]
-fn transcript_backfill_rejects_session_shadow_owned_by_another_subject_without_mutation() {
+fn shared_chat_keeps_subject_transcripts_separate_from_another_subjects_session_fixture() {
     let profile = support::host_test_profile();
     let platform = empty_store_platform(profile);
     let owner_runtime = test_runtime_with_scope_and_subject(
@@ -2735,28 +2817,36 @@ fn transcript_backfill_rejects_session_shadow_owned_by_another_subject_without_m
         )
         .unwrap();
 
-    let mut other_turn = owner_turn.clone();
+    let mut other_turn = finalize_request("other subject evidence", "other subject response").turn;
     other_turn.subject = "subject-other".to_string();
-    let error = other_runtime
+    let committed = other_runtime
         .commit_transcript(MemoryTranscriptCommitRequest {
             turn: other_turn,
             host_refs: Vec::new(),
         })
-        .expect_err("another subject cannot backfill from the owner's session shadow");
-    assert_eq!(error.stage(), "canonical_turn_intake");
-
-    let rejected_snapshot = platform
-        .replay_harness()
-        .export_store_snapshot()
-        .expect("snapshot after rejected backfill");
+        .expect("each subject owns its independent transcript in the shared chat");
+    assert_eq!(committed.session_commit.before_count, 0);
+    assert_eq!(committed.session_commit.after_count, 2);
+    let replay = |runtime: &bm_sdk::MemoryRuntime| {
+        runtime
+            .replay_transcript(MemoryTranscriptReplayRequest {
+                memory_space_id: runtime.memory_space_id().into(),
+                channel_id: "llm.gateway".into(),
+                conversation_id: "conversation-a".into(),
+                limit: 10,
+                cursor: None,
+                view: TranscriptReplayView::HostUi,
+            })
+            .unwrap()
+            .slice
+    };
+    let other_replay = replay(&other_runtime);
+    assert_eq!(other_replay.turns.len(), 1);
     assert_eq!(
-        rejected_snapshot
-            .json_docs
-            .iter()
-            .filter(|doc| doc.namespace == "conversation_transcript")
-            .count(),
-        0
+        other_replay.turns[0].input_messages[0].content.as_deref(),
+        Some("other subject evidence")
     );
+    assert!(replay(&owner_runtime).turns.is_empty());
     assert_eq!(
         owner_runtime
             .replay_harness()
@@ -2771,11 +2861,23 @@ fn transcript_backfill_rejects_session_shadow_owned_by_another_subject_without_m
             turn: owner_turn,
             host_refs: Vec::new(),
         })
-        .expect("exact owner can backfill the same session shadow");
+        .expect("owner can commit its own input under the same chat and turn IDs");
     assert!(owner_backfill
         .transcript_commit
         .as_ref()
         .is_some_and(|report| report.committed));
+    assert_eq!(
+        replay(&owner_runtime).turns[0].input_messages[0]
+            .content
+            .as_deref(),
+        Some("subject owner session")
+    );
+    assert_eq!(
+        replay(&other_runtime).turns[0].input_messages[0]
+            .content
+            .as_deref(),
+        Some("other subject evidence")
+    );
 }
 
 #[test]
@@ -2867,6 +2969,7 @@ fn transcript_query_surfaces_fail_closed_cross_subject_and_runtime_owns_memory_s
 
     let search = other_runtime
         .search_transcripts(MemoryTranscriptSearchRequest {
+            range: None,
             scope: MemoryTranscriptSearchScope::MountedSubject { channel_id: None },
             query_text: "cobalt".to_string(),
             sort: TranscriptSearchSort::RelevanceThenObservedAt,
@@ -2916,6 +3019,7 @@ fn masked_and_raw_deleted_turns_are_exact_zero_across_query_surfaces() {
             .unwrap();
         let positive = runtime
             .search_transcripts(MemoryTranscriptSearchRequest {
+                range: None,
                 scope: MemoryTranscriptSearchScope::ExactConversation {
                     channel_id: key.channel_id.clone(),
                     conversation_id: key.conversation_id.clone(),
@@ -2966,19 +3070,27 @@ fn masked_and_raw_deleted_turns_are_exact_zero_across_query_surfaces() {
             })
             .unwrap();
         assert!(catalog.page.conversations.is_empty());
-        let timeline = runtime
-            .query_transcript_timeline(MemoryTranscriptTimelineRequest {
-                channel_id: key.channel_id.clone(),
-                conversation_id: key.conversation_id.clone(),
-                anchor: TranscriptTimelineAnchor::Latest,
-                limit: 8,
-                cursor: None,
-                view: TranscriptReplayView::HostUi,
-            })
-            .unwrap();
-        assert!(timeline.page.turns.is_empty());
+        let latest_error = |conversation_id: &str| {
+            runtime
+                .query_transcript_timeline(MemoryTranscriptTimelineRequest {
+                    channel_id: key.channel_id.clone(),
+                    conversation_id: conversation_id.into(),
+                    anchor: TranscriptTimelineAnchor::Latest,
+                    limit: 8,
+                    cursor: None,
+                    view: TranscriptReplayView::HostUi,
+                })
+                .unwrap_err()
+        };
+        let hidden = latest_error(&key.conversation_id);
+        assert!(matches!(hidden, bm_core::Error::NotFound { .. }));
+        assert_eq!(
+            hidden.to_string(),
+            latest_error("absent-conversation").to_string()
+        );
         let search = runtime
             .search_transcripts(MemoryTranscriptSearchRequest {
+                range: None,
                 scope: MemoryTranscriptSearchScope::ExactConversation {
                     channel_id: key.channel_id.clone(),
                     conversation_id: key.conversation_id.clone(),
@@ -3034,6 +3146,7 @@ fn private_authority_messages_are_exact_zero_before_runtime_query_hydration() {
 
         let private = runtime
             .search_transcripts(MemoryTranscriptSearchRequest {
+                range: None,
                 scope: MemoryTranscriptSearchScope::ExactConversation {
                     channel_id: "llm.gateway".to_string(),
                     conversation_id: "conversation-a".to_string(),
@@ -3055,6 +3168,7 @@ fn private_authority_messages_are_exact_zero_before_runtime_query_hydration() {
 
         let public = runtime
             .search_transcripts(MemoryTranscriptSearchRequest {
+                range: None,
                 scope: MemoryTranscriptSearchScope::ExactConversation {
                     channel_id: "llm.gateway".to_string(),
                     conversation_id: "conversation-a".to_string(),
@@ -3120,6 +3234,7 @@ fn search_hit_and_utc_half_open_activity_jump_into_the_same_timeline() {
         ConversationKey::new(runtime.memory_space_id(), "llm.gateway", "conversation-a").unwrap();
     let search = runtime
         .search_transcripts(MemoryTranscriptSearchRequest {
+            range: None,
             scope: MemoryTranscriptSearchScope::ExactConversation {
                 channel_id: key.channel_id.clone(),
                 conversation_id: key.conversation_id.clone(),
@@ -3183,8 +3298,27 @@ fn search_hit_and_utc_half_open_activity_jump_into_the_same_timeline() {
 
 #[test]
 fn compact_profiles_fail_closed_for_indexed_query_without_hiding_catalog() {
+    struct FirmwareHeap;
+    impl bm_sdk::RuntimeResourceProbe for FirmwareHeap {
+        fn probe(&self, now: u64) -> bm_sdk::Result<bm_sdk::RuntimeResourceObservation> {
+            let mut sample = bm_sdk::RuntimeResourceObservation::unavailable(
+                now,
+                bm_sdk::RuntimeResourceUnavailableReason::ProbeNotConfigured,
+            );
+            sample.unavailable_reason = None;
+            sample.pressure = PressureLevel::Normal;
+            sample.internal_heap_free_bytes = Some(224 * 1024);
+            sample.internal_heap_minimum_free_bytes = Some(160 * 1024);
+            sample.internal_heap_largest_block_bytes = Some(128 * 1024);
+            Ok(sample)
+        }
+    }
     let profile = ProfileId::EspEmbeddedSdk;
-    let platform = empty_store_platform(profile);
+    let platform = bm_sdk::MemoryStoreHandle::open_with_firmware_resource_probe(
+        bm_sdk::StoreBackendConfig::in_memory(profile).unwrap(),
+        std::sync::Arc::new(FirmwareHeap),
+    )
+    .unwrap();
     let runtime = test_runtime_with_scope_and_subject(
         platform,
         profile,
@@ -3205,6 +3339,7 @@ fn compact_profiles_fail_closed_for_indexed_query_without_hiding_catalog() {
 
     let search_error = runtime
         .search_transcripts(MemoryTranscriptSearchRequest {
+            range: None,
             scope: MemoryTranscriptSearchScope::MountedSubject { channel_id: None },
             query_text: "cobalt".to_string(),
             sort: TranscriptSearchSort::RelevanceThenObservedAt,

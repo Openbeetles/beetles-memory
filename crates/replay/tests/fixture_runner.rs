@@ -13,19 +13,24 @@ fn fixture_runner_executes_sdk_operations_across_store_backends() {
     assert!(in_memory.passed, "{:?}", in_memory.failures);
     assert_eq!(in_memory.operations_run, fixture.operations.len());
 
-    let root = std::env::temp_dir().join(format!(
-        "beetle-memory-replay-fixture-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    let file = run_replay_fixture(
-        &fixture,
-        ReplayRunnerConfig::for_backend(StoreBackendConfig::file(root, profile).unwrap()).unwrap(),
-    )
-    .expect("file replay");
-    assert!(file.passed, "{:?}", file.failures);
-    assert_eq!(file.operations_run, fixture.operations.len());
-    assert_eq!(file.state_fingerprint, in_memory.state_fingerprint);
+    #[cfg(feature = "sqlite-store")]
+    {
+        let root = std::env::temp_dir().join(format!(
+            "beetle-memory-replay-fixture-{}",
+            std::process::id()
+        ));
+        let db = root.join("memory.sqlite");
+        let sqlite = run_replay_fixture(
+            &fixture,
+            ReplayRunnerConfig::for_backend(StoreBackendConfig::sqlite(&db, profile).unwrap())
+                .unwrap(),
+        )
+        .expect("SQLite replay");
+        assert!(sqlite.passed, "{:?}", sqlite.failures);
+        assert_eq!(sqlite.operations_run, fixture.operations.len());
+        assert_eq!(sqlite.state_fingerprint, in_memory.state_fingerprint);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[test]

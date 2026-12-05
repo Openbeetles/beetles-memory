@@ -98,7 +98,7 @@ impl DesktopConsoleState {
                 channel: memory_authority.channel.clone(),
                 chat_id: memory_authority.chat_id.clone(),
             },
-            store: StoreBackendConfig::file(
+            store: StoreBackendConfig::sqlite(
                 memory_authority.store_path.clone(),
                 ProfileId::DesktopMacosStandaloneMemory,
             )?,
@@ -115,6 +115,15 @@ impl DesktopConsoleState {
             idempotency: EntryIdempotencyConfig { max_keys: 4096 },
             privacy: MemoryPrivacyPolicy::standard_private_boundary(),
             capability,
+        })
+        .map_err(|error| {
+            bm_sdk::Error::config(
+                error.stage(),
+                format!(
+                    "opening desktop memory at {}: {error}",
+                    memory_authority.store_path.display()
+                ),
+            )
         })?;
         let transparent_authority = OllamaTransparentMemoryAuthority::new(
             memory_authority.owner_id.clone(),

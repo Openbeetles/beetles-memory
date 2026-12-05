@@ -1,0 +1,13 @@
+{
+  "turn_id": "turn-1",
+  "conversation": {"channel": "local", "chat_id": "chat-1", "conversation_id": "dialogue"},
+  "subject": "test-subject",
+  "delivery_status": "delivered",
+  "source": {"ingress": "user", "channel": "local", "protocol": "native"},
+  "input_messages": [
+    {"role":"user", "content":"Where is the inventory?", "authority":"user_asserted", "observed_at":100, "speaker_id":"reader", "speaker_kind":"human"}
+  ],
+  "assistant_messages": [
+    {"message": {"role":"assistant", "content":"The inventory is in the east wing.", "authority":"assistant_utterance", "observed_at":101, "speaker_id":"assistant", "speaker_kind":"llm_agent"}, "settlement":"complete"}
+  ]
+}

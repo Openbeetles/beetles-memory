@@ -338,7 +338,6 @@ fn inspect_soul_kernel_with_runtime_bundle_status(
 
     let active_chat_ids = select_active_continuity_snapshot_chat_ids(
         &subject_id,
-        ctx.session_store,
         ctx.self_continuity_store,
         ctx.relationship_portfolio_store,
         ctx.relationship_topology_store,

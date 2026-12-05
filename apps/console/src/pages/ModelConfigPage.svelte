@@ -118,7 +118,75 @@
   }
 </script>
 
-<div class="model-config-layout">
+<div class="split-console-grid">
+  <aside class={`panel reactor-telemetry-panel ${enabled && backendConnected ? "awake" : "dormant"}`}>
+    <div class="reactor-head">
+      <div class="module-banner-head">
+        <span class="module-squircle violet" aria-hidden="true"><BrainCircuit size={18} strokeWidth={2} /></span>
+        <div class="module-banner-main">
+          <h2>{t.governanceModel.title}</h2>
+          <span class="module-kicker">Turn → Distill → Engram</span>
+        </div>
+      </div>
+      <StatusBadge t={t} status={governanceModel?.configured ? (enabled ? "ready" : "disabled") : "draft"} />
+    </div>
+
+    <div class="reactor-stage">
+      <svg class="reactor-svg" viewBox="0 0 320 156" aria-hidden="true">
+        <defs>
+          <linearGradient id="pipeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="var(--sig)" stop-opacity="0.2" />
+            <stop offset="50%" stop-color="var(--sig)" stop-opacity="0.85" />
+            <stop offset="100%" stop-color="var(--pu)" stop-opacity="0.75" />
+          </linearGradient>
+        </defs>
+        <path d="M 48 78 L 160 78 L 272 78" class="reactor-pipe" />
+        <path d="M 48 78 Q 104 34 160 78 T 272 78" class="reactor-wave-path" />
+        {#if enabled && backendConnected}
+          <circle r="2.8" class="atlas-impulse">
+            <animateMotion dur="2.8s" repeatCount="indefinite" path="M 48 78 L 272 78" />
+          </circle>
+          <circle r="2.4" class="atlas-impulse violet">
+            <animateMotion dur="3.6s" repeatCount="indefinite" path="M 48 78 Q 104 34 160 78 T 272 78" />
+          </circle>
+        {/if}
+
+        <g transform="translate(48 78)" class="reactor-node">
+          <circle r="18" class="r-outer" /><circle r="5" class="r-core" />
+          <text y="33" text-anchor="middle">Turn</text>
+        </g>
+        <g transform="translate(160 78)" class="reactor-node center">
+          <circle r="28" class="r-halo" />
+          <circle r="20" class="r-outer" /><circle r="7" class="r-core" />
+          <text y="36" text-anchor="middle">Distill</text>
+        </g>
+        <g transform="translate(272 78)" class="reactor-node target">
+          <circle r="18" class="r-outer" /><circle r="5" class="r-core" />
+          <text y="33" text-anchor="middle">Engram</text>
+        </g>
+      </svg>
+    </div>
+
+    <div class="reactor-readouts">
+      <div>
+        <span>Revision</span>
+        <strong>v{governanceModel?.configRevision ?? 0}</strong>
+      </div>
+      <div>
+        <span>{t.governanceModel.timeout}</span>
+        <strong>{Math.round((requestTimeoutMs || 0) / 1000)}s</strong>
+      </div>
+      <div>
+        <span>Tokens</span>
+        <strong>{maxInputTokens}<i>/{maxOutputTokens}</i></strong>
+      </div>
+    </div>
+
+    <div class="envelope-bar" aria-hidden="true">
+      <span style={`width:${Math.min(88, Math.max(18, Math.round((maxInputTokens / Math.max(1, maxInputTokens + maxOutputTokens)) * 100)))}%`}></span>
+    </div>
+  </aside>
+
   <section class="panel model-config-panel">
     <PanelHeader title={t.governanceModel.title} icon={BrainCircuit} />
 
@@ -134,7 +202,7 @@
           onclick={() => (enabled = !enabled)}
         ><span></span></button>
         <strong>{t.governanceModel.enabled}</strong>
-        <StatusBadge t={t} status={governanceModel?.configured ? (enabled ? "ready" : "disabled") : "draft"} />
+        <code class="mono">{protocol === "ollama_native" ? "Ollama Native" : "OpenAI v1"}</code>
       </div>
 
       <fieldset class="model-protocol-picker">

@@ -905,6 +905,9 @@ impl MemoryRuntimeBuilder {
         .with_subject(subject_id.clone())
         .with_conversation(scope.conversation_id_or_chat_id().to_string());
         let store_platform = store_platform.with_runtime_event_scope(runtime_event_scope);
+        let mount = store_platform.open_report();
+        let initialize_on_mount = mount.mount_mode != crate::StoreMountMode::ReadOnlyCapacity
+            && !mount.sqlite.is_some_and(|sqlite| !sqlite.created);
         let platform = store_platform.clone().into_arc();
         let clock = self
             .clock
@@ -964,17 +967,17 @@ impl MemoryRuntimeBuilder {
         let long_term_memory_control_store = store_platform
             .memory_space_long_term_memory_control_read_store(&memory_space_id)
             .map_err(|error| Error::config(error.stage(), error.to_string()))?;
-        let procedural_selection_signer =
-            if capabilities.procedural_learning.selection_receipt.visible {
-                store_platform.prepare_procedural_selection_authority(
-                    &memory_space_id,
-                    clock.now_secs(),
-                    &runtime_budget,
-                )?;
-                Some(store_platform.prepared_procedural_selection_signer(&memory_space_id)?)
-            } else {
-                None
-            };
+        let procedural_selection_signer = Arc::new(std::sync::OnceLock::new());
+        if capabilities.procedural_learning.selection_receipt.visible {
+            if let Some(signer) = store_platform.selection_signer_for_mount(
+                &memory_space_id,
+                clock.now_secs(),
+                &runtime_budget,
+                initialize_on_mount,
+            )? {
+                let _ = procedural_selection_signer.set(signer);
+            }
+        }
         let config = MemoryRuntimeConfig {
             identity,
             memory_space_id,
@@ -1014,28 +1017,30 @@ impl MemoryRuntimeBuilder {
             learning_wake_sinks: Mutex::new(Vec::new()),
             perception: Mutex::new(crate::perception::RuntimePerceptionState::default()),
         };
-        let lifecycle = runtime.start_lifecycle(
-            RuntimeLifecycleOperation::Open,
-            RuntimeLifecycleTrigger::SdkCall,
-            RuntimeLifecycleModeInput::default(),
-        );
-        let runtime_budget = runtime.runtime_budget();
-        let open_payload = [
-            ("budget_report_id", runtime_budget.report_id.clone()),
-            (
-                "resource_source",
-                runtime_budget.resource_snapshot.source.as_str().to_string(),
-            ),
-            ("budget_limited_by", runtime_budget.limited_by.join(",")),
-        ];
-        runtime.finish_lifecycle_success_with_payload(
-            lifecycle,
-            RuntimeLifecycleEventKind::RuntimeLifecycle,
-            RuntimeLifecycleEffect::Noop,
-            false,
-            "runtime_opened",
-            &open_payload,
-        )?;
+        if initialize_on_mount {
+            let lifecycle = runtime.start_lifecycle(
+                RuntimeLifecycleOperation::Open,
+                RuntimeLifecycleTrigger::SdkCall,
+                RuntimeLifecycleModeInput::default(),
+            );
+            let runtime_budget = runtime.runtime_budget();
+            let open_payload = [
+                ("budget_report_id", runtime_budget.report_id.clone()),
+                (
+                    "resource_source",
+                    runtime_budget.resource_snapshot.source.as_str().to_string(),
+                ),
+                ("budget_limited_by", runtime_budget.limited_by.join(",")),
+            ];
+            runtime.finish_lifecycle_success_with_payload(
+                lifecycle,
+                RuntimeLifecycleEventKind::RuntimeLifecycle,
+                RuntimeLifecycleEffect::Noop,
+                false,
+                "runtime_opened",
+                &open_payload,
+            )?;
+        }
         Ok(runtime)
     }
 }

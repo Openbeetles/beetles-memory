@@ -1150,6 +1150,26 @@ fn upsert_runtime_skill_inner(
     Ok(true)
 }
 
+/// Retention decisions need every citation or an error if an owner cannot be read.
+pub(crate) fn visit_runtime_skill_citations(
+    storage: &dyn SkillStorage,
+    visit: &mut dyn FnMut(&[String]),
+) -> crate::Result<()> {
+    for name in storage.list_names()? {
+        if !is_runtime_skill_name(&name) {
+            continue;
+        }
+        let bytes = storage.read(&name)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| crate::Error::config("skill_citations", e.to_string()))?;
+        let record = parse_runtime_skill_record(&name, text).ok_or_else(|| {
+            crate::Error::config_code("skill_citations", "invalid_runtime_skill_record")
+        })?;
+        visit(&record.citations);
+    }
+    Ok(())
+}
+
 pub fn list_runtime_skill_records(storage: &dyn SkillStorage) -> Vec<RuntimeSkillRecord> {
     let mut out = Vec::new();
     for name in crate::skills::list_skill_names(storage) {

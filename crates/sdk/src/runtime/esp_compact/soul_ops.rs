@@ -30,6 +30,7 @@ use bm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::store::CompactMutation;
 use crate::ops::{
     RelationshipSourceReadReportV1, RelationshipSourceSdkError, RelationshipSourceSdkOperation,
     RelationshipSourceSdkResult, SoulGovernanceSdkErrorDisposition,
@@ -37,7 +38,6 @@ use crate::ops::{
     SubjectSoulGovernedDisclosureRequestV1, SubjectSoulSdkError, SubjectSoulSdkOperation,
     SubjectSoulSdkResult,
 };
-use crate::store_internal::embedded_wal::EmbeddedRedoRecord;
 use crate::store_internal::event::{MemoryStoreEvent, MemoryStoreEventKind};
 
 use super::store::CompactEspStore;
@@ -264,7 +264,7 @@ impl MemoryRuntime {
         path: &str,
         content: &str,
         now_secs: u64,
-    ) -> Result<(EmbeddedRedoRecord, PrivateGardenDocRecord)> {
+    ) -> Result<(CompactMutation, PrivateGardenDocRecord)> {
         let norm_path = normalize_private_garden_doc_path(path)?;
         if content.len() > PRIVATE_GARDEN_MAX_DOC_BYTES {
             return Err(Error::config_code(
@@ -383,6 +383,7 @@ impl MemoryRuntime {
         &self,
         request: SubjectSoulReadRequestV1,
     ) -> SubjectSoulSdkResult<SubjectSoulReadOutcomeV1> {
+        self.shared_runtime_budget();
         let op = SubjectSoulSdkOperation::Read;
         request
             .validate_contract()
@@ -507,6 +508,7 @@ impl MemoryRuntime {
         &self,
         selector: SubjectSoulReadSelectorV1,
     ) -> SubjectSoulSdkResult<SubjectSoulOperatorSafeExportV1> {
+        self.shared_runtime_budget();
         let op = SubjectSoulSdkOperation::Export;
         if !self.config.privacy_policy.export_allowed
             || !self.config.privacy_policy.operator_inspection_allowed
@@ -585,6 +587,7 @@ impl MemoryRuntime {
         &self,
         request: SubjectSoulGovernedDisclosureRequestV1,
     ) -> SubjectSoulSdkResult<SubjectSoulGovernedDisclosureReportV1> {
+        self.shared_runtime_budget();
         let op = SubjectSoulSdkOperation::Read;
         if request.relationship_id.trim().is_empty() {
             return Err(soul_sdk_err(
@@ -617,7 +620,14 @@ impl MemoryRuntime {
             ),
             soul_material_digest,
             relationship_source_digest: None,
-            immutable_read_state_digest: format!("sha256:{}", self.config.store.state_digest()),
+            immutable_read_state_digest: format!(
+                "sha256:{}",
+                self.config.store.state_digest().map_err(|_| soul_sdk_err(
+                    op,
+                    SubjectSoulLifecycleErrorKey::RepairRequired,
+                    SoulGovernanceSdkErrorDisposition::RepairRequired
+                ))?
+            ),
         })
     }
 
@@ -626,6 +636,7 @@ impl MemoryRuntime {
         &self,
         intent: SubjectSoulProvisionIntentV1,
     ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
+        self.shared_runtime_budget();
         let op = SubjectSoulSdkOperation::Provision;
         intent
             .validate_canonical()
@@ -638,7 +649,17 @@ impl MemoryRuntime {
             source_asserted_at,
         } = &intent
         else {
-            if self.load_soul_const(&owner).ok().flatten().is_some() {
+            if self
+                .load_soul_const(&owner)
+                .map_err(|_| {
+                    soul_sdk_err(
+                        op,
+                        SubjectSoulLifecycleErrorKey::RepairRequired,
+                        SoulGovernanceSdkErrorDisposition::RepairRequired,
+                    )
+                })?
+                .is_some()
+            {
                 return Err(soul_sdk_err(
                     op,
                     SubjectSoulLifecycleErrorKey::AlreadyInitialized,
@@ -709,7 +730,13 @@ impl MemoryRuntime {
                     SoulGovernanceSdkErrorDisposition::OperationConflict,
                 ));
             }
-            let st = self.load_soul_const(&owner).ok().flatten();
+            let st = self.load_soul_const(&owner).map_err(|_| {
+                soul_sdk_err(
+                    op,
+                    SubjectSoulLifecycleErrorKey::RepairRequired,
+                    SoulGovernanceSdkErrorDisposition::RepairRequired,
+                )
+            })?;
             return Ok(SubjectSoulMutationReportV1 {
                 outcome: SubjectSoulMutationOutcomeV1::Replayed,
                 state_before: SubjectSoulLifecycleStateV1::Unseeded,
@@ -726,7 +753,17 @@ impl MemoryRuntime {
                 safe_event_ref: Some(format!("ev-soul-{}", &intent_hex[..16])),
             });
         }
-        if self.load_soul_const(&owner).ok().flatten().is_some() {
+        if self
+            .load_soul_const(&owner)
+            .map_err(|_| {
+                soul_sdk_err(
+                    op,
+                    SubjectSoulLifecycleErrorKey::RepairRequired,
+                    SoulGovernanceSdkErrorDisposition::RepairRequired,
+                )
+            })?
+            .is_some()
+        {
             return Err(soul_sdk_err(
                 op,
                 SubjectSoulLifecycleErrorKey::AlreadyInitialized,
@@ -884,6 +921,7 @@ impl MemoryRuntime {
         operation_id: impl Into<String>,
         expected_state: SubjectSoulExpectedStateV1,
     ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
+        self.shared_runtime_budget();
         self.mutate_subject_soul_inner(SubjectSoulLifecycleMutationRequestV1 {
             operation_id: operation_id.into(),
             target_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
@@ -900,6 +938,7 @@ impl MemoryRuntime {
         operation_id: impl Into<String>,
         expected_state: SubjectSoulExpectedStateV1,
     ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
+        self.shared_runtime_budget();
         self.mutate_subject_soul_inner(SubjectSoulLifecycleMutationRequestV1 {
             operation_id: operation_id.into(),
             target_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
@@ -916,6 +955,7 @@ impl MemoryRuntime {
         &self,
         request: SubjectSoulLifecycleMutationRequestV1,
     ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
+        self.shared_runtime_budget();
         if matches!(
             request.authority,
             SubjectSoulLifecycleAuthorityV1::SelfGovernance { .. }
@@ -993,13 +1033,22 @@ impl MemoryRuntime {
                 ));
             }
         };
-        let mut st = self.load_soul_const(&owner).ok().flatten().ok_or_else(|| {
-            soul_sdk_err(
-                op,
-                SubjectSoulLifecycleErrorKey::GenerationConflict,
-                SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
-            )
-        })?;
+        let mut st = self
+            .load_soul_const(&owner)
+            .map_err(|_| {
+                soul_sdk_err(
+                    op,
+                    SubjectSoulLifecycleErrorKey::RepairRequired,
+                    SoulGovernanceSdkErrorDisposition::RepairRequired,
+                )
+            })?
+            .ok_or_else(|| {
+                soul_sdk_err(
+                    op,
+                    SubjectSoulLifecycleErrorKey::GenerationConflict,
+                    SoulGovernanceSdkErrorDisposition::ExpectedStateConflict,
+                )
+            })?;
         let SubjectSoulExpectedStateV1::Exact {
             generation,
             revision,
@@ -1225,6 +1274,7 @@ impl MemoryRuntime {
         &self,
         relationship_id: &str,
     ) -> RelationshipSourceSdkResult<RelationshipSourceExpectedStateV1> {
+        self.shared_runtime_budget();
         let rel = relationship_id.trim();
         if rel.is_empty() {
             return Err(RelationshipSourceSdkError {
@@ -1240,7 +1290,17 @@ impl MemoryRuntime {
                 &[self.config.memory_space_id.as_bytes(), rel.as_bytes()]
             )[..24]
         );
-        if self.config.store.get_raw(NS_REL_SRC, &key).is_some() {
+        if self
+            .config
+            .store
+            .get_raw(NS_REL_SRC, &key)
+            .map_err(|_| RelationshipSourceSdkError {
+                operation: RelationshipSourceSdkOperation::Control,
+                key: RelationshipSourceControlErrorKeyV1::RepairRequired,
+                disposition: SoulGovernanceSdkErrorDisposition::RepairRequired,
+            })?
+            .is_some()
+        {
             return Err(RelationshipSourceSdkError {
                 operation: RelationshipSourceSdkOperation::Control,
                 key: RelationshipSourceControlErrorKeyV1::RevisionConflict,
@@ -1256,6 +1316,7 @@ impl MemoryRuntime {
         &self,
         intent: RelationshipSourceControlIntentV1,
     ) -> RelationshipSourceSdkResult<RelationshipSourceControlReportV1> {
+        self.shared_runtime_budget();
         let op = RelationshipSourceSdkOperation::Control;
         if !matches!(
             intent.authority,
@@ -1284,8 +1345,15 @@ impl MemoryRuntime {
                 ]
             )[..24]
         );
-        let prior: Option<StoredRelationshipSourceRoot> =
-            self.config.store.get_json(NS_REL_SRC, &key).ok().flatten();
+        let prior = self
+            .config
+            .store
+            .get_json_boxed::<StoredRelationshipSourceRoot>(NS_REL_SRC, &key)
+            .map_err(|_| RelationshipSourceSdkError {
+                operation: op,
+                key: RelationshipSourceControlErrorKeyV1::RepairRequired,
+                disposition: SoulGovernanceSdkErrorDisposition::StoreCommitRejected,
+            })?;
         let now = self.config.clock.now_secs().max(1);
         let plan = plan_relationship_source_control(
             &intent,
@@ -1341,6 +1409,7 @@ impl MemoryRuntime {
         &self,
         request: RelationshipSourceReadRequestV1,
     ) -> RelationshipSourceSdkResult<RelationshipSourceReadReportV1> {
+        self.shared_runtime_budget();
         let op = RelationshipSourceSdkOperation::Read;
         request
             .validate_contract()
@@ -1396,7 +1465,17 @@ impl MemoryRuntime {
             current_state: Some(stored.source.state),
             current_source_digest: stored.manifest.current_digest,
             current_manifest_digest: stored.manifest.closure_digest,
-            immutable_read_state_digest: format!("sha256:{}", self.config.store.state_digest()),
+            immutable_read_state_digest: format!(
+                "sha256:{}",
+                self.config
+                    .store
+                    .state_digest()
+                    .map_err(|_| RelationshipSourceSdkError {
+                        operation: op,
+                        key: RelationshipSourceControlErrorKeyV1::RepairRequired,
+                        disposition: SoulGovernanceSdkErrorDisposition::RepairRequired
+                    })?
+            ),
         })
     }
 }

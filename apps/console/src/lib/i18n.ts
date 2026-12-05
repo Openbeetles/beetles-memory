@@ -243,6 +243,13 @@ export const copy = {
       title: "系统设置",
       langLabel: "界面语言",
       langOptions: { zh: "中文", en: "English" },
+      skinLabel: "界面人格皮肤",
+      skins: {
+        liquid: { short: "流光", name: "流光液态", tag: "iOS 液态毛玻璃 · 极光意识球" },
+        teenage: { short: "造物", name: "机械造物", tag: "精密硬件键帽 · 双轴磁带飞轮" },
+        cyber: { short: "装甲", name: "神经装甲", tag: "斜切战术目镜 · 相位脑波雷达" },
+        archive: { short: "典藏", name: "浮生典藏", tag: "东方宣纸朱印 · 水墨星象罗盘" },
+      },
     },
     governanceModel: {
       title: "记忆进化模型配置",
@@ -459,7 +466,7 @@ export const copy = {
       label: "运行状态",
       title: "运行摘要",
       rows: [
-        { label: "存储方式", value: "嵌入式 / 文件存储可用" },
+        { label: "存储方式", value: "等待运行时数据" },
         { label: "密钥策略", value: "仅显示是否存在，不显示明文" },
         { label: "生命周期", value: "运行中" },
       ],
@@ -737,6 +744,13 @@ export const copy = {
       title: "System Settings",
       langLabel: "Interface Language",
       langOptions: { zh: "中文", en: "English" },
+      skinLabel: "Interface Persona Skin",
+      skins: {
+        liquid: { short: "Liquid", name: "Liquid Glass", tag: "Spatial frosted glass · Aurora Mind Orb" },
+        teenage: { short: "Field", name: "Field Lab", tag: "Tactile hardware keycaps · Dual Tape Deck" },
+        cyber: { short: "HUD", name: "Tactical HUD", tag: "Chamfered visor · Phase Radar & EEG" },
+        archive: { short: "Ink", name: "Ink Archive", tag: "Warm vellum & seal · Ink Astrolabe" },
+      },
     },
     governanceModel: {
       title: "Memory Evolution Model",
@@ -953,7 +967,7 @@ export const copy = {
       label: "Runtime Status",
       title: "Kernel Summary",
       rows: [
-        { label: "Storage Backend", value: "Embedded / file backend available" },
+        { label: "Storage Backend", value: "Waiting for runtime data" },
         { label: "Key Policy", value: "Only presence state is shown" },
         { label: "Lifecycle", value: "Runtime opened" },
       ],
@@ -997,16 +1011,19 @@ export const copy = {
 
 export type ConsoleCopy = typeof copy["zh-CN"];
 
-export const isTheme = (value: string | null): value is Theme => value === "light" || value === "dark";
+export const isTheme = (value: string | null): value is Theme =>
+  value === "liquid" || value === "teenage" || value === "cyber" || value === "archive";
 export const isLang = (value: string | null): value is Lang => value === "zh-CN" || value === "en";
 
 export function readTheme(): Theme {
-  if (typeof localStorage === "undefined") return "dark";
+  if (typeof localStorage === "undefined") return "liquid";
   try {
     const value = localStorage.getItem(STORAGE_KEYS.theme);
-    return isTheme(value) ? value : "dark";
+    if (value === "dark") return "liquid";
+    if (value === "light") return "teenage";
+    return isTheme(value) ? value : "liquid";
   } catch {
-    return "dark";
+    return "liquid";
   }
 }
 

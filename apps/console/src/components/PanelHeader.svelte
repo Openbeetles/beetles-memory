@@ -11,8 +11,11 @@
 </script>
 
 <div class="panel-title">
+  <span class="panel-ornament" aria-hidden="true"></span>
   <h3>{title}</h3>
   {#if Icon}
-    <Icon size={14} />
+    <span class="panel-title-icon" aria-hidden="true">
+      <Icon size={14} strokeWidth={2} />
+    </span>
   {/if}
 </div>

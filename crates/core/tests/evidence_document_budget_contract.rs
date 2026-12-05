@@ -152,8 +152,11 @@ fn every_profile_explicitly_owns_schema_bounded_evidence_document_budget() {
             report
                 .runtime_job_budget
                 .maintenance_batch_max_items
-                .min(report.store_budget.event_log_max_items)
-                .min(report.store_budget.kv_max_entries / derived_entries_per_document)
+                .min(report.store_working_set.max_transaction_events)
+                .min(
+                    report.store_working_set.max_transaction_addresses
+                        / derived_entries_per_document
+                )
                 .max(1),
             "transaction document count must reserve profile kv capacity for {profile:?}",
         );

@@ -186,19 +186,20 @@ The documentation index is [docs/README.md](docs/README.md).
 
 | Profile feature | Target | Runtime role | Default store posture |
 | --- | --- | --- | --- |
-| `profile-esp-standalone-memory` | ESP | standalone memory runtime | embedded or in-memory |
-| `profile-esp-embedded-sdk` | ESP | embedded SDK | embedded or in-memory |
-| `profile-linux-device-standalone-memory` | Linux hardware device | standalone memory runtime | file or sqlite |
-| `profile-desktop-macos-standalone-memory` | macOS | standalone desktop app | file or sqlite |
-| `profile-desktop-macos-embedded-sdk` | macOS | embedded SDK | file, sqlite, or in-memory |
-| `profile-desktop-macos-dev-full` | macOS | nonproduction development profile | sqlite, file, or in-memory |
-| `profile-desktop-windows-embedded-sdk` | Windows | embedded SDK | file, sqlite, or in-memory |
-| `profile-desktop-windows-dev-full` | Windows | nonproduction development profile | sqlite, file, or in-memory |
-| `profile-desktop-linux-embedded-sdk` | Linux desktop | embedded SDK | file, sqlite, or in-memory |
-| `profile-server-linux-memory-gateway` | Linux server | memory gateway | sqlite or file |
-| `profile-server-linux-dev-full` | Linux server | nonproduction development profile | sqlite, file, or in-memory |
+| `profile-esp-standalone-memory` | ESP | standalone memory runtime | `embedded_persistent` or in-memory |
+| `profile-esp-embedded-sdk` | ESP | embedded SDK | `embedded_persistent` or in-memory |
+| `profile-linux-device-standalone-memory` | Linux hardware device | standalone memory runtime | SQLite |
+| `profile-linux-device-embedded-sdk` | Linux hardware device | embedded SDK | SQLite or in-memory |
+| `profile-desktop-macos-standalone-memory` | macOS | standalone desktop app | SQLite |
+| `profile-desktop-macos-embedded-sdk` | macOS | embedded SDK | SQLite or in-memory |
+| `profile-desktop-macos-dev-full` | macOS | nonproduction development profile | SQLite or in-memory |
+| `profile-desktop-windows-embedded-sdk` | Windows | embedded SDK | SQLite or in-memory |
+| `profile-desktop-windows-dev-full` | Windows | nonproduction development profile | SQLite or in-memory |
+| `profile-desktop-linux-embedded-sdk` | Linux desktop | embedded SDK | SQLite or in-memory |
+| `profile-server-linux-memory-gateway` | Linux server | memory gateway | SQLite |
+| `profile-server-linux-dev-full` | Linux server | nonproduction development profile | SQLite or in-memory |
 
-ESP profiles reject file and sqlite stores at configuration time. Server, desktop, and Linux-device profiles can use sqlite when the matching profile/store feature is enabled.
+On ESP, use `embedded_persistent` with a mounted flash filesystem for durable memory. Server, desktop, and Linux-device profiles supply SQLite.
 Every `*-dev-full` profile enables the nonproduction replay harness and must match the actual host target; it is never a production default.
 
 ## Examples

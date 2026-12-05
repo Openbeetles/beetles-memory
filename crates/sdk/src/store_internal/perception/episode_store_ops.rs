@@ -1025,6 +1025,65 @@ pub(crate) fn validate_perception_transaction_post_image(
 /// Full import gate. A snapshot is admitted only when every visual owner and
 /// reverse dependency survives as a closed typed graph, including media bytes.
 pub(crate) fn validate_perception_store_image(state: &BackendTransactionState) -> Result<()> {
+    validate_perception_graph(state, |owner| {
+        verify_media_content(
+            owner,
+            state
+                .blobs
+                .get(&(PERCEPTION_MEDIA_NAMESPACE.into(), owner.key.clone()))
+                .map(Vec::as_slice),
+        )
+    })?;
+    for (namespace, key) in state.blobs.keys() {
+        if namespace == PERCEPTION_MEDIA_NAMESPACE {
+            verify_media_owner(key, |episode| {
+                Ok(state
+                    .json
+                    .get(&(PERCEPTION_EPISODE_NAMESPACE.into(), episode.into()))
+                    .cloned())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Both a portable snapshot and an indexed Store verify the same visual graph.
+/// Payloads are consumed individually and can be released after hashing.
+pub(crate) fn validate_perception_graph(
+    state: &BackendTransactionState,
+    media: impl FnMut(&PerceptionMediaOwnerRefV1) -> Result<()>,
+) -> Result<()> {
+    validate_perception_graph_at(
+        state,
+        None,
+        |_, local| Ok(local),
+        |_, episode, state| {
+            let mut expected = EpisodeDependents::new(episode)?;
+            for ((ns, key), v) in &state.json {
+                expected.observe(ns, key, v, state)?;
+            }
+            expected.finish(state)
+        },
+        media,
+    )
+}
+
+/// Verify one physical owner against its complete incoming and outgoing source
+/// edges. The SQLite verifier supplies the independently counted camera inventory.
+/// Whole-image callers use the same checks with their local episode counts.
+pub(crate) fn validate_perception_graph_at(
+    state: &BackendTransactionState,
+    focus: Option<(&str, &str)>,
+    mut exact_count: impl FnMut(&str, u64) -> Result<u64>,
+    mut expected_root: impl FnMut(
+        &str,
+        &PerceptionEpisodeEvidenceV1,
+        &BackendTransactionState,
+    ) -> Result<PerceptionSourceDependentsRootV1>,
+    mut media: impl FnMut(&PerceptionMediaOwnerRefV1) -> Result<()>,
+) -> Result<()> {
+    let selected =
+        |namespace: &str, key: &str| focus.is_none_or(|address| address == (namespace, key));
     let mut episodes = BTreeMap::<String, PerceptionEpisodeEvidenceV1>::new();
     let mut roots = BTreeMap::<String, PerceptionSourceDependentsRootV1>::new();
     let mut historical_authorizations =
@@ -1137,6 +1196,9 @@ pub(crate) fn validate_perception_store_image(state: &BackendTransactionState) -
         }
     }
     for (key, episode) in &episodes {
+        if !selected(PERCEPTION_EPISODE_NAMESPACE, key) {
+            continue;
+        }
         if state
             .json
             .contains_key(&(PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE.into(), key.clone()))
@@ -1167,124 +1229,19 @@ pub(crate) fn validate_perception_store_image(state: &BackendTransactionState) -
         let count: PerceptionSourceEpisodeCountV1 =
             bm_core::compact_runtime::json::from_value(count_value.clone())
                 .map_err(|error| invalid(error.to_string()))?;
-        if count.active_count != active_counts.get(&count.key()?).copied().unwrap_or(0) {
+        let count_identity = count.key()?;
+        if count.active_count
+            != exact_count(
+                &count_identity,
+                active_counts.get(&count_identity).copied().unwrap_or(0),
+            )?
+        {
             return Err(invalid("snapshot episode count differs from active owners"));
         }
-        if let Some(media) = &episode.media {
-            let bytes = state
-                .blobs
-                .get(&(PERCEPTION_MEDIA_NAMESPACE.into(), media.key.clone()))
-                .ok_or_else(|| invalid("snapshot media owner blob is missing"))?;
-            if bytes.len() != media.byte_len
-                || format!("sha256:{:x}", Sha256::digest(bytes)) != media.sha256
-            {
-                return Err(invalid("snapshot media blob differs from owner digest"));
-            }
+        if let Some(owner) = &episode.media {
+            media(owner)?;
         }
-        let mut expected = Vec::new();
-        let mut user_attachment_verified = !matches!(
-            episode.origin_ref,
-            PerceptionSourceRef::UserAttachment { .. }
-        );
-        if let Some(media) = &episode.media {
-            expected.push(PerceptionSourceDependentEdgeV1 {
-                kind: PerceptionSourceDependentKindV1::MediaEvidence,
-                memory_space_id: source.memory_space_id.clone(),
-                subject_id: source.subject_id.clone(),
-                relationship_id: source.relationship_id.clone(),
-                owner_key: media.key.clone(),
-                owner_revision: None,
-                content_digest: media.sha256.clone(),
-            });
-        }
-        for ((namespace, owner_key), value) in &state.json {
-            if namespace == "conversation_transcript" {
-                let record: TranscriptTurnRecord =
-                    bm_core::compact_runtime::json::from_value(value.clone())
-                        .map_err(|error| invalid(error.to_string()))?;
-                if record
-                    .perception_source_uses
-                    .iter()
-                    .any(|usage| usage.source == source)
-                {
-                    if record.key.memory_space_id != source.memory_space_id
-                        || record.subject != source.subject_id
-                    {
-                        return Err(invalid("snapshot visual Transcript crosses source scope"));
-                    }
-                    for usage in &record.perception_source_uses {
-                        if usage.source == source {
-                            if let PerceptionReplyEvidenceV1::ReplayedOwner { owner } =
-                                &usage.delivery
-                            {
-                                validate_replayed_source_in_state(
-                                    state,
-                                    &usage.source,
-                                    owner,
-                                    record.mounted_relationship_id.as_deref(),
-                                )?;
-                            }
-                        }
-                    }
-                    if let PerceptionSourceRef::UserAttachment { message_id, .. } =
-                        &episode.origin_ref
-                    {
-                        user_attachment_verified |= record.input_messages.iter().any(|message| {
-                            message.message_id == *message_id
-                                && message.role == "user"
-                                && message.authority
-                                    == bm_core::memory::MemoryEvidenceAuthority::UserAsserted
-                        });
-                    }
-                    expected.push(PerceptionSourceDependentEdgeV1 {
-                        kind: PerceptionSourceDependentKindV1::TranscriptTurn,
-                        memory_space_id: source.memory_space_id.clone(),
-                        subject_id: source.subject_id.clone(),
-                        relationship_id: source.relationship_id.clone(),
-                        owner_key: owner_key.clone(),
-                        owner_revision: Some(record.sequence),
-                        content_digest: format!(
-                            "sha256:{:x}",
-                            Sha256::digest(
-                                bm_core::compact_runtime::json::to_vec(&record)
-                                    .map_err(|error| invalid(error.to_string()))?
-                            )
-                        ),
-                    });
-                }
-            } else if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE {
-                let material: bm_core::memory::LongTermMemoryVersionMaterial =
-                    bm_core::compact_runtime::json::from_value(value.clone())
-                        .map_err(|error| invalid(error.to_string()))?;
-                if material
-                    .governed_content
-                    .perception_sources
-                    .contains(&source)
-                {
-                    if material.memory_space_id != source.memory_space_id {
-                        return Err(invalid(
-                            "snapshot visual long-term owner crosses source scope",
-                        ));
-                    }
-                    expected.push(PerceptionSourceDependentEdgeV1 {
-                        kind: PerceptionSourceDependentKindV1::LongTermOwnerRevision,
-                        memory_space_id: source.memory_space_id.clone(),
-                        subject_id: source.subject_id.clone(),
-                        relationship_id: source.relationship_id.clone(),
-                        owner_key: owner_key.clone(),
-                        owner_revision: Some(material.owner_revision),
-                        content_digest: format!("sha256:{}", material.content_digest),
-                    });
-                }
-            }
-        }
-        if !user_attachment_verified {
-            return Err(invalid(
-                "snapshot user-shared visual lacks exact user message",
-            ));
-        }
-        expected.extend(live_soul_edges_for_source(&state.json, &source)?);
-        let exact_root = PerceptionSourceDependentsRootV1::new(source, expected)?;
+        let exact_root = expected_root(key, episode, state)?;
         if *root != exact_root {
             return Err(invalid(
                 "snapshot visual reverse source graph is incomplete",
@@ -1292,16 +1249,21 @@ pub(crate) fn validate_perception_store_image(state: &BackendTransactionState) -
         }
     }
     for key in roots.keys() {
-        if !episodes.contains_key(key) {
+        if selected(PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE, key) && !episodes.contains_key(key) {
             return Err(invalid("snapshot has orphan perception dependents root"));
         }
     }
     for key in historical_authorizations.keys() {
-        if !episodes.contains_key(key) {
+        if selected(PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE, key)
+            && !episodes.contains_key(key)
+        {
             return Err(invalid("snapshot has orphan historical authorization"));
         }
     }
     for ((namespace, key), value) in &state.json {
+        if !selected(namespace, key) {
+            continue;
+        }
         if namespace == "conversation_transcript" {
             let record: TranscriptTurnRecord =
                 bm_core::compact_runtime::json::from_value(value.clone())
@@ -1348,27 +1310,46 @@ pub(crate) fn validate_perception_store_image(state: &BackendTransactionState) -
             let count: PerceptionSourceEpisodeCountV1 =
                 bm_core::compact_runtime::json::from_value(value.clone())
                     .map_err(|error| invalid(error.to_string()))?;
-            if count.active_count != active_counts.get(key).copied().unwrap_or(0) {
+            if count.active_count != exact_count(key, active_counts.get(key).copied().unwrap_or(0))?
+            {
                 return Err(invalid("snapshot source episode count is not exact"));
             }
         }
         if namespace == PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE
-            && active_counts.get(key).copied().unwrap_or(0) != 0
+            && exact_count(key, active_counts.get(key).copied().unwrap_or(0))? != 0
         {
             return Err(invalid("snapshot source ban retains active episodes"));
         }
     }
-    for (namespace, key) in state.blobs.keys() {
-        if namespace == PERCEPTION_MEDIA_NAMESPACE
-            && !episodes.values().any(|episode| {
-                episode
-                    .media
-                    .as_ref()
-                    .is_some_and(|media| media.key == *key)
-            })
-        {
-            return Err(invalid("snapshot has orphan perception media blob"));
-        }
+    Ok(())
+}
+
+pub(crate) fn verify_media_content(
+    owner: &PerceptionMediaOwnerRefV1,
+    bytes: Option<&[u8]>,
+) -> Result<()> {
+    let bytes = bytes.ok_or_else(|| invalid("snapshot media owner blob is missing"))?;
+    if bytes.len() != owner.byte_len
+        || format!("sha256:{:x}", Sha256::digest(bytes)) != owner.sha256
+    {
+        return Err(invalid("snapshot media blob differs from owner digest"));
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_media_owner(
+    key: &str,
+    mut read: impl FnMut(&str) -> Result<Option<serde_json::Value>>,
+) -> Result<()> {
+    let orphan = || invalid("snapshot has orphan perception media blob");
+    let episode_key = key
+        .strip_prefix(super::MEDIA_KEY_PREFIX)
+        .ok_or_else(orphan)?;
+    let value = read(episode_key)?.ok_or_else(orphan)?;
+    let episode: PerceptionEpisodeEvidenceV1 =
+        bm_core::compact_runtime::json::from_value(value).map_err(|e| invalid(e.to_string()))?;
+    if !episode.media.as_ref().is_some_and(|media| media.key == key) {
+        return Err(orphan());
     }
     Ok(())
 }

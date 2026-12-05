@@ -208,6 +208,26 @@ fn mutation_reliability_inventory_is_exhaustive_and_distinguishes_durable_receip
             true,
         ),
         (
+            AdapterOperation::ListConversations,
+            AdapterMutationReliability::NotMutation,
+            false,
+        ),
+        (
+            AdapterOperation::QueryTranscriptTimeline,
+            AdapterMutationReliability::NotMutation,
+            false,
+        ),
+        (
+            AdapterOperation::SearchTranscripts,
+            AdapterMutationReliability::NotMutation,
+            false,
+        ),
+        (
+            AdapterOperation::CompactConversation,
+            AdapterMutationReliability::DurableStoreReceipt,
+            true,
+        ),
+        (
             AdapterOperation::Capabilities,
             AdapterMutationReliability::NotMutation,
             false,

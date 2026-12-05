@@ -20,7 +20,7 @@ fn main() -> bm_sdk::Result<()> {
             channel: "device".to_string(),
             chat_id: "chat-1".to_string(),
         },
-        store: StoreBackendConfig::embedded(ProfileId::EspStandaloneMemory)?.with_fsync(false),
+        store: StoreBackendConfig::in_memory(ProfileId::EspStandaloneMemory)?.with_fsync(false),
         transports: EntryTransportConfig::all_enabled(),
         auth: EntryAuthConfig::disabled_for_local(),
         idempotency: EntryIdempotencyConfig { max_keys: 16 },
@@ -30,6 +30,12 @@ fn main() -> bm_sdk::Result<()> {
 
     assert!(runtime.capability().wss_client.visible);
     assert!(!runtime.capability().http_server.visible);
+    let mut session =
+        bm_wss::WssRuntimeSession::for_local_in_process(&runtime, "device", "operator");
+    let subscription =
+        session.handle_frame(bm_wss::WssRuntimeFrame::subscribe("subscribe.projection"))?;
+    assert_eq!(subscription.kind, "event.lifecycle");
+    assert!(!subscription.private_raw_allowed);
 
     let recall = runtime.handle(
         context(&runtime, AdapterOperation::Recall, "idem-esp-recall"),

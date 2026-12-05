@@ -1,6 +1,8 @@
 mod support;
 
+#[cfg(feature = "sqlite-store")]
 use std::path::PathBuf;
+#[cfg(feature = "sqlite-store")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bm_core::feature_gate::ProfileId;
@@ -21,6 +23,7 @@ use bm_sdk::nonproduction_replay_harness::{
     AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
 };
 
+#[cfg(feature = "sqlite-store")]
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
@@ -31,6 +34,7 @@ struct ExperienceRevisionFixture {
     manifest: AgentToolExperienceScopeManifestV1,
 }
 
+#[cfg(feature = "sqlite-store")]
 fn temp_root(backend: &str, scenario: &str) -> PathBuf {
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
@@ -202,6 +206,7 @@ fn assert_authoritative_operation_closure(
     assert_eq!(audit.changed_count, 3);
 }
 
+#[cfg(feature = "sqlite-store")]
 fn json_projection(platform: &StorePlatform) -> Vec<(String, String, serde_json::Value)> {
     platform
         .export_store_snapshot()
@@ -215,7 +220,7 @@ fn json_projection(platform: &StorePlatform) -> Vec<(String, String, serde_json:
 #[test]
 fn store_schema_identity_is_current() {
     assert_eq!(STORE_SCHEMA_ID, "beetle_memory_store_schema");
-    assert_eq!(STORE_SCHEMA_VERSION, 21);
+    assert_eq!(STORE_SCHEMA_VERSION, 23);
 }
 
 #[test]
@@ -547,51 +552,9 @@ fn snapshot_import_rejects_tampered_material_digest() {
     );
 }
 
-#[test]
-fn file_reopen_preserves_closure_and_detects_missing_manifest() {
-    let root = temp_root("file", "reopen");
-    let config =
-        StoreBackendConfig::file(&root, support::native_persistent_profile()).expect("file config");
-    let expected;
-    let manifest_key;
-    {
-        let platform = support::open_store(config.clone()).expect("open file store");
-        let fixture = revision_fixture(
-            "subject:agent-a",
-            "file-operation",
-            "extract_pdf_text",
-            1,
-            None,
-            None,
-            None,
-            vec!["evidence-1".to_string()],
-        );
-        manifest_key = fixture.manifest.physical_key.clone();
-        platform
-            .commit_agent_tool_experience_for_nonproduction_harness(fixture.plan)
-            .expect("commit file owner");
-        expected = json_projection(&platform);
-    }
-    {
-        let reopened = support::open_store(config.clone()).expect("reopen valid file closure");
-        assert_eq!(json_projection(&reopened), expected);
-        reopened
-            .delete_json_document_for_nonproduction_harness(
-                AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
-                &manifest_key,
-            )
-            .expect("inject missing manifest corruption");
-    }
-    let error = support::open_store(config)
-        .err()
-        .expect("corrupt file reopen must fail closed");
-    assert!(error.to_string().contains("manifest"));
-    std::fs::remove_dir_all(root).expect("remove file fixture");
-}
-
 #[cfg(feature = "sqlite-store")]
 #[test]
-fn sqlite_reopen_preserves_closure_and_detects_missing_manifest() {
+fn sqlite_maintenance_verifies_large_store_and_detects_missing_experience_manifest() {
     let path = temp_root("sqlite", "reopen");
     let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile())
         .expect("sqlite config");
@@ -618,6 +581,14 @@ fn sqlite_reopen_preserves_closure_and_detects_missing_manifest() {
     {
         let reopened = support::open_store(config.clone()).expect("reopen valid sqlite closure");
         assert_eq!(json_projection(&reopened), expected);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4100)
+            INSERT INTO bm_kv(namespace,key,value_json) SELECT 'long_term_extraction_state',printf('unrelated-%d',i),json_quote(hex(zeroblob(500))) FROM n",[]).unwrap();
+        let verified = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+        assert!(
+            verified.is_valid() && verified.checked_json > 4100,
+            "{verified:?}"
+        );
         reopened
             .delete_json_document_for_nonproduction_harness(
                 AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
@@ -625,10 +596,20 @@ fn sqlite_reopen_preserves_closure_and_detects_missing_manifest() {
             )
             .expect("inject missing manifest corruption");
     }
-    let error = support::open_store(config)
-        .err()
-        .expect("corrupt sqlite reopen must fail closed");
-    assert!(error.to_string().contains("manifest"));
+    drop(support::open_store(config.clone()).expect("normal open checks fixed roots"));
+    let bytes = std::fs::read(&path).unwrap();
+    let repair = bm_sdk::MemoryStoreHandle::repair_sqlite(&config).unwrap();
+    assert!(
+        !repair.repaired
+            && repair.verification.logical_complete
+            && repair
+                .verification
+                .findings
+                .iter()
+                .any(|f| !f.derived_index && f.row_id.is_some()),
+        "{repair:?}"
+    );
+    assert!(std::fs::read(&path).unwrap() == bytes);
     std::fs::remove_file(path).expect("remove sqlite fixture");
 }
 

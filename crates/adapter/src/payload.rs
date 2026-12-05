@@ -192,7 +192,7 @@ pub fn governed_adapter_json_command_schema(
                 "additionalProperties": false
             }),
         }),
-        _ => None,
+        _ => crate::transcript::schema(operation),
     }
 }
 
@@ -202,6 +202,19 @@ pub fn decode_json_adapter_command(
 ) -> Result<AdapterCommand> {
     match operation {
         AdapterOperation::Capabilities => Ok(AdapterCommand::Capabilities),
+        AdapterOperation::ListConversations => {
+            parse_json(body).map(AdapterCommand::ListConversations)
+        }
+        AdapterOperation::QueryTranscriptTimeline => {
+            parse_json(body).map(AdapterCommand::QueryTranscriptTimeline)
+        }
+        AdapterOperation::SearchTranscripts => {
+            parse_json(body).map(AdapterCommand::SearchTranscripts)
+        }
+        AdapterOperation::CompactConversation => {
+            parse_json(body).map(AdapterCommand::CompactConversation)
+        }
+
         AdapterOperation::Write => parse_json(body).map(AdapterCommand::Write),
         AdapterOperation::FinalizeTurn => {
             let payload: FinalizeTurnPayload = parse_json(body)?;

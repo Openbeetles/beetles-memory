@@ -7,20 +7,29 @@ mod thick_search_and_evidence;
 
 use thick_search_and_evidence::{
     validate_evidence_source_ref_post_image, validate_snapshot_evidence_documents,
-    validate_transcript_search_snapshot_closure, TRANSCRIPT_OPEN_CLOSURE_NAMESPACES,
+    TRANSCRIPT_OPEN_CLOSURE_NAMESPACES,
 };
 
+#[cfg(not(feature = "target-esp"))]
+mod factual_snapshot;
 #[cfg_attr(
     feature = "target-esp",
     path = "platform/graph_facet_post_image_esp.rs"
 )]
 mod graph_facet_post_image;
+#[cfg(not(feature = "target-esp"))]
+use factual_snapshot::validate_complete_snapshot_facet_graph_closure;
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+pub(crate) use factual_snapshot::{
+    factual_subjects, validate_snapshot_topology, FactualSnapshotAuthority,
+};
+#[cfg(feature = "target-esp")]
+use graph_facet_post_image::validate_complete_snapshot_facet_graph_closure;
 
 use graph_facet_post_image::{
     graph_effect_event_scope, graph_transaction_scopes, is_graph_namespace,
-    validate_complete_snapshot_facet_graph_closure, validate_facet_post_image,
-    validate_governed_owner_facet_closure, validate_graph_manifest_closure,
-    validate_graph_post_image,
+    validate_facet_post_image, validate_governed_owner_facet_closure,
+    validate_graph_manifest_closure, validate_graph_post_image,
 };
 
 #[allow(unused_imports)]
@@ -85,11 +94,11 @@ use crate::store_internal::config::{open_runtime_budget_authority, resolve_store
 
 use crate::store_internal::recall_index::{
     decode_typed_recall_index, next_entry_revision, remove_recall_index_address,
-    replace_recall_index_address, ActiveTaskRunByChatIndex, ArchiveRecallManifest,
+    replace_recall_index_address, ActiveTaskRunByChatIndex, ArchiveRecallAddress,
     ContinuityCapsuleScopeIndex, ConversationRecallManifest, ConversationTranscriptAuxManifest,
     ConversationTranscriptPageIndex, RecallIndexAddress, RecallIndexAddressKind,
     TaskLearningByChatIndex, TypedRecallIndex, ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE,
-    ARCHIVE_RECALL_MANIFEST_NAMESPACE, CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
+    ARCHIVE_RECALL_ADDRESS_NAMESPACE, CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
     CONVERSATION_RECALL_MANIFEST_NAMESPACE, CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE,
     CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE, CONVERSATION_TRANSCRIPT_PAGE_SIZE,
     TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,
@@ -128,18 +137,12 @@ use crate::store_internal::transaction::{
 };
 
 use crate::store_internal::transcript_query::{
-    catalog_page_key, catalog_root_key, decode_cursor, encode_cursor, keyring_key,
-    message_locators, search_message_manifest_key, search_posting_key, search_root_key,
-    term_digest, term_set_digest, time_posting_key, time_root_key,
-    transcript_query_namespace_is_derived, TranscriptCatalogPageV1, TranscriptCatalogRootV1,
-    TranscriptMessageSearchManifestV1, TranscriptPostingLocatorV1, TranscriptQueryCursorClaimsV1,
-    TranscriptQueryKeyringV1, TranscriptSearchPostingPageV1, TranscriptSearchPostingRootV1,
-    TranscriptTimePostingPageV1, TranscriptTimePostingRootV1, TRANSCRIPT_CATALOG_PAGE_NAMESPACE,
-    TRANSCRIPT_CATALOG_ROOT_NAMESPACE, TRANSCRIPT_QUERY_INDEX_SCHEMA_VERSION,
-    TRANSCRIPT_QUERY_KEYRING_NAMESPACE, TRANSCRIPT_QUERY_PAGE_CAPACITY,
-    TRANSCRIPT_SEARCH_MESSAGE_MANIFEST_NAMESPACE, TRANSCRIPT_SEARCH_POSTING_NAMESPACE,
-    TRANSCRIPT_SEARCH_ROOT_NAMESPACE, TRANSCRIPT_TIME_POSTING_NAMESPACE,
-    TRANSCRIPT_TIME_ROOT_NAMESPACE,
+    catalog_head_key, catalog_state_key, decode_cursor, encode_cursor, keyring_key,
+    message_locators, search_message_manifest_key, term_digest,
+    transcript_query_namespace_is_derived, TranscriptCatalogState, TranscriptQueryCursorClaimsV1,
+    TranscriptQueryKeyringV1, TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+    TRANSCRIPT_CATALOG_STATE_NAMESPACE, TRANSCRIPT_QUERY_INDEX_SCHEMA_VERSION,
+    TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
 };
 
 pub(crate) struct RecallImmutableReadSessionOutcome<T> {
@@ -178,15 +181,6 @@ struct RecallIntakePreconditions {
     json: Vec<StoreJsonPrecondition>,
     blobs: Vec<StoreBlobPrecondition>,
 }
-
-type TranscriptCatalogPageSnapshot = (String, TranscriptCatalogPageV1, serde_json::Value);
-
-type TranscriptCatalogLoad = (
-    String,
-    Option<TranscriptCatalogRootV1>,
-    Option<serde_json::Value>,
-    Vec<TranscriptCatalogPageSnapshot>,
-);
 
 /// SDK-private physical owner plan assembled before one governed Store commit.
 ///
@@ -509,22 +503,47 @@ pub(crate) struct StoreOpenPreflight {
     capacity: StoreCapacityBudget,
     governed_state_budget: GovernedStateRuntimeBudget,
     required_open_event: MemoryStoreEvent,
+    clean_read_only_mount: bool,
+    #[cfg(feature = "sqlite-store")]
+    sqlite_sample: (
+        Arc<RuntimeBudgetAuthority>,
+        String,
+        super::sqlite_capacity_sample::SqliteWriteSample,
+    ),
 }
 
 impl StoreOpenPreflight {
     fn new(
         capacity: StoreCapacityBudget,
-        governed_state_budget: &GovernedStateRuntimeBudget,
+        preparation: &StorePlatformPreparation,
         required_open_event: MemoryStoreEvent,
     ) -> Self {
         Self {
             capacity,
-            governed_state_budget: *governed_state_budget,
+            governed_state_budget: preparation.runtime_budget.governed_state_budget,
             required_open_event,
+            clean_read_only_mount: preparation.config.backend == StoreBackendKind::Sqlite
+                && preparation
+                    .runtime_budget
+                    .resource_snapshot
+                    .sampled_store_file_bytes
+                    .is_some_and(|size| size > 0)
+                && preparation
+                    .runtime_budget
+                    .filesystem_headroom
+                    .is_some_and(|space| space.writable_growth_bytes == 0),
+            #[cfg(feature = "sqlite-store")]
+            sqlite_sample: (
+                Arc::clone(&preparation.runtime_budget_authority),
+                preparation.report_id.clone(),
+                super::sqlite_capacity_sample::SqliteWriteSample::from_report(
+                    &preparation.runtime_budget,
+                ),
+            ),
         }
     }
 
-    #[cfg(any(test, feature = "nonproduction-replay-harness"))]
+    #[cfg(all(feature = "sqlite-store", feature = "nonproduction-replay-harness"))]
     pub(crate) fn for_nonproduction_harness(
         config: &StoreBackendConfig,
         capacity: StoreCapacityBudget,
@@ -532,13 +551,38 @@ impl StoreOpenPreflight {
         let preparation = StorePlatformPreparation::prepare(config.clone(), None)?;
         Ok(Self::new(
             capacity,
-            &preparation.runtime_budget.governed_state_budget,
+            &preparation,
             build_runtime_event(config, "open", current_unix_secs()),
         ))
     }
 
     pub(crate) fn capacity(&self) -> StoreCapacityBudget {
         self.capacity
+    }
+
+    #[cfg(feature = "sqlite-store")]
+    pub(crate) fn sqlite_growth_budget(
+        &self,
+        current_main_bytes: u64,
+        allocation_unit_bytes: u64,
+    ) -> Result<Option<u64>> {
+        let (owner, report_id, sample) = &self.sqlite_sample;
+        owner.validate_cached_admission(report_id, current_unix_secs())?;
+        sample
+            .remaining(current_main_bytes, allocation_unit_bytes)
+            .map(Some)
+    }
+
+    #[cfg(feature = "sqlite-store")]
+    pub(crate) fn sqlite_recovery_available_bytes(&self) -> Result<u64> {
+        let (authority, id, sample) = &self.sqlite_sample;
+        authority.validate_cached_admission(id, current_unix_secs())?;
+        sample.recovery_available_bytes.ok_or_else(|| {
+            Error::config_code(
+                "sqlite_store_recovery_required",
+                "recovery_reserve_unavailable",
+            )
+        })
     }
 
     pub(crate) fn admit_snapshot(
@@ -555,7 +599,7 @@ impl StoreOpenPreflight {
         budget: StoreCapacityBudget,
         stage: &'static str,
     ) -> Result<()> {
-        if snapshot.events.len() >= budget.event_log_max_items {
+        if !self.clean_read_only_mount && snapshot.events.len() >= budget.event_log_max_items {
             return Err(Error::config(
                 stage,
                 format!(
@@ -564,7 +608,9 @@ impl StoreOpenPreflight {
                 ),
             ));
         }
-        enforce_event_key_budget(budget, &self.required_open_event, stage)?;
+        if !self.clean_read_only_mount {
+            enforce_event_key_budget(budget, &self.required_open_event, stage)?;
+        }
         validate_snapshot_import_contract(snapshot, &self.governed_state_budget, budget)
             .and_then(|_| validate_subject_soul_open_snapshot(snapshot).map(|_| ()))
             .and_then(|_| enforce_snapshot_logical_budget(budget, snapshot))
@@ -580,6 +626,7 @@ pub struct StorePlatform {
     transaction_mutex: Arc<Mutex<()>>,
     schema_manifest: StoreSchemaManifest,
     open_report: StoreOpenReport,
+    read_only_cursor_seed: Option<Arc<query_keyring::MountCursorSeed>>,
     runtime_budget_authority: Arc<RuntimeBudgetAuthority>,
     subject_soul_open_closure_certificate: Arc<StoreOpenClosureCertificate>,
 }
@@ -590,6 +637,9 @@ pub(crate) struct StoreMemorySpaceProjectionReport {
     pub operation_capacity: StoreCapacityBudget,
     pub max_retained_long_term_revisions_per_owner: usize,
 }
+
+#[cfg(feature = "sqlite-store")]
+mod archive_stream;
 
 struct StoreBatchEventContext<'a> {
     batch: &'a StoreMutationBatch,
@@ -776,9 +826,13 @@ fn push_continuity_snapshot_json_write<T: Serialize>(
 #[cfg(all(test, not(feature = "target-esp")))]
 mod tests;
 
+mod archive_scope;
+pub(crate) mod compaction;
 mod evidence_plane;
+pub(crate) mod governance_snapshot;
 mod store_mutation_ops;
 mod store_session_ops;
+pub(crate) mod transcript_page;
 #[allow(unused_imports)]
 use self::evidence_plane::append_mutation_operation_records;
 #[allow(unused_imports)]
@@ -860,6 +914,9 @@ use self::soul_keyed_stores::ensure_post_image_validation;
 #[allow(unused_imports)]
 use self::soul_keyed_stores::ensure_snapshot_blob_address;
 #[allow(unused_imports)]
+#[cfg(feature = "sqlite-store")]
+pub(crate) use self::soul_keyed_stores::governance_policy_identity;
+#[allow(unused_imports)]
 use self::soul_keyed_stores::governed_image;
 #[allow(unused_imports)]
 use self::soul_keyed_stores::governed_long_term_material_image;
@@ -896,14 +953,20 @@ use self::soul_keyed_stores::validate_runtime_skill_owner_post_image;
 #[allow(unused_imports)]
 use self::soul_keyed_stores::validate_runtime_skill_scope_image;
 #[allow(unused_imports)]
-use self::soul_keyed_stores::validate_runtime_skill_store_image;
+pub(crate) use self::soul_keyed_stores::validate_runtime_skill_store_image;
 #[allow(unused_imports)]
 use self::soul_keyed_stores::validate_typed_json_mutation;
-#[allow(unused_imports)]
 pub(crate) use self::soul_keyed_stores::validate_unique_governance_policies;
 #[allow(unused_imports)]
 pub(crate) use self::soul_keyed_stores::RuntimeLifecycleStoreBinding;
+mod catalog;
+mod governance_source_count;
+mod maintenance_summary;
+mod message_query;
+mod query_keyring;
+mod replay_page;
 mod task_and_closure;
+mod timeline;
 mod transcript_plane;
 #[allow(unused_imports)]
 pub(crate) use self::task_and_closure::TranscriptLifecycleOwnerPlan;
@@ -920,12 +983,6 @@ use self::closure_validators::current_unix_nanos;
 pub(crate) use self::closure_validators::current_unix_secs;
 #[allow(unused_imports)]
 use self::closure_validators::exact_derived_owner_subject;
-#[cfg(not(feature = "target-esp"))]
-#[allow(unused_imports)]
-use self::closure_validators::file_engine;
-#[cfg(feature = "target-esp")]
-#[allow(unused_imports)]
-use self::closure_validators::file_engine;
 #[cfg(not(target_os = "espidf"))]
 #[allow(unused_imports)]
 use self::closure_validators::in_memory_engine;
@@ -956,7 +1013,6 @@ pub(crate) use self::closure_validators::validate_conversation_recall_owner_for_
 #[allow(unused_imports)]
 use self::closure_validators::validate_derived_ref_matches_key;
 mod snapshot_and_index_ops;
-#[allow(unused_imports)]
 use self::snapshot_and_index_ops::_dedupe_strings;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::build_runtime_event;
@@ -982,9 +1038,12 @@ use self::snapshot_and_index_ops::stable_hash_id;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::stable_hash_json;
 #[allow(unused_imports)]
+#[cfg(feature = "nonproduction-replay-harness")]
 use self::snapshot_and_index_ops::tail;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::triple_key;
+#[allow(unused_imports)]
+pub(crate) use self::snapshot_and_index_ops::validate_factual_owners;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::validate_post_turn_governance_engine_open_closure;
 #[allow(unused_imports)]
@@ -995,6 +1054,8 @@ use self::snapshot_and_index_ops::validate_post_turn_governance_transaction_clos
 use self::snapshot_and_index_ops::validate_procedural_feedback_engine_open_closure;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::validate_raw_deleted_snapshot_closure;
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+pub(crate) use self::snapshot_and_index_ops::validate_scoped_factual_archive_documents;
 #[allow(unused_imports)]
 pub(crate) use self::snapshot_and_index_ops::validate_scoped_projection_governed_closure;
 #[allow(unused_imports)]

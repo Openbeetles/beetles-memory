@@ -224,10 +224,12 @@ fn mutation_command_with_same_idempotency_key_is_not_dispatched_twice() {
 fn durable_mutation_idempotency_survives_entry_runtime_reopen() {
     let store_dir = SyntheticStoreDir::create("durable-idempotency-reopen");
     let mut first_config = config();
-    first_config.store =
-        StoreBackendConfig::file(store_dir.path(), support::host_production_profile())
-            .expect("file store config")
-            .with_fsync(false);
+    first_config.store = StoreBackendConfig::sqlite(
+        store_dir.path().join("memory.sqlite3"),
+        support::host_production_profile(),
+    )
+    .expect("SQLite store config")
+    .with_fsync(false);
 
     let first = {
         let runtime = EntryRuntime::open(first_config).expect("first entry runtime");
@@ -242,10 +244,12 @@ fn durable_mutation_idempotency_survives_entry_runtime_reopen() {
     );
 
     let mut reopened_config = config();
-    reopened_config.store =
-        StoreBackendConfig::file(store_dir.path(), support::host_production_profile())
-            .expect("reopened file store config")
-            .with_fsync(false);
+    reopened_config.store = StoreBackendConfig::sqlite(
+        store_dir.path().join("memory.sqlite3"),
+        support::host_production_profile(),
+    )
+    .expect("reopened SQLite store config")
+    .with_fsync(false);
     let reopened = EntryRuntime::open(reopened_config).expect("reopened entry runtime");
     let replay = reopened
         .handle(context("durable-idem-write-1"), write_command())

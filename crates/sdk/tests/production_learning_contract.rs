@@ -770,22 +770,8 @@ fn public_engine_extracts_candidate_from_admitted_material_without_host_method_d
     );
 }
 
+#[cfg(feature = "sqlite-store")]
 static TEMP: AtomicUsize = AtomicUsize::new(0);
-#[test]
-fn file_method_extraction_and_trial_survive_store_reopen() {
-    let root = std::env::temp_dir().join(format!(
-        "beetle-method-file-{}-{}",
-        std::process::id(),
-        TEMP.fetch_add(1, Ordering::SeqCst)
-    ));
-    production_learning(
-        StoreBackendConfig::file(&root, support::host_test_profile()).unwrap(),
-        true,
-        false,
-    );
-    std::fs::remove_dir_all(root).unwrap();
-}
-
 #[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_method_extraction_and_trial_survive_store_reopen() {
@@ -811,21 +797,6 @@ fn failed_task_then_source_withdrawal_remains_closed_in_memory() {
         false,
         true,
     );
-}
-
-#[test]
-fn failed_task_then_source_withdrawal_remains_closed_after_file_reopen() {
-    let root = std::env::temp_dir().join(format!(
-        "beetle-method-negative-file-{}-{}",
-        std::process::id(),
-        TEMP.fetch_add(1, Ordering::SeqCst)
-    ));
-    production_learning(
-        StoreBackendConfig::file(&root, support::host_test_profile()).unwrap(),
-        true,
-        true,
-    );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(feature = "sqlite-store")]

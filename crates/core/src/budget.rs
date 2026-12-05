@@ -17,6 +17,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex, RwLock};
 
+mod store_admission;
+pub use store_admission::FilesystemHeadroom;
+mod store_working_set;
+pub use store_working_set::{EmbeddedWriteHeadroom, StoreWorkingSetBudget, VolatileMemoryHeadroom};
+
 // Lexical postings consume the first half; the chunk-sized half reserves the owner/index/graph closure.
 const EVIDENCE_DOCUMENT_KV_ENTRY_ENVELOPE_PER_DOCUMENT: usize =
     MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS + MAX_GOVERNED_EVIDENCE_DOCUMENT_CHUNKS + 1;
@@ -294,6 +299,13 @@ pub struct RuntimeBudgetReport {
     pub deployment_target: TargetFeature,
     pub deployment_role: RoleFeature,
     pub store_medium: RuntimeStoreMedium,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filesystem_headroom: Option<FilesystemHeadroom>,
+    pub store_working_set: StoreWorkingSetBudget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volatile_memory_headroom: Option<VolatileMemoryHeadroom>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedded_write_headroom: Option<EmbeddedWriteHeadroom>,
     pub resource_snapshot: RuntimeResourceSnapshot,
     pub static_platform_manifest: StaticPlatformManifest,
     pub provider_model_context_limit: Option<ProviderModelContextLimit>,
@@ -469,14 +481,16 @@ pub struct RuntimeBudgetAuthority {
     probe_registration: RuntimeResourceProbeRegistration,
     compile_mode: RuntimeBudgetCompileMode,
     admission_store_ceiling: StoreRuntimeBudget,
+    volatile_sample_clock: store_admission::VolatileSampleClock,
     refresh_guard: Mutex<()>,
-    state: RwLock<RuntimeBudgetAuthorityState>,
+    state: RwLock<Box<RuntimeBudgetAuthorityState>>,
 }
 
 #[derive(Debug)]
 struct RuntimeBudgetAuthorityState {
     resource_cache: RuntimeResourceSnapshotCache,
-    report: Box<RuntimeBudgetReport>,
+    sample_started_at: Option<std::time::Instant>,
+    report: Arc<RuntimeBudgetReport>,
 }
 
 #[derive(Clone, Debug)]
@@ -607,6 +621,11 @@ impl RuntimeBudgetAuthority {
         now_secs: u64,
     ) -> Result<Self> {
         validate_authority_configuration(profile, &static_platform_manifest, &probe_registration)?;
+        let volatile_sample_clock = store_admission::VolatileSampleClock::new(
+            static_platform_manifest.store_medium,
+            &probe_registration,
+        );
+        let sample_started_at = volatile_sample_clock.mark();
         let snapshot = probe_registration
             .probe_snapshot(now_secs)
             .map_err(|error| {
@@ -638,11 +657,14 @@ impl RuntimeBudgetAuthority {
             probe_registration,
             compile_mode,
             admission_store_ceiling,
+            volatile_sample_clock,
             refresh_guard: Mutex::new(()),
-            state: RwLock::new(RuntimeBudgetAuthorityState {
+            state: RwLock::new(Box::new(RuntimeBudgetAuthorityState {
+                sample_started_at: sample_started_at
+                    .filter(|_| snapshot.observed_at_unix_secs == now_secs),
                 resource_cache: RuntimeResourceSnapshotCache::new(snapshot),
-                report,
-            }),
+                report: Arc::from(report),
+            })),
         })
     }
 
@@ -655,24 +677,32 @@ impl RuntimeBudgetAuthority {
     }
 
     pub fn current_report(&self, now_secs: u64) -> RuntimeBudgetReport {
-        {
-            let state = self.state.read().unwrap_or_else(|error| error.into_inner());
-            if !state.resource_cache.requires_refresh(now_secs) {
-                return (*state.report).clone();
-            }
+        (*self.current_report_shared(now_secs)).clone()
+    }
+
+    /// Inspect the current receipt without running a probe. A Store that
+    /// already holds its operation lock can require fresh external admission.
+    pub fn cached_report_shared(&self, now_secs: u64) -> Option<Arc<RuntimeBudgetReport>> {
+        let state = self.state.read().unwrap_or_else(|error| error.into_inner());
+        (!state.resource_cache.requires_refresh(now_secs)).then(|| Arc::clone(&state.report))
+    }
+
+    /// Return the immutable report for this observation. Readers pin the
+    /// original generation while a subsequent refresh publishes a new one.
+    pub fn current_report_shared(&self, now_secs: u64) -> Arc<RuntimeBudgetReport> {
+        if let Some(report) = self.cached_report_shared(now_secs) {
+            return report;
         }
 
         let _refresh_guard = self
             .refresh_guard
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        {
-            let state = self.state.read().unwrap_or_else(|error| error.into_inner());
-            if !state.resource_cache.requires_refresh(now_secs) {
-                return (*state.report).clone();
-            }
+        if let Some(report) = self.cached_report_shared(now_secs) {
+            return report;
         }
 
+        let sample_started_at = self.volatile_sample_clock.mark();
         let snapshot = self
             .probe_registration
             .probe_snapshot(now_secs)
@@ -694,12 +724,14 @@ impl RuntimeBudgetAuthority {
                 )
                 .with_unavailable_detail(format!("automatic_refresh_failed:{error}"))
             });
-        let report = self.compile_report_boxed(snapshot.clone());
-        let out = (*report).clone();
+        let report: Arc<_> = Arc::from(self.compile_report_boxed(snapshot.clone()));
+        let out = Arc::clone(&report);
         let mut state = self
             .state
             .write()
             .unwrap_or_else(|error| error.into_inner());
+        state.sample_started_at =
+            sample_started_at.filter(|_| snapshot.observed_at_unix_secs == now_secs);
         state.resource_cache.replace(snapshot);
         state.report = report;
         out
@@ -712,7 +744,9 @@ impl RuntimeBudgetAuthority {
                 return state.report.resource_snapshot.clone();
             }
         }
-        self.current_report(now_secs).resource_snapshot
+        self.current_report_shared(now_secs)
+            .resource_snapshot
+            .clone()
     }
 
     pub fn refresh(&self, now_secs: u64) -> Result<RuntimeBudgetReport> {
@@ -720,6 +754,7 @@ impl RuntimeBudgetAuthority {
             .refresh_guard
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let sample_started_at = self.volatile_sample_clock.mark();
         let snapshot = self
             .probe_registration
             .probe_snapshot(now_secs)
@@ -742,8 +777,10 @@ impl RuntimeBudgetAuthority {
             .state
             .write()
             .unwrap_or_else(|error| error.into_inner());
+        state.sample_started_at =
+            sample_started_at.filter(|_| snapshot.observed_at_unix_secs == now_secs);
         state.resource_cache.replace(snapshot);
-        state.report = report;
+        state.report = Arc::from(report);
         Ok(out)
     }
 
@@ -868,7 +905,7 @@ impl RuntimeBudgetReport {
             },
             procedural_quota: PlaneQuotaPolicy {
                 plane: "procedural".to_string(),
-                max_records: self.store_budget.kv_max_entries.max(1),
+                max_records,
             },
             private_garden_quota: PlaneQuotaPolicy {
                 plane: "private_garden".to_string(),
@@ -1342,14 +1379,32 @@ fn compile_runtime_budget_inner_boxed(input: Box<RuntimeBudgetInput>) -> Box<Run
         )
         .max(1),
     };
-    let evidence_document_budget =
-        compile_evidence_document_budget(memory_core_budget, runtime_job_budget, store_budget);
+    let store_working_set = ceiling.store_working_set.scaled(source_scale);
+    let evidence_document_budget = compile_evidence_document_budget(
+        memory_core_budget,
+        runtime_job_budget,
+        store_budget,
+        store_working_set,
+    );
     let mut report = Box::new(RuntimeBudgetReport {
         report_id: String::new(),
         profile: input.profile,
         deployment_target: input.profile.target(),
         deployment_role: input.profile.role(),
         store_medium: input.static_platform_manifest.store_medium,
+        store_working_set,
+        volatile_memory_headroom: VolatileMemoryHeadroom::from_snapshot(
+            &input.static_platform_manifest,
+            &input.resource_snapshot,
+        ),
+        embedded_write_headroom: EmbeddedWriteHeadroom::from_snapshot(
+            input.static_platform_manifest.store_medium,
+            &input.resource_snapshot,
+        ),
+        filesystem_headroom: FilesystemHeadroom::from_snapshot(
+            input.static_platform_manifest.store_medium,
+            &input.resource_snapshot,
+        ),
         resource_snapshot: input.resource_snapshot,
         static_platform_manifest: input.static_platform_manifest,
         provider_model_context_limit: input.provider_model_context_limit,
@@ -1520,7 +1575,7 @@ fn validate_authority_snapshot(
             "snapshot_observed_at_is_in_the_future",
         ));
     }
-    if snapshot.stale {
+    if snapshot.stale || snapshot.is_expired(now_secs) {
         return Err(Error::config(
             "runtime_budget_resource_snapshot",
             "probe_returned_stale_snapshot",
@@ -1537,7 +1592,7 @@ fn validate_authority_snapshot(
         ));
     }
     if profile.target() == TargetFeature::Esp {
-        validate_esp_resource_snapshot(snapshot)
+        validate_esp_resource_snapshot(snapshot, store_medium)
     } else {
         validate_host_resource_snapshot(snapshot, store_medium)
     }
@@ -1568,7 +1623,10 @@ const fn target_accepts_source(target: TargetFeature, source: RuntimeResourcePro
     )
 }
 
-fn validate_esp_resource_snapshot(snapshot: &RuntimeResourceSnapshot) -> Result<()> {
+fn validate_esp_resource_snapshot(
+    snapshot: &RuntimeResourceSnapshot,
+    store_medium: RuntimeStoreMedium,
+) -> Result<()> {
     if snapshot.memory_total_bytes.is_some() || snapshot.memory_available_bytes.is_some() {
         return Err(resource_snapshot_error("esp_snapshot_contains_host_memory"));
     }
@@ -1618,7 +1676,10 @@ fn validate_esp_resource_snapshot(snapshot: &RuntimeResourceSnapshot) -> Result<
         snapshot.storage_total_bytes,
         snapshot.storage_available_bytes,
     );
-    if snapshot.unavailable_reason.is_none() || storage.0.is_some() || storage.1.is_some() {
+    if (store_medium == RuntimeStoreMedium::EmbeddedFlash && snapshot.unavailable_reason.is_none())
+        || storage.0.is_some()
+        || storage.1.is_some()
+    {
         let (Some(total), Some(available)) = storage else {
             return Err(resource_snapshot_error("esp_storage_facts_incomplete"));
         };
@@ -1742,6 +1803,7 @@ fn recompile_store_derived_budgets(report: &mut RuntimeBudgetReport) {
         report.memory_core_budget,
         report.runtime_job_budget,
         report.store_budget,
+        report.store_working_set,
     );
 }
 
@@ -1821,6 +1883,14 @@ fn apply_nonproduction_runtime_budget_limits(
         }
     }
     if let Some(ceiling) = limits.store_budget_limit {
+        report.store_working_set.max_transaction_addresses = report
+            .store_working_set
+            .max_transaction_addresses
+            .min(ceiling.kv_max_entries);
+        report.store_working_set.max_transaction_events = report
+            .store_working_set
+            .max_transaction_events
+            .min(ceiling.event_log_max_items);
         let constrained = min_store_budget(report.store_budget, ceiling);
         if constrained != report.store_budget {
             report.store_budget = constrained;

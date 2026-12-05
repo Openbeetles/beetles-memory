@@ -1,4 +1,4 @@
-//! Searchable archive sidecar over retained transcripts, daily notes, and turn logs.
+//! Governed archive search over retained transcripts, daily notes, and turn logs.
 
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactSortExt;
@@ -16,15 +16,18 @@ use std::path::{Path, PathBuf};
 
 use super::{
     render_turn_observation_ledger_block, render_turn_persona_ledger_block, MemoryStore,
-    SessionStore, TranscriptEvidenceRef, TurnLedger, TurnLedgerStore, MAX_SESSION_ENTRIES,
+    SessionStore, TranscriptEvidenceRef, TurnLedger, TurnLedgerStore,
 };
+
+mod live_sources;
+use live_sources::collect_live_archive_candidates;
+pub use live_sources::get_archive_record;
 
 pub const MAX_ARCHIVE_SEARCH_LIMIT: usize = 8;
 pub const MAX_ARCHIVE_GET_CONTENT_LEN: usize = 4 * 1024;
 
 const DEFAULT_ARCHIVE_GET_CONTENT_LEN: usize = 1800;
 const ARCHIVE_SEARCH_EXCERPT_LEN: usize = 220;
-const ARCHIVE_GET_EXCERPT_LEN: usize = 320;
 const ARCHIVE_TRACE_MAX_MATCHED_TERMS: usize = 4;
 #[cfg(feature = "sqlite-index")]
 const ARCHIVE_INDEX_VERSION: u32 = 2;
@@ -352,6 +355,9 @@ pub struct ArchiveSearchQueryReport {
     pub preferred_chat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_id_filter: Option<String>,
+    /// Profile directory window in unfiltered recall, in addition to the preferred chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_chat_limit: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requested_sources: Vec<ArchiveRecordSource>,
     pub limit: usize,
@@ -476,19 +482,27 @@ pub fn search_archive_records_detailed(
     let terms = collect_archive_match_terms(query.query);
     let prepared = PreparedArchiveSearchQuery::new(query, &terms);
     #[cfg(all(feature = "sqlite-index", not(test)))]
-    match search_archive_records_from_sqlite_detailed(
-        session_store,
-        memory_store,
-        turn_ledger_store,
-        prepared,
-        &terms,
-    ) {
-        Ok(Some(result)) => return Ok(result),
-        Ok(None) => {}
-        Err(error) => log::warn!(
-            "[archive_search] sqlite backend failed, falling back: {}",
-            error
-        ),
+    if session_store.owns_state_directory_archive_sources() {
+        match search_archive_records_from_sqlite_detailed(
+            session_store,
+            memory_store,
+            turn_ledger_store,
+            prepared,
+            &terms,
+        ) {
+            Ok(Some(mut result)) => {
+                if query.chat_id_filter.is_none() {
+                    result.report.candidate_chat_limit =
+                        session_store.archive_candidate_chat_limit();
+                }
+                return Ok(result);
+            }
+            Ok(None) => {}
+            Err(error) => log::warn!(
+                "[archive_search] sqlite backend failed, falling back: {}",
+                error
+            ),
+        }
     }
     let candidates =
         collect_live_archive_candidates(session_store, memory_store, turn_ledger_store, query)?;
@@ -517,16 +531,17 @@ pub fn search_archive_records_detailed(
             .then_with(|| a.citation.cmp(&b.citation))
     });
     hits.truncate(prepared.limit);
-    Ok(ArchiveSearchResult {
-        report: build_archive_search_query_report(
-            prepared,
-            &terms,
-            archive_search_backend_kind_fallback(),
-            &candidate_sources,
-            &hits,
-        ),
-        hits,
-    })
+    let mut report = build_archive_search_query_report(
+        prepared,
+        &terms,
+        archive_search_backend_kind_fallback(),
+        &candidate_sources,
+        &hits,
+    );
+    if query.chat_id_filter.is_none() {
+        report.candidate_chat_limit = session_store.archive_candidate_chat_limit();
+    }
+    Ok(ArchiveSearchResult { report, hits })
 }
 
 pub fn search_archive_records(
@@ -548,6 +563,9 @@ pub(crate) fn maintain_archive_search_backend(
 ) -> Result<bool> {
     #[cfg(feature = "sqlite-index")]
     {
+        if !session_store.owns_state_directory_archive_sources() {
+            return Ok(false);
+        }
         let Some(root) = crate::platform::sqlite_index_state_dir()? else {
             return Ok(false);
         };
@@ -583,168 +601,6 @@ pub(crate) fn maintain_archive_search_backend(
         let _ = memory_store;
         let _ = turn_ledger_store;
         Ok(false)
-    }
-}
-
-fn collect_live_archive_candidates(
-    session_store: &dyn SessionStore,
-    memory_store: &dyn MemoryStore,
-    turn_ledger_store: &dyn TurnLedgerStore,
-    query: ArchiveSearchQuery<'_>,
-) -> Result<Vec<ArchiveSearchCandidate>> {
-    let mut candidates = Vec::new();
-    let source_filter = query.sources;
-    let needs_chat_ids = source_filter.is_empty()
-        || source_filter.contains(&ArchiveRecordSource::Transcript)
-        || source_filter.contains(&ArchiveRecordSource::TurnLog);
-    let chat_ids = if needs_chat_ids {
-        collect_archive_chat_ids(session_store, query.preferred_chat_id, query.chat_id_filter)?
-    } else {
-        Vec::new()
-    };
-
-    if source_filter.is_empty() || source_filter.contains(&ArchiveRecordSource::Transcript) {
-        for chat_id in &chat_ids {
-            let messages = session_store
-                .load_recent_records(chat_id, MAX_SESSION_ENTRIES)
-                .map_err(|error| error.with_stage("archive_search_transcript"))?;
-            for (index, message) in messages.iter().enumerate() {
-                let content = message.content.trim();
-                if content.is_empty() {
-                    continue;
-                }
-                let title = format!("{} in {}", message.role.to_uppercase(), chat_id);
-                let locator = archive_transcript_locator_from_message(chat_id, message, index);
-                let mut cues = vec!["recent transcript".to_string()];
-                if query.preferred_chat_id == Some(chat_id.as_str()) {
-                    cues.push("current chat".to_string());
-                }
-                candidates.push(build_archive_search_candidate(
-                    ArchiveSearchCandidateInput {
-                        locator,
-                        source: ArchiveRecordSource::Transcript,
-                        title,
-                        content: content.to_string(),
-                        cues,
-                        observed_at: None,
-                        current_chat_match: query.preferred_chat_id == Some(chat_id.as_str()),
-                        backend_fts_score: 0,
-                    },
-                ));
-            }
-        }
-    }
-
-    if source_filter.is_empty() || source_filter.contains(&ArchiveRecordSource::DailyNote) {
-        for name in memory_store
-            .list_daily_note_names(usize::MAX)
-            .map_err(|error| error.with_stage("archive_search_daily_notes"))?
-        {
-            let content = memory_store
-                .get_daily_note(&name)
-                .map_err(|error| error.with_stage("archive_search_daily_note_read"))?;
-            let content = content.trim();
-            if content.is_empty() {
-                continue;
-            }
-            let observed_at = parse_daily_note_observed_at(&name);
-            let mut cues = vec!["daily archive context".to_string()];
-            if observed_at.is_some() {
-                cues.push("dated note".to_string());
-            }
-            let locator = ArchiveRecordLocator {
-                source: ArchiveRecordSource::DailyNote,
-                memory_space_id: None,
-                channel_id: None,
-                conversation_id: None,
-                turn_id: None,
-                chat_id: None,
-                message_id: None,
-                message_index: None,
-                note_name: Some(name.clone()),
-                req_id: None,
-            };
-            candidates.push(build_archive_search_candidate(
-                ArchiveSearchCandidateInput {
-                    locator,
-                    source: ArchiveRecordSource::DailyNote,
-                    title: name,
-                    content: content.to_string(),
-                    cues,
-                    observed_at,
-                    current_chat_match: false,
-                    backend_fts_score: 0,
-                },
-            ));
-        }
-    }
-
-    if source_filter.is_empty() || source_filter.contains(&ArchiveRecordSource::TurnLog) {
-        for chat_id in &chat_ids {
-            let Some(ledger) = turn_ledger_store
-                .get(chat_id)
-                .map_err(|error| error.with_stage("archive_search_turn_log"))?
-            else {
-                continue;
-            };
-            let content = render_turn_log_content(&ledger);
-            if content.is_empty() {
-                continue;
-            }
-            let title = format!("{} turn in {}", ledger.status.label(), chat_id);
-            let locator = ArchiveRecordLocator {
-                source: ArchiveRecordSource::TurnLog,
-                memory_space_id: None,
-                channel_id: None,
-                conversation_id: None,
-                turn_id: None,
-                chat_id: Some(chat_id.clone()),
-                message_id: None,
-                message_index: None,
-                note_name: None,
-                req_id: Some(ledger.req_id.clone()),
-            };
-            let mut cues = vec!["execution log".to_string()];
-            if query.preferred_chat_id == Some(chat_id.as_str()) {
-                cues.push("current chat".to_string());
-            }
-            candidates.push(build_archive_search_candidate(
-                ArchiveSearchCandidateInput {
-                    locator,
-                    source: ArchiveRecordSource::TurnLog,
-                    title,
-                    content,
-                    cues,
-                    observed_at: turn_log_observed_at(&ledger),
-                    current_chat_match: query.preferred_chat_id == Some(chat_id.as_str()),
-                    backend_fts_score: 0,
-                },
-            ));
-        }
-    }
-
-    Ok(candidates)
-}
-
-fn archive_transcript_locator_from_message(
-    chat_id: &str,
-    message: &super::SessionMessageRecord,
-    index: usize,
-) -> ArchiveRecordLocator {
-    let source = message.transcript_ref.as_ref();
-    ArchiveRecordLocator {
-        source: ArchiveRecordSource::Transcript,
-        memory_space_id: source.map(|source| source.memory_space_id.clone()),
-        channel_id: source.map(|source| source.channel_id.clone()),
-        conversation_id: source.map(|source| source.conversation_id.clone()),
-        turn_id: source.map(|source| source.turn_id.clone()),
-        chat_id: Some(chat_id.to_string()),
-        message_id: source
-            .and_then(|source| source.message_id.clone())
-            .or_else(|| Some(message.message_id.clone())),
-        message_index: Some(index),
-        note_name: None,
-        req_id: None,
     }
 }
 
@@ -801,7 +657,18 @@ fn search_archive_records_from_sqlite_detailed(
         };
         archive_sqlite_rebuild(&mut conn, &live, &signature)?;
     }
-    let candidates = query_archive_candidates_sqlite(&conn, query, terms)?;
+    let indexed = query_archive_candidates_sqlite(&conn, query, terms)?;
+    let mut candidates = Vec::with_capacity(indexed.len());
+    for candidate in indexed {
+        if live_sources::index_candidate_is_current(
+            session_store,
+            memory_store,
+            turn_ledger_store,
+            &candidate,
+        )? {
+            candidates.push(candidate);
+        }
+    }
     let candidate_sources = candidates
         .iter()
         .map(|candidate| candidate.source)
@@ -1623,6 +1490,7 @@ fn build_archive_search_query_report(
         normalized_terms: terms.to_vec(),
         preferred_chat_id: query.raw.preferred_chat_id.map(str::to_string),
         chat_id_filter: query.raw.chat_id_filter.map(str::to_string),
+        candidate_chat_limit: None,
         requested_sources: query.raw.sources.to_vec(),
         limit: query.limit,
         weak_query: query.weak_query,
@@ -1783,98 +1651,6 @@ fn is_zero_u32(value: &u32) -> bool {
     *value == 0
 }
 
-pub fn get_archive_record(
-    session_store: &dyn SessionStore,
-    memory_store: &dyn MemoryStore,
-    turn_ledger_store: &dyn TurnLedgerStore,
-    locator: &ArchiveRecordLocator,
-    focus_query: Option<&str>,
-    max_content_chars: usize,
-) -> Result<Option<ArchiveRecord>> {
-    let content_limit = max_content_chars.clamp(256, MAX_ARCHIVE_GET_CONTENT_LEN);
-    let terms = collect_archive_match_terms(focus_query.unwrap_or_default());
-    match locator.source {
-        ArchiveRecordSource::Transcript => {
-            let Some(chat_id) = locator.chat_id.as_deref() else {
-                return Ok(None);
-            };
-            let messages = session_store.load_recent_records(chat_id, MAX_SESSION_ENTRIES)?;
-            let message = if let Some(message_id) = locator.message_id.as_deref() {
-                messages
-                    .iter()
-                    .find(|message| message.message_id == message_id)
-            } else if let Some(index) = locator.message_index {
-                messages.get(index)
-            } else {
-                None
-            };
-            let Some(message) = message else {
-                return Ok(None);
-            };
-            let content = message.content.trim();
-            if content.is_empty() {
-                return Ok(None);
-            }
-            let title = format!("{} in {}", message.role.to_uppercase(), chat_id);
-            Ok(Some(build_archive_record(
-                locator.clone(),
-                title,
-                content,
-                vec!["recent transcript".to_string()],
-                None,
-                &terms,
-                content_limit,
-            )))
-        }
-        ArchiveRecordSource::DailyNote => {
-            let Some(note_name) = locator.note_name.as_deref() else {
-                return Ok(None);
-            };
-            let content = memory_store.get_daily_note(note_name)?;
-            let content = content.trim();
-            if content.is_empty() {
-                return Ok(None);
-            }
-            Ok(Some(build_archive_record(
-                locator.clone(),
-                note_name.to_string(),
-                content,
-                vec!["daily archive context".to_string()],
-                parse_daily_note_observed_at(note_name),
-                &terms,
-                content_limit,
-            )))
-        }
-        ArchiveRecordSource::TurnLog => {
-            let Some(chat_id) = locator.chat_id.as_deref() else {
-                return Ok(None);
-            };
-            let Some(ledger) = turn_ledger_store.get(chat_id)? else {
-                return Ok(None);
-            };
-            if let Some(req_id) = locator.req_id.as_deref() {
-                let req_id = req_id.trim();
-                if !req_id.is_empty() && req_id != "latest" && ledger.req_id != req_id {
-                    return Ok(None);
-                }
-            }
-            let content = render_turn_log_content(&ledger);
-            if content.is_empty() {
-                return Ok(None);
-            }
-            Ok(Some(build_archive_record(
-                locator.clone(),
-                format!("{} turn in {}", ledger.status.label(), chat_id),
-                &content,
-                vec!["execution log".to_string()],
-                turn_log_observed_at(&ledger),
-                &terms,
-                content_limit,
-            )))
-        }
-    }
-}
-
 pub(crate) fn collect_archive_match_terms(query: &str) -> Vec<String> {
     let normalized = normalize_archive_match_text(query);
     if normalized.is_empty() {
@@ -1916,61 +1692,6 @@ pub(crate) fn pick_archive_excerpt(content: &str, terms: &[String], max_chars: u
         }
     }
     truncate_content_to_max(content.trim(), max_chars).to_string()
-}
-
-fn build_archive_record(
-    locator: ArchiveRecordLocator,
-    title: String,
-    content: &str,
-    cues: Vec<String>,
-    observed_at: Option<u64>,
-    excerpt_terms: &[String],
-    max_content_chars: usize,
-) -> ArchiveRecord {
-    let total_chars = content.chars().count();
-    let content_truncated = total_chars > max_content_chars;
-    let content = if content_truncated {
-        truncate_content_to_max(content, max_content_chars).to_string()
-    } else {
-        content.to_string()
-    };
-    ArchiveRecord {
-        record_id: locator.record_id(),
-        citation: locator.citation(),
-        source: locator.source,
-        locator,
-        title,
-        excerpt: pick_archive_excerpt(&content, excerpt_terms, ARCHIVE_GET_EXCERPT_LEN),
-        content,
-        content_truncated,
-        cues,
-        observed_at,
-        retrieval_trace: None,
-    }
-}
-
-fn collect_archive_chat_ids(
-    session_store: &dyn SessionStore,
-    preferred_chat_id: Option<&str>,
-    chat_id_filter: Option<&str>,
-) -> Result<Vec<String>> {
-    if let Some(chat_id) = chat_id_filter
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return Ok(vec![chat_id.to_string()]);
-    }
-    let mut chat_ids = session_store
-        .list_chat_ids()
-        .map_err(|error| error.with_stage("archive_search_chat_ids"))?;
-    if let Some(preferred_chat_id) = preferred_chat_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        chat_ids.retain(|chat_id| chat_id != preferred_chat_id);
-        chat_ids.insert(0, preferred_chat_id.to_string());
-    }
-    Ok(chat_ids)
 }
 
 fn render_turn_log_content(ledger: &TurnLedger) -> String {

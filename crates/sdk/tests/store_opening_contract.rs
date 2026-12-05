@@ -1,4 +1,4 @@
-#![cfg(feature = "nonproduction-replay-harness")]
+#![cfg(all(feature = "nonproduction-replay-harness", feature = "sqlite-store"))]
 
 mod support;
 
@@ -26,7 +26,8 @@ fn sdk_runtime_accepts_store_platform_without_host_store_traits() {
             .as_nanos()
     ));
     let store = support::open_memory_store(
-        StoreBackendConfig::file(&root, support::host_test_profile()).expect("config"),
+        StoreBackendConfig::sqlite(root.join("store.db"), support::host_test_profile())
+            .expect("config"),
     )
     .expect("store");
 
@@ -150,7 +151,8 @@ fn sdk_runtime_accepts_store_platform_without_host_store_traits() {
     assert_eq!(imported.imported_scope, runtime_scope);
 
     let reopened = support::open_memory_store(
-        StoreBackendConfig::file(&root, support::host_test_profile()).expect("config"),
+        StoreBackendConfig::sqlite(root.join("store.db"), support::host_test_profile())
+            .expect("config"),
     )
     .expect("reopen");
     let reopened_runtime = support::test_runtime(reopened, support::host_test_profile());
@@ -167,4 +169,8 @@ fn sdk_runtime_accepts_store_platform_without_host_store_traits() {
         reopened_recall.delivery_report.selected_candidate_ids.len(),
         1
     );
+    drop(reopened_runtime);
+    drop(runtime);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
 }

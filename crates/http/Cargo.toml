@@ -82,3 +82,6 @@ bm-ollama-transparent = { workspace = true, optional = true }
 bm-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(not(target_os = "espidf"))'.dev-dependencies]
+bm-sdk = { workspace = true, features = ["sqlite-store"] }

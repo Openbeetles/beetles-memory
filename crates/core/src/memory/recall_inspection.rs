@@ -773,6 +773,7 @@ mod tests {
                 }],
             }),
             archive_query_report: Box::new(ArchiveSearchQueryReport {
+                candidate_chat_limit: None,
                 query: "继续 release patch".to_string(),
                 normalized_terms: Vec::new(),
                 preferred_chat_id: Some("chat-1".to_string()),

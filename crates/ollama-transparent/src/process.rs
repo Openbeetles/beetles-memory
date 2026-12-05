@@ -311,7 +311,7 @@ impl ProcessManager for SystemProcessManager {
         ensure_managed_dirs(config)?;
         let published_gateway = publish_gateway_executable(config, gateway_executable)?;
         let mut command = Command::new(published_gateway.path());
-        command.envs(transparent_front_env(config));
+        configure_transparent_front(&mut command, config);
         let process = SpawnedProcess::spawn(
             command,
             &published_gateway,
@@ -734,45 +734,24 @@ fn ensure_managed_dirs(config: &OllamaTransparentConfig) -> Result<()> {
     Ok(())
 }
 
-fn transparent_front_env(config: &OllamaTransparentConfig) -> Vec<(String, String)> {
-    vec![
-        (
-            "BM_LLM_GATEWAY_BIND".to_string(),
-            config.public_bind.to_string(),
-        ),
-        (
-            "BM_LLM_GATEWAY_OLLAMA_BASE_URL".to_string(),
+fn configure_transparent_front(command: &mut Command, config: &OllamaTransparentConfig) {
+    command
+        .env("BM_LLM_GATEWAY_BIND", config.public_bind.to_string())
+        .env(
+            "BM_LLM_GATEWAY_OLLAMA_BASE_URL",
             format!("http://{}/api", config.upstream_bind),
-        ),
-        (
-            "BM_LLM_GATEWAY_DEFAULT_PROVIDER".to_string(),
-            "ollama".to_string(),
-        ),
-        (
-            "BM_MEMORY_STORE_FILE".to_string(),
-            config.memory_authority.store_path.display().to_string(),
-        ),
-        (
-            "BM_LLM_GATEWAY_SCOPE_PROFILE".to_string(),
-            "ollama_app".to_string(),
-        ),
-        (
-            "BM_LLM_GATEWAY_OLLAMA_APP_ID".to_string(),
-            "ollama-app".to_string(),
-        ),
-        (
-            "BM_MEMORY_OWNER_ID".to_string(),
-            config.memory_authority.owner_id.clone(),
-        ),
-        (
-            "BM_MEMORY_AGENT_ID".to_string(),
-            config.memory_authority.agent_id.clone(),
-        ),
-        (
-            "BM_MEMORY_CHANNEL".to_string(),
-            config.memory_authority.channel.clone(),
-        ),
-    ]
+        )
+        .env("BM_LLM_GATEWAY_DEFAULT_PROVIDER", "ollama")
+        .env_remove("BM_MEMORY_STORE_MEMORY")
+        .env(
+            "BM_MEMORY_STORE_SQLITE",
+            &config.memory_authority.store_path,
+        )
+        .env("BM_LLM_GATEWAY_SCOPE_PROFILE", "ollama_app")
+        .env("BM_LLM_GATEWAY_OLLAMA_APP_ID", "ollama-app")
+        .env("BM_MEMORY_OWNER_ID", &config.memory_authority.owner_id)
+        .env("BM_MEMORY_AGENT_ID", &config.memory_authority.agent_id)
+        .env("BM_MEMORY_CHANNEL", &config.memory_authority.channel);
 }
 
 fn read_log_tail(path: &Path, max_bytes: u64) -> std::io::Result<String> {
@@ -1005,20 +984,27 @@ mod tests {
         )
         .expect("test config");
 
-        let env = transparent_front_env(&config);
+        use std::ffi::OsStr;
 
-        assert!(env.contains(&(
-            "BM_LLM_GATEWAY_SCOPE_PROFILE".to_string(),
-            "ollama_app".to_string()
-        )));
-        assert!(env.contains(&(
-            "BM_LLM_GATEWAY_OLLAMA_APP_ID".to_string(),
-            "ollama-app".to_string()
-        )));
-        assert!(env.contains(&("BM_MEMORY_OWNER_ID".to_string(), "test-owner".to_string())));
-        assert!(env.contains(&("BM_MEMORY_AGENT_ID".to_string(), "test-agent".to_string())));
-        assert!(env.contains(&("BM_MEMORY_CHANNEL".to_string(), "test-channel".to_string())));
-        assert!(!env.iter().any(|(name, _)| name == "BM_MEMORY_CHAT_ID"));
+        let mut command = Command::new("bm-llm-gateway");
+        configure_transparent_front(&mut command, &config);
+        let env: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+        for (name, value) in [
+            (
+                "BM_MEMORY_STORE_SQLITE",
+                config.memory_authority.store_path.as_os_str(),
+            ),
+            ("BM_LLM_GATEWAY_SCOPE_PROFILE", OsStr::new("ollama_app")),
+            ("BM_LLM_GATEWAY_OLLAMA_APP_ID", OsStr::new("ollama-app")),
+            ("BM_MEMORY_OWNER_ID", OsStr::new("test-owner")),
+            ("BM_MEMORY_AGENT_ID", OsStr::new("test-agent")),
+            ("BM_MEMORY_CHANNEL", OsStr::new("test-channel")),
+        ] {
+            assert_eq!(env.get(OsStr::new(name)), Some(&Some(value)));
+        }
+        assert_eq!(env.get(OsStr::new("BM_MEMORY_STORE_MEMORY")), Some(&None));
+        assert!(!env.contains_key(OsStr::new("BM_MEMORY_STORE_FILE")));
+        assert!(!env.contains_key(OsStr::new("BM_MEMORY_CHAT_ID")));
     }
 
     #[test]

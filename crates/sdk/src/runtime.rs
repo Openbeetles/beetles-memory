@@ -36,7 +36,7 @@ use crate::store_internal::agent_tool_experience::{
 use crate::store_internal::merge_json_preconditions;
 
 use crate::store_internal::recall_index::{
-    decode_typed_recall_index, ActiveTaskRunByChatIndex, ArchiveRecallManifest,
+    decode_typed_recall_index, ActiveTaskRunByChatIndex, ArchiveRecallAddress,
     ContinuityCapsuleScopeIndex, ConversationRecallManifest, ConversationTranscriptAuxManifest,
     ConversationTranscriptPageIndex, RecallIndexAddressKind, TaskLearningByChatIndex,
     TypedRecallIndex,
@@ -673,8 +673,9 @@ pub struct MemoryRuntimeConfig {
     long_term_memory_read_store: Arc<dyn LongTermMemoryReadStore>,
     long_term_memory_control_store: Arc<dyn LongTermMemoryControlReadStore>,
     pub(crate) store_platform: Option<StorePlatform>,
-    procedural_selection_signer:
-        Option<crate::store_internal::procedural_selection::ProceduralSelectionSigner>,
+    procedural_selection_signer: Arc<
+        std::sync::OnceLock<crate::store_internal::procedural_selection::ProceduralSelectionSigner>,
+    >,
     pub llm: Option<Arc<dyn LlmClient>>,
     pub clock: Arc<dyn MemoryClock>,
     pub user_local_time_provider: Arc<dyn crate::UserLocalTimeProvider>,
@@ -1628,6 +1629,11 @@ use self::runtime_core_ops::effective_subject_soul_projection_selector;
 #[allow(unused_imports)]
 use self::runtime_core_ops::render_governed_subject_soul_summary;
 mod archive_and_export_ops;
+#[cfg(feature = "sqlite-store")]
+mod archive_stream;
+#[cfg(feature = "sqlite-store")]
+pub use archive_stream::MemorySpaceArchiveStreamReport;
+mod conversation_catalog;
 mod evidence_matching_helpers;
 mod formatting_helpers;
 mod governance_worker_ops;
@@ -1969,6 +1975,9 @@ use self::archive_transfer_helpers::MEMORY_GRAPH_NODE_NAMESPACE;
 #[allow(unused_imports)]
 use self::archive_transfer_helpers::MEMORY_GRAPH_REVISION_NAMESPACE;
 mod continuity_and_hygiene_helpers;
+mod conversation_compaction;
+mod transcript_materialization;
+mod transcript_session;
 #[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::apply_transcript_governance_budget_to_slice;
 #[allow(unused_imports)]
@@ -2042,8 +2051,6 @@ use self::continuity_and_hygiene_helpers::transcript_derived_ref_storage_key;
 #[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::transcript_message_by_id;
 #[allow(unused_imports)]
-use self::continuity_and_hygiene_helpers::transcript_message_is_visible;
-#[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::transcript_record_matches_search_lifecycle;
 #[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::transcript_redaction_reasons;
@@ -2084,11 +2091,11 @@ use self::continuity_and_hygiene_helpers::PlanningLongTermTransitionIntent;
 #[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::PlanningLongTermVersionIntent;
 #[allow(unused_imports)]
-use self::continuity_and_hygiene_helpers::TranscriptBackedSessionStore;
-#[allow(unused_imports)]
-use self::continuity_and_hygiene_helpers::TranscriptKeyUnavailableSessionStore;
-#[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::REL_PATH_DEFERRED_GOVERNANCE_JOBS;
+#[allow(unused_imports)]
+use self::transcript_session::TranscriptBackedSessionStore;
+#[allow(unused_imports)]
+use self::transcript_session::TranscriptKeyUnavailableSessionStore;
 mod planning_long_term_store;
 #[allow(unused_imports)]
 use self::planning_long_term_store::plan_owner_writes;

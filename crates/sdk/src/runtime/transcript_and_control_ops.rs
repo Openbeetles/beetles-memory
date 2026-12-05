@@ -76,68 +76,54 @@ impl MemoryRuntime {
             )?;
         }
 
-        let archive_key = ArchiveRecallManifest::build(
-            1,
-            memory_space_id,
-            mounted_subject_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
-        if let Some(index) =
-            context.materialize_typed_index::<ArchiveRecallManifest>(&archive_key)?
-        {
-            validate_recall_index_entry_namespaces(
-                &index,
-                &[
-                    "session",
-                    "session_summary",
-                    "active_work",
-                    "turn_ledger",
-                    "conversation_transcript_alias",
-                ],
-                &["daily", "memory"],
-            )?;
-            for entry in &index.entries {
-                match entry.namespace.as_str() {
-                    "conversation_transcript_alias" => {
-                        let alias = context
-                            .cached_json::<TranscriptConversationAlias>(
-                                &entry.namespace,
-                                &entry.key,
-                            )?
-                            .ok_or_else(|| {
-                                Error::config(
-                                    "production_recall_materialize",
-                                    "archive alias owner is missing",
-                                )
-                            })?;
-                        if alias.memory_space_id != memory_space_id
-                            || alias.mounted_subject_id != mounted_subject_id
-                            || alias.storage_key() != entry.key
-                        {
-                            return Err(Error::config(
-                                "production_recall_materialize",
-                                "archive alias owner scope or address drift",
-                            ));
-                        }
-                    }
-                    "memory" if entry.key != "MEMORY.md" => {
-                        return Err(Error::config(
-                            "production_recall_materialize",
-                            "archive memory owner address drift",
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-        }
-
         let alias_key = TranscriptConversationAlias::storage_key_for(
             memory_space_id,
             mounted_subject_id,
             channel_id,
             chat_id,
         );
+        use crate::store_internal::recall_index::RecallIndexAddressKind::{Blob, Json};
+        for (kind, namespace, key) in [
+            (Json, "conversation_transcript_alias", alias_key.as_str()),
+            (Json, "session_summary", chat_id),
+            (Json, "active_work", chat_id),
+            (Json, "turn_ledger", chat_id),
+            (Blob, "memory", "MEMORY.md"),
+        ] {
+            let address = ArchiveRecallAddress::key(
+                memory_space_id,
+                mounted_subject_id,
+                kind,
+                namespace,
+                key,
+            )?;
+            let Some(index) = context.materialize_typed_index::<ArchiveRecallAddress>(&address)?
+            else {
+                continue;
+            };
+            if namespace == "conversation_transcript_alias" && !index.entries.is_empty() {
+                let alias = context
+                    .read_json::<TranscriptConversationAlias>(namespace, key)?
+                    .ok_or_else(|| {
+                        Error::config(
+                            "production_recall_materialize",
+                            "archive alias owner missing",
+                        )
+                    })?;
+                if alias.storage_key() != key
+                    || alias.mounted_subject_id != mounted_subject_id
+                    || alias.memory_space_id != memory_space_id
+                    || alias.channel_id != channel_id
+                    || alias.chat_id != chat_id
+                {
+                    return Err(Error::config(
+                        "production_recall_materialize",
+                        "archive alias points outside current chat",
+                    ));
+                }
+            }
+        }
+        context.materialize_daily_archive(memory_space_id, mounted_subject_id)?;
         let conversation_id = self
             .last_conversation_id
             .lock()
@@ -157,157 +143,43 @@ impl MemoryRuntime {
             .unwrap_or_else(|| chat_id.to_string());
         let conversation_key =
             ConversationKey::new(memory_space_id, channel_id, conversation_id.clone())?;
-        let conversation_root = ConversationRecallManifest::build(
-            1,
+        let archive_limit = super::transcript_session::archive_chat_limit(
+            authority
+                .runtime_budget
+                .transcript_governance_budget
+                .query_budget()
+                .result_page_size,
+        );
+        let mut conversations = context.materialize_archive_catalog(
             memory_space_id,
             mounted_subject_id,
             channel_id,
-            &conversation_id,
-            0,
-            0,
-        )?
-        .physical_key;
-        let conversation_manifest = context
-            .read_json_value(ConversationRecallManifest::NAMESPACE, &conversation_root)?
-            .map(|value| {
-                decode_typed_recall_index::<ConversationRecallManifest>(&conversation_root, value)
-            })
-            .transpose()?;
-        if let Some(index) = conversation_manifest {
-            if index.memory_space_id != memory_space_id
-                || index.mounted_subject_id != mounted_subject_id
-                || index.channel_id != channel_id
-                || index.conversation_id != conversation_id
-            {
-                return Err(Error::config(
-                    "production_recall_materialize",
-                    "conversation manifest scope differs from the mounted runtime",
-                ));
-            }
-            for page_id in 0..index.page_count {
-                let page_id = format!("{page_id:020}");
-                let page_root = ConversationTranscriptPageIndex::build(
-                    1,
+            archive_limit,
+        )?;
+        if !conversations.contains(&conversation_key) {
+            conversations.push(conversation_key.clone());
+        }
+        let mut ledger_chats = std::collections::BTreeSet::new();
+        ledger_chats.insert(chat_id.to_string());
+        for key in conversations {
+            let Some(source_chat) =
+                super::transcript_materialization::materialize_transcript_window(
+                    context,
+                    &key,
+                    mounted_subject_id,
+                )?
+            else {
+                continue;
+            };
+            if ledger_chats.insert(source_chat.clone()) {
+                let address = ArchiveRecallAddress::key(
                     memory_space_id,
                     mounted_subject_id,
-                    channel_id,
-                    &conversation_id,
-                    &page_id,
-                    std::iter::empty(),
-                )?
-                .physical_key;
-                let page = context
-                    .materialize_typed_index::<ConversationTranscriptPageIndex>(&page_root)?
-                    .ok_or_else(|| {
-                        Error::config(
-                            "production_recall_materialize",
-                            "conversation head page is missing",
-                        )
-                    })?;
-                validate_recall_index_entry_namespaces(&page, &["conversation_transcript"], &[])?;
-                for entry in &page.entries {
-                    let record = context
-                        .cached_json::<TranscriptTurnRecord>(&entry.namespace, &entry.key)?
-                        .ok_or_else(|| {
-                            Error::config(
-                                "production_recall_materialize",
-                                "conversation transcript owner is missing",
-                            )
-                        })?;
-                    if record.key != conversation_key
-                        || record.subject != mounted_subject_id
-                        || crate::store_internal::transcript_turn_storage_key(
-                            &record.key,
-                            mounted_subject_id,
-                            &record.turn_id,
-                        ) != entry.key
-                    {
-                        return Err(Error::config(
-                            "production_recall_materialize",
-                            "conversation transcript owner scope or address drift",
-                        ));
-                    }
-                    let aux_root = ConversationTranscriptAuxManifest::build(
-                        1,
-                        memory_space_id,
-                        mounted_subject_id,
-                        channel_id,
-                        &conversation_id,
-                        &record.turn_id,
-                        std::iter::empty(),
-                    )?
-                    .physical_key;
-                    let Some(aux) = context
-                        .materialize_typed_index::<ConversationTranscriptAuxManifest>(&aux_root)?
-                    else {
-                        continue;
-                    };
-                    validate_recall_index_entry_namespaces(
-                        &aux,
-                        &[
-                            "conversation_transcript_attr",
-                            "conversation_transcript_derived_ref",
-                        ],
-                        &[],
-                    )?;
-                    for entry in &aux.entries {
-                        match entry.namespace.as_str() {
-                            "conversation_transcript_attr" => {
-                                let attr = context
-                                    .cached_json::<TranscriptAttrEnvelope>(
-                                        &entry.namespace,
-                                        &entry.key,
-                                    )?
-                                    .ok_or_else(|| {
-                                        Error::config(
-                                            "production_recall_materialize",
-                                            "conversation transcript attr owner is missing",
-                                        )
-                                    })?;
-                                if attr.target.key != conversation_key
-                                    || attr.target.turn_id != record.turn_id
-                                    || attr.validate_for_record(&record).is_err()
-                                {
-                                    return Err(Error::config(
-                                        "production_recall_materialize",
-                                        "conversation transcript attr scope drift",
-                                    ));
-                                }
-                            }
-                            "conversation_transcript_derived_ref" => {
-                                let derived = context
-                                    .cached_json::<DerivedMemoryRef>(&entry.namespace, &entry.key)?
-                                    .ok_or_else(|| {
-                                        Error::config(
-                                            "production_recall_materialize",
-                                            "conversation derived ref owner is missing",
-                                        )
-                                    })?;
-                                let derived_subject = derived
-                                    .subject_id
-                                    .as_deref()
-                                    .or(derived.source.subject_id.as_deref());
-                                if derived.source.memory_space_id != memory_space_id
-                                    || derived.source.channel_id != channel_id
-                                    || derived.source.conversation_id != conversation_id
-                                    || derived.source.turn_id != record.turn_id
-                                    || derived_subject != Some(mounted_subject_id)
-                                    || derived
-                                        .subject_id
-                                        .as_deref()
-                                        .zip(derived.source.subject_id.as_deref())
-                                        .is_some_and(|(owner, source_owner)| owner != source_owner)
-                                {
-                                    return Err(Error::config(
-                                        "production_recall_materialize",
-                                        "conversation derived ref scope drift",
-                                    ));
-                                }
-                            }
-                            _ => unreachable!("namespace admission checked above"),
-                        }
-                    }
-                }
+                    Json,
+                    "turn_ledger",
+                    &source_chat,
+                )?;
+                context.materialize_typed_index::<ArchiveRecallAddress>(&address)?;
             }
         }
 

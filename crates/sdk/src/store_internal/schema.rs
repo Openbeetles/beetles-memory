@@ -75,10 +75,10 @@ use crate::store_internal::perception::{
 };
 
 use crate::store_internal::recall_index::{
-    decode_typed_recall_index, ActiveTaskRunByChatIndex, ArchiveRecallManifest,
+    decode_typed_recall_index, ActiveTaskRunByChatIndex, ArchiveRecallAddress,
     ContinuityCapsuleScopeIndex, ConversationRecallManifest, ConversationTranscriptAuxManifest,
     ConversationTranscriptPageIndex, TaskLearningByChatIndex, TypedRecallIndex,
-    ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE, ARCHIVE_RECALL_MANIFEST_NAMESPACE,
+    ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE, ARCHIVE_RECALL_ADDRESS_NAMESPACE,
     CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE, CONVERSATION_RECALL_MANIFEST_NAMESPACE,
     CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE, CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE,
     TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,
@@ -287,6 +287,7 @@ const LEGACY_AGENT_TOOL_EXPERIENCE_KEY_PREFIX: &str = "agent_tool_experience__";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StoreJsonDecoderKind {
+    ConversationCompaction,
     OpaqueExisting,
     SubjectSoulOwnedDocument,
     GenericSkillMeta,
@@ -329,7 +330,7 @@ pub(crate) enum StoreJsonDecoderKind {
     ConversationRecallManifest,
     ConversationTranscriptPageIndex,
     ConversationTranscriptAuxManifest,
-    ArchiveRecallManifest,
+    ArchiveRecallAddress,
     ContinuityCapsuleScopeIndex,
     ActiveTaskRunByChatIndex,
     TaskLearningByChatIndex,
@@ -426,28 +427,24 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
     subject_soul_json_namespace(bm_core::memory::SUBJECT_INWARD_RECORD_NAMESPACE),
     subject_soul_json_namespace(bm_core::memory::SUBJECT_RELATIONSHIP_OVERLAY_NAMESPACE),
     opaque_json_namespace("conversation_transcript"),
+    typed_json_namespace(
+        super::compaction::CHECKPOINT,
+        StoreJsonDecoderKind::ConversationCompaction,
+    ),
+    typed_json_namespace(
+        super::compaction::GOVERNANCE,
+        StoreJsonDecoderKind::ConversationCompaction,
+    ),
     opaque_json_namespace("conversation_transcript_alias"),
     opaque_json_namespace("conversation_transcript_attr"),
     opaque_json_namespace("conversation_transcript_derived_ref"),
     opaque_json_namespace(
-        crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_PAGE_NAMESPACE,
+        crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
     ),
     opaque_json_namespace(
-        crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_ROOT_NAMESPACE,
+        crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_STATE_NAMESPACE,
     ),
-    opaque_json_namespace(
-        crate::store_internal::transcript_query::TRANSCRIPT_TIME_POSTING_NAMESPACE,
-    ),
-    opaque_json_namespace(crate::store_internal::transcript_query::TRANSCRIPT_TIME_ROOT_NAMESPACE),
-    opaque_json_namespace(
-        crate::store_internal::transcript_query::TRANSCRIPT_SEARCH_POSTING_NAMESPACE,
-    ),
-    opaque_json_namespace(
-        crate::store_internal::transcript_query::TRANSCRIPT_SEARCH_ROOT_NAMESPACE,
-    ),
-    opaque_json_namespace(
-        crate::store_internal::transcript_query::TRANSCRIPT_SEARCH_MESSAGE_MANIFEST_NAMESPACE,
-    ),
+    opaque_json_namespace(crate::store_internal::message_index::NAMESPACE),
     opaque_json_namespace(
         crate::store_internal::transcript_query::TRANSCRIPT_QUERY_KEYRING_NAMESPACE,
     ),
@@ -618,8 +615,8 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
         StoreJsonDecoderKind::ConversationTranscriptAuxManifest,
     ),
     typed_json_namespace(
-        ARCHIVE_RECALL_MANIFEST_NAMESPACE,
-        StoreJsonDecoderKind::ArchiveRecallManifest,
+        ARCHIVE_RECALL_ADDRESS_NAMESPACE,
+        StoreJsonDecoderKind::ArchiveRecallAddress,
     ),
     typed_json_namespace(
         CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
@@ -996,7 +993,10 @@ impl RelationshipSourceDurableOperationResultV1 {
 
 pub(crate) fn store_memory_space_archive_json_namespaces() -> impl Iterator<Item = &'static str> {
     store_json_namespaces().filter(|namespace| {
-        *namespace != super::procedural_selection::NAMESPACE
+        !matches!(
+            *namespace,
+            super::compaction::CHECKPOINT | super::compaction::GOVERNANCE
+        ) && *namespace != super::procedural_selection::NAMESPACE
             && *namespace != PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE
             && *namespace != PERCEPTION_SOURCE_FENCE_NAMESPACE
             && *namespace != PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE
@@ -1015,7 +1015,11 @@ pub(crate) fn is_runtime_skill_protected_json_namespace(namespace: &str) -> bool
     )
 }
 
-#[cfg(any(test, feature = "nonproduction-replay-harness"))]
+#[cfg(any(
+    test,
+    feature = "nonproduction-replay-harness",
+    feature = "sqlite-store"
+))]
 pub(crate) fn store_blob_namespaces() -> impl ExactSizeIterator<Item = &'static str> {
     STORE_BLOB_NAMESPACE_REGISTRY
         .iter()
@@ -1086,6 +1090,9 @@ fn validate_store_json_value(
 ) -> Result<()> {
     let invalid = |detail: String| Error::config(stage, format!("{key}: {detail}"));
     match decoder {
+        StoreJsonDecoderKind::ConversationCompaction => {
+            super::compaction::validate_document(namespace, key, value)
+        }
         StoreJsonDecoderKind::OpaqueExisting => Ok(()),
         StoreJsonDecoderKind::SubjectWorkingContinuity => {
             let doc = decode_json::<bm_core::memory::SubjectWorkingContinuityV1>(value, invalid)?;
@@ -1327,8 +1334,8 @@ fn validate_store_json_value(
         StoreJsonDecoderKind::ConversationTranscriptAuxManifest => {
             decode_recall::<ConversationTranscriptAuxManifest>(key, value, invalid)
         }
-        StoreJsonDecoderKind::ArchiveRecallManifest => {
-            decode_recall::<ArchiveRecallManifest>(key, value, invalid)
+        StoreJsonDecoderKind::ArchiveRecallAddress => {
+            decode_recall::<ArchiveRecallAddress>(key, value, invalid)
         }
         StoreJsonDecoderKind::ContinuityCapsuleScopeIndex => {
             decode_recall::<ContinuityCapsuleScopeIndex>(key, value, invalid)

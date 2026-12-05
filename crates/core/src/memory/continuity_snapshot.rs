@@ -17,9 +17,8 @@ use super::{
     RelationshipConstitutionStore, RelationshipPortfolio, RelationshipPortfolioSelectorInput,
     RelationshipPortfolioStore, RelationshipSelectionTarget, RelationshipSelectorInput,
     RelationshipTopology, RelationshipTopologyStore, SelfAuthoredCore, SelfAuthoredCoreStore,
-    SelfContinuity, SelfContinuityStore, SelfModel, SelfModelStore, SessionStore,
-    SessionSummaryStore, SharedFactWriteGovernanceContext, SharedMemoryWriteOutcome,
-    SharedMemoryWriteSource,
+    SelfContinuity, SelfContinuityStore, SelfModel, SelfModelStore, SessionSummaryStore,
+    SharedFactWriteGovernanceContext, SharedMemoryWriteOutcome, SharedMemoryWriteSource,
 };
 
 const CONTINUITY_SNAPSHOT_VERSION: u32 = 6;
@@ -935,7 +934,6 @@ fn snapshot_content_fingerprint(
 
 pub fn select_active_continuity_snapshot_chat_ids(
     requested_subject_id: &str,
-    _session_store: &dyn SessionStore,
     self_continuity_store: &dyn SelfContinuityStore,
     relationship_portfolio_store: &dyn RelationshipPortfolioStore,
     relationship_topology_store: &dyn RelationshipTopologyStore,

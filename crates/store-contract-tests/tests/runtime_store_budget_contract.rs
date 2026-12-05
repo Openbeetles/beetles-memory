@@ -6,9 +6,9 @@ use bm_core::platform::Platform as _;
 #[cfg(feature = "sqlite-store")]
 use bm_sdk::nonproduction_replay_harness::SqliteStoreEngine;
 use bm_sdk::nonproduction_replay_harness::{
-    EmbeddedStoreEngine, FileStoreEngine, InMemoryStoreEngine, MemoryStoreEvent,
-    MemoryStoreEventKind, StoreBackendConfig, StoreBackendKind, StoreCapacityBudget, StoreEngine,
-    StoreEngineMutation, StoreEventLog, StoreEventScope, StoreScopedProjectionReplaceRequest,
+    EmbeddedStoreEngine, InMemoryStoreEngine, MemoryStoreEvent, MemoryStoreEventKind,
+    StoreBackendConfig, StoreBackendKind, StoreCapacityBudget, StoreEngine, StoreEngineMutation,
+    StoreEventLog, StoreEventScope, StoreScopedProjectionReplaceRequest,
     StoreScopedProjectionScope, StoreSnapshot, StoreSnapshotBlob, StoreSnapshotJsonDoc,
     StoreTransactionRequest, LONG_TERM_HEAD_MANIFEST_NAMESPACE,
     LONG_TERM_VERSION_MATERIAL_NAMESPACE, LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
@@ -231,14 +231,8 @@ fn typed_restore_post_image_budgets_are_atomic_across_all_backends() {
             .expect("system time")
             .as_nanos()
     ));
+    #[cfg(feature = "sqlite-store")]
     let profile = support::native_persistent_profile();
-    assert_typed_restore_budget_matrix("file", |case| {
-        let config = StoreBackendConfig::file(root.join(format!("file-{case}")), profile)
-            .expect("file restore config");
-        let (engine, _, _) = FileStoreEngine::open_with_capacity(&config, capacity)
-            .expect("open file restore engine");
-        Box::new(engine)
-    });
     #[cfg(feature = "sqlite-store")]
     assert_typed_restore_budget_matrix("sqlite", |case| {
         let config = StoreBackendConfig::sqlite(root.join(format!("sqlite-{case}.db")), profile)
@@ -299,7 +293,7 @@ fn assert_stale_blob_cas_changes_nothing(backend: &str, engine: &dyn StoreEngine
 }
 
 #[test]
-fn stale_blob_cas_is_atomic_across_in_memory_file_and_sqlite_backends() {
+fn stale_blob_cas_is_atomic_across_supported_backends() {
     let capacity = StoreCapacityBudget::full();
     assert_stale_blob_cas_changes_nothing("in_memory", &InMemoryStoreEngine::new(capacity));
     assert_stale_blob_cas_changes_nothing("embedded", &EmbeddedStoreEngine::new(capacity));
@@ -312,12 +306,8 @@ fn stale_blob_cas_is_atomic_across_in_memory_file_and_sqlite_backends() {
             .expect("system time")
             .as_nanos()
     ));
+    #[cfg(feature = "sqlite-store")]
     let profile = support::native_persistent_profile();
-    let file_config =
-        StoreBackendConfig::file(root.join("file"), profile).expect("file blob CAS config");
-    let (file, _, _) = FileStoreEngine::open_with_capacity(&file_config, capacity)
-        .expect("open file blob CAS store");
-    assert_stale_blob_cas_changes_nothing("file", &file);
     #[cfg(feature = "sqlite-store")]
     {
         let sqlite_config = StoreBackendConfig::sqlite(root.join("sqlite.db"), profile)
@@ -347,8 +337,9 @@ fn in_memory_store_consumes_compiled_blob_budget() {
     assert_eq!(err.stage(), "store_budget_exceeded");
 }
 
+#[cfg(feature = "sqlite-store")]
 #[test]
-fn file_store_consumes_compiled_snapshot_budget() {
+fn sqlite_store_consumes_compiled_snapshot_budget() {
     let root = std::env::temp_dir().join(format!(
         "bm-store-budget-{}",
         std::time::SystemTime::now()
@@ -358,7 +349,7 @@ fn file_store_consumes_compiled_snapshot_budget() {
     ));
     let mut budget = tiny_store_budget();
     budget.snapshot_max_bytes = 1024;
-    let config = StoreBackendConfig::file(
+    let config = StoreBackendConfig::sqlite(
         &root,
         ProfileId::native_dev_full().expect("native dev-full profile"),
     )
@@ -368,14 +359,59 @@ fn file_store_consumes_compiled_snapshot_budget() {
     let platform = support::open_store(config).expect("store");
     let err = platform
         .export_store_snapshot()
-        .expect_err("snapshot budget must apply to file backend");
+        .expect_err("snapshot budget must apply to SQLite");
     assert_eq!(err.stage(), "store_budget_exceeded");
+    drop(platform);
+    std::fs::remove_file(root).unwrap();
+}
+
+struct SimulatedFirmwareHeap;
+
+impl bm_core::resource::RuntimeResourceProbe for SimulatedFirmwareHeap {
+    fn probe(
+        &self,
+        now_secs: u64,
+    ) -> bm_sdk::Result<bm_core::resource::RuntimeResourceObservation> {
+        Ok(bm_core::resource::RuntimeResourceObservation {
+            observed_at_unix_secs: now_secs,
+            ttl_ms: 120_000,
+            stale: false,
+            pressure: bm_sdk::PressureLevel::Normal,
+            available_parallelism: Some(1),
+            memory_total_bytes: None,
+            memory_available_bytes: None,
+            internal_heap_free_bytes: Some(512 * 1024),
+            internal_heap_minimum_free_bytes: Some(384 * 1024),
+            internal_heap_largest_block_bytes: Some(256 * 1024),
+            psram_total_bytes: None,
+            psram_free_bytes: None,
+            psram_largest_block_bytes: None,
+            storage_total_bytes: None,
+            storage_available_bytes: None,
+            unavailable_reason: None,
+            unavailable_detail: None,
+        })
+    }
+}
+
+fn simulated_esp_store(
+    config: StoreBackendConfig,
+) -> bm_sdk::nonproduction_replay_harness::StorePlatform {
+    bm_sdk::nonproduction_replay_harness::StorePlatform::open_with_firmware_resource_probe(
+        config,
+        std::sync::Arc::new(SimulatedFirmwareHeap),
+    )
+    .expect("store with firmware heap observation")
 }
 
 #[test]
 fn store_capacity_comes_from_the_open_runtime_budget_authority() {
     let config = StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk).expect("config");
-    let platform = support::open_store(config).expect("store");
+    let missing = support::open_store(config.clone())
+        .err()
+        .expect("firmware heap sample is required");
+    assert_eq!(missing.stage(), "store_medium_capacity");
+    let platform = simulated_esp_store(config);
     assert!(platform.capacity().snapshot_max_bytes <= 256 * 1024);
     let config = platform.config();
     assert_eq!(config.backend(), StoreBackendKind::InMemory);
@@ -414,7 +450,7 @@ fn in_memory_store_platform_rejects_event_log_overflow_without_persisting_state(
         .expect("config")
         .try_with_nonproduction_store_budget_limit(budget)
         .expect("valid store budget");
-    let platform = support::open_store(config).expect("store");
+    let platform = simulated_esp_store(config);
 
     platform
         .state_fs()
@@ -570,3 +606,7 @@ fn snapshot_import_rejects_oversized_logical_key_before_replacing_state() {
         Some(b"state".to_vec())
     );
 }
+
+#[cfg(feature = "sqlite-store")]
+#[path = "runtime_store_budget_contract/sqlite_watermark.rs"]
+mod sqlite_watermark;

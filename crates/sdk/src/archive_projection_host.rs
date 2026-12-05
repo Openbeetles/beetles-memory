@@ -17,6 +17,52 @@ pub(super) fn store_scoped_projection_scope(
     }
 }
 
+#[derive(Default)]
+pub(super) struct ArchiveEventDisclosure {
+    removed_governed_owners: bool,
+    removed_addresses: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl ArchiveEventDisclosure {
+    pub(super) fn permits(
+        &self,
+        event: &MemoryStoreEvent,
+        policy: MemorySpacePrivateMaterialPolicy,
+    ) -> bool {
+        archive_event_is_disclosed(event, policy, self.removed_governed_owners)
+            && (policy.includes_private()
+                || !self
+                    .removed_addresses
+                    .get(&event.plane)
+                    .is_some_and(|keys| keys.contains(&event.record_key)))
+    }
+}
+
+pub(crate) fn archive_event_is_disclosed(
+    event: &MemoryStoreEvent,
+    policy: MemorySpacePrivateMaterialPolicy,
+    removed_governed_owners: bool,
+) -> bool {
+    !store_internal::event_is_protected_owner(event)
+        && (policy.includes_private()
+            || public_event_address_is_disclosed(
+                &event.plane,
+                &event.record_key,
+                removed_governed_owners,
+            ))
+}
+
+pub(crate) fn public_event_address_is_disclosed(
+    plane: &str,
+    key: &str,
+    removed_governed_owners: bool,
+) -> bool {
+    !is_private_snapshot_namespace(plane)
+        && !is_private_snapshot_key(key)
+        && !(removed_governed_owners
+            && (is_governed_owner_or_derived_namespace(plane) || is_memory_graph_namespace(plane)))
+}
+
 pub(super) fn project_shared_program_snapshot(
     snapshot: &mut StoreSnapshot,
     scope: &store_internal::StoreScopedProjectionScope,
@@ -30,10 +76,10 @@ pub(super) fn project_shared_program_snapshot(
         snapshot
             .json_docs
             .retain(|doc| !snapshot_doc_requires_private_export(doc));
-        snapshot.events.retain(|event| {
-            !is_private_snapshot_namespace(&event.plane)
-                && !is_private_snapshot_key(&event.record_key)
-        });
+        let disclosure = ArchiveEventDisclosure::default();
+        snapshot
+            .events
+            .retain(|event| disclosure.permits(event, private_material_policy));
     }
     store_internal::validate_scoped_projection_governed_closure(snapshot, scope)?;
     snapshot.schema_manifest.projection_scope =
@@ -118,14 +164,14 @@ pub(super) fn governed_scope_archive_root_from_snapshot(
     GovernedScopeArchiveRootV2::build(scope, private_material_policy, entries)
 }
 
-pub(super) fn project_memory_space_snapshot(
+pub(super) fn project_subject_archive(
     snapshot: &mut StoreSnapshot,
     scope: &MemorySpaceScope,
     include_private: bool,
     include_visual_media: bool,
     capacity: StoreCapacityBudget,
     max_retained_long_term_revisions_per_owner: usize,
-) -> Result<usize> {
+) -> Result<(usize, ArchiveEventDisclosure)> {
     let privacy_redactions = (!include_private).then(|| count_private_snapshot_entries(snapshot));
 
     validate_memory_space_projection_ownership(snapshot, scope, capacity)?;
@@ -146,14 +192,16 @@ pub(super) fn project_memory_space_snapshot(
         snapshot.blobs.clear();
     }
 
-    if !include_private {
+    let removed_owners = if !include_private {
         redact_private_snapshot_entries(
             snapshot,
             scope,
             capacity.kv_max_entries,
             max_retained_long_term_revisions_per_owner,
-        )?;
-    }
+        )?
+    } else {
+        ArchiveEventDisclosure::default()
+    };
     // Historical episode authorization travels with an archive. A live source
     // grant belongs to the destination Store and must never travel with it.
     snapshot.json_docs.retain(|document| {
@@ -174,30 +222,66 @@ pub(super) fn project_memory_space_snapshot(
             },
             includes_private: include_private,
         };
-    Ok(privacy_redactions
-        .unwrap_or(0)
-        .saturating_add(procedural_redactions))
+    Ok((
+        privacy_redactions
+            .unwrap_or(0)
+            .saturating_add(procedural_redactions),
+        removed_owners,
+    ))
+}
+
+#[cfg(test)]
+pub(super) fn project_memory_space_snapshot(
+    snapshot: &mut StoreSnapshot,
+    scope: &MemorySpaceScope,
+    include_private: bool,
+    include_visual_media: bool,
+    capacity: StoreCapacityBudget,
+    max_retained_long_term_revisions_per_owner: usize,
+) -> Result<usize> {
+    project_subject_archive(
+        snapshot,
+        scope,
+        include_private,
+        include_visual_media,
+        capacity,
+        max_retained_long_term_revisions_per_owner,
+    )
+    .map(|(count, _)| count)
 }
 
 pub(super) fn validate_public_procedural_archive_boundary(snapshot: &StoreSnapshot) -> Result<()> {
-    for doc in &snapshot.json_docs {
-        if store_internal::json_document_is_protected_owner(&doc.namespace, &doc.value)? {
+    snapshot
+        .json_docs
+        .iter()
+        .try_for_each(validate_public_procedural_archive_doc)
+}
+
+pub(super) fn validate_public_procedural_archive_doc(
+    doc: &store_internal::StoreSnapshotJsonDoc,
+) -> Result<()> {
+    if doc.namespace == "session" {
+        return Err(Error::config(
+            "memory_space_import",
+            "unsupported session shadow in archive",
+        ));
+    }
+    if store_internal::json_document_is_protected_owner(&doc.namespace, &doc.value)? {
+        return Err(Error::config(
+            "memory_space_import",
+            "public archive cannot import protected owner or worker state",
+        ));
+    }
+    if doc.namespace == "conversation_transcript" {
+        let record: bm_core::memory::TranscriptTurnRecord =
+            bm_core::compact_runtime::json::from_value(doc.value.clone()).map_err(|_| {
+                Error::config("memory_space_import", "invalid transcript archive record")
+            })?;
+        if record.learning_evidence.is_some() || !record.tool_observations.is_empty() {
             return Err(Error::config(
                 "memory_space_import",
-                "public archive cannot import protected owner or worker state",
+                "public archive cannot restore raw procedural evidence",
             ));
-        }
-        if doc.namespace == "conversation_transcript" {
-            let record: bm_core::memory::TranscriptTurnRecord =
-                bm_core::compact_runtime::json::from_value(doc.value.clone()).map_err(|_| {
-                    Error::config("memory_space_import", "invalid transcript archive record")
-                })?;
-            if record.learning_evidence.is_some() || !record.tool_observations.is_empty() {
-                return Err(Error::config(
-                    "memory_space_import",
-                    "public archive cannot restore raw procedural evidence",
-                ));
-            }
         }
     }
     Ok(())
@@ -214,6 +298,16 @@ pub(super) fn public_procedural_transcript_projection(
 
 pub(super) fn redact_procedural_archive_evidence(snapshot: &mut StoreSnapshot) -> Result<usize> {
     let before = snapshot.json_docs.len();
+    if snapshot
+        .json_docs
+        .iter()
+        .any(|doc| doc.namespace == "session")
+    {
+        return Err(Error::config(
+            "memory_space_export",
+            "unexpected session shadow in transcript store",
+        ));
+    }
     let docs = std::mem::take(&mut snapshot.json_docs);
     for doc in docs {
         if !store_internal::json_document_is_protected_owner(&doc.namespace, &doc.value)? {
@@ -476,14 +570,9 @@ pub(super) fn redact_private_snapshot_entries(
     scope: &MemorySpaceScope,
     max_scope_entries: usize,
     max_retained_long_term_revisions_per_owner: usize,
-) -> Result<usize> {
-    let before_entries = snapshot
-        .json_docs
-        .len()
-        .saturating_add(snapshot.blobs.len())
-        .saturating_add(snapshot.events.len());
+) -> Result<ArchiveEventDisclosure> {
     let governed_owners_before = governed_snapshot_owner_refs(snapshot)?;
-    rebuild_projected_long_term_private_closure(
+    let removed_addresses = rebuild_projected_long_term_private_closure(
         snapshot,
         scope,
         max_scope_entries,
@@ -503,28 +592,22 @@ pub(super) fn redact_private_snapshot_entries(
     snapshot
         .blobs
         .retain(|blob| !is_private_snapshot_namespace(&blob.namespace));
-    snapshot.events.retain(|event| {
-        !is_private_snapshot_namespace(&event.plane)
-            && !is_private_snapshot_key(event.record_key.as_str())
-    });
     let governed_owners_after = governed_snapshot_owner_refs(snapshot)?;
     let governed_owner_removed = governed_owners_before != governed_owners_after;
     rebuild_projected_evidence_source_claim_closure(snapshot, scope, max_scope_entries)?;
     rebuild_projected_facet_closure(snapshot, scope, &governed_owners_after)?;
     if governed_owner_removed {
         rebuild_projected_graph_closure(snapshot, scope, &governed_owners_after)?;
-        snapshot.events.retain(|event| {
-            !is_governed_owner_or_derived_namespace(&event.plane)
-                && !is_memory_graph_namespace(&event.plane)
-        });
     }
+    let disclosure = ArchiveEventDisclosure {
+        removed_governed_owners: governed_owner_removed,
+        removed_addresses,
+    };
+    snapshot.events.retain(|event| {
+        disclosure.permits(event, MemorySpacePrivateMaterialPolicy::ExcludePrivate)
+    });
     rebuild_disclosed_recall_manifest_closure(snapshot)?;
-    let after_entries = snapshot
-        .json_docs
-        .len()
-        .saturating_add(snapshot.blobs.len())
-        .saturating_add(snapshot.events.len());
-    Ok(before_entries.saturating_sub(after_entries))
+    Ok(disclosure)
 }
 
 pub(super) fn rebuild_projected_long_term_private_closure(
@@ -532,7 +615,7 @@ pub(super) fn rebuild_projected_long_term_private_closure(
     scope: &MemorySpaceScope,
     max_scope_entries: usize,
     max_retained_revisions_per_owner: usize,
-) -> Result<()> {
+) -> Result<BTreeMap<String, BTreeSet<String>>> {
     use bm_core::memory::{
         ControlEffectRef, LongTermMemoryControlAuditEvent, LongTermMemoryControlRevision,
         LongTermMemoryHeadManifest, LongTermMemoryTombstone, LongTermMemoryVersionMaterial,
@@ -565,7 +648,7 @@ pub(super) fn rebuild_projected_long_term_private_closure(
         .map(|material| material.owner_ref.clone())
         .collect_btree_set();
     if excluded_owners.is_empty() {
-        return Ok(());
+        return Ok(BTreeMap::new());
     }
 
     let control_revisions = snapshot
@@ -633,7 +716,7 @@ pub(super) fn rebuild_projected_long_term_private_closure(
         ));
     }
 
-    let mut removed_addresses = BTreeSet::new();
+    let mut removed_addresses = BTreeMap::<String, BTreeSet<String>>::new();
     for doc in &snapshot.json_docs {
         let remove =
             match doc.namespace.as_str() {
@@ -693,14 +776,16 @@ pub(super) fn rebuild_projected_long_term_private_closure(
                 _ => false,
             };
         if remove {
-            removed_addresses.insert((doc.namespace.clone(), doc.key.clone()));
+            removed_addresses
+                .entry(doc.namespace.clone())
+                .or_default()
+                .insert(doc.key.clone());
         }
     }
-    snapshot
-        .json_docs
-        .retain(|doc| !removed_addresses.contains(&(doc.namespace.clone(), doc.key.clone())));
-    snapshot.events.retain(|event| {
-        !removed_addresses.contains(&(event.plane.clone(), event.record_key.clone()))
+    snapshot.json_docs.retain(|doc| {
+        !removed_addresses
+            .get(&doc.namespace)
+            .is_some_and(|keys| keys.contains(&doc.key))
     });
 
     let heads = snapshot
@@ -845,7 +930,121 @@ pub(super) fn rebuild_projected_long_term_private_closure(
             manifest,
         )?;
     }
-    Ok(())
+    Ok(removed_addresses)
+}
+
+pub(super) fn disclosed_recall_manifest_document(
+    doc: &StoreSnapshotJsonDoc,
+    mut disclosed_entries: impl FnMut(
+        &[store_internal::recall_index::RecallIndexAddress],
+    )
+        -> Result<Vec<store_internal::recall_index::RecallIndexAddress>>,
+) -> Result<Option<serde_json::Value>> {
+    use store_internal::recall_index::{
+        decode_typed_recall_index, ActiveTaskRunByChatIndex, ArchiveRecallAddress,
+        ContinuityCapsuleScopeIndex, ConversationRecallManifest, ConversationTranscriptAuxManifest,
+        ConversationTranscriptPageIndex, TaskLearningByChatIndex,
+        ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE, ARCHIVE_RECALL_ADDRESS_NAMESPACE,
+        CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE, CONVERSATION_RECALL_MANIFEST_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE, CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE,
+        TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,
+    };
+    let value = match doc.namespace.as_str() {
+        CONVERSATION_RECALL_MANIFEST_NAMESPACE => {
+            let manifest = decode_typed_recall_index::<ConversationRecallManifest>(
+                &doc.key,
+                doc.value.clone(),
+            )?;
+            bm_core::compact_runtime::json::to_value(ConversationRecallManifest::build(
+                manifest.revision,
+                &manifest.memory_space_id,
+                &manifest.mounted_subject_id,
+                &manifest.channel_id,
+                &manifest.conversation_id,
+                manifest.turn_count,
+                manifest.last_sequence,
+            )?)
+        }
+        CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE => {
+            let manifest = decode_typed_recall_index::<ConversationTranscriptPageIndex>(
+                &doc.key,
+                doc.value.clone(),
+            )?;
+            bm_core::compact_runtime::json::to_value(ConversationTranscriptPageIndex::build(
+                manifest.revision,
+                &manifest.memory_space_id,
+                &manifest.mounted_subject_id,
+                &manifest.channel_id,
+                &manifest.conversation_id,
+                &manifest.page_id,
+                disclosed_entries(&manifest.entries)?,
+            )?)
+        }
+        CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE => {
+            let manifest = decode_typed_recall_index::<ConversationTranscriptAuxManifest>(
+                &doc.key,
+                doc.value.clone(),
+            )?;
+            bm_core::compact_runtime::json::to_value(ConversationTranscriptAuxManifest::build(
+                manifest.revision,
+                &manifest.memory_space_id,
+                &manifest.mounted_subject_id,
+                &manifest.channel_id,
+                &manifest.conversation_id,
+                &manifest.turn_id,
+                disclosed_entries(&manifest.entries)?,
+            )?)
+        }
+        ARCHIVE_RECALL_ADDRESS_NAMESPACE => {
+            let manifest =
+                decode_typed_recall_index::<ArchiveRecallAddress>(&doc.key, doc.value.clone())?;
+            let visible = disclosed_entries(&manifest.entries)?;
+            if visible.is_empty() {
+                return Ok(None);
+            }
+            bm_core::compact_runtime::json::to_value(
+                manifest.with_entries(manifest.revision, visible)?,
+            )
+        }
+        CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE => {
+            let manifest = decode_typed_recall_index::<ContinuityCapsuleScopeIndex>(
+                &doc.key,
+                doc.value.clone(),
+            )?;
+            bm_core::compact_runtime::json::to_value(ContinuityCapsuleScopeIndex::build(
+                manifest.revision,
+                &manifest.memory_space_id,
+                &manifest.scope_kind,
+                &manifest.scope_id,
+                disclosed_entries(&manifest.entries)?,
+            )?)
+        }
+        ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE => {
+            let manifest =
+                decode_typed_recall_index::<ActiveTaskRunByChatIndex>(&doc.key, doc.value.clone())?;
+            bm_core::compact_runtime::json::to_value(ActiveTaskRunByChatIndex::build(
+                manifest.revision,
+                &manifest.memory_space_id,
+                &manifest.channel_id,
+                &manifest.chat_id,
+                disclosed_entries(&manifest.entries)?,
+            )?)
+        }
+        TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE => {
+            let manifest =
+                decode_typed_recall_index::<TaskLearningByChatIndex>(&doc.key, doc.value.clone())?;
+            bm_core::compact_runtime::json::to_value(TaskLearningByChatIndex::build(
+                manifest.revision,
+                &manifest.memory_space_id,
+                &manifest.channel_id,
+                &manifest.chat_id,
+                disclosed_entries(&manifest.entries)?,
+            )?)
+        }
+        _ => return Ok(None),
+    }
+    .map_err(|error| Error::config("memory_space_export", error.to_string()))?;
+    Ok(Some(value))
 }
 
 pub(super) fn rebuild_disclosed_recall_manifest_closure(
@@ -853,13 +1052,7 @@ pub(super) fn rebuild_disclosed_recall_manifest_closure(
 ) -> Result<()> {
     use sha2::{Digest, Sha256};
     use store_internal::recall_index::{
-        decode_typed_recall_index, ActiveTaskRunByChatIndex, ArchiveRecallManifest,
-        ContinuityCapsuleScopeIndex, ConversationRecallManifest, ConversationTranscriptAuxManifest,
-        ConversationTranscriptPageIndex, RecallIndexAddress, RecallIndexAddressKind,
-        TaskLearningByChatIndex, ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE,
-        ARCHIVE_RECALL_MANIFEST_NAMESPACE, CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
-        CONVERSATION_RECALL_MANIFEST_NAMESPACE, CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE,
-        CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE, TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,
+        RecallIndexAddress, RecallIndexAddressKind, ARCHIVE_RECALL_ADDRESS_NAMESPACE,
     };
     use store_internal::schema::{RecallOwnerScopeBinding, RECALL_OWNER_SCOPE_BINDING_NAMESPACE};
 
@@ -912,111 +1105,21 @@ pub(super) fn rebuild_disclosed_recall_manifest_closure(
         Ok(rebuilt)
     };
 
+    let mut undisclosed_archive_owners = BTreeSet::new();
     for doc in &mut snapshot.json_docs {
-        doc.value = match doc.namespace.as_str() {
-            CONVERSATION_RECALL_MANIFEST_NAMESPACE => {
-                let manifest = decode_typed_recall_index::<ConversationRecallManifest>(
-                    &doc.key,
-                    doc.value.clone(),
-                )?;
-                bm_core::compact_runtime::json::to_value(ConversationRecallManifest::build(
-                    manifest.revision,
-                    &manifest.memory_space_id,
-                    &manifest.mounted_subject_id,
-                    &manifest.channel_id,
-                    &manifest.conversation_id,
-                    manifest.turn_count,
-                    manifest.last_sequence,
-                )?)
-            }
-            CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE => {
-                let manifest = decode_typed_recall_index::<ConversationTranscriptPageIndex>(
-                    &doc.key,
-                    doc.value.clone(),
-                )?;
-                bm_core::compact_runtime::json::to_value(ConversationTranscriptPageIndex::build(
-                    manifest.revision,
-                    &manifest.memory_space_id,
-                    &manifest.mounted_subject_id,
-                    &manifest.channel_id,
-                    &manifest.conversation_id,
-                    &manifest.page_id,
-                    disclosed_entries(&manifest.entries)?,
-                )?)
-            }
-            CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE => {
-                let manifest = decode_typed_recall_index::<ConversationTranscriptAuxManifest>(
-                    &doc.key,
-                    doc.value.clone(),
-                )?;
-                bm_core::compact_runtime::json::to_value(ConversationTranscriptAuxManifest::build(
-                    manifest.revision,
-                    &manifest.memory_space_id,
-                    &manifest.mounted_subject_id,
-                    &manifest.channel_id,
-                    &manifest.conversation_id,
-                    &manifest.turn_id,
-                    disclosed_entries(&manifest.entries)?,
-                )?)
-            }
-            ARCHIVE_RECALL_MANIFEST_NAMESPACE => {
-                let manifest = decode_typed_recall_index::<ArchiveRecallManifest>(
-                    &doc.key,
-                    doc.value.clone(),
-                )?;
-                bm_core::compact_runtime::json::to_value(ArchiveRecallManifest::build(
-                    manifest.revision,
-                    &manifest.memory_space_id,
-                    &manifest.mounted_subject_id,
-                    disclosed_entries(&manifest.entries)?,
-                )?)
-            }
-            CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE => {
-                let manifest = decode_typed_recall_index::<ContinuityCapsuleScopeIndex>(
-                    &doc.key,
-                    doc.value.clone(),
-                )?;
-                bm_core::compact_runtime::json::to_value(ContinuityCapsuleScopeIndex::build(
-                    manifest.revision,
-                    &manifest.memory_space_id,
-                    &manifest.scope_kind,
-                    &manifest.scope_id,
-                    disclosed_entries(&manifest.entries)?,
-                )?)
-            }
-            ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE => {
-                let manifest = decode_typed_recall_index::<ActiveTaskRunByChatIndex>(
-                    &doc.key,
-                    doc.value.clone(),
-                )?;
-                bm_core::compact_runtime::json::to_value(ActiveTaskRunByChatIndex::build(
-                    manifest.revision,
-                    &manifest.memory_space_id,
-                    &manifest.channel_id,
-                    &manifest.chat_id,
-                    disclosed_entries(&manifest.entries)?,
-                )?)
-            }
-            TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE => {
-                let manifest = decode_typed_recall_index::<TaskLearningByChatIndex>(
-                    &doc.key,
-                    doc.value.clone(),
-                )?;
-                bm_core::compact_runtime::json::to_value(TaskLearningByChatIndex::build(
-                    manifest.revision,
-                    &manifest.memory_space_id,
-                    &manifest.channel_id,
-                    &manifest.chat_id,
-                    disclosed_entries(&manifest.entries)?,
-                )?)
-            }
-            _ => continue,
+        if let Some(value) = disclosed_recall_manifest_document(doc, &disclosed_entries)? {
+            doc.value = value;
+        } else if doc.namespace == ARCHIVE_RECALL_ADDRESS_NAMESPACE {
+            undisclosed_archive_owners.insert(doc.key.clone());
         }
-        .map_err(|error| Error::config("memory_space_export", error.to_string()))?;
     }
     // Manifest entries and their exact scope bindings certify the same disclosed
     // bytes. Rebuilding only the entries would leave the original raw digest in
     // the binding and correctly fail immutable read/import closure validation.
+    snapshot.json_docs.retain(|doc| {
+        doc.namespace != ARCHIVE_RECALL_ADDRESS_NAMESPACE
+            || !undisclosed_archive_owners.contains(&doc.key)
+    });
     let mut removed_bindings = BTreeSet::new();
     for doc in &mut snapshot.json_docs {
         if doc.namespace != RECALL_OWNER_SCOPE_BINDING_NAMESPACE {
@@ -1286,287 +1389,5 @@ pub(super) fn is_private_snapshot_key(key: &str) -> bool {
 }
 
 #[cfg(test)]
-mod p7_6_memory_space_projection_tests {
-    use super::*;
-
-    #[test]
-    fn public_archive_boundary_rejects_raw_observation_and_preserves_chat_when_disclosed() {
-        use bm_core::memory::{
-            CanonicalTurnDelta, ConversationKey, ConversationScope, MemoryTurnDeliveryStatus,
-            MemoryTurnProtocol, MemoryTurnSource, ToolObservationDigest, TranscriptInputMessage,
-            TranscriptTurnRecord,
-        };
-        let key = ConversationKey::new("space-a", "sdk", "conversation-a").unwrap();
-        let record = TranscriptTurnRecord::from_delta(
-            &key,
-            1,
-            &CanonicalTurnDelta {
-                turn_id: "turn-a".into(),
-                conversation: ConversationScope {
-                    channel: "sdk".into(),
-                    chat_id: "chat-a".into(),
-                    conversation_id: Some("conversation-a".into()),
-                },
-                subject: "agent-a".into(),
-                delivery_status: MemoryTurnDeliveryStatus::UserOnly,
-                source: MemoryTurnSource {
-                    ingress: bm_core::memory::IngressKind::User,
-                    channel: "sdk".into(),
-                    provider: None,
-                    protocol: MemoryTurnProtocol::OllamaChat,
-                    endpoint: None,
-                    model_alias: None,
-                    model_resolved: None,
-                    request_id: None,
-                    client_conversation_hint: None,
-                },
-                actor: None,
-                input_messages: vec![TranscriptInputMessage::user("CHAT_POSITIVE")],
-                assistant_messages: Vec::new(),
-                tool_observations: vec![ToolObservationDigest {
-                    observation_id: "RAW_OBSERVATION_ID".into(),
-                    call_id: "RAW_CALL_ID".into(),
-                    tool_name: "tool-a".into(),
-                    summary: "RAW_TOOL_OUTPUT".into(),
-                    external_content: false,
-                }],
-                external_content_used: false,
-                candidate_ids: Vec::new(),
-            },
-            Vec::new(),
-            100,
-        )
-        .unwrap();
-        let mut snapshot = snapshot_with_docs();
-        snapshot.json_docs = vec![StoreSnapshotJsonDoc {
-            namespace: "conversation_transcript".into(),
-            key: "synthetic-transcript".into(),
-            value: bm_core::compact_runtime::json::to_value(record).unwrap(),
-        }];
-        assert!(validate_public_procedural_archive_boundary(&snapshot).is_err());
-        assert_eq!(
-            redact_procedural_archive_evidence(&mut snapshot).unwrap(),
-            1
-        );
-        validate_public_procedural_archive_boundary(&snapshot).unwrap();
-        let encoded = bm_core::compact_runtime::json::to_string(&snapshot.json_docs).unwrap();
-        assert!(encoded.contains("CHAT_POSITIVE"));
-        assert!(!encoded.contains("RAW_TOOL_OUTPUT"));
-        assert!(!encoded.contains("RAW_OBSERVATION_ID"));
-    }
-
-    #[test]
-    fn public_archive_boundary_rejects_worker_state_even_without_raw_transcript() {
-        let mut snapshot = snapshot_with_docs();
-        snapshot.json_docs = vec![StoreSnapshotJsonDoc {
-            namespace: store_internal::schema::PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE.into(),
-            key: "protected-worker-state".into(),
-            value: serde_json::json!({}),
-        }];
-        assert!(validate_public_procedural_archive_boundary(&snapshot).is_err());
-    }
-
-    fn scope(space: &str, subject: &str) -> MemorySpaceScope {
-        MemorySpaceScope {
-            memory_space_id: space.to_string(),
-            mounted_subject_id: subject.to_string(),
-        }
-    }
-
-    fn projection_capacity() -> StoreCapacityBudget {
-        let mut capacity = StoreCapacityBudget::full();
-        capacity.kv_max_entries = 64;
-        capacity
-    }
-
-    fn snapshot_with_docs() -> StoreSnapshot {
-        StoreSnapshot::new(
-            StoreSchemaManifest::new(
-                StoreBackendKind::InMemory,
-                ProfileId::DesktopMacosEmbeddedSdk,
-                1,
-            ),
-            vec![
-                StoreSnapshotJsonDoc {
-                    namespace: "turn_ledger".to_string(),
-                    key: "space-a-turn".to_string(),
-                    value: serde_json::json!({
-                        "memory_space_id": "space:a",
-                        "subject_id": "subject:a",
-                        "body": "space a"
-                    }),
-                },
-                StoreSnapshotJsonDoc {
-                    namespace: "turn_ledger".to_string(),
-                    key: "space-b-turn".to_string(),
-                    value: serde_json::json!({
-                        "memory_space_id": "space:b",
-                        "subject_id": "subject:b",
-                        "body": "space b"
-                    }),
-                },
-                StoreSnapshotJsonDoc {
-                    namespace: "conversation_transcript".to_string(),
-                    key: "space-a-private-transcript".to_string(),
-                    value: serde_json::json!({
-                        "memory_space_id": "space:a",
-                        "subject_id": "subject:a",
-                        "source_locator": "raw://must-not-leak",
-                        "body": "raw evidence"
-                    }),
-                },
-                StoreSnapshotJsonDoc {
-                    namespace: "session".to_string(),
-                    key: "unowned".to_string(),
-                    value: serde_json::json!({"content": "legacy unowned"}),
-                },
-            ],
-            vec![StoreSnapshotBlob {
-                namespace: "memory".to_string(),
-                key: "unowned-blob".to_string(),
-                value: b"raw".to_vec(),
-            }],
-            Vec::new(),
-        )
-    }
-
-    #[test]
-    fn memory_space_projection_rejects_unowned_records_and_keeps_typed_owned_records() {
-        let mut snapshot = snapshot_with_docs();
-        let source_scope = scope("space:a", "subject:a");
-        assert!(
-            project_memory_space_snapshot(
-                &mut snapshot,
-                &source_scope,
-                false,
-                false,
-                projection_capacity(),
-                8,
-            )
-            .is_err(),
-            "backend projection must fail closed instead of passing a mixed-scope snapshot"
-        );
-        let mut snapshot = snapshot_with_docs();
-        snapshot.json_docs.retain(|doc| doc.key == "space-a-turn");
-        let redactions = project_memory_space_snapshot(
-            &mut snapshot,
-            &source_scope,
-            false,
-            false,
-            projection_capacity(),
-            8,
-        )
-        .unwrap();
-
-        assert_eq!(redactions, 0);
-        assert_eq!(snapshot.json_docs.len(), 1);
-        assert_eq!(snapshot.json_docs[0].key, "space-a-turn");
-        assert!(snapshot.blobs.is_empty());
-        assert_eq!(
-            archive_memory_space_scope(&snapshot),
-            Some(MemorySpaceProjectionScope {
-                scope: MemoryArchiveScope::subject(
-                    source_scope.memory_space_id,
-                    source_scope.mounted_subject_id,
-                )
-                .unwrap(),
-                private_material_policy: MemorySpacePrivateMaterialPolicy::ExcludePrivate,
-            })
-        );
-    }
-
-    #[test]
-    fn memory_space_import_identity_is_exact_and_full_store_snapshots_are_rejected() {
-        let mut projection = snapshot_with_docs();
-        let source_scope = scope("space:a", "subject:a");
-        projection.json_docs.retain(|doc| doc.key == "space-a-turn");
-        project_memory_space_snapshot(
-            &mut projection,
-            &source_scope,
-            false,
-            false,
-            projection_capacity(),
-            8,
-        )
-        .unwrap();
-        let source_archive_scope = MemoryArchiveScope::subject(
-            source_scope.memory_space_id.clone(),
-            source_scope.mounted_subject_id.clone(),
-        )
-        .unwrap();
-        ensure_archive_memory_space_identity(&projection, &source_archive_scope).unwrap();
-        assert!(ensure_archive_memory_space_identity(
-            &projection,
-            &MemoryArchiveScope::subject("space:a", "subject:b").unwrap(),
-        )
-        .is_err());
-
-        let full_store = snapshot_with_docs();
-        assert!(ensure_archive_memory_space_identity(&full_store, &source_archive_scope).is_err());
-    }
-
-    #[cfg(feature = "nonproduction-replay-harness")]
-    #[test]
-    fn memory_space_import_rejects_old_and_unknown_archive_schema_before_write() {
-        let profile = ProfileId::DesktopMacosEmbeddedSdk;
-        let target = StorePlatform::open_in_memory(
-            StoreBackendConfig::in_memory(profile).expect("in-memory target config"),
-        )
-        .expect("open in-memory target");
-        let source_scope = scope("space:a", "subject:a");
-        let mut projection = snapshot_with_docs();
-        projection.json_docs.retain(|doc| doc.key == "space-a-turn");
-        project_memory_space_snapshot(
-            &mut projection,
-            &source_scope,
-            false,
-            false,
-            projection_capacity(),
-            8,
-        )
-        .unwrap();
-        let source_archive_scope = MemoryArchiveScope::subject(
-            source_scope.memory_space_id.clone(),
-            source_scope.mounted_subject_id.clone(),
-        )
-        .unwrap();
-        let valid_root = governed_scope_archive_root_from_snapshot(
-            &projection,
-            source_archive_scope.clone(),
-            MemorySpacePrivateMaterialPolicy::ExcludePrivate,
-        )
-        .unwrap();
-
-        for rejected_schema in [
-            "beetle_memory_store_schema_v3",
-            "unknown_memory_store_schema_v999",
-        ] {
-            let mut rejected_projection = projection.clone();
-            rejected_projection.schema_id = rejected_schema.to_string();
-            rejected_projection.schema_manifest.schema_id = rejected_schema.to_string();
-            let before = target
-                .export_store_snapshot()
-                .expect("snapshot before reject");
-            let error = import_memory_space_from_platform_with_budget(
-                &target,
-                MemorySpaceImportRequest {
-                    scope: source_archive_scope.clone(),
-                    expected_private_material_policy:
-                        MemorySpacePrivateMaterialPolicy::ExcludePrivate,
-                    archive: MemorySpaceArchive::from_snapshot(
-                        valid_root.clone(),
-                        rejected_projection,
-                    ),
-                },
-                None,
-            )
-            .expect_err("old or unknown migration archive schema must fail closed");
-            assert_eq!(error.stage(), "store_snapshot_import");
-            let after = target
-                .export_store_snapshot()
-                .expect("snapshot after reject");
-            assert_eq!(after.state_fingerprint(), before.state_fingerprint());
-            assert_eq!(after.event_fingerprint(), before.event_fingerprint());
-        }
-    }
-}
+#[path = "archive_projection_host/tests.rs"]
+mod p7_6_memory_space_projection_tests;

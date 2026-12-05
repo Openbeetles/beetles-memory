@@ -230,23 +230,17 @@ impl StorePlatform {
     }
 
     #[inline(never)]
-    pub(super) fn procedural_selection_authority(
+    fn stored_procedural_selection_authority(
         &self,
         space: &str,
-    ) -> Result<super::super::procedural_selection::ProceduralSelectionAuthority> {
+    ) -> Result<Option<super::super::procedural_selection::ProceduralSelectionAuthority>> {
         use super::super::procedural_selection::{
             authority_key, ProceduralSelectionAuthority, NAMESPACE,
         };
         let key = authority_key(space);
-        let value = self
-            .engine
-            .get_json_value(NAMESPACE, &key)?
-            .ok_or_else(|| {
-                Error::config(
-                    "procedural_selection_authority",
-                    "authority was not prepared",
-                )
-            })?;
+        let Some(value) = self.engine.get_json_value(NAMESPACE, &key)? else {
+            return Ok(None);
+        };
         let authority: ProceduralSelectionAuthority =
             bm_core::compact_runtime::json::from_value(value).map_err(|_| {
                 Error::config(
@@ -255,7 +249,41 @@ impl StorePlatform {
                 )
             })?;
         authority.validate(&key)?;
-        Ok(authority)
+        Ok(Some(authority))
+    }
+
+    pub(super) fn procedural_selection_authority(
+        &self,
+        space: &str,
+    ) -> Result<super::super::procedural_selection::ProceduralSelectionAuthority> {
+        self.stored_procedural_selection_authority(space)?
+            .ok_or_else(|| {
+                Error::config(
+                    "procedural_selection_authority",
+                    "authority was not prepared",
+                )
+            })
+    }
+
+    pub(crate) fn selection_signer_for_mount(
+        &self,
+        space: &str,
+        now: u64,
+        budget: &RuntimeBudgetReport,
+        can_initialize: bool,
+    ) -> Result<Option<super::super::procedural_selection::ProceduralSelectionSigner>> {
+        if let Some(authority) = self.stored_procedural_selection_authority(space)? {
+            return Ok(Some(
+                super::super::procedural_selection::ProceduralSelectionSigner::from_authority(
+                    authority,
+                ),
+            ));
+        }
+        if !can_initialize {
+            return Ok(None);
+        }
+        self.prepare_procedural_selection_authority(space, now, budget)?;
+        self.prepared_procedural_selection_signer(space).map(Some)
     }
 
     pub(crate) fn prepared_procedural_selection_signer(
@@ -620,234 +648,6 @@ impl StorePlatform {
         self.enforce_snapshot_budget(&snapshot, self.capacity.export_max_bytes, "export")?;
         let report = snapshot.export_report();
         Ok((snapshot, report))
-    }
-
-    pub(crate) fn export_memory_space_projection_with_report(
-        &self,
-        scope: &StoreScopedProjectionScope,
-        pinned_runtime_budget: Option<&RuntimeBudgetReport>,
-    ) -> Result<(StoreSnapshot, StoreMemorySpaceProjectionReport)> {
-        self.export_memory_space_projection_impl(scope, pinned_runtime_budget, false)
-    }
-
-    pub(crate) fn export_memory_space_projection_with_visual_media_report(
-        &self,
-        scope: &StoreScopedProjectionScope,
-        pinned_runtime_budget: Option<&RuntimeBudgetReport>,
-    ) -> Result<(StoreSnapshot, StoreMemorySpaceProjectionReport)> {
-        self.export_memory_space_projection_impl(scope, pinned_runtime_budget, true)
-    }
-
-    pub(super) fn export_memory_space_projection_impl(
-        &self,
-        scope: &StoreScopedProjectionScope,
-        pinned_runtime_budget: Option<&RuntimeBudgetReport>,
-        include_visual_media: bool,
-    ) -> Result<(StoreSnapshot, StoreMemorySpaceProjectionReport)> {
-        let owned_runtime_budget;
-        let runtime_budget = if let Some(runtime_budget) = pinned_runtime_budget {
-            runtime_budget
-        } else {
-            owned_runtime_budget = self.current_runtime_budget(current_unix_secs());
-            &owned_runtime_budget
-        };
-        let operation_capacity =
-            StoreCapacityBudget::from_runtime_budget(runtime_budget.store_budget);
-        let request = StoreScopedProjectionRequest {
-            scope: scope.clone(),
-            json_namespaces: store_memory_space_archive_json_namespaces()
-                .map(str::to_string)
-                .collect(),
-            include_events: true,
-        };
-        let (projection, media_blobs) = if include_visual_media {
-            let selected = self
-                .engine
-                .read_scoped_projection_with_visual_media(&request, operation_capacity)?;
-            (selected.projection, selected.blobs)
-        } else {
-            (
-                self.engine
-                    .read_scoped_projection(&request, operation_capacity)?,
-                Vec::new(),
-            )
-        };
-        let mut omitted_private_entries = 0usize;
-        let mut json_docs = Vec::with_capacity(projection.json_docs.len());
-        for mut document in projection.json_docs {
-            if document.namespace == TRANSCRIPT_QUERY_KEYRING_NAMESPACE
-                || crate::store_internal::engine::json_document_is_protected_owner(
-                    &document.namespace,
-                    &document.value,
-                )?
-            {
-                omitted_private_entries = omitted_private_entries.saturating_add(1);
-                continue;
-            }
-            if !include_visual_media {
-                if let Some(semantic) =
-                    crate::store_internal::perception::project_perception_semantic_archive_doc(
-                        &document.namespace,
-                        &document.key,
-                        &document.value,
-                    )?
-                {
-                    document.value = semantic;
-                }
-            }
-            json_docs.push(document);
-        }
-        let events = projection
-            .events
-            .into_iter()
-            .filter(|event| !crate::store_internal::engine::event_is_protected_owner(event))
-            .collect();
-        let snapshot =
-            StoreSnapshot::new(self.schema_manifest.clone(), json_docs, media_blobs, events);
-        crate::store_internal::perception::validate_perception_store_image(
-            &BackendTransactionState {
-                json: snapshot
-                    .json_docs
-                    .iter()
-                    .map(|doc| ((doc.namespace.clone(), doc.key.clone()), doc.value.clone()))
-                    .collect(),
-                blobs: snapshot
-                    .blobs
-                    .iter()
-                    .map(|blob| {
-                        (
-                            (blob.namespace.clone(), blob.key.clone()),
-                            blob.value.clone(),
-                        )
-                    })
-                    .collect(),
-                events: Vec::new(),
-            },
-        )?;
-        self.enforce_snapshot_budget(
-            &snapshot,
-            self.capacity.snapshot_max_bytes,
-            "memory_space_export",
-        )?;
-        Ok((
-            snapshot,
-            StoreMemorySpaceProjectionReport {
-                omitted_private_entries,
-                operation_capacity,
-                max_retained_long_term_revisions_per_owner: runtime_budget
-                    .governed_state_budget
-                    .max_retained_long_term_revisions_per_owner,
-            },
-        ))
-    }
-
-    pub(crate) fn replace_memory_space_projection_with_report(
-        &self,
-        scope: &StoreScopedProjectionScope,
-        snapshot: &StoreSnapshot,
-        pinned_runtime_budget: Option<&RuntimeBudgetReport>,
-    ) -> Result<StoreScopedProjectionReplaceReport> {
-        let owned_runtime_budget;
-        let runtime_budget = if let Some(runtime_budget) = pinned_runtime_budget {
-            runtime_budget
-        } else {
-            owned_runtime_budget = self.current_runtime_budget(current_unix_secs());
-            &owned_runtime_budget
-        };
-        let operation_capacity =
-            StoreCapacityBudget::from_runtime_budget(runtime_budget.store_budget);
-        if snapshot
-            .json_docs
-            .iter()
-            .any(|document| document.namespace == TRANSCRIPT_QUERY_KEYRING_NAMESPACE)
-        {
-            return Err(Error::config(
-                "memory_space_import",
-                "typed memory-space archive must not carry transcript cursor authority",
-            ));
-        }
-        for document in &snapshot.json_docs {
-            if crate::store_internal::engine::json_document_is_protected_owner(
-                &document.namespace,
-                &document.value,
-            )? {
-                return Err(Error::config(
-                    "memory_space_import",
-                    "typed memory-space archive must not contain protected authoritative owner state",
-                ));
-            }
-        }
-        if snapshot
-            .events
-            .iter()
-            .any(crate::store_internal::engine::event_is_protected_owner)
-        {
-            return Err(Error::config(
-                "memory_space_import",
-                "typed memory-space archive must not contain protected authoritative owner events",
-            ));
-        }
-        let mut admitted_snapshot = snapshot.clone();
-        if admitted_snapshot.json_docs.iter().any(|document| {
-            document.namespace == CONVERSATION_RECALL_MANIFEST_NAMESPACE
-                || transcript_query_namespace_is_derived(&document.namespace)
-        }) {
-            let keyring = Self::fresh_query_keyring(&scope.memory_space_id, current_unix_secs())?;
-            admitted_snapshot.json_docs.push(StoreSnapshotJsonDoc {
-                namespace: TRANSCRIPT_QUERY_KEYRING_NAMESPACE.to_string(),
-                key: keyring_key(&scope.memory_space_id),
-                value: bm_core::compact_runtime::json::to_value(keyring)
-                    .map_err(|error| Error::config("memory_space_import", error.to_string()))?,
-            });
-        }
-        validate_snapshot_import_contract(
-            &admitted_snapshot,
-            &runtime_budget.governed_state_budget,
-            operation_capacity,
-        )?;
-        validate_scoped_projection_governed_closure(&admitted_snapshot, scope)?;
-        if admitted_snapshot.json_docs.iter().any(|document| {
-            document.namespace
-                == crate::store_internal::perception::PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE
-        }) {
-            return Err(Error::config(
-                "memory_space_import",
-                "a memory archive cannot install a live visual source authorization",
-            ));
-        }
-        let admission = self.store_transaction_admission_for_report(runtime_budget)?;
-        let mut request = StoreScopedProjectionReplaceRequest {
-            scope: scope.clone(),
-            json_namespaces: store_memory_space_archive_json_namespaces()
-                .filter(|namespace| {
-                    *namespace
-                        != crate::store_internal::perception::PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE
-                        && (scope.mounted_subject_id().is_some()
-                            || !matches!(
-                                *namespace,
-                                crate::store_internal::perception::PERCEPTION_EPISODE_NAMESPACE
-                                    | crate::store_internal::perception::PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE
-                            ))
-                })
-                .map(str::to_string)
-                .collect(),
-            json_docs: admitted_snapshot.json_docs,
-            events: admitted_snapshot.events,
-            preserve_protected_owner_state: true,
-            source_closure: None,
-        };
-        self.bind_scoped_source_closure(&mut request, operation_capacity, current_unix_secs())?;
-        let replace = if scope.mounted_subject_id().is_some() {
-            self.engine.replace_scoped_projection_with_visual_media(
-                &request,
-                &snapshot.blobs,
-                &admission,
-            )?
-        } else {
-            self.engine
-                .replace_scoped_projection(&request, &admission)?
-        };
-        Ok(replace)
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -1451,51 +1251,20 @@ impl StorePlatform {
         value: &[u8],
         now_secs: u64,
     ) -> Result<StoreOwnerMutationPlan> {
-        let manifest_key = ArchiveRecallManifest::build(
-            1,
-            &self.config.event_scope.memory_space_id,
-            &self.config.event_scope.subject_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
-        let (previous, before) =
-            self.load_typed_recall_index::<ArchiveRecallManifest>(&manifest_key)?;
         let before_blob = self.engine.get_blob(namespace, key)?;
-        if before_blob.is_some() && previous.is_none() {
+        let (_, manifest_key, next, before) = self.plan_archive_index_upsert(
+            RecallIndexAddress::blob(namespace, key, 1, now_secs, value)?,
+        )?;
+        if before_blob.is_some() && before.is_none() {
             return Err(Error::config(
-                "archive_recall_manifest",
-                "archive blob exists without its required recall manifest",
+                "archive_recall_address",
+                "archive blob is missing its owner address",
             ));
         }
-        let previous_entries = previous
-            .as_ref()
-            .map(|index| index.entries.as_slice())
-            .unwrap_or(&[]);
-        let address = RecallIndexAddress::blob(
-            namespace,
-            key,
-            next_entry_revision(
-                previous_entries,
-                RecallIndexAddressKind::Blob,
-                namespace,
-                key,
-            ),
-            now_secs,
-            value,
-        )?;
-        let next = ArchiveRecallManifest::build(
-            previous
-                .as_ref()
-                .map(|index| index.revision.saturating_add(1))
-                .unwrap_or(1),
-            &self.config.event_scope.memory_space_id,
-            &self.config.event_scope.subject_id,
-            replace_recall_index_address(previous_entries, address),
-        )?;
         let mut preconditions = Vec::new();
         push_exact_json_precondition(
             &mut preconditions,
-            ArchiveRecallManifest::NAMESPACE,
+            ArchiveRecallAddress::NAMESPACE,
             &manifest_key,
             before,
         )?;
@@ -1510,13 +1279,11 @@ impl StorePlatform {
                     record_key: key.to_string(),
                 },
                 StoreMutation::PutJson {
-                    namespace: ArchiveRecallManifest::NAMESPACE.to_string(),
+                    namespace: ArchiveRecallAddress::NAMESPACE.to_string(),
                     key: manifest_key.clone(),
-                    value: bm_core::compact_runtime::json::to_value(next).map_err(|error| {
-                        Error::config("archive_recall_manifest", error.to_string())
-                    })?,
+                    value: next,
                     event_kind: MemoryStoreEventKind::MemoryWrite,
-                    plane: ArchiveRecallManifest::NAMESPACE.to_string(),
+                    plane: ArchiveRecallAddress::NAMESPACE.to_string(),
                     record_key: manifest_key,
                 },
             ],

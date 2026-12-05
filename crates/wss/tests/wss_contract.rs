@@ -88,7 +88,7 @@ fn esp_standalone_wss_is_summary_only_with_bounded_frames() {
     assert!(catalog.adapter.wss.visible);
 
     let report = MemoryStoreHandle::open(
-        StoreBackendConfig::embedded(ProfileId::EspStandaloneMemory).expect("store config"),
+        StoreBackendConfig::in_memory(ProfileId::EspStandaloneMemory).expect("store config"),
     )
     .expect("store")
     .runtime_budget();

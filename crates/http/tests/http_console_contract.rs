@@ -203,7 +203,7 @@ fn http_write_accepts_typed_factual_candidates_and_rejects_procedural_creation()
     assert!(skills.skills.is_empty());
 }
 
-fn runtime_with_file_store(path: &Path) -> EntryRuntime {
+fn runtime_with_sqlite_store(path: &Path) -> EntryRuntime {
     let mut capability = MemoryCapabilityPolicy::strict_profile();
     capability.communication_adapter_enabled = true;
     EntryRuntime::open(EntryRuntimeConfig {
@@ -216,7 +216,7 @@ fn runtime_with_file_store(path: &Path) -> EntryRuntime {
             channel: "console".to_string(),
             chat_id: "chat-1".to_string(),
         },
-        store: StoreBackendConfig::file(path, support::native_runtime_profile())
+        store: StoreBackendConfig::sqlite(path, support::native_runtime_profile())
             .expect("store config")
             .with_fsync(false),
         transports: EntryTransportConfig::all_disabled(),
@@ -274,12 +274,12 @@ fn seed_memory_runtime_activity(runtime: &EntryRuntime) {
         .expect("project");
 }
 
-fn test_store_dir(label: &str) -> std::path::PathBuf {
+fn test_database(label: &str) -> std::path::PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    std::env::temp_dir().join(format!("bm-http-{label}-{nanos}"))
+    std::env::temp_dir().join(format!("bm-http-{label}-{nanos}.sqlite3"))
 }
 
 #[derive(Default)]
@@ -730,15 +730,12 @@ fn console_workbench_report_route_exposes_runtime_report_summaries() {
     let report_object = report.as_object().expect("workbench report object");
     assert!(!report_object.contains_key("vaultMigration"));
     let archive = &report["archiveRestore"];
-    #[cfg(feature = "nonproduction-replay-harness")]
-    {
+    if runtime.runtime().capabilities().export.visible {
         assert_eq!(archive["status"]["status"], "ready");
         assert_eq!(archive["status"]["available"], true);
         assert_eq!(archive["status"]["reason"], "typed_archive_export_ready");
         assert!(archive["archiveRoot"].is_object());
-    }
-    #[cfg(not(feature = "nonproduction-replay-harness"))]
-    {
+    } else {
         assert_eq!(archive["status"]["status"], "blocked");
         assert_eq!(archive["status"]["available"], false);
         assert_eq!(
@@ -1204,9 +1201,9 @@ fn console_overview_reflects_real_memory_operations() {
 }
 
 #[test]
-fn console_overview_aggregates_one_external_memory_event_authority_root() {
-    let transparent_store_path = test_store_dir("transparent-ollama-events");
-    let transparent_runtime = runtime_with_file_store(&transparent_store_path);
+fn console_overview_aggregates_one_external_memory_event_database() {
+    let transparent_store_path = test_database("transparent-ollama-events");
+    let transparent_runtime = runtime_with_sqlite_store(&transparent_store_path);
     seed_memory_runtime_activity(&transparent_runtime);
 
     let runtime = runtime();
@@ -1242,9 +1239,9 @@ fn console_overview_aggregates_one_external_memory_event_authority_root() {
 }
 
 #[test]
-fn console_overview_rejects_metric_authority_roots_beyond_the_active_budget() {
-    let transparent_store_path = test_store_dir("transparent-ollama-events-over-budget");
-    let transparent_runtime = runtime_with_file_store(&transparent_store_path);
+fn console_overview_rejects_metric_databases_beyond_the_active_budget() {
+    let transparent_store_path = test_database("transparent-ollama-events-over-budget");
+    let transparent_runtime = runtime_with_sqlite_store(&transparent_store_path);
     seed_memory_runtime_activity(&transparent_runtime);
 
     let runtime = runtime();
@@ -1256,7 +1253,7 @@ fn console_overview_rejects_metric_authority_roots_beyond_the_active_budget() {
         HttpRuntimeRequest::get("/console/overview"),
         services,
     )
-    .expect_err("raw authority roots beyond the active budget must fail closed");
+    .expect_err("raw database paths beyond the active budget must fail closed");
 
     assert_eq!(error.stage(), "runtime_metrics_source_store_capacity");
 }
@@ -1264,7 +1261,7 @@ fn console_overview_rejects_metric_authority_roots_beyond_the_active_budget() {
 #[test]
 fn console_overview_fails_closed_when_external_metric_evidence_is_unreadable() {
     let runtime = runtime();
-    let missing_store = test_store_dir("missing-metric-evidence");
+    let missing_store = test_database("missing-metric-evidence");
     let event_store_paths = vec![missing_store];
     let services = HttpConsoleServices::none().with_memory_event_store_paths(&event_store_paths);
 

@@ -9,6 +9,10 @@ fn tool_schema_maps_to_adapter_commands_not_memory_planes() {
         vec![
             "memory_capabilities",
             "memory_finalize_turn",
+            "list_conversations",
+            "query_transcript_timeline",
+            "search_transcripts",
+            "compact_conversation",
             "memory_recall",
             "memory_project",
             "memory_inspect",

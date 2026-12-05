@@ -2,14 +2,15 @@ mod support;
 
 use bm_sdk::*;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
 };
 
 const OBSERVATION: &str =
     "In our conversation you admitted uncertainty instead of inventing a confident answer.";
 const GROWTH: &str = "grounded candor before certainty";
-static TEMP: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "sqlite-store")]
+static TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 struct LearningModel {
     calls: AtomicUsize,
@@ -490,20 +491,6 @@ fn archiving_a_canonical_source_preserves_its_lawful_persona_evidence() {
     assert_metadata_private(&runtime);
 }
 
-#[test]
-fn file_persona_evidence_survives_store_reopen_without_public_disclosure() {
-    let path = std::env::temp_dir().join(format!(
-        "beetle-persona-file-{}-{}",
-        std::process::id(),
-        TEMP.fetch_add(1, Ordering::SeqCst)
-    ));
-    reopen_proof(
-        StoreBackendConfig::file(&path, support::host_test_profile()).unwrap(),
-        true,
-    );
-    std::fs::remove_dir_all(path).unwrap();
-}
-
 #[cfg(feature = "sqlite-store")]
 #[test]
 fn sqlite_persona_evidence_survives_store_reopen_without_public_disclosure() {
@@ -916,20 +903,6 @@ fn withdrawn_source_holds_soul_and_real_new_turn_recovers_same_generation_withou
         StoreBackendConfig::in_memory(support::host_test_profile()).unwrap(),
         false,
     );
-}
-
-#[test]
-fn file_source_review_pending_and_recovery_survive_store_reopen() {
-    let path = std::env::temp_dir().join(format!(
-        "beetle-persona-review-file-{}-{}",
-        std::process::id(),
-        TEMP.fetch_add(1, Ordering::SeqCst)
-    ));
-    source_review_recovery_proof(
-        StoreBackendConfig::file(&path, support::host_test_profile()).unwrap(),
-        true,
-    );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[cfg(feature = "sqlite-store")]

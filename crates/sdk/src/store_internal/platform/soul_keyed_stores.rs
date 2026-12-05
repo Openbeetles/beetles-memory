@@ -156,7 +156,7 @@ pub(super) fn validate_runtime_skill_scope_image(
         .map_err(|error| Error::config(stage, error.to_string()))
 }
 
-pub(super) fn validate_runtime_skill_store_image(
+pub(crate) fn validate_runtime_skill_store_image(
     state: &BackendTransactionState,
     max_owners: usize,
     stage: &'static str,
@@ -523,6 +523,20 @@ pub(in super::super) fn batch_json_keys(
         .collect_btree_set()
 }
 
+pub(crate) fn governance_policy_identity(value: &serde_json::Value) -> Result<String> {
+    let policy: MemoryLongTermGovernancePolicy =
+        bm_core::compact_runtime::json::from_value(value.clone())
+            .map_err(|error| Error::config("long_term_policy_closure", error.to_string()))?;
+    bm_core::compact_runtime::json::to_string(&(
+        &policy.memory_space_id,
+        &policy.kind,
+        &policy.selector,
+        &policy.duration,
+        &policy.expires_at,
+    ))
+    .map_err(|error| Error::config("long_term_policy_closure", error.to_string()))
+}
+
 pub(crate) fn validate_unique_governance_policies(
     json: &BTreeMap<(String, String), serde_json::Value>,
 ) -> Result<()> {
@@ -531,17 +545,7 @@ pub(crate) fn validate_unique_governance_policies(
         if namespace != LONG_TERM_GOVERNANCE_POLICY_NAMESPACE {
             continue;
         }
-        let policy: MemoryLongTermGovernancePolicy =
-            bm_core::compact_runtime::json::from_value(value.clone())
-                .map_err(|error| Error::config("long_term_policy_closure", error.to_string()))?;
-        let identity = bm_core::compact_runtime::json::to_string(&(
-            &policy.memory_space_id,
-            &policy.kind,
-            &policy.selector,
-            &policy.duration,
-            &policy.expires_at,
-        ))
-        .map_err(|error| Error::config("long_term_policy_closure", error.to_string()))?;
+        let identity = governance_policy_identity(value)?;
         if !identities.insert(identity) {
             return Err(Error::conflict(
                 "long_term_policy_duplicate",
@@ -1259,6 +1263,7 @@ pub(super) fn memory_write_transaction_commit_error(
         "memory_write_transaction_precondition_failed"
         | "memory_write_transaction_evidence_source_ref_post_image_invalid"
         | "store_transaction_busy"
+        | crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE
         | "memory_write_transaction_repair_required" => error,
         _ => Error::storage("memory_write_transaction_commit_failed", error),
     }
@@ -1285,13 +1290,9 @@ pub(crate) fn snapshot_namespace_requires_private_export(namespace: &str) -> boo
             | "conversation_transcript_alias"
             | "conversation_transcript_attr"
             | "conversation_transcript_derived_ref"
-            | crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_PAGE_NAMESPACE
-            | crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_ROOT_NAMESPACE
-            | crate::store_internal::transcript_query::TRANSCRIPT_TIME_POSTING_NAMESPACE
-            | crate::store_internal::transcript_query::TRANSCRIPT_TIME_ROOT_NAMESPACE
-            | crate::store_internal::transcript_query::TRANSCRIPT_SEARCH_POSTING_NAMESPACE
-            | crate::store_internal::transcript_query::TRANSCRIPT_SEARCH_ROOT_NAMESPACE
-            | crate::store_internal::transcript_query::TRANSCRIPT_SEARCH_MESSAGE_MANIFEST_NAMESPACE
+            | crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_HEAD_NAMESPACE
+            | crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_STATE_NAMESPACE
+            | crate::store_internal::message_index::NAMESPACE
             | crate::store_internal::transcript_query::TRANSCRIPT_QUERY_KEYRING_NAMESPACE
             | super::super::procedural_selection::NAMESPACE
             | super::super::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE
@@ -1447,10 +1448,6 @@ impl Platform for StorePlatform {
     }
 
     fn memory_store(&self) -> Arc<dyn MemoryStore> {
-        Arc::new(self.clone())
-    }
-
-    fn session_store(&self) -> Arc<dyn SessionStore> {
         Arc::new(self.clone())
     }
 
@@ -1854,14 +1851,14 @@ impl MemoryStore for StorePlatform {
 
     fn write_daily_note(&self, name: &str, content: &str) -> Result<()> {
         let _transaction_guard = self.lock_transaction("archive_recall_daily_write")?;
-        let manifest_key = ArchiveRecallManifest::build(
-            1,
+        let manifest_key = ArchiveRecallAddress::key(
             &self.config.event_scope.memory_space_id,
             &self.config.event_scope.subject_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
-        let (previous, _) = self.load_typed_recall_index::<ArchiveRecallManifest>(&manifest_key)?;
+            RecallIndexAddressKind::Blob,
+            "daily",
+            name,
+        )?;
+        let (previous, _) = self.load_typed_recall_index::<ArchiveRecallAddress>(&manifest_key)?;
         let previous_entries = previous
             .as_ref()
             .map(|index| index.entries.as_slice())

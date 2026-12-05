@@ -885,7 +885,8 @@ impl MemoryRuntime {
             .map(|operation| operation.transaction_id().to_string())
             .unwrap_or_else(|| format!("memory_write_txn_{}", lifecycle.event_id));
         bind_control_audit_transaction_id(&mut plan.mutations, &transaction_id)?;
-        let lifecycle_report = lifecycle.finish_success(transaction_timestamp, changed, summary);
+        let mut lifecycle_report =
+            lifecycle.finish_success(transaction_timestamp, changed, summary);
         self.append_graph_owner_cascade_mutations(&mut plan.mutations, &mut plan.preconditions)?;
         self.append_graph_owner_closure_preconditions(&plan.mutations, &mut plan.preconditions)?;
         plan.mutations.push(StoreMutation::AppendEvent {
@@ -982,6 +983,11 @@ impl MemoryRuntime {
                 false,
             ),
         };
+        lifecycle_report.audit_event_id = store_report
+            .event_ids
+            .iter()
+            .find(|id| **id == lifecycle_report.event_id)
+            .cloned();
         Ok((
             lifecycle_report,
             memory_write_transaction_report(

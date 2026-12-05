@@ -3,7 +3,7 @@ use super::*;
 use std::fmt::Write as _;
 
 #[cfg(all(test, feature = "nonproduction-replay-harness"))]
-mod recall_immutable_session_observer_tests {
+pub(super) mod recall_immutable_session_observer_tests {
     use super::super::*;
     use crate::store_internal::StoreScopedVisualMediaProjection;
     use crate::store_internal::{
@@ -52,14 +52,14 @@ mod recall_immutable_session_observer_tests {
         observation: RecallReadObservation,
     }
 
-    pub(super) struct ObservedStoreEngine {
+    pub(in crate::runtime) struct ObservedStoreEngine {
         inner: Arc<dyn StoreEngine>,
         state: Arc<Mutex<RecallReadObserverState>>,
         before_next_commit: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl ObservedStoreEngine {
-        pub(super) fn new(inner: Arc<dyn StoreEngine>) -> Self {
+        pub(in crate::runtime) fn new(inner: Arc<dyn StoreEngine>) -> Self {
             Self {
                 inner,
                 state: Arc::new(Mutex::new(RecallReadObserverState::default())),
@@ -99,12 +99,12 @@ mod recall_immutable_session_observer_tests {
         }
 
         #[cfg(feature = "sqlite-store")]
-        pub(super) fn begin_source_read_observation(&self) {
+        pub(in crate::runtime) fn begin_source_read_observation(&self) {
             *self.state.lock().expect("observer state") = RecallReadObserverState::default();
         }
 
         #[cfg(feature = "sqlite-store")]
-        pub(super) fn requested_json_keys(&self) -> BTreeSet<(String, String)> {
+        pub(in crate::runtime) fn requested_json_keys(&self) -> BTreeSet<(String, String)> {
             self.state
                 .lock()
                 .expect("observer state")
@@ -142,6 +142,25 @@ mod recall_immutable_session_observer_tests {
     }
 
     impl StoreImmutableReadSession for ObservedImmutableReadSession<'_> {
+        fn archive_address_keys(
+            &mut self,
+            prefix: &str,
+            after: &str,
+            limit: usize,
+        ) -> Result<Vec<String>> {
+            self.inner.archive_address_keys(prefix, after, limit)
+        }
+
+        fn recent_catalog_heads(
+            &mut self,
+            space: &str,
+            subject: &str,
+            channel: &str,
+            limit: usize,
+        ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+            self.inner
+                .recent_catalog_heads(space, subject, channel, limit)
+        }
         fn read_json_known_keys(
             &mut self,
             addresses: &[(String, String)],
@@ -595,19 +614,63 @@ mod recall_immutable_session_observer_tests {
         let mut json_addresses = BTreeSet::new();
         let mut blob_addresses = BTreeSet::new();
 
-        add_typed_index_fixture_addresses::<ArchiveRecallManifest>(
-            &docs,
-            ArchiveRecallManifest::build(
-                1,
+        let alias = TranscriptConversationAlias::storage_key_for(
+            memory_space_id,
+            mounted_subject_id,
+            channel_id,
+            chat_id,
+        );
+        use crate::store_internal::recall_index::RecallIndexAddressKind::{Blob, Json};
+        for (kind, namespace, key) in [
+            (Json, "conversation_transcript_alias", alias.as_str()),
+            (Json, "session_summary", chat_id),
+            (Json, "active_work", chat_id),
+            (Json, "turn_ledger", chat_id),
+            (Blob, "memory", "MEMORY.md"),
+        ] {
+            let address = ArchiveRecallAddress::key(
                 memory_space_id,
                 mounted_subject_id,
-                std::iter::empty(),
+                kind,
+                namespace,
+                key,
             )
-            .expect("archive fixture root")
-            .physical_key,
-            &mut json_addresses,
-            &mut blob_addresses,
-        );
+            .expect("mounted chat archive address");
+            add_typed_index_fixture_addresses::<ArchiveRecallAddress>(
+                &docs,
+                address,
+                &mut json_addresses,
+                &mut blob_addresses,
+            );
+        }
+        let prefix =
+            ArchiveRecallAddress::prefix(memory_space_id, mounted_subject_id, Some("daily"))
+                .expect("daily archive fixture scope");
+        for (_, key) in docs
+            .keys()
+            .filter(|(ns, k)| ns == ArchiveRecallAddress::NAMESPACE && k.starts_with(&prefix))
+        {
+            add_typed_index_fixture_addresses::<ArchiveRecallAddress>(
+                &docs,
+                key.clone(),
+                &mut json_addresses,
+                &mut blob_addresses,
+            );
+        }
+        use crate::store_internal::{
+            catalog_head_key, catalog_state_key, TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+            TRANSCRIPT_CATALOG_STATE_NAMESPACE,
+        };
+        let conversation =
+            ConversationKey::new(memory_space_id, channel_id, conversation_id).unwrap();
+        json_addresses.insert((
+            TRANSCRIPT_CATALOG_STATE_NAMESPACE.into(),
+            catalog_state_key(memory_space_id, mounted_subject_id, Some(channel_id)),
+        ));
+        json_addresses.insert((
+            TRANSCRIPT_CATALOG_HEAD_NAMESPACE.into(),
+            catalog_head_key(&conversation, mounted_subject_id),
+        ));
         add_typed_index_fixture_addresses::<ConversationRecallManifest>(
             &docs,
             ConversationRecallManifest::build(
@@ -1007,13 +1070,66 @@ mod recall_immutable_session_observer_tests {
         .collect()
     }
 
+    fn observed_esp_test_store() -> StorePlatform {
+        struct FirmwareHeap;
+        impl bm_core::resource::RuntimeResourceProbe for FirmwareHeap {
+            fn probe(
+                &self,
+                now: u64,
+            ) -> bm_core::Result<bm_core::resource::RuntimeResourceObservation> {
+                use bm_core::resource::{
+                    RuntimeResourceObservation, RuntimeResourceUnavailableReason,
+                };
+                let mut sample = RuntimeResourceObservation::unavailable(
+                    now,
+                    RuntimeResourceUnavailableReason::ProbeNotConfigured,
+                );
+                sample.ttl_ms = 120_000;
+                sample.pressure = PressureLevel::Normal;
+                sample.unavailable_reason = None;
+                sample.internal_heap_free_bytes = Some(448 * 1024);
+                sample.internal_heap_minimum_free_bytes = Some(384 * 1024);
+                sample.internal_heap_largest_block_bytes = Some(416 * 1024);
+                sample.psram_total_bytes = Some(8 * 1024 * 1024);
+                sample.psram_free_bytes = Some(6 * 1024 * 1024);
+                sample.psram_largest_block_bytes = Some(4 * 1024 * 1024);
+                Ok(sample)
+            }
+        }
+        let profile = ProfileId::EspStandaloneMemory;
+        StorePlatform::open_with_nonproduction_probe(
+            crate::store_internal::StoreBackendConfig::in_memory(profile).expect("store config"),
+            Arc::new(FirmwareHeap),
+        )
+        .expect("store")
+    }
+
+    #[cfg(feature = "sqlite-store")]
     #[test]
     fn production_recall_uses_one_session_and_receipt_from_exact_known_key_reads() {
-        let profile = ProfileId::EspStandaloneMemory;
+        struct FixtureDirectory(std::path::PathBuf);
+        impl Drop for FixtureDirectory {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).expect("remove isolated recall store");
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = FixtureDirectory(std::env::temp_dir().join(format!(
+            "bm-immutable-recall-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
         let platform = open_test_store_platform(
-            crate::store_internal::StoreBackendConfig::in_memory(profile).expect("store config"),
+            crate::store_internal::StoreBackendConfig::sqlite(
+                root.0.join("memory.sqlite3"),
+                test_host_profile(),
+            )
+            .expect("indexed host store config"),
         )
-        .expect("store");
+        .expect("host store for the multi-owner closure");
         let seed_runtime = runtime(platform.clone());
         seed_runtime
             .write(MemoryWriteRequest::LongTermExtraction {
@@ -1255,10 +1371,14 @@ mod recall_immutable_session_observer_tests {
             })
             .expect("production recall");
         assert!(recall.store_snapshot_consistent);
-        assert!(recall
-            .procedural_delivery_reports
-            .iter()
-            .any(|report| report.selected));
+        assert!(
+            recall
+                .procedural_delivery_reports
+                .iter()
+                .any(|report| report.selected),
+            "{:?}",
+            recall.procedural_delivery_reports
+        );
 
         let observation = observer.observation();
         assert_eq!(observation.open_count, 1);
@@ -1532,11 +1652,7 @@ mod recall_immutable_session_observer_tests {
 
     #[test]
     fn procedural_projection_adds_zero_soul_owner_reads() {
-        let profile = ProfileId::EspStandaloneMemory;
-        let platform = open_test_store_platform(
-            crate::store_internal::StoreBackendConfig::in_memory(profile).expect("store config"),
-        )
-        .expect("store");
+        let platform = observed_esp_test_store();
         let observer = Arc::new(ObservedStoreEngine::new(platform.engine_for_test()));
         let observed_platform = platform.with_engine_for_test(observer.clone());
         let runtime = runtime(observed_platform);

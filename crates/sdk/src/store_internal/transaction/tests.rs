@@ -1,117 +1,43 @@
 use super::*;
 
 #[test]
-fn scoped_replacement_existing_search_posting_requires_exact_scope_key_and_root() {
-    use crate::store_internal::transcript_query::{
-        TranscriptPostingLocatorV1, TRANSCRIPT_QUERY_INDEX_SCHEMA_VERSION,
-    };
+fn scoped_replacement_message_rows_require_the_exact_owner_and_scope() {
+    use crate::store_internal::message_index::{MessageIndexRow, NAMESPACE};
     use bm_core::memory::{
         ConversationKey, TranscriptLifecycleState, TranscriptLocator, TranscriptRedactionState,
     };
-    let root = TranscriptSearchPostingRootV1 {
-        schema_version: TRANSCRIPT_QUERY_INDEX_SCHEMA_VERSION,
-        memory_space_id: "space-a".into(),
-        mounted_subject_id: "subject-a".into(),
-        term_digest: term_digest("removed"),
-        revision: 2,
-        page_count: 1,
-        entry_count: 1,
+    let row = MessageIndexRow {
+        locator: TranscriptLocator::new(
+            ConversationKey::new("space-a", "sdk", "conversation-a").unwrap(),
+            "subject-a",
+            "turn-a",
+            Some("message-a".into()),
+            1,
+            100,
+        )
+        .unwrap(),
+        message_sequence: 1,
+        lifecycle: TranscriptLifecycleState::RawDeleted,
+        redaction: TranscriptRedactionState::RawDeleted,
+        terms: Vec::new(),
     };
-    let page = TranscriptSearchPostingPageV1 {
-        schema_version: TRANSCRIPT_QUERY_INDEX_SCHEMA_VERSION,
-        memory_space_id: root.memory_space_id.clone(),
-        mounted_subject_id: root.mounted_subject_id.clone(),
-        term_digest: root.term_digest.clone(),
-        page_id: 0,
-        revision: 2,
-        locators: vec![TranscriptPostingLocatorV1 {
-            locator: TranscriptLocator::new(
-                ConversationKey::new("space-a", "sdk", "conversation-a").unwrap(),
-                "subject-a",
-                "turn-a",
-                Some("message-a".into()),
-                1,
-                100,
-            )
-            .unwrap(),
-            lifecycle_state: TranscriptLifecycleState::RawDeleted,
-            redaction_state: TranscriptRedactionState::RawDeleted,
-            message_sequence: 1,
-        }],
-    };
-    let key = search_posting_key(
-        &root.memory_space_id,
-        &root.mounted_subject_id,
-        &root.term_digest,
-        0,
-    );
-    let root_key = search_root_key(
-        &root.memory_space_id,
-        &root.mounted_subject_id,
-        &root.term_digest,
-    );
-    let value = bm_core::compact_runtime::json::to_value(&page).unwrap();
+    let key = row.key();
+    let mut value = serde_json::to_value(row).unwrap();
     let scope = crate::StoreScopedProjectionScope::subject("space-a", "subject-a").unwrap();
-    assert!(existing_scoped_search_owner_is_replaceable(
-        TRANSCRIPT_SEARCH_POSTING_NAMESPACE,
-        &key,
-        &value,
-        &scope,
-        |namespace, key| {
-            assert_eq!(namespace, TRANSCRIPT_SEARCH_ROOT_NAMESPACE);
-            assert_eq!(key, root_key);
-            Ok(Some(
-                bm_core::compact_runtime::json::to_value(&root).unwrap(),
-            ))
-        },
-    )
-    .unwrap());
-    assert!(!existing_scoped_search_owner_is_replaceable(
-        TRANSCRIPT_SEARCH_POSTING_NAMESPACE,
-        &key,
-        &value,
-        &crate::StoreScopedProjectionScope::subject("space-a", "subject-b").unwrap(),
-        |_, _| panic!("cross-subject request must not read another subject root"),
-    )
-    .unwrap());
-    let mut forged = page.clone();
-    forged.mounted_subject_id = "subject-b".into();
-    assert!(!existing_scoped_search_owner_is_replaceable(
-        TRANSCRIPT_SEARCH_POSTING_NAMESPACE,
-        &key,
-        &bm_core::compact_runtime::json::to_value(&forged).unwrap(),
-        &crate::StoreScopedProjectionScope::subject("space-a", "subject-b").unwrap(),
-        |_, _| panic!("forged same key must fail before root read"),
-    )
-    .unwrap());
-    assert!(existing_scoped_search_owner_is_replaceable(
-        TRANSCRIPT_SEARCH_POSTING_NAMESPACE,
-        &key,
-        &value,
-        &scope,
-        |_, _| Ok(None),
-    )
-    .is_err());
-    let mut wrong_root = root.clone();
-    wrong_root.mounted_subject_id = "subject-b".into();
-    assert!(!existing_scoped_search_owner_is_replaceable(
-        TRANSCRIPT_SEARCH_POSTING_NAMESPACE,
-        &key,
-        &value,
-        &scope,
-        |_, _| Ok(Some(
-            bm_core::compact_runtime::json::to_value(&wrong_root).unwrap()
-        )),
-    )
-    .unwrap());
-    assert!(!existing_scoped_search_owner_is_replaceable(
-        AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
-        &key,
-        &value,
-        &scope,
-        |_, _| panic!("must not broaden protected owner replacement"),
-    )
-    .unwrap());
+    assert!(json_document_matches_scoped_projection(
+        NAMESPACE, &key, &value, &scope
+    ));
+    assert!(!json_document_matches_scoped_projection(
+        NAMESPACE, "wrong", &value, &scope
+    ));
+    let sibling = crate::StoreScopedProjectionScope::subject("space-a", "other").unwrap();
+    assert!(!json_document_matches_scoped_projection(
+        NAMESPACE, &key, &value, &sibling
+    ));
+    value["terms"] = serde_json::json!([super::super::transcript_query::term_digest("withdrawn")]);
+    assert!(!json_document_matches_scoped_projection(
+        NAMESPACE, &key, &value, &scope
+    ));
 }
 
 #[test]
@@ -448,7 +374,7 @@ fn scoped_recall_manifest_rejects_cross_subject_owner_smuggling() {
         &owner_value,
     )
     .expect("owner address");
-    let manifest = ArchiveRecallManifest::build(1, "space-a", "subject-a", [owner.clone()])
+    let manifest = ArchiveRecallAddress::from_address(1, "space-a", "subject-a", owner.clone())
         .expect("archive manifest");
     let binding = RecallOwnerScopeBinding::build(
         "space-a",
@@ -470,7 +396,7 @@ fn scoped_recall_manifest_rejects_cross_subject_owner_smuggling() {
         ),
         (
             (
-                ARCHIVE_RECALL_MANIFEST_NAMESPACE.to_string(),
+                ARCHIVE_RECALL_ADDRESS_NAMESPACE.to_string(),
                 manifest.physical_key.clone(),
             ),
             bm_core::compact_runtime::json::to_value(manifest).expect("manifest value"),
@@ -750,6 +676,7 @@ fn p8_scoped_projection_manifests_expand_exact_known_key_closure() {
             LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
         ],
         &subject_scope,
+        8,
     )
     .expect("long-term dependencies")
     .into_iter()
@@ -818,6 +745,7 @@ fn p8_scoped_projection_manifests_expand_exact_known_key_closure() {
             RUNTIME_SKILL_RECORD_NAMESPACE.to_string(),
         ],
         &shared_scope,
+        8,
     )
     .expect("runtime dependencies");
     assert_eq!(

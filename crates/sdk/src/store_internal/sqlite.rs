@@ -2,13 +2,12 @@
 use bm_core::compact_runtime::CompactBTreeExt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "nonproduction-replay-harness")]
-use std::io::Write;
+use std::io::{Read, Write};
 #[cfg(feature = "nonproduction-replay-harness")]
 use std::net::TcpStream;
 #[cfg(unix)]
@@ -25,6 +24,7 @@ use crate::store_internal::snapshot::StoreSnapshotBlob;
 use crate::store_internal::transaction::{
     read_consistent_from_state, validate_restore_post_image_blob_bytes,
 };
+use crate::StoreSnapshotJsonDoc;
 #[cfg(feature = "nonproduction-replay-harness")]
 use crate::StoreSnapshotReplaceReport;
 use crate::{
@@ -40,9 +40,8 @@ use crate::{
         StoreTransactionAdmission, StoreTransactionContext,
     },
     MemoryStoreEvent, StoreBackendConfig, StoreCapacityBudget, StoreEngine, StoreEngineMutation,
-    StoreEventLog, StoreMetricEventSourceRead, StoreSchemaManifest, StoreSnapshot,
-    StoreSnapshotJsonDoc, StoreTransactionReport, StoreTransactionRequest, STORE_SCHEMA_ID,
-    STORE_SCHEMA_VERSION,
+    StoreEventLog, StoreMetricEventSourceRead, StoreSchemaManifest, StoreTransactionReport,
+    StoreTransactionRequest, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
 };
 
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -52,257 +51,19 @@ pub struct SqliteStoreEngine {
     capacity: StoreCapacityBudget,
     admission_authority: StoreAdmissionAuthority,
     connection: Mutex<Connection>,
+    pub(crate) soul_certificate: super::subject_soul::StoreOpenClosureCertificate,
+    pub(crate) open_observation: super::error::SqliteOpenObservation,
 }
 
-const SQLITE_SCHEMA_DDL: &str = r#"
-    CREATE TABLE bm_schema (
-        schema_id TEXT PRIMARY KEY,
-        schema_version INTEGER NOT NULL,
-        manifest_json TEXT NOT NULL
-    );
-    CREATE TABLE bm_event_log (
-        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-        event_id TEXT NOT NULL UNIQUE,
-        event_json TEXT NOT NULL
-    );
-    CREATE TABLE bm_kv (
-        namespace TEXT NOT NULL,
-        key TEXT NOT NULL,
-        value_json TEXT NOT NULL,
-        PRIMARY KEY(namespace, key)
-    );
-    CREATE TABLE bm_blob (
-        namespace TEXT NOT NULL,
-        key TEXT NOT NULL,
-        value_blob BLOB NOT NULL,
-        PRIMARY KEY(namespace, key)
-    );
-    CREATE TABLE bm_snapshot_manifest (
-        snapshot_id TEXT PRIMARY KEY,
-        manifest_json TEXT NOT NULL
-    );
-"#;
-
-#[derive(Debug, PartialEq, Eq)]
-struct SqliteSchemaEntry {
-    kind: String,
-    name: String,
-    table_name: String,
-    sql: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SqliteFileIdentity {
-    canonical_path: PathBuf,
-    length: u64,
-    #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
-    #[cfg(windows)]
-    windows: WindowsSqliteFileIdentity,
-    #[cfg(not(any(unix, windows)))]
-    created_nanos: Option<u128>,
-}
-
-impl SqliteFileIdentity {
-    fn same_file_object(&self, other: &Self) -> bool {
-        #[cfg(unix)]
-        {
-            self.device == other.device && self.inode == other.inode
-        }
-        #[cfg(windows)]
-        {
-            self.windows == other.windows
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            self.canonical_path == other.canonical_path
-                && self.created_nanos.is_some()
-                && self.created_nanos == other.created_nanos
-        }
-    }
-}
-
-#[cfg(windows)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct WindowsSqliteFileIdentity {
-    volume_serial_number: u64,
-    file_id: [u8; 16],
-}
-
-struct FreshSqlitePlaceholder {
-    path: PathBuf,
-    identity: SqliteFileIdentity,
-    armed: bool,
-}
-
-impl FreshSqlitePlaceholder {
-    fn create(path: &Path) -> Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|error| {
-                Error::io(
-                    "sqlite_store_open_preflight",
-                    if error.kind() == std::io::ErrorKind::AlreadyExists {
-                        std::io::Error::new(
-                            error.kind(),
-                            "SQLite main database appeared during fresh-store admission",
-                        )
-                    } else {
-                        error
-                    },
-                )
-            })?;
-        let identity = sqlite_file_identity_from_open_file(path, &file)?;
-        let placeholder = Self {
-            path: path.to_path_buf(),
-            identity,
-            armed: true,
-        };
-        placeholder.require_current()?;
-        Ok(placeholder)
-    }
-
-    fn require_current(&self) -> Result<()> {
-        require_sqlite_file_identity(&self.path, &self.identity)
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-
-    fn cleanup_if_current(&mut self) -> Result<()> {
-        if !self.armed {
-            return Ok(());
-        }
-        let current = sqlite_file_identity(&self.path)?;
-        if current
-            .as_ref()
-            .is_some_and(|current| current.same_file_object(&self.identity))
-        {
-            std::fs::remove_file(&self.path)
-                .map_err(|error| Error::io("sqlite_store_open_preflight", error))?;
-        }
-        self.disarm();
-        Ok(())
-    }
-}
-
-impl Drop for FreshSqlitePlaceholder {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let _ = self.cleanup_if_current();
-    }
-}
-
-#[cfg(windows)]
-fn sqlite_windows_file_identity(file: &std::fs::File) -> Result<WindowsSqliteFileIdentity> {
-    use std::mem::MaybeUninit;
-    use std::os::windows::io::AsRawHandle as _;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
-    };
-
-    let mut info = MaybeUninit::<FILE_ID_INFO>::uninit();
-    // SAFETY: file owns a live handle and info has the exact layout required by
-    // FileIdInfo.
-    let status = unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileIdInfo,
-            info.as_mut_ptr().cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    };
-    if status == 0 {
-        return Err(Error::io(
-            "sqlite_store_open_preflight",
-            std::io::Error::last_os_error(),
-        ));
-    }
-    // SAFETY: a successful GetFileInformationByHandleEx initialized info.
-    let info = unsafe { info.assume_init() };
-    Ok(WindowsSqliteFileIdentity {
-        volume_serial_number: info.VolumeSerialNumber,
-        file_id: info.FileId.Identifier,
-    })
-}
-
-fn sqlite_file_identity_from_open_file(
-    path: &Path,
-    file: &std::fs::File,
-) -> Result<SqliteFileIdentity> {
-    let metadata = file
-        .metadata()
-        .map_err(|error| Error::io("sqlite_store_open_preflight", error))?;
-    if !metadata.is_file() {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "SQLite main database path must be a regular file",
-        ));
-    }
-    #[cfg(windows)]
-    let windows = sqlite_windows_file_identity(file)?;
-    Ok(SqliteFileIdentity {
-        canonical_path: std::fs::canonicalize(path)
-            .map_err(|error| Error::io("sqlite_store_open_preflight", error))?,
-        length: metadata.len(),
-        #[cfg(unix)]
-        device: metadata.dev(),
-        #[cfg(unix)]
-        inode: metadata.ino(),
-        #[cfg(windows)]
-        windows,
-        #[cfg(not(any(unix, windows)))]
-        created_nanos: metadata
-            .created()
-            .ok()
-            .and_then(|created| created.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_nanos()),
-    })
-}
-
-fn sqlite_file_identity(path: &Path) -> Result<Option<SqliteFileIdentity>> {
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Error::io("sqlite_store_open_preflight", error)),
-    };
-    if metadata.file_type().is_symlink() {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "SQLite main database path must not be a symbolic link",
-        ));
-    }
-    let file = std::fs::File::open(path)
-        .map_err(|error| Error::io("sqlite_store_open_preflight", error))?;
-    sqlite_file_identity_from_open_file(path, &file).map(Some)
-}
-
-fn require_sqlite_file_identity(path: &Path, expected: &SqliteFileIdentity) -> Result<()> {
-    if sqlite_file_identity(path)?.as_ref() != Some(expected) {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "SQLite main database identity changed during open admission",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_existing_sqlite_file_fence(path: &Path, expected: &SqliteFileIdentity) -> Result<()> {
-    // This is a conservative pathname fence, not an OS-level binding between a
-    // rusqlite connection and its file handle. Repeat it around every SQLite
-    // admission boundary so any observable replacement fails closed.
-    require_sqlite_file_identity(path, expected)?;
-    validate_sqlite_physical_open_preflight(path)?;
-    require_sqlite_file_identity(path, expected)
-}
+#[cfg(test)]
+use self::open::validate_existing_sqlite_schema_read_only;
+use self::open::{read_store_manifest, validate_sqlite_schema_inventory, SQLITE_SCHEMA_DDL};
+pub(super) use self::path::validate_sqlite_physical_open_preflight;
+use self::path::{
+    checked_header, require_sqlite_file_identity, sqlite_file_identity,
+    validate_existing_sqlite_file_fence, validate_rollback_header, validate_sqlite_sidecar_absence,
+    validate_store_format, FreshSqlitePlaceholder, SqliteFileIdentity,
+};
 
 struct ScopedJsonRead {
     documents: BTreeMap<(String, String), Value>,
@@ -316,224 +77,6 @@ fn decode_current_event(raw: &str, stage: &'static str) -> Result<MemoryStoreEve
     Ok(event)
 }
 
-fn validate_existing_sqlite_schema_read_only(
-    path: &Path,
-    config: &StoreBackendConfig,
-) -> Result<Option<StoreSchemaManifest>> {
-    validate_sqlite_physical_open_preflight(path)?;
-    if !path
-        .try_exists()
-        .map_err(|error| Error::io("sqlite_store_schema", error))?
-    {
-        return Ok(None);
-    }
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| Error::storage("sqlite_store_schema", error))?;
-    validate_existing_sqlite_schema_connection(&connection, config)
-}
-
-fn validate_existing_sqlite_schema_connection(
-    connection: &Connection,
-    config: &StoreBackendConfig,
-) -> Result<Option<StoreSchemaManifest>> {
-    let schema_table_exists: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bm_schema')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| Error::storage("sqlite_store_schema", error))?;
-    if !schema_table_exists {
-        let table_count: usize = connection
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-                [],
-                |row| row_get_usize(row, 0),
-            )
-            .map_err(|error| Error::storage("sqlite_store_schema", error))?;
-        if table_count == 0 {
-            return Ok(None);
-        }
-        return Err(Error::config(
-            "sqlite_store_schema",
-            "schema is missing for a non-empty SQLite store",
-        ));
-    }
-    let mut statement = connection
-        .prepare(
-            "SELECT schema_id, schema_version, manifest_json FROM bm_schema ORDER BY schema_id",
-        )
-        .map_err(|error| Error::storage("sqlite_store_schema", error))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, u32>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(|error| Error::storage("sqlite_store_schema", error))?;
-    let mut entries = Vec::new();
-    for row in rows {
-        entries.push(row.map_err(|error| Error::storage("sqlite_store_schema", error))?);
-    }
-    if entries.len() != 1 {
-        return Err(Error::config(
-            "sqlite_store_schema",
-            "SQLite store must contain exactly one schema authority row",
-        ));
-    }
-    let (schema_id, schema_version, manifest_json) = entries.pop().expect("checked one row");
-    if schema_id != STORE_SCHEMA_ID || schema_version != STORE_SCHEMA_VERSION {
-        return Err(Error::config(
-            "store_rebuild_required",
-            "persistent SQLite Store schema differs from this clean-break runtime; delete and recreate the Store",
-        ));
-    }
-    let manifest: StoreSchemaManifest = bm_core::compact_runtime::json::from_str(&manifest_json)
-        .map_err(|error| Error::config("sqlite_store_schema", error.to_string()))?;
-    if schema_id != manifest.schema_id || schema_version != manifest.schema_version {
-        return Err(Error::config(
-            "sqlite_store_schema",
-            "SQLite schema columns do not match the manifest",
-        ));
-    }
-    manifest.validate_against(
-        config.backend,
-        config.profile,
-        config.memory_system_kind,
-        "sqlite_store_schema",
-    )?;
-    validate_sqlite_schema_inventory(connection)?;
-    Ok(Some(manifest))
-}
-
-fn validate_sqlite_sidecar_absence(path: &Path) -> Result<()> {
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let mut sidecar = path.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        let sidecar = PathBuf::from(sidecar);
-        match std::fs::symlink_metadata(&sidecar) {
-            Ok(_) => {
-                return Err(Error::config(
-                    "sqlite_store_open_preflight",
-                    format!(
-                        "SQLite sidecar {} requires an explicit recovery owner",
-                        sidecar.display()
-                    ),
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(Error::io("sqlite_store_open_preflight", error)),
-        }
-    }
-    Ok(())
-}
-
-fn validate_sqlite_physical_open_preflight(path: &Path) -> Result<()> {
-    validate_sqlite_sidecar_absence(path)?;
-    let Some(identity) = sqlite_file_identity(path)? else {
-        return Ok(());
-    };
-    let mut file = std::fs::File::open(path)
-        .map_err(|error| Error::io("sqlite_store_open_preflight", error))?;
-    let length = file
-        .metadata()
-        .map_err(|error| Error::io("sqlite_store_open_preflight", error))?
-        .len();
-    if length != identity.length {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "SQLite main database length changed during physical admission",
-        ));
-    }
-    if length == 0 {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "an existing SQLite database must contain a complete v6 header",
-        ));
-    }
-    if length < 100 {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "SQLite database header is truncated",
-        ));
-    }
-    let mut header = [0_u8; 100];
-    file.read_exact(&mut header)
-        .map_err(|error| Error::io("sqlite_store_open_preflight", error))?;
-    if &header[..16] != b"SQLite format 3\0" {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "SQLite database header signature is invalid",
-        ));
-    }
-    if header[18] != 1 || header[19] != 1 {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "WAL-mode SQLite headers are not admitted by the rollback-journal store contract",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_sqlite_integrity_read_only(connection: &Connection) -> Result<()> {
-    let mut statement = connection
-        .prepare("PRAGMA quick_check")
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    let rows = statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    let results = rows
-        .map(|row| row.map_err(|error| Error::storage("sqlite_store_open_preflight", error)))
-        .collect::<Result<Vec<_>>>()?;
-    if results != ["ok"] {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            format!("SQLite quick_check rejected the physical database: {results:?}"),
-        ));
-    }
-    Ok(())
-}
-
-fn sqlite_schema_inventory(connection: &Connection) -> Result<Vec<SqliteSchemaEntry>> {
-    let mut statement = connection
-        .prepare(
-            "SELECT type, name, tbl_name, sql
-             FROM sqlite_schema
-             WHERE type IN ('table', 'index', 'trigger', 'view')
-             ORDER BY type, name, tbl_name",
-        )
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(SqliteSchemaEntry {
-                kind: row.get(0)?,
-                name: row.get(1)?,
-                table_name: row.get(2)?,
-                sql: row.get(3)?,
-            })
-        })
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    rows.map(|row| row.map_err(|error| Error::storage("sqlite_store_open_preflight", error)))
-        .collect()
-}
-
-fn validate_sqlite_schema_inventory(connection: &Connection) -> Result<()> {
-    let canonical = Connection::open_in_memory()
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    canonical
-        .execute_batch(SQLITE_SCHEMA_DDL)
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    if sqlite_schema_inventory(connection)? != sqlite_schema_inventory(&canonical)? {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "SQLite schema inventory does not match the exact v6 DDL",
-        ));
-    }
-    Ok(())
-}
-
 fn row_get_usize(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<usize> {
     let raw: i64 = row.get(index)?;
     usize::try_from(raw).map_err(|error| {
@@ -542,378 +85,6 @@ fn row_get_usize(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<usiz
             rusqlite::types::Type::Integer,
             Box::new(error),
         )
-    })
-}
-
-fn sqlite_bounded_row_count(
-    connection: &Connection,
-    query: &'static str,
-    capacity: usize,
-    label: &'static str,
-) -> Result<usize> {
-    let probe_limit = i64::try_from(capacity.saturating_add(1)).unwrap_or(i64::MAX);
-    let count = connection
-        .query_row(query, params![probe_limit], |row| row_get_usize(row, 0))
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    if count > capacity {
-        return Err(store_budget_error(format!(
-            "SQLite preflight {label} items {count} exceed {capacity}"
-        )));
-    }
-    Ok(count)
-}
-
-fn sqlite_address_exceeds_budget(
-    connection: &Connection,
-    query: &'static str,
-    first_max_bytes: usize,
-    second_max_bytes: usize,
-) -> Result<bool> {
-    let first_max_bytes = i64::try_from(first_max_bytes).unwrap_or(i64::MAX);
-    let second_max_bytes = i64::try_from(second_max_bytes).unwrap_or(i64::MAX);
-    connection
-        .query_row(query, params![first_max_bytes, second_max_bytes], |row| {
-            row.get(0)
-        })
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))
-}
-
-fn validate_sqlite_snapshot_envelope(
-    connection: &Connection,
-    capacity: StoreCapacityBudget,
-) -> Result<(usize, usize, usize)> {
-    let json_count = sqlite_bounded_row_count(
-        connection,
-        "SELECT COUNT(*) FROM (SELECT 1 FROM bm_kv LIMIT ?1)",
-        capacity.kv_max_entries,
-        "JSON",
-    )?;
-    let blob_capacity = capacity.kv_max_entries.saturating_sub(json_count);
-    let blob_count = sqlite_bounded_row_count(
-        connection,
-        "SELECT COUNT(*) FROM (SELECT 1 FROM bm_blob LIMIT ?1)",
-        blob_capacity,
-        "blob",
-    )?;
-    let event_count = sqlite_bounded_row_count(
-        connection,
-        "SELECT COUNT(*) FROM (SELECT 1 FROM bm_event_log LIMIT ?1)",
-        capacity.event_log_max_items,
-        "event",
-    )?;
-
-    if sqlite_address_exceeds_budget(
-        connection,
-        "SELECT EXISTS(
-             SELECT 1 FROM bm_kv
-             WHERE length(CAST(namespace AS BLOB)) > ?1
-                OR length(CAST(key AS BLOB)) > ?2
-             LIMIT 1
-         )",
-        capacity.logical_namespace_max_bytes,
-        capacity.logical_key_max_bytes,
-    )? {
-        return Err(store_budget_error(
-            "SQLite preflight JSON address exceeds its logical byte budget",
-        ));
-    }
-    if sqlite_address_exceeds_budget(
-        connection,
-        "SELECT EXISTS(
-             SELECT 1 FROM bm_blob
-             WHERE length(CAST(namespace AS BLOB)) > ?1
-                OR length(CAST(key AS BLOB)) > ?2
-             LIMIT 1
-         )",
-        capacity.logical_namespace_max_bytes,
-        capacity.logical_key_max_bytes,
-    )? {
-        return Err(store_budget_error(
-            "SQLite preflight blob address exceeds its logical byte budget",
-        ));
-    }
-    let oversized_event_id: bool = connection
-        .query_row(
-            "SELECT EXISTS(
-                 SELECT 1 FROM bm_event_log
-                 WHERE length(CAST(event_id AS BLOB)) > ?1
-                 LIMIT 1
-             )",
-            params![i64::try_from(capacity.logical_key_max_bytes).unwrap_or(i64::MAX)],
-            |row| row.get(0),
-        )
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    if oversized_event_id {
-        return Err(store_budget_error(
-            "SQLite preflight event id exceeds the logical key byte budget",
-        ));
-    }
-
-    let snapshot_manifest_exists: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM bm_snapshot_manifest LIMIT 1)",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    if snapshot_manifest_exists {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "SQLite snapshot manifest lane is not part of the active v6 footprint",
-        ));
-    }
-
-    Ok((json_count, blob_count, event_count))
-}
-
-fn read_existing_sqlite_snapshot_read_only(
-    connection: &Connection,
-    manifest: StoreSchemaManifest,
-    capacity: StoreCapacityBudget,
-) -> Result<StoreSnapshot> {
-    let (json_count, blob_count, event_count) =
-        validate_sqlite_snapshot_envelope(connection, capacity)?;
-    let mut json_docs = Vec::with_capacity(json_count);
-    let mut json_bytes = 0_usize;
-    let mut statement = connection
-        .prepare(
-            "SELECT namespace, key, length(CAST(value_json AS BLOB)), value_json
-             FROM bm_kv ORDER BY namespace, key",
-        )
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    let mut rows = statement
-        .query([])
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    while let Some(row) = rows
-        .next()
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?
-    {
-        let namespace = row
-            .get::<_, String>(0)
-            .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        let key = row
-            .get::<_, String>(1)
-            .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        let raw_len = row_get_usize(row, 2)
-            .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        if raw_len > capacity.snapshot_max_bytes.saturating_sub(json_bytes) {
-            return Err(store_budget_error(
-                "SQLite preflight JSON value exceeds the remaining snapshot budget",
-            ));
-        }
-        let raw = row
-            .get::<_, String>(3)
-            .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        if raw.len() != raw_len {
-            return Err(Error::config(
-                "sqlite_store_open_preflight",
-                "SQLite JSON byte length changed during bounded row admission",
-            ));
-        }
-        json_bytes = json_bytes
-            .checked_add(raw.len())
-            .ok_or_else(|| store_budget_error("SQLite preflight JSON byte count overflow"))?;
-        if json_bytes > capacity.snapshot_max_bytes {
-            return Err(store_budget_error(format!(
-                "SQLite preflight JSON bytes {json_bytes} exceed {}",
-                capacity.snapshot_max_bytes
-            )));
-        }
-        let value = bm_core::compact_runtime::json::from_str(&raw)
-            .map_err(|error| Error::config("sqlite_store_open_preflight", error.to_string()))?;
-        json_docs.push(StoreSnapshotJsonDoc {
-            namespace,
-            key,
-            value,
-        });
-    }
-    drop(rows);
-    drop(statement);
-
-    let mut blobs = Vec::with_capacity(blob_count);
-    let mut blob_bytes = 0_usize;
-    let mut statement = connection
-        .prepare(
-            "SELECT namespace, key, length(value_blob), value_blob
-             FROM bm_blob ORDER BY namespace, key",
-        )
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    let mut rows = statement
-        .query([])
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    while let Some(row) = rows
-        .next()
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?
-    {
-        let namespace = row
-            .get::<_, String>(0)
-            .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        let key = row
-            .get::<_, String>(1)
-            .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        let value_len = row_get_usize(row, 2)
-            .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        if value_len > capacity.blob_max_bytes.saturating_sub(blob_bytes) {
-            return Err(store_budget_error(
-                "SQLite preflight blob exceeds the remaining blob budget",
-            ));
-        }
-        let value = row
-            .get::<_, Vec<u8>>(3)
-            .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        if value.len() != value_len {
-            return Err(Error::config(
-                "sqlite_store_open_preflight",
-                "SQLite blob byte length changed during bounded row admission",
-            ));
-        }
-        blob_bytes = blob_bytes
-            .checked_add(value.len())
-            .ok_or_else(|| store_budget_error("SQLite preflight blob byte count overflow"))?;
-        if blob_bytes > capacity.blob_max_bytes {
-            return Err(store_budget_error(format!(
-                "SQLite preflight blob bytes {blob_bytes} exceed {}",
-                capacity.blob_max_bytes
-            )));
-        }
-        blobs.push(StoreSnapshotBlob {
-            namespace,
-            key,
-            value,
-        });
-    }
-    drop(rows);
-    drop(statement);
-
-    let mut events = Vec::with_capacity(event_count);
-    let mut statement = connection
-        .prepare(
-            "SELECT event_id, length(CAST(event_json AS BLOB)), event_json
-             FROM bm_event_log ORDER BY sequence",
-        )
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    let mut rows = statement
-        .query([])
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-    while let Some(row) = rows
-        .next()
-        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?
-    {
-        let event_id = row
-            .get::<_, String>(0)
-            .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        let raw_len = row_get_usize(row, 1)
-            .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        if raw_len > capacity.snapshot_max_bytes.saturating_sub(json_bytes) {
-            return Err(store_budget_error(
-                "SQLite preflight event bytes exceed snapshot budget",
-            ));
-        }
-        let raw = row
-            .get::<_, String>(2)
-            .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-        if raw.len() != raw_len {
-            return Err(Error::config(
-                "sqlite_store_open_preflight",
-                "SQLite event byte length changed during bounded row admission",
-            ));
-        }
-        json_bytes = json_bytes.saturating_add(raw_len);
-        let event = decode_current_event(&raw, "sqlite_store_open_preflight")?;
-        if event.event_id != event_id {
-            return Err(Error::config(
-                "sqlite_store_open_preflight",
-                "SQLite event_id column does not match typed event",
-            ));
-        }
-        events.push(event);
-    }
-    drop(rows);
-    drop(statement);
-    if events.len() != event_count {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "SQLite event count changed during bounded snapshot admission",
-        ));
-    }
-
-    if json_docs.len() != json_count || blobs.len() != blob_count {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "SQLite entry count changed during bounded snapshot admission",
-        ));
-    }
-    Ok(StoreSnapshot::new(manifest, json_docs, blobs, events))
-}
-
-fn read_scoped_json_exact(
-    connection: &Connection,
-    request: &crate::StoreScopedProjectionRequest,
-    capacity: StoreCapacityBudget,
-) -> Result<ScopedJsonRead> {
-    let mut documents = BTreeMap::new();
-    let mut logical_bytes = 0_usize;
-    let mut observed = BTreeSet::new();
-    let mut pending = scoped_projection_root_addresses(&request.json_namespaces, &request.scope)?
-        .into_iter()
-        .collect_btree_set();
-    while let Some((namespace, key)) = pending.pop_first() {
-        if !observed.insert((namespace.clone(), key.clone())) {
-            continue;
-        }
-        if observed.len() > capacity.kv_max_entries {
-            return Err(Error::config(
-                "store_scoped_projection_budget_exceeded",
-                "scoped projection exact-key reads exceed the pinned operation entry budget",
-            ));
-        }
-        let raw = connection
-            .query_row(
-                "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-                params![&namespace, &key],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
-        let Some(raw) = raw else { continue };
-        let value = bm_core::compact_runtime::json::from_str::<Value>(&raw)
-            .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
-        let value_bytes = bm_core::compact_runtime::json::to_vec(&value)
-            .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?
-            .len();
-        logical_bytes = logical_bytes
-            .checked_add(value_bytes)
-            .ok_or_else(|| store_budget_error("scoped projection JSON byte overflow"))?;
-        if logical_bytes > capacity.snapshot_max_bytes {
-            return Err(Error::config(
-                "store_scoped_projection_budget_exceeded",
-                "scoped projection exceeds the pinned operation byte budget",
-            ));
-        }
-        documents.insert((namespace, key), value);
-        for dependency in scoped_projection_dependency_addresses(
-            &documents,
-            &request.json_namespaces,
-            &request.scope,
-        )? {
-            if !observed.contains(&dependency) {
-                pending.insert(dependency);
-            }
-        }
-    }
-    crate::store_internal::transaction::validate_scoped_recall_manifest_documents(
-        &documents,
-        &BTreeMap::new(),
-        &request.scope,
-    )?;
-    crate::store_internal::transaction::validate_scoped_control_plane_documents(
-        &documents,
-        &request.scope,
-        capacity.kv_max_entries,
-    )?;
-    Ok(ScopedJsonRead {
-        documents,
-        logical_bytes,
     })
 }
 
@@ -929,41 +100,43 @@ impl Drop for SqliteImmutableReadSession<'_> {
 }
 
 impl StoreImmutableReadSession for SqliteImmutableReadSession<'_> {
+    fn archive_address_keys(
+        &mut self,
+        prefix: &str,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        archive_keys(&self.connection, prefix, after, limit)
+    }
+    fn recent_catalog_heads(
+        &mut self,
+        space: &str,
+        subject: &str,
+        channel: &str,
+        limit: usize,
+    ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+        transcript_index::window(
+            &self.connection,
+            &super::transcript_query::CatalogSelection::recent(space, subject, channel),
+            None,
+            limit,
+        )
+    }
     fn read_json_known_keys(
         &mut self,
         addresses: &[(String, String)],
     ) -> Result<Vec<StoreBoundedKnownJsonRead>> {
         let mut reads = Vec::with_capacity(addresses.len());
         for (namespace, key) in addresses {
-            let raw: Option<String> = match self
-                .connection
-                .query_row(
-                    "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-                    params![namespace, key],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| map_transaction_error("store_immutable_read_session", error))
-            {
-                Ok(raw) => raw,
-                Err(error) => return self.read.fail(error),
-            };
-            let value = match raw
-                .map(|raw| {
-                    if raw.len() > self.read.remaining_json_bytes() {
-                        return Err(Error::config(
-                            "store_consistent_read_budget_exceeded",
-                            "SQLite JSON value exceeds remaining immutable session ceiling",
-                        ));
-                    }
-                    bm_core::compact_runtime::json::from_str(&raw).map_err(|error| {
-                        Error::config("store_immutable_read_session", error.to_string())
-                    })
-                })
-                .transpose()
-            {
+            let value = match cell::json(
+                &self.connection,
+                namespace,
+                key,
+                self.read.remaining_json_bytes(),
+                "store_immutable_read_session",
+            ) {
                 Ok(value) => value,
-                Err(error) => return self.read.fail(error),
+                Err(e) => return self.read.fail(e),
             };
             reads.push(self.read.record_json(namespace, key, value)?);
         }
@@ -976,28 +149,16 @@ impl StoreImmutableReadSession for SqliteImmutableReadSession<'_> {
     ) -> Result<Vec<StoreBoundedKnownBlobRead>> {
         let mut reads = Vec::with_capacity(addresses.len());
         for (namespace, key) in addresses {
-            let value: Option<Vec<u8>> = match self
-                .connection
-                .query_row(
-                    "SELECT value_blob FROM bm_blob WHERE namespace = ?1 AND key = ?2",
-                    params![namespace, key],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| map_transaction_error("store_immutable_read_session", error))
-            {
+            let value = match cell::blob(
+                &self.connection,
+                namespace,
+                key,
+                self.read.remaining_blob_bytes(),
+                "store_immutable_read_session",
+            ) {
                 Ok(value) => value,
-                Err(error) => return self.read.fail(error),
+                Err(e) => return self.read.fail(e),
             };
-            if value
-                .as_ref()
-                .is_some_and(|value| value.len() > self.read.remaining_blob_bytes())
-            {
-                return self.read.fail(Error::config(
-                    "store_consistent_read_budget_exceeded",
-                    "SQLite blob exceeds remaining immutable session ceiling",
-                ));
-            }
             reads.push(self.read.record_blob(namespace, key, value)?);
         }
         Ok(reads)
@@ -1018,231 +179,6 @@ impl StoreImmutableReadSession for SqliteImmutableReadSession<'_> {
 
 impl SqliteStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
-    pub fn open_with_capacity(
-        config: &StoreBackendConfig,
-        capacity: StoreCapacityBudget,
-    ) -> Result<(Self, StoreSchemaManifest)> {
-        let open_preflight = StoreOpenPreflight::for_nonproduction_harness(config, capacity)?;
-        Self::open_internal(
-            config,
-            capacity,
-            StoreAdmissionAuthority::new(),
-            Some(&open_preflight),
-        )
-    }
-
-    pub(crate) fn open_with_capacity_and_authority(
-        config: &StoreBackendConfig,
-        capacity: StoreCapacityBudget,
-        admission_authority: StoreAdmissionAuthority,
-        open_preflight: &StoreOpenPreflight,
-    ) -> Result<(Self, StoreSchemaManifest)> {
-        Self::open_internal(config, capacity, admission_authority, Some(open_preflight))
-    }
-
-    fn open_internal(
-        config: &StoreBackendConfig,
-        capacity: StoreCapacityBudget,
-        admission_authority: StoreAdmissionAuthority,
-        open_preflight: Option<&StoreOpenPreflight>,
-    ) -> Result<(Self, StoreSchemaManifest)> {
-        let path = config
-            .data_path
-            .clone()
-            .ok_or_else(|| Error::config("sqlite_store_open", "sqlite path is required"))?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| Error::io("sqlite_store_open", error))?;
-        }
-        validate_sqlite_physical_open_preflight(&path)?;
-        let initial_identity = sqlite_file_identity(&path)?;
-        let existing_store = initial_identity.is_some();
-        let mut fresh_placeholder = if existing_store {
-            None
-        } else {
-            Some(FreshSqlitePlaceholder::create(&path)?)
-        };
-        let expected_identity = initial_identity
-            .clone()
-            .or_else(|| {
-                fresh_placeholder
-                    .as_ref()
-                    .map(|placeholder| placeholder.identity.clone())
-            })
-            .ok_or_else(|| {
-                Error::config(
-                    "sqlite_store_open_preflight",
-                    "SQLite main database identity is missing after admission",
-                )
-            })?;
-
-        let result = Self::open_claimed_path(
-            config,
-            capacity,
-            admission_authority,
-            open_preflight,
-            path,
-            &expected_identity,
-            existing_store,
-        );
-        match result {
-            Ok(result) => {
-                if let Some(placeholder) = fresh_placeholder.as_mut() {
-                    placeholder.disarm();
-                }
-                Ok(result)
-            }
-            Err(error) => {
-                if let Some(placeholder) = fresh_placeholder.as_mut() {
-                    placeholder.cleanup_if_current()?;
-                }
-                Err(error)
-            }
-        }
-    }
-
-    fn open_claimed_path(
-        config: &StoreBackendConfig,
-        capacity: StoreCapacityBudget,
-        admission_authority: StoreAdmissionAuthority,
-        open_preflight: Option<&StoreOpenPreflight>,
-        path: PathBuf,
-        expected_identity: &SqliteFileIdentity,
-        existing_store: bool,
-    ) -> Result<(Self, StoreSchemaManifest)> {
-        if existing_store {
-            validate_existing_sqlite_file_fence(&path, expected_identity)?;
-            validate_existing_sqlite_schema_read_only(&path, config)?.ok_or_else(|| {
-                Error::config(
-                    "sqlite_store_open_preflight",
-                    "an existing SQLite file is not a complete current-schema store",
-                )
-            })?;
-            validate_existing_sqlite_file_fence(&path, expected_identity)?;
-            if let Some(open_preflight) = open_preflight {
-                validate_existing_sqlite_file_fence(&path, expected_identity)?;
-                let connection =
-                    Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                        .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
-                validate_existing_sqlite_file_fence(&path, expected_identity)?;
-                let manifest = validate_existing_sqlite_schema_connection(&connection, config)?
-                    .ok_or_else(|| {
-                        Error::config(
-                            "sqlite_store_open_preflight",
-                            "SQLite schema disappeared during read-only admission",
-                        )
-                    })?;
-                let snapshot =
-                    read_existing_sqlite_snapshot_read_only(&connection, manifest, capacity)?;
-                open_preflight.admit_snapshot(&snapshot, "sqlite_store_open_preflight")?;
-                validate_sqlite_integrity_read_only(&connection)?;
-                validate_existing_sqlite_file_fence(&path, expected_identity)?;
-            }
-        } else {
-            validate_sqlite_sidecar_absence(&path)?;
-            require_sqlite_file_identity(&path, expected_identity)?;
-        }
-
-        if existing_store {
-            validate_existing_sqlite_file_fence(&path, expected_identity)?;
-        } else {
-            validate_sqlite_sidecar_absence(&path)?;
-            require_sqlite_file_identity(&path, expected_identity)?;
-        }
-        let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(|error| Error::storage("sqlite_store_open", error))?;
-        if existing_store {
-            validate_existing_sqlite_file_fence(&path, expected_identity)?;
-        } else {
-            validate_sqlite_sidecar_absence(&path)?;
-            require_sqlite_file_identity(&path, expected_identity)?;
-        }
-        connection
-            .busy_timeout(config.lock_timeout)
-            .map_err(|error| Error::storage("sqlite_store_open", error))?;
-        let engine = Self {
-            capacity,
-            admission_authority,
-            connection: Mutex::new(connection),
-        };
-        let manifest = engine.init_schema(
-            config,
-            path,
-            expected_identity,
-            existing_store,
-            open_preflight,
-        )?;
-        Ok((engine, manifest))
-    }
-
-    fn init_schema(
-        &self,
-        config: &StoreBackendConfig,
-        path: PathBuf,
-        expected_identity: &SqliteFileIdentity,
-        existing_store: bool,
-        open_preflight: Option<&StoreOpenPreflight>,
-    ) -> Result<StoreSchemaManifest> {
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|error| Error::config("sqlite_store_open", error.to_string()))?;
-        if existing_store {
-            validate_existing_sqlite_file_fence(&path, expected_identity)?;
-        } else {
-            validate_sqlite_sidecar_absence(&path)?;
-            require_sqlite_file_identity(&path, expected_identity)?;
-        }
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| Error::storage("sqlite_store_schema", error))?;
-        let now_secs = current_unix_secs();
-        if existing_store {
-            validate_existing_sqlite_file_fence(&path, expected_identity)?;
-            let manifest = validate_existing_sqlite_schema_connection(&transaction, config)?
-                .ok_or_else(|| {
-                    Error::config(
-                        "sqlite_store_open_preflight",
-                        "SQLite schema disappeared before the write fence",
-                    )
-                })?;
-            if let Some(open_preflight) = open_preflight {
-                let snapshot = read_existing_sqlite_snapshot_read_only(
-                    &transaction,
-                    manifest.clone(),
-                    self.capacity,
-                )?;
-                open_preflight.admit_snapshot(&snapshot, "sqlite_store_open_preflight")?;
-            }
-            validate_sqlite_integrity_read_only(&transaction)?;
-            validate_existing_sqlite_file_fence(&path, expected_identity)?;
-            transaction
-                .rollback()
-                .map_err(|error| Error::storage("sqlite_store_schema", error))?;
-            validate_existing_sqlite_file_fence(&path, expected_identity)?;
-            return Ok(manifest);
-        }
-
-        transaction
-            .execute_batch(SQLITE_SCHEMA_DDL)
-            .map_err(|error| Error::storage("sqlite_store_schema", error))?;
-        let manifest = StoreSchemaManifest::new(config.backend, config.profile, now_secs);
-        let raw = bm_core::compact_runtime::json::to_string(&manifest)
-            .map_err(|error| Error::config("sqlite_store_schema", error.to_string()))?;
-        transaction
-            .execute(
-                "INSERT INTO bm_schema(schema_id, schema_version, manifest_json)
-                     VALUES (?1, ?2, ?3)",
-                params![STORE_SCHEMA_ID, STORE_SCHEMA_VERSION, raw],
-            )
-            .map_err(|error| Error::storage("sqlite_store_schema", error))?;
-        transaction
-            .commit()
-            .map_err(|error| Error::storage("sqlite_store_schema", error))?;
-        Ok(manifest)
-    }
-
-    #[cfg(feature = "nonproduction-replay-harness")]
     fn ensure_can_insert_event(
         capacity: StoreCapacityBudget,
         connection: &Connection,
@@ -1260,11 +196,7 @@ impl SqliteStoreEngine {
         if duplicate.is_some() {
             return Err(Error::config("store_event_log", "duplicate event id"));
         }
-        let count: usize = connection
-            .query_row("SELECT COUNT(*) FROM bm_event_log", [], |row| {
-                row_get_usize(row, 0)
-            })
-            .map_err(|error| Error::storage("store_event_log", error))?;
+        let count = store_root::usage(connection)?.event_count;
         if count >= capacity.event_log_max_items {
             return Err(store_budget_error(format!(
                 "event log items {} exceed {}",
@@ -1294,11 +226,7 @@ impl SqliteStoreEngine {
         if exists.is_some() {
             return Ok(());
         }
-        let count: usize = connection
-            .query_row("SELECT COUNT(*) FROM bm_kv", [], |row| {
-                row_get_usize(row, 0)
-            })
-            .map_err(|error| Error::storage("sqlite_store_json_write", error))?;
+        let count = store_root::usage(connection)?.kv_entries;
         if count >= capacity.kv_max_entries {
             return Err(store_budget_error(format!(
                 "kv entries {} exceed {}",
@@ -1326,13 +254,7 @@ impl SqliteStoreEngine {
             )
             .optional()
             .map_err(|error| Error::storage("sqlite_store_blob_write", error))?;
-        let current: usize = connection
-            .query_row(
-                "SELECT COALESCE(SUM(length(value_blob)), 0) FROM bm_blob",
-                [],
-                |row| row_get_usize(row, 0),
-            )
-            .map_err(|error| Error::storage("sqlite_store_blob_write", error))?;
+        let current = store_root::usage(connection)?.blob_bytes;
         let next = current
             .saturating_sub(previous.unwrap_or(0))
             .saturating_add(value_len);
@@ -1348,75 +270,73 @@ impl SqliteStoreEngine {
     fn load_transaction_context(
         connection: &Connection,
         request: &StoreTransactionRequest,
-        capacity: StoreCapacityBudget,
+        admission: &StoreTransactionAdmission,
     ) -> Result<StoreTransactionContext> {
+        let capacity = admission.operation_capacity();
         let mut touched = BackendTransactionState::default();
-        let mut json_bytes = 0_usize;
-        for (namespace, key) in &request.read_set().json {
-            enforce_logical_key_budget(capacity, namespace, key, "memory_write_transaction")?;
-            let row: Option<(usize, String)> = connection
-                .query_row(
-                    "SELECT length(value_json), value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-                    params![namespace, key],
-                    |row| Ok((row_get_usize(row, 0)?, row.get(1)?)),
-                )
-                .optional()
-                .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
-            if let Some((bytes, raw)) = row {
-                json_bytes = json_bytes.checked_add(bytes).ok_or_else(|| {
-                    store_budget_error("transaction touched JSON byte count overflow")
-                })?;
-                if json_bytes > capacity.snapshot_max_bytes {
-                    return Err(store_budget_error(format!(
-                        "transaction touched JSON bytes {json_bytes} exceed {}",
-                        capacity.snapshot_max_bytes
-                    )));
-                }
-                let value = bm_core::compact_runtime::json::from_str(&raw).map_err(|error| {
-                    Error::config("memory_write_transaction", error.to_string())
-                })?;
+        const STAGE: &str = "memory_write_transaction";
+        let exhausted =
+            || store_budget_error("transaction read set exceeds the pinned operation budget");
+        let reads = request.read_set();
+        let exact_addresses = reads.json.len().saturating_add(reads.blobs.len());
+        if exact_addresses > capacity.kv_max_entries {
+            return Err(exhausted());
+        }
+        let mut remaining_addresses = capacity.kv_max_entries - exact_addresses;
+        let mut remaining_json = capacity.snapshot_max_bytes;
+        for (namespace, key) in &reads.json {
+            enforce_logical_key_budget(capacity, namespace, key, STAGE)?;
+            if let Some((size, value)) =
+                cell::json_with_size(connection, namespace, key, remaining_json, STAGE, exhausted)?
+            {
+                remaining_json -= size;
                 touched.json.insert((namespace.clone(), key.clone()), value);
             }
         }
-        for (namespace, prefix) in &request.read_set().json_prefixes {
-            enforce_logical_key_budget(capacity, namespace, prefix, "memory_write_transaction")?;
-            let mut statement = connection
-                .prepare(
-                    "SELECT key, length(value_json), value_json FROM bm_kv \
-                     WHERE namespace = ?1 AND substr(key, 1, length(?2)) = ?2 ORDER BY key",
-                )
-                .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
-            let mut rows = statement
-                .query(params![namespace, prefix])
-                .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
-            while let Some(row) = rows
-                .next()
-                .map_err(|error| map_transaction_error("memory_write_transaction", error))?
-            {
-                let key: String = row
-                    .get(0)
-                    .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
-                if touched.json.contains_key(&(namespace.clone(), key.clone())) {
+        // Start at the indexed BINARY lower bound and stop at the first key
+        // outside the prefix. Only admitted keys are followed to their values.
+        for (namespace, prefix) in &reads.json_prefixes {
+            enforce_logical_key_budget(capacity, namespace, prefix, STAGE)?;
+            let mut query = connection.prepare_cached(
+                "SELECT substr(key,1,length(?2))=?2, CASE WHEN octet_length(key)<=?3 THEN key END FROM bm_kv
+                 WHERE namespace=?1 AND key>=?2 ORDER BY key"
+            ).map_err(|e|map_transaction_error(STAGE,e))?;
+            let mut rows = query
+                .query(params![
+                    namespace,
+                    prefix,
+                    capacity.logical_key_max_bytes as i64
+                ])
+                .map_err(|e| map_transaction_error(STAGE, e))?;
+            while let Some(row) = rows.next().map_err(|e| map_transaction_error(STAGE, e))? {
+                if !row
+                    .get::<_, bool>(0)
+                    .map_err(|e| map_transaction_error(STAGE, e))?
+                {
+                    break;
+                }
+                let text = row
+                    .get_ref(1)
+                    .map_err(|e| map_transaction_error(STAGE, e))?
+                    .as_str_or_null()
+                    .map_err(|e| Error::storage(STAGE, e))?
+                    .ok_or_else(exhausted)?;
+                let address = (namespace.clone(), text.to_owned());
+                if touched.json.contains_key(&address) {
                     continue;
                 }
-                let bytes: usize = row_get_usize(row, 1)
-                    .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
-                let raw: String = row
-                    .get(2)
-                    .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
-                json_bytes = json_bytes.checked_add(bytes).ok_or_else(|| {
-                    store_budget_error("transaction touched JSON byte count overflow")
-                })?;
-                if json_bytes > capacity.snapshot_max_bytes {
-                    return Err(store_budget_error(format!(
-                        "transaction touched JSON bytes {json_bytes} exceed {}",
-                        capacity.snapshot_max_bytes
-                    )));
-                }
-                let value = bm_core::compact_runtime::json::from_str(&raw).map_err(|error| {
-                    Error::config("memory_write_transaction", error.to_string())
-                })?;
-                touched.json.insert((namespace.clone(), key), value);
+                remaining_addresses = remaining_addresses.checked_sub(1).ok_or_else(exhausted)?;
+                let (size, value) = cell::json_with_size(
+                    connection,
+                    namespace,
+                    text,
+                    remaining_json,
+                    STAGE,
+                    exhausted,
+                )?
+                .ok_or_else(|| Error::config_code(STAGE, "pinned_address_missing"))?;
+                remaining_json -= size;
+                touched.json.insert(address, value);
             }
         }
         super::transaction::expand_owner_transaction_dependencies(
@@ -1424,45 +344,22 @@ impl SqliteStoreEngine {
             capacity,
             &mut touched,
             |namespace, key, remaining| {
-                let row: Option<(usize, String)> = connection.query_row(
-                    "SELECT length(CAST(value_json AS BLOB)), value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-                    params![namespace, key],
-                    |row| Ok((row_get_usize(row, 0)?, row.get(1)?)),
-                ).optional().map_err(|error| map_transaction_error("memory_write_transaction", error))?;
-                row.map(|(bytes, raw)| {
-                    if bytes > remaining {
-                        return Err(store_budget_error(
-                            "Soul dependency exceeds remaining transaction bytes",
-                        ));
-                    }
-                    bm_core::compact_runtime::json::from_str(&raw).map_err(|error| {
-                        Error::config("memory_write_transaction", error.to_string())
-                    })
-                })
-                .transpose()
+                Ok(
+                    cell::json_with_size(connection, namespace, key, remaining, STAGE, exhausted)?
+                        .map(|(_, value)| value),
+                )
             },
         )?;
-        let mut touched_blob_bytes = 0_usize;
-        for (namespace, key) in &request.read_set().blobs {
-            enforce_logical_key_budget(capacity, namespace, key, "memory_write_transaction")?;
-            let row: Option<(usize, Vec<u8>)> = connection
-                .query_row(
-                    "SELECT length(value_blob), value_blob FROM bm_blob WHERE namespace = ?1 AND key = ?2",
-                    params![namespace, key],
-                    |row| Ok((row_get_usize(row, 0)?, row.get(1)?)),
-                )
-                .optional()
-                .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
-            if let Some((bytes, value)) = row {
-                touched_blob_bytes = touched_blob_bytes.checked_add(bytes).ok_or_else(|| {
-                    store_budget_error("transaction touched blob byte count overflow")
-                })?;
-                if touched_blob_bytes > capacity.blob_max_bytes {
-                    return Err(store_budget_error(format!(
-                        "transaction touched blob bytes {touched_blob_bytes} exceed {}",
-                        capacity.blob_max_bytes
-                    )));
-                }
+        if touched.json.len().saturating_add(reads.blobs.len()) > capacity.kv_max_entries {
+            return Err(exhausted());
+        }
+        let mut remaining_blob = capacity.blob_max_bytes;
+        for (namespace, key) in &reads.blobs {
+            enforce_logical_key_budget(capacity, namespace, key, STAGE)?;
+            if let Some(value) =
+                cell::blob_with_limit(connection, namespace, key, remaining_blob, STAGE, exhausted)?
+            {
+                remaining_blob -= value.len();
                 touched
                     .blobs
                     .insert((namespace.clone(), key.clone()), value);
@@ -1474,37 +371,21 @@ impl SqliteStoreEngine {
             .filter_map(crate::store_internal::transaction::mutation_event_id)
             .collect_btree_set();
         let mut existing_event_ids = BTreeSet::new();
+        let mut read_id = connection
+            .prepare_cached("SELECT event_id FROM bm_event_log WHERE event_id = ?1")
+            .map_err(|e| map_transaction_error("memory_write_transaction", e))?;
         for event_id in event_ids {
-            let exists: Option<String> = connection
-                .query_row(
-                    "SELECT event_id FROM bm_event_log WHERE event_id = ?1",
-                    params![event_id],
-                    |row| row.get(0),
-                )
+            let exists: Option<String> = read_id
+                .query_row([event_id], |row| row.get(0))
                 .optional()
-                .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
+                .map_err(|e| map_transaction_error("memory_write_transaction", e))?;
             existing_event_ids.extend(exists);
         }
-        let usage = StoreBackendUsage {
-            kv_entries: connection
-                .query_row(
-                    "SELECT (SELECT COUNT(*) FROM bm_kv) + (SELECT COUNT(*) FROM bm_blob)",
-                    [],
-                    |row| row_get_usize(row, 0),
-                )
-                .map_err(|error| map_transaction_error("memory_write_transaction", error))?,
-            blob_bytes: connection
-                .query_row(
-                    "SELECT COALESCE(SUM(length(value_blob)), 0) FROM bm_blob",
-                    [],
-                    |row| row_get_usize(row, 0),
-                )
-                .map_err(|error| map_transaction_error("memory_write_transaction", error))?,
-            event_count: connection
-                .query_row("SELECT COUNT(*) FROM bm_event_log", [], |row| {
-                    row_get_usize(row, 0)
-                })
-                .map_err(|error| map_transaction_error("memory_write_transaction", error))?,
+        let usage = if admission.has_sqlite_growth_sample() {
+            StoreBackendUsage::touched(&touched)
+        } else {
+            // A bare replay engine has only its caller-supplied capacity.
+            store_root::usage(connection)?
         };
         Ok(StoreTransactionContext {
             touched,
@@ -1526,8 +407,12 @@ impl StoreEventLog for SqliteStoreEngine {
         Self::ensure_can_insert_event(self.capacity, &connection, &event)?;
         connection
             .execute(
-                "INSERT INTO bm_event_log(event_id, event_json) VALUES (?1, ?2)",
-                params![event.event_id, raw],
+                "INSERT INTO bm_event_log(event_id,event_json,protected) VALUES (?1,?2,?3)",
+                params![
+                    event.event_id,
+                    raw,
+                    crate::store_internal::engine::event_is_protected_owner(&event)
+                ],
             )
             .map_err(|error| {
                 if error.to_string().contains("UNIQUE") {
@@ -1545,11 +430,7 @@ impl StoreEventLog for SqliteStoreEngine {
             .connection
             .lock()
             .map_err(|error| Error::config("store_event_log", error.to_string()))?;
-        let count: usize = connection
-            .query_row("SELECT COUNT(*) FROM bm_event_log", [], |row| {
-                row_get_usize(row, 0)
-            })
-            .map_err(|error| Error::storage("store_event_log", error))?;
+        let count = store_root::usage(&connection)?.event_count;
         if count > self.capacity.event_log_max_items {
             return Err(store_budget_error(format!(
                 "event log items {} exceed {}",
@@ -1572,6 +453,10 @@ impl StoreEventLog for SqliteStoreEngine {
 }
 
 impl StoreEngine for SqliteStoreEngine {
+    fn sqlite_archive_source(&self) -> Option<&Self> {
+        Some(self)
+    }
+
     fn admission_authority(&self) -> &StoreAdmissionAuthority {
         &self.admission_authority
     }
@@ -1580,69 +465,14 @@ impl StoreEngine for SqliteStoreEngine {
         &self,
         capacity: StoreCapacityBudget,
     ) -> Result<StoreMetricEventSourceRead> {
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .map_err(|error| Error::config("runtime_metrics_event_store", error.to_string()))?;
-        let (count, accounted_snapshot_bytes): (i64, i64) = connection
-            .query_row(
-                "SELECT COUNT(*), COALESCE(SUM(length(CAST(event_json AS BLOB))), 0) FROM bm_event_log",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+        let read = connection
+            .transaction()
             .map_err(|error| Error::storage("runtime_metrics_event_store", error))?;
-        let count = usize::try_from(count).map_err(|_| {
-            Error::config(
-                "runtime_metrics_event_capacity",
-                "runtime metric event count exceeds the platform address space",
-            )
-        })?;
-        let accounted_snapshot_bytes = usize::try_from(accounted_snapshot_bytes).map_err(|_| {
-            Error::config(
-                "runtime_metrics_event_bytes",
-                "runtime metric event bytes exceed the platform address space",
-            )
-        })?;
-        if count > capacity.event_log_max_items {
-            return Err(Error::config(
-                "runtime_metrics_event_capacity",
-                "runtime metric event source exceeds the active item budget",
-            ));
-        }
-        if accounted_snapshot_bytes > capacity.snapshot_max_bytes {
-            return Err(Error::config(
-                "runtime_metrics_event_bytes",
-                "runtime metric event source exceeds the active byte budget",
-            ));
-        }
-        let mut statement = connection
-            .prepare("SELECT event_json FROM bm_event_log ORDER BY sequence ASC")
-            .map_err(|error| Error::storage("runtime_metrics_event_store", error))?;
-        let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|error| Error::storage("runtime_metrics_event_store", error))?;
-        let mut events = Vec::with_capacity(count);
-        let mut observed_bytes = 0_usize;
-        for row in rows {
-            let raw = row.map_err(|error| Error::storage("runtime_metrics_event_store", error))?;
-            observed_bytes = observed_bytes.checked_add(raw.len()).ok_or_else(|| {
-                Error::config(
-                    "runtime_metrics_event_bytes",
-                    "runtime metric event byte count overflow",
-                )
-            })?;
-            events.push(decode_current_event(&raw, "runtime_metrics_event_store")?);
-        }
-        if events.len() != count || observed_bytes != accounted_snapshot_bytes {
-            return Err(Error::config(
-                "runtime_metrics_event_store",
-                "runtime metric SQLite source changed during its bounded read",
-            ));
-        }
-        Ok(StoreMetricEventSourceRead {
-            events,
-            accounted_snapshot_bytes,
-        })
+        metrics::read_events(&read, capacity)
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -1655,20 +485,32 @@ impl StoreEngine for SqliteStoreEngine {
         request: &StoreTransactionRequest,
         admission: &StoreTransactionAdmission,
     ) -> Result<StoreTransactionReport> {
-        let mut connection = self
+        let connection = self
             .connection
             .lock()
             .map_err(|error| Error::config("memory_write_transaction", error.to_string()))?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
+        let mut tx = disk_capacity::WriteFence::new(&connection)?
+            .begin(|error| map_transaction_error("memory_write_transaction", error))?;
         #[cfg(feature = "nonproduction-replay-harness")]
         replay_harness_pause_after_begin_immediate()?;
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
-        let context = Self::load_transaction_context(&tx, request, admission.operation_capacity())?;
-        let plan = apply_transaction(admission, request, &context)?;
+        tx.reserve(|bytes, unit| admission.sqlite_growth_budget(bytes, unit))?;
+        let context = Self::load_transaction_context(&tx, request, admission)?;
+        let mut plan = apply_transaction(admission, request, &context)?;
 
-        for mutation in &plan.effective_request.mutations {
+        if !plan.effective_mutations.is_empty() {
+            if archive_publication::observational_append(&tx, &plan.effective_mutations)? {
+                store_root::advance_observation(&tx)?;
+            } else {
+                store_root::advance(&tx)?;
+            }
+        }
+        let execute = |sql: &'static str, bindings: &[&dyn rusqlite::ToSql]| -> Result<usize> {
+            tx.prepare_cached(sql)
+                .and_then(|mut statement| statement.execute(bindings))
+                .map_err(|error| map_transaction_error("memory_write_transaction", error))
+        };
+        for mutation in &plan.effective_mutations {
             match mutation {
                 StoreEngineMutation::PutJson {
                     namespace,
@@ -1679,44 +521,40 @@ impl StoreEngine for SqliteStoreEngine {
                         bm_core::compact_runtime::json::to_string(value).map_err(|error| {
                             Error::config("memory_write_transaction", error.to_string())
                         })?;
-                    tx.execute(
-                        "INSERT OR REPLACE INTO bm_kv(namespace, key, value_json) VALUES (?1, ?2, ?3)",
-                        params![namespace, key, raw],
-                    )
-                    .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
+                    execute(archive_publication::PUT_JSON, params![namespace, key, raw])?;
                 }
                 StoreEngineMutation::DeleteJson { namespace, key } => {
-                    tx.execute(
+                    execute(
                         "DELETE FROM bm_kv WHERE namespace = ?1 AND key = ?2",
                         params![namespace, key],
-                    )
-                    .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
+                    )?;
                 }
                 StoreEngineMutation::PutBlob {
                     namespace,
                     key,
                     value,
                 } => {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO bm_blob(namespace, key, value_blob) VALUES (?1, ?2, ?3)",
+                    execute(
+                        archive_publication::PUT_BLOB,
                         params![namespace, key, value],
-                    )
-                    .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
+                    )?;
                 }
                 StoreEngineMutation::DeleteBlob { namespace, key } => {
-                    tx.execute(
+                    execute(
                         "DELETE FROM bm_blob WHERE namespace = ?1 AND key = ?2",
                         params![namespace, key],
-                    )
-                    .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
+                    )?;
                 }
                 StoreEngineMutation::AppendEvent { event } => {
                     let raw = serialize_event(event)?;
-                    tx.execute(
-                        "INSERT INTO bm_event_log(event_id, event_json) VALUES (?1, ?2)",
-                        params![&event.event_id, raw],
-                    )
-                    .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
+                    execute(
+                        "INSERT INTO bm_event_log(event_id,event_json,protected) VALUES (?1,?2,?3)",
+                        params![
+                            &event.event_id,
+                            raw,
+                            crate::store_internal::engine::event_is_protected_owner(event)
+                        ],
+                    )?;
                 }
                 StoreEngineMutation::DeleteJsonIfPresent { .. }
                 | StoreEngineMutation::DeleteBlobIfPresent { .. } => {
@@ -1727,8 +565,8 @@ impl StoreEngine for SqliteStoreEngine {
                 }
             }
         }
-        tx.commit()
-            .map_err(|error| map_transaction_error("memory_write_transaction", error))?;
+        plan.report.budget_report.sqlite =
+            tx.commit(|error| map_transaction_error("memory_write_transaction", error))?;
         Ok(plan.report)
     }
 
@@ -1905,7 +743,7 @@ impl StoreEngine for SqliteStoreEngine {
         let events = if include_events {
             let (event_count, event_bytes): (usize, usize) = tx
                 .query_row(
-                    "SELECT COUNT(*), COALESCE(SUM(length(event_json)), 0) FROM bm_event_log",
+                    "SELECT COUNT(*), COALESCE(SUM(octet_length(event_json)), 0) FROM bm_event_log",
                     [],
                     |row| Ok((row_get_usize(row, 0)?, row_get_usize(row, 1)?)),
                 )
@@ -2037,19 +875,13 @@ impl StoreEngine for SqliteStoreEngine {
             .connection
             .lock()
             .map_err(|error| Error::config("sqlite_store_json_read", error.to_string()))?;
-        let raw: Option<String> = connection
-            .query_row(
-                "SELECT value_json FROM bm_kv WHERE namespace = ?1 AND key = ?2",
-                params![namespace, key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| Error::storage("sqlite_store_json_read", error))?;
-        raw.map(|value| {
-            bm_core::compact_runtime::json::from_str(&value)
-                .map_err(|error| Error::config("sqlite_store_json_read", error.to_string()))
-        })
-        .transpose()
+        cell::json(
+            &connection,
+            namespace,
+            key,
+            self.capacity.snapshot_max_bytes,
+            "sqlite_store_json_read",
+        )
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -2062,10 +894,7 @@ impl StoreEngine for SqliteStoreEngine {
             .map_err(|error| Error::config("sqlite_store_json_write", error.to_string()))?;
         Self::ensure_json_entry_budget(self.capacity, &connection, namespace, key)?;
         connection
-            .execute(
-                "INSERT OR REPLACE INTO bm_kv(namespace, key, value_json) VALUES (?1, ?2, ?3)",
-                params![namespace, key, raw],
-            )
+            .execute(archive_publication::PUT_JSON, params![namespace, key, raw])
             .map_err(|error| Error::storage("sqlite_store_json_write", error))?;
         Ok(())
     }
@@ -2084,6 +913,31 @@ impl StoreEngine for SqliteStoreEngine {
             )
             .map_err(|error| Error::storage("sqlite_store_json_delete", error))?;
         Ok(rows > 0)
+    }
+
+    fn message_index_window(
+        &self,
+        query: &super::message_index::MessageSelection<'_>,
+        after: Option<&super::message_index::MessageIndexPosition>,
+        limit: usize,
+    ) -> Result<Vec<(String, super::message_index::MessageIndexCandidate)>> {
+        let db = self
+            .connection
+            .lock()
+            .map_err(|e| Error::config(super::message_index::STAGE, e.to_string()))?;
+        message_index::window(&db, query, after, limit)
+    }
+
+    fn catalog_window(
+        &self,
+        selection: &super::transcript_query::CatalogSelection<'_>,
+        after: Option<(u64, &str, &str)>,
+        limit: usize,
+    ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+        let db = self.connection.lock().map_err(|error| {
+            Error::config("conversation_transcript_catalog_index", error.to_string())
+        })?;
+        transcript_index::window(&db, selection, after, limit)
     }
 
     fn list_json_keys(&self, namespace: &str) -> Result<Vec<String>> {
@@ -2111,14 +965,13 @@ impl StoreEngine for SqliteStoreEngine {
             .connection
             .lock()
             .map_err(|error| Error::config("sqlite_store_blob_read", error.to_string()))?;
-        connection
-            .query_row(
-                "SELECT value_blob FROM bm_blob WHERE namespace = ?1 AND key = ?2",
-                params![namespace, key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| Error::storage("sqlite_store_blob_read", error))
+        cell::blob(
+            &connection,
+            namespace,
+            key,
+            self.capacity.blob_max_bytes,
+            "sqlite_store_blob_read",
+        )
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -2130,7 +983,7 @@ impl StoreEngine for SqliteStoreEngine {
         Self::ensure_blob_budget(self.capacity, &connection, namespace, key, value.len())?;
         connection
             .execute(
-                "INSERT OR REPLACE INTO bm_blob(namespace, key, value_blob) VALUES (?1, ?2, ?3)",
+                archive_publication::PUT_BLOB,
                 params![namespace, key, value],
             )
             .map_err(|error| Error::storage("sqlite_store_blob_write", error))?;
@@ -2282,11 +1135,8 @@ impl StoreEngine for SqliteStoreEngine {
                 .map_err(|error| Error::storage("sqlite_store_snapshot_import", error))?;
         }
         for (namespace, key, raw) in encoded_docs {
-            tx.execute(
-                "INSERT OR REPLACE INTO bm_kv(namespace, key, value_json) VALUES (?1, ?2, ?3)",
-                params![namespace, key, raw],
-            )
-            .map_err(|error| Error::storage("sqlite_store_snapshot_import", error))?;
+            tx.execute(archive_publication::PUT_JSON, params![namespace, key, raw])
+                .map_err(|error| Error::storage("sqlite_store_snapshot_import", error))?;
         }
 
         let mut blobs_deleted = 0usize;
@@ -2313,18 +1163,23 @@ impl StoreEngine for SqliteStoreEngine {
         }
         for blob in blobs {
             tx.execute(
-                "INSERT OR REPLACE INTO bm_blob(namespace, key, value_blob) VALUES (?1, ?2, ?3)",
+                archive_publication::PUT_BLOB,
                 params![&blob.namespace, &blob.key, &blob.value],
             )
             .map_err(|error| Error::storage("sqlite_store_snapshot_import", error))?;
         }
 
+        store_root::advance(&tx)?;
         tx.execute("DELETE FROM bm_event_log", [])
             .map_err(|error| Error::storage("store_event_log", error))?;
-        for (event_id, raw) in encoded_events {
+        for ((event_id, raw), event) in encoded_events.into_iter().zip(events) {
             tx.execute(
-                "INSERT INTO bm_event_log(event_id, event_json) VALUES (?1, ?2)",
-                params![event_id, raw],
+                "INSERT INTO bm_event_log(event_id,event_json,protected) VALUES (?1,?2,?3)",
+                params![
+                    event_id,
+                    raw,
+                    crate::store_internal::engine::event_is_protected_owner(event)
+                ],
             )
             .map_err(map_event_insert_error)?;
         }
@@ -2397,6 +1252,16 @@ fn replay_harness_pause_after_begin_immediate() -> Result<()> {
     Ok(())
 }
 
+fn map_sqlite_storage_error(stage: &'static str, error: rusqlite::Error) -> Error {
+    match error.sqlite_error_code() {
+        Some(ErrorCode::DiskFull) => Error::storage(
+            crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE,
+            error,
+        ),
+        _ => Error::storage(stage, error),
+    }
+}
+
 fn map_transaction_error(stage: &'static str, error: rusqlite::Error) -> Error {
     match &error {
         rusqlite::Error::SqliteFailure(code, _)
@@ -2407,7 +1272,7 @@ fn map_transaction_error(stage: &'static str, error: rusqlite::Error) -> Error {
         {
             Error::config("store_transaction_busy", error.to_string())
         }
-        _ => Error::storage(stage, error),
+        _ => map_sqlite_storage_error(stage, error),
     }
 }
 
@@ -2477,4 +1342,31 @@ fn map_event_insert_error(error: rusqlite::Error) -> Error {
 #[cfg(test)]
 mod tests;
 
+mod archive_documents;
+mod archive_publication;
+#[cfg(not(feature = "target-esp"))]
+mod archive_restore_rows;
+mod archive_roots;
+use archive_roots::{archive_keys, read_scoped_json_exact};
+mod cell;
+mod disk_capacity;
+mod message_index;
+mod metered_vfs;
+pub(super) mod metrics;
+mod open;
+mod path;
+mod perception_scope;
+mod physical_header;
+mod recovery;
+pub(crate) mod repair;
+mod repair_transcript;
+mod scoped_events;
 mod scoped_projection_ops;
+pub(crate) mod soul_scope;
+mod store_root;
+mod transcript_index;
+pub(crate) mod verify;
+mod verify_factual;
+mod verify_learning;
+mod verify_perception;
+mod verify_stream;

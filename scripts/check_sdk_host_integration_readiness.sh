@@ -43,7 +43,7 @@ cargo test -p bm-core --test soul_non_regression_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness --test single_agent_default_registry_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness --test shared_fact_governance_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness --test projection_no_soul_mutation_contract
-cargo test -p bm-sdk --features nonproduction-replay-harness --test archive_restore_contract
+cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store --test archive_restore_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness --test beetle_derived_archive_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness --test post_turn_deferred_governance_contract
 cargo test -p bm-sdk --features nonproduction-replay-harness --test post_turn_runtime_contract

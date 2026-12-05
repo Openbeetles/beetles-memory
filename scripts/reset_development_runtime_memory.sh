@@ -7,13 +7,15 @@ repo_root="$(pwd -P)"
 usage() {
   cat <<'EOF'
 Usage:
-  bash scripts/reset_development_runtime_memory.sh --target <path> [--backend auto|file|sqlite] [--dry-run]
-  bash scripts/reset_development_runtime_memory.sh --target <path> [--backend auto|file|sqlite] --apply --confirm-development-reset
+  bash scripts/reset_development_runtime_memory.sh --target <path> [--backend sqlite] [--dry-run]
+  bash scripts/reset_development_runtime_memory.sh --target <path> [--backend sqlite] --apply --confirm-development-reset
 
 This is a development-only operator tool. It resets the active runtime memory
 store path by moving the current data to a timestamped backup. Dry-run is the
 default. No data is moved unless both --apply and --confirm-development-reset
-are present.
+are present. Stop the host before resetting an offline SQLite store. Set
+BM_HOST_PROFILE to the Cargo profile that created it when it differs from the
+native default.
 EOF
 }
 
@@ -23,7 +25,7 @@ fail() {
 }
 
 target=""
-backend="auto"
+backend="sqlite"
 mode="dry-run"
 confirmed="false"
 
@@ -36,7 +38,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --backend)
       shift
-      [[ $# -gt 0 ]] || fail "--backend requires auto, file, or sqlite"
+      [[ $# -gt 0 ]] || fail "--backend requires sqlite"
       backend="$1"
       ;;
     --dry-run)
@@ -61,8 +63,8 @@ done
 
 [[ -n "$target" ]] || fail "--target is required"
 case "$backend" in
-  auto|file|sqlite) ;;
-  *) fail "--backend must be auto, file, or sqlite" ;;
+  sqlite) ;;
+  *) fail "--backend must be sqlite" ;;
 esac
 if [[ "$mode" == "apply" && "$confirmed" != "true" ]]; then
   fail "--apply requires --confirm-development-reset"
@@ -106,105 +108,54 @@ refuse_target() {
   fi
 }
 
-detect_backend() {
-  if [[ "$backend" != "auto" ]]; then
-    printf '%s\n' "$backend"
-  elif [[ -d "$target_abs" ]]; then
-    printf '%s\n' "file"
-  elif [[ -f "$target_abs" ]]; then
-    printf '%s\n' "sqlite"
-  else
-    fail "cannot detect backend for target: $target"
-  fi
-}
-
 refuse_target "$target_abs"
-backend="$(detect_backend)"
+[[ -f "$target_abs" && ! -L "$target_abs" ]] || fail "expected an ordinary SQLite database file"
 
-count_file_store_entries() {
-  find "$1" -mindepth 1 | wc -l | tr -d '[:space:]'
-}
-
-validate_file_store_target() {
-  [[ -d "$target_abs" ]] || fail "file backend target must be a directory"
-  local evidence=0
-  for name in manifest.json events kv blob snapshots; do
-    if [[ -e "$target_abs/$name" ]]; then
-      evidence=$((evidence + 1))
+require_offline_database() {
+  for suffix in "-journal" "-wal" "-shm"; do
+    if [[ -e "$target_abs$suffix" || -L "$target_abs$suffix" ]]; then
+      fail "SQLite sidecar present; stop the host and finish recovery before resetting"
     fi
   done
-  [[ "$evidence" -ge 2 ]] || fail "target does not look like a Beetle Memory file store"
 }
 
-count_sqlite_entries() {
-  local count=0
-  for suffix in "" "-wal" "-shm"; do
-    if [[ -e "$target_abs$suffix" ]]; then
-      count=$((count + 1))
-    fi
-  done
-  printf '%s\n' "$count"
+database_identity() {
+  python3 - "$target_abs" <<'PYTHON'
+import os
+import sys
+st = os.stat(sys.argv[1], follow_symlinks=False)
+print(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+PYTHON
 }
 
-validate_sqlite_target() {
-  [[ -f "$target_abs" ]] || fail "sqlite backend target must be a file"
-  case "$target_abs" in
-    *.sqlite|*.sqlite3|*.db) ;;
-    *) fail "sqlite target must use .sqlite, .sqlite3, or .db extension" ;;
+require_offline_database
+original_identity="$(database_identity)"
+profile="${BM_HOST_PROFILE:-}"
+if [[ -z "$profile" ]]; then
+  case "$(uname -s)" in
+    Darwin) profile="profile-desktop-macos-standalone-memory" ;;
+    Linux) profile="profile-desktop-linux-embedded-sdk" ;;
+    *) fail "set BM_HOST_PROFILE to the native development store profile" ;;
   esac
-}
+fi
 
-timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+# Open a private copy through the SDK so a dry run never opens the operator's
+# database for writing. The SDK owns schema, profile, and closure validation.
+probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/bm-reset-probe.XXXXXX")"
+trap 'rm -rf "$probe_dir"' EXIT
+probe_dir="$(cd "$probe_dir" && pwd -P)"
+cp "$target_abs" "$probe_dir/memory.sqlite3"
+cargo run --locked --quiet -p bm-cli --no-default-features --features "$profile" --bin bm -- \
+  memory capabilities --profile "$profile" --store-sqlite "$probe_dir/memory.sqlite3" >/dev/null \
+  || fail "could not validate the target as a current Beetle Memory SQLite database for $profile"
 
-case "$backend" in
-  file)
-    validate_file_store_target
-    before_entries="$(count_file_store_entries "$target_abs")"
-    printf 'mode=%s\n' "$mode"
-    printf 'backend=file\n'
-    printf 'target=%s\n' "$target"
-    printf 'canonical_target=%s\n' "$target_abs"
-    printf 'before_entries=%s\n' "$before_entries"
-    if [[ "$mode" == "dry-run" ]]; then
-      printf 'action=none\n'
-      printf 'confirmation_required=--apply --confirm-development-reset\n'
-      exit 0
-    fi
-    backup_path="${target_abs}.reset-backup-${timestamp}"
-    if [[ -e "$backup_path" ]]; then
-      backup_path="${backup_path}-$$"
-    fi
-    mv "$target_abs" "$backup_path"
-    mkdir -p "$target_abs"
-    after_entries="$(count_file_store_entries "$target_abs")"
-    printf 'backup_path=%s\n' "$backup_path"
-    printf 'after_entries=%s\n' "$after_entries"
-    ;;
-  sqlite)
-    validate_sqlite_target
-    before_entries="$(count_sqlite_entries)"
-    printf 'mode=%s\n' "$mode"
-    printf 'backend=sqlite\n'
-    printf 'target=%s\n' "$target"
-    printf 'canonical_target=%s\n' "$target_abs"
-    printf 'before_entries=%s\n' "$before_entries"
-    if [[ "$mode" == "dry-run" ]]; then
-      printf 'action=none\n'
-      printf 'confirmation_required=--apply --confirm-development-reset\n'
-      exit 0
-    fi
-    backup_path="${target_abs}.reset-backup-${timestamp}"
-    if [[ -e "$backup_path" ]]; then
-      backup_path="${backup_path}-$$"
-    fi
-    mkdir -p "$backup_path"
-    for suffix in "" "-wal" "-shm"; do
-      if [[ -e "$target_abs$suffix" ]]; then
-        mv "$target_abs$suffix" "$backup_path/$(basename "$target_abs$suffix")"
-      fi
-    done
-    after_entries="$(count_sqlite_entries)"
-    printf 'backup_path=%s\n' "$backup_path"
-    printf 'after_entries=%s\n' "$after_entries"
-    ;;
-esac
+printf 'mode=%s\nbackend=sqlite\ntarget=%s\ncanonical_target=%s\nbefore_entries=1\n' "$mode" "$target" "$target_abs"
+if [[ "$mode" == "dry-run" ]]; then
+  printf 'action=none\nconfirmation_required=--apply --confirm-development-reset\n'
+  exit 0
+fi
+require_offline_database
+[[ "$(database_identity)" == "$original_identity" ]] || fail "database changed while its copy was being validated"
+backup_path="$(mktemp -d "${target_abs}.reset-backup-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")"
+mv "$target_abs" "$backup_path/"
+printf 'backup_path=%s\nafter_entries=0\n' "$backup_path"

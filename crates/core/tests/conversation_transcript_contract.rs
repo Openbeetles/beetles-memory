@@ -192,6 +192,8 @@ fn transcript_query_contract_is_scope_bound_and_cursor_stays_opaque() {
     assert_eq!(anchor.locator, locator);
 
     let head = ConversationCatalogHead {
+        disclosed: Default::default(),
+        disclosed_revision: 0,
         key,
         mounted_subject_id: "subject-qingchuan".to_string(),
         revision: 17,
@@ -228,6 +230,8 @@ fn transcript_query_contract_is_scope_bound_and_cursor_stays_opaque() {
 fn catalog_lifecycle_stats_preserve_message_counts_and_time_bounds_per_state() {
     let key = ConversationKey::new("space-a", "llm.gateway", "conversation-a").unwrap();
     let mut head = ConversationCatalogHead {
+        disclosed: Default::default(),
+        disclosed_revision: 0,
         key,
         mounted_subject_id: "subject-qingchuan".to_string(),
         revision: 3,
@@ -270,6 +274,7 @@ fn catalog_lifecycle_stats_preserve_message_counts_and_time_bounds_per_state() {
 #[test]
 fn catalog_and_mounted_subject_search_are_exact_memory_space_scoped() {
     let catalog = bm_core::memory::TranscriptCatalogQuery {
+        view: bm_core::memory::TranscriptReplayView::HostUi,
         memory_space_id: "space-a".to_string(),
         governance_context_digest: governance_context_digest(),
         channel_id: None,
@@ -280,6 +285,8 @@ fn catalog_and_mounted_subject_search_are_exact_memory_space_scoped() {
     catalog.validate().unwrap();
 
     let search = TranscriptSearchQuery {
+        view: bm_core::memory::TranscriptReplayView::HostUi,
+        range: None,
         scope: TranscriptSearchScope::MountedSubject {
             memory_space_id: "space-a".to_string(),
             channel_id: None,
@@ -443,6 +450,7 @@ fn transcript_utc_ranges_are_half_open_and_activity_buckets_validate_canonically
 
     let key = ConversationKey::new("space-a", "llm.gateway", "conversation-a").unwrap();
     bm_core::memory::TranscriptTimelineQuery {
+        view: bm_core::memory::TranscriptReplayView::HostUi,
         key: key.clone(),
         governance_context_digest: governance_context_digest(),
         anchor: bm_core::memory::TranscriptTimelineAnchor::AroundSequence(9),
@@ -457,6 +465,7 @@ fn transcript_utc_ranges_are_half_open_and_activity_buckets_validate_canonically
 #[test]
 fn cursor_queries_require_exact_opaque_governance_context_digest() {
     let mut catalog = bm_core::memory::TranscriptCatalogQuery {
+        view: bm_core::memory::TranscriptReplayView::HostUi,
         memory_space_id: "space-a".to_string(),
         governance_context_digest: governance_context_digest(),
         channel_id: None,
@@ -470,6 +479,7 @@ fn cursor_queries_require_exact_opaque_governance_context_digest() {
 
     let key = ConversationKey::new("space-a", "llm.gateway", "conversation-a").unwrap();
     let mut timeline = bm_core::memory::TranscriptTimelineQuery {
+        view: bm_core::memory::TranscriptReplayView::HostUi,
         key: key.clone(),
         governance_context_digest: governance_context_digest(),
         anchor: bm_core::memory::TranscriptTimelineAnchor::Latest,
@@ -481,6 +491,8 @@ fn cursor_queries_require_exact_opaque_governance_context_digest() {
     assert!(timeline.validate().is_err());
 
     let mut search = TranscriptSearchQuery {
+        view: bm_core::memory::TranscriptReplayView::HostUi,
+        range: None,
         scope: TranscriptSearchScope::ExactConversation { key },
         governance_context_digest: governance_context_digest(),
         query: TranscriptSearchNormalizerV1::normalize("青川").unwrap(),
@@ -1070,51 +1082,44 @@ struct RepairFixtureStore {
     turns: Vec<TranscriptTurnRecord>,
     derived_refs: Vec<DerivedMemoryRef>,
     appended_intents: Mutex<Vec<TranscriptAppendIntent>>,
-    sessions: Arc<Mutex<BTreeMap<String, Vec<SessionMessage>>>>,
     reject_canonical_commit: bool,
 }
 
 impl ConversationTranscriptStore for RepairFixtureStore {
+    fn canonical_conversation_counts(
+        &self,
+        key: &ConversationKey,
+        subject: &str,
+    ) -> Result<(usize, usize)> {
+        let appended = self.appended_intents.lock().unwrap();
+        Ok(self
+            .turns
+            .iter()
+            .chain(appended.iter().map(|i| &i.record))
+            .filter(|r| r.key == *key && r.subject == subject)
+            .fold((0, 0), |(turns, messages), record| {
+                (
+                    turns + 1,
+                    messages + record.input_messages.len() + record.assistant_messages.len(),
+                )
+            }))
+    }
     fn append_canonical_turn_intent(
         &self,
         intent: &CanonicalTurnAppendIntent,
     ) -> Result<TranscriptCommitReport> {
         intent.validate()?;
-        let mut sessions = self.sessions.lock().unwrap();
-        let mut appended = self.appended_intents.lock().unwrap();
-        if sessions
-            .get(&intent.session_chat_id)
-            .cloned()
-            .unwrap_or_default()
-            != intent.session_before
-        {
-            return Err(bm_core::Error::conflict(
-                "canonical_session",
-                "session pre-image changed",
-            ));
-        }
-        if self.reject_canonical_commit {
+        let (turns, _) = self.canonical_conversation_counts(
+            &intent.transcript.record.key,
+            &intent.transcript.record.subject,
+        )?;
+        if self.reject_canonical_commit || turns != intent.observed_turn_count {
             return Err(bm_core::Error::config(
-                "canonical_fixture_admission",
+                "fixture_admission",
                 "synthetic transaction rejection",
             ));
         }
-        let before_count = appended.len();
-        let mut messages = intent.session_before.clone();
-        messages.extend_from_slice(&intent.session_append);
-        if !intent.session_append.is_empty() {
-            sessions.insert(intent.session_chat_id.clone(), messages);
-        }
-        appended.push(intent.transcript.clone());
-        Ok(TranscriptCommitReport {
-            key: intent.transcript.record.key.clone(),
-            turn_id: intent.transcript.record.turn_id.clone(),
-            sequence: before_count as u64 + 1,
-            committed: true,
-            before_count,
-            after_count: before_count + 1,
-            skipped_reason: None,
-        })
+        self.append_turn_intent(&intent.transcript)
     }
     fn append_turn_intent(
         &self,
@@ -1189,6 +1194,16 @@ impl ConversationTranscriptStore for RepairFixtureStore {
         limit: usize,
     ) -> Result<bm_core::memory::TranscriptTurnPage> {
         bm_core::memory::TranscriptTurnPage::from_records(key.clone(), &self.turns, cursor, limit)
+    }
+
+    fn recent_session_slice(
+        &self,
+        _key: &ConversationKey,
+        _subject: &str,
+        _view: TranscriptReplayView,
+        _limit: usize,
+    ) -> Result<RedactedTranscriptSlice> {
+        unimplemented!("repair fixture does not provide a runtime projection")
     }
 
     fn list_conversation_catalog(
@@ -1301,11 +1316,7 @@ impl SessionStore for TranscriptSessionStore {
 
 #[test]
 fn canonical_turn_commit_passes_conversation_alias_in_same_append_intent() {
-    let session_store = TranscriptSessionStore::default();
-    let transcript_store = RepairFixtureStore {
-        sessions: session_store.messages.clone(),
-        ..Default::default()
-    };
+    let transcript_store = RepairFixtureStore::default();
     let delta = delivered_delta("turn-alias-intent");
     let alias = TranscriptConversationAlias::new(
         "space-a",
@@ -1318,7 +1329,6 @@ fn canonical_turn_commit_passes_conversation_alias_in_same_append_intent() {
     .unwrap();
 
     let report = commit_canonical_turn_delta_with_transcript(
-        &session_store,
         &transcript_store,
         "space-a",
         &delta,
@@ -1336,7 +1346,7 @@ fn canonical_turn_commit_passes_conversation_alias_in_same_append_intent() {
     .unwrap();
 
     assert!(report.session_commit.committed);
-    assert_eq!(session_store.message_count("legacy-chat-a").unwrap(), 2);
+    assert_eq!(report.session_commit.after_count, 2);
     assert!(report.transcript_commit.unwrap().committed);
     let intents = transcript_store.appended_intents.lock().unwrap();
     assert_eq!(intents.len(), 1);
@@ -1345,11 +1355,7 @@ fn canonical_turn_commit_passes_conversation_alias_in_same_append_intent() {
 
 #[test]
 fn planned_user_input_id_matches_committed_message_after_filtering() {
-    let session_store = TranscriptSessionStore::default();
-    let transcript_store = RepairFixtureStore {
-        sessions: session_store.messages.clone(),
-        ..Default::default()
-    };
+    let transcript_store = RepairFixtureStore::default();
     let mut delta = delivered_delta("turn-attachment-ids");
     delta.input_messages = vec![
         TranscriptInputMessage::user(" "),
@@ -1369,7 +1375,6 @@ fn planned_user_input_id_matches_committed_message_after_filtering() {
     assert!(delta.planned_input_message_id(&wrong_key, 1).is_err());
 
     let report = commit_canonical_turn_delta_with_transcript(
-        &session_store,
         &transcript_store,
         "space-a",
         &delta,
@@ -1402,13 +1407,9 @@ fn planned_user_input_id_matches_committed_message_after_filtering() {
 #[test]
 fn ephemeral_perception_cannot_persist_session_or_transcript_reply() {
     let session_store = TranscriptSessionStore::default();
-    let transcript_store = RepairFixtureStore {
-        sessions: session_store.messages.clone(),
-        ..Default::default()
-    };
+    let transcript_store = RepairFixtureStore::default();
     let delta = delivered_delta("turn-visual-ephemeral");
     let report = commit_canonical_turn_delta_with_transcript(
-        &session_store,
         &transcript_store,
         "space-a",
         &delta,
@@ -1444,10 +1445,7 @@ fn ephemeral_perception_cannot_persist_session_or_transcript_reply() {
 #[test]
 fn canonical_turn_does_not_adopt_same_text_from_session_shadow() {
     let session_store = TranscriptSessionStore::default();
-    let transcript_store = RepairFixtureStore {
-        sessions: session_store.messages.clone(),
-        ..Default::default()
-    };
+    let transcript_store = RepairFixtureStore::default();
     let delta = delivered_delta("turn-alias-backfill");
     session_store
         .append("legacy-chat-a", "user", &delta.input_messages[0].content)
@@ -1470,7 +1468,6 @@ fn canonical_turn_does_not_adopt_same_text_from_session_shadow() {
     .unwrap();
 
     let report = commit_canonical_turn_delta_with_transcript(
-        &session_store,
         &transcript_store,
         "space-a",
         &delta,
@@ -1488,7 +1485,14 @@ fn canonical_turn_does_not_adopt_same_text_from_session_shadow() {
     .unwrap();
 
     assert!(report.session_commit.committed);
-    assert_eq!(session_store.message_count("legacy-chat-a").unwrap(), 4);
+    assert_eq!(session_store.message_count("legacy-chat-a").unwrap(), 2);
+    assert_eq!(
+        (
+            report.session_commit.before_count,
+            report.session_commit.after_count
+        ),
+        (0, 2)
+    );
     assert!(report.transcript_commit.unwrap().committed);
     let intents = transcript_store.appended_intents.lock().unwrap();
     assert_eq!(intents.len(), 1);
@@ -1615,11 +1619,7 @@ fn pfi2_transcript_raw_deletion_is_a_permanent_lifecycle_terminal() {
 #[test]
 fn distinct_turns_preserve_repeated_user_text_and_message_identity() {
     for same_reply in [false, true] {
-        let session_store = TranscriptSessionStore::default();
-        let transcript_store = RepairFixtureStore {
-            sessions: session_store.messages.clone(),
-            ..Default::default()
-        };
+        let transcript_store = RepairFixtureStore::default();
         let first = delivered_delta("repeat-first");
         let mut second = first.clone();
         second.turn_id = "repeat-second".into();
@@ -1631,7 +1631,6 @@ fn distinct_turns_preserve_repeated_user_text_and_message_identity() {
         }
         for turn in [&first, &second] {
             let result = commit_canonical_turn_delta_with_transcript(
-                &session_store,
                 &transcript_store,
                 "space-a",
                 turn,
@@ -1682,10 +1681,7 @@ fn repeated_turn_delivery_status_preserves_only_the_admitted_evidence() {
             assert_eq!(result.committed_messages.len(), expected);
             assert_eq!(result.committed, expected > 0);
         }
-        assert_eq!(
-            fixture.message_count("legacy-chat-a").unwrap(),
-            expected * 2
-        );
+        assert_eq!(fixture.messages("legacy-chat-a").len(), expected * 2);
     }
 }
 
@@ -1734,7 +1730,7 @@ fn assistant_settlements_reject_invalid_order_and_budgets_before_write() {
         turn.delivery_status = MemoryTurnDeliveryStatus::Cancelled;
         turn.assistant_messages = messages;
         assert!(commit_canonical_turn_delta(&fixture, &turn).is_err());
-        assert_eq!(fixture.message_count("legacy-chat-a").unwrap(), 0);
+        assert_eq!(fixture.messages("legacy-chat-a").len(), 0);
     }
 }
 
@@ -1751,7 +1747,7 @@ fn assistant_settlement_rejects_human_authority_and_speaker_before_write() {
         .with_speaker("owner-human", "human"),
     )];
     assert!(commit_canonical_turn_delta(&fixture, &turn).is_err());
-    assert_eq!(fixture.message_count("legacy-chat-a").unwrap(), 0);
+    assert_eq!(fixture.messages("legacy-chat-a").len(), 0);
 }
 
 #[test]
@@ -1781,10 +1777,7 @@ fn protocol_window_preserves_unanswered_group_not_text_overlap() {
 #[test]
 fn canonical_existing_turn_rejects_divergent_payload_without_mutation() {
     let session_store = TranscriptSessionStore::default();
-    let transcript_store = RepairFixtureStore {
-        sessions: session_store.messages.clone(),
-        ..Default::default()
-    };
+    let transcript_store = RepairFixtureStore::default();
     let mut original = delivered_delta("same-canonical-id");
     original
         .assistant_messages
@@ -1802,7 +1795,6 @@ fn canonical_existing_turn_rejects_divergent_payload_without_mutation() {
         now_secs: 1_800_000_010,
     };
     let first = commit_canonical_turn_delta_with_transcript(
-        &session_store,
         &transcript_store,
         "space-a",
         &original,
@@ -1811,7 +1803,6 @@ fn canonical_existing_turn_rejects_divergent_payload_without_mutation() {
     .unwrap();
     assert!(first.transcript_commit.unwrap().committed);
     let retry = commit_canonical_turn_delta_with_transcript(
-        &session_store,
         &transcript_store,
         "space-a",
         &original,
@@ -1845,7 +1836,6 @@ fn canonical_existing_turn_rejects_divergent_payload_without_mutation() {
     let mut failures = Vec::new();
     for (field, delta, options) in variants {
         if commit_canonical_turn_delta_with_transcript(
-            &session_store,
             &transcript_store,
             "space-a",
             &delta,
@@ -1870,14 +1860,9 @@ fn canonical_existing_turn_rejects_divergent_payload_without_mutation() {
 }
 
 #[test]
-fn canonical_atomic_intent_preserves_session_admission_and_speaker_binding() {
-    let session_store = TranscriptSessionStore::default();
-    let transcript_store = RepairFixtureStore {
-        sessions: session_store.messages.clone(),
-        ..Default::default()
-    };
+fn canonical_atomic_intent_preserves_transcript_identity_alias_and_speaker_binding() {
+    let transcript_store = RepairFixtureStore::default();
     commit_canonical_turn_delta_with_transcript(
-        &session_store,
         &transcript_store,
         "space-a",
         &delivered_delta("canonical-binding"),
@@ -1894,35 +1879,34 @@ fn canonical_atomic_intent_preserves_session_admission_and_speaker_binding() {
     )
     .unwrap();
     let valid = CanonicalTurnAppendIntent {
-        session_chat_id: "legacy-chat-a".into(),
-        session_before: Vec::new(),
-        session_append: session_store
-            .load_recent("legacy-chat-a", usize::MAX)
-            .unwrap(),
+        observed_turn_count: 0,
         transcript: transcript_store.appended_intents.lock().unwrap()[0].clone(),
     };
     valid.validate().unwrap();
-    let mut mismatched_speaker = valid.clone();
-    mismatched_speaker.session_append[0].speaker_id = "unrelated-speaker".into();
-    assert!(mismatched_speaker.validate().is_err());
     let mut empty_id = valid.clone();
-    empty_id.session_append[0].message_id.clear();
     empty_id.transcript.record.input_messages[0]
         .message_id
         .clear();
     assert!(empty_id.validate().is_err());
-    let mut duplicate_session_id = valid.clone();
-    duplicate_session_id
-        .session_before
-        .push(duplicate_session_id.session_append[0].clone());
-    assert!(duplicate_session_id.validate().is_err());
     let mut wrong_chat = valid.clone();
-    wrong_chat.session_chat_id = "another-chat".into();
+    wrong_chat.transcript.conversation_alias = Some(
+        TranscriptConversationAlias::new(
+            "space-a",
+            "subject-qingchuan",
+            "llm.gateway",
+            "other-chat",
+            "conversation-a",
+            1,
+        )
+        .unwrap(),
+    );
     assert!(wrong_chat.validate().is_err());
-    let mut empty_role = valid;
-    empty_role.session_append[0].role = " ".into();
-    empty_role.transcript.record.input_messages[0].role = " ".into();
-    assert!(empty_role.validate().is_err());
+    let mut wrong_speaker = valid;
+    wrong_speaker.transcript.record.assistant_messages[0]
+        .message
+        .actor
+        .speaker_kind = "human".into();
+    assert!(wrong_speaker.validate().is_err());
 }
 
 #[test]
@@ -1935,12 +1919,10 @@ fn canonical_atomic_admission_rejection_leaves_session_and_transcript_unchanged(
         .load_recent("legacy-chat-a", usize::MAX)
         .unwrap();
     let transcript_store = RepairFixtureStore {
-        sessions: session_store.messages.clone(),
         reject_canonical_commit: true,
         ..Default::default()
     };
     let result = commit_canonical_turn_delta_with_transcript(
-        &session_store,
         &transcript_store,
         "space-a",
         &delivered_delta("rejected-atomic"),
@@ -1981,7 +1963,6 @@ fn mismatched_alias_fails_before_session_or_transcript_mutation() {
     .unwrap();
 
     assert!(commit_canonical_turn_delta_with_transcript(
-        &session_store,
         &transcript_store,
         "space-a",
         &delta,
@@ -2058,29 +2039,36 @@ fn transcript_repair_report_flags_mismatched_orphan_duplicate_and_corrupt_record
     assert!(kinds.contains(&TranscriptRepairIssueKind::MismatchedSourceKey));
 }
 
-struct AtomicTurnFixture {
-    session: TranscriptSessionStore,
-    transcript: RepairFixtureStore,
-}
+type AtomicTurnFixture = RepairFixtureStore;
 
-impl Default for AtomicTurnFixture {
-    fn default() -> Self {
-        let session = TranscriptSessionStore::default();
-        let transcript = RepairFixtureStore {
-            sessions: session.messages.clone(),
-            ..Default::default()
-        };
-        Self {
-            session,
-            transcript,
-        }
-    }
-}
-
-impl std::ops::Deref for AtomicTurnFixture {
-    type Target = TranscriptSessionStore;
-    fn deref(&self) -> &Self::Target {
-        &self.session
+impl RepairFixtureStore {
+    fn messages(&self, chat: &str) -> Vec<SessionMessage> {
+        self.appended_intents
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|intent| &intent.record)
+            .filter(|record| record.session_chat_id == chat)
+            .flat_map(|record| {
+                record.input_messages.iter().chain(
+                    record
+                        .assistant_messages
+                        .iter()
+                        .map(|assistant| &assistant.message),
+                )
+            })
+            .map(|m| {
+                SessionMessage::new(
+                    m.message_id.clone(),
+                    m.role.clone(),
+                    m.content.clone(),
+                    m.observed_at,
+                    m.created_at,
+                    m.actor.speaker_id.clone(),
+                    m.actor.speaker_kind.clone(),
+                )
+            })
+            .collect()
     }
 }
 
@@ -2090,8 +2078,7 @@ fn commit_canonical_turn_delta(
     delta: &CanonicalTurnDelta,
 ) -> Result<bm_core::memory::SessionTurnCommitReport> {
     let result = commit_canonical_turn_delta_with_transcript(
-        &store.session,
-        &store.transcript,
+        store,
         "space-a",
         delta,
         CanonicalTurnTranscriptCommitOptions {
@@ -2111,8 +2098,6 @@ fn commit_canonical_turn_delta(
 #[test]
 fn canonical_turn_delta_is_idempotent_and_does_not_recommit_full_history() {
     let store = AtomicTurnFixture::default();
-    store.append("chat-a", "user", "你好").unwrap();
-    store.append("chat-a", "assistant", "你好，我在。").unwrap();
 
     let delta = CanonicalTurnDelta {
         turn_id: "turn-0002".to_string(),
@@ -2147,6 +2132,12 @@ fn canonical_turn_delta_is_idempotent_and_does_not_recommit_full_history() {
         external_content_used: true,
         candidate_ids: vec!["candidate-1".to_string()],
     };
+
+    let mut earlier = delta.clone();
+    earlier.turn_id = "earlier".into();
+    earlier.input_messages = vec![TranscriptInputMessage::user("你好")];
+    earlier.assistant_messages[0].message = TranscriptInputMessage::assistant("你好，我在。");
+    commit_canonical_turn_delta(&store, &earlier).unwrap();
 
     assert_eq!(delta.subject, "subject-qingchuan");
     assert!(delta.external_content_used);
@@ -2199,7 +2190,7 @@ fn canonical_turn_delta_persists_message_identity_time_and_speaker_metadata() {
     let report = commit_canonical_turn_delta(&store, &delta).unwrap();
     assert!(report.committed);
 
-    let messages = store.load_recent("chat-speaker", 10).expect("load recent");
+    let messages = store.messages("chat-speaker");
     assert_eq!(messages.len(), 2);
     assert!(messages[0].message_id.starts_with("msg_"));
     assert_ne!(messages[0].message_id, messages[1].message_id);
@@ -2267,7 +2258,7 @@ fn delivered_turn_commits_user_and_assistant_messages() {
     assert_eq!(report.committed_messages[0].role, "user");
     assert_eq!(report.committed_messages[1].role, "assistant");
     assert_eq!(report.committed_messages[0].content_chars, 4);
-    assert_eq!(store.message_count("chat-a").unwrap(), 2);
+    assert_eq!(store.messages("chat-a").len(), 2);
 }
 
 #[test]
@@ -2299,7 +2290,7 @@ fn full_history_turn_commits_only_new_user_delta_without_losing_latest_message()
     )
     .expect("second commit succeeds");
 
-    let recent = store.load_recent("chat-a", 10).expect("recent");
+    let recent = store.messages("chat-a");
     assert_eq!(report.before_count, 2);
     assert_eq!(report.after_count, 4);
     assert_eq!(report.committed_messages.len(), 2);
@@ -2368,7 +2359,7 @@ fn incomplete_stream_without_settled_message_does_not_commit_partial_assistant()
     assert!(!report.committed);
     assert_eq!(report.after_count, 0);
     assert_eq!(report.committed_messages.len(), 0);
-    assert_eq!(store.message_count("chat-a").unwrap(), 0);
+    assert_eq!(store.messages("chat-a").len(), 0);
 }
 
 #[test]

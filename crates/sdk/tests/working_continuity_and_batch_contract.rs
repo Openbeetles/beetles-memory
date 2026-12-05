@@ -2,16 +2,22 @@ mod support;
 
 use std::sync::Arc;
 
-use bm_core::memory::{RelationshipScope, TranscriptLifecycleTransition};
+use bm_core::memory::RelationshipScope;
+#[cfg(feature = "sqlite-store")]
+use bm_core::memory::TranscriptLifecycleTransition;
 use bm_sdk::{
     default_agent_subject_id, default_memory_space_id, CanonicalTurnDelta, ConversationScope,
-    IngressKind, MemoryBriefProjectionRequest, MemoryCapabilityPolicy, MemoryClock, MemoryIdentity,
-    MemoryPrivacyPolicy, MemoryProjectionRequest, MemoryRecallTemporalOperation, MemoryRuntime,
-    MemoryScope, MemoryTranscriptLifecycleRequest, MemoryTurnBatchFinalizeItem,
-    MemoryTurnBatchFinalizeRequest, MemoryTurnDeliveryStatus, MemoryTurnFinalizeRequest,
-    MemoryTurnProtocol, MemoryTurnSource, NoopMemoryAuditSink, PostTurnLearningInputV3,
-    PressureLevel, ProceduralProjectionBindingV1, RuntimeLifecycleModeInput, StoreBackendConfig,
+    IngressKind, MemoryBriefProjectionRequest, MemoryClock, MemoryIdentity, MemoryPrivacyPolicy,
+    MemoryProjectionRequest, MemoryRecallTemporalOperation, MemoryRuntime, MemoryScope,
+    MemoryTurnBatchFinalizeItem, MemoryTurnBatchFinalizeRequest, MemoryTurnDeliveryStatus,
+    MemoryTurnProtocol, MemoryTurnSource, PostTurnLearningInputV3, PressureLevel,
+    ProceduralProjectionBindingV1, RuntimeLifecycleModeInput, StoreBackendConfig,
     SubjectScopedRuntime, TranscriptAssistantMessage, TranscriptInputMessage,
+};
+#[cfg(feature = "sqlite-store")]
+use bm_sdk::{
+    MemoryCapabilityPolicy, MemoryTranscriptLifecycleRequest, MemoryTurnFinalizeRequest,
+    NoopMemoryAuditSink,
 };
 
 fn explicit_rel_scoped_runtime(
@@ -84,16 +90,18 @@ fn make_turn(
 }
 
 #[test]
+#[cfg(feature = "sqlite-store")]
 fn cross_channel_continuity_bridges_same_owner_and_withdraws_exact_zero_on_delete_raw() {
     let store_dir = std::env::temp_dir().join(format!(
-        "bm-swc-file-{}-{}",
+        "bm-swc-sqlite-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
     ));
-    let cfg = StoreBackendConfig::file(&store_dir, support::host_test_profile()).unwrap();
+    let cfg = StoreBackendConfig::sqlite(store_dir.join("store.db"), support::host_test_profile())
+        .unwrap();
     let store = support::open_memory_store(cfg.clone()).unwrap();
 
     let cli_runtime = MemoryRuntime::builder()

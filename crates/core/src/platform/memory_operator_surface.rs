@@ -270,7 +270,6 @@ pub fn build_memory_operator_surface_with_capabilities(
     let active_relationship_target = personality_targets.first().map(convert_relationship_target);
     let active_chat_targets = select_active_continuity_snapshot_chat_ids(
         subject_id,
-        platform.session_store().as_ref(),
         platform.self_continuity_store().as_ref(),
         platform.relationship_portfolio_store().as_ref(),
         platform.relationship_topology_store().as_ref(),
@@ -559,7 +558,6 @@ pub fn build_memory_operator_surface_with_capabilities(
             reasons: personality_governance.repair_plan.reasons.clone(),
             continuity_snapshot_targets: select_active_continuity_snapshot_chat_ids(
                 subject_id,
-                platform.session_store().as_ref(),
                 platform.self_continuity_store().as_ref(),
                 platform.relationship_portfolio_store().as_ref(),
                 platform.relationship_topology_store().as_ref(),

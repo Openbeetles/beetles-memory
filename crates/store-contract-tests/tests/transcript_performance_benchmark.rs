@@ -1,3 +1,4 @@
+#![cfg(feature = "sqlite-store")]
 mod support;
 
 use std::time::{Duration, Instant};
@@ -55,61 +56,22 @@ fn benchmark_turn(key: &ConversationKey, sequence: usize) -> TranscriptTurnRecor
         .expect("benchmark turn")
 }
 
-fn logical_changed_json_bytes_upper_bound(
-    platform: &bm_sdk::nonproduction_replay_harness::StorePlatform,
-) -> usize {
-    let snapshot = platform
-        .export_store_snapshot()
-        .expect("benchmark snapshot");
-    let head = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "conversation_recall_manifests")
-        .expect("benchmark conversation head");
-    let active_page_id = head.value["active_page_id"]
-        .as_u64()
-        .expect("active page id");
-    let active_page_id = format!("{active_page_id:020}");
-    let active_page = snapshot
-        .json_docs
-        .iter()
-        .find(|doc| {
-            doc.namespace == "conversation_transcript_pages"
-                && doc.value["page_id"] == json!(active_page_id)
-        })
-        .expect("benchmark active page");
-    let latest_owner = snapshot
-        .json_docs
-        .iter()
-        .filter(|doc| doc.namespace == "conversation_transcript")
-        .max_by_key(|doc| doc.value["sequence"].as_u64().unwrap_or_default())
-        .expect("benchmark latest owner");
-    [&head.value, &active_page.value, &latest_owner.value]
-        .into_iter()
-        .map(|value| {
-            serde_json::to_vec(value)
-                .expect("encode benchmark JSON")
-                .len()
-        })
-        .sum()
-}
-
 #[test]
 #[ignore = "manual fixed-fixture release benchmark; run with --release --ignored --nocapture"]
-fn file_transcript_append_and_tail_benchmark() {
+fn sqlite_transcript_append_and_tail_benchmark() {
     let root = std::env::temp_dir().join(format!(
         "beetle-memory-transcript-benchmark-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&root);
-    let config = StoreBackendConfig::file(
-        &root,
+    let config = StoreBackendConfig::sqlite(
+        root.join("memory.sqlite3"),
         ProfileId::native_dev_full().expect("native dev-full profile"),
     )
-    .expect("file benchmark config")
+    .expect("SQLite benchmark config")
     .try_with_nonproduction_store_budget_limit(StoreCapacityBudget::full().into_runtime_budget())
     .expect("full benchmark budget");
-    let platform = support::open_store(config).expect("open file benchmark store");
+    let platform = support::open_store(config).expect("open SQLite benchmark store");
     let store = platform.conversation_transcript_store();
     let key =
         ConversationKey::new("benchmark-space", "llm.gateway", "benchmark-conversation").unwrap();
@@ -144,9 +106,8 @@ fn file_transcript_append_and_tail_benchmark() {
                 "{}",
                 json!({
                     "schema": "beetle-memory.transcript-performance.v1",
-                    "backend": "file",
+                    "backend": "sqlite",
                     "build_profile": if cfg!(debug_assertions) { "debug" } else { "release" },
-                    "fsync_contract": "enabled",
                     "turn_count": sequence,
                     "append_segment_start": segment_start + 1,
                     "append_samples": segment.len(),
@@ -162,11 +123,8 @@ fn file_transcript_append_and_tail_benchmark() {
                         "p95": percentile_micros(&tail_samples, 95),
                         "max": percentile_micros(&tail_samples, 100)
                     },
-                    "logical_documents_changed_per_append": 3,
-                    "logical_index_documents_changed_per_append": 2,
-                    "unrelated_owner_documents_changed_per_append": 0,
-                    "logical_changed_json_bytes_upper_bound":
-                        logical_changed_json_bytes_upper_bound(&platform)
+                    "main_database_bytes": std::fs::metadata(root.join("memory.sqlite3"))
+                        .expect("SQLite main database length").len()
                 })
             );
         }

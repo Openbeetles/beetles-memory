@@ -234,14 +234,6 @@ fn assert_persistent_reopen(config: StoreBackendConfig, root: PathBuf) {
 }
 
 #[test]
-fn production_macos_file_catalog_survives_reopen() {
-    let root = temp_root("file");
-    let config = StoreBackendConfig::file(&root, ProfileId::DesktopMacosStandaloneMemory)
-        .expect("production file config");
-    assert_persistent_reopen(config, root);
-}
-
-#[test]
 fn production_macos_sqlite_catalog_survives_reopen() {
     let root = temp_root("sqlite");
     std::fs::create_dir_all(&root).expect("synthetic sqlite root");

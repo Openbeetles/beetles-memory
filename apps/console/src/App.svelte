@@ -4,7 +4,6 @@
   import ConfirmActionModal from "./components/ConfirmActionModal.svelte";
   import IssuedKeyModal from "./components/IssuedKeyModal.svelte";
   import Sidebar from "./components/Sidebar.svelte";
-  import StatusBar from "./components/StatusBar.svelte";
   import Topbar from "./components/Topbar.svelte";
   import {
     createDevice,
@@ -372,16 +371,42 @@
   <title>{t.headTitle}</title>
 </svelte:head>
 
-<main class:light={theme === "light"} class:tauri={isTauri} class:macos={isMacOS} class:windows={isWindows} class="shell">
-  <div class="shell-grid" aria-hidden="true"></div>
-  <Sidebar {t} pages={pages} activePage={activePage} {isTauri} brand={t.brand} onSelectPage={setActivePage} />
+<main
+  data-skin={theme}
+  class:light={theme === "teenage" || theme === "archive"}
+  class:tauri={isTauri}
+  class:macos={isMacOS}
+  class:windows={isWindows}
+  class="shell"
+>
+  <Sidebar
+    {t}
+    pages={pages}
+    activePage={activePage}
+    {isTauri}
+    brand={t.brand}
+    {theme}
+    loading={consoleLoading}
+    {backendConnected}
+    onSelectPage={setActivePage}
+    onThemeChange={setTheme}
+    onRefresh={() => void loadConsoleData()}
+  />
 
   <section class="workspace">
-    <Topbar {t} currentPage={currentPage} />
+    <Topbar
+      {t}
+      {lang}
+      {theme}
+      currentPage={currentPage}
+      profile={overviewData?.runtimeShape?.profile ?? null}
+      {backendConnected}
+    />
     <div class="page-shell">
       {#if activePage === "overview"}
         <OverviewPage
           {t}
+          {theme}
           {overviewCards}
           {overviewData}
           {systemInfoSpecs}
@@ -389,6 +414,9 @@
           {transportStats}
           {kernelRows}
           {memoryContextRows}
+          {skillCount}
+          {enabledTransportCount}
+          {activeDeviceCount}
           {backendConnected}
         />
       {:else if activePage === "workbench"}
@@ -420,7 +448,7 @@
           onBackendDisconnected={() => (backendConnected = false)}
         />
       {:else if activePage === "account"}
-        <AccountPage {t} {lang} {accountFields} onLangChange={setLang} />
+        <AccountPage {t} {lang} {theme} {accountFields} onLangChange={setLang} onThemeChange={setTheme} />
       {:else if activePage === "model-config"}
         <ModelConfigPage
           {t}
@@ -454,27 +482,13 @@
       {/if}
     </div>
   </section>
-
-  <StatusBar
-    {t}
-    {theme}
-    {skillCount}
-    {enabledTransportCount}
-    transportCount={transports.length}
-    {activeDeviceCount}
-    deviceCount={devices.length}
-    {backendConnected}
-    profile={overviewData?.runtimeShape?.profile ?? null}
-    loading={consoleLoading}
-    onThemeChange={setTheme}
-    onRefresh={() => void loadConsoleData()}
-  />
 </main>
 
 {#if appModalOpen}
   <div
     class="modal-root"
-    class:light={theme === "light"}
+    data-skin={theme}
+    class:light={theme === "teenage" || theme === "archive"}
     class:tauri={isTauri}
     class:macos={isMacOS}
     class:windows={isWindows}

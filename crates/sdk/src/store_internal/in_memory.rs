@@ -8,6 +8,10 @@ use std::sync::{Mutex, MutexGuard};
 use bm_core::{Error, Result};
 use serde_json::Value;
 
+#[cfg(all(test, feature = "nonproduction-replay-harness"))]
+mod memory_budget_tests;
+mod memory_usage;
+mod scoped_projection;
 #[cfg(feature = "nonproduction-replay-harness")]
 use crate::enforce_event_key_budget;
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -35,6 +39,8 @@ use crate::{
     StoreConsistentReadRequest, StoreConsistentReadResult, StoreSnapshotJsonDoc,
     StoreSnapshotReplaceReport,
 };
+pub(super) use memory_usage::MemoryWriteSample;
+use memory_usage::{blob_row, event_row, json_row, MemoryAdmission, MemoryLedger};
 
 pub struct InMemoryStoreEngine {
     capacity: StoreCapacityBudget,
@@ -44,6 +50,7 @@ pub struct InMemoryStoreEngine {
 
 #[derive(Default)]
 struct InMemoryStoreEngineState {
+    ledger: MemoryLedger,
     json: BTreeMap<(String, String), Value>,
     blobs: BTreeMap<(String, String), Vec<u8>>,
     events: Vec<MemoryStoreEvent>,
@@ -55,7 +62,54 @@ struct InMemoryImmutableReadSession<'a> {
     read: StoreReadSessionState,
 }
 
+impl InMemoryStoreEngineState {
+    fn catalog_window(
+        &self,
+        selection: &super::transcript_query::CatalogSelection<'_>,
+        after: Option<(u64, &str, &str)>,
+        limit: usize,
+    ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+        let ns = super::transcript_query::TRANSCRIPT_CATALOG_HEAD_NAMESPACE;
+        let rows = self
+            .json
+            .range((ns.to_owned(), String::new())..)
+            .take_while(|((namespace, _), _)| namespace == ns)
+            .map(|((_, key), value)| {
+                serde_json::from_value(value.clone())
+                    .map(|head| (key.clone(), head))
+                    .map_err(|err| Error::config("store_catalog_read_session", err.to_string()))
+            });
+        selection.select(rows, after, limit)
+    }
+}
+
 impl StoreImmutableReadSession for InMemoryImmutableReadSession<'_> {
+    fn archive_address_keys(
+        &mut self,
+        prefix: &str,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        Ok(super::recall_index::archive_range_keys(
+            &self.state.json,
+            prefix,
+            after,
+            limit,
+        ))
+    }
+    fn recent_catalog_heads(
+        &mut self,
+        space: &str,
+        subject: &str,
+        channel: &str,
+        limit: usize,
+    ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+        self.state.catalog_window(
+            &super::transcript_query::CatalogSelection::recent(space, subject, channel),
+            None,
+            limit,
+        )
+    }
     fn read_json_known_keys(
         &mut self,
         addresses: &[(String, String)],
@@ -132,7 +186,7 @@ impl Default for InMemoryStoreEngine {
 
 fn apply_in_memory_transaction_plan(
     state: &mut InMemoryStoreEngineState,
-    mutations: &[crate::StoreEngineMutation],
+    mutations: Vec<crate::StoreEngineMutation>,
 ) -> Result<()> {
     for mutation in mutations {
         match mutation {
@@ -141,28 +195,23 @@ fn apply_in_memory_transaction_plan(
                 key,
                 value,
             } => {
-                state
-                    .json
-                    .insert((namespace.clone(), key.clone()), value.clone());
+                state.put_json((namespace, key), value);
             }
             crate::StoreEngineMutation::DeleteJson { namespace, key } => {
-                state.json.remove(&(namespace.clone(), key.clone()));
+                state.delete_json(&(namespace, key));
             }
             crate::StoreEngineMutation::PutBlob {
                 namespace,
                 key,
                 value,
             } => {
-                state
-                    .blobs
-                    .insert((namespace.clone(), key.clone()), value.clone());
+                state.put_blob_record((namespace, key), value);
             }
             crate::StoreEngineMutation::DeleteBlob { namespace, key } => {
-                state.blobs.remove(&(namespace.clone(), key.clone()));
+                state.delete_blob_record(&(namespace, key));
             }
             crate::StoreEngineMutation::AppendEvent { event } => {
-                state.event_ids.insert(event.event_id.clone());
-                state.events.push((**event).clone());
+                state.push_event(*event);
             }
             crate::StoreEngineMutation::DeleteJsonIfPresent { .. }
             | crate::StoreEngineMutation::DeleteBlobIfPresent { .. } => {
@@ -181,21 +230,22 @@ impl StoreEventLog for InMemoryStoreEngine {
     fn append_event(&self, event: MemoryStoreEvent) -> Result<()> {
         enforce_event_key_budget(self.capacity, &event, "in_memory_store_event")?;
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        if !state.event_ids.insert(event.event_id.clone()) {
+        if state.event_ids.contains(&event.event_id) {
             return Err(Error::config(
                 "store_event_log",
                 format!("duplicate event id {}", event.event_id),
             ));
         }
         if state.events.len() >= self.capacity.event_log_max_items {
-            state.event_ids.remove(&event.event_id);
             return Err(store_budget_error(format!(
                 "event log items {} exceed {}",
                 state.events.len().saturating_add(1),
                 self.capacity.event_log_max_items
             )));
         }
-        state.events.push(event);
+        let old_event_capacity = state.events.capacity();
+        state.push_event(event);
+        state.note_commit(old_event_capacity);
         Ok(())
     }
 
@@ -235,53 +285,42 @@ impl StoreEngine for InMemoryStoreEngine {
     ) -> Result<StoreTransactionReport> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
-        let mut touched = BackendTransactionState {
-            json: request
-                .read_set()
-                .json
-                .iter()
-                .filter_map(|address| {
-                    state
-                        .json
-                        .get(address)
-                        .cloned()
-                        .map(|value| (address.clone(), value))
-                })
-                .collect(),
-            blobs: request
-                .read_set()
-                .blobs
-                .iter()
-                .filter_map(|address| {
-                    state
-                        .blobs
-                        .get(address)
-                        .cloned()
-                        .map(|value| (address.clone(), value))
-                })
-                .collect(),
-            events: Vec::new(),
-        };
+        let mut memory = MemoryAdmission::begin(&state, admission.memory_sample)?;
+        memory.charge_request(request)?;
+        let mut touched = BackendTransactionState::default();
+        for address in &request.read_set().json {
+            if let Some(value) = state.json.get(address) {
+                memory.charge_read(json_row(&address.0, &address.1, value))?;
+                touched.json.insert(address.clone(), value.clone());
+            }
+        }
+        for address in &request.read_set().blobs {
+            if let Some(value) = state.blobs.get(address) {
+                memory.charge_read(blob_row(&address.0, &address.1, value.capacity()))?;
+                touched.blobs.insert(address.clone(), value.clone());
+            }
+        }
         for (namespace, prefix) in &request.read_set().json_prefixes {
-            touched.json.extend(
-                state
-                    .json
-                    .iter()
-                    .filter(|((candidate_namespace, key), _)| {
-                        candidate_namespace == namespace && key.starts_with(prefix)
-                    })
-                    .map(|(address, value)| (address.clone(), value.clone())),
-            );
+            for (address, value) in state.json.range((namespace.clone(), prefix.clone())..) {
+                if address.0 != *namespace || !address.1.starts_with(prefix) {
+                    break;
+                }
+                if !touched.json.contains_key(address) {
+                    memory.charge_read(json_row(&address.0, &address.1, value))?;
+                    touched.json.insert(address.clone(), value.clone());
+                }
+            }
         }
         super::transaction::expand_owner_transaction_dependencies(
             request,
             admission.operation_capacity(),
             &mut touched,
             |namespace, key, _remaining| {
-                Ok(state
-                    .json
-                    .get(&(namespace.to_owned(), key.to_owned()))
-                    .cloned())
+                let value = state.json.get(&(namespace.to_owned(), key.to_owned()));
+                if let Some(value) = value {
+                    memory.charge_read(json_row(namespace, key, value))?;
+                }
+                Ok(value.cloned())
             },
         )?;
         let existing_event_ids = request
@@ -291,20 +330,52 @@ impl StoreEngine for InMemoryStoreEngine {
             .filter(|event_id| state.event_ids.contains(*event_id))
             .map(str::to_string)
             .collect();
-        let plan = apply_transaction(
+        let usage = if memory_usage::count_whole_store(admission.memory_sample) {
+            StoreBackendUsage {
+                kv_entries: state.json.len().saturating_add(state.blobs.len()),
+                blob_bytes: state.ledger.blob_bytes,
+                event_count: state.events.len(),
+            }
+        } else {
+            StoreBackendUsage::touched(&touched)
+        };
+        let mut plan = apply_transaction(
             admission,
             request,
             &StoreTransactionContext {
                 touched,
-                usage: StoreBackendUsage {
-                    kv_entries: state.json.len().saturating_add(state.blobs.len()),
-                    blob_bytes: state.blobs.values().map(Vec::len).sum(),
-                    event_count: state.events.len(),
-                },
+                usage,
                 existing_event_ids,
             },
         )?;
-        apply_in_memory_transaction_plan(&mut state, &plan.effective_request.mutations)?;
+        let final_events = state
+            .events
+            .len()
+            .saturating_add(plan.report.appended_events);
+        let mut inserted_json = 0;
+        let mut inserted_blobs = 0;
+        for mutation in &plan.effective_mutations {
+            match mutation {
+                crate::StoreEngineMutation::PutJson { namespace, key, .. } => {
+                    inserted_json +=
+                        usize::from(!state.json.contains_key(&(namespace.clone(), key.clone())));
+                }
+                crate::StoreEngineMutation::PutBlob { namespace, key, .. } => {
+                    inserted_blobs +=
+                        usize::from(!state.blobs.contains_key(&(namespace.clone(), key.clone())));
+                }
+                _ => {}
+            }
+        }
+        memory.charge_index_splits(
+            &state,
+            inserted_json,
+            inserted_blobs,
+            plan.report.appended_events,
+        )?;
+        memory.reserve_events(&mut state, final_events)?;
+        apply_in_memory_transaction_plan(&mut state, plan.effective_mutations)?;
+        plan.report.budget_report.in_memory = memory.finish(&mut state);
         Ok(plan.report)
     }
 
@@ -428,20 +499,54 @@ impl StoreEngine for InMemoryStoreEngine {
                 self.capacity.kv_max_entries
             )));
         }
-        state.json.insert(storage_key, value);
+        let old_event_capacity = state.events.capacity();
+        state.put_json(storage_key, value);
+        state.note_commit(old_event_capacity);
         Ok(())
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
     fn delete_json_value(&self, namespace: &str, key: &str) -> Result<bool> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_json_delete")?;
-        Ok(self
-            .state
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let old_event_capacity = state.events.capacity();
+        let removed = state.delete_json(&(namespace.into(), key.into()));
+        state.note_commit(old_event_capacity);
+        Ok(removed)
+    }
+
+    fn message_index_window(
+        &self,
+        query: &super::message_index::MessageSelection<'_>,
+        after: Option<&super::message_index::MessageIndexPosition>,
+        limit: usize,
+    ) -> Result<Vec<(String, super::message_index::MessageIndexCandidate)>> {
+        use super::message_index::{NAMESPACE, STAGE};
+        use std::ops::Bound::{Excluded, Unbounded};
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let start = (NAMESPACE.to_owned(), query.first_key(after).to_owned());
+        let rows = state
+            .json
+            .range((Excluded(start), Unbounded))
+            .take_while(|((namespace, _), _)| namespace == NAMESPACE)
+            .map(|((_, key), value)| {
+                let row = serde_json::from_value(value.clone())
+                    .map_err(|error| Error::config(STAGE, error.to_string()))?;
+                Ok((key.clone(), row))
+            });
+        query.portable_window(after, limit, rows)
+    }
+
+    fn catalog_window(
+        &self,
+        selection: &super::transcript_query::CatalogSelection<'_>,
+        after: Option<(u64, &str, &str)>,
+        limit: usize,
+    ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
+        self.state
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .json
-            .remove(&(namespace.to_string(), key.to_string()))
-            .is_some())
+            .catalog_window(selection, after, limit)
     }
 
     fn list_json_keys(&self, namespace: &str) -> Result<Vec<String>> {
@@ -475,7 +580,7 @@ impl StoreEngine for InMemoryStoreEngine {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_blob_write")?;
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let storage_key = (namespace.to_string(), key.to_string());
-        let current_bytes = state.blobs.values().map(Vec::len).sum::<usize>();
+        let current_bytes = state.ledger.blob_bytes;
         let previous = state.blobs.get(&storage_key).map(Vec::len).unwrap_or(0);
         let next_bytes = current_bytes
             .saturating_sub(previous)
@@ -486,20 +591,20 @@ impl StoreEngine for InMemoryStoreEngine {
                 next_bytes, self.capacity.blob_max_bytes
             )));
         }
-        state.blobs.insert(storage_key, value.to_vec());
+        let old_event_capacity = state.events.capacity();
+        state.put_blob_record(storage_key, value.to_vec());
+        state.note_commit(old_event_capacity);
         Ok(())
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
     fn delete_blob(&self, namespace: &str, key: &str) -> Result<bool> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_blob_delete")?;
-        Ok(self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .blobs
-            .remove(&(namespace.to_string(), key.to_string()))
-            .is_some())
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let old_event_capacity = state.events.capacity();
+        let removed = state.delete_blob_record(&(namespace.into(), key.into()));
+        state.note_commit(old_event_capacity);
+        Ok(removed)
     }
 
     fn list_blob_keys(&self, namespace: &str) -> Result<Vec<String>> {
@@ -612,25 +717,48 @@ impl StoreEngine for InMemoryStoreEngine {
             })
             .count();
 
-        state
-            .json
-            .retain(|(namespace, _key), _value| !json_namespace_set.contains(namespace.as_str()));
-        state
-            .blobs
-            .retain(|(namespace, _key), _value| !blob_namespace_set.contains(namespace.as_str()));
+        let old_event_capacity = state.events.capacity();
+        let InMemoryStoreEngineState {
+            ledger,
+            json,
+            blobs: live_blobs,
+            ..
+        } = &mut *state;
+        json.retain(|(namespace, key), value| {
+            if json_namespace_set.contains(namespace.as_str()) {
+                ledger.rows = ledger.rows.saturating_sub(json_row(namespace, key, value));
+                return false;
+            }
+            true
+        });
+        live_blobs.retain(|(namespace, key), value| {
+            if blob_namespace_set.contains(namespace.as_str()) {
+                ledger.rows =
+                    ledger
+                        .rows
+                        .saturating_sub(blob_row(namespace, key, value.capacity()));
+                ledger.blob_bytes -= value.len();
+                return false;
+            }
+            true
+        });
         for doc in json_docs {
-            state
-                .json
-                .insert((doc.namespace.clone(), doc.key.clone()), doc.value.clone());
+            state.put_json((doc.namespace.clone(), doc.key.clone()), doc.value.clone());
         }
         for blob in blobs {
-            state.blobs.insert(
+            state.put_blob_record(
                 (blob.namespace.clone(), blob.key.clone()),
                 blob.value.clone(),
             );
         }
-        state.events = events.to_vec();
-        state.event_ids = event_ids;
+        let old_events = state.events.iter().map(event_row).sum();
+        state.ledger.rows = state.ledger.rows.saturating_sub(old_events);
+        state.events.clear();
+        state.event_ids.clear();
+        for event in events {
+            state.push_event(event.clone());
+        }
+        state.note_commit(old_event_capacity);
 
         Ok(StoreSnapshotReplaceReport {
             json_deleted,
@@ -646,243 +774,4 @@ fn namespace_set(namespaces: &[&str]) -> BTreeSet<String> {
         .iter()
         .map(|namespace| (*namespace).to_string())
         .collect()
-}
-
-impl InMemoryStoreEngine {
-    fn replace_scoped_projection_internal(
-        &self,
-        request: &crate::StoreScopedProjectionReplaceRequest,
-        media_blobs: Option<&[StoreSnapshotBlob]>,
-        admission: &StoreTransactionAdmission,
-    ) -> Result<crate::StoreScopedProjectionReplaceReport> {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
-        if media_blobs.is_none() {
-            super::engine::reject_visual_episode_in_plain_scoped_replace(request)?;
-        }
-        crate::store_internal::transaction::validate_visual_archive_import_against_live(
-            request,
-            |namespace, key| Ok(state.json.get(&(namespace.into(), key.into())).cloned()),
-        )?;
-        let actual = super::platform::scoped_projection_source::actual_projection(
-            request,
-            admission.operation_capacity(),
-            &state.json,
-            &state.events,
-        )?;
-        let source_closure = super::platform::scoped_projection_source::prepare(
-            request,
-            &actual,
-            admission.operation_capacity(),
-            |namespace, key| Ok(state.json.get(&(namespace.into(), key.into())).cloned()),
-        )?;
-        let deleted_json = crate::store_internal::transaction::scoped_projection_json_addresses(
-            &request.json_namespaces,
-            &state.json,
-            &request.scope,
-            admission.operation_capacity(),
-        )?;
-        let deleted_json = deleted_json
-            .into_iter()
-            .filter_map(|address| {
-                state
-                    .json
-                    .get(&address)
-                    .map(|value| {
-                        crate::store_internal::engine::json_document_is_preserved_by_scoped_projection(
-                            &address.0, value, request,
-                        )
-                    })
-                    .transpose()
-                    .map(|protected| {
-                        (!protected.unwrap_or(false))
-                            .then_some(address)
-                    })
-                    .transpose()
-            })
-            .try_collect_btree_set()?;
-        let visual_plan = media_blobs
-            .map(|blobs| {
-                let before_docs = deleted_json
-                    .iter()
-                    .filter_map(|(namespace, key)| {
-                        state
-                            .json
-                            .get(&(namespace.clone(), key.clone()))
-                            .map(|value| crate::StoreSnapshotJsonDoc {
-                                namespace: namespace.clone(),
-                                key: key.clone(),
-                                value: value.clone(),
-                            })
-                    })
-                    .collect::<Vec<_>>();
-                let plan = super::engine::plan_scoped_visual_media_replace(
-                    request,
-                    &before_docs,
-                    blobs,
-                    admission.operation_capacity(),
-                )?;
-                let owners =
-                    super::engine::scoped_visual_media_owners(&request.scope, &before_docs)?;
-                let old_blobs = owners
-                    .keys()
-                    .map(|key| {
-                        state
-                            .blobs
-                            .get(&(
-                                super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                                key.clone(),
-                            ))
-                            .cloned()
-                            .map(|value| StoreSnapshotBlob {
-                                namespace: super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                                key: key.clone(),
-                                value,
-                            })
-                            .ok_or_else(|| {
-                                Error::config(
-                                    "store_scoped_visual_media",
-                                    "old media owner has no blob",
-                                )
-                            })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                super::engine::validate_scoped_visual_media_blobs(
-                    &owners,
-                    &old_blobs,
-                    admission.operation_capacity(),
-                )?;
-                for blob in blobs {
-                    if state
-                        .blobs
-                        .contains_key(&(blob.namespace.clone(), blob.key.clone()))
-                        && !plan.deleted_keys.contains(&blob.key)
-                    {
-                        return Err(Error::config(
-                            "store_scoped_visual_media",
-                            "new media key is owned outside the replaced projection",
-                        ));
-                    }
-                }
-                Ok(plan)
-            })
-            .transpose()?;
-        let deleted_events = state
-            .events
-            .iter()
-            .filter(|event| {
-                crate::store_internal::engine::event_is_replaced_by_scoped_projection(
-                    event, request,
-                )
-            })
-            .count();
-        let next_entries = state
-            .json
-            .len()
-            .saturating_add(state.blobs.len())
-            .saturating_sub(deleted_json.len())
-            .saturating_add(request.json_docs.len())
-            .saturating_add(source_closure.added_entries())
-            .saturating_sub(
-                visual_plan
-                    .as_ref()
-                    .map_or(0, |plan| plan.deleted_keys.len()),
-            )
-            .saturating_add(media_blobs.map_or(0, |blobs| blobs.len()));
-        let next_events = state
-            .events
-            .len()
-            .saturating_sub(deleted_events)
-            .saturating_add(request.events.len())
-            .saturating_add(source_closure.events.len());
-        for doc in &request.json_docs {
-            let address = (doc.namespace.clone(), doc.key.clone());
-            if state.json.contains_key(&address) && !deleted_json.contains(&address) {
-                return Err(Error::config(
-                    "store_scoped_projection",
-                    format!(
-                        "replacement address {}/{} is owned by another projection scope",
-                        doc.namespace, doc.key
-                    ),
-                ));
-            }
-        }
-        let retained_event_ids = state
-            .events
-            .iter()
-            .filter(|event| {
-                !crate::store_internal::engine::event_is_replaced_by_scoped_projection(
-                    event, request,
-                )
-            })
-            .map(|event| event.event_id.as_str())
-            .collect_btree_set();
-        if request
-            .events
-            .iter()
-            .chain(&source_closure.events)
-            .any(|event| retained_event_ids.contains(event.event_id.as_str()))
-        {
-            return Err(Error::config(
-                "store_scoped_projection",
-                "replacement would create a duplicate event id",
-            ));
-        }
-        validate_scoped_projection_post_image(
-            admission,
-            request,
-            next_entries,
-            state.blobs.iter().filter_map(|((namespace, key), value)| {
-                (!visual_plan.as_ref().is_some_and(|plan| {
-                    namespace == super::perception::PERCEPTION_MEDIA_NAMESPACE
-                        && plan.deleted_keys.contains(key)
-                }))
-                .then_some(value.len())
-            }),
-            media_blobs
-                .into_iter()
-                .flatten()
-                .map(|blob| blob.value.len()),
-            next_events,
-        )?;
-        if let Some(plan) = &visual_plan {
-            for key in &plan.deleted_keys {
-                state.blobs.remove(&(
-                    super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                    key.clone(),
-                ));
-            }
-            for blob in media_blobs.into_iter().flatten() {
-                state.blobs.insert(
-                    (blob.namespace.clone(), blob.key.clone()),
-                    blob.value.clone(),
-                );
-            }
-        }
-        for address in &deleted_json {
-            state.json.remove(address);
-        }
-        state.events.retain(|event| {
-            !crate::store_internal::engine::event_is_replaced_by_scoped_projection(event, request)
-        });
-        for doc in request.json_docs.iter().chain(&source_closure.documents) {
-            state
-                .json
-                .insert((doc.namespace.clone(), doc.key.clone()), doc.value.clone());
-        }
-        state.events.extend(request.events.iter().cloned());
-        state.events.extend(source_closure.events);
-        state.event_ids = state
-            .events
-            .iter()
-            .map(|event| event.event_id.clone())
-            .collect();
-        Ok(crate::StoreScopedProjectionReplaceReport {
-            admission_report_id: admission.report_id().to_string(),
-            deleted_json: deleted_json.len(),
-            inserted_json: request.json_docs.len(),
-            deleted_events,
-            inserted_events: request.events.len(),
-        })
-    }
 }

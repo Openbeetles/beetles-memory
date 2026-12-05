@@ -18,9 +18,10 @@ use crate::store_internal::MemoryStoreEvent;
 #[cfg(feature = "nonproduction-replay-harness")]
 use crate::store_internal::StorePlatformPreparation;
 pub use crate::store_internal::{
-    profile_memory_system_kind, DefaultVfsStorageIo, EmbeddedStorageIo, StoreBackendConfig,
-    StoreBackendKind, StoreCapacityBudget, StoreOpenReport, StorePathBudget, StoreRepairPolicy,
-    StoreRepairReport,
+    profile_memory_system_kind, DefaultVfsStorageIo, EmbeddedFileWriteCost, EmbeddedStorageIo,
+    SqliteOpenObservation, SqliteRepairOutcome, SqliteVerificationFinding,
+    SqliteVerificationReport, StoreBackendConfig, StoreBackendKind, StoreCapacityBudget,
+    StoreMountMode, StoreOpenReport, StorePathBudget, StoreRepairReport,
 };
 
 /// Opaque host capability for a Beetle Memory store.
@@ -145,6 +146,20 @@ impl MemoryStoreHandle {
         self.inner.config()
     }
 
+    /// Check the native database and governed records in a read-only transaction.
+    /// This entry point also works when a damaged root prevents an ordinary mount.
+    #[cfg(feature = "sqlite-store")]
+    pub fn verify_sqlite(config: &StoreBackendConfig) -> Result<SqliteVerificationReport> {
+        StorePlatform::verify_sqlite(config)
+    }
+
+    /// Rebuild proven derived data in one admitted transaction and reverify it.
+    /// An unresolved finding leaves the original Store intact.
+    #[cfg(feature = "sqlite-store")]
+    pub fn repair_sqlite(config: &StoreBackendConfig) -> Result<SqliteRepairOutcome> {
+        StorePlatform::repair_sqlite(config)
+    }
+
     pub fn open_report(&self) -> &StoreOpenReport {
         self.inner.open_report()
     }
@@ -220,13 +235,13 @@ pub(crate) struct RuntimeMetricEventAcquisition {
 
 pub(crate) fn acquire_runtime_metric_events(
     platform: &StorePlatform,
-    external_file_store_roots: &[PathBuf],
+    external_sqlite_paths: &[PathBuf],
     runtime_budget: &RuntimeBudgetReport,
 ) -> Result<RuntimeMetricEventAcquisition> {
     runtime_budget.validate_for_admission(current_runtime_resource_unix_secs())?;
     let capacity = StoreCapacityBudget::from_runtime_budget(runtime_budget.store_budget);
     validate_external_metric_store_root_count(
-        external_file_store_roots.len(),
+        external_sqlite_paths.len(),
         capacity.metric_source_max_items,
     )?;
     let mut accumulator = RuntimeMetricEventAccumulator::new(
@@ -237,14 +252,14 @@ pub(crate) fn acquire_runtime_metric_events(
     let primary_capacity = accumulator.remaining_source_capacity(capacity)?;
     accumulator.admit_source(platform.read_metric_events(primary_capacity)?)?;
 
-    if !external_file_store_roots.is_empty() {
+    if !external_sqlite_paths.is_empty() {
         let primary_root = platform
             .config()
             .data_path()
             .map(canonical_metric_root)
             .transpose()?;
         let mut admitted_roots = BTreeSet::new();
-        for root in external_file_store_roots {
+        for root in external_sqlite_paths {
             let canonical_root = canonical_metric_root(root)?;
             if primary_root.as_ref() == Some(&canonical_root)
                 || !admitted_roots.insert(canonical_root.clone())
@@ -252,7 +267,7 @@ pub(crate) fn acquire_runtime_metric_events(
                 continue;
             }
             let source_capacity = accumulator.remaining_source_capacity(capacity)?;
-            accumulator.admit_source(StorePlatform::read_file_metric_events(
+            accumulator.admit_source(StorePlatform::read_sqlite_metric_events(
                 &canonical_root,
                 source_capacity,
             )?)?;
@@ -460,57 +475,7 @@ impl RuntimeMetricEventAccumulator {
 #[cfg(all(test, not(feature = "target-esp")))]
 mod runtime_metric_event_acquisition_tests {
     use super::*;
-    use crate::store_internal::{
-        MemoryStoreEventKind, StoreBackendConfig, StoreBackendKind, StoreEventScope,
-        StoreSchemaManifest,
-    };
-
-    fn metric_test_profile() -> crate::ProfileId {
-        #[cfg(feature = "nonproduction-replay-harness")]
-        return crate::ProfileId::native_dev_full().expect("native dev-full profile");
-        #[cfg(all(not(feature = "nonproduction-replay-harness"), target_os = "macos"))]
-        return crate::ProfileId::DesktopMacosEmbeddedSdk;
-        #[cfg(all(not(feature = "nonproduction-replay-harness"), target_os = "windows"))]
-        return crate::ProfileId::DesktopWindowsEmbeddedSdk;
-        #[cfg(all(not(feature = "nonproduction-replay-harness"), target_os = "linux"))]
-        return crate::ProfileId::DesktopLinuxEmbeddedSdk;
-        #[cfg(all(
-            not(feature = "nonproduction-replay-harness"),
-            not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
-        ))]
-        compile_error!("runtime metric store tests require a supported host target");
-    }
-
-    fn metric_store_root(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "bm-runtime-metrics-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system time")
-                .as_nanos()
-        ))
-    }
-
-    fn write_metric_event_store(
-        root: &Path,
-        profile: crate::ProfileId,
-        events: &[MemoryStoreEvent],
-    ) {
-        std::fs::create_dir_all(root.join("events")).expect("create event store");
-        let manifest = StoreSchemaManifest::new(StoreBackendKind::File, profile, 1);
-        std::fs::write(
-            root.join("manifest.json"),
-            serde_json::to_vec(&manifest).expect("manifest"),
-        )
-        .expect("write manifest");
-        let mut event_bytes = Vec::new();
-        for event in events {
-            serde_json::to_writer(&mut event_bytes, event).expect("event");
-            event_bytes.push(b'\n');
-        }
-        std::fs::write(root.join("events/events.jsonl"), event_bytes).expect("write events");
-    }
+    use crate::store_internal::{MemoryStoreEventKind, StoreEventScope};
 
     fn event(event_id: &str, timestamp: u64) -> MemoryStoreEvent {
         MemoryStoreEvent::new(
@@ -526,10 +491,6 @@ mod runtime_metric_event_acquisition_tests {
             events,
             accounted_snapshot_bytes: 0,
         }
-    }
-
-    fn runtime_budget(platform: &StorePlatform) -> RuntimeBudgetReport {
-        platform.current_runtime_budget(current_runtime_resource_unix_secs())
     }
 
     #[test]
@@ -598,186 +559,313 @@ mod runtime_metric_event_acquisition_tests {
         assert_eq!(error.stage(), "runtime_metrics_source_store_capacity");
     }
 
-    #[test]
-    fn current_and_external_file_sources_deduplicate_exact_event_bytes() {
-        let profile = metric_test_profile();
-        let platform =
-            StorePlatform::open(StoreBackendConfig::in_memory(profile).expect("in-memory config"))
-                .expect("open platform");
-        let current = platform.read_events().expect("current events");
-        assert_eq!(current.len(), 1);
-        let external_root = metric_store_root("duplicate");
-        write_metric_event_store(&external_root, profile, &current);
+    #[cfg(feature = "sqlite-store")]
+    mod sqlite_sources {
+        use super::*;
+        use crate::StoreBackendConfig;
+        use rusqlite::Connection;
 
-        let acquisition = acquire_runtime_metric_events(
-            &platform,
-            std::slice::from_ref(&external_root),
-            &runtime_budget(&platform),
-        )
-        .expect("deduplicated acquisition");
-
-        assert_eq!(acquisition.events, current);
-        assert_eq!(acquisition.evidence.source_store_count, 2);
-        assert_eq!(acquisition.evidence.input_event_count, 2);
-        assert_eq!(acquisition.evidence.admitted_unique_event_count, 1);
-        assert_eq!(acquisition.evidence.duplicate_event_count, 1);
-        std::fs::remove_dir_all(external_root).expect("remove event store");
-    }
-
-    #[test]
-    fn aggregate_event_or_byte_budget_rejects_before_parsing_the_first_excess_source_line() {
-        let profile = metric_test_profile();
-        let platform =
-            StorePlatform::open(StoreBackendConfig::in_memory(profile).expect("in-memory config"))
-                .expect("open platform");
-        let root = metric_store_root("aggregate-event-budget");
-        write_metric_event_store(&root, profile, &[]);
-        let budget = runtime_budget(&platform);
-        let primary_event_count = platform.read_events().expect("primary events").len();
-        let external_exact = budget
-            .store_budget
-            .event_log_max_items
-            .checked_sub(primary_event_count)
-            .expect("primary fits active event budget");
-        let mut event_bytes = Vec::new();
-        for index in 0..external_exact {
-            serde_json::to_writer(
-                &mut event_bytes,
-                &event(&format!("external-{index}"), index as u64 + 1),
-            )
-            .expect("event");
-            event_bytes.push(b'\n');
+        fn metric_test_profile() -> crate::ProfileId {
+            #[cfg(feature = "nonproduction-replay-harness")]
+            return crate::ProfileId::native_dev_full().expect("native dev-full profile");
+            #[cfg(all(not(feature = "nonproduction-replay-harness"), target_os = "macos"))]
+            return crate::ProfileId::DesktopMacosEmbeddedSdk;
+            #[cfg(all(not(feature = "nonproduction-replay-harness"), target_os = "windows"))]
+            return crate::ProfileId::DesktopWindowsEmbeddedSdk;
+            #[cfg(all(not(feature = "nonproduction-replay-harness"), target_os = "linux"))]
+            return crate::ProfileId::DesktopLinuxEmbeddedSdk;
+            #[cfg(all(
+                not(feature = "nonproduction-replay-harness"),
+                not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
+            ))]
+            compile_error!("runtime metric store tests require a supported host target");
         }
-        event_bytes.extend_from_slice(b"{not-json}\n");
-        let manifest_bytes = std::fs::metadata(root.join("manifest.json"))
-            .expect("manifest metadata")
-            .len() as usize;
-        let primary_bytes = platform
-            .read_metric_events(StoreCapacityBudget::from_runtime_budget(
-                budget.store_budget,
-            ))
-            .expect("primary metric events")
-            .accounted_snapshot_bytes;
-        let remaining_bytes = budget
-            .store_budget
-            .snapshot_max_bytes
-            .checked_sub(primary_bytes)
-            .expect("primary bytes fit active snapshot budget");
-        let expected_stage = if manifest_bytes + event_bytes.len() > remaining_bytes {
-            "runtime_metrics_event_bytes"
-        } else {
-            "runtime_metrics_event_capacity"
-        };
-        std::fs::write(root.join("events/events.jsonl"), event_bytes)
-            .expect("write exact events plus excess corrupt line");
 
-        let error =
-            match acquire_runtime_metric_events(&platform, std::slice::from_ref(&root), &budget) {
+        fn metric_store_root(label: &str) -> PathBuf {
+            std::env::temp_dir().join(format!(
+                "bm-runtime-metrics-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("system time")
+                    .as_nanos()
+            ))
+        }
+
+        fn runtime_budget(platform: &StorePlatform) -> RuntimeBudgetReport {
+            platform.current_runtime_budget(current_runtime_resource_unix_secs())
+        }
+
+        fn write_metric_event_store(
+            path: &Path,
+            profile: crate::ProfileId,
+            events: &[MemoryStoreEvent],
+        ) {
+            let config = StoreBackendConfig::sqlite(path, profile).unwrap();
+            drop(StorePlatform::open(config).unwrap());
+            let mut connection = Connection::open(path).unwrap();
+            let tx = connection.transaction().unwrap();
+            tx.execute("DELETE FROM bm_event_log", []).unwrap();
+            for event in events {
+                insert_raw(&tx, &event.event_id, &serde_json::to_string(event).unwrap());
+            }
+            tx.commit().unwrap();
+        }
+
+        fn insert_raw(connection: &Connection, id: &str, raw: &str) {
+            connection
+                .execute(
+                    "INSERT INTO bm_event_log(event_id, event_json) VALUES (?1, ?2)",
+                    (id, raw),
+                )
+                .unwrap();
+        }
+
+        #[test]
+        fn current_and_external_sqlite_sources_deduplicate_exact_event_bytes() {
+            let profile = metric_test_profile();
+            let platform = StorePlatform::open(
+                StoreBackendConfig::in_memory(profile).expect("in-memory config"),
+            )
+            .expect("open platform");
+            let current = platform.read_events().expect("current events");
+            assert_eq!(current.len(), 1);
+            let external_root = metric_store_root("duplicate");
+            write_metric_event_store(&external_root, profile, &current);
+
+            let acquisition = acquire_runtime_metric_events(
+                &platform,
+                std::slice::from_ref(&external_root),
+                &runtime_budget(&platform),
+            )
+            .expect("deduplicated acquisition");
+
+            assert_eq!(acquisition.events, current);
+            assert_eq!(acquisition.evidence.source_store_count, 2);
+            assert_eq!(acquisition.evidence.input_event_count, 2);
+            assert_eq!(acquisition.evidence.admitted_unique_event_count, 1);
+            assert_eq!(acquisition.evidence.duplicate_event_count, 1);
+            std::fs::remove_file(external_root).expect("remove event store");
+        }
+
+        #[test]
+        fn aggregate_event_budget_rejects_before_parsing_an_excess_row() {
+            let profile = metric_test_profile();
+            let platform = StorePlatform::open(
+                StoreBackendConfig::in_memory(profile).expect("in-memory config"),
+            )
+            .expect("open platform");
+            let root = metric_store_root("aggregate-event-budget");
+            write_metric_event_store(&root, profile, &[]);
+            let budget = runtime_budget(&platform);
+            let primary_event_count = platform.read_events().expect("primary events").len();
+            let external_exact = budget
+                .store_budget
+                .event_log_max_items
+                .checked_sub(primary_event_count)
+                .expect("primary fits active event budget");
+            let mut connection = Connection::open(&root).unwrap();
+            let tx = connection.transaction().unwrap();
+            for index in 0..external_exact {
+                let id = format!("external-{index}");
+                insert_raw(
+                    &tx,
+                    &id,
+                    &serde_json::to_string(&event(&id, index as u64 + 1)).unwrap(),
+                );
+            }
+            // The SQLite scope index accepts this JSON. Event decoding would
+            // reject its shape if the acquisition crossed the aggregate limit.
+            insert_raw(&tx, "excess", r#"{"missing_event_fields":true}"#);
+            tx.commit().unwrap();
+            drop(connection);
+
+            let error = match acquire_runtime_metric_events(
+                &platform,
+                std::slice::from_ref(&root),
+                &budget,
+            ) {
                 Ok(_) => panic!("the aggregate N+1 event must fail before JSON parsing"),
                 Err(error) => error,
             };
 
-        assert_eq!(error.stage(), expected_stage);
-        std::fs::remove_dir_all(root).expect("remove event store");
-    }
+            assert_eq!(error.stage(), "runtime_metrics_event_capacity");
+            std::fs::remove_file(root).expect("remove event store");
+        }
 
-    #[test]
-    fn aggregate_source_bytes_reject_from_metadata_before_event_parsing() {
-        let profile = metric_test_profile();
-        let platform =
-            StorePlatform::open(StoreBackendConfig::in_memory(profile).expect("in-memory config"))
-                .expect("open platform");
-        let root = metric_store_root("aggregate-byte-budget");
-        write_metric_event_store(&root, profile, &[]);
-        std::fs::write(
-            root.join("events/events.jsonl"),
-            vec![b'x'; runtime_budget(&platform).store_budget.snapshot_max_bytes],
-        )
-        .expect("write oversized invalid event source");
-        let error = match acquire_runtime_metric_events(
-            &platform,
-            std::slice::from_ref(&root),
-            &runtime_budget(&platform),
-        ) {
-            Ok(_) => panic!("source metadata must exceed the aggregate byte budget before parsing"),
-            Err(error) => error,
-        };
+        #[test]
+        fn aggregate_source_bytes_reject_from_metadata_before_event_parsing() {
+            let profile = metric_test_profile();
+            let platform = StorePlatform::open(
+                StoreBackendConfig::in_memory(profile).expect("in-memory config"),
+            )
+            .expect("open platform");
+            let root = metric_store_root("aggregate-byte-budget");
+            write_metric_event_store(&root, profile, &[]);
+            let budget = runtime_budget(&platform);
+            let mut oversized = " ".repeat(budget.store_budget.snapshot_max_bytes);
+            oversized.push_str("{}");
+            insert_raw(&Connection::open(&root).unwrap(), "oversized", &oversized);
+            let error = match acquire_runtime_metric_events(
+                &platform,
+                std::slice::from_ref(&root),
+                &budget,
+            ) {
+                Ok(_) => {
+                    panic!("source metadata must exceed the aggregate byte budget before parsing")
+                }
+                Err(error) => error,
+            };
 
-        assert_eq!(error.stage(), "runtime_metrics_event_bytes");
-        std::fs::remove_dir_all(root).expect("remove event store");
-    }
+            assert_eq!(error.stage(), "runtime_metrics_event_bytes");
+            std::fs::remove_file(root).expect("remove event store");
+        }
 
-    #[test]
-    fn primary_and_external_source_with_one_event_id_and_different_bytes_fail_closed() {
-        let profile = metric_test_profile();
-        let platform =
-            StorePlatform::open(StoreBackendConfig::in_memory(profile).expect("in-memory config"))
-                .expect("open platform");
-        let root = metric_store_root("conflict");
-        let mut conflicting = platform.read_events().expect("primary events")[0].clone();
-        conflicting.timestamp_unix_secs = conflicting.timestamp_unix_secs.saturating_add(1);
-        write_metric_event_store(&root, profile, &[conflicting]);
+        #[test]
+        fn primary_and_external_source_with_one_event_id_and_different_bytes_fail_closed() {
+            let profile = metric_test_profile();
+            let platform = StorePlatform::open(
+                StoreBackendConfig::in_memory(profile).expect("in-memory config"),
+            )
+            .expect("open platform");
+            let root = metric_store_root("conflict");
+            let mut conflicting = platform.read_events().expect("primary events")[0].clone();
+            conflicting.timestamp_unix_secs = conflicting.timestamp_unix_secs.saturating_add(1);
+            write_metric_event_store(&root, profile, &[conflicting]);
 
-        let error = match acquire_runtime_metric_events(
-            &platform,
-            std::slice::from_ref(&root),
-            &runtime_budget(&platform),
-        ) {
-            Ok(_) => panic!("event identity conflict must fail closed"),
-            Err(error) => error,
-        };
+            let error = match acquire_runtime_metric_events(
+                &platform,
+                std::slice::from_ref(&root),
+                &runtime_budget(&platform),
+            ) {
+                Ok(_) => panic!("event identity conflict must fail closed"),
+                Err(error) => error,
+            };
 
-        assert_eq!(error.stage(), "runtime_metric_event_identity_conflict");
-        std::fs::remove_dir_all(root).expect("remove event store");
-    }
+            assert_eq!(error.stage(), "runtime_metric_event_identity_conflict");
+            std::fs::remove_file(root).expect("remove event store");
+        }
 
-    #[test]
-    fn file_event_source_rejects_corrupt_old_event_and_old_manifest_shapes() {
-        let profile = metric_test_profile();
-        let capacity = crate::StoreCapacityBudget::full();
+        #[test]
+        fn external_metrics_reject_wal_without_creating_sidecars() {
+            let path = metric_store_root("foreign-wal");
+            {
+                let db = Connection::open(&path).unwrap();
+                db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE unrelated(id INTEGER);")
+                    .unwrap();
+            }
+            let sidecar = |suffix: &str| {
+                let mut os = path.as_os_str().to_owned();
+                os.push(suffix);
+                PathBuf::from(os)
+            };
+            let before = std::fs::read(&path).unwrap();
+            assert!(!sidecar("-shm").exists() && !sidecar("-wal").exists());
+            assert!(
+                StorePlatform::read_sqlite_metric_events(&path, StoreCapacityBudget::full())
+                    .is_err()
+            );
+            assert!(!sidecar("-shm").exists() && !sidecar("-wal").exists());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            std::fs::remove_file(path).unwrap();
+        }
 
-        let corrupt_root = metric_store_root("corrupt");
-        write_metric_event_store(&corrupt_root, profile, &[]);
-        std::fs::write(corrupt_root.join("events/events.jsonl"), b"{not-json}\n")
-            .expect("write corrupt event");
-        assert!(
-            StorePlatform::read_file_metric_events(&corrupt_root, capacity).is_err(),
-            "corrupt JSONL must fail closed"
-        );
+        #[cfg(unix)]
+        #[test]
+        fn external_metrics_read_directory_alias_and_reject_database_symlink() {
+            let root = metric_store_root("directory-alias");
+            let real = root.join("real");
+            let alias = root.join("alias");
+            std::fs::create_dir_all(&real).unwrap();
+            std::os::unix::fs::symlink(&real, &alias).unwrap();
+            let source = real.join("events.sqlite");
+            let event = event("directory-alias", 1);
+            write_metric_event_store(&source, metric_test_profile(), std::slice::from_ref(&event));
+            let capacity = StoreCapacityBudget::full();
+            let read =
+                StorePlatform::read_sqlite_metric_events(&alias.join("events.sqlite"), capacity)
+                    .expect("the verified database is reachable through a directory alias");
+            assert_eq!(read.events, [event]);
 
-        let old_event_root = metric_store_root("old-event");
-        let mut old_event = serde_json::to_value(event("old-event", 1)).expect("event value");
-        old_event["schema_version"] = serde_json::json!(0);
-        write_metric_event_store(&old_event_root, profile, &[]);
-        std::fs::write(
-            old_event_root.join("events/events.jsonl"),
-            format!("{}\n", old_event),
-        )
-        .expect("write old event");
-        assert!(
-            StorePlatform::read_file_metric_events(&old_event_root, capacity).is_err(),
-            "old event schema must fail closed"
-        );
+            let linked_file = root.join("linked.sqlite");
+            std::os::unix::fs::symlink(&source, &linked_file).unwrap();
+            let error = StorePlatform::read_sqlite_metric_events(&linked_file, capacity)
+                .err()
+                .expect("a symbolic link in place of the database must be refused");
+            assert_eq!(error.stage(), "sqlite_store_open_preflight");
+            std::fs::remove_dir_all(root).unwrap();
+        }
 
-        let old_manifest_root = metric_store_root("old-manifest");
-        write_metric_event_store(&old_manifest_root, profile, &[]);
-        let mut old_manifest: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(old_manifest_root.join("manifest.json")).expect("manifest bytes"),
-        )
-        .expect("manifest value");
-        old_manifest["schema_version"] = serde_json::json!(0);
-        std::fs::write(
-            old_manifest_root.join("manifest.json"),
-            serde_json::to_vec(&old_manifest).expect("old manifest"),
-        )
-        .expect("write old manifest");
-        assert!(
-            StorePlatform::read_file_metric_events(&old_manifest_root, capacity).is_err(),
-            "old manifest schema must fail closed"
-        );
+        #[test]
+        fn sqlite_event_source_rejects_corrupt_old_event_and_old_manifest_shapes() {
+            let profile = metric_test_profile();
+            let capacity = crate::StoreCapacityBudget::full();
 
-        for root in [corrupt_root, old_event_root, old_manifest_root] {
-            std::fs::remove_dir_all(root).expect("remove event store");
+            let corrupt_root = metric_store_root("corrupt");
+            let original = event("corrupt", 1);
+            let marker = serde_json::to_string(&original).unwrap();
+            write_metric_event_store(&corrupt_root, profile, std::slice::from_ref(&original));
+            assert_eq!(
+                StorePlatform::read_sqlite_metric_events(&corrupt_root, capacity)
+                    .unwrap()
+                    .events,
+                [original]
+            );
+            // Malformed JSON cannot be inserted through the current scope
+            // expression index. Corrupt one byte of a committed fixture row.
+            let mut image = std::fs::read(&corrupt_root).unwrap();
+            let mut matches = image
+                .windows(marker.len())
+                .enumerate()
+                .filter(|(_, bytes)| *bytes == marker.as_bytes());
+            let offset = matches.next().expect("committed event payload").0;
+            assert!(matches.next().is_none());
+            image[offset] = b'!';
+            std::fs::write(&corrupt_root, image).unwrap();
+            let invalid = StorePlatform::read_sqlite_metric_events(&corrupt_root, capacity)
+                .err()
+                .expect("corrupt JSON must fail closed at acquisition");
+            assert!(matches!(
+                invalid,
+                Error::Config {
+                    stage: "runtime_metrics_event_store",
+                    ..
+                }
+            ));
+
+            let old_event_root = metric_store_root("old-event");
+            let mut old_event = serde_json::to_value(event("old-event", 1)).expect("event value");
+            old_event["schema_version"] = serde_json::json!(0);
+            write_metric_event_store(&old_event_root, profile, &[]);
+            insert_raw(
+                &Connection::open(&old_event_root).unwrap(),
+                "old-event",
+                &old_event.to_string(),
+            );
+            let error = StorePlatform::read_sqlite_metric_events(&old_event_root, capacity)
+                .err()
+                .expect("old event schema must fail closed");
+            assert_eq!(error.stage(), "runtime_metrics_event_store");
+            assert!(error
+                .to_string()
+                .contains("unsupported event schema version 0"));
+
+            let old_manifest_root = metric_store_root("old-manifest");
+            write_metric_event_store(&old_manifest_root, profile, &[]);
+            Connection::open(&old_manifest_root).unwrap().execute(
+            "UPDATE bm_schema SET manifest_json = json_set(manifest_json, '$.schema_version', 0)", [],
+        ).unwrap();
+            let error = StorePlatform::read_sqlite_metric_events(&old_manifest_root, capacity)
+                .err()
+                .expect("old manifest schema must fail closed");
+            assert_eq!(error.stage(), "sqlite_store_schema");
+            assert!(error
+                .to_string()
+                .contains("SQLite schema columns do not match the manifest"));
+
+            for root in [corrupt_root, old_event_root, old_manifest_root] {
+                std::fs::remove_file(root).expect("remove event store");
+            }
         }
     }
 }

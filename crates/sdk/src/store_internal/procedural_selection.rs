@@ -97,6 +97,7 @@ impl ProceduralSelectionAuthority {
         Ok(format!("sha256:{:x}", mac.finalize().into_bytes()))
     }
 
+    #[cfg(not(feature = "target-esp"))]
     pub(crate) fn incarnation(&self) -> &str {
         &self.incarnation
     }

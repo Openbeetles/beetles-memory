@@ -9,29 +9,29 @@ impl StorePlatform {
         mounted_subject_id: &str,
         address: RecallIndexAddress,
     ) -> Result<RecallIndexMutationPlan> {
-        let key = ArchiveRecallManifest::build(
-            1,
+        let key = ArchiveRecallAddress::key(
             memory_space_id,
             mounted_subject_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
-        let (previous, before) = self.load_typed_recall_index::<ArchiveRecallManifest>(&key)?;
-        let revision = previous
-            .as_ref()
-            .map(|index| index.revision.saturating_add(1))
-            .unwrap_or(1);
-        let entries = replace_recall_index_address(
-            previous
-                .as_ref()
-                .map(|index| index.entries.as_slice())
-                .unwrap_or(&[]),
+            address.kind,
+            &address.namespace,
+            &address.key,
+        )?;
+        let (previous, before) = self.load_typed_recall_index::<ArchiveRecallAddress>(&key)?;
+        let revision = previous.as_ref().map_or(Ok(1), |row| {
+            row.revision
+                .checked_add(1)
+                .ok_or_else(|| Error::config("archive_recall_address", "revision exhausted"))
+        })?;
+        let mut address = address;
+        address.revision = revision;
+        let next = ArchiveRecallAddress::from_address(
+            revision,
+            memory_space_id,
+            mounted_subject_id,
             address,
-        );
-        let next =
-            ArchiveRecallManifest::build(revision, memory_space_id, mounted_subject_id, entries)?;
+        )?;
         Ok((
-            ArchiveRecallManifest::NAMESPACE,
+            ArchiveRecallAddress::NAMESPACE,
             key,
             bm_core::compact_runtime::json::to_value(next)
                 .map_err(|error| Error::config("archive_recall_manifest", error.to_string()))?,
@@ -47,29 +47,29 @@ impl StorePlatform {
         owner_key: &str,
     ) -> Result<RecallIndexMutationPlan> {
         let scope = &self.config.event_scope;
-        let key = ArchiveRecallManifest::build(
-            1,
+        let key = ArchiveRecallAddress::key(
             &scope.memory_space_id,
             &scope.subject_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
-        let (previous, before) = self.load_typed_recall_index::<ArchiveRecallManifest>(&key)?;
+            kind,
+            namespace,
+            owner_key,
+        )?;
+        let (previous, before) = self.load_typed_recall_index::<ArchiveRecallAddress>(&key)?;
         let previous = previous.ok_or_else(|| {
             Error::config(
                 "archive_recall_manifest",
                 "owner exists without its required archive recall manifest",
             )
         })?;
-        let entries = remove_recall_index_address(&previous.entries, kind, namespace, owner_key);
-        let next = ArchiveRecallManifest::build(
-            previous.revision.saturating_add(1),
-            &scope.memory_space_id,
-            &scope.subject_id,
-            entries,
+        let next = previous.with_entries(
+            previous
+                .revision
+                .checked_add(1)
+                .ok_or_else(|| Error::config("archive_recall_address", "revision exhausted"))?,
+            Vec::new(),
         )?;
         Ok((
-            ArchiveRecallManifest::NAMESPACE,
+            ArchiveRecallAddress::NAMESPACE,
             key,
             bm_core::compact_runtime::json::to_value(next)
                 .map_err(|error| Error::config("archive_recall_manifest", error.to_string()))?,
@@ -84,35 +84,23 @@ impl StorePlatform {
         key: &str,
         value: &T,
     ) -> Result<()> {
+        self.put_archive_json_owner_checked(operation, namespace, key, value, Vec::new())
+    }
+
+    pub(super) fn put_archive_json_owner_checked<T: Serialize>(
+        &self,
+        operation: &str,
+        namespace: &str,
+        key: &str,
+        value: &T,
+        checks: Vec<StoreJsonPrecondition>,
+    ) -> Result<()> {
         let _transaction_guard = self.lock_transaction("archive_recall_json_owner_write")?;
         let value = bm_core::compact_runtime::json::to_value(value)
             .map_err(|error| Error::config("archive_recall_manifest", error.to_string()))?;
-        let root_key = ArchiveRecallManifest::build(
-            1,
-            &self.config.event_scope.memory_space_id,
-            &self.config.event_scope.subject_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
-        let (previous, _) = self.load_typed_recall_index::<ArchiveRecallManifest>(&root_key)?;
-        let previous_entries = previous
-            .as_ref()
-            .map(|index| index.entries.as_slice())
-            .unwrap_or(&[]);
-        let address = RecallIndexAddress::json(
-            namespace,
-            key,
-            next_entry_revision(
-                previous_entries,
-                RecallIndexAddressKind::Json,
-                namespace,
-                key,
-            ),
-            current_unix_secs(),
-            &value,
-        )?;
+        let address = RecallIndexAddress::json(namespace, key, 1, current_unix_secs(), &value)?;
         let index = self.plan_archive_index_upsert(address)?;
-        self.commit_recall_indexed_mutations(
+        self.commit_recall_indexed_mutations_with_preconditions(
             operation,
             self.recall_scope(),
             vec![StoreMutation::PutJson {
@@ -124,6 +112,7 @@ impl StorePlatform {
                 record_key: key.to_string(),
             }],
             vec![index],
+            checks,
         )?;
         Ok(())
     }
@@ -163,30 +152,7 @@ impl StorePlatform {
         value: &[u8],
     ) -> Result<()> {
         let _transaction_guard = self.lock_transaction("archive_recall_blob_owner_write")?;
-        let root_key = ArchiveRecallManifest::build(
-            1,
-            &self.config.event_scope.memory_space_id,
-            &self.config.event_scope.subject_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
-        let (previous, _) = self.load_typed_recall_index::<ArchiveRecallManifest>(&root_key)?;
-        let previous_entries = previous
-            .as_ref()
-            .map(|index| index.entries.as_slice())
-            .unwrap_or(&[]);
-        let address = RecallIndexAddress::blob(
-            namespace,
-            key,
-            next_entry_revision(
-                previous_entries,
-                RecallIndexAddressKind::Blob,
-                namespace,
-                key,
-            ),
-            current_unix_secs(),
-            value,
-        )?;
+        let address = RecallIndexAddress::blob(namespace, key, 1, current_unix_secs(), value)?;
         let index = self.plan_archive_index_upsert(address)?;
         self.commit_recall_indexed_mutations(
             operation,
@@ -497,17 +463,7 @@ impl StorePlatform {
         Option<ConversationTranscriptPageIndex>,
         Option<serde_json::Value>,
     )> {
-        let page_id = Self::conversation_page_id(page_id);
-        let physical_key = ConversationTranscriptPageIndex::build(
-            1,
-            &key.memory_space_id,
-            mounted_subject_id,
-            &key.channel_id,
-            &key.conversation_id,
-            &page_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
+        let physical_key = super::transcript_page::storage_key(key, mounted_subject_id, page_id)?;
         let (page, value) =
             self.load_typed_recall_index::<ConversationTranscriptPageIndex>(&physical_key)?;
         Ok((physical_key, page, value))
@@ -622,111 +578,16 @@ impl StorePlatform {
         head: &ConversationRecallManifest,
         page_id: u64,
     ) -> Result<Vec<TranscriptTurnRecord>> {
-        if page_id >= head.page_count {
-            return Err(Error::config(
-                "conversation_transcript_page",
-                "requested page is outside the conversation head",
-            ));
-        }
-        let (_, page, _) =
-            self.load_conversation_transcript_page(key, mounted_subject_id, page_id)?;
-        let page = page.ok_or_else(|| {
-            Error::config(
-                "conversation_transcript_page",
-                "conversation head references a missing page",
-            )
-        })?;
-        let expected_page_id = Self::conversation_page_id(page_id);
-        if page.memory_space_id != key.memory_space_id
-            || page.mounted_subject_id != mounted_subject_id
-            || page.channel_id != key.channel_id
-            || page.conversation_id != key.conversation_id
-            || page.page_id != expected_page_id
-        {
-            return Err(Error::config(
-                "conversation_transcript_page",
-                "page scope differs from the conversation head",
-            ));
-        }
-        let page_size = u64::try_from(CONVERSATION_TRANSCRIPT_PAGE_SIZE).map_err(|_| {
-            Error::config(
-                "conversation_transcript_page",
-                "page size does not fit the sequence domain",
-            )
-        })?;
-        let first_sequence = page_id.saturating_mul(page_size).saturating_add(1);
-        let expected_count = if page_id == head.active_page_id {
-            head.active_page_entry_count
-        } else {
-            CONVERSATION_TRANSCRIPT_PAGE_SIZE
-        };
-        if page.entries.len() != expected_count {
-            return Err(Error::config(
-                "conversation_transcript_page",
-                "page entry count differs from the conversation head",
-            ));
-        }
-        let mut records = Vec::with_capacity(page.entries.len());
-        for entry in &page.entries {
-            if entry.kind != RecallIndexAddressKind::Json
-                || entry.namespace != "conversation_transcript"
-            {
-                return Err(Error::config(
-                    "conversation_transcript_page",
-                    "page contains a non-transcript owner",
-                ));
-            }
-            let value = self
-                .engine
-                .get_json_value("conversation_transcript", &entry.key)?
-                .ok_or_else(|| {
-                    Error::config(
-                        "conversation_transcript_page",
-                        "indexed transcript owner is missing",
-                    )
-                })?;
-            let record =
-                bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value.clone())
-                    .map_err(|error| {
-                    Error::config("conversation_transcript_page", error.to_string())
-                })?;
-            record.validate_canonical_intake()?;
-            let expected_address = RecallIndexAddress::json(
-                "conversation_transcript",
-                &entry.key,
-                entry.revision,
-                entry.updated_at,
-                &value,
-            )?;
-            if expected_address.content_sha256 != entry.content_sha256
-                || record.key != *key
-                || record.subject != mounted_subject_id
-                || transcript_turn_storage_key(key, mounted_subject_id, &record.turn_id)
-                    != entry.key
-                || Self::conversation_page_for_sequence(record.sequence)? != page_id
-            {
-                return Err(Error::config(
-                    "conversation_transcript_page",
-                    "transcript owner binding differs from its page",
-                ));
-            }
-            records.push(record);
-        }
-        records.compact_sort_by(|left, right| {
-            left.sequence
-                .cmp(&right.sequence)
-                .then_with(|| left.turn_id.cmp(&right.turn_id))
-        });
-        for (offset, record) in records.iter().enumerate() {
-            let expected_sequence =
-                first_sequence.saturating_add(u64::try_from(offset).unwrap_or(u64::MAX));
-            if record.sequence != expected_sequence {
-                return Err(Error::config(
-                    "conversation_transcript_page",
-                    "page contains a sequence gap or duplicate",
-                ));
-            }
-        }
+        let mut records = Vec::new();
+        super::transcript_page::visit(
+            head,
+            key,
+            mounted_subject_id,
+            page_id,
+            |namespace, address| self.engine.get_json_value(namespace, address),
+            |record| records.push(record),
+        )?;
+        records.compact_sort_by(|left, right| left.sequence.cmp(&right.sequence));
         Ok(records)
     }
 
@@ -875,7 +736,7 @@ impl StorePlatform {
         .with_record_key(record_key)
     }
 
-    pub(super) fn current_store_transaction_admission(&self) -> Result<StoreTransactionAdmission> {
+    pub(crate) fn current_store_transaction_admission(&self) -> Result<StoreTransactionAdmission> {
         let runtime_budget = self.current_runtime_budget(current_unix_secs());
         if runtime_budget.resource_snapshot.stale {
             return Err(Error::config(
@@ -900,11 +761,11 @@ impl StorePlatform {
                 "runtime budget report was not issued by the current store authority boundary",
             ));
         }
-        StoreTransactionAdmission::from_runtime_budget(
+        Ok(StoreTransactionAdmission::from_validated_runtime_budget(
             runtime_budget,
             Arc::clone(&self.runtime_budget_authority),
             self.engine.admission_authority(),
-        )
+        ))
     }
 
     pub(super) fn build_batch_event(
@@ -1006,13 +867,11 @@ impl StorePlatform {
         max_bytes: usize,
         operation: &'static str,
     ) -> Result<()> {
-        let bytes = bm_core::compact_runtime::json::to_vec(snapshot)
-            .map_err(|error| Error::config("store_snapshot_budget", error.to_string()))?;
-        if bytes.len() > max_bytes {
+        let bytes = crate::store_internal::transaction::serialized_len(snapshot)?;
+        if bytes > max_bytes {
             return Err(store_budget_error(format!(
                 "{operation} snapshot bytes {} exceed {}",
-                bytes.len(),
-                max_bytes
+                bytes, max_bytes
             )));
         }
         Ok(())
@@ -1235,6 +1094,8 @@ pub(super) fn validate_protected_json_mutation_preconditions(
     operation_authorized: bool,
 ) -> Result<()> {
     const PROTECTED_NAMESPACES: &[&str] = &[
+        super::compaction::CHECKPOINT,
+        super::compaction::GOVERNANCE,
         crate::store_internal::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE,
         crate::store_internal::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE,
         crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
@@ -1257,7 +1118,7 @@ pub(super) fn validate_protected_json_mutation_preconditions(
         CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE,
         "memory_graph_manifests",
         CONVERSATION_RECALL_MANIFEST_NAMESPACE,
-        ARCHIVE_RECALL_MANIFEST_NAMESPACE,
+        ARCHIVE_RECALL_ADDRESS_NAMESPACE,
         CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
         ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE,
         TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,

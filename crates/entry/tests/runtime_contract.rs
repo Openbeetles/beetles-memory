@@ -100,10 +100,6 @@ fn write_command(name: &str, chat_id: &str, marker: &str) -> AdapterCommand {
 #[test]
 fn persistent_store_config_rejects_relative_path_before_runtime_open() {
     let profile = config().store.profile();
-    let error = StoreBackendConfig::file("target/bm-memory-store", profile)
-        .expect_err("relative file store path must fail during config construction");
-    assert!(error.to_string().contains("absolute"), "{error}");
-
     let error = StoreBackendConfig::sqlite("target/bm-memory.sqlite3", profile)
         .expect_err("relative sqlite store path must fail during config construction");
     assert!(error.to_string().contains("absolute"), "{error}");
@@ -111,31 +107,26 @@ fn persistent_store_config_rejects_relative_path_before_runtime_open() {
 
 #[test]
 fn entry_runtime_exposes_store_open_repair_report() {
-    let root = std::env::temp_dir().join(format!(
-        "beetle-memory-entry-open-report-{}",
-        std::process::id()
+    let database = std::env::temp_dir().join(format!(
+        "beetle-memory-entry-open-report-{}-{}.sqlite3",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
     ));
-    let _ = std::fs::remove_dir_all(&root);
-    let tmp = root.join("kv").join("session").join("orphan.tmp");
-    std::fs::create_dir_all(tmp.parent().unwrap()).unwrap();
-    std::fs::write(&tmp, b"partial").unwrap();
-
     let mut config = config();
-    config.store = StoreBackendConfig::file(root, config.store.profile())
-        .expect("file store config")
+    config.store = StoreBackendConfig::sqlite(&database, config.store.profile())
+        .expect("SQLite store config")
         .with_fsync(false);
     let runtime = EntryRuntime::open(config).expect("entry runtime");
     let report = runtime.store_open_report();
-    assert_eq!(report.backend, "file");
+    assert_eq!(report.backend, "sqlite");
     assert!(report.repair.checked);
-    assert!(
-        report
-            .repair
-            .findings
-            .iter()
-            .any(|finding| finding.contains("orphan.tmp")),
-        "{report:?}"
-    );
+    assert!(!report.repair.repaired);
+    assert!(report.repair.findings.is_empty(), "{report:?}");
+    drop(runtime);
+    std::fs::remove_file(database).unwrap();
 }
 
 #[test]

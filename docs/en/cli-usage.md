@@ -48,6 +48,7 @@ Commands:
 | `project` | Render a memory block for model context. |
 | `inspect` | Return operator inspection data. |
 | `replay` | Inspect turn replay for a chat. |
+| `export-transcript` | Write every turn available in the Export view of one conversation to a new JSON or JSONL file. |
 | `long-term-list` | List accepted long-term memory or filter by topic. |
 | `long-term-detail` | Inspect one long-term memory record by `--record-id`. |
 | `long-term-delete` | Delete one long-term memory record by `--record-id` and emit tombstone/audit reports. |
@@ -67,9 +68,8 @@ Common options:
 | Option | Default |
 | --- | --- |
 | `--profile <profile-feature-id>` | required; no default |
-| `--store-file <path>` | none |
 | `--store-sqlite <path>` | none |
-| `--store-embedded` | false |
+| `--store-embedded <absolute-flash-root>` | none |
 | `--agent <id>` | `agent-main` |
 | `--owner <id>` | `owner-default` |
 | `--channel <name>` | `local` |
@@ -80,6 +80,13 @@ Common options:
 | `--record-id <id>` | empty |
 | `--topic <text>` | empty |
 
+```bash
+bm memory export-transcript --profile "$BM_HOST_PROFILE" --store-sqlite /data/memory.sqlite3 \
+  --channel local --conversation-id example --limit 8 --output ./example.jsonl
+```
+
+The file extension selects the format. The limit selects the page size. The command reports the path and total turns after publication and preserves any existing file at the destination.
+
 ## Long-Term Memory Control
 
 These commands call the Memory SDK accepted long-term memory control surface only. They do not read or mutate a host-owned local database. `long-term-delete` removes the target from active recall/projection and writes tombstone/audit reports. `long-term-policy-suppress` affects future long-term memory writes and does not retroactively delete accepted memory.
@@ -88,7 +95,7 @@ These commands call the Memory SDK accepted long-term memory control surface onl
 bm \
   memory long-term-list \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --query preferred_editor \
   --limit 8
 ```
@@ -97,7 +104,7 @@ bm \
 bm \
   memory long-term-detail \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --record-id ltm-preferred-editor
 ```
 
@@ -105,7 +112,7 @@ bm \
 bm \
   memory long-term-delete \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --record-id ltm-preferred-editor \
   --reason "user requested deletion"
 ```
@@ -115,7 +122,7 @@ bm \
   memory long-term-policy-suppress \
   --idempotency-key suppress-temporary-preferences-1 \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --topic 'temporary-*' \
   --reason "user does not want temporary preferences remembered"
 ```
@@ -128,7 +135,7 @@ bm \
 bm \
   memory transcript-attr-write \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --input /tmp/transcript-attrs.json \
   --reason "record provider-reported per-message usage"
 ```
@@ -149,7 +156,7 @@ Run `skill-list` with the same owning scope (`--runtime-skill-subject <subject-i
 bm \
   memory skill-list \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --runtime-skill-subject agent:agent-main \
   --query release
 ```
@@ -158,7 +165,7 @@ bm \
 bm \
   memory skill-edit \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --chat chat-1 \
   --runtime-skill-subject agent:agent-main \
   --runtime-skill-owner-id <owner-id> \
@@ -171,13 +178,13 @@ bm \
 3. inspect changelog"
 ```
 
-## Recall With A File Store
+## Recall With A SQLite Store
 
 ```bash
 bm \
   memory recall \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --chat chat-1 \
   --query "release artifacts" \
   --limit 4
@@ -189,7 +196,7 @@ bm \
 bm \
   memory project \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --chat chat-1 \
   --query "How should this host release?" \
   --max-len 4096
@@ -205,6 +212,6 @@ The CLI does not expose generic memory `export` or `import` commands. Governed r
 bm \
   memory close \
   --profile "$BM_HOST_PROFILE" \
-  --store-file /tmp/beetle-memory-store \
+  --store-sqlite /tmp/beetle-memory.sqlite3 \
   --reason "operator shutdown"
 ```

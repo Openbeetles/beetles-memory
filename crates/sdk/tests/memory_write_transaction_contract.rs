@@ -1369,7 +1369,8 @@ fn operation_aware_long_term_extraction_commits_noop_replays_and_rejects_collisi
 }
 
 #[test]
-fn operation_aware_long_term_write_replays_after_file_store_reopen() {
+#[cfg(feature = "sqlite-store")]
+fn operation_aware_long_term_write_replays_after_sqlite_store_reopen() {
     let root = std::env::temp_dir().join(format!(
         "bm-sdk-write-operation-reopen-{}-{}",
         std::process::id(),
@@ -1378,14 +1379,14 @@ fn operation_aware_long_term_write_replays_after_file_store_reopen() {
             .expect("clock")
             .as_nanos()
     ));
-    let request = || long_term_write_request("operation_file_reopen");
+    let request = || long_term_write_request("operation_sqlite_reopen");
 
     {
         let platform = support::open_memory_store(
-            StoreBackendConfig::file(&root, support::host_test_profile())
-                .expect("file store config"),
+            StoreBackendConfig::sqlite(root.join("store.db"), support::host_test_profile())
+                .expect("SQLite store config"),
         )
-        .expect("open first file store");
+        .expect("open first SQLite store");
         let runtime = test_runtime_with_scope(
             platform,
             support::host_test_profile(),
@@ -1394,7 +1395,7 @@ fn operation_aware_long_term_write_replays_after_file_store_reopen() {
         );
         assert!(matches!(
             runtime
-                .write_operation("sdk-write-operation-file", request())
+                .write_operation("sdk-write-operation-sqlite", request())
                 .expect("first durable operation"),
             MemoryMutationExecution::Committed { .. }
         ));
@@ -1402,10 +1403,10 @@ fn operation_aware_long_term_write_replays_after_file_store_reopen() {
 
     {
         let platform = support::open_memory_store(
-            StoreBackendConfig::file(&root, support::host_test_profile())
-                .expect("reopen file store config"),
+            StoreBackendConfig::sqlite(root.join("store.db"), support::host_test_profile())
+                .expect("reopen SQLite store config"),
         )
-        .expect("reopen file store");
+        .expect("reopen SQLite store");
         let runtime = test_runtime_with_scope(
             platform,
             support::host_test_profile(),
@@ -1414,13 +1415,13 @@ fn operation_aware_long_term_write_replays_after_file_store_reopen() {
         );
         assert!(matches!(
             runtime
-                .write_operation("sdk-write-operation-file", request())
+                .write_operation("sdk-write-operation-sqlite", request())
                 .expect("durable replay"),
             MemoryMutationExecution::Replayed { .. }
         ));
     }
 
-    std::fs::remove_dir_all(&root).expect("remove synthetic file store");
+    std::fs::remove_dir_all(&root).expect("remove synthetic SQLite store");
 }
 
 #[test]

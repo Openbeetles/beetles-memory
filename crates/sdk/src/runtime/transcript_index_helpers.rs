@@ -43,30 +43,38 @@ impl MemoryRuntime {
         }
         let mounted_subject_id = &self.config.scoped_runtime.mounted_subject_id;
         let transcript_store = self.config.platform.conversation_transcript_store();
-        let candidates = transcript_store.query_transcript_activity(mounted_subject_id, &query)?;
-        validate_transcript_candidate_head(
-            &candidates.head,
-            &query.key.memory_space_id,
-            mounted_subject_id,
-            Some(&query.key),
-            "query.transcript.activity",
-        )?;
-        if candidates.buckets.len() != query.ranges.len()
-            || candidates
-                .buckets
-                .iter()
-                .zip(&query.ranges)
-                .any(|(bucket, requested)| bucket.range != *requested)
-        {
-            return Err(Error::config(
-                "query.transcript.activity",
-                "activity_candidate_bucket_shape_mismatch",
-            ));
+        // Message occurrence order breaks equal timestamps inside a single turn.
+        struct Endpoint {
+            locator: bm_core::memory::TranscriptLocator,
+            message_sequence: u64,
         }
-        let mut buckets = Vec::with_capacity(candidates.buckets.len());
-        for bucket in candidates.buckets {
-            let mut anchors = Vec::new();
-            for candidate in bucket.candidates {
+        impl Endpoint {
+            fn order(&self) -> (u64, u64, u64, &str) {
+                (
+                    self.locator.observed_at,
+                    self.locator.turn_sequence,
+                    self.message_sequence,
+                    self.locator.message_id.as_deref().unwrap_or(""),
+                )
+            }
+        }
+        #[derive(Default)]
+        struct Extent {
+            count: u64,
+            first: Option<Endpoint>,
+            last: Option<Endpoint>,
+        }
+        let mut extents: Vec<_> = query.ranges.iter().map(|_| Extent::default()).collect();
+        let (head, budget_applied) = transcript_store.visit_transcript_activity(
+            mounted_subject_id,
+            &query,
+            &mut |index, candidate| {
+                let range = query.ranges.get(index).ok_or_else(|| {
+                    Error::config(
+                        "query.transcript.activity",
+                        "activity_candidate_bucket_shape_mismatch",
+                    )
+                })?;
                 if candidate.record.key != query.key
                     || candidate.record.subject != *mounted_subject_id
                     || !transcript_record_matches_search_lifecycle(
@@ -75,7 +83,7 @@ impl MemoryRuntime {
                     )
                     || !candidate.record.contributes_to_presentation_activity()
                 {
-                    continue;
+                    return Ok(());
                 }
                 let message = transcript_message_by_id(&candidate.record, &candidate.message_id)
                     .ok_or_else(|| {
@@ -84,51 +92,81 @@ impl MemoryRuntime {
                             "activity_candidate_message_not_in_turn",
                         )
                     })?;
-                if !bucket.range.contains(message.observed_at) {
+                if !range.contains(message.observed_at) {
                     return Err(Error::config(
                         "query.transcript.activity",
                         "activity_candidate_outside_requested_range",
                     ));
                 }
-                if !transcript_message_is_visible(
-                    transcript_store.as_ref(),
-                    &candidate.record,
-                    &candidate.message_id,
-                    request.view,
-                )? {
-                    continue;
+                if candidate
+                    .record
+                    .visible_message_content(message, request.view)
+                    .is_none()
+                {
+                    return Ok(());
                 }
-                let locator = bm_core::memory::TranscriptLocator::new(
-                    candidate.record.key.clone(),
-                    mounted_subject_id.clone(),
-                    candidate.record.turn_id.clone(),
-                    Some(candidate.message_id),
-                    candidate.record.sequence,
-                    message.observed_at,
-                )?;
-                anchors.push(bm_core::memory::TranscriptAnchor::new(
-                    locator,
-                    candidates.head.revision,
-                    candidates.head.head_digest.clone(),
-                )?);
-            }
-            anchors.sort_by_key(|anchor| {
-                (
-                    anchor.locator.observed_at,
-                    anchor.locator.turn_sequence,
-                    anchor.locator.message_id.clone(),
-                )
-            });
-            let visible_message_count = u64::try_from(anchors.len()).unwrap_or(u64::MAX);
-            let activity_bucket = bm_core::memory::TranscriptActivityBucket {
-                range: bucket.range,
-                visible_message_count,
-                first_visible_anchor: anchors.first().cloned(),
-                last_visible_anchor: anchors.last().cloned(),
-            };
-            activity_bucket.validate()?;
-            buckets.push(activity_bucket);
-        }
+                let endpoint = Endpoint {
+                    locator: bm_core::memory::TranscriptLocator::new(
+                        candidate.record.key.clone(),
+                        mounted_subject_id,
+                        candidate.record.turn_id.clone(),
+                        Some(candidate.message_id),
+                        candidate.record.sequence,
+                        message.observed_at,
+                    )?,
+                    message_sequence: message.sequence,
+                };
+                let extent = &mut extents[index];
+                extent.count += 1;
+                if extent
+                    .first
+                    .as_ref()
+                    .is_none_or(|first| endpoint.order() < first.order())
+                {
+                    extent.first = Some(Endpoint {
+                        locator: endpoint.locator.clone(),
+                        message_sequence: endpoint.message_sequence,
+                    });
+                }
+                if extent
+                    .last
+                    .as_ref()
+                    .is_none_or(|last| endpoint.order() > last.order())
+                {
+                    extent.last = Some(endpoint);
+                }
+                Ok(())
+            },
+        )?;
+        validate_transcript_candidate_head(
+            &head,
+            &query.key.memory_space_id,
+            mounted_subject_id,
+            Some(&query.key),
+            "query.transcript.activity",
+        )?;
+        let (head_revision, head_digest) = head.presentation_identity(
+            request.view,
+            query.lifecycle == bm_core::memory::TranscriptSearchLifecycle::ActiveAndArchived,
+        )?;
+        let anchor = |item: Endpoint| {
+            bm_core::memory::TranscriptAnchor::new(item.locator, head_revision, head_digest.clone())
+        };
+        let buckets = query
+            .ranges
+            .iter()
+            .zip(extents)
+            .map(|(range, extent)| {
+                let bucket = bm_core::memory::TranscriptActivityBucket {
+                    range: *range,
+                    visible_message_count: extent.count,
+                    first_visible_anchor: extent.first.map(&anchor).transpose()?,
+                    last_visible_anchor: extent.last.map(&anchor).transpose()?,
+                };
+                bucket.validate()?;
+                Ok(bucket)
+            })
+            .collect::<Result<Vec<_>>>()?;
         self.audit(
             "query.transcript.activity",
             true,
@@ -137,10 +175,10 @@ impl MemoryRuntime {
         Ok(MemoryTranscriptActivityReport {
             activity: bm_core::memory::TranscriptActivityReport {
                 key: query.key,
-                head_revision: candidates.head.revision,
-                head_digest: candidates.head.head_digest,
+                head_revision,
+                head_digest,
                 buckets,
-                budget_applied: candidates.budget_applied,
+                budget_applied,
             },
             lifecycle_report: self.finish_lifecycle_success(
                 lifecycle,
@@ -221,7 +259,7 @@ impl MemoryRuntime {
             rejected_attrs: transcript.rejected_attrs,
             redactions_preview,
             profile_budget_applied,
-            audit_event_id: Some(lifecycle_report.event_id.clone()),
+            audit_event_id: lifecycle_report.audit_event_id.clone(),
             dry_run: request.dry_run,
             lifecycle_report,
         })
@@ -246,12 +284,18 @@ impl MemoryRuntime {
         let transcript_store = self.config.platform.conversation_transcript_store();
         let runtime_budget = self.runtime_budget();
         let limit = transcript_replay_limit(&runtime_budget, request.limit);
+        let disclosure = self.transcript_query_governance_context_digest(
+            TranscriptCursorOperationKind::Export,
+            self.capabilities.transcript_export,
+            TranscriptReplayView::Export,
+        )?;
         let (mut slice, next_cursor, has_more) = transcript_store.redacted_replay_page(
             &key,
             &self.config.scoped_runtime.mounted_subject_id,
             request.cursor.as_deref(),
             limit,
             TranscriptReplayView::Export,
+            &disclosure,
         )?;
         apply_transcript_governance_budget_to_slice(
             &mut slice,
@@ -631,7 +675,10 @@ impl MemoryRuntime {
         let sealed_empty_soul = VerifiedSubjectSoulProjectionStores::empty(
             &self.config.scoped_runtime.mounted_subject_id,
         );
-        let session_store = platform.session_store();
+        let session_store = self.transcript_backed_session_store(
+            platform.conversation_transcript_store(),
+            TranscriptReplayView::ModelContext,
+        );
         Ok(inspect(SoulKernelInspectContext {
             subject_id: &self.config.scoped_runtime.mounted_subject_id,
             state_fs: platform.state_fs().as_ref(),
@@ -779,8 +826,34 @@ impl MemoryRuntime {
         summary: impl Into<String>,
         extra_payload: &[(&str, String)],
     ) -> Result<RuntimeLifecycleReport> {
-        let finished = report.finish_success(self.config.clock.now_secs(), changed, summary);
-        self.record_lifecycle_event(kind, effect, &finished, extra_payload)?;
+        let mut finished = report.finish_success(self.config.clock.now_secs(), changed, summary);
+        let capacity_limited_read = !changed
+            && matches!(
+                finished.operation,
+                RuntimeLifecycleOperation::Open
+                    | RuntimeLifecycleOperation::Inspect
+                    | RuntimeLifecycleOperation::Replay
+                    | RuntimeLifecycleOperation::Export
+            )
+            && self.config.store_platform.as_ref().is_some_and(|platform| {
+                platform.config().backend() == crate::StoreBackendKind::Sqlite
+            });
+        if capacity_limited_read
+            && self
+                .runtime_budget()
+                .filesystem_headroom
+                .is_some_and(|space| space.writable_growth_bytes == 0)
+        {
+            return Ok(finished);
+        }
+        match self.record_lifecycle_event(kind, effect, &finished, extra_payload) {
+            Ok(()) => finished.audit_event_id = Some(finished.event_id.clone()),
+            Err(error)
+                if capacity_limited_read
+                    && error.stage()
+                        == crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE => {}
+            Err(error) => return Err(error),
+        }
         Ok(finished)
     }
 }
@@ -960,10 +1033,19 @@ impl MemoryRuntime {
         let view_visibility = self.transcript_replay_visibility(view);
         let query_bits = memory_operation_visibility_bits(query_visibility);
         let view_bits = memory_operation_visibility_bits(view_visibility);
+        let scope = self.scoped_runtime();
         let capability_context_digest = sha256_field_digest(&[
             b"beetle.transcript.cursor.sdk-capability-context.v1",
             crate::PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA.as_bytes(),
             self.capabilities.profile.as_str().as_bytes(),
+            &self.config.privacy_policy.disclosure_flags(),
+            scope.actor_subject_id.as_bytes(),
+            scope
+                .relationship_scope
+                .as_ref()
+                .map_or("", |r| r.relationship_id.as_str())
+                .as_bytes(),
+            scope.projection_policy.as_bytes(),
             &query_bits,
             &view_bits,
         ]);

@@ -150,6 +150,35 @@ pub(super) fn rebuild_projected_graph_closure(
     scope: &MemorySpaceScope,
     retained_owners: &BTreeSet<bm_core::memory::GovernedMemoryOwnerRef>,
 ) -> Result<()> {
+    if !snapshot
+        .json_docs
+        .iter()
+        .any(|doc| is_memory_graph_namespace(&doc.namespace))
+    {
+        return Ok(());
+    }
+    let revisions = governed_snapshot_owner_revisions(snapshot)?;
+    rebuild_graph_with_owners(
+        snapshot,
+        scope,
+        |owner| Ok(retained_owners.contains(owner)),
+        |owner| {
+            revisions.get(owner).copied().ok_or_else(|| {
+                Error::config(
+                    "memory_space_export",
+                    "retained graph membership owner is missing",
+                )
+            })
+        },
+    )
+}
+
+pub(crate) fn rebuild_graph_with_owners(
+    snapshot: &mut StoreSnapshot,
+    scope: &MemorySpaceScope,
+    mut retained: impl FnMut(&bm_core::memory::GovernedMemoryOwnerRef) -> Result<bool>,
+    mut revision: impl FnMut(&bm_core::memory::GovernedMemoryOwnerRef) -> Result<u64>,
+) -> Result<()> {
     let graph_docs = snapshot
         .json_docs
         .iter()
@@ -193,10 +222,15 @@ pub(super) fn rebuild_projected_graph_closure(
                 >(doc.value.clone())
                 .map_err(|error| Error::config("memory_space_export", error.to_string()))
         })
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|membership| retained_owners.contains(&membership.owner_ref))
-        .collect::<Vec<_>>();
+        .filter_map(|row| match row {
+            Ok(membership) => match retained(&membership.owner_ref) {
+                Ok(true) => Some(Ok(membership)),
+                Ok(false) => None,
+                Err(error) => Some(Err(error)),
+            },
+            Err(error) => Some(Err(error)),
+        })
+        .collect::<Result<Vec<_>>>()?;
     if memberships.is_empty() {
         snapshot
             .json_docs
@@ -278,19 +312,10 @@ pub(super) fn rebuild_projected_graph_closure(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let owner_revisions = governed_snapshot_owner_revisions(snapshot)?;
     let owner_bindings = memberships
         .iter()
         .map(|membership| {
-            let owner_revision = owner_revisions
-                .get(&membership.owner_ref)
-                .copied()
-                .ok_or_else(|| {
-                    Error::config(
-                        "memory_space_export",
-                        "retained graph membership owner is missing",
-                    )
-                })?;
+            let owner_revision = revision(&membership.owner_ref)?;
             Ok(bm_core::memory::MemoryGraphOwnerBinding {
                 node_id: membership.node_id.clone(),
                 owner_ref: membership.owner_ref.clone(),

@@ -1,3 +1,9 @@
+#[cfg(feature = "sqlite-store")]
+#[path = "conversation_transcript_store_contract/native_catalog.rs"]
+mod native_catalog;
+#[cfg(feature = "sqlite-store")]
+#[path = "conversation_transcript_store_contract/sqlite_maintenance.rs"]
+mod sqlite_maintenance;
 mod support;
 use bm_core::feature_gate::ProfileId;
 use bm_core::memory::{
@@ -19,8 +25,10 @@ use bm_sdk::nonproduction_replay_harness::{
     StoreBackendConfig, StoreCapacityBudget, StoreEventScope,
 };
 use serde_json::json;
+#[cfg(feature = "sqlite-store")]
 use std::collections::BTreeMap;
 
+#[cfg(feature = "sqlite-store")]
 fn temp_root(name: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!(
         "beetle-memory-transcript-store-{name}-{}",
@@ -30,16 +38,8 @@ fn temp_root(name: &str) -> std::path::PathBuf {
     root
 }
 
-fn rewrite_file_manifest_schema(root: &std::path::Path, schema_id: &str, version: u32) {
-    let manifest_path = root.join("manifest.json");
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-    manifest["schema_id"] = json!(schema_id);
-    manifest["schema_version"] = json!(version);
-    std::fs::write(manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
-}
-
-fn file_tree_bytes(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+#[cfg(feature = "sqlite-store")]
+fn sqlite_tree_bytes(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
     fn visit(
         root: &std::path::Path,
         path: &std::path::Path,
@@ -103,6 +103,7 @@ fn transcript_query_indexes_cover_catalog_timeline_search_activity_and_tamper() 
         .list_conversation_catalog(
             "subject-store",
             &TranscriptCatalogQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 memory_space_id: "space-store".to_string(),
                 governance_context_digest: governance.clone(),
                 channel_id: Some("llm.gateway".to_string()),
@@ -120,6 +121,7 @@ fn transcript_query_indexes_cover_catalog_timeline_search_activity_and_tamper() 
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -141,6 +143,7 @@ fn transcript_query_indexes_cover_catalog_timeline_search_activity_and_tamper() 
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -165,6 +168,7 @@ fn transcript_query_indexes_cover_catalog_timeline_search_activity_and_tamper() 
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -186,6 +190,7 @@ fn transcript_query_indexes_cover_catalog_timeline_search_activity_and_tamper() 
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -206,6 +211,7 @@ fn transcript_query_indexes_cover_catalog_timeline_search_activity_and_tamper() 
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -224,6 +230,8 @@ fn transcript_query_indexes_cover_catalog_timeline_search_activity_and_tamper() 
     );
 
     let search_query = TranscriptSearchQuery {
+        view: bm_core::memory::TranscriptReplayView::HostUi,
+        range: None,
         scope: TranscriptSearchScope::ExactConversation { key: key.clone() },
         governance_context_digest: governance,
         query: TranscriptSearchNormalizerV1::normalize("cobalt").unwrap(),
@@ -290,6 +298,8 @@ fn transcript_query_indexes_exclude_private_authority_before_candidate_hydration
             .search_transcript(
                 "subject-store",
                 &TranscriptSearchQuery {
+                    view: bm_core::memory::TranscriptReplayView::HostUi,
+                    range: None,
                     scope: TranscriptSearchScope::ExactConversation { key: key.clone() },
                     governance_context_digest: governance.clone(),
                     query: TranscriptSearchNormalizerV1::normalize(private_term).unwrap(),
@@ -309,6 +319,8 @@ fn transcript_query_indexes_exclude_private_authority_before_candidate_hydration
         .search_transcript(
             "subject-store",
             &TranscriptSearchQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
+                range: None,
                 scope: TranscriptSearchScope::ExactConversation { key: key.clone() },
                 governance_context_digest: governance.clone(),
                 query: TranscriptSearchNormalizerV1::normalize("amber").unwrap(),
@@ -364,6 +376,7 @@ fn query_keyring_rotates_without_append_keeps_grace_then_prunes_expired_previous
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -395,6 +408,7 @@ fn query_keyring_rotates_without_append_keeps_grace_then_prunes_expired_previous
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -420,6 +434,7 @@ fn query_keyring_rotates_without_append_keeps_grace_then_prunes_expired_previous
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -439,6 +454,7 @@ fn query_keyring_rotates_without_append_keeps_grace_then_prunes_expired_previous
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key,
                 governance_context_digest: governance,
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -449,10 +465,15 @@ fn query_keyring_rotates_without_append_keeps_grace_then_prunes_expired_previous
         .is_err());
 }
 
+#[cfg(feature = "sqlite-store")]
 #[test]
-fn file_store_reopens_with_transcript_query_cursor_authority_and_indexes() {
+fn sqlite_store_reopens_with_transcript_query_cursor_authority_and_indexes() {
     let root = temp_root("query-reopen");
-    let config = StoreBackendConfig::file(&root, support::native_persistent_profile()).unwrap();
+    let config = StoreBackendConfig::sqlite(
+        root.join("memory.sqlite3"),
+        support::native_persistent_profile(),
+    )
+    .unwrap();
     let key = ConversationKey::new("space-store", "llm.gateway", "conversation-store").unwrap();
     let governance = governance_context_digest("store-contract-query-reopen");
     let cursor = {
@@ -482,6 +503,7 @@ fn file_store_reopens_with_transcript_query_cursor_authority_and_indexes() {
             .query_transcript_timeline(
                 "subject-store",
                 &TranscriptTimelineQuery {
+                    view: bm_core::memory::TranscriptReplayView::HostUi,
                     key: key.clone(),
                     governance_context_digest: governance.clone(),
                     anchor: TranscriptTimelineAnchor::Latest,
@@ -500,6 +522,7 @@ fn file_store_reopens_with_transcript_query_cursor_authority_and_indexes() {
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -514,6 +537,8 @@ fn file_store_reopens_with_transcript_query_cursor_authority_and_indexes() {
         .search_transcript(
             "subject-store",
             &TranscriptSearchQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
+                range: None,
                 scope: TranscriptSearchScope::ExactConversation { key: key.clone() },
                 governance_context_digest: governance,
                 query: TranscriptSearchNormalizerV1::normalize("持久检索").unwrap(),
@@ -683,6 +708,8 @@ fn same_timestamp_assistant_messages_keep_turn_order_in_search_and_activity() {
         .search_transcript(
             "subject-store",
             &TranscriptSearchQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
+                range: None,
                 scope: TranscriptSearchScope::ExactConversation { key: key.clone() },
                 governance_context_digest: governance_context_digest("same-time-order"),
                 query: TranscriptSearchNormalizerV1::normalize("cobalt").unwrap(),
@@ -698,6 +725,8 @@ fn same_timestamp_assistant_messages_keep_turn_order_in_search_and_activity() {
         .search_transcript(
             "subject-store",
             &TranscriptSearchQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
+                range: None,
                 scope: TranscriptSearchScope::ExactConversation { key: key.clone() },
                 governance_context_digest: governance_context_digest("same-time-order"),
                 query: TranscriptSearchNormalizerV1::normalize("cobalt").unwrap(),
@@ -776,7 +805,7 @@ fn public_append_rejects_forged_raw_deleted_record_with_retained_text() {
 }
 
 #[test]
-fn delete_raw_fails_closed_when_session_shadow_id_has_divergent_content() {
+fn delete_raw_rolls_back_when_the_attached_summary_lost_its_owner_binding() {
     let scope = StoreEventScope::new("agent-a", "owner-a", "llm.gateway", "legacy-chat-a")
         .with_memory_space("space-store")
         .with_subject("subject-store")
@@ -789,24 +818,27 @@ fn delete_raw_fails_closed_when_session_shadow_id_has_divergent_content() {
     .unwrap();
     let store = platform.conversation_transcript_store();
     let key = ConversationKey::new("space-store", "llm.gateway", "conversation-store").unwrap();
-    let record = transcript_record(&key, "divergent-shadow", "original secret");
-    let message = &record.input_messages[0];
+    let record = transcript_record(&key, "divergent-summary", "original secret");
+    store.append_turn(&record).unwrap();
     platform
-        .session_store()
-        .append_batch(
-            "legacy-chat-a",
-            &[bm_core::memory::SessionMessage::new(
-                &message.message_id,
-                &message.role,
-                "drifted original secret",
-                message.observed_at,
-                message.created_at,
-                &message.actor.speaker_id,
-                &message.actor.speaker_kind,
-            )],
+        .session_summary_store()
+        .set("legacy-chat-a", "summary with original secret")
+        .unwrap();
+    let before = platform.export_store_snapshot().unwrap();
+    let before_summary = before
+        .json_docs
+        .iter()
+        .find(|doc| doc.namespace == "session_summary" && doc.key == "legacy-chat-a")
+        .unwrap();
+    let mut damaged = before_summary.value.clone();
+    damaged["summary"] = json!("unbound replacement");
+    platform
+        .tamper_json_document_for_nonproduction_harness(
+            "session_summary",
+            &before_summary.key,
+            damaged,
         )
         .unwrap();
-    store.append_turn(&record).unwrap();
     let error = store
         .apply_lifecycle_request(
             "subject-store",
@@ -821,6 +853,16 @@ fn delete_raw_fails_closed_when_session_shadow_id_has_divergent_content() {
         )
         .unwrap_err();
     assert_eq!(error.stage(), "transcript_lifecycle_plan");
+    platform
+        .tamper_json_document_for_nonproduction_harness(
+            "session_summary",
+            &before_summary.key,
+            before_summary.value.clone(),
+        )
+        .unwrap();
+    let after = platform.export_store_snapshot().unwrap();
+    assert_eq!(after.state_fingerprint(), before.state_fingerprint());
+    assert_eq!(after.event_fingerprint(), before.event_fingerprint());
     assert_eq!(
         store
             .get_turn(&key, "subject-store", &record.turn_id)
@@ -832,7 +874,7 @@ fn delete_raw_fails_closed_when_session_shadow_id_has_divergent_content() {
 }
 
 #[test]
-fn delete_raw_clears_session_shadow_attrs_and_host_labels_without_touching_next_turn() {
+fn delete_raw_clears_transcript_summary_attrs_and_host_labels_without_touching_next_turn() {
     let scope = StoreEventScope::new("agent-a", "owner-a", "llm.gateway", "legacy-chat-a")
         .with_memory_space("space-store")
         .with_subject("subject-store")
@@ -865,29 +907,6 @@ fn delete_raw_clears_session_shadow_attrs_and_host_labels_without_touching_next_
         1_800_600_001,
     )
     .unwrap();
-    let session_messages = [&record, &next]
-        .into_iter()
-        .flat_map(|turn| {
-            turn.input_messages
-                .iter()
-                .chain(turn.assistant_messages.iter().map(|item| &item.message))
-        })
-        .map(|message| {
-            bm_core::memory::SessionMessage::new(
-                &message.message_id,
-                &message.role,
-                &message.content,
-                message.observed_at,
-                message.created_at,
-                &message.actor.speaker_id,
-                &message.actor.speaker_kind,
-            )
-        })
-        .collect::<Vec<_>>();
-    platform
-        .session_store()
-        .append_batch("legacy-chat-a", &session_messages)
-        .unwrap();
     platform
         .session_summary_store()
         .set("legacy-chat-a", secret)
@@ -916,13 +935,20 @@ fn delete_raw_clears_session_shadow_attrs_and_host_labels_without_touching_next_
             },
         )
         .unwrap();
-    let recent = platform
-        .session_store()
-        .load_recent("legacy-chat-a", 10)
+    let recent = store
+        .recent_session_slice(
+            &key,
+            "subject-store",
+            TranscriptReplayView::ModelContext,
+            10,
+        )
         .unwrap();
-    assert_eq!(recent.len(), session_messages.len());
-    assert!(recent[..2].iter().all(|message| message.content.is_empty()));
-    assert_eq!(recent[2..], session_messages[2..]);
+    assert_eq!(recent.turns.len(), 1);
+    assert_eq!(recent.turns[0].turn_id, next.turn_id);
+    assert_eq!(
+        recent.turns[0].input_messages[0].content.as_deref(),
+        Some("keep this turn")
+    );
     assert!(platform
         .session_summary_store()
         .get("legacy-chat-a")
@@ -962,22 +988,9 @@ fn delete_raw_clears_session_shadow_attrs_and_host_labels_without_touching_next_
     );
 }
 
-#[test]
-fn file_reopen_preserves_delete_raw_session_shadow_erasure() {
-    let root = temp_root("delete-raw-session-file");
-    let scope = StoreEventScope::new("agent-a", "owner-a", "llm.gateway", "legacy-chat-a")
-        .with_memory_space("space-store")
-        .with_subject("subject-store")
-        .with_conversation("conversation-store");
-    let config = StoreBackendConfig::file(&root, support::native_persistent_profile())
-        .unwrap()
-        .with_event_scope(scope);
-    assert_delete_raw_session_shadow_reopen(config);
-}
-
 #[cfg(feature = "sqlite-store")]
 #[test]
-fn sqlite_reopen_preserves_delete_raw_session_shadow_erasure() {
+fn sqlite_reopen_preserves_delete_raw_transcript_and_summary_erasure() {
     let root = temp_root("delete-raw-session-sqlite");
     let scope = StoreEventScope::new("agent-a", "owner-a", "llm.gateway", "legacy-chat-a")
         .with_memory_space("space-store")
@@ -989,10 +1002,6 @@ fn sqlite_reopen_preserves_delete_raw_session_shadow_erasure() {
     )
     .unwrap()
     .with_event_scope(scope);
-    assert_delete_raw_session_shadow_reopen(config);
-}
-
-fn assert_delete_raw_session_shadow_reopen(config: StoreBackendConfig) {
     let key = ConversationKey::new("space-store", "llm.gateway", "conversation-store").unwrap();
     let secret = "persistent private assistant text";
     {
@@ -1002,26 +1011,6 @@ fn assert_delete_raw_session_shadow_reopen(config: StoreBackendConfig) {
         turn.assistant_messages[0].message.content = secret.into();
         let record =
             TranscriptTurnRecord::from_delta(&key, 1, &turn, Vec::new(), 1_800_600_000).unwrap();
-        let session_messages = record
-            .input_messages
-            .iter()
-            .chain(record.assistant_messages.iter().map(|item| &item.message))
-            .map(|message| {
-                bm_core::memory::SessionMessage::new(
-                    &message.message_id,
-                    &message.role,
-                    &message.content,
-                    message.observed_at,
-                    message.created_at,
-                    &message.actor.speaker_id,
-                    &message.actor.speaker_kind,
-                )
-            })
-            .collect::<Vec<_>>();
-        platform
-            .session_store()
-            .append_batch("legacy-chat-a", &session_messages)
-            .unwrap();
         platform
             .session_summary_store()
             .set("legacy-chat-a", secret)
@@ -1041,13 +1030,27 @@ fn assert_delete_raw_session_shadow_reopen(config: StoreBackendConfig) {
             )
             .unwrap();
     }
-    let reopened = support::open_store(config).unwrap();
-    assert!(reopened
-        .session_store()
-        .load_recent("legacy-chat-a", 10)
+    let reopened = support::open_store(config.clone()).unwrap();
+    let transcript = reopened.conversation_transcript_store();
+    let recent = transcript
+        .recent_session_slice(
+            &key,
+            "subject-store",
+            TranscriptReplayView::ModelContext,
+            10,
+        )
+        .unwrap();
+    assert!(recent.turns.is_empty());
+    let deleted = transcript
+        .get_turn(&key, "subject-store", "turn-private")
         .unwrap()
-        .iter()
-        .all(|message| message.content.is_empty()));
+        .unwrap();
+    assert_eq!(
+        deleted.lifecycle_state,
+        TranscriptLifecycleState::RawDeleted
+    );
+    assert!(deleted.input_messages[0].content.is_empty());
+    assert!(deleted.assistant_messages[0].message.content.is_empty());
     assert!(reopened
         .session_summary_store()
         .get("legacy-chat-a")
@@ -1059,6 +1062,8 @@ fn assert_delete_raw_session_shadow_reopen(config: StoreBackendConfig) {
         .unwrap()
         .unwrap();
     assert_eq!(record.lifecycle_state, TranscriptLifecycleState::RawDeleted);
+    drop(reopened);
+    sqlite_maintenance::check_erased_session(&root, &config, &record);
 }
 
 #[test]
@@ -1111,6 +1116,7 @@ fn cancelled_multi_message_turn_indexes_and_erases_every_settlement() {
         .list_conversation_catalog(
             "subject-store",
             &TranscriptCatalogQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 memory_space_id: "space-store".into(),
                 governance_context_digest: governance_context_digest("cancelled-multi-message"),
                 channel_id: Some("llm.gateway".into()),
@@ -1147,48 +1153,6 @@ fn cancelled_multi_message_turn_indexes_and_erases_every_settlement() {
         .assistant_messages
         .iter()
         .all(|item| item.message.content.is_empty()));
-}
-
-#[test]
-fn file_store_reopens_cancelled_multi_message_turn_without_losing_order() {
-    let root = temp_root("cancelled-multi-message-reopen");
-    let config = StoreBackendConfig::file(&root, support::native_persistent_profile()).unwrap();
-    let key = ConversationKey::new("space-store", "llm.gateway", "conversation-store").unwrap();
-    let mut turn = delta("cancelled-reopen", "你说到哪里了");
-    turn.delivery_status = MemoryTurnDeliveryStatus::Cancelled;
-    turn.assistant_messages = vec![
-        bm_core::memory::TranscriptAssistantMessage::complete(TranscriptInputMessage::assistant(
-            "第一条完整发言",
-        )),
-        bm_core::memory::TranscriptAssistantMessage::interrupted_delivered_prefix(
-            TranscriptInputMessage::assistant("第二条已交付前缀"),
-        ),
-    ];
-    let record = TranscriptTurnRecord::from_delta(&key, 1, &turn, Vec::new(), 10).unwrap();
-    {
-        let platform = support::open_store(config.clone()).unwrap();
-        platform
-            .conversation_transcript_store()
-            .append_turn(&record)
-            .unwrap();
-    }
-    let reopened = support::open_store(config).unwrap();
-    let loaded = reopened
-        .conversation_transcript_store()
-        .get_turn(&key, "subject-store", &turn.turn_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(loaded.assistant_messages, record.assistant_messages);
-    let replay = reopened
-        .conversation_transcript_store()
-        .redacted_replay(&key, "subject-store", 8, TranscriptReplayView::HostUi)
-        .unwrap();
-    assert_eq!(replay.turns[0].assistant_messages.len(), 2);
-    assert_eq!(
-        replay.turns[0].assistant_messages[1].settlement,
-        bm_core::memory::AssistantMessageSettlement::InterruptedDeliveredPrefix
-    );
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[cfg(feature = "sqlite-store")]
@@ -2094,10 +2058,15 @@ fn transcript_write_events_preserve_memory_space_scope_and_record_key() {
     assert_eq!(persisted.turn_id, "turn-1");
 }
 
+#[cfg(feature = "sqlite-store")]
 #[test]
-fn file_store_persists_transcript_across_reopen() {
-    let root = temp_root("file-reopen");
-    let config = StoreBackendConfig::file(&root, support::native_persistent_profile()).unwrap();
+fn sqlite_store_persists_transcript_across_reopen() {
+    let root = temp_root("sqlite-reopen");
+    let config = StoreBackendConfig::sqlite(
+        root.join("memory.sqlite3"),
+        support::native_persistent_profile(),
+    )
+    .unwrap();
     let key = ConversationKey::new("space-file", "llm.gateway", "conversation-store").unwrap();
 
     {
@@ -2120,22 +2089,28 @@ fn file_store_persists_transcript_across_reopen() {
     );
 }
 
+#[cfg(feature = "sqlite-store")]
 #[test]
-fn file_store_persists_long_transcript_keys_and_attrs_across_reopen() {
+fn sqlite_store_persists_long_transcript_keys_and_attrs_across_reopen() {
     let root = temp_root("file-long-transcript-key");
-    let config = StoreBackendConfig::file(&root, support::native_persistent_profile()).unwrap();
+    let config = StoreBackendConfig::sqlite(
+        root.join("memory.sqlite3"),
+        support::native_persistent_profile(),
+    )
+    .unwrap();
     let key = ConversationKey::new(
         "space:local-user-with-default-desktop-memory",
         "llm.gateway",
         format!("work-room:{}", "long-input-segment-".repeat(16)),
     )
     .unwrap();
-    let mut turn_delta = delta("turn-long-file-key", "persist long key");
+    let mut turn_delta = delta("turn-long-sqlite-key", "persist long key");
     turn_delta.conversation.channel = key.channel_id.clone();
     turn_delta.conversation.conversation_id = Some(key.conversation_id.clone());
     let record = TranscriptTurnRecord::from_delta(&key, 1, &turn_delta, Vec::new(), 10).unwrap();
     let message_id = record.assistant_messages[0].message.message_id.clone();
-    let attr = model_usage_attr(&key, "turn-long-file-key", &message_id);
+    let attr = model_usage_attr(&key, "turn-long-sqlite-key", &message_id);
+    let derived = derived_ref_for_turn(&key, "turn-long-sqlite-key", &message_id);
 
     {
         let platform = support::open_store(config.clone()).unwrap();
@@ -2144,9 +2119,10 @@ fn file_store_persists_long_transcript_keys_and_attrs_across_reopen() {
         store
             .upsert_transcript_attrs(&key, "subject-store", std::slice::from_ref(&attr))
             .unwrap();
+        store.append_derived_memory_ref(&key, &derived).unwrap();
     }
 
-    let reopened = support::open_store(config).unwrap();
+    let reopened = support::open_store(config.clone()).unwrap();
     let replay = reopened
         .conversation_transcript_store()
         .redacted_replay(&key, "subject-store", 10, TranscriptReplayView::HostUi)
@@ -2161,6 +2137,8 @@ fn file_store_persists_long_transcript_keys_and_attrs_across_reopen() {
         replay.turns[0].assistant_messages[0].message.attrs,
         vec![attr]
     );
+    drop(reopened);
+    sqlite_maintenance::check_attr_membership(&root, &config);
 }
 
 #[test]
@@ -2237,12 +2215,17 @@ fn snapshot_export_import_carries_conversation_transcript_namespace() {
     assert_eq!(derived_refs, vec![derived]);
 }
 
+#[cfg(feature = "sqlite-store")]
 #[test]
-fn file_snapshot_export_import_preserves_long_transcript_keys_and_attrs() {
-    let source_root = temp_root("file-snapshot-source-long-key");
-    let target_root = temp_root("file-snapshot-target-long-key");
+fn sqlite_snapshot_export_import_preserves_long_transcript_keys_and_attrs() {
+    let source_root = temp_root("sqlite-snapshot-source-long-key");
+    let target_root = temp_root("sqlite-snapshot-target-long-key");
     let source = support::open_store(
-        StoreBackendConfig::file(&source_root, support::native_persistent_profile()).unwrap(),
+        StoreBackendConfig::sqlite(
+            source_root.join("memory.sqlite3"),
+            support::native_persistent_profile(),
+        )
+        .unwrap(),
     )
     .unwrap();
     let key = ConversationKey::new(
@@ -2251,12 +2234,12 @@ fn file_snapshot_export_import_preserves_long_transcript_keys_and_attrs() {
         format!("work-room:{}", "long-input-segment-".repeat(16)),
     )
     .unwrap();
-    let mut turn_delta = delta("turn-long-file-snapshot", "snapshot long key");
+    let mut turn_delta = delta("turn-long-sqlite-snapshot", "snapshot long key");
     turn_delta.conversation.channel = key.channel_id.clone();
     turn_delta.conversation.conversation_id = Some(key.conversation_id.clone());
     let record = TranscriptTurnRecord::from_delta(&key, 1, &turn_delta, Vec::new(), 10).unwrap();
     let message_id = record.assistant_messages[0].message.message_id.clone();
-    let attr = model_usage_attr(&key, "turn-long-file-snapshot", &message_id);
+    let attr = model_usage_attr(&key, "turn-long-sqlite-snapshot", &message_id);
     let source_store = source.conversation_transcript_store();
     source_store.append_turn(&record).unwrap();
     source_store
@@ -2267,7 +2250,7 @@ fn file_snapshot_export_import_preserves_long_transcript_keys_and_attrs() {
     assert!(snapshot.json_docs.iter().any(|doc| {
         doc.namespace == "conversation_transcript"
             && serde_json::from_value::<TranscriptTurnRecord>(doc.value.clone())
-                .is_ok_and(|turn| turn.key == key && turn.turn_id == "turn-long-file-snapshot")
+                .is_ok_and(|turn| turn.key == key && turn.turn_id == "turn-long-sqlite-snapshot")
     }));
     assert!(snapshot.json_docs.iter().any(|doc| {
         doc.namespace == "conversation_transcript_attr"
@@ -2276,7 +2259,11 @@ fn file_snapshot_export_import_preserves_long_transcript_keys_and_attrs() {
     }));
 
     let target = support::open_store(
-        StoreBackendConfig::file(&target_root, support::native_persistent_profile()).unwrap(),
+        StoreBackendConfig::sqlite(
+            target_root.join("memory.sqlite3"),
+            support::native_persistent_profile(),
+        )
+        .unwrap(),
     )
     .unwrap();
     target.import_store_snapshot(&snapshot).unwrap();
@@ -2297,24 +2284,15 @@ fn file_snapshot_export_import_preserves_long_transcript_keys_and_attrs() {
     );
 }
 
+#[cfg(feature = "sqlite-store")]
 #[test]
 fn independent_persistent_platforms_conflict_then_explicitly_replan_transcript_append() {
     let root = temp_root("independent-platform-transcript-cas");
     let profile = support::native_persistent_profile();
-    let configs = vec![(
-        "file",
-        StoreBackendConfig::file(root.join("file"), profile).expect("file config"),
-    )];
-    #[cfg(feature = "sqlite-store")]
-    let configs = configs
-        .into_iter()
-        .chain(std::iter::once((
-            "sqlite",
-            StoreBackendConfig::sqlite(root.join("sqlite.db"), profile).expect("sqlite config"),
-        )))
-        .collect::<Vec<_>>();
-
-    for (backend, config) in configs {
+    let backend = "sqlite";
+    let config =
+        StoreBackendConfig::sqlite(root.join("memory.sqlite3"), profile).expect("SQLite config");
+    {
         let first_platform = support::open_store(config.clone())
             .unwrap_or_else(|error| panic!("open first {backend} platform: {error}"));
         let second_platform = support::open_store(config)
@@ -2458,6 +2436,7 @@ fn sqlite_store_reopens_with_transcript_catalog_timeline_search_and_activity() {
         .list_conversation_catalog(
             "subject-store",
             &TranscriptCatalogQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 memory_space_id: "space-store".to_string(),
                 governance_context_digest: governance.clone(),
                 channel_id: None,
@@ -2473,6 +2452,7 @@ fn sqlite_store_reopens_with_transcript_catalog_timeline_search_and_activity() {
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -2487,6 +2467,8 @@ fn sqlite_store_reopens_with_transcript_catalog_timeline_search_and_activity() {
         .search_transcript(
             "subject-store",
             &TranscriptSearchQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
+                range: None,
                 scope: TranscriptSearchScope::ExactConversation { key: key.clone() },
                 governance_context_digest: governance,
                 query: TranscriptSearchNormalizerV1::normalize("sqlite 持久检索").unwrap(),
@@ -2544,7 +2526,8 @@ fn sqlite_store_rejects_unsupported_schemas_without_mutation() {
             connection.execute("DELETE FROM bm_schema", []).unwrap();
             connection
             .execute(
-                "INSERT INTO bm_schema(schema_id, schema_version, manifest_json) VALUES (?1, ?2, ?3)",
+                "INSERT INTO bm_schema(schema_id, schema_version, physical_store_id, manifest_json)
+                 SELECT ?1, ?2, store_id, ?3 FROM bm_store_root WHERE singleton=1",
                 rusqlite::params![
                     schema_id,
                     version,
@@ -2553,75 +2536,19 @@ fn sqlite_store_rejects_unsupported_schemas_without_mutation() {
             )
             .unwrap();
         }
-        let before = file_tree_bytes(&root);
+        let before = sqlite_tree_bytes(&root);
         let error = match support::open_store(config) {
             Ok(_) => panic!("v17 clean break must reject SQLite schema {schema_id}"),
             Err(error) => error,
         };
         assert_eq!(error.stage(), "store_rebuild_required", "{schema_id}");
-        assert_eq!(file_tree_bytes(&root), before, "{schema_id}");
+        assert_eq!(sqlite_tree_bytes(&root), before, "{schema_id}");
     }
-}
-
-#[test]
-fn file_store_rejects_unsupported_schemas_without_mutation() {
-    for (schema_id, version) in [
-        ("beetle_memory_store_schema_v11", 11),
-        ("beetle_memory_store_schema_v13", 13),
-        ("beetle_memory_store_schema_v16", 16),
-        ("unknown_memory_store_schema_v999", 999),
-    ] {
-        let root = temp_root(&format!("query-file-v{version}-clean-break"));
-        let config = StoreBackendConfig::file(&root, support::native_persistent_profile()).unwrap();
-        {
-            let platform = support::open_store(config.clone()).unwrap();
-            let key =
-                ConversationKey::new("space-store", "llm.gateway", "conversation-store").unwrap();
-            platform
-                .conversation_transcript_store()
-                .append_turn(&transcript_record(&key, "turn-v11", "preserved v11 state"))
-                .unwrap();
-        }
-        rewrite_file_manifest_schema(&root, schema_id, version);
-        let before = file_tree_bytes(&root);
-        let error = match support::open_store(config) {
-            Ok(_) => panic!("v17 clean break must reject File schema {schema_id}"),
-            Err(error) => error,
-        };
-        assert_eq!(error.stage(), "store_rebuild_required", "{schema_id}");
-        assert_eq!(file_tree_bytes(&root), before, "{schema_id}");
-    }
-}
-
-#[test]
-fn file_store_open_fails_closed_when_transcript_query_closure_is_missing() {
-    let root = temp_root("query-file-open-closure");
-    let config = StoreBackendConfig::file(&root, support::native_persistent_profile()).unwrap();
-    let key = ConversationKey::new("space-store", "llm.gateway", "conversation-store").unwrap();
-    {
-        let platform = support::open_store(config.clone()).unwrap();
-        platform
-            .conversation_transcript_store()
-            .append_turn(&transcript_record(&key, "turn-closure", "closure evidence"))
-            .unwrap();
-    }
-    std::fs::remove_dir_all(
-        root.join("kv")
-            .join("conversation_transcript_search_message_manifests"),
-    )
-    .unwrap();
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("missing CTQ owner closure must fail open"),
-        Err(error) => error,
-    };
-    assert!(error
-        .to_string()
-        .contains("transcript message has no search manifest"));
 }
 
 #[cfg(feature = "sqlite-store")]
 #[test]
-fn sqlite_store_open_fails_closed_when_transcript_query_closure_is_missing() {
+fn sqlite_clean_reopen_defers_missing_catalog_row_to_query_and_offline_verify() {
     let root = temp_root("query-sqlite-open-closure");
     let path = root.join("memory.sqlite3");
     let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile()).unwrap();
@@ -2637,18 +2564,114 @@ fn sqlite_store_open_fails_closed_when_transcript_query_closure_is_missing() {
         let connection = rusqlite::Connection::open(&path).unwrap();
         connection
             .execute(
-                "DELETE FROM bm_kv WHERE namespace = 'conversation_transcript_search_message_manifests'",
+                "DELETE FROM bm_kv_rows WHERE namespace = 'conversation_catalog_heads'",
                 [],
             )
             .unwrap();
     }
-    let error = match support::open_store(config) {
-        Ok(_) => panic!("missing CTQ owner closure must fail open"),
-        Err(error) => error,
+    let before = sqlite_tree_bytes(&root);
+    let store =
+        support::open_store(config.clone()).expect("clean admission reads only Store roots");
+    let query = TranscriptCatalogQuery {
+        view: bm_core::memory::TranscriptReplayView::HostUi,
+        memory_space_id: "space-store".into(),
+        governance_context_digest: governance_context_digest("missing-catalog"),
+        channel_id: None,
+        lifecycle: TranscriptCatalogLifecycle::ActiveOnly,
+        limit: 8,
+        cursor: None,
     };
-    assert!(error
-        .to_string()
-        .contains("transcript message has no search manifest"));
+    let err = store
+        .conversation_transcript_store()
+        .list_conversation_catalog("subject-store", &query)
+        .unwrap_err();
+    assert!(err.to_string().contains("catalog count"), "{err}");
+    let verify = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+    assert!(
+        verify.findings.iter().any(
+            |f| f.derived_index && f.namespace.as_deref() == Some("conversation_catalog_heads")
+        ),
+        "{verify:?}"
+    );
+    assert_eq!(sqlite_tree_bytes(&root), before);
+    let repaired = bm_sdk::MemoryStoreHandle::repair_sqlite(&config).unwrap();
+    assert!(
+        repaired.repaired && repaired.verification.is_valid(),
+        "{repaired:?}"
+    );
+    let restored = store
+        .conversation_transcript_store()
+        .list_conversation_catalog("subject-store", &query)
+        .unwrap();
+    assert_eq!(restored.heads.len(), 1);
+    assert_eq!(restored.heads[0].key, key);
+    assert_eq!(restored.heads[0].turn_count, 1);
+}
+
+#[cfg(feature = "sqlite-store")]
+#[test]
+fn sqlite_repair_preserves_the_original_when_a_transcript_authority_page_is_missing() {
+    for over_budget in [false, true] {
+        let root = temp_root(if over_budget {
+            "large-incomplete-authority"
+        } else {
+            "incomplete-authority"
+        });
+        let path = root.join("memory.sqlite3");
+        let config =
+            StoreBackendConfig::sqlite(&path, support::native_persistent_profile()).unwrap();
+        let key = ConversationKey::new("space-store", "llm.gateway", "conversation-store").unwrap();
+        support::open_store(config.clone())
+            .unwrap()
+            .conversation_transcript_store()
+            .append_turn(&transcript_record(
+                &key,
+                "authority-turn",
+                "canonical content",
+            ))
+            .unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            db.execute(
+                "DELETE FROM bm_kv_rows WHERE namespace='conversation_transcript_pages'",
+                []
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.execute(
+                "DELETE FROM bm_kv_rows WHERE namespace='conversation_catalog_heads'",
+                []
+            )
+            .unwrap(),
+            1
+        );
+        if over_budget {
+            db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12)
+                INSERT INTO bm_blob(namespace,key,value_blob) SELECT 'state_fs', printf('slice-%d',i), zeroblob(262144) FROM n", []).unwrap();
+        }
+        drop(db);
+        let before = sqlite_tree_bytes(&root);
+        let result = bm_sdk::MemoryStoreHandle::repair_sqlite(&config).unwrap();
+        assert!(
+            !result.repaired && !result.verification.is_valid(),
+            "{result:?}"
+        );
+        assert!(result.verification.logical_complete, "{result:?}");
+        assert!(
+            result
+                .verification
+                .findings
+                .iter()
+                .any(|f| f.stage == "conversation_transcript_page" && !f.derived_index),
+            "{result:?}"
+        );
+        assert!(
+            sqlite_tree_bytes(&root) == before,
+            "repair published a change without a complete authority"
+        );
+    }
 }
 
 #[test]
@@ -2697,6 +2720,7 @@ fn transcript_lifecycle_exact_zeroes_catalog_timeline_search_and_activity_indexe
             .list_conversation_catalog(
                 "subject-store",
                 &TranscriptCatalogQuery {
+                    view: bm_core::memory::TranscriptReplayView::HostUi,
                     memory_space_id: "space-store".to_string(),
                     governance_context_digest: governance.clone(),
                     channel_id: None,
@@ -2711,6 +2735,7 @@ fn transcript_lifecycle_exact_zeroes_catalog_timeline_search_and_activity_indexe
             .query_transcript_timeline(
                 "subject-store",
                 &TranscriptTimelineQuery {
+                    view: bm_core::memory::TranscriptReplayView::HostUi,
                     key: key.clone(),
                     governance_context_digest: governance.clone(),
                     anchor: TranscriptTimelineAnchor::Latest,
@@ -2724,6 +2749,8 @@ fn transcript_lifecycle_exact_zeroes_catalog_timeline_search_and_activity_indexe
             .search_transcript(
                 "subject-store",
                 &TranscriptSearchQuery {
+                    view: bm_core::memory::TranscriptReplayView::HostUi,
+                    range: None,
                     scope: TranscriptSearchScope::ExactConversation { key: key.clone() },
                     governance_context_digest: governance,
                     query: TranscriptSearchNormalizerV1::normalize("cobalt").unwrap(),
@@ -2788,6 +2815,7 @@ fn transcript_query_continuation_pages_are_lossless_beyond_128_entries() {
             .query_transcript_timeline(
                 "subject-store",
                 &TranscriptTimelineQuery {
+                    view: bm_core::memory::TranscriptReplayView::HostUi,
                     key: key.clone(),
                     governance_context_digest: governance.clone(),
                     anchor: TranscriptTimelineAnchor::Latest,
@@ -2807,6 +2835,8 @@ fn transcript_query_continuation_pages_are_lossless_beyond_128_entries() {
     assert_eq!(timeline_sequences.last().copied(), Some(129));
 
     let mut search_query = TranscriptSearchQuery {
+        view: bm_core::memory::TranscriptReplayView::HostUi,
+        range: None,
         scope: TranscriptSearchScope::ExactConversation { key: key.clone() },
         governance_context_digest: governance,
         query: TranscriptSearchNormalizerV1::normalize("cobalt").unwrap(),
@@ -2866,6 +2896,7 @@ fn transcript_catalog_continuation_is_lossless_for_129_conversations() {
         store.append_turn(&record).unwrap();
     }
     let mut query = TranscriptCatalogQuery {
+        view: bm_core::memory::TranscriptReplayView::HostUi,
         memory_space_id: "space-store".to_string(),
         governance_context_digest: governance_context_digest("store-contract-catalog-pages"),
         channel_id: Some("llm.gateway".to_string()),
@@ -2925,6 +2956,7 @@ fn timeline_cursor_survives_append_but_stales_on_lifecycle_and_hides_gap_flags()
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -2941,6 +2973,7 @@ fn timeline_cursor_survives_append_but_stales_on_lifecycle_and_hides_gap_flags()
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key: key.clone(),
                 governance_context_digest: governance.clone(),
                 anchor: TranscriptTimelineAnchor::Latest,
@@ -2969,6 +3002,7 @@ fn timeline_cursor_survives_append_but_stales_on_lifecycle_and_hides_gap_flags()
     let stale = store.query_transcript_timeline(
         "subject-store",
         &TranscriptTimelineQuery {
+            view: bm_core::memory::TranscriptReplayView::HostUi,
             key: key.clone(),
             governance_context_digest: governance.clone(),
             anchor: TranscriptTimelineAnchor::Latest,
@@ -2999,6 +3033,7 @@ fn timeline_cursor_survives_append_but_stales_on_lifecycle_and_hides_gap_flags()
         .query_transcript_timeline(
             "subject-store",
             &TranscriptTimelineQuery {
+                view: bm_core::memory::TranscriptReplayView::HostUi,
                 key,
                 governance_context_digest: governance,
                 anchor: TranscriptTimelineAnchor::Latest,

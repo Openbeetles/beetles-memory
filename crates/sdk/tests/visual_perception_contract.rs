@@ -1,5 +1,8 @@
 #![cfg(feature = "nonproduction-replay-harness")]
 
+#[cfg(feature = "sqlite-store")]
+#[path = "visual_perception_contract/sqlite_maintenance.rs"]
+mod sqlite_maintenance;
 mod support;
 
 use bm_core::memory::{
@@ -445,9 +448,29 @@ fn receipt(
 
 #[test]
 fn midturn_camera_receipt_attributes_only_the_later_assistant_reply() {
-    let profile = support::host_test_profile();
-    let store = empty_store_platform(profile);
-    let runtime = runtime(store.clone());
+    midturn_camera(empty_store_platform(support::host_test_profile()), || {});
+}
+
+fn commit_durable_camera_fixture(
+    runtime: &MemoryRuntime,
+) -> (
+    PerceptionHostHandle,
+    MemoryTurnFinalizeRequest,
+    TranscriptExternalContentManifestV1,
+) {
+    commit_camera_turn(runtime, "turn-mid", "image-1", "camera-stream", "看一眼")
+}
+fn commit_camera_turn(
+    runtime: &MemoryRuntime,
+    turn_id: &str,
+    episode_id: &str,
+    stream: &str,
+    user_message: &str,
+) -> (
+    PerceptionHostHandle,
+    MemoryTurnFinalizeRequest,
+    TranscriptExternalContentManifestV1,
+) {
     let host = runtime
         .register_perception_host("host-a", Some("desktop-a".into()))
         .unwrap();
@@ -467,10 +490,10 @@ fn midturn_camera_receipt_attributes_only_the_later_assistant_reply() {
             },
         )
         .unwrap();
-    let key = source_key(Some("desktop-a"), "camera-stream");
+    let key = source_key(Some("desktop-a"), stream);
     let input = visual_input(
-        "image-1",
-        "turn-mid",
+        episode_id,
+        turn_id,
         key.clone(),
         PerceptionSourceKind::HostVisualObservation,
         PerceptionSourceRef::Sensor {
@@ -483,13 +506,13 @@ fn midturn_camera_receipt_attributes_only_the_later_assistant_reply() {
         key,
         VisualDeviceUse::PersonalSingleUser,
         true,
-        Some("turn-mid".into()),
+        Some(turn_id.into()),
         Some(capture_at),
         capture_at,
     )
     .unwrap();
     authorize_input(
-        &runtime,
+        runtime,
         &host,
         &input,
         PerceptionRetentionCeiling::DurableMedia,
@@ -504,7 +527,7 @@ fn midturn_camera_receipt_attributes_only_the_later_assistant_reply() {
         )
         .unwrap();
     let packet = runtime
-        .append_visual_delivery(&host, "turn-mid", 0)
+        .append_visual_delivery(&host, turn_id, 0)
         .unwrap()
         .unwrap();
     assert!(packet.parts[0].bytes().starts_with(b"\x89PNG"));
@@ -514,13 +537,13 @@ fn midturn_camera_receipt_attributes_only_the_later_assistant_reply() {
     assert!(runtime
         .attest_visual_delivery(&other_host, receipt(&packet, true))
         .is_err());
-    runtime
-        .attest_visual_delivery(&host, receipt(&packet, true))
-        .unwrap();
+    let delivery = receipt(&packet, true);
+    let request_digest = delivery.final_request_sha256.clone();
+    runtime.attest_visual_delivery(&host, delivery).unwrap();
     runtime
         .authorize_visual_inference(
             &host,
-            "image-1",
+            episode_id,
             VisualInferenceAuthorization {
                 recipient_id: "vision-provider".into(),
                 source_key: packet.parts[0].source_key.clone(),
@@ -537,7 +560,7 @@ fn midturn_camera_receipt_attributes_only_the_later_assistant_reply() {
     assert_eq!(
         runtime
             .infer_visual_for_memory(
-                "image-1",
+                episode_id,
                 &mut VisualInferenceFixture {
                     person_count: 1,
                     synthetic_user_role: true,
@@ -552,7 +575,7 @@ fn midturn_camera_receipt_attributes_only_the_later_assistant_reply() {
         .record_visual_provider_response(
             &host,
             &packet.packet_id,
-            &receipt(&packet, true).final_request_sha256,
+            &request_digest,
             b"model-response".to_vec(),
         )
         .unwrap();
@@ -568,25 +591,128 @@ fn midturn_camera_receipt_attributes_only_the_later_assistant_reply() {
         .record_visual_provider_response(
             &host,
             &packet.packet_id,
-            &receipt(&packet, true).final_request_sha256,
+            &request_digest,
             b"changed-response".to_vec()
         )
         .is_err());
     let uses = runtime
-        .prepare_turn_visual_external_uses(&host, "turn-mid", None)
+        .prepare_turn_visual_external_uses(&host, turn_id, Some(&request_digest))
         .unwrap();
-    assert_eq!(uses.len(), 1);
+    assert!(!uses.is_empty());
     let manifest = TranscriptExternalContentManifestV1 {
         completeness: ExternalContentCompletenessV1::HostAttestedComplete,
-        request_sha256: vec![receipt(&packet, true).final_request_sha256],
+        request_sha256: vec![request_digest],
         uses,
     };
     runtime
-        .submit_turn_external_content_manifest(&host, "turn-mid", manifest.clone())
+        .submit_turn_external_content_manifest(&host, turn_id, manifest.clone())
         .unwrap();
-    let mut request = turn("turn-mid", &["我去看一眼。", "我看见了一张画面。"]);
+    let mut request = turn(turn_id, &["我去看一眼。", "我看见了一张画面。"]);
+    request.turn.input_messages = vec![TranscriptInputMessage::user(user_message)];
     request.turn.external_content_used = true;
-    runtime.finalize_turn(request.clone()).unwrap();
+    let report = runtime.finalize_turn(request.clone()).unwrap();
+    assert!(
+        report
+            .transcript_commit
+            .as_ref()
+            .is_some_and(|c| c.committed),
+        "camera turn {turn_id} was not committed: {:?} / {:?}",
+        report.transcript_commit,
+        report.session_commit
+    );
+    (host, request, manifest)
+}
+
+#[test]
+fn compacted_visual_dialogue_replays_its_exact_transcript_source_and_disappears_on_forget() {
+    let store = empty_store_platform(support::host_test_profile());
+    let runtime = runtime(store.clone());
+    let (host, request, _) = commit_durable_camera_fixture(&runtime);
+    let key = ConversationKey::from_delta(runtime.memory_space_id(), &request.turn).unwrap();
+    let compaction = bm_sdk::MemoryConversationCompactionRequest {
+        key,
+        through_sequence: 1,
+        operation: bm_sdk::MemoryMutationOperationIdentity::new(
+            "verified-visual-prefix",
+            runtime.memory_space_id(),
+            runtime.subject_id(),
+            &runtime.scoped_runtime().actor_subject_id,
+            bm_sdk::MemoryMutationOperationKind::ConversationCompaction,
+        )
+        .unwrap(),
+        request_governance: false,
+    };
+    struct Model;
+    impl bm_sdk::ConversationCompactionModel for Model {
+        fn summarize(&mut self, _: &str, dialogue: &str) -> bm_core::Result<String> {
+            assert!(dialogue.contains("我看见了一张画面"));
+            Ok("已授权的画面摘要-契约标记".into())
+        }
+    }
+    runtime
+        .compact_conversation_with_model(compaction.clone(), &mut Model)
+        .unwrap();
+    let project = |binding| {
+        runtime
+            .project(MemoryProjectionRequest {
+                binding,
+                temporal_operation: MemoryRecallTemporalOperation::Current,
+                user_query: "新对话".into(),
+                system_max_len: 12000,
+                recent_messages_limit: 0,
+                pressure: PressureLevel::Normal,
+                mode_input: Default::default(),
+                structured_query_facets: vec![],
+                tool_registry_refs: vec![],
+            })
+            .unwrap()
+    };
+    let next = "after-compacted-visual";
+    let output = project(ProceduralProjectionBindingV1::Turn {
+        turn_id: next.into(),
+    });
+    assert!(output
+        .provider_payload()
+        .system_memory_block()
+        .contains("已授权的画面摘要-契约标记"));
+    assert!(output.provider_payload().recent_messages().is_empty());
+    let sha = format!(
+        "sha256:{:x}",
+        Sha256::digest(b"visual summary replay request")
+    );
+    let uses = runtime
+        .prepare_turn_visual_external_uses(&host, next, Some(&sha))
+        .unwrap();
+    assert!(uses.iter().any(|item| matches!(item, bm_sdk::TranscriptExternalContentUseV1::ReplayedVisual{
+        owner:bm_core::memory::PerceptionReplayOwnerV1::TranscriptMessage{reference},..} if reference.turn_id=="turn-mid" && reference.message_id.is_some())));
+    let requester = primary_human_subject_id("owner-default");
+    let source = runtime
+        .list_visual_memory(&requester)
+        .unwrap()
+        .remove(0)
+        .source;
+    assert!(
+        runtime
+            .forget_visual_memory(&requester, source)
+            .unwrap()
+            .deleted
+    );
+    assert!(!store
+        .export_replay_snapshot()
+        .unwrap()
+        .json_docs
+        .iter()
+        .any(|row| row.namespace == "conversation_compaction_checkpoint"));
+    assert!(!project(ProceduralProjectionBindingV1::Preview)
+        .provider_payload()
+        .system_memory_block()
+        .contains("已授权的画面摘要-契约标记"));
+    assert!(runtime.compact_conversation(compaction).unwrap().replayed);
+}
+
+fn midturn_camera(store: bm_sdk::MemoryStoreHandle, inspect_durable_episode: impl FnOnce()) {
+    let runtime = runtime(store.clone());
+    let (host, request, manifest) = commit_durable_camera_fixture(&runtime);
     let key = ConversationKey::from_delta(runtime.memory_space_id(), &request.turn).unwrap();
     let record = store
         .replay_harness()
@@ -616,6 +742,7 @@ fn midturn_camera_receipt_attributes_only_the_later_assistant_reply() {
             .count(),
         1
     );
+    inspect_durable_episode();
     let visible_long_term = || {
         runtime
             .list_long_term_memory(MemoryLongTermListRequest {

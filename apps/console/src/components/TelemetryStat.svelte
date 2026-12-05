@@ -19,7 +19,10 @@
 </script>
 
 <div class={`stat-block ${tone}`}>
-  <div class="stat-head"><Icon size={12} /><span>{title}</span></div>
+  <div class="stat-head">
+    <span class="stat-icon-pill"><Icon size={14} strokeWidth={2} /></span>
+    <span>{title}</span>
+  </div>
   <strong>{value}</strong>
   <small>{desc}</small>
 </div>

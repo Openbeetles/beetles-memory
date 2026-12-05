@@ -922,8 +922,124 @@ pub struct MemoryGraphPostImageClosure {
     pub backlinks: Vec<GovernedDocumentImage<EvidenceBacklink>>,
 }
 
+#[derive(Default)]
+pub struct MemoryGraphOwnerObservations {
+    owners: Vec<(GovernedMemoryOwnerRef, u64, bool, bool)>,
+    failures: Vec<String>,
+}
+impl MemoryGraphOwnerObservations {
+    pub fn observe_long_term(
+        &mut self,
+        image: &LongTermMemoryVersionMaterialImage,
+        memory_space_id: &str,
+        long_term_owner_id: &str,
+        mounted_subject_id: &str,
+        validate_successors: bool,
+    ) {
+        let failures = &mut self.failures;
+        if image.after.is_none() && image.before.is_none() {
+            return;
+        }
+        if !image.has_exact_physical_closure(memory_space_id, long_term_owner_id) {
+            failures.push("memory_graph_owner_physical_key_drift".to_string());
+        }
+        if validate_successors
+            && image.before != image.after
+            && !revision_is_exact_successor(
+                image.before.as_ref().map(|owner| owner.owner_revision),
+                image.after.as_ref().map(|owner| owner.owner_revision),
+            )
+        {
+            failures.push("memory_graph_owner_revision_successor_drift".to_string());
+        }
+        if let Some(owner) = image.after.as_ref() {
+            let subject_visible = match owner
+                .subject_visibility
+                .decision_for_subject(mounted_subject_id)
+            {
+                Ok(MemorySubjectVisibilityDecision::Allowed) => true,
+                Ok(MemorySubjectVisibilityDecision::Denied) => false,
+                Err(_) => {
+                    failures.push("memory_graph_owner_subject_visibility_invalid".to_string());
+                    false
+                }
+            };
+            self.owners.push((
+                owner.owner_ref.clone(),
+                owner.owner_revision,
+                owner.privacy_class.projection_content_allowed() && subject_visible,
+                false,
+            ));
+        }
+    }
+    pub fn observe_evidence(
+        &mut self,
+        image: &GovernedDocumentImage<GovernedEvidenceDocument>,
+        memory_space_id: &str,
+        mounted_subject_id: &str,
+        validate_successors: bool,
+    ) {
+        let failures = &mut self.failures;
+        let Some(observed_owner) = image.after.as_ref().or(image.before.as_ref()) else {
+            return;
+        };
+        let logical_id = observed_owner.document_id.as_str();
+        if scoped_governed_evidence_document_key(memory_space_id, logical_id)
+            .map(|expected| {
+                image.physical_key != expected || observed_owner.physical_key != expected
+            })
+            .unwrap_or(true)
+        {
+            failures.push("memory_graph_owner_physical_key_drift".to_string());
+        }
+        if validate_successors
+            && image.before != image.after
+            && !revision_is_exact_successor(
+                image.before.as_ref().map(|owner| owner.owner_revision),
+                image.after.as_ref().map(|owner| owner.owner_revision),
+            )
+        {
+            failures.push("memory_graph_owner_revision_successor_drift".to_string());
+        }
+        let Some(owner) = image.after.as_ref() else {
+            return;
+        };
+        if validate_governed_evidence_document(owner).is_err()
+            || owner.memory_space_id != memory_space_id
+            || owner.mounted_subject_id != mounted_subject_id
+        {
+            failures.push("memory_graph_owner_scope_or_schema_drift".to_string());
+        }
+        let owner_ref = GovernedMemoryOwnerRef::new(
+            GovernedMemoryOwnerPlane::EvidenceDocument,
+            owner.document_id.clone(),
+        );
+        self.owners.push((
+            owner_ref,
+            owner.owner_revision,
+            owner.privacy.projection_content_allowed(),
+            true,
+        ));
+    }
+}
+
 pub fn validate_memory_graph_post_image(
     closure: &MemoryGraphPostImageClosure,
+) -> GovernedPostImageValidation {
+    validate_graph_with_observations(closure, None)
+}
+
+/// The caller obtained every owner from one immutable post-image. Its owners
+/// are therefore identical on the before and after side of this check.
+pub fn validate_memory_graph_snapshot_with_owners(
+    closure: &MemoryGraphPostImageClosure,
+    observed: &MemoryGraphOwnerObservations,
+) -> GovernedPostImageValidation {
+    validate_graph_with_observations(closure, Some(observed))
+}
+fn validate_graph_with_observations(
+    closure: &MemoryGraphPostImageClosure,
+    snapshot: Option<&MemoryGraphOwnerObservations>,
 ) -> GovernedPostImageValidation {
     let memory_space_id = closure.memory_space_id.trim();
     let long_term_owner_id = closure.long_term_owner_id.trim();
@@ -937,7 +1053,7 @@ pub fn validate_memory_graph_post_image(
 
     if closure.manifest.before.is_some() {
         let before_validation =
-            validate_memory_graph_post_image(&memory_graph_before_image(closure));
+            validate_graph_with_observations(&memory_graph_before_image(closure), snapshot);
         let missing_before_owner_ids = graph_missing_before_owner_ids(closure);
         for failure in before_validation.failures {
             if closure.allow_missing_before_owners
@@ -964,94 +1080,44 @@ pub fn validate_memory_graph_post_image(
             .or_default()
             .push(membership);
     }
-    for image in &closure.long_term_owners {
-        if image.after.is_none() && image.before.is_none() {
-            continue;
-        }
-        if !image.has_exact_physical_closure(memory_space_id, long_term_owner_id) {
-            failures.push("memory_graph_owner_physical_key_drift".to_string());
-        }
-        if closure.validate_transition_successors
-            && image.before != image.after
-            && !revision_is_exact_successor(
-                image.before.as_ref().map(|owner| owner.owner_revision),
-                image.after.as_ref().map(|owner| owner.owner_revision),
-            )
-        {
-            failures.push("memory_graph_owner_revision_successor_drift".to_string());
-        }
-        if let Some(owner) = image.after.as_ref() {
-            let subject_visible = match owner
-                .subject_visibility
-                .decision_for_subject(mounted_subject_id)
-            {
-                Ok(MemorySubjectVisibilityDecision::Allowed) => true,
-                Ok(MemorySubjectVisibilityDecision::Denied) => false,
-                Err(_) => {
-                    failures.push("memory_graph_owner_subject_visibility_invalid".to_string());
-                    false
-                }
-            };
-            append_graph_owner_bindings(
-                owner.owner_ref.clone(),
-                owner.owner_revision,
-                owner.privacy_class.projection_content_allowed() && subject_visible,
-                &memberships_by_owner,
-                &mut owner_refs,
-                &mut owner_bindings,
-                &mut failures,
+    let mut observed = MemoryGraphOwnerObservations::default();
+    let observations = if let Some(proven) = snapshot {
+        proven
+    } else {
+        for owner in &closure.long_term_owners {
+            observed.observe_long_term(
+                owner,
+                memory_space_id,
+                long_term_owner_id,
+                mounted_subject_id,
+                closure.validate_transition_successors,
             );
         }
-    }
-    for image in &closure.evidence_document_owners {
-        let Some(observed_owner) = image.after.as_ref().or(image.before.as_ref()) else {
-            continue;
-        };
-        let logical_id = observed_owner.document_id.as_str();
-        if scoped_governed_evidence_document_key(memory_space_id, logical_id)
-            .map(|expected| {
-                image.physical_key != expected || observed_owner.physical_key != expected
-            })
-            .unwrap_or(true)
-        {
-            failures.push("memory_graph_owner_physical_key_drift".to_string());
+        for owner in &closure.evidence_document_owners {
+            observed.observe_evidence(
+                owner,
+                memory_space_id,
+                mounted_subject_id,
+                closure.validate_transition_successors,
+            );
         }
-        if closure.validate_transition_successors
-            && image.before != image.after
-            && !revision_is_exact_successor(
-                image.before.as_ref().map(|owner| owner.owner_revision),
-                image.after.as_ref().map(|owner| owner.owner_revision),
-            )
-        {
-            failures.push("memory_graph_owner_revision_successor_drift".to_string());
-        }
-        let Some(owner) = image.after.as_ref() else {
-            continue;
-        };
-        if validate_governed_evidence_document(owner).is_err()
-            || owner.memory_space_id != memory_space_id
-            || owner.mounted_subject_id != mounted_subject_id
-        {
-            failures.push("memory_graph_owner_scope_or_schema_drift".to_string());
-        }
-        let owner_ref = GovernedMemoryOwnerRef::new(
-            GovernedMemoryOwnerPlane::EvidenceDocument,
-            owner.document_id.clone(),
-        );
-        if !memberships_by_owner.contains_key(&owner_ref) {
-            failures.push("memory_graph_evidence_owner_membership_missing".to_string());
+        &observed
+    };
+    failures.extend(observations.failures.iter().cloned());
+    for (owner, revision, visible, evidence) in &observations.owners {
+        if *evidence && !memberships_by_owner.contains_key(owner) {
+            failures.push("memory_graph_evidence_owner_membership_missing".into());
         }
         append_graph_owner_bindings(
-            owner_ref,
-            owner.owner_revision,
-            owner.privacy.projection_content_allowed(),
+            owner.clone(),
+            *revision,
+            *visible,
             &memberships_by_owner,
             &mut owner_refs,
             &mut owner_bindings,
             &mut failures,
         );
     }
-
     for owner_ref in memberships_by_owner.keys() {
         if !owner_refs.contains(owner_ref) {
             failures.push("memory_graph_persistent_node_owner_missing".to_string());

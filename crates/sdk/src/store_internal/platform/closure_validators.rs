@@ -202,16 +202,17 @@ impl StorePlatform {
                         }
                     }
                 }
-                let mut session_targets = BTreeMap::<String, Vec<&TranscriptTurnRecord>>::new();
-                if include_shared {
-                    for (before, _) in shared_records {
-                        session_targets
-                            .entry(before.session_chat_id.clone())
-                            .or_default()
-                            .push(before);
-                    }
-                }
-                let summary_chats = session_targets.keys().cloned().collect::<Vec<_>>();
+            }
+            // Both transitions revoke the source of a free-text maintenance summary.
+            if matches!(
+                request.transition,
+                TranscriptLifecycleTransition::Mask | TranscriptLifecycleTransition::DeleteRaw
+            ) {
+                let summary_chats = shared_records
+                    .iter()
+                    .filter(|_| include_shared)
+                    .map(|(record, _)| record.session_chat_id.clone())
+                    .collect::<std::collections::BTreeSet<_>>();
                 let validate_archive_owner_binding = |namespace: &str,
                                                       chat_id: &str,
                                                       before_value: &serde_json::Value|
@@ -255,79 +256,6 @@ impl StorePlatform {
                     }
                     Ok(())
                 };
-                let mut session_addresses = Vec::new();
-                for (chat_id, turns) in session_targets {
-                    let Some(before_value) = self.engine.get_json_value("session", &chat_id)?
-                    else {
-                        continue;
-                    };
-                    let mut session = bm_core::compact_runtime::json::from_value::<
-                        Vec<SessionMessage>,
-                    >(before_value.clone())
-                    .map_err(|error| {
-                        Error::config("transcript_lifecycle_plan", error.to_string())
-                    })?;
-                    let mut changed = false;
-                    for turn in turns {
-                        for message in turn
-                            .input_messages
-                            .iter()
-                            .chain(turn.assistant_messages.iter().map(|item| &item.message))
-                        {
-                            let matches = session
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, item)| item.message_id == message.message_id)
-                                .map(|(index, _)| index)
-                                .collect::<Vec<_>>();
-                            if matches.len() > 1 {
-                                return Err(Error::config(
-                                    "transcript_lifecycle_plan",
-                                    "session shadow message is ambiguous",
-                                ));
-                            }
-                            if let Some(index) = matches.first() {
-                                let item = &session[*index];
-                                if item.role != message.role
-                                    || item.content != message.content
-                                    || item.observed_at != message.observed_at
-                                    || item.created_at != message.created_at
-                                    || item.speaker_id != message.actor.speaker_id
-                                    || item.speaker_kind != message.actor.speaker_kind
-                                {
-                                    return Err(Error::config(
-                                        "transcript_lifecycle_plan",
-                                        "session shadow message differs from transcript owner",
-                                    ));
-                                }
-                                session[*index].content.clear();
-                                changed = true;
-                            }
-                        }
-                    }
-                    if !changed {
-                        continue;
-                    }
-                    validate_archive_owner_binding("session", &chat_id, &before_value)?;
-                    let next_value =
-                        bm_core::compact_runtime::json::to_value(&session).map_err(|error| {
-                            Error::config("transcript_lifecycle_plan", error.to_string())
-                        })?;
-                    lifecycle_preconditions.push(StoreJsonPrecondition::Exact {
-                        namespace: "session".into(),
-                        key: chat_id.clone(),
-                        value: before_value.clone(),
-                    });
-                    mutations.push(StoreMutation::PutJson {
-                        namespace: "session".into(),
-                        key: chat_id.clone(),
-                        value: next_value.clone(),
-                        event_kind: MemoryStoreEventKind::MemoryWrite,
-                        plane: "session".into(),
-                        record_key: chat_id.clone(),
-                    });
-                    session_addresses.push((chat_id, before_value, next_value));
-                }
                 let mut summary_deletions = Vec::new();
                 for chat_id in summary_chats {
                     let Some(before_value) =
@@ -350,104 +278,59 @@ impl StorePlatform {
                     });
                     summary_deletions.push((chat_id, before_value));
                 }
-                if !session_addresses.is_empty() || !summary_deletions.is_empty() {
-                    let manifest_key = ArchiveRecallManifest::build(
-                        1,
-                        &request.key.memory_space_id,
-                        mounted_subject_id,
-                        std::iter::empty(),
-                    )?
-                    .physical_key;
-                    let (previous, before) =
-                        self.load_typed_recall_index::<ArchiveRecallManifest>(&manifest_key)?;
-                    let previous = previous.ok_or_else(|| {
-                        Error::config(
-                            "transcript_lifecycle_plan",
-                            "session shadow lacks archive manifest",
-                        )
-                    })?;
-                    let mut entries = previous.entries.clone();
-                    for (chat_id, before_session, value) in &session_addresses {
-                        let previous_digest = RecallIndexAddress::json(
-                            "session",
-                            chat_id,
-                            1,
-                            request.requested_at,
-                            before_session,
-                        )?
-                        .content_sha256;
-                        let owners = entries
-                            .iter()
-                            .filter(|entry| {
-                                entry.kind == RecallIndexAddressKind::Json
-                                    && entry.namespace == "session"
-                                    && entry.key == *chat_id
-                            })
-                            .collect::<Vec<_>>();
-                        if owners.len() != 1 || owners[0].content_sha256 != previous_digest {
-                            return Err(Error::config(
-                                "transcript_lifecycle_plan",
-                                "session archive address differs from owner pre-image",
-                            ));
-                        }
-                        let address = RecallIndexAddress::json(
-                            "session",
-                            chat_id,
-                            next_entry_revision(
-                                &entries,
-                                RecallIndexAddressKind::Json,
-                                "session",
-                                chat_id,
-                            ),
-                            request.requested_at,
-                            value,
-                        )?;
-                        entries = replace_recall_index_address(&entries, address);
-                    }
-                    for (chat_id, before_summary) in &summary_deletions {
-                        let previous_digest = RecallIndexAddress::json(
-                            "session_summary",
-                            chat_id,
-                            1,
-                            request.requested_at,
-                            before_summary,
-                        )?
-                        .content_sha256;
-                        let owners = entries
-                            .iter()
-                            .filter(|entry| {
-                                entry.kind == RecallIndexAddressKind::Json
-                                    && entry.namespace == "session_summary"
-                                    && entry.key == *chat_id
-                            })
-                            .collect::<Vec<_>>();
-                        if owners.len() != 1 || owners[0].content_sha256 != previous_digest {
-                            return Err(Error::config(
-                                "transcript_lifecycle_plan",
-                                "session summary archive address differs from owner pre-image",
-                            ));
-                        }
-                        entries = remove_recall_index_address(
-                            &entries,
+                if !summary_deletions.is_empty() {
+                    for (chat_id, summary) in summary_deletions {
+                        let address = ArchiveRecallAddress::key(
+                            &request.key.memory_space_id,
+                            mounted_subject_id,
                             RecallIndexAddressKind::Json,
                             "session_summary",
-                            chat_id,
-                        );
+                            &chat_id,
+                        )?;
+                        let (previous, before) =
+                            self.load_typed_recall_index::<ArchiveRecallAddress>(&address)?;
+                        let row = previous.ok_or_else(|| {
+                            Error::config(
+                                "transcript_lifecycle_plan",
+                                "session summary owner address is missing",
+                            )
+                        })?;
+                        let expected = RecallIndexAddress::json(
+                            "session_summary",
+                            &chat_id,
+                            1,
+                            request.requested_at,
+                            &summary,
+                        )?
+                        .content_sha256;
+                        if row
+                            .entries
+                            .first()
+                            .is_none_or(|entry| entry.content_sha256 != expected)
+                        {
+                            return Err(Error::config(
+                                "transcript_lifecycle_plan",
+                                "session summary address differs from owner pre-image",
+                            ));
+                        }
+                        let next = row.with_entries(
+                            row.revision.checked_add(1).ok_or_else(|| {
+                                Error::config(
+                                    "transcript_lifecycle_plan",
+                                    "archive revision exhausted",
+                                )
+                            })?,
+                            Vec::new(),
+                        )?;
+                        indexes.push((
+                            ArchiveRecallAddress::NAMESPACE,
+                            address,
+                            serde_json::to_value(next).map_err(|error| {
+                                Error::config("transcript_lifecycle_plan", error.to_string())
+                            })?,
+                            before,
+                        ));
                     }
-                    let next = ArchiveRecallManifest::build(
-                        previous.revision.saturating_add(1),
-                        &request.key.memory_space_id,
-                        mounted_subject_id,
-                        entries,
-                    )?;
-                    indexes.push((
-                        ArchiveRecallManifest::NAMESPACE,
-                        manifest_key,
-                        bm_core::compact_runtime::json::to_value(next).map_err(|error| {
-                            Error::config("transcript_lifecycle_plan", error.to_string())
-                        })?,
-                        before,
-                    ));
                 }
             }
             let head_plan = self.plan_conversation_head(
@@ -494,6 +377,19 @@ impl StorePlatform {
             };
             let mut preconditions = learning.preconditions;
             preconditions.extend(lifecycle_preconditions);
+            if let Some(first) = changed_records
+                .iter()
+                .map(|(before, _)| before.sequence)
+                .min()
+            {
+                self.retract_compaction(
+                    &request.key,
+                    mounted_subject_id,
+                    first,
+                    &mut mutations,
+                    &mut preconditions,
+                )?;
+            }
             mutations.extend(learning.mutations);
             for (before, _) in &changed_records {
                 preconditions.push(StoreJsonPrecondition::Exact {
@@ -569,6 +465,7 @@ impl StorePlatform {
                 key: request.key.clone(),
                 transition: request.transition,
                 affected_turns,
+                deferred_raw_reclamation_turns: None,
                 affected_turn_ids,
                 affected_message_ids,
                 affected_host_refs,
@@ -1919,48 +1816,25 @@ pub(super) fn in_memory_engine(
     ))
 }
 
-#[cfg(not(feature = "target-esp"))]
-pub(super) fn file_engine(
-    config: &StoreBackendConfig,
-    capacity: StoreCapacityBudget,
-    admission_authority: StoreAdmissionAuthority,
-    open_preflight: &StoreOpenPreflight,
-) -> Result<(Arc<dyn StoreEngine>, StoreRepairReport, StoreSchemaManifest)> {
-    let (engine, repair, manifest) =
-        crate::store_internal::file::FileStoreEngine::open_with_capacity_and_authority(
-            config,
-            capacity,
-            admission_authority,
-            open_preflight,
-        )?;
-    Ok((Arc::new(engine), repair, manifest))
-}
-
-#[cfg(feature = "target-esp")]
-pub(super) fn file_engine(
-    _config: &StoreBackendConfig,
-    _capacity: StoreCapacityBudget,
-    _admission_authority: StoreAdmissionAuthority,
-    _open_preflight: &StoreOpenPreflight,
-) -> Result<(Arc<dyn StoreEngine>, StoreRepairReport, StoreSchemaManifest)> {
-    Err(Error::config_code(
-        "store_platform_open",
-        "file_backend_disabled_on_esp",
-    ))
-}
-
 #[cfg(feature = "sqlite-store")]
 pub(super) fn sqlite_engine(
     config: &StoreBackendConfig,
     capacity: StoreCapacityBudget,
     admission_authority: StoreAdmissionAuthority,
     open_preflight: &StoreOpenPreflight,
-) -> Result<(Arc<dyn StoreEngine>, StoreSchemaManifest)> {
+) -> Result<(
+    Arc<dyn StoreEngine>,
+    StoreSchemaManifest,
+    super::super::error::SqliteOpenObservation,
+    StoreOpenClosureCertificate,
+)> {
     let (engine, manifest) = SqliteStoreEngine::open_with_capacity_and_authority(
         config,
         capacity,
         admission_authority,
         open_preflight,
     )?;
-    Ok((Arc::new(engine), manifest))
+    let observation = engine.open_observation;
+    let certificate = engine.soul_certificate.clone();
+    Ok((Arc::new(engine), manifest, observation, certificate))
 }

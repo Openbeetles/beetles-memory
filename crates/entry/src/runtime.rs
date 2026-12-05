@@ -365,7 +365,7 @@ fn governor_control_runtime(
         .scope(runtime.scope().clone())
         .store(store)
         .subject_registry(runtime.subject_registry().clone())
-        .subject_relationship_graph(runtime.config().subject_relationship_graph.clone())
+        .subject_relationship_graph(runtime.subject_relationship_graph().clone())
         .subject_id(runtime.subject_id().to_string())
         .scoped_runtime(scoped_runtime)
         .clock(Arc::clone(&runtime.config().clock))
@@ -724,7 +724,7 @@ impl EntryRuntime {
     ) -> Result<EntryConsoleOverview> {
         const SECS_PER_DAY: u64 = 24 * 60 * 60;
         let today_start = (self.accepted_at() / SECS_PER_DAY) * SECS_PER_DAY;
-        let metrics = self.runtime.runtime_metrics_report_with_file_stores(
+        let metrics = self.runtime.runtime_metrics_report_with_sqlite_stores(
             RuntimeMetricsQuery {
                 write_since_unix_secs: Some(today_start),
             },

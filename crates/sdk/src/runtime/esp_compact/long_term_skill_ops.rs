@@ -24,6 +24,7 @@ use bm_core::skills::{
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
 
+use super::store::CompactMutation;
 use crate::ops::{
     MemoryEvidenceDocumentReadReport, MemoryEvidenceDocumentReadRequest,
     MemoryGovernancePolicyMutationReport, MemoryGraphIntegrityMaintenanceReport,
@@ -40,7 +41,6 @@ use crate::ops::{
     RuntimeSkillRetireRequest, RuntimeSkillSetEnabledRequest, RuntimeSkillSummary,
     TemporalMemoryGraphMutationReport, TemporalMemoryGraphWriteRequest,
 };
-use crate::store_internal::embedded_wal::EmbeddedRedoRecord;
 use crate::store_internal::event::MemoryStoreEventKind;
 use crate::store_internal::mutation::StoreMutationBudgetReport;
 
@@ -166,7 +166,7 @@ impl MemoryRuntime {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("write", self.capabilities.write)?;
         validate_public_write_authority(&request)?;
-        let budget_report_id = self.runtime_budget().report_id;
+        let budget_report_id = self.shared_runtime_budget().report_id.clone();
         self.execute_write_inner(request, None, budget_report_id)
             .map(|(rep, _)| rep)
     }
@@ -200,7 +200,7 @@ impl MemoryRuntime {
             }
             return Ok(MemoryMutationExecution::Replayed { receipt: existing });
         }
-        let budget_report_id = self.runtime_budget().report_id;
+        let budget_report_id = self.shared_runtime_budget().report_id.clone();
         let (report, receipt) =
             self.execute_write_inner(request, Some((identity, intent_digest)), budget_report_id)?;
         match receipt {
@@ -309,7 +309,7 @@ impl MemoryRuntime {
             let entry = self.draft_to_entry(draft, now);
             let key = self.ltm_key(&entry.id);
             records.push(CompactEspStore::put_json_serialized(NS_LTM, &key, &entry)?);
-            records.push(EmbeddedRedoRecord::DeleteJson {
+            records.push(CompactMutation::DeleteJson {
                 namespace: NS_LTM_TOMB.to_owned(),
                 key: self.ltm_tomb_key(&entry.id),
             });
@@ -324,7 +324,7 @@ impl MemoryRuntime {
                     .iter()
                     .any(|slot| slot.kind == entry.kind && slot.topic == entry.topic)
                 {
-                    records.push(EmbeddedRedoRecord::DeleteJson {
+                    records.push(CompactMutation::DeleteJson {
                         namespace: NS_LTM.to_owned(),
                         key: k,
                     });
@@ -428,7 +428,7 @@ impl MemoryRuntime {
             if self
                 .config
                 .store
-                .get_raw(NS_LTM_TOMB, &self.ltm_tomb_key(&entry.id))
+                .get_raw(NS_LTM_TOMB, &self.ltm_tomb_key(&entry.id))?
                 .is_some()
             {
                 continue;
@@ -449,18 +449,11 @@ impl MemoryRuntime {
         let records = filtered
             .into_iter()
             .take(request.limit.clamp(1, 128))
-            .map(|record| {
-                let tombstoned = self
-                    .config
-                    .store
-                    .get_raw(NS_LTM_TOMB, &self.ltm_tomb_key(&record.id))
-                    .is_some();
-                MemoryLongTermRecordReport {
-                    evidence_summary: format!("evidence_count={}", record.evidence_count),
-                    transcript_refs: record.transcript_sources.clone(),
-                    record,
-                    tombstoned,
-                }
+            .map(|record| MemoryLongTermRecordReport {
+                evidence_summary: format!("evidence_count={}", record.evidence_count),
+                transcript_refs: record.transcript_sources.clone(),
+                record,
+                tombstoned: false,
             })
             .collect();
         Ok(MemoryLongTermListReport {
@@ -578,7 +571,7 @@ impl MemoryRuntime {
                     created_at: now,
                 };
                 if !request.dry_run {
-                    records.push(EmbeddedRedoRecord::DeleteJson {
+                    records.push(CompactMutation::DeleteJson {
                         namespace: NS_LTM.to_owned(),
                         key: self.ltm_key(&cur.id),
                     });

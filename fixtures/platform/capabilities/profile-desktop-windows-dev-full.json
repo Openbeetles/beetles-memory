@@ -28,6 +28,7 @@
     "transcript_search": true,
     "transcript_activity": true,
     "transcript_export": true,
+    "transcript_compact": true,
     "replay": true,
     "export": true,
     "import": true,

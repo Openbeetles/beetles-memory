@@ -117,4 +117,4 @@ cargo run --manifest-path examples/esp-embedded-sdk/Cargo.toml
 - 改 crate 边界或新增 transport 前，先读 [架构文档](architecture.md)。
 - 把 SDK 内嵌到 Rust 宿主时，读 [集成文档](integration.md)。
 - 通过 `bm-entry` 和协议 adapter 部署时，读 [部署文档](deployment.md)。
-- 本地 operator 命令和 file/sqlite smoke test，读 [CLI 使用](cli-usage.md)。
+- 本地 operator 命令和 SQLite 冒烟测试，读 [CLI 使用](cli-usage.md)。

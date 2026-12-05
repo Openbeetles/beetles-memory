@@ -70,22 +70,6 @@ fn snapshot_import_keeps_state_consistent_across_backends() {
     ));
     let _ = std::fs::remove_dir_all(&root);
 
-    let file = support::open_store(
-        StoreBackendConfig::file(root.join("file"), support::native_persistent_profile()).unwrap(),
-    )
-    .unwrap();
-    file.state_fs().write("stale-target-key", b"stale").unwrap();
-    let import_report = file.import_store_snapshot_with_report(&snapshot).unwrap();
-    assert_eq!(import_report.state_fingerprint, expected_state);
-    assert_eq!(import_report.event_fingerprint, expected_events);
-    assert_eq!(import_report.blobs_deleted, 1);
-    assert_eq!(import_report.events_imported, snapshot.events.len());
-    assert_eq!(import_report.events_skipped, 0);
-    let file_snapshot = file.export_store_snapshot().unwrap();
-    assert_eq!(file_snapshot.state_fingerprint(), expected_state);
-    assert_eq!(file_snapshot.event_fingerprint(), expected_events);
-    assert_eq!(file.state_fs().read("stale-target-key").unwrap(), None);
-
     let embedded =
         support::open_store(StoreBackendConfig::embedded(ProfileId::EspStandaloneMemory).unwrap())
             .unwrap();
@@ -108,12 +92,20 @@ fn snapshot_import_keeps_state_consistent_across_backends() {
             .unwrap(),
         )
         .unwrap();
-        let sqlite_import_report = sqlite.import_store_snapshot_with_report(&snapshot).unwrap();
-        assert_eq!(sqlite_import_report.state_fingerprint, expected_state);
-        assert_eq!(sqlite_import_report.event_fingerprint, expected_events);
+        sqlite
+            .state_fs()
+            .write("stale-target-key", b"stale")
+            .unwrap();
+        let import_report = sqlite.import_store_snapshot_with_report(&snapshot).unwrap();
+        assert_eq!(import_report.state_fingerprint, expected_state);
+        assert_eq!(import_report.event_fingerprint, expected_events);
+        assert_eq!(import_report.blobs_deleted, 1);
+        assert_eq!(import_report.events_imported, snapshot.events.len());
+        assert_eq!(import_report.events_skipped, 0);
         let sqlite_snapshot = sqlite.export_store_snapshot().unwrap();
         assert_eq!(sqlite_snapshot.state_fingerprint(), expected_state);
         assert_eq!(sqlite_snapshot.event_fingerprint(), expected_events);
+        assert_eq!(sqlite.state_fs().read("stale-target-key").unwrap(), None);
     }
 }
 

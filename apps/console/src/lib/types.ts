@@ -14,7 +14,8 @@ export type StatusKind =
   | "superseded"
   | "retired";
 export type Lang = "zh-CN" | "en";
-export type Theme = "light" | "dark";
+export const SKIN_IDS = ["liquid", "teenage", "cyber", "archive"] as const;
+export type Theme = (typeof SKIN_IDS)[number];
 export type TransportId = "http" | "wss" | "mcp" | "a2a" | "llm-gateway";
 export type DeviceConfirmAction = "rotate_key" | "disable";
 export type SkillModal = "edit" | "retire" | null;

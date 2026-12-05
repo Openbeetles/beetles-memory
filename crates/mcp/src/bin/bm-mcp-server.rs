@@ -50,10 +50,9 @@ fn print_usage() {
         "{}",
         json!({
             "binary": "bm-mcp-server",
-            "usage": "bm-mcp-server stdio|http [--addr 127.0.0.1:8788] [--store-file PATH|--store-sqlite PATH|--store-memory] [--profile PROFILE] [--agent AGENT] [--channel CHANNEL] [--chat-id CHAT] [--connection-read-deadline-ms N --write-timeout-ms N] [--workers N] [--max-in-flight N]",
+            "usage": "bm-mcp-server stdio|http [--addr 127.0.0.1:8788] [--store-sqlite PATH|--store-memory] [--profile PROFILE] [--agent AGENT] [--channel CHANNEL] [--chat-id CHAT] [--connection-read-deadline-ms N --write-timeout-ms N] [--workers N] [--max-in-flight N]",
             "modes": ["stdio", "http"],
             "env": {
-                "store_file": "BM_MEMORY_STORE_FILE",
                 "store_sqlite": "BM_MEMORY_STORE_SQLITE",
                 "store_memory": "BM_MEMORY_STORE_MEMORY",
                 "profile": "BM_MEMORY_PROFILE",
@@ -75,12 +74,16 @@ fn print_usage() {
 }
 
 #[derive(Clone, Debug)]
+enum McpStore {
+    InMemory,
+    Sqlite(PathBuf),
+}
+
+#[derive(Clone, Debug)]
 struct McpServerOptions {
     addr: String,
     profile: bm_sdk::ProfileId,
-    store_backend: bm_sdk::StoreBackendKind,
-    store_path: Option<PathBuf>,
-    store_explicit: bool,
+    store: Option<McpStore>,
     fsync: bool,
     agent_id: String,
     owner_id: String,
@@ -111,30 +114,16 @@ impl McpServerOptions {
                         .ok_or_else(|| "--profile requires a value".to_string())?;
                     options.profile = parse_profile(&raw)?;
                 }
-                "--store-file" => {
-                    options.store_backend = bm_sdk::StoreBackendKind::File;
-                    options.store_path = Some(memory_store_path_from_arg(
-                        "--store-file",
-                        args.next()
-                            .ok_or_else(|| "--store-file requires a value".to_string())?,
-                    )?);
-                    options.store_explicit = true;
-                    options.fsync = true;
-                }
                 "--store-sqlite" => {
-                    options.store_backend = bm_sdk::StoreBackendKind::Sqlite;
-                    options.store_path = Some(memory_store_path_from_arg(
+                    options.store = Some(McpStore::Sqlite(memory_store_path_from_arg(
                         "--store-sqlite",
                         args.next()
                             .ok_or_else(|| "--store-sqlite requires a value".to_string())?,
-                    )?);
-                    options.store_explicit = true;
+                    )?));
                     options.fsync = true;
                 }
                 "--store-memory" => {
-                    options.store_backend = bm_sdk::StoreBackendKind::InMemory;
-                    options.store_path = None;
-                    options.store_explicit = true;
+                    options.store = Some(McpStore::InMemory);
                     options.fsync = false;
                 }
                 "--no-fsync" => {
@@ -197,24 +186,19 @@ impl McpServerOptions {
     }
 
     fn from_env() -> Result<Self, String> {
-        let mut store_backend = bm_sdk::StoreBackendKind::InMemory;
-        let mut store_path = None;
-        let mut store_explicit = false;
-        let mut fsync = true;
-        if env_truthy("BM_MEMORY_STORE_MEMORY") {
-            store_backend = bm_sdk::StoreBackendKind::InMemory;
-            store_path = None;
-            store_explicit = true;
-            fsync = false;
-        } else if let Ok(path) = std::env::var("BM_MEMORY_STORE_SQLITE") {
-            store_backend = bm_sdk::StoreBackendKind::Sqlite;
-            store_path = Some(memory_store_path_from_arg("BM_MEMORY_STORE_SQLITE", path)?);
-            store_explicit = true;
-        } else if let Ok(path) = std::env::var("BM_MEMORY_STORE_FILE") {
-            store_backend = bm_sdk::StoreBackendKind::File;
-            store_path = Some(memory_store_path_from_arg("BM_MEMORY_STORE_FILE", path)?);
-            store_explicit = true;
-        }
+        let (store, fsync) = if env_truthy("BM_MEMORY_STORE_MEMORY") {
+            (Some(McpStore::InMemory), false)
+        } else if let Some(path) = std::env::var_os("BM_MEMORY_STORE_SQLITE") {
+            (
+                Some(McpStore::Sqlite(memory_store_path_from_arg(
+                    "BM_MEMORY_STORE_SQLITE",
+                    path,
+                )?)),
+                true,
+            )
+        } else {
+            (None, true)
+        };
         let profile = match std::env::var("BM_MEMORY_PROFILE") {
             Ok(raw) => parse_profile(&raw)?,
             Err(_) => bm_sdk::ProfileId::ServerLinuxMemoryGateway,
@@ -224,9 +208,7 @@ impl McpServerOptions {
             addr: std::env::var("BM_MCP_HTTP_ADDR")
                 .unwrap_or_else(|_| "127.0.0.1:8788".to_string()),
             profile,
-            store_backend,
-            store_path,
-            store_explicit,
+            store,
             fsync,
             agent_id: std::env::var("BM_MEMORY_AGENT_ID")
                 .unwrap_or_else(|_| "agent-main".to_string()),
@@ -243,15 +225,12 @@ impl McpServerOptions {
         })
     }
 
+    fn selected_store(&self) -> Result<&McpStore, String> {
+        self.store.as_ref().ok_or_else(|| "memory store backend must be explicit: use --store-memory or an absolute --store-sqlite path".to_string())
+    }
+
     fn validate(&self, http_mode: bool) -> Result<(), String> {
-        if !self.store_explicit {
-            return Err("memory store backend must be explicit: use --store-memory or an absolute --store-file/--store-sqlite path".to_string());
-        }
-        if !matches!(self.store_backend, bm_sdk::StoreBackendKind::InMemory)
-            && self.store_path.is_none()
-        {
-            return Err("file/sqlite stores require a store path".to_string());
-        }
+        self.selected_store()?;
         for (field, value) in [
             ("owner", &self.owner_id),
             ("agent", &self.agent_id),
@@ -343,6 +322,11 @@ fn mcp_auth_from_env() -> Result<(bm_entry::EntryAuthConfig, String, String), St
             "long_term_policy_detail" => Ok(EntryOperationCapability::LongTermPolicyDetail),
             "long_term_policy" => Ok(EntryOperationCapability::LongTermPolicy),
             "transcript_attr_write" => Ok(EntryOperationCapability::TranscriptAttrWrite),
+            "list_conversations" => Ok(EntryOperationCapability::ListConversations),
+            "query_transcript_timeline" => Ok(EntryOperationCapability::QueryTranscriptTimeline),
+            "search_transcripts" => Ok(EntryOperationCapability::SearchTranscripts),
+            "compact_conversation" => Ok(EntryOperationCapability::CompactConversation),
+
             "capabilities" => Ok(EntryOperationCapability::Capabilities),
             "subscribe" => Ok(EntryOperationCapability::Subscribe),
             "close" => Ok(EntryOperationCapability::Close),
@@ -366,8 +350,8 @@ fn required_auth_env(name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{name} is required when BM_MCP_BEARER_TOKEN is set"))
 }
 
-fn memory_store_path_from_arg(label: &str, raw: String) -> Result<PathBuf, String> {
-    let path = PathBuf::from(raw);
+fn memory_store_path_from_arg(label: &str, raw: impl Into<PathBuf>) -> Result<PathBuf, String> {
+    let path = raw.into();
     if path.is_absolute() {
         Ok(path)
     } else {
@@ -434,7 +418,10 @@ fn run_http(options: McpServerOptions) -> Result<(), String> {
             "mode": "http",
             "addr": options.addr,
             "path": "/mcp",
-            "store": store_label(options.store_backend, options.store_path.as_deref()),
+            "store": match options.selected_store()? {
+                McpStore::InMemory => "memory".to_string(),
+                McpStore::Sqlite(path) => format!("sqlite:{}", path.display()),
+            },
             "owner": options.owner_id,
             "agent": options.agent_id,
             "channel": options.channel,
@@ -530,11 +517,10 @@ fn runtime(options: &McpServerOptions, http_mode: bool) -> Result<bm_entry::Entr
             channel: options.channel.clone(),
             chat_id: options.chat_id.clone(),
         },
-        store: StoreBackendConfig::for_backend(
-            options.store_backend,
-            options.store_path.clone(),
-            options.profile,
-        )
+        store: match options.selected_store()? {
+            McpStore::InMemory => StoreBackendConfig::in_memory(options.profile),
+            McpStore::Sqlite(path) => StoreBackendConfig::sqlite(path, options.profile),
+        }
         .map_err(|error| error.to_string())?
         .with_fsync(options.fsync),
         transports: mcp_transport_config(),
@@ -560,24 +546,6 @@ const fn mcp_transport_config() -> bm_entry::EntryTransportConfig {
         mcp_server: true,
         a2a_bridge: false,
         llm_gateway_server: false,
-    }
-}
-
-#[cfg(feature = "server-stdio")]
-fn store_label(backend: bm_sdk::StoreBackendKind, path: Option<&std::path::Path>) -> String {
-    match backend {
-        bm_sdk::StoreBackendKind::InMemory => "memory".to_string(),
-        bm_sdk::StoreBackendKind::Embedded => "embedded".to_string(),
-        bm_sdk::StoreBackendKind::File => format!(
-            "file:{}",
-            path.map(|path| path.display().to_string())
-                .unwrap_or_else(|| "<missing>".to_string())
-        ),
-        bm_sdk::StoreBackendKind::Sqlite => format!(
-            "sqlite:{}",
-            path.map(|path| path.display().to_string())
-                .unwrap_or_else(|| "<missing>".to_string())
-        ),
     }
 }
 
@@ -612,11 +580,9 @@ mod tests {
 
     fn clear_store_env() -> Vec<EnvRestore> {
         let guards = vec![
-            EnvRestore::new("BM_MEMORY_STORE_FILE"),
             EnvRestore::new("BM_MEMORY_STORE_SQLITE"),
             EnvRestore::new("BM_MEMORY_STORE_MEMORY"),
         ];
-        std::env::remove_var("BM_MEMORY_STORE_FILE");
         std::env::remove_var("BM_MEMORY_STORE_SQLITE");
         std::env::remove_var("BM_MEMORY_STORE_MEMORY");
         guards
@@ -646,8 +612,8 @@ mod tests {
             vec!["--store-file".to_string(), "target/mcp-store".to_string()].into_iter(),
             false,
         )
-        .expect_err("relative file store path must fail");
-        assert!(error.contains("absolute"), "{error}");
+        .expect_err("retired store flag must fail");
+        assert!(error.contains("unsupported"), "{error}");
 
         let error = McpServerOptions::parse(
             vec![
@@ -668,8 +634,7 @@ mod tests {
         let options =
             McpServerOptions::parse(vec!["--store-memory".to_string()].into_iter(), false)
                 .expect("explicit memory store should be accepted");
-        assert_eq!(options.store_backend, bm_sdk::StoreBackendKind::InMemory);
-        assert_eq!(options.store_path, None);
+        assert!(matches!(options.store, Some(McpStore::InMemory)));
     }
 
     #[test]

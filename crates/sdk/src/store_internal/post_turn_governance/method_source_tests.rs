@@ -81,8 +81,11 @@ enum SourceContract {
     LockedCommit,
     WireAllowed,
     WireWithdrawn,
+    #[cfg(feature = "sqlite-store")]
     OpenCommitmentCorrupt,
+    #[cfg(feature = "sqlite-store")]
     OpenWithdrawnCommitmentCorrupt,
+    #[cfg(feature = "sqlite-store")]
     OpenWithdrawnBindingCommitmentCorrupt,
 }
 
@@ -370,6 +373,7 @@ fn revoked_source_admission(config: StoreBackendConfig, reopen: bool, contract: 
         .is_ok(),
         "nonempty source must have a positive Store admission control"
     );
+    #[cfg(feature = "sqlite-store")]
     if matches!(
         contract,
         SourceContract::OpenCommitmentCorrupt
@@ -403,6 +407,8 @@ fn revoked_source_admission(config: StoreBackendConfig, reopen: bool, contract: 
             MemoryStoreHandle::open_for_nonproduction_harness(config.clone())
                 .expect("positive Store-open control with lawful producing source"),
         );
+        let valid = MemoryStoreHandle::verify_sqlite(&config).unwrap();
+        assert!(valid.is_valid(), "lawful producing source: {valid:?}");
         if matches!(
             contract,
             SourceContract::OpenWithdrawnBindingCommitmentCorrupt
@@ -506,16 +512,21 @@ fn revoked_source_admission(config: StoreBackendConfig, reopen: bool, contract: 
         drop(governor);
         drop(runtime);
         drop(store);
-        let reopened = MemoryStoreHandle::open_for_nonproduction_harness(config);
-        let Err(error) = reopened else {
-            panic!("Store open must reject changed producing commitments even after raw provenance was erased")
-        };
+        let database = config.data_path.as_ref().unwrap();
+        let before = std::fs::read(database).unwrap();
+        let reopened = MemoryStoreHandle::open_for_nonproduction_harness(config.clone()).unwrap();
+        assert!(reopened.open_report().open_event_id.is_none());
+        drop(reopened);
+        let verified = MemoryStoreHandle::verify_sqlite(&config).unwrap();
         assert!(
-            error
-                .to_string()
-                .contains("semantic_method_source_repair_required"),
-            "wrong Store-open rejection boundary: {error}"
+            verified.logical_complete
+                && verified.findings.iter().any(|finding| finding.stage
+                    == "semantic_method_source_repair_required"
+                    && !finding.derived_index),
+            "maintenance must identify the changed immutable producing commitment: {verified:?}"
         );
+        assert!(!MemoryStoreHandle::repair_sqlite(&config).unwrap().repaired);
+        assert_eq!(std::fs::read(database).unwrap(), before);
         return;
     }
     runtime
@@ -572,18 +583,6 @@ fn store_semantic_application_rejects_revoked_governed_source_after_reconciliati
         false,
         SourceContract::AfterReconcile,
     );
-}
-
-#[test]
-fn file_semantic_application_rejects_revoked_governed_source_after_reopen() {
-    let path =
-        std::env::temp_dir().join(format!("beetle-method-source-file-{}", std::process::id()));
-    revoked_source_admission(
-        StoreBackendConfig::file(&path, ProfileId::native_dev_full().unwrap()).unwrap(),
-        true,
-        SourceContract::AfterReconcile,
-    );
-    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[cfg(feature = "sqlite-store")]
@@ -939,11 +938,13 @@ fn method_source_withdrawal_stops_http_before_first_byte() {
 }
 
 #[test]
-fn file_semantic_source_commitment_mismatch_fails_at_store_open() {
+#[cfg(feature = "sqlite-store")]
+fn sqlite_verify_rejects_semantic_source_commitment_mismatch() {
     let path =
         std::env::temp_dir().join(format!("beetle-method-source-open-{}", std::process::id()));
     revoked_source_admission(
-        StoreBackendConfig::file(&path, ProfileId::native_dev_full().unwrap()).unwrap(),
+        StoreBackendConfig::sqlite(path.join("store.db"), ProfileId::native_dev_full().unwrap())
+            .unwrap(),
         true,
         SourceContract::OpenCommitmentCorrupt,
     );
@@ -951,13 +952,15 @@ fn file_semantic_source_commitment_mismatch_fails_at_store_open() {
 }
 
 #[test]
-fn file_withdrawn_transcript_still_rejects_broken_semantic_commitment_at_open() {
+#[cfg(feature = "sqlite-store")]
+fn sqlite_verify_rejects_broken_semantic_commitment_after_transcript_withdrawal() {
     let path = std::env::temp_dir().join(format!(
         "beetle-method-withdrawn-open-{}",
         std::process::id()
     ));
     revoked_source_admission(
-        StoreBackendConfig::file(&path, ProfileId::native_dev_full().unwrap()).unwrap(),
+        StoreBackendConfig::sqlite(path.join("store.db"), ProfileId::native_dev_full().unwrap())
+            .unwrap(),
         true,
         SourceContract::OpenWithdrawnCommitmentCorrupt,
     );
@@ -965,13 +968,15 @@ fn file_withdrawn_transcript_still_rejects_broken_semantic_commitment_at_open() 
 }
 
 #[test]
-fn file_withdrawn_transcript_still_rejects_changed_binding_snapshot_at_open() {
+#[cfg(feature = "sqlite-store")]
+fn sqlite_verify_rejects_changed_binding_snapshot_after_transcript_withdrawal() {
     let path = std::env::temp_dir().join(format!(
         "beetle-method-withdrawn-binding-open-{}",
         std::process::id()
     ));
     revoked_source_admission(
-        StoreBackendConfig::file(&path, ProfileId::native_dev_full().unwrap()).unwrap(),
+        StoreBackendConfig::sqlite(path.join("store.db"), ProfileId::native_dev_full().unwrap())
+            .unwrap(),
         true,
         SourceContract::OpenWithdrawnBindingCommitmentCorrupt,
     );

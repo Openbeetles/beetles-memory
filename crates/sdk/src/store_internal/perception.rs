@@ -1127,8 +1127,9 @@ pub(crate) fn perception_source_fence_key(
     Ok(format!("source-fence:sha256:{:x}", Sha256::digest(bytes)))
 }
 
+const MEDIA_KEY_PREFIX: &str = "media:";
 pub(crate) fn perception_media_storage_key(episode_key: &str) -> String {
-    format!("media:{episode_key}")
+    format!("{MEDIA_KEY_PREFIX}{episode_key}")
 }
 
 fn policy_snapshot_from_precondition(
@@ -1802,12 +1803,18 @@ use self::replay_validation::validate_replay_owner_in_store;
 use self::replay_validation::validate_replayed_source_in_state;
 #[allow(unused_imports)]
 use self::replay_validation::validate_transcript_external_visual_inventory;
+mod episode_graph;
 mod episode_store_ops;
+pub(crate) use episode_graph::EpisodeDependents;
 mod retention_and_fence;
 #[allow(unused_imports)]
 pub(crate) use self::episode_store_ops::validate_perception_store_image;
 #[allow(unused_imports)]
 pub(crate) use self::episode_store_ops::validate_perception_transaction_post_image;
+#[cfg(feature = "sqlite-store")]
+pub(crate) use self::episode_store_ops::{
+    validate_perception_graph_at, verify_media_content, verify_media_owner,
+};
 
 mod visual_media_owners;
 #[allow(unused_imports)]

@@ -7,7 +7,12 @@ pub(super) fn sqlite_engine(
     _capacity: StoreCapacityBudget,
     _admission_authority: StoreAdmissionAuthority,
     _open_preflight: &StoreOpenPreflight,
-) -> Result<(Arc<dyn StoreEngine>, StoreSchemaManifest)> {
+) -> Result<(
+    Arc<dyn StoreEngine>,
+    StoreSchemaManifest,
+    super::super::error::SqliteOpenObservation,
+    StoreOpenClosureCertificate,
+)> {
     Err(Error::config(
         "store_platform_open",
         "sqlite store backend requires sqlite-store feature",
@@ -188,7 +193,13 @@ pub(super) fn validate_post_turn_governance_transaction_closure(
                     .chain(index.recent_terminal_jobs.iter())
                     .filter(|reference| reference.job_id == job.job_id)
                     .collect::<Vec<_>>();
-                if refs.len() != 1 || refs[0] != &expected {
+                if refs.as_slice() != [&expected]
+                    && !(refs.is_empty()
+                        && super::super::post_turn_governance::outside_recent_terminal_window(
+                            &expected,
+                            index.recent_terminal_jobs.iter(),
+                        ))
+                {
                     return Err(Error::config(
                         stage,
                         "mutated governance job differs from its exact index post-image",
@@ -281,6 +292,31 @@ pub(super) fn validate_post_turn_governance_transaction_closure(
                         POST_TURN_GOVERNANCE_JOB_NAMESPACE.to_string(),
                         job_id.to_string(),
                     );
+                    let rotated = if changed_keys.contains(&job_address) {
+                        let terminal = after
+                            .get(&job_address)
+                            .map(|value| {
+                                serde_json::from_value::<PostTurnGovernanceJob>(value.clone())
+                            })
+                            .transpose()
+                            .map_err(|error| Error::config(stage, error.to_string()))?;
+                        terminal.is_some_and(|job| {
+                            super::super::post_turn_governance::outside_recent_terminal_window(
+                                &PostTurnGovernanceJobRefV2::from_job(&job),
+                                after_refs.values(),
+                            )
+                        })
+                    } else {
+                        before_refs.get(job_id).is_some_and(|reference| {
+                            super::super::post_turn_governance::outside_recent_terminal_window(
+                                reference,
+                                after_refs.values(),
+                            )
+                        })
+                    };
+                    if rotated {
+                        continue;
+                    }
                     if !changed_keys.contains(&job_address)
                         || !before.contains_key(&job_address)
                         || after.contains_key(&job_address)
@@ -596,181 +632,11 @@ pub(super) fn validate_touched_binding_authority(
 pub(super) fn validate_post_turn_governance_snapshot_closure(
     json: &BTreeMap<(String, String), serde_json::Value>,
 ) -> Result<()> {
-    let mut jobs = BTreeMap::<String, PostTurnGovernanceJob>::new();
-    let mut indexes = BTreeMap::<String, PostTurnGovernanceScopeIndexV4>::new();
-    let mut snapshots = BTreeMap::<(String, u64), PostTurnGovernanceBindingSnapshotV1>::new();
-    let mut binding_indexes = BTreeMap::<String, PostTurnGovernanceBindingRevisionIndexV1>::new();
     for ((namespace, key), value) in json {
-        match namespace.as_str() {
-            POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_NAMESPACE => {
-                let snapshot = bm_core::compact_runtime::json::from_value::<
-                    PostTurnGovernanceBindingSnapshotV1,
-                >(value.clone())
-                .map_err(|error| {
-                    Error::config("post_turn_governance_closure", error.to_string())
-                })?;
-                snapshot.validate()?;
-                if snapshot.storage_key() != *key
-                    || snapshots
-                        .insert(
-                            (snapshot.binding_id.clone(), snapshot.binding_revision),
-                            snapshot,
-                        )
-                        .is_some()
-                {
-                    return Err(Error::config(
-                        "post_turn_governance_closure",
-                        "binding snapshot key is non-canonical or duplicated",
-                    ));
-                }
-            }
-            POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_NAMESPACE => {
-                let index = bm_core::compact_runtime::json::from_value::<
-                    PostTurnGovernanceBindingRevisionIndexV1,
-                >(value.clone())
-                .map_err(|error| {
-                    Error::config("post_turn_governance_closure", error.to_string())
-                })?;
-                index.validate()?;
-                if index.binding_id != *key || binding_indexes.insert(key.clone(), index).is_some()
-                {
-                    return Err(Error::config(
-                        "post_turn_governance_closure",
-                        "binding revision index key is non-canonical or duplicated",
-                    ));
-                }
-            }
-            POST_TURN_GOVERNANCE_JOB_NAMESPACE => {
-                let job = bm_core::compact_runtime::json::from_value::<PostTurnGovernanceJob>(
-                    value.clone(),
-                )
-                .map_err(|error| {
-                    Error::config("post_turn_governance_closure", error.to_string())
-                })?;
-                job.validate()?;
-                if job.job_id != *key || jobs.insert(key.clone(), job).is_some() {
-                    return Err(Error::config(
-                        "post_turn_governance_closure",
-                        "governance job key is non-canonical or duplicated",
-                    ));
-                }
-            }
-            POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE => {
-                let index = bm_core::compact_runtime::json::from_value::<
-                    PostTurnGovernanceScopeIndexV4,
-                >(value.clone())
-                .map_err(|error| {
-                    Error::config("post_turn_governance_closure", error.to_string())
-                })?;
-                index.validate()?;
-                if index.scope_index_key != *key || indexes.insert(key.clone(), index).is_some() {
-                    return Err(Error::config(
-                        "post_turn_governance_closure",
-                        "governance scope index key is non-canonical or duplicated",
-                    ));
-                }
-            }
-            _ => {}
-        }
-    }
-    for job in jobs.values() {
-        let index = indexes.get(&job.scope_index_key).ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_closure",
-                "governance job is missing its authoritative scope index",
-            )
-        })?;
-        let expected = PostTurnGovernanceJobRefV2::from_job(job);
-        let references = index
-            .active_jobs
-            .iter()
-            .chain(index.recent_terminal_jobs.iter())
-            .filter(|reference| reference.job_id == job.job_id)
-            .collect::<Vec<_>>();
-        if references.len() != 1 || references[0] != &expected {
-            return Err(Error::config(
-                "post_turn_governance_closure",
-                "governance job and scope index reference differ",
-            ));
-        }
-        if let PostTurnGovernanceExecutionBindingV1::Bound {
-            binding_id,
-            binding_revision,
-        } = &job.execution_binding
-        {
-            let snapshot = snapshots
-                .get(&(binding_id.clone(), *binding_revision))
-                .ok_or_else(|| {
-                    Error::config(
-                        "post_turn_governance_closure",
-                        "bound governance job is missing its immutable binding snapshot",
-                    )
-                })?;
-            let binding_index = binding_indexes.get(binding_id).ok_or_else(|| {
-                Error::config(
-                    "post_turn_governance_closure",
-                    "bound governance job is missing its binding revision index",
-                )
+        if super::governance_snapshot::owns(namespace) {
+            super::governance_snapshot::verify(namespace, key, value.clone(), |ns, k| {
+                Ok(json.get(&(ns.to_owned(), k.to_owned())).cloned())
             })?;
-            if !binding_index.revisions.iter().any(|revision| {
-                revision.binding_revision == *binding_revision
-                    && revision.canonical_digest == snapshot.canonical_digest
-                    && revision.referenced
-            }) {
-                return Err(Error::config(
-                    "post_turn_governance_closure",
-                    "bound governance job differs from binding revision authority",
-                ));
-            }
-        }
-    }
-    for index in indexes.values() {
-        for reference in index
-            .active_jobs
-            .iter()
-            .chain(index.recent_terminal_jobs.iter())
-        {
-            let Some(job) = jobs.get(&reference.job_id) else {
-                return Err(Error::config(
-                    "post_turn_governance_closure",
-                    "governance scope index references a missing job",
-                ));
-            };
-            if job.scope_index_key != index.scope_index_key
-                || reference != &PostTurnGovernanceJobRefV2::from_job(job)
-            {
-                return Err(Error::config(
-                    "post_turn_governance_closure",
-                    "governance scope index references a divergent job authority",
-                ));
-            }
-        }
-    }
-    for ((binding_id, binding_revision), snapshot) in &snapshots {
-        let index = binding_indexes.get(binding_id).ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_closure",
-                "binding snapshot is missing its revision index",
-            )
-        })?;
-        if !index.revisions.iter().any(|revision| {
-            revision.binding_revision == *binding_revision
-                && revision.canonical_digest == snapshot.canonical_digest
-        }) {
-            return Err(Error::config(
-                "post_turn_governance_closure",
-                "binding snapshot differs from its revision index",
-            ));
-        }
-    }
-    for index in binding_indexes.values() {
-        for revision in &index.revisions {
-            if !snapshots.contains_key(&(index.binding_id.clone(), revision.binding_revision)) {
-                return Err(Error::config(
-                    "post_turn_governance_closure",
-                    "binding revision index references a missing snapshot",
-                ));
-            }
         }
     }
     Ok(())
@@ -787,98 +653,11 @@ pub(super) fn validate_raw_deleted_snapshot_closure(
     record: &TranscriptTurnRecord,
     attr_owners: &HashSet<(String, String)>,
 ) -> Result<()> {
-    if record.lifecycle_state != TranscriptLifecycleState::RawDeleted {
-        return Ok(());
-    }
-    let message_ids = record
-        .input_messages
-        .iter()
-        .chain(record.assistant_messages.iter().map(|item| &item.message))
-        .map(|message| message.message_id.as_str())
-        .collect::<HashSet<_>>();
-    if let Some(value) = json.get(&("session".to_string(), record.session_chat_id.clone())) {
-        let session =
-            bm_core::compact_runtime::json::from_value::<Vec<SessionMessage>>(value.clone())
-                .map_err(|error| {
-                    Error::config(
-                        "conversation_transcript_raw_deleted_closure",
-                        error.to_string(),
-                    )
-                })?;
-        if session.iter().any(|message| {
-            message_ids.contains(message.message_id.as_str()) && !message.content.is_empty()
-        }) {
-            return Err(Error::config(
-                "conversation_transcript_raw_deleted_closure",
-                "raw-deleted transcript still has session text",
-            ));
-        }
-    }
-    let aux_key = ConversationTranscriptAuxManifest::build(
-        1,
-        &record.key.memory_space_id,
-        &record.subject,
-        &record.key.channel_id,
-        &record.key.conversation_id,
-        &record.turn_id,
-        std::iter::empty(),
-    )?
-    .physical_key;
-    if let Some(value) = json.get(&(
-        ConversationTranscriptAuxManifest::NAMESPACE.to_string(),
-        aux_key,
-    )) {
-        let aux = bm_core::compact_runtime::json::from_value::<ConversationTranscriptAuxManifest>(
-            value.clone(),
-        )
-        .map_err(|error| {
-            Error::config(
-                "conversation_transcript_raw_deleted_closure",
-                error.to_string(),
-            )
-        })?;
-        if aux
-            .entries
-            .iter()
-            .any(|entry| entry.namespace == "conversation_transcript_attr")
-        {
-            return Err(Error::config(
-                "conversation_transcript_raw_deleted_closure",
-                "raw-deleted transcript still indexes attrs",
-            ));
-        }
-    }
-    let attr_prefix = transcript_attr_storage_key_prefix(&record.key, &record.subject);
-    if attr_owners.contains(&(attr_prefix, record.turn_id.clone())) {
-        return Err(Error::config(
-            "conversation_transcript_raw_deleted_closure",
-            "raw-deleted transcript still owns attr text",
-        ));
-    }
-    let swc_key = bm_core::memory::subject_working_continuity_key(
-        &record.key.memory_space_id,
-        &record.subject,
-    );
-    if let Some(swc_val) = json.get(&(
-        bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE.to_string(),
-        swc_key,
-    )) {
-        let swc = bm_core::compact_runtime::json::from_value::<
-            bm_core::memory::SubjectWorkingContinuityV1,
-        >(swc_val.clone())
-        .map_err(|e| Error::config("conversation_transcript_raw_deleted_closure", e.to_string()))?;
-        if swc.pulses.iter().any(|p| {
-            p.source_channel_id == record.key.channel_id
-                && p.source_conversation_id == record.key.conversation_id
-                && p.source_turn_id == record.turn_id
-        }) {
-            return Err(Error::config(
-                "conversation_transcript_raw_deleted_closure",
-                "raw-deleted transcript still has subject working continuity pulse",
-            ));
-        }
-    }
-    Ok(())
+    super::transcript_page::verify_raw_deleted(
+        record,
+        |prefix, turn| Ok(attr_owners.contains(&(prefix.to_owned(), turn.to_owned()))),
+        |ns, key| Ok(json.get(&(ns.to_owned(), key.to_owned())).cloned()),
+    )
 }
 
 pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
@@ -914,6 +693,11 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
     }
     let mut attr_owners = HashSet::new();
     for ((namespace, key), value) in json {
+        if namespace == "conversation_transcript_derived_ref" {
+            super::transcript_page::verify_derived_membership(key, value, |ns, addr| {
+                Ok(json.get(&(ns.to_owned(), addr.to_owned())).cloned())
+            })?;
+        }
         if namespace != "conversation_transcript_attr" {
             continue;
         }
@@ -940,60 +724,21 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
             ));
         }
         let subject = owners[0];
-        let aux_key = ConversationTranscriptAuxManifest::build(
-            1,
-            &target.0.memory_space_id,
+        super::transcript_page::verify_attr_membership(
+            &attr,
             subject,
-            &target.0.channel_id,
-            &target.0.conversation_id,
-            target.1,
-            std::iter::empty(),
-        )?
-        .physical_key;
-        let aux = json
-            .get(&(
-                ConversationTranscriptAuxManifest::NAMESPACE.to_string(),
-                aux_key,
-            ))
-            .ok_or_else(|| {
-                Error::config(
-                    stage,
-                    "transcript attr storage key or aux membership is invalid",
-                )
-            })?;
-        let aux = bm_core::compact_runtime::json::from_value::<ConversationTranscriptAuxManifest>(
-            aux.clone(),
-        )
-        .map_err(|error| Error::config(stage, error.to_string()))?;
-        let digest = RecallIndexAddress::json(
-            "conversation_transcript_attr",
             key,
-            1,
-            attr.updated_at,
             value,
-        )?
-        .content_sha256;
-        let bindings = aux
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry.kind == RecallIndexAddressKind::Json
-                    && entry.namespace == "conversation_transcript_attr"
-                    && entry.key == *key
-            })
-            .collect::<Vec<_>>();
-        if bindings.len() != 1 || bindings[0].content_sha256 != digest {
-            return Err(Error::config(
-                stage,
-                "transcript attr storage key or aux membership is invalid",
-            ));
-        }
+            |ns, address| Ok(json.get(&(ns.to_owned(), address.to_owned())).cloned()),
+        )?;
         attr_owners.insert((
             transcript_attr_storage_key_prefix(target.0, subject),
             target.1.clone(),
         ));
     }
     let mut expected_query_message_keys = HashSet::new();
+    let mut canonical_catalogs =
+        BTreeMap::<String, crate::store_internal::transcript_query::CatalogAccumulator>::new();
     for ((namespace, _), value) in json {
         if namespace == TRANSCRIPT_QUERY_KEYRING_NAMESPACE {
             let keyring = bm_core::compact_runtime::json::from_value::<TranscriptQueryKeyringV1>(
@@ -1021,79 +766,70 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
                 .map_err(|error| Error::config(stage, error.to_string()))?;
         record.validate_canonical_intake()?;
         validate_raw_deleted_snapshot_closure(json, &record, &attr_owners)?;
-        expected_query_message_keys.extend(
-            message_locators(&record)
-                .into_iter()
-                .map(|(locator, _, _)| search_message_manifest_key(&locator)),
-        );
+        canonical_catalogs
+            .entry(catalog_head_key(&record.key, &record.subject))
+            .or_default()
+            .observe(&record);
+        for row in crate::store_internal::message_index::MessageIndexRow::for_turn(&record)? {
+            let key = row.key();
+            if json.get(&(
+                crate::store_internal::message_index::NAMESPACE.to_owned(),
+                key.clone(),
+            )) != Some(
+                &serde_json::to_value(&row).map_err(|e| Error::config(stage, e.to_string()))?,
+            ) {
+                return Err(Error::config(
+                    stage,
+                    "message index row differs from its canonical turn",
+                ));
+            }
+            expected_query_message_keys.insert(key);
+        }
     }
     let mut catalog_heads =
         BTreeMap::<(String, String, String, String), ConversationCatalogHead>::new();
-    for ((namespace, _), value) in json {
-        if namespace == TRANSCRIPT_CATALOG_PAGE_NAMESPACE {
-            let page = bm_core::compact_runtime::json::from_value::<TranscriptCatalogPageV1>(
-                value.clone(),
-            )
+    let mut counts = BTreeMap::<String, (u64, u64, u64, u64, u64)>::new();
+    for ((namespace, key), value) in json {
+        if namespace != TRANSCRIPT_CATALOG_HEAD_NAMESPACE {
+            continue;
+        }
+        let head: ConversationCatalogHead = serde_json::from_value(value.clone())
             .map_err(|error| Error::config(stage, error.to_string()))?;
-            page.validate()?;
-            for head in page.heads {
-                catalog_heads.insert(
-                    (
-                        head.key.memory_space_id.clone(),
-                        head.mounted_subject_id.clone(),
-                        head.key.channel_id.clone(),
-                        head.key.conversation_id.clone(),
-                    ),
-                    head,
-                );
-            }
+        head.validate()?;
+        if catalog_head_key(&head.key, &head.mounted_subject_id) != *key {
+            return Err(Error::config(
+                stage,
+                "catalog head has a non-canonical address",
+            ));
         }
+        let (active, visible) = super::catalog::participation(&head, TranscriptReplayView::HostUi);
+        let (owner_active, owner_any) =
+            super::catalog::participation(&head, TranscriptReplayView::RawOwnerOnly);
+        for channel in [None, Some(head.key.channel_id.as_str())] {
+            let count = counts
+                .entry(catalog_state_key(
+                    &head.key.memory_space_id,
+                    &head.mounted_subject_id,
+                    channel,
+                ))
+                .or_default();
+            count.0 += 1;
+            count.1 += u64::from(active);
+            count.2 += u64::from(visible);
+            count.3 += u64::from(owner_active);
+            count.4 += u64::from(owner_any);
+        }
+        catalog_heads.insert(
+            (
+                head.key.memory_space_id.clone(),
+                head.mounted_subject_id.clone(),
+                head.key.channel_id.clone(),
+                head.key.conversation_id.clone(),
+            ),
+            head,
+        );
     }
-    for ((namespace, _), value) in json {
-        if namespace == "conversation_transcript" {
-            let record =
-                bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value.clone())
-                    .map_err(|error| Error::config(stage, error.to_string()))?;
-            record.validate_canonical_intake()?;
-            for (locator, _content, message_sequence) in message_locators(&record) {
-                let day = locator.observed_at / 86_400;
-                let time_root_value = json
-                    .get(&(
-                        TRANSCRIPT_TIME_ROOT_NAMESPACE.to_string(),
-                        time_root_key(&record.key, &record.subject, day),
-                    ))
-                    .ok_or_else(|| Error::config(stage, "message has no time root"))?;
-                let time_root = bm_core::compact_runtime::json::from_value::<
-                    TranscriptTimePostingRootV1,
-                >(time_root_value.clone())
-                .map_err(|error| Error::config(stage, error.to_string()))?;
-                let mut time_bound = false;
-                for page_id in 0..time_root.page_count {
-                    let page_value = json
-                        .get(&(
-                            TRANSCRIPT_TIME_POSTING_NAMESPACE.to_string(),
-                            time_posting_key(&record.key, &record.subject, day, page_id),
-                        ))
-                        .ok_or_else(|| Error::config(stage, "time root page is missing"))?;
-                    let page = bm_core::compact_runtime::json::from_value::<
-                        TranscriptTimePostingPageV1,
-                    >(page_value.clone())
-                    .map_err(|error| Error::config(stage, error.to_string()))?;
-                    time_bound |= page.locators.iter().any(|entry| {
-                        entry.locator == locator
-                            && entry.message_sequence == message_sequence
-                            && entry.lifecycle_state == record.lifecycle_state
-                            && entry.redaction_state == record.redaction_state
-                    });
-                }
-                if !time_bound {
-                    return Err(Error::config(
-                        stage,
-                        "message is absent from its exact time posting",
-                    ));
-                }
-            }
-        }
+    for ((namespace, physical_key), value) in json {
         if namespace == CONVERSATION_RECALL_MANIFEST_NAMESPACE {
             let head = bm_core::compact_runtime::json::from_value::<ConversationRecallManifest>(
                 value.clone(),
@@ -1129,76 +865,45 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
                 ));
             }
         }
-        if namespace == TRANSCRIPT_CATALOG_ROOT_NAMESPACE {
-            let root = bm_core::compact_runtime::json::from_value::<TranscriptCatalogRootV1>(
-                value.clone(),
-            )
-            .map_err(|error| Error::config(stage, error.to_string()))?;
-            let mut entries = 0u64;
-            for page_id in 0..root.page_count {
-                let key = catalog_page_key(
-                    &root.memory_space_id,
-                    &root.mounted_subject_id,
-                    root.channel_id.as_deref(),
-                    page_id,
-                );
-                let page = json
-                    .get(&(TRANSCRIPT_CATALOG_PAGE_NAMESPACE.to_string(), key))
-                    .ok_or_else(|| {
-                        Error::config(stage, "catalog root references a missing page")
-                    })?;
-                let page = bm_core::compact_runtime::json::from_value::<TranscriptCatalogPageV1>(
-                    page.clone(),
-                )
+        if namespace == TRANSCRIPT_CATALOG_STATE_NAMESPACE {
+            let state: TranscriptCatalogState = serde_json::from_value(value.clone())
                 .map_err(|error| Error::config(stage, error.to_string()))?;
-                entries =
-                    entries.saturating_add(u64::try_from(page.heads.len()).unwrap_or(u64::MAX));
-            }
-            if entries != root.entry_count {
+            state.validate(
+                &state.memory_space_id,
+                &state.mounted_subject_id,
+                state.channel_id.as_deref(),
+            )?;
+            if catalog_state_key(
+                &state.memory_space_id,
+                &state.mounted_subject_id,
+                state.channel_id.as_deref(),
+            ) != *physical_key
+                || counts.remove(physical_key)
+                    != Some((
+                        state.entry_count,
+                        state.active_count,
+                        state.active_or_archived_count,
+                        state.owner_active_count,
+                        state.owner_active_or_archived_count,
+                    ))
+            {
                 return Err(Error::config(
                     stage,
-                    "catalog root entry count differs from pages",
+                    "catalog state does not match conversation rows",
                 ));
             }
         }
-        if namespace == TRANSCRIPT_TIME_ROOT_NAMESPACE {
-            let root = bm_core::compact_runtime::json::from_value::<TranscriptTimePostingRootV1>(
-                value.clone(),
-            )
-            .map_err(|error| Error::config(stage, error.to_string()))?;
-            root.validate()?;
-            let mut entries = 0u64;
-            for page_id in 0..root.page_count {
-                let key =
-                    time_posting_key(&root.key, &root.mounted_subject_id, root.utc_day, page_id);
-                let page = json
-                    .get(&(TRANSCRIPT_TIME_POSTING_NAMESPACE.to_string(), key))
-                    .ok_or_else(|| Error::config(stage, "time root references a missing page"))?;
-                let page =
-                    bm_core::compact_runtime::json::from_value::<TranscriptTimePostingPageV1>(
-                        page.clone(),
-                    )
-                    .map_err(|error| Error::config(stage, error.to_string()))?;
-                page.validate_for_root(&root)?;
-                if page.locators.iter().any(|entry| {
-                    !expected_query_message_keys
-                        .contains(&search_message_manifest_key(&entry.locator))
-                }) {
-                    return Err(Error::config(
-                        stage,
-                        "time posting contains a non-indexable transcript message",
-                    ));
-                }
-                entries =
-                    entries.saturating_add(u64::try_from(page.locators.len()).unwrap_or(u64::MAX));
-            }
-            if entries != root.entry_count {
-                return Err(Error::config(
-                    stage,
-                    "time root entry count differs from pages",
-                ));
-            }
+        if namespace == crate::store_internal::message_index::NAMESPACE
+            && !expected_query_message_keys.remove(physical_key)
+        {
+            return Err(Error::config(
+                stage,
+                "message index row has no eligible canonical owner",
+            ));
         }
+    }
+    if !counts.is_empty() {
+        return Err(Error::config(stage, "catalog scope state is missing"));
     }
     for ((memory_space_id, subject, channel, conversation), catalog) in catalog_heads {
         let key = ConversationKey::new(memory_space_id, channel, conversation)?;
@@ -1212,20 +917,52 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
         let head =
             bm_core::compact_runtime::json::from_value::<ConversationRecallManifest>(value.clone())
                 .map_err(|error| Error::config(stage, error.to_string()))?;
-        if catalog.revision != head.revision || catalog.head_digest != head.head_digest {
+        let mut expected = canonical_catalogs
+            .remove(&catalog_head_key(&key, &subject))
+            .unwrap_or_default()
+            .finish(&head, catalog.content_generation)?;
+        // Publication revisions record edit history and are validated by the head contract.
+        expected.disclosed_revision = catalog.disclosed_revision;
+        if catalog != expected {
             return Err(Error::config(
                 stage,
-                "catalog reverse closure identity differs",
+                "catalog metadata differs from canonical transcript disclosure",
             ));
         }
     }
-    validate_transcript_search_snapshot_closure(json, &expected_query_message_keys)
+    if !canonical_catalogs.is_empty() {
+        return Err(Error::config(
+            stage,
+            "transcript owner has no matching catalog",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SnapshotAuthority {
+    WholeStore,
+    ScopedArchive,
 }
 
 pub(super) fn validate_snapshot_import_contract(
     snapshot: &StoreSnapshot,
     governed_state_budget: &GovernedStateRuntimeBudget,
     capacity: StoreCapacityBudget,
+) -> Result<()> {
+    validate_snapshot(
+        snapshot,
+        governed_state_budget,
+        capacity,
+        SnapshotAuthority::WholeStore,
+    )
+}
+
+pub(super) fn validate_snapshot(
+    snapshot: &StoreSnapshot,
+    governed_state_budget: &GovernedStateRuntimeBudget,
+    capacity: StoreCapacityBudget,
+    authority: SnapshotAuthority,
 ) -> Result<()> {
     if snapshot.schema_id != STORE_SCHEMA_ID {
         return Err(Error::config(
@@ -1275,8 +1012,8 @@ pub(super) fn validate_snapshot_import_contract(
                     doc.value.clone(),
                 )?;
             }
-            ARCHIVE_RECALL_MANIFEST_NAMESPACE => {
-                decode_typed_recall_index::<ArchiveRecallManifest>(&doc.key, doc.value.clone())?;
+            ARCHIVE_RECALL_ADDRESS_NAMESPACE => {
+                decode_typed_recall_index::<ArchiveRecallAddress>(&doc.key, doc.value.clone())?;
             }
             CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE => {
                 decode_typed_recall_index::<ContinuityCapsuleScopeIndex>(
@@ -1327,40 +1064,8 @@ pub(super) fn validate_snapshot_import_contract(
         blobs: BTreeMap::new(),
         events: Vec::new(),
     };
-    validate_long_term_version_store_image(
-        &typed_state,
-        governed_state_budget.max_retained_long_term_revisions_per_owner,
-        "store_snapshot_import",
-    )?;
-    validate_runtime_skill_store_image(
-        &typed_state,
-        governed_state_budget.max_retained_runtime_skill_owners_per_scope,
-        "store_snapshot_import",
-    )?;
-    crate::store_internal::agent_tool_experience::validate_agent_tool_experience_store_image(
-        &typed_state,
-        crate::store_internal::agent_tool_experience::AgentToolExperienceStoreBudget {
-            max_owners_per_subject: governed_state_budget
-                .max_agent_tool_experience_owners_per_subject,
-            max_revisions_per_owner: governed_state_budget
-                .max_agent_tool_experience_revisions_per_owner,
-            max_evidence_refs_per_owner: governed_state_budget
-                .max_agent_tool_experience_evidence_refs_per_owner,
-        },
-        "store_snapshot_import",
-    )?;
-    crate::store_internal::procedural_feedback::validate_procedural_feedback_store_image(
-        &typed_state,
-        "store_snapshot_import",
-    )?;
+    validate_factual_snapshot_graph(&typed_state, governed_state_budget, capacity, authority)?;
     super::super::procedural_selection::validate_store_image(&typed_state.json)?;
-    crate::store_internal::transaction::validate_control_plane_manifest_set(
-        &snapshot_json,
-        capacity.kv_max_entries,
-    )?;
-    validate_snapshot_evidence_documents(snapshot, capacity)?;
-
-    validate_complete_snapshot_facet_graph_closure(&snapshot_json)?;
 
     let mut blob_keys = HashSet::new();
     let mut snapshot_blobs = BTreeMap::new();
@@ -1400,6 +1105,68 @@ pub(super) fn validate_snapshot_import_contract(
     Ok(())
 }
 
+/// Whole-store maintenance and typed restore share these governed owner,
+/// evidence, learning and facet/graph proofs. Scoped restore resolves its
+/// local learning roots in the target transaction.
+pub(crate) fn validate_factual_snapshot_graph(
+    typed_state: &BackendTransactionState,
+    governed_state_budget: &GovernedStateRuntimeBudget,
+    capacity: StoreCapacityBudget,
+    authority: SnapshotAuthority,
+) -> Result<()> {
+    validate_runtime_skill_store_image(
+        typed_state,
+        governed_state_budget.max_retained_runtime_skill_owners_per_scope,
+        "store_snapshot_import",
+    )?;
+    crate::store_internal::agent_tool_experience::validate_agent_tool_experience_store_image(
+        typed_state,
+        crate::store_internal::agent_tool_experience::AgentToolExperienceStoreBudget {
+            max_owners_per_subject: governed_state_budget
+                .max_agent_tool_experience_owners_per_subject,
+            max_revisions_per_owner: governed_state_budget
+                .max_agent_tool_experience_revisions_per_owner,
+            max_evidence_refs_per_owner: governed_state_budget
+                .max_agent_tool_experience_evidence_refs_per_owner,
+        },
+        "store_snapshot_import",
+    )?;
+    crate::store_internal::procedural_feedback::validate_procedural_feedback_store_image(
+        typed_state,
+        "store_snapshot_import",
+    )?;
+    // A scope archive cannot carry local learning authority. Its source roots
+    // are derived from the target and checked in the replacement transaction.
+    if matches!(authority, SnapshotAuthority::WholeStore) {
+        crate::store_internal::procedural_feedback::source_dependents::validate_image(
+            &typed_state.json,
+            crate::store_internal::procedural_feedback::source_dependents::SourceValidationScope::StoreOpen,
+        )?;
+    }
+    validate_factual_owners(typed_state, governed_state_budget, capacity)
+}
+
+pub(crate) fn validate_factual_owners(
+    typed_state: &BackendTransactionState,
+    governed_state_budget: &GovernedStateRuntimeBudget,
+    capacity: StoreCapacityBudget,
+) -> Result<()> {
+    validate_long_term_version_store_image(
+        typed_state,
+        governed_state_budget.max_retained_long_term_revisions_per_owner,
+        "store_snapshot_import",
+    )?;
+    crate::store_internal::transaction::validate_control_plane_manifest_set(
+        &typed_state.json,
+        capacity.kv_max_entries,
+    )?;
+    validate_snapshot_evidence_documents(&typed_state.json, capacity)?;
+
+    validate_complete_snapshot_facet_graph_closure(&typed_state.json)?;
+
+    Ok(())
+}
+
 pub(crate) fn validate_scoped_projection_governed_closure(
     snapshot: &StoreSnapshot,
     projection_scope: &StoreScopedProjectionScope,
@@ -1428,12 +1195,7 @@ pub(crate) fn validate_scoped_projection_governed_closure(
         &after.blobs,
         projection_scope,
     )?;
-    crate::store_internal::transaction::validate_scoped_control_plane_documents(
-        &after.json,
-        projection_scope,
-        snapshot.json_docs.len().max(1),
-    )?;
-    validate_complete_snapshot_facet_graph_closure(&after.json)?;
+    validate_scoped_factual_archive_documents(&after.json, projection_scope)?;
     if after.json.keys().any(|(namespace, _)| {
         namespace == CONVERSATION_RECALL_MANIFEST_NAMESPACE
             || transcript_query_namespace_is_derived(namespace)
@@ -1445,6 +1207,18 @@ pub(crate) fn validate_scoped_projection_governed_closure(
         validate_transcript_query_snapshot_closure_with_keyring(&after.json, has_keyring)?;
     }
     Ok(())
+}
+
+pub(crate) fn validate_scoped_factual_archive_documents(
+    documents: &BTreeMap<(String, String), serde_json::Value>,
+    scope: &StoreScopedProjectionScope,
+) -> Result<()> {
+    crate::store_internal::transaction::validate_scoped_control_plane_documents(
+        documents,
+        scope,
+        documents.len().max(1),
+    )?;
+    validate_complete_snapshot_facet_graph_closure(documents)
 }
 
 pub(super) fn enforce_snapshot_logical_budget(
@@ -1536,6 +1310,7 @@ pub(super) fn build_runtime_event(
     .with_payload("result", "ok")
 }
 
+#[cfg(feature = "nonproduction-replay-harness")]
 pub(super) fn tail<T>(mut values: Vec<T>, limit: usize) -> Vec<T> {
     if values.len() <= limit {
         return values;

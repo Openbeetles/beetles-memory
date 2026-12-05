@@ -172,6 +172,9 @@ impl RuntimeResourceObservation {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeResourceSnapshot {
     pub source: RuntimeResourceProbeSource,
+    /// Committed main-file bytes held stable while sampling this filesystem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sampled_store_file_bytes: Option<u64>,
     #[serde(flatten)]
     observation: RuntimeResourceObservation,
 }
@@ -194,6 +197,7 @@ impl RuntimeResourceSnapshot {
     ) -> Self {
         Self {
             source,
+            sampled_store_file_bytes: None,
             observation,
         }
     }
@@ -229,7 +233,25 @@ impl DerefMut for RuntimeResourceSnapshot {
 
 pub trait RuntimeResourceProbe: Send + Sync {
     fn probe(&self, now_secs: u64) -> Result<RuntimeResourceObservation>;
+
+    /// True only when the volatile-memory facts are obtained during each call
+    /// to `probe`. A provider returning cached firmware/OS facts keeps the
+    /// default so repeated snapshots cannot reuse the same free bytes.
+    fn samples_volatile_memory_during_probe(&self) -> bool {
+        false
+    }
+
+    fn begin_store_file_sample(&self) -> Option<Box<dyn StoreFileSample>> {
+        None
+    }
 }
+
+/// The backend holds a consistent read until the resource observation completes.
+pub trait StoreFileSample {
+    fn committed_bytes(&self) -> u64;
+}
+
+type OpenStoreFileSample = fn(&Path) -> Option<Box<dyn StoreFileSample>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HostStorageObservation {
@@ -246,6 +268,9 @@ pub(crate) struct RuntimeResourceProbeRegistration {
 }
 
 impl RuntimeResourceProbeRegistration {
+    pub(crate) fn samples_volatile_memory_during_probe(&self) -> bool {
+        self.probe.samples_volatile_memory_during_probe()
+    }
     pub(crate) fn host(probe: HostRuntimeResourceProbe) -> Self {
         let host_storage_observation = probe.storage_observation();
         Self {
@@ -290,9 +315,15 @@ impl RuntimeResourceProbeRegistration {
     }
 
     pub(crate) fn probe_snapshot(&self, now_secs: u64) -> Result<RuntimeResourceSnapshot> {
-        self.probe.probe(now_secs).map(|observation| {
-            RuntimeResourceSnapshot::from_observation(self.attested_source, observation)
-        })
+        let file_sample = self.probe.begin_store_file_sample();
+        let observation = self.probe.probe(now_secs)?;
+        let mut snapshot =
+            RuntimeResourceSnapshot::from_observation(self.attested_source, observation);
+        if snapshot.observed_at_unix_secs == now_secs {
+            snapshot.sampled_store_file_bytes =
+                file_sample.as_ref().map(|file| file.committed_bytes());
+        }
+        Ok(snapshot)
     }
 }
 
@@ -335,11 +366,15 @@ impl RuntimeResourceProbe for UnavailableRuntimeResourceProbe {
 #[derive(Clone, Debug)]
 pub struct HostRuntimeResourceProbe {
     storage_path: Option<PathBuf>,
+    file_sample: Option<(PathBuf, OpenStoreFileSample)>,
 }
 
 impl HostRuntimeResourceProbe {
     pub const fn for_volatile_memory() -> Self {
-        Self { storage_path: None }
+        Self {
+            storage_path: None,
+            file_sample: None,
+        }
     }
 
     pub fn for_persistent_filesystem(data_path: impl Into<PathBuf>) -> Result<Self> {
@@ -353,7 +388,14 @@ impl HostRuntimeResourceProbe {
         let storage_path = nearest_existing_ancestor(&data_path)?;
         Ok(Self {
             storage_path: Some(storage_path),
+            file_sample: None,
         })
+    }
+
+    pub fn for_persistent_file(path: &Path, open_sample: OpenStoreFileSample) -> Result<Self> {
+        let mut probe = Self::for_persistent_filesystem(path)?;
+        probe.file_sample = Some((path.to_owned(), open_sample));
+        Ok(probe)
     }
 
     const fn storage_observation(&self) -> HostStorageObservation {
@@ -409,11 +451,25 @@ impl Default for HostRuntimeResourceProbe {
 }
 
 impl RuntimeResourceProbe for HostRuntimeResourceProbe {
+    fn samples_volatile_memory_during_probe(&self) -> bool {
+        true
+    }
+
     fn probe(&self, now_secs: u64) -> Result<RuntimeResourceObservation> {
+        let current_path = self
+            .file_sample
+            .as_ref()
+            .map(|(path, _)| nearest_existing_ancestor(path))
+            .transpose()?;
         Ok(RuntimeResourceObservation::host_probe(
             now_secs,
-            self.storage_path.as_deref(),
+            current_path.as_deref().or(self.storage_path.as_deref()),
         ))
+    }
+
+    fn begin_store_file_sample(&self) -> Option<Box<dyn StoreFileSample>> {
+        let (path, open) = self.file_sample.as_ref()?;
+        open(path)
     }
 }
 
@@ -644,34 +700,60 @@ fn parse_cgroup_value(raw: &str) -> Option<u64> {
 
 #[cfg(target_os = "macos")]
 fn macos_memory_bytes() -> (Option<u64>, Option<u64>) {
-    let total = command_output("/usr/sbin/sysctl", &["-n", "hw.memsize"])
-        .and_then(|text| text.trim().parse::<u64>().ok());
+    use std::ffi::{c_char, c_int, c_void};
+    unsafe extern "C" {
+        fn sysctlbyname(
+            name: *const c_char,
+            old: *mut c_void,
+            len: *mut usize,
+            new: *mut c_void,
+            new_len: usize,
+        ) -> c_int;
+    }
+    let mut total = 0_u64;
+    let mut len = std::mem::size_of_val(&total);
+    // The sysctl CLI performs an additional format lookup that can be denied
+    // in a sandbox even when the read-only hw.memsize query is permitted.
+    let status = unsafe {
+        sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&raw mut total).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let total = (status == 0 && len == std::mem::size_of_val(&total) && total > 0).then_some(total);
     let available = macos_vm_stat_available_bytes();
     (total, available)
 }
 
 #[cfg(target_os = "macos")]
 fn macos_vm_stat_available_bytes() -> Option<u64> {
-    let text = command_output("/usr/bin/vm_stat", &[])?;
+    macos_available_bytes_from_vm_stat(&command_output("/usr/bin/vm_stat", &[])?)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_available_bytes_from_vm_stat(text: &str) -> Option<u64> {
     let page_size = text
         .lines()
         .next()
         .and_then(|line| line.split("page size of ").nth(1))
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(4096);
-    let mut pages = 0_u64;
-    for prefix in ["Pages free:", "Pages inactive:", "Pages speculative:"] {
-        pages = pages.saturating_add(parse_vm_stat_pages(&text, prefix).unwrap_or(0));
-    }
-    Some(pages.saturating_mul(page_size))
+        .filter(|size| *size > 0)?;
+    // Darwin's free_count includes speculative pages. Do not add that list
+    // separately when estimating free and reclaimable memory.
+    parse_vm_stat_pages(text, "Pages free:")?
+        .checked_add(parse_vm_stat_pages(text, "Pages inactive:")?)?
+        .checked_mul(page_size)
 }
 
 #[cfg(target_os = "macos")]
 fn parse_vm_stat_pages(text: &str, prefix: &str) -> Option<u64> {
     for line in text.lines() {
         if let Some(rest) = line.trim().strip_prefix(prefix) {
-            let number = rest.trim().trim_end_matches('.').replace('.', "");
+            let number = rest.trim().strip_suffix('.').unwrap_or(rest.trim());
             return number.parse::<u64>().ok();
         }
     }
@@ -837,6 +919,24 @@ mod tests {
     impl LinuxResourceReader for FixtureLinuxResourceReader {
         fn read_to_string(&self, path: &Path) -> Option<String> {
             self.files.get(path).cloned()
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_vm_stat_uses_reported_page_size_and_counts_each_page_once() {
+        let facts = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 7.\nPages inactive: 3.\nPages speculative: 2.";
+        assert_eq!(
+            super::macos_available_bytes_from_vm_stat(facts),
+            Some(10 * 16384)
+        );
+        for malformed in [
+            facts.replace("16384", "bad"),
+            facts.replace("16384", "0"),
+            facts.replace("Pages inactive:", "missing:"),
+            facts.replace("7.", "7.8."),
+        ] {
+            assert_eq!(super::macos_available_bytes_from_vm_stat(&malformed), None);
         }
     }
 

@@ -1114,7 +1114,15 @@ impl MemoryRuntime {
             self.config.user_local_time_provider.as_ref(),
             authority.operation_time,
         )?;
+        let checkpoint_key = self.active_transcript_key(
+            self.config
+                .platform
+                .conversation_transcript_store()
+                .as_ref(),
+        )?;
+        let checkpoint = self.projection_compaction(&checkpoint_key, request.temporal_operation)?;
         let context = self.load_projection_context(ProjectionContextInput {
+            checkpoint: checkpoint.as_ref(),
             request: &request,
             lifecycle: &lifecycle,
             runtime_budget: &runtime_budget,
@@ -1184,6 +1192,10 @@ impl MemoryRuntime {
             user_local_time.as_ref(),
             &inhabited_subject_projection,
             render_max_chars,
+        );
+        super::conversation_compaction::protect_summary(
+            checkpoint.as_ref(),
+            &mut runtime_projection,
         );
         let required_subject_boundaries = [
             runtime_projection
@@ -1389,11 +1401,11 @@ impl MemoryRuntime {
                 canonicalize_procedural_selections(&mut receipt)?;
                 self.config
                     .procedural_selection_signer
-                    .as_ref()
+                    .get()
                     .ok_or_else(|| {
                         Error::config(
-                            "procedural_selection_authority",
-                            "runtime has no selection signing authority",
+                            crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE,
+                            "selection signing authority awaits writable storage",
                         )
                     })?
                     .sign(&mut receipt)?;
@@ -1552,9 +1564,16 @@ impl MemoryRuntime {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            let mut transcript_lineage = prompt_carry.recent_message_lineage.clone();
+            super::conversation_compaction::append_visible_sources(
+                checkpoint.as_ref(),
+                &runtime_projection,
+                render_max_chars,
+                &mut transcript_lineage,
+            )?;
             self.record_visual_projection_replay(
                 turn_id,
-                &prompt_carry.recent_message_lineage,
+                &transcript_lineage,
                 &long_term_visual_lineage,
                 if ephemeral_delivered {
                     &ephemeral_source_keys
@@ -1575,6 +1594,12 @@ impl MemoryRuntime {
                     "visual media packet is outside the executing host device",
                 ));
             }
+        }
+        if checkpoint.is_some()
+            && self.projection_compaction(&checkpoint_key, request.temporal_operation)?
+                != checkpoint
+        {
+            return Err(crate::store_internal::compaction::conflict());
         }
         let provider_payload = ProviderProjectionPayload {
             system_memory_block,

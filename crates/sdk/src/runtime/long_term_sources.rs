@@ -324,20 +324,12 @@ pub(super) struct GovernanceTurnSession {
     source_count: usize,
 }
 impl GovernanceTurnSession {
-    pub fn new(
-        chat_id: &str,
-        turn: &TranscriptTurnRecord,
-        records: &[TranscriptTurnRecord],
-    ) -> Self {
+    pub fn new(chat_id: &str, turn: &TranscriptTurnRecord, source_count: usize) -> Self {
         let slice = bm_core::memory::RedactedTranscriptSlice::from_records(
             turn.key.clone(),
             TranscriptReplayView::RawOwnerOnly,
             std::slice::from_ref(turn),
         );
-        let source_count = records
-            .iter()
-            .map(|record| record.input_messages.len() + record.assistant_messages.len())
-            .sum();
         Self {
             chat_id: chat_id.to_string(),
             records: redacted_transcript_slice_to_session_records(&slice, &turn.key),

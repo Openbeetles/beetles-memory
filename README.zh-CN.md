@@ -180,19 +180,20 @@ English documentation:
 
 | Profile feature | 目标 | 运行角色 | 默认 store 姿态 |
 | --- | --- | --- | --- |
-| `profile-esp-standalone-memory` | ESP | standalone memory runtime | embedded 或 in-memory |
-| `profile-esp-embedded-sdk` | ESP | embedded SDK | embedded 或 in-memory |
-| `profile-linux-device-standalone-memory` | Linux 硬件设备 | standalone memory runtime | file 或 sqlite |
-| `profile-desktop-macos-standalone-memory` | macOS | standalone desktop app | file 或 sqlite |
-| `profile-desktop-macos-embedded-sdk` | macOS | embedded SDK | file、sqlite 或 in-memory |
-| `profile-desktop-macos-dev-full` | macOS | 非生产开发 profile | sqlite、file 或 in-memory |
-| `profile-desktop-windows-embedded-sdk` | Windows | embedded SDK | file、sqlite 或 in-memory |
-| `profile-desktop-windows-dev-full` | Windows | 非生产开发 profile | sqlite、file 或 in-memory |
-| `profile-desktop-linux-embedded-sdk` | Linux 桌面 | embedded SDK | file、sqlite 或 in-memory |
-| `profile-server-linux-memory-gateway` | Linux server | memory gateway | sqlite 或 file |
-| `profile-server-linux-dev-full` | Linux server | 非生产开发 profile | sqlite、file 或 in-memory |
+| `profile-esp-standalone-memory` | ESP | standalone memory runtime | `embedded_persistent` 或 in-memory |
+| `profile-esp-embedded-sdk` | ESP | embedded SDK | `embedded_persistent` 或 in-memory |
+| `profile-linux-device-standalone-memory` | Linux 硬件设备 | standalone memory runtime | SQLite |
+| `profile-linux-device-embedded-sdk` | Linux 硬件设备 | embedded SDK | SQLite 或 in-memory |
+| `profile-desktop-macos-standalone-memory` | macOS | standalone desktop app | SQLite |
+| `profile-desktop-macos-embedded-sdk` | macOS | embedded SDK | SQLite 或 in-memory |
+| `profile-desktop-macos-dev-full` | macOS | 非生产开发 profile | SQLite 或 in-memory |
+| `profile-desktop-windows-embedded-sdk` | Windows | embedded SDK | SQLite 或 in-memory |
+| `profile-desktop-windows-dev-full` | Windows | 非生产开发 profile | SQLite 或 in-memory |
+| `profile-desktop-linux-embedded-sdk` | Linux 桌面 | embedded SDK | SQLite 或 in-memory |
+| `profile-server-linux-memory-gateway` | Linux server | memory gateway | SQLite |
+| `profile-server-linux-dev-full` | Linux server | 非生产开发 profile | SQLite 或 in-memory |
 
-ESP profile 会在配置时拒绝 file 和 sqlite store。server、desktop 和 Linux-device profile 在启用对应 profile/store feature 后可以使用 sqlite。
+ESP 使用 `embedded_persistent` 将记忆写入已挂载的 flash 文件系统。Server、desktop 和 Linux device 的对应 profile 已包含 SQLite。
 所有 `*-dev-full` profile 都会启用非生产 replay harness，且必须与真实宿主 target 匹配；它们从来不是生产默认值。
 
 ## 示例

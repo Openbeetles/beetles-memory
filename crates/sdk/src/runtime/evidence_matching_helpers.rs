@@ -15,7 +15,7 @@ impl MemoryRuntime {
     )> {
         let platform = self.config.platform.as_ref();
         let session_store = self.transcript_backed_session_store(
-            platform.session_store(),
+            platform.conversation_transcript_store(),
             TranscriptReplayView::RawOwnerOnly,
         );
         let session_summary_store = platform.session_summary_store();
@@ -445,16 +445,7 @@ impl MemoryRuntime {
     }
 
     pub(super) fn current_privacy_digest(&self) -> String {
-        let privacy = &self.config.privacy_policy;
-        let privacy_flags = [
-            privacy.prompt_projection_allowed as u8,
-            privacy.private_plane_projection_allowed as u8,
-            privacy.governance_model_disclosure_allowed as u8,
-            privacy.operator_inspection_allowed as u8,
-            privacy.export_allowed as u8,
-            privacy.import_allowed as u8,
-        ];
-        sha256_field_digest(&[&privacy_flags])
+        sha256_field_digest(&[&self.config.privacy_policy.disclosure_flags()])
     }
 
     pub fn install_governance_binding(

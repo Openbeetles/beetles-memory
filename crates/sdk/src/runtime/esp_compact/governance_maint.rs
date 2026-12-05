@@ -65,7 +65,6 @@ use crate::store_internal::event::MemoryStoreEventKind;
 use super::long_term_skill_ops::{NS_LTM, NS_RSKILL};
 use super::soul_ops::{bare_hex_sha256, NS_SOUL_CONST, NS_SOUL_INWARD, NS_SOUL_REL};
 use super::store::CompactEspStore;
-use super::turn_transcript_ops::NS_SESS_SUM;
 use super::MemoryRuntime;
 
 pub(super) const NS_GOV_BIND: &str = "gov_bind";
@@ -194,7 +193,8 @@ impl MemoryRuntime {
 
     #[inline(never)]
     pub fn deferred_governance_report(&self) -> Result<DeferredGovernanceQueueReport> {
-        let raws = self.config.store.list_raw_prefix(NS_GOV_JOB, "", 128);
+        self.shared_runtime_budget();
+        let raws = self.config.store.list_raw_prefix(NS_GOV_JOB, "", 128)?;
         let mut jobs: Vec<PostTurnGovernanceJob> = Vec::new();
         for (_, raw) in raws {
             let job =
@@ -216,6 +216,7 @@ impl MemoryRuntime {
     pub(crate) fn governance_attachment_identity(
         &self,
     ) -> Result<MemoryLearningAttachmentIdentity> {
+        self.shared_runtime_budget();
         let reg_bytes = bm_core::compact_runtime::json::to_vec(&self.config.subject_registry)
             .unwrap_or_default();
         let reg_digest = format!("sha256:{:x}", Sha256::digest(&reg_bytes));
@@ -268,6 +269,7 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceActiveJobsRequest,
     ) -> Result<MemoryGovernanceActiveJobsReport> {
+        self.shared_runtime_budget();
         let now = self.governance_now_secs();
         let rows: Vec<(String, PostTurnGovernanceJob)> =
             self.config.store.list_json_prefix(NS_GOV_JOB, "", 128)?;
@@ -342,6 +344,7 @@ impl MemoryRuntime {
         &self,
         job_id: &str,
     ) -> Result<Box<PostTurnGovernanceJob>> {
+        self.shared_runtime_budget();
         self.config
             .store
             .get_json_boxed(NS_GOV_JOB, job_id)?
@@ -689,27 +692,17 @@ impl MemoryRuntime {
             request.lease_epoch,
         )?;
         let llm = llm.ok_or_else(|| Error::config_code("governance_execution", "missing_llm"))?;
-        let mut job = self.governance_job_status_boxed(&request.job_id)?;
-        let tkey = format!(
-            "trn:{}:{}:{}:{}",
-            job.identity.memory_space_id,
-            job.identity.channel_id,
-            job.identity.conversation_id,
-            job.identity.turn_id
-        );
+        let job = self.governance_job_status_boxed(&request.job_id)?;
+        let key = bm_core::memory::ConversationKey::new(
+            &job.identity.memory_space_id,
+            &job.identity.channel_id,
+            &job.identity.conversation_id,
+        )?;
         let turn: Box<TranscriptTurnRecord> = self
-            .load_stored_turn_boxed(&tkey)?
+            .governed_turn(self.read_head(&key)?.as_ref(), &job.identity.turn_id)?
             .ok_or_else(|| Error::not_found("governance_transcript", "turn missing"))?;
         if !turn.permits_post_turn_learning() {
-            job.status = PostTurnGovernanceJobStatusV2::Cancelled;
-            job.terminal_at = Some(self.governance_now_secs());
-            job.state_revision += 1;
-            self.save_gov_job(&job)?;
-            return Ok(MemoryGovernanceJobRunReport {
-                job: *job,
-                private_garden_self_work: PostTurnPrivateGardenReport::skipped("turn_withdrawn"),
-                semantic_governance: PostTurnSemanticGovernanceReport::skipped("turn_withdrawn"),
-            });
+            return self.cancel_withdrawn_governance(job);
         }
         let now = self.governance_now_secs();
         let mut redo_records = Vec::new();
@@ -721,6 +714,15 @@ impl MemoryRuntime {
             None,
             ToolChoicePolicy::Auto,
         )?;
+        let _guard = self.config.store.transcript_guard()?;
+        self.revalidate_governance_egress_authority(
+            &request.job_id,
+            &request.lease_owner,
+            request.lease_epoch,
+        )?;
+        if !self.continuity_source_active(&key, &job.identity.turn_id)? {
+            return self.cancel_withdrawn_governance(job);
+        }
         let mut pulse = parse_consolidated_esp_pulse(&resp.content)?;
         let pg_report = self.apply_pg_patch(
             pulse.private_garden.take(),
@@ -747,6 +749,21 @@ impl MemoryRuntime {
             &mut redo_records,
         )?;
         self.finalize_claimed_gov_job(job, pg_report, sem_report, redo_records, now)
+    }
+
+    fn cancel_withdrawn_governance(
+        &self,
+        mut job: Box<PostTurnGovernanceJob>,
+    ) -> Result<MemoryGovernanceJobRunReport> {
+        job.status = PostTurnGovernanceJobStatusV2::Cancelled;
+        job.terminal_at = Some(self.governance_now_secs());
+        job.state_revision += 1;
+        self.save_gov_job(&job)?;
+        Ok(MemoryGovernanceJobRunReport {
+            job: *job,
+            private_garden_self_work: PostTurnPrivateGardenReport::skipped("turn_withdrawn"),
+            semantic_governance: PostTurnSemanticGovernanceReport::skipped("turn_withdrawn"),
+        })
     }
 
     #[inline(never)]
@@ -782,7 +799,7 @@ impl MemoryRuntime {
         patch: Option<CompactPrivateGardenPatch>,
         soul_admitted: bool,
         now: u64,
-        redo_records: &mut Vec<crate::store_internal::embedded_wal::EmbeddedRedoRecord>,
+        redo_records: &mut Vec<super::store::CompactMutation>,
     ) -> Result<PostTurnPrivateGardenReport> {
         if !soul_admitted {
             return Ok(PostTurnPrivateGardenReport::skipped(
@@ -816,7 +833,7 @@ impl MemoryRuntime {
         user_text: &str,
         reply_text: &str,
         now: u64,
-        redo_records: &mut Vec<crate::store_internal::embedded_wal::EmbeddedRedoRecord>,
+        redo_records: &mut Vec<super::store::CompactMutation>,
     ) -> Result<()> {
         let mut inward = self.load_soul_inward()?;
         let mut rel = self.load_soul_rel()?;
@@ -911,7 +928,7 @@ impl MemoryRuntime {
     fn record_l2_constitutional_review(
         &self,
         now: u64,
-        redo_records: &mut Vec<crate::store_internal::embedded_wal::EmbeddedRedoRecord>,
+        redo_records: &mut Vec<super::store::CompactMutation>,
     ) -> Result<()> {
         let Ok(owner) =
             self.mounted_soul_owner(crate::SubjectSoulSdkOperation::SelfGovernedRevision)
@@ -943,7 +960,7 @@ impl MemoryRuntime {
         chat_id: &str,
         turn_id: &str,
         now: u64,
-        redo_records: &mut Vec<crate::store_internal::embedded_wal::EmbeddedRedoRecord>,
+        redo_records: &mut Vec<super::store::CompactMutation>,
     ) -> Result<PostTurnSemanticGovernanceReport> {
         let mut accepted_count = 0usize;
         for item in items {
@@ -1012,7 +1029,7 @@ impl MemoryRuntime {
         mut job: Box<PostTurnGovernanceJob>,
         pg_report: PostTurnPrivateGardenReport,
         sem_report: PostTurnSemanticGovernanceReport,
-        mut redo_records: Vec<crate::store_internal::embedded_wal::EmbeddedRedoRecord>,
+        mut redo_records: Vec<super::store::CompactMutation>,
         now: u64,
     ) -> Result<MemoryGovernanceJobRunReport> {
         let summary = PostTurnGovernanceDecisionSummaryV1::from_semantic_report(&sem_report)?;
@@ -1023,7 +1040,7 @@ impl MemoryRuntime {
                 &[job.job_id.as_bytes(), &now.to_be_bytes()]
             )
         );
-        let post_digest = format!("sha256:{}", self.config.store.state_digest());
+        let post_digest = format!("sha256:{}", self.config.store.state_digest()?);
         let receipt = PostTurnGovernanceReceiptV4::new(
             &job.job_id,
             &tx_id,
@@ -1074,41 +1091,7 @@ impl MemoryRuntime {
             "maintain.lightweight",
             self.capabilities.lifecycle.maintain_lightweight,
         )?;
-        let now = self.config.clock.now_secs().max(1);
-        let sum_key = format!(
-            "sum:{}:{}",
-            self.config.memory_space_id, self.config.scope.chat_id
-        );
-        let msgs = [Message {
-            role: std::borrow::Cow::Borrowed("user"),
-            content: format!(
-                "Summarize session concisely or return null:\nUser: {}\nReply: {}",
-                request.user_content, request.reply_content
-            ),
-        }];
-        let resp = llm.chat(
-            http,
-            "You maintain compact session summaries on ESP32.",
-            &msgs,
-            None,
-            ToolChoicePolicy::Auto,
-        )?;
-        let trimmed = resp.content.trim();
-        let mut summary_updated = false;
-        if !trimmed.is_empty() && trimmed != "null" {
-            let rec =
-                CompactEspStore::put_json_serialized(NS_SESS_SUM, &sum_key, &trimmed.to_owned())?;
-            let ev = self.make_store_event(
-                "maint-sum",
-                MemoryStoreEventKind::MemoryWrite,
-                NS_SESS_SUM,
-                &sum_key,
-            );
-            self.config
-                .store
-                .commit_records(&format!("tx-maint-{now}"), vec![rec], vec![ev])?;
-            summary_updated = true;
-        }
+        let summary_updated = self.refresh_authorized_summary(http, llm)?;
         let max_keep = self
             .config
             .store
@@ -1163,7 +1146,7 @@ impl MemoryRuntime {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("retention_compaction", self.capabilities.maintenance)?;
         let prefix = format!("ltm:{}:", self.config.memory_space_id);
-        let ltm_count = self.config.store.count_namespace(NS_LTM, &prefix);
+        let ltm_count = self.config.store.count_namespace(NS_LTM, &prefix)?;
         let max_keep = self
             .config
             .store
@@ -1172,8 +1155,9 @@ impl MemoryRuntime {
             .saturating_mul(3)
             / 4;
         let trimmed = self.config.store.trim_ordinary_events(max_keep.max(16))?;
-        let checkpointed = self.config.store.checkpoint_wal_if_needed(false)?;
-        let changed = trimmed > 0 || checkpointed;
+        let reclaimed = self.reclaim_transcript_step()?;
+        let checkpointed = self.config.store.checkpoint_wal_if_needed(true)?;
+        let changed = trimmed > 0 || checkpointed || reclaimed;
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::Maintain,
             RuntimeLifecycleTrigger::SdkCall,
@@ -1205,7 +1189,7 @@ impl MemoryRuntime {
     pub fn inspect(&self, request: MemoryInspectionRequest) -> Result<MemoryInspectionReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("inspect", self.capabilities.inspection)?;
-        let working = Box::new(self.build_working_inspection(&request.query)?);
+        let working = self.build_working_inspection(&request.query)?;
         let deferred = Box::new(self.deferred_governance_report()?);
         let tools = Box::new(self.agent_tool_registry_report()?);
         self.run_inspect_body(request.mode_input, working, deferred, tools)
@@ -1221,7 +1205,7 @@ impl MemoryRuntime {
     ) -> Result<MemoryInspectionReport> {
         Ok(MemoryInspectionReport {
             working: *working,
-            hygiene: self.build_hygiene_for_inspect(),
+            hygiene: self.build_hygiene_for_inspect()?,
             deferred_governance: *deferred_governance,
             agent_skill_directory: self.build_agent_skill_dir_report(),
             agent_tool_registry: *agent_tool_registry,
@@ -1242,12 +1226,12 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn build_hygiene_for_inspect(&self) -> MemoryHygieneInspection {
+    fn build_hygiene_for_inspect(&self) -> Result<MemoryHygieneInspection> {
         let rskill_count = self
             .config
             .store
-            .count_namespace(NS_RSKILL, &format!("rsk:{}:", self.config.memory_space_id));
-        MemoryHygieneInspection {
+            .count_namespace(NS_RSKILL, &format!("rsk:{}:", self.config.memory_space_id))?;
+        Ok(MemoryHygieneInspection {
             profile: self.config.profile.as_str().to_owned(),
             cadence: "esp_lightweight".to_owned(),
             current_chat_id: self.config.scope.chat_id.clone(),
@@ -1258,7 +1242,7 @@ impl MemoryRuntime {
             report_only_repair_candidates: Vec::new(),
             runtime_skill_records: rskill_count,
             summary: format!("compact_esp_healthy runtime_skills={rskill_count}"),
-        }
+        })
     }
 
     #[inline(never)]
@@ -1371,7 +1355,14 @@ impl MemoryRuntime {
     }
 
     pub fn close(&self, _request: MemoryCloseRequest) -> Result<MemoryCloseReport> {
-        let _ = self.config.store.checkpoint_wal_if_needed(true)?;
+        self.shared_runtime_budget();
+        if self.config.store.open_report().mount_mode != crate::StoreMountMode::ReadOnlyCapacity {
+            match self.config.store.checkpoint_wal_if_needed(false) {
+                Ok(_) => {}
+                Err(error) if error.stage() == "store_medium_capacity" => {}
+                Err(error) => return Err(error),
+            }
+        }
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::Close,
             RuntimeLifecycleTrigger::SdkCall,

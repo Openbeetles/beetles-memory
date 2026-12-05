@@ -112,7 +112,7 @@ fn sqlite_open_rejects_entry_count_before_decoding_any_overflow_row() {
 }
 
 #[test]
-fn sqlite_open_rejects_oversized_address_before_decoding_its_value() {
+fn sqlite_maintenance_rejects_oversized_address_before_decoding_its_value() {
     for (label, namespace, key) in [
         ("namespace", "n".repeat(65), "key".to_string()),
         ("key", "oversized_fixture".to_string(), "k".repeat(65)),
@@ -132,10 +132,16 @@ fn sqlite_open_rejects_oversized_address_before_decoding_its_value() {
         drop(connection);
         let before = footprint(&root);
 
-        let error = support::open_store(constrained_config(&path))
-            .err()
-            .expect("oversized address must fail before malformed value decoding");
-        assert_eq!(error.stage(), "store_budget_exceeded");
+        let config = constrained_config(&path);
+        drop(support::open_store(config.clone()).expect("clean roots remain mountable"));
+        let report = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.stage == "sqlite_address_budget"),
+            "{report:?}"
+        );
         assert_eq!(footprint(&root), before);
 
         std::fs::remove_dir_all(root).expect("remove fixture root");
@@ -175,7 +181,7 @@ fn sqlite_open_rejects_event_count_before_decoding_any_overflow_event() {
 }
 
 #[test]
-fn sqlite_open_rejects_oversized_event_id_before_decoding_its_event() {
+fn sqlite_maintenance_rejects_oversized_event_id_before_decoding_its_event() {
     let root = temp_root("event-id-length");
     std::fs::create_dir_all(&root).expect("create fixture root");
     let path = root.join("memory.sqlite3");
@@ -191,10 +197,16 @@ fn sqlite_open_rejects_oversized_event_id_before_decoding_its_event() {
     drop(connection);
     let before = footprint(&root);
 
-    let error = support::open_store(constrained_config(&path))
-        .err()
-        .expect("oversized event id must fail before malformed event decoding");
-    assert_eq!(error.stage(), "store_budget_exceeded");
+    let config = constrained_config(&path);
+    drop(support::open_store(config.clone()).expect("clean roots remain mountable"));
+    let report = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).unwrap();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.stage == "sqlite_address_budget"),
+        "{report:?}"
+    );
     assert_eq!(footprint(&root), before);
 
     std::fs::remove_dir_all(root).expect("remove fixture root");
@@ -219,7 +231,7 @@ fn sqlite_open_never_initializes_an_existing_header_only_database() {
     let error = support::open_store(constrained_config(&path))
         .err()
         .expect("existing header-only database must not be initialized as fresh");
-    assert_eq!(error.stage(), "sqlite_store_open_preflight");
+    assert_eq!(error.stage(), "store_rebuild_required");
     assert_eq!(footprint(&root), before);
 
     std::fs::remove_dir_all(root).expect("remove fixture root");
