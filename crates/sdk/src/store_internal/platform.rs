@@ -281,17 +281,7 @@ fn push_exact_json_precondition(
     };
     if let Some(existing) = preconditions
         .iter()
-        .find(|precondition| match precondition {
-            StoreJsonPrecondition::Absent {
-                namespace: candidate_namespace,
-                key: candidate_key,
-            }
-            | StoreJsonPrecondition::Exact {
-                namespace: candidate_namespace,
-                key: candidate_key,
-                ..
-            } => candidate_namespace == namespace && candidate_key == key,
-        })
+        .find(|precondition| precondition.exact_address() == Some((namespace, key)))
     {
         if existing != &next {
             return Err(Error::conflict(
@@ -638,7 +628,7 @@ pub(crate) struct StoreMemorySpaceProjectionReport {
 
 #[cfg(feature = "sqlite-store")]
 mod archive_stream;
-mod turn_batch;
+mod atomic_write;
 
 struct StoreBatchEventContext<'a> {
     batch: &'a StoreMutationBatch,
@@ -827,8 +817,14 @@ mod tests;
 
 mod archive_scope;
 pub(crate) mod compaction;
+mod continuity_capsules;
+pub(crate) use continuity_capsules::{
+    continuity_capsule_owner_key, continuity_capsule_owner_prefix,
+    validate_continuity_capsule_collection, StoredContinuityCapsule,
+};
 mod evidence_plane;
 pub(crate) mod governance_snapshot;
+mod recall_owner_bindings;
 mod store_mutation_ops;
 mod store_session_ops;
 pub(crate) mod transcript_page;
@@ -1032,8 +1028,6 @@ use self::snapshot_and_index_ops::private_garden_record;
 use self::snapshot_and_index_ops::sqlite_engine;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::stable_hash_hex;
-#[allow(unused_imports)]
-use self::snapshot_and_index_ops::stable_hash_id;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::stable_hash_json;
 #[allow(unused_imports)]

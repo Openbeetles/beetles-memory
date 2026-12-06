@@ -102,30 +102,12 @@ pub(crate) fn merge_json_preconditions(
     target: &mut Vec<StoreJsonPrecondition>,
     incoming: impl IntoIterator<Item = StoreJsonPrecondition>,
 ) -> Result<()> {
-    let mut by_address = BTreeMap::<(String, String), StoreJsonPrecondition>::new();
-    for precondition in target.drain(..).chain(incoming) {
-        let address = match &precondition {
-            StoreJsonPrecondition::Absent { namespace, key }
-            | StoreJsonPrecondition::Exact { namespace, key, .. } => {
-                (namespace.clone(), key.clone())
-            }
-        };
-        if let Some(existing) = by_address.get(&address) {
-            if existing != &precondition {
-                return Err(Error::config(
-                    "memory_write_transaction_precondition_conflict",
-                    format!(
-                        "conflicting JSON preconditions for namespace {}, key {}",
-                        address.0, address.1
-                    ),
-                ));
-            }
-        } else {
-            by_address.insert(address, precondition);
-        }
-    }
-    target.extend(by_address.into_values());
-    Ok(())
+    StoreJsonPrecondition::merge(target, incoming, |namespace, key| {
+        Error::config(
+            "memory_write_transaction_precondition_conflict",
+            format!("conflicting JSON preconditions for namespace {namespace}, key {key}"),
+        )
+    })
 }
 
 #[derive(Clone)]
@@ -296,11 +278,19 @@ impl StoreTransactionReadSet {
     ) -> Self {
         let mut read_set = Self::default();
         for precondition in preconditions {
-            let (namespace, key) = match precondition {
+            match precondition {
                 StoreJsonPrecondition::Absent { namespace, key }
-                | StoreJsonPrecondition::Exact { namespace, key, .. } => (namespace, key),
-            };
-            read_set.json.insert((namespace.clone(), key.clone()));
+                | StoreJsonPrecondition::Exact { namespace, key, .. } => {
+                    read_set.json.insert((namespace.clone(), key.clone()));
+                }
+                StoreJsonPrecondition::PrefixCount {
+                    namespace, prefix, ..
+                } => {
+                    read_set
+                        .json_prefixes
+                        .insert((namespace.clone(), prefix.clone()));
+                }
+            }
         }
         for mutation in mutations {
             match mutation {
@@ -688,6 +678,8 @@ pub struct StoreTransactionReport {
     pub transaction_id: String,
     pub changed_json: usize,
     pub changed_blobs: usize,
+    /// The committed write introduced a semantic job or fenced a changed procedural source.
+    pub(crate) learning_work_enqueued: bool,
     pub appended_events: usize,
     pub event_ids: Vec<String>,
     pub budget_report: StoreMutationBudgetReport,
@@ -753,17 +745,39 @@ pub struct StoreReadReceipt {
     pub blob_bytes: usize,
 }
 
+pub(crate) fn json_prefix_keys<T>(
+    json: &std::collections::BTreeMap<(String, String), T>,
+    namespace: &str,
+    prefix: &str,
+    after: &str,
+    limit: usize,
+) -> Vec<String> {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    let start = if after >= prefix {
+        Excluded((namespace.to_owned(), after.to_owned()))
+    } else {
+        Included((namespace.to_owned(), prefix.to_owned()))
+    };
+    json.range((start, Unbounded))
+        .map(|((n, k), _)| (n, k))
+        .take_while(|(n, k)| *n == namespace && k.starts_with(prefix))
+        .take(limit)
+        .map(|(_, k)| k.clone())
+        .collect()
+}
+
 pub trait StoreImmutableReadSession {
-    /// Read a bounded activity-ordered window on the same pinned backend generation.
-    fn archive_address_keys(
+    /// Return matching keys in ascending order, strictly after the cursor, on this generation.
+    fn json_keys_with_prefix(
         &mut self,
+        _namespace: &str,
         _prefix: &str,
         _after: &str,
         _limit: usize,
     ) -> Result<Vec<String>> {
         Err(Error::config(
             "store_catalog_read_session",
-            "pinned archive address range unavailable",
+            "pinned JSON key range unavailable",
         ))
     }
     fn recent_catalog_heads(
@@ -1399,6 +1413,7 @@ pub(crate) fn apply_transaction(
 
     let mut next = current.clone();
     let mut changed_json = BTreeSet::new();
+    let mut new_semantic_job = false;
     let mut changed_blobs = BTreeSet::new();
     let mut event_ids = Vec::new();
     let mut known_event_ids = context.existing_event_ids.clone();
@@ -1414,8 +1429,11 @@ pub(crate) fn apply_transaction(
             } => {
                 enforce_logical_key_budget(capacity, namespace, key, "memory_write_transaction")?;
                 reject_duplicate_mutation(&mut mutated_json, namespace, key)?;
-                next.json
+                let previous = next
+                    .json
                     .insert((namespace.clone(), key.clone()), value.clone());
+                new_semantic_job |= previous.is_none()
+                    && namespace == bm_core::memory::POST_TURN_GOVERNANCE_JOB_NAMESPACE;
                 changed_json.insert((namespace.clone(), key.clone()));
             }
             StoreEngineMutation::DeleteJson { namespace, key } => {
@@ -1692,6 +1710,7 @@ pub(crate) fn apply_transaction(
             transaction_id: request.transaction_id.clone(),
             changed_json: changed_json.len(),
             changed_blobs: changed_blobs.len(),
+            learning_work_enqueued: new_semantic_job || !source_fences.is_empty(),
             appended_events: event_ids.len(),
             event_ids,
             budget_report,
@@ -1725,7 +1744,7 @@ pub(crate) use self::dependency_addresses::read_bounded_known_keys_from_parts;
 #[allow(unused_imports)]
 pub(crate) use self::dependency_addresses::read_consistent_from_state;
 #[allow(unused_imports)]
-use self::dependency_addresses::read_json_known_keys_exact;
+pub(crate) use self::dependency_addresses::read_json_known_keys_exact;
 #[allow(unused_imports)]
 pub(crate) use self::dependency_addresses::read_scoped_projection_from_parts;
 #[allow(unused_imports)]
@@ -1746,8 +1765,6 @@ use self::dependency_addresses::scoped_transcript_query_dependency_addresses;
 use self::dependency_addresses::scoped_typed_recall_index_addresses;
 #[allow(unused_imports)]
 use self::dependency_addresses::typed_recall_manifest_entries_for_scope;
-#[allow(unused_imports)]
-use self::dependency_addresses::validate_canonical_recall_json_owner;
 #[allow(unused_imports)]
 use self::dependency_addresses::validate_recall_owner_namespace;
 #[cfg(feature = "nonproduction-replay-harness")]

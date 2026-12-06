@@ -145,7 +145,7 @@ fn turn_batch_restores_first_images_and_event_identity_after_late_failure() {
             event: Box::new(event),
         },
     ]);
-    let result = store.with_atomic_turn_batch(&mut |private| {
+    let result = store.with_atomic_write(&mut |private| {
         private.commit_transaction_admitted(&update, &admission)?;
         assert!(matches!(
             store.state.try_lock(),
@@ -177,7 +177,7 @@ fn turn_batch_restores_first_images_and_event_identity_after_late_failure() {
     );
     assert!(store.read_events().unwrap().is_empty());
     store
-        .with_atomic_turn_batch(&mut |private| {
+        .with_atomic_write(&mut |private| {
             private
                 .commit_transaction_admitted(&update, &admission)
                 .map(|_| ())
@@ -205,7 +205,7 @@ fn turn_batch_charges_retained_before_images_across_inner_commits() {
     let update = |key| request(vec![put(key, Value::Bool(true))]);
     let mut single_peak = 0;
     store
-        .with_atomic_turn_batch(&mut |private| {
+        .with_atomic_write(&mut |private| {
             single_peak = private
                 .commit_transaction_admitted(&update("a"), &admission)?
                 .budget_report
@@ -224,7 +224,7 @@ fn turn_batch_charges_retained_before_images_across_inner_commits() {
 
     let mut applied = 0;
     let error = store
-        .with_atomic_turn_batch(&mut |private| {
+        .with_atomic_write(&mut |private| {
             for key in ["a", "b"] {
                 private.commit_transaction_admitted(&update(key), &admission)?;
                 applied += 1;

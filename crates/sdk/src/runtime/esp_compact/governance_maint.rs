@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use bm_core::compact_runtime::CompactSortExt;
 use bm_core::llm::{LlmClient as CoreLlmClient, LlmHttpClient, Message, ToolChoicePolicy};
 use bm_core::memory::{
     append_core_revision_record, assess_soul_pulse_signals, build_deferred_governance_queue_report,
@@ -41,8 +40,7 @@ use crate::learning::{
     MemoryLearningWakeSink,
 };
 use crate::ops::{
-    MemoryCloseReport, MemoryCloseRequest, MemoryGovernanceActiveJobsReport,
-    MemoryGovernanceActiveJobsRequest, MemoryGovernanceAttemptAuthorityRequest,
+    MemoryCloseReport, MemoryCloseRequest, MemoryGovernanceAttemptAuthorityRequest,
     MemoryGovernanceBindingInstallReport, MemoryGovernanceBindingInstallRequest,
     MemoryGovernanceBlockKind, MemoryGovernanceClaimedJobBlockRequest,
     MemoryGovernanceClaimedJobYieldReport, MemoryGovernanceClaimedJobYieldRequest,
@@ -265,65 +263,6 @@ impl MemoryRuntime {
         ))
     }
 
-    pub(crate) fn active_governance_jobs(
-        &self,
-        request: MemoryGovernanceActiveJobsRequest,
-    ) -> Result<MemoryGovernanceActiveJobsReport> {
-        self.shared_runtime_budget();
-        let now = self.governance_now_secs();
-        let rows: Vec<(String, PostTurnGovernanceJob)> =
-            self.config.store.list_json_prefix(NS_GOV_JOB, "", 128)?;
-        let mut jobs: Vec<PostTurnGovernanceJob> = rows
-            .into_iter()
-            .map(|(_, j)| j)
-            .filter(|j| {
-                j.status.is_active()
-                    && j.identity.memory_space_id == self.config.memory_space_id
-                    && j.identity.mounted_subject_id == self.config.subject_id
-            })
-            .collect();
-        jobs.compact_sort_by(|a, b| {
-            let prio = |j: &PostTurnGovernanceJob| match j.status {
-                PostTurnGovernanceJobStatusV2::Pending
-                | PostTurnGovernanceJobStatusV2::RetryWaiting => {
-                    if j.next_attempt_at.is_none_or(|t| t <= now) {
-                        0u8
-                    } else {
-                        4u8
-                    }
-                }
-                PostTurnGovernanceJobStatusV2::Leased => {
-                    if j.lease_until.is_none_or(|t| t <= now) {
-                        0u8
-                    } else {
-                        4u8
-                    }
-                }
-                _ => 2u8,
-            };
-            prio(a)
-                .cmp(&prio(b))
-                .then_with(|| {
-                    a.next_attempt_at
-                        .unwrap_or(a.created_at)
-                        .cmp(&b.next_attempt_at.unwrap_or(b.created_at))
-                })
-                .then_with(|| a.created_at.cmp(&b.created_at))
-                .then_with(|| a.job_id.cmp(&b.job_id))
-        });
-        let limit = request.limit.clamp(1, 64);
-        let has_more = jobs.len() > limit;
-        jobs.truncate(limit);
-        Ok(MemoryGovernanceActiveJobsReport { jobs, has_more })
-    }
-
-    pub(crate) fn active_subject_governance_jobs(
-        &self,
-        limit: usize,
-    ) -> Result<MemoryGovernanceActiveJobsReport> {
-        self.active_governance_jobs(MemoryGovernanceActiveJobsRequest { limit })
-    }
-
     pub(crate) fn runtime_for_subject_governance_job(
         self: &Arc<Self>,
         job: &PostTurnGovernanceJob,
@@ -364,36 +303,31 @@ impl MemoryRuntime {
         &self,
         job: &PostTurnGovernanceJob,
     ) -> Result<PostTurnGovernanceBindingSnapshotV1> {
-        let binding = match &job.execution_binding {
-            PostTurnGovernanceExecutionBindingV1::Bound {
-                binding_id,
-                binding_revision,
-            } => (binding_id.clone(), *binding_revision),
-            PostTurnGovernanceExecutionBindingV1::Unbound => {
-                let cur = self
-                    .governance_current_binding
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                match cur {
-                    Some(PostTurnGovernanceExecutionBindingV1::Bound {
-                        binding_id,
-                        binding_revision,
-                    }) => (binding_id, binding_revision),
-                    _ => {
-                        return Err(Error::not_found(
-                            "governance_binding",
-                            "no governance execution binding installed",
-                        ));
-                    }
-                }
-            }
+        self.find_governance_binding_snapshot(&job.execution_binding)?
+            .ok_or_else(|| Error::not_found("governance_binding", "binding snapshot unavailable"))
+    }
+
+    pub(super) fn find_governance_binding_snapshot(
+        &self,
+        execution_binding: &PostTurnGovernanceExecutionBindingV1,
+    ) -> Result<Option<PostTurnGovernanceBindingSnapshotV1>> {
+        let binding = match execution_binding {
+            bound @ PostTurnGovernanceExecutionBindingV1::Bound { .. } => Some(bound.clone()),
+            PostTurnGovernanceExecutionBindingV1::Unbound => self
+                .governance_current_binding
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
         };
-        let bkey = format!("{}:{}", binding.0, binding.1);
-        self.config
-            .store
-            .get_json(NS_GOV_BIND, &bkey)?
-            .ok_or_else(|| Error::not_found("governance_binding", "binding snapshot missing"))
+        let Some(PostTurnGovernanceExecutionBindingV1::Bound {
+            binding_id,
+            binding_revision,
+        }) = binding
+        else {
+            return Ok(None);
+        };
+        let key = format!("{binding_id}:{binding_revision}");
+        self.config.store.get_json(NS_GOV_BIND, &key)
     }
 
     #[inline(never)]
@@ -547,6 +481,7 @@ impl MemoryRuntime {
         request: MemoryGovernanceClaimedJobYieldRequest,
     ) -> Result<MemoryGovernanceClaimedJobYieldReport> {
         let job = *self.yield_claimed_governance_job_boxed(request)?;
+        self.notify_wake_sinks();
         Ok(MemoryGovernanceClaimedJobYieldReport { job })
     }
 

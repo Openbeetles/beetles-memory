@@ -331,6 +331,7 @@ pub(crate) enum StoreJsonDecoderKind {
     ConversationTranscriptPageIndex,
     ConversationTranscriptAuxManifest,
     ArchiveRecallAddress,
+    ContinuityCapsule,
     ContinuityCapsuleScopeIndex,
     ActiveTaskRunByChatIndex,
     TaskLearningByChatIndex,
@@ -538,7 +539,10 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
         GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
         StoreJsonDecoderKind::GovernedEvidenceSourceClaimManifest,
     ),
-    opaque_json_namespace("continuity_capsule"),
+    typed_json_namespace(
+        "continuity_capsule",
+        StoreJsonDecoderKind::ContinuityCapsule,
+    ),
     opaque_json_namespace("turn_continuity_evidence"),
     subject_soul_json_namespace("private_garden"),
     opaque_json_namespace("remind_at"),
@@ -1336,6 +1340,11 @@ fn validate_store_json_value(
         }
         StoreJsonDecoderKind::ArchiveRecallAddress => {
             decode_recall::<ArchiveRecallAddress>(key, value, invalid)
+        }
+        StoreJsonDecoderKind::ContinuityCapsule => {
+            super::StoredContinuityCapsule::decode(key, value)
+                .map(|_| ())
+                .map_err(|error| invalid(error.to_string()))
         }
         StoreJsonDecoderKind::ContinuityCapsuleScopeIndex => {
             decode_recall::<ContinuityCapsuleScopeIndex>(key, value, invalid)

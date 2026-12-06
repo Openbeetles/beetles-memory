@@ -496,6 +496,9 @@ impl MemoryAdmission {
                     value,
                 } => json_row(namespace, key, value),
                 crate::StoreJsonPrecondition::Absent { namespace, key } => address(namespace, key),
+                crate::StoreJsonPrecondition::PrefixCount {
+                    namespace, prefix, ..
+                } => address(namespace, prefix),
             };
             self.charge_read(
                 bytes.saturating_add(size_of::<crate::StoreJsonPrecondition>() as u64),

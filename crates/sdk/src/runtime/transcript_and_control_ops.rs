@@ -183,21 +183,15 @@ impl MemoryRuntime {
             }
         }
 
-        let continuity_root = ContinuityCapsuleScopeIndex::build(
-            1,
-            memory_space_id,
-            "chat",
-            chat_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
+        let continuity_root =
+            ContinuityCapsuleScopeIndex::key(memory_space_id, mounted_subject_id, "chat", chat_id)?;
         if let Some(index) =
             context.materialize_typed_index::<ContinuityCapsuleScopeIndex>(&continuity_root)?
         {
             validate_recall_index_entry_namespaces(&index, &["continuity_capsule"], &[])?;
             for entry in &index.entries {
                 let capsule = context
-                    .cached_json::<bm_core::memory::ContinuityCapsule>(
+                    .cached_json::<crate::store_internal::StoredContinuityCapsule>(
                         &entry.namespace,
                         &entry.key,
                     )?
@@ -207,15 +201,8 @@ impl MemoryRuntime {
                             "continuity capsule owner is missing",
                         )
                     })?;
-                if capsule.capsule_id != entry.key
-                    || capsule.scope_kind != bm_core::memory::ContinuityCapsuleScopeKind::Chat
-                    || capsule.scope_id != chat_id
-                {
-                    return Err(Error::config(
-                        "production_recall_materialize",
-                        "continuity capsule owner scope or address drift",
-                    ));
-                }
+                capsule.validate_key(&entry.key)?;
+                capsule.validate_index_entry(&entry.key, &index, entry)?;
             }
         }
 

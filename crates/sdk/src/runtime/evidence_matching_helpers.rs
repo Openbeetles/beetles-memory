@@ -149,7 +149,7 @@ impl MemoryRuntime {
                     "autonomous Soul governance requires StorePlatform",
                 )
             })?;
-            store
+            let outcome = store
                 .commit_subject_soul_mutation_with_runtime_budget(soul_plan, &self.runtime_budget())
                 .map_err(|error| {
                     Error::config(
@@ -157,6 +157,9 @@ impl MemoryRuntime {
                         error.into_store_error().to_string(),
                     )
                 })?;
+            if outcome.learning_work_enqueued() {
+                self.notify_learning_wake_sinks();
+            }
         } else if !autonomous_additional.mutations.is_empty() {
             self.commit_memory_mutation_batch(
                 "post_turn.self_runtime_non_soul",
@@ -342,7 +345,11 @@ impl MemoryRuntime {
             now_secs,
             &[],
         )?;
-        self.notify_learning_wake_sinks();
+        if semantic_outcome == GovernanceIntentEnsureOutcome::Created
+            || procedural_outcome == Some(ProceduralIntentEnsureOutcome::Created)
+        {
+            self.notify_learning_wake_sinks();
+        }
         let semantic_report = MemoryConsolidationReport {
             state: MemoryConsolidationState::Queued,
             job_id: Some(semantic_job.job_id),
@@ -481,15 +488,20 @@ impl MemoryRuntime {
             &snapshot,
             now_secs,
         )?;
-        *self
+        let mut current = self
             .governance_current_binding
             .lock()
-            .expect("governance current binding lock") =
-            Some(PostTurnGovernanceExecutionBindingV1::Bound {
-                binding_id: snapshot.binding_id.clone(),
-                binding_revision: snapshot.binding_revision,
-            });
-        self.notify_learning_wake_sinks();
+            .expect("governance current binding lock");
+        let installed = Some(PostTurnGovernanceExecutionBindingV1::Bound {
+            binding_id: snapshot.binding_id.clone(),
+            binding_revision: snapshot.binding_revision,
+        });
+        let changed = *current != installed;
+        *current = installed;
+        drop(current);
+        if changed {
+            self.notify_learning_wake_sinks();
+        }
         Ok(crate::MemoryGovernanceBindingInstallReport { binding: snapshot })
     }
 
@@ -497,35 +509,32 @@ impl MemoryRuntime {
         &self,
         job: &PostTurnGovernanceJob,
     ) -> Result<PostTurnGovernanceBindingSnapshotV1> {
+        self.find_governance_binding_snapshot(job)?.ok_or_else(|| {
+            Error::config(
+                "post_turn_governance_binding_snapshot",
+                "durable immutable binding snapshot is unavailable",
+            )
+        })
+    }
+
+    pub(super) fn find_governance_binding_snapshot(
+        &self,
+        job: &PostTurnGovernanceJob,
+    ) -> Result<Option<PostTurnGovernanceBindingSnapshotV1>> {
         let binding = match &job.execution_binding {
-            PostTurnGovernanceExecutionBindingV1::Bound {
-                binding_id,
-                binding_revision,
-            } => PostTurnGovernanceExecutionBindingV1::Bound {
-                binding_id: binding_id.clone(),
-                binding_revision: *binding_revision,
-            },
+            bound @ PostTurnGovernanceExecutionBindingV1::Bound { .. } => Some(bound.clone()),
             PostTurnGovernanceExecutionBindingV1::Unbound => self
                 .governance_current_binding
                 .lock()
                 .expect("governance current binding lock")
-                .clone()
-                .ok_or_else(|| {
-                    Error::config(
-                        "post_turn_governance_binding_snapshot",
-                        "current governance binding is unavailable",
-                    )
-                })?,
+                .clone(),
         };
-        let PostTurnGovernanceExecutionBindingV1::Bound {
+        let Some(PostTurnGovernanceExecutionBindingV1::Bound {
             binding_id,
             binding_revision,
-        } = binding
+        }) = binding
         else {
-            return Err(Error::config(
-                "post_turn_governance_binding_snapshot",
-                "resolved governance binding remains unbound",
-            ));
+            return Ok(None);
         };
         read_binding_snapshot(
             self.config.store_platform.as_ref().ok_or_else(|| {
@@ -536,13 +545,7 @@ impl MemoryRuntime {
             })?,
             &binding_id,
             binding_revision,
-        )?
-        .ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_binding_snapshot",
-                "durable immutable binding snapshot is missing",
-            )
-        })
+        )
     }
 
     pub fn register_learning_wake_sink(&self, sink: Arc<dyn crate::MemoryLearningWakeSink>) {
@@ -667,48 +670,8 @@ impl MemoryRuntime {
             jobs.push(job);
         }
         let now_secs = self.config.clock.now_secs();
-        jobs.sort_by_key(|job| {
-            let priority = match job.status {
-                PostTurnGovernanceJobStatusV2::Pending => {
-                    if job
-                        .next_attempt_at
-                        .is_none_or(|eligible_at| eligible_at <= now_secs)
-                    {
-                        0
-                    } else {
-                        4
-                    }
-                }
-                PostTurnGovernanceJobStatusV2::Leased => {
-                    if job.lease_until.is_none_or(|deadline| deadline <= now_secs) {
-                        0
-                    } else {
-                        4
-                    }
-                }
-                PostTurnGovernanceJobStatusV2::RetryWaiting => {
-                    if job
-                        .next_attempt_at
-                        .is_none_or(|eligible_at| eligible_at <= now_secs)
-                    {
-                        0
-                    } else {
-                        4
-                    }
-                }
-                PostTurnGovernanceJobStatusV2::BlockedConfiguration => 1,
-                PostTurnGovernanceJobStatusV2::BlockedPolicy => 2,
-                PostTurnGovernanceJobStatusV2::BlockedCapability => 3,
-                PostTurnGovernanceJobStatusV2::Succeeded
-                | PostTurnGovernanceJobStatusV2::Cancelled
-                | PostTurnGovernanceJobStatusV2::DeadLetter => 5,
-            };
-            (
-                priority,
-                job.next_attempt_at.unwrap_or(job.created_at),
-                job.created_at,
-                job.job_id.clone(),
-            )
+        jobs.sort_by(|left, right| {
+            crate::semantic_discovery::active_job_order(left, right, now_secs)
         });
         jobs.truncate(request.limit);
         Ok(MemoryGovernanceActiveJobsReport { jobs, has_more })
@@ -835,6 +798,15 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceJobResumeRequest,
     ) -> Result<MemoryGovernanceJobResumeReport> {
+        let job = *self.resume_governance_job_boxed(request)?;
+        self.notify_learning_wake_sinks();
+        Ok(MemoryGovernanceJobResumeReport { job })
+    }
+
+    pub(crate) fn resume_governance_job_boxed(
+        &self,
+        request: MemoryGovernanceJobResumeRequest,
+    ) -> Result<Box<PostTurnGovernanceJob>> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
@@ -855,7 +827,7 @@ impl MemoryRuntime {
             &before.job_id,
             self.config.clock.now_secs(),
         )?;
-        Ok(MemoryGovernanceJobResumeReport { job })
+        Ok(Box::new(job))
     }
 
     pub fn governance_credential_changed(
@@ -1362,6 +1334,9 @@ impl MemoryRuntime {
         } else {
             0
         };
+        if semantic_created != 0 {
+            self.notify_learning_wake_sinks();
+        }
         let mut procedural_jobs = Vec::new();
         for turn in &procedural_page.turns {
             if let Some(job) = self.build_procedural_job_from_transcript(
@@ -1387,6 +1362,9 @@ impl MemoryRuntime {
         } else {
             0
         };
+        if procedural_created != 0 {
+            self.notify_learning_wake_sinks();
+        }
         Ok(MemoryGovernanceReconcileReport {
             inspected: semantic_page.turns.len(),
             created: semantic_created,
@@ -1470,6 +1448,17 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceJobRetryRequest,
     ) -> Result<MemoryGovernanceJobRetryReport> {
+        let job = *self.retry_governance_job_boxed(request)?;
+        if job.next_attempt_at.is_some() {
+            self.notify_learning_wake_sinks();
+        }
+        Ok(MemoryGovernanceJobRetryReport { job })
+    }
+
+    pub(crate) fn retry_governance_job_boxed(
+        &self,
+        request: MemoryGovernanceJobRetryRequest,
+    ) -> Result<Box<PostTurnGovernanceJob>> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
@@ -1495,7 +1484,7 @@ impl MemoryRuntime {
             request.failure_code,
             self.config.clock.now_secs(),
         )?;
-        Ok(MemoryGovernanceJobRetryReport { job })
+        Ok(Box::new(job))
     }
 
     pub fn renew_governance_job_lease(

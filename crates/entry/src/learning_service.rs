@@ -8,9 +8,13 @@ use bm_sdk::{
     GovernanceExecutionPort, GovernanceExecutionPortFailure, ImmutableGovernanceExecutionBinding,
     MemoryGovernanceBindingInstallRequest, MemoryLearningAttachmentIdentity,
     MemoryLearningCycleOutcome, MemoryLearningCycleRequest, MemoryLearningEngine,
-    MemoryLearningWakeSink, MemoryRuntime, PostTurnGovernanceProviderProtocolV1,
+    MemoryLearningWake, MemoryLearningWakeSink, MemoryRuntime,
+    PostTurnGovernanceProviderProtocolV1,
 };
 use sha2::{Digest, Sha256};
+
+mod scheduler;
+use scheduler::{service_loop, AttachmentSchedule, WakeState};
 
 #[cfg(feature = "governance-model-client-std")]
 use crate::ConfiguredGovernanceLlmClient;
@@ -316,7 +320,8 @@ impl GovernanceCredentialResolver for EnvironmentGovernanceCredentialResolver {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryLearningWorkerLimits {
     pub max_attachments: usize,
-    pub poll_interval_ms: u64,
+    /// Maximum time until durable queues are checked for work committed without a notification.
+    pub reconciliation_interval_ms: u64,
     pub lease_duration_secs: u64,
 }
 
@@ -324,7 +329,7 @@ impl Default for MemoryLearningWorkerLimits {
     fn default() -> Self {
         Self {
             max_attachments: 32,
-            poll_interval_ms: 250,
+            reconciliation_interval_ms: 60_000,
             lease_duration_secs: 120,
         }
     }
@@ -334,8 +339,8 @@ impl MemoryLearningWorkerLimits {
     fn validate(self) -> bm_sdk::Result<Self> {
         if self.max_attachments == 0
             || self.max_attachments > 256
-            || self.poll_interval_ms == 0
-            || self.poll_interval_ms > 60_000
+            || self.reconciliation_interval_ms == 0
+            || self.reconciliation_interval_ms > 60_000
             || self.lease_duration_secs == 0
             || self.lease_duration_secs > 900
         {
@@ -389,43 +394,19 @@ pub struct MemoryLearningAttachmentStatusRequest {
     pub authority: bm_sdk::MemoryLearningAttachmentStatusAuthority,
 }
 
-#[derive(Clone)]
 struct AttachedRuntime {
     engine: MemoryLearningEngine,
     identity: MemoryLearningAttachmentIdentity,
     control_authorities: bm_sdk::MemoryLearningServiceControlAuthorities,
-    report: Arc<Mutex<AttachmentProgress>>,
+    // Only host handles own this registration. Access is serialized by attachments.
+    host_handles: AtomicU64,
+    report: Mutex<AttachmentProgress>,
     active: Arc<AtomicBool>,
-}
-
-struct WakeState {
-    generation: Mutex<u64>,
-    changed: Condvar,
-}
-
-impl WakeState {
-    fn new() -> Self {
-        Self {
-            generation: Mutex::new(0),
-            changed: Condvar::new(),
-        }
-    }
-
-    fn notify(&self) {
-        let mut generation = self.generation.lock().expect("learning wake lock");
-        *generation = generation.saturating_add(1);
-        self.changed.notify_all();
-    }
-}
-
-impl MemoryLearningWakeSink for WakeState {
-    fn wake(&self) {
-        self.notify();
-    }
+    schedule: Arc<AttachmentSchedule>,
 }
 
 struct ServiceInner {
-    attachments: Mutex<Vec<AttachedRuntime>>,
+    attachments: Mutex<Vec<Arc<AttachedRuntime>>>,
     binding_source: Arc<dyn GovernanceBindingSource>,
     credential_resolver: Arc<dyn GovernanceCredentialResolver>,
     limits: MemoryLearningWorkerLimits,
@@ -509,25 +490,24 @@ impl MemoryLearningServiceBuilder {
         let identity = engine.attachment_identity()?;
         validate_control_authorities(&identity, &control_authorities)?;
         let binding_ready = install_current_binding(&self.first_runtime, binding_source.as_ref())?;
-        let attachment_report = Arc::new(Mutex::new(AttachmentProgress {
-            mounted_subject_id: identity.mounted_subject_id().to_string(),
-            state: "idle".to_string(),
-            last_job_id: None,
-            reason: "service_started".to_string(),
-            reconciliation: false,
-        }));
-        let attachment_active = Arc::new(AtomicBool::new(true));
         let wake = Arc::new(WakeState::new());
-        self.first_runtime
-            .register_learning_wake_sink(Arc::clone(&wake) as Arc<dyn MemoryLearningWakeSink>);
+        let registration = Arc::new(AttachedRuntime {
+            engine,
+            report: Mutex::new(AttachmentProgress {
+                mounted_subject_id: identity.mounted_subject_id().to_string(),
+                state: "idle".to_string(),
+                last_job_id: None,
+                reason: "service_started".to_string(),
+                reconciliation: false,
+            }),
+            identity,
+            control_authorities,
+            host_handles: AtomicU64::new(1),
+            active: Arc::new(AtomicBool::new(true)),
+            schedule: AttachmentSchedule::attach(&self.first_runtime, &wake),
+        });
         let inner = Arc::new(ServiceInner {
-            attachments: Mutex::new(vec![AttachedRuntime {
-                engine,
-                identity: identity.clone(),
-                control_authorities,
-                report: Arc::clone(&attachment_report),
-                active: Arc::clone(&attachment_active),
-            }]),
+            attachments: Mutex::new(vec![Arc::clone(&registration)]),
             binding_source,
             credential_resolver,
             limits,
@@ -561,12 +541,7 @@ impl MemoryLearningServiceBuilder {
         let service = MemoryLearningService {
             inner: Arc::clone(&inner),
         };
-        let attachment = MemoryLearningAttachment {
-            inner: Arc::downgrade(&inner),
-            report: attachment_report,
-            identity,
-            active: attachment_active,
-        };
+        let attachment = MemoryLearningAttachment::new(&inner, &registration);
         Ok((service, attachment))
     }
 }
@@ -633,12 +608,8 @@ impl MemoryLearningService {
             .iter()
             .find(|attached| attached.identity == identity)
         {
-            return Ok(MemoryLearningAttachment {
-                inner: Arc::downgrade(&self.inner),
-                report: Arc::clone(&existing.report),
-                identity,
-                active: Arc::clone(&existing.active),
-            });
+            existing.host_handles.fetch_add(1, Ordering::Relaxed);
+            return Ok(MemoryLearningAttachment::new(&self.inner, existing));
         }
         if attachments.len() >= self.inner.limits.max_attachments {
             return Err(bm_sdk::Error::config(
@@ -647,24 +618,23 @@ impl MemoryLearningService {
             ));
         }
         let _ = install_current_binding(&runtime, self.inner.binding_source.as_ref())?;
-        let report = Arc::new(Mutex::new(AttachmentProgress {
-            mounted_subject_id: identity.mounted_subject_id().to_string(),
-            state: "idle".to_string(),
-            last_job_id: None,
-            reason: "runtime_attached".to_string(),
-            reconciliation: false,
-        }));
-        let active = Arc::new(AtomicBool::new(true));
-        runtime.register_learning_wake_sink(
-            Arc::clone(&self.inner.wake) as Arc<dyn MemoryLearningWakeSink>
-        );
-        attachments.push(AttachedRuntime {
+        let registration = Arc::new(AttachedRuntime {
             engine,
-            identity: identity.clone(),
+            report: Mutex::new(AttachmentProgress {
+                mounted_subject_id: identity.mounted_subject_id().to_string(),
+                state: "idle".to_string(),
+                last_job_id: None,
+                reason: "runtime_attached".to_string(),
+                reconciliation: false,
+            }),
+            identity,
             control_authorities,
-            report: Arc::clone(&report),
-            active: Arc::clone(&active),
+            host_handles: AtomicU64::new(1),
+            active: Arc::new(AtomicBool::new(true)),
+            schedule: AttachmentSchedule::attach(&runtime, &self.inner.wake),
         });
+        let handle = MemoryLearningAttachment::new(&self.inner, &registration);
+        attachments.push(registration);
         self.inner
             .report
             .lock()
@@ -672,15 +642,19 @@ impl MemoryLearningService {
             .attachment_count = attachments.len();
         drop(attachments);
         self.inner.wake.notify();
-        Ok(MemoryLearningAttachment {
-            inner: Arc::downgrade(&self.inner),
-            report,
-            identity,
-            active,
-        })
+        Ok(handle)
     }
 
     pub fn wake(&self) {
+        for attachment in self
+            .inner
+            .attachments
+            .lock()
+            .expect("learning attachments lock")
+            .iter()
+        {
+            attachment.schedule.invalidate();
+        }
         self.inner.wake.notify();
     }
 
@@ -718,7 +692,7 @@ impl MemoryLearningService {
                 },
             )?;
         }
-        self.inner.wake.notify();
+        self.wake();
         Ok(())
     }
 
@@ -775,7 +749,7 @@ impl MemoryLearningService {
             .lock()
             .expect("learning service report lock")
             .binding_ready = true;
-        self.inner.wake.notify();
+        self.wake();
         Ok(())
     }
 
@@ -844,7 +818,7 @@ impl MemoryLearningService {
                     },
                 )?;
         }
-        self.inner.wake.notify();
+        self.wake();
         Ok(())
     }
 
@@ -954,12 +928,21 @@ impl Drop for MemoryLearningService {
 
 pub struct MemoryLearningAttachment {
     inner: Weak<ServiceInner>,
-    report: Arc<Mutex<AttachmentProgress>>,
+    registration: Weak<AttachedRuntime>,
     identity: MemoryLearningAttachmentIdentity,
-    active: Arc<AtomicBool>,
+    detached: AtomicBool,
 }
 
 impl MemoryLearningAttachment {
+    fn new(inner: &Arc<ServiceInner>, registration: &Arc<AttachedRuntime>) -> Self {
+        Self {
+            inner: Arc::downgrade(inner),
+            registration: Arc::downgrade(registration),
+            identity: registration.identity.clone(),
+            detached: AtomicBool::new(false),
+        }
+    }
+
     pub fn wake(&self) -> bm_sdk::Result<()> {
         let inner = self.inner.upgrade().ok_or_else(|| {
             bm_sdk::Error::conflict("memory_learning_attachment", "service is unavailable")
@@ -970,7 +953,17 @@ impl MemoryLearningAttachment {
                 "service is stopping",
             ));
         }
-        inner.wake.notify();
+        let registration = self
+            .registration
+            .upgrade()
+            .filter(|registration| {
+                !self.detached.load(Ordering::Acquire)
+                    && registration.active.load(Ordering::Acquire)
+            })
+            .ok_or_else(|| {
+                bm_sdk::Error::conflict("memory_learning_attachment", "attachment is unavailable")
+            })?;
+        registration.schedule.wake();
         Ok(())
     }
 
@@ -991,27 +984,21 @@ impl MemoryLearningAttachment {
             )
         };
         let inner = self.inner.upgrade().ok_or_else(unavailable)?;
-        if !self.active.load(Ordering::Acquire) || inner.stop.load(Ordering::Acquire) {
+        let registration = self.registration.upgrade().ok_or_else(unavailable)?;
+        if self.detached.load(Ordering::Acquire)
+            || !registration.active.load(Ordering::Acquire)
+            || inner.stop.load(Ordering::Acquire)
+        {
             return Err(unavailable());
         }
-        let runtime = {
-            let attachments = inner.attachments.lock().expect("learning attachments lock");
-            attachments
-                .iter()
-                .find(|attached| {
-                    attached.identity == self.identity
-                        && Arc::ptr_eq(&attached.report, &self.report)
-                })
-                .map(|attached| Arc::clone(attached.engine.runtime()))
-                .ok_or_else(unavailable)?
-        };
+        let runtime = registration.engine.runtime();
         // No service/report lock crosses the SDK's immutable Store read.
         let procedural_reconciliation = runtime.procedural_reconciliation_status(
             bm_sdk::MemoryProceduralReconciliationStatusRequest {
                 authority: request.authority,
             },
         )?;
-        let progress = self
+        let progress = registration
             .report
             .lock()
             .expect("learning attachment report lock")
@@ -1046,17 +1033,28 @@ impl MemoryLearningAttachment {
     }
 
     pub fn detach(&self) -> bm_sdk::Result<()> {
-        if Arc::strong_count(&self.report) > 2 {
-            return Ok(());
-        }
-        self.active.store(false, Ordering::Release);
         let Some(inner) = self.inner.upgrade() else {
             return Ok(());
         };
         let mut attachments = inner.attachments.lock().expect("learning attachments lock");
-        attachments.retain(|attached| {
-            attached.identity != self.identity || !Arc::ptr_eq(&attached.report, &self.report)
-        });
+        if self.detached.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let Some(index) = attachments
+            .iter()
+            .position(|attached| Arc::as_ptr(attached) == self.registration.as_ptr())
+        else {
+            return Ok(());
+        };
+        if attachments[index]
+            .host_handles
+            .fetch_sub(1, Ordering::Relaxed)
+            != 1
+        {
+            return Ok(());
+        }
+        attachments[index].active.store(false, Ordering::Release);
+        attachments.remove(index);
         inner
             .report
             .lock()
@@ -1086,209 +1084,6 @@ fn install_current_binding(
     Ok(true)
 }
 
-fn service_loop(inner: Arc<ServiceInner>) {
-    let poll = Duration::from_millis(inner.limits.poll_interval_ms);
-    let mut observed_generation = 0_u64;
-    while !inner.stop.load(Ordering::Acquire) {
-        let attachments = inner
-            .attachments
-            .lock()
-            .expect("learning attachments lock")
-            .clone();
-        let mut progressed = false;
-        for attachment in attachments {
-            if inner.stop.load(Ordering::Acquire) {
-                break;
-            }
-            progressed |= run_attachment_cycle(&inner, &attachment);
-        }
-        if inner.stop.load(Ordering::Acquire) {
-            break;
-        }
-        let generation = inner.wake.generation.lock().expect("learning wake lock");
-        if *generation == observed_generation && !progressed {
-            let (next, _) = inner
-                .wake
-                .changed
-                .wait_timeout(generation, poll)
-                .expect("learning wake wait");
-            observed_generation = *next;
-        } else {
-            observed_generation = *generation;
-        }
-    }
-    let mut report = inner.report.lock().expect("learning service report lock");
-    report.state = "stopped".to_string();
-    report.reason = "shutdown_complete".to_string();
-    drop(report);
-    inner.done.store(true, Ordering::Release);
-    inner.done_signal.notify_all();
-}
-
-fn run_attachment_cycle(inner: &Arc<ServiceInner>, attachment: &AttachedRuntime) -> bool {
-    if !attachment.active.load(Ordering::Acquire) {
-        return false;
-    }
-    let sequence = inner.worker_sequence.fetch_add(1, Ordering::AcqRel);
-    let mut port = OfficialLearningExecutionPort {
-        credential_resolver: Arc::clone(&inner.credential_resolver),
-        stop: Arc::clone(&inner.stop),
-        attachment_active: Arc::clone(&attachment.active),
-    };
-    let outcome = attachment.engine.run_due_cycle(
-        MemoryLearningCycleRequest {
-            lease_owner: format!("memory-learning-service:{sequence}"),
-            lease_duration_secs: inner.limits.lease_duration_secs,
-        },
-        &mut port,
-    );
-    let mut service_report = inner.report.lock().expect("learning service report lock");
-    service_report.cycles = service_report.cycles.saturating_add(1);
-    let mut attachment_report = attachment
-        .report
-        .lock()
-        .expect("learning attachment report lock");
-    attachment_report.reconciliation = match &outcome {
-        Ok(MemoryLearningCycleOutcome::ProceduralReconciliation(_)) => true,
-        Ok(
-            MemoryLearningCycleOutcome::ProceduralBlocked(report)
-            | MemoryLearningCycleOutcome::ProceduralRetrying(report)
-            | MemoryLearningCycleOutcome::ProceduralFailed(report),
-        ) => matches!(
-            report.job.work,
-            bm_sdk::ProceduralLearningWorkV1::Reconcile { .. }
-        ),
-        _ => false,
-    };
-    match outcome {
-        Ok(MemoryLearningCycleOutcome::Idle { reason }) => {
-            attachment_report.state = "idle".to_string();
-            attachment_report.reason = reason;
-            false
-        }
-        Ok(MemoryLearningCycleOutcome::Completed(report)) => {
-            service_report.completed_jobs = service_report.completed_jobs.saturating_add(1);
-            service_report.reason = "governance_job_succeeded".to_string();
-            attachment_report.state = "idle".to_string();
-            attachment_report.last_job_id = Some(report.job.job_id);
-            attachment_report.reason = "governance_job_succeeded".to_string();
-            true
-        }
-        Ok(MemoryLearningCycleOutcome::Retrying(report)) => {
-            service_report.retrying_jobs = service_report.retrying_jobs.saturating_add(1);
-            service_report.reason = report.reason.clone();
-            attachment_report.state = "retrying".to_string();
-            attachment_report.last_job_id = Some(report.job.job_id);
-            attachment_report.reason = report.reason;
-            true
-        }
-        Ok(MemoryLearningCycleOutcome::Blocked(report)) => {
-            let changed = attachment_report.state != "blocked"
-                || attachment_report.last_job_id.as_deref() != Some(&report.job.job_id);
-            if changed {
-                service_report.blocked_jobs = service_report.blocked_jobs.saturating_add(1);
-            }
-            service_report.reason = report.reason.clone();
-            attachment_report.state = "blocked".to_string();
-            attachment_report.last_job_id = Some(report.job.job_id);
-            attachment_report.reason = report.reason;
-            false
-        }
-        Ok(MemoryLearningCycleOutcome::Cancelled(report)) => {
-            service_report.cancelled_jobs = service_report.cancelled_jobs.saturating_add(1);
-            service_report.reason = report.reason.clone();
-            attachment_report.state = "cancelled".to_string();
-            attachment_report.last_job_id = Some(report.job.job_id);
-            attachment_report.reason = report.reason;
-            true
-        }
-        Ok(MemoryLearningCycleOutcome::Failed(report)) => {
-            service_report.failed_jobs = service_report.failed_jobs.saturating_add(1);
-            service_report.reason = report.reason.clone();
-            attachment_report.state = "failed".to_string();
-            attachment_report.last_job_id = Some(report.job.job_id);
-            attachment_report.reason = report.reason;
-            true
-        }
-        Ok(MemoryLearningCycleOutcome::ProceduralCompleted(report)) => {
-            service_report.completed_jobs = service_report.completed_jobs.saturating_add(1);
-            service_report.reason = "procedural_feedback_job_succeeded".to_string();
-            attachment_report.state = "idle".to_string();
-            attachment_report.last_job_id = Some(report.job.job_id);
-            attachment_report.reason = "procedural_feedback_job_succeeded".to_string();
-            true
-        }
-        Ok(MemoryLearningCycleOutcome::ProceduralReconciliation(report)) => {
-            let reason = if report.completed {
-                service_report.completed_jobs = service_report.completed_jobs.saturating_add(1);
-                "procedural_reconciliation_succeeded"
-            } else {
-                "procedural_reconciliation_page_committed"
-            };
-            service_report.reason = reason.to_string();
-            attachment_report.state = if report.completed {
-                "idle"
-            } else {
-                "reconciling"
-            }
-            .to_string();
-            attachment_report.last_job_id = Some(report.job.job_id);
-            attachment_report.reason = reason.to_string();
-            true
-        }
-        Ok(MemoryLearningCycleOutcome::ProceduralRetrying(report)) => {
-            service_report.retrying_jobs = service_report.retrying_jobs.saturating_add(1);
-            service_report.reason = report.reason.clone();
-            attachment_report.state = "retrying".to_string();
-            attachment_report.last_job_id = Some(report.job.job_id);
-            attachment_report.reason = report.reason;
-            true
-        }
-        Ok(MemoryLearningCycleOutcome::ProceduralBlocked(report)) => {
-            if attachment_report.state != "blocked_capacity"
-                || attachment_report.last_job_id.as_deref() != Some(&report.job.job_id)
-            {
-                service_report.blocked_jobs = service_report.blocked_jobs.saturating_add(1);
-            }
-            service_report.reason = report.reason.clone();
-            attachment_report.state = "blocked_capacity".to_string();
-            attachment_report.last_job_id = Some(report.job.job_id);
-            attachment_report.reason = report.reason;
-            false
-        }
-        Ok(MemoryLearningCycleOutcome::ProceduralFailed(report)) => {
-            service_report.failed_jobs = service_report.failed_jobs.saturating_add(1);
-            service_report.reason = report.reason.clone();
-            attachment_report.state = "failed".to_string();
-            attachment_report.last_job_id = Some(report.job.job_id);
-            attachment_report.reason = report.reason;
-            true
-        }
-        Ok(MemoryLearningCycleOutcome::Yielded(report)) => {
-            let reason = match report.reason {
-                bm_sdk::CooperativeYieldReason::ForegroundTurnActive => {
-                    "yielded:foreground_turn_active"
-                }
-                bm_sdk::CooperativeYieldReason::ResourcePressure => "yielded:resource_pressure",
-                bm_sdk::CooperativeYieldReason::HostRequestedDeferral => {
-                    "yielded:host_requested_deferral"
-                }
-            };
-            service_report.reason = reason.to_string();
-            attachment_report.state = "yielded".to_string();
-            attachment_report.last_job_id = Some(report.job.job_id);
-            attachment_report.reason = reason.to_string();
-            false
-        }
-        Err(error) => {
-            service_report.reason = format!("learning_cycle_failed:{}", error.stage());
-            attachment_report.state = "retrying".to_string();
-            attachment_report.reason = service_report.reason.clone();
-            false
-        }
-    }
-}
-
 #[cfg_attr(not(feature = "governance-model-client-std"), allow(dead_code))]
 struct OfficialLearningExecutionPort {
     credential_resolver: Arc<dyn GovernanceCredentialResolver>,
@@ -1297,6 +1092,10 @@ struct OfficialLearningExecutionPort {
 }
 
 impl GovernanceExecutionPort for OfficialLearningExecutionPort {
+    fn execution_available(&self) -> bool {
+        cfg!(feature = "governance-model-client-std")
+    }
+
     fn execute(
         &mut self,
         _envelope: &AuthorizedGovernanceEnvelope,

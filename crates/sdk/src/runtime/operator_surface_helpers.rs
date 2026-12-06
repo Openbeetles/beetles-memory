@@ -2,6 +2,32 @@
 use super::*;
 use std::fmt::Write as _;
 
+impl MemoryRuntime {
+    pub(super) fn commit_runtime_skill_revision(
+        &self,
+        operation: &'static str,
+        next: &RuntimeSkillOwnerRecord,
+    ) -> Result<()> {
+        let _lease = self.ensure_active_runtime_budget_lease()?;
+        let plan = self.plan_runtime_skill_owner_records(&next.owning_scope, vec![next.clone()])?;
+        self.commit_memory_mutation_batch_in_scope(
+            operation,
+            plan,
+            self.runtime_skill_transaction_scope(&next.owning_scope)?,
+            |store, batch, conditions, budget, now| {
+                // A worker may advance the previous reconciliation while the operator
+                // edits. Derive the replacement job under the same writer as its CAS.
+                store.with_atomic_write(operation, |writer| {
+                    writer.commit_governed_memory_transaction_with_runtime_budget_at(
+                        batch, conditions, budget, now,
+                    )
+                })
+            },
+        )?;
+        Ok(())
+    }
+}
+
 pub(super) fn plan_runtime_skill_owner_upserts(
     store_platform: &StorePlatform,
     memory_space_id: &str,

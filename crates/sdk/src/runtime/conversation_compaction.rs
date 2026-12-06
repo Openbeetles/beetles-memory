@@ -344,7 +344,10 @@ impl MemoryRuntime {
             plan,
             &budget,
         )? {
-            StoreMutationOperationOutcome::Committed { receipt, .. } => {
+            StoreMutationOperationOutcome::Committed { receipt, report } => {
+                if report.learning_work_enqueued {
+                    self.notify_learning_wake_sinks();
+                }
                 Ok(MemoryConversationCompactionReport {
                     through_sequence: req.through_sequence,
                     replayed: false,

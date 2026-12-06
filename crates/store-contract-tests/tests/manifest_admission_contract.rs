@@ -336,57 +336,44 @@ fn sqlite_store_rejects_unknown_manifest_fields_without_rewriting_schema_row() {
 }
 
 #[test]
-fn sqlite_store_requires_rebuild_for_v8_manifest_without_rewriting_schema_row() {
-    let root = temp_root("sqlite", "v8-fail-closed", PersistentStateKind::Kv);
-    std::fs::create_dir_all(&root).expect("create sqlite test root");
-    let path = root.join("memory.sqlite3");
-    support::open_store(
-        StoreBackendConfig::sqlite(&path, support::native_persistent_profile())
-            .expect("sqlite config"),
-    )
-    .expect("initialize v12 sqlite store");
-
-    let connection = rusqlite::Connection::open(&path).expect("open sqlite fixture");
-    let initialized: String = connection
+fn previous_store_format_is_rejected_without_changing_any_file() {
+    use bm_sdk::nonproduction_replay_harness::STORE_SCHEMA_VERSION;
+    let dir = temp_root("sqlite", "format-boundary", PersistentStateKind::Kv);
+    std::fs::create_dir_all(&dir).expect("create SQLite test directory");
+    let path = dir.join("memory.sqlite3");
+    let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile()).unwrap();
+    drop(bm_sdk::MemoryStoreHandle::open(config.clone()).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let raw: String = db
         .query_row("SELECT manifest_json FROM bm_schema", [], |row| row.get(0))
-        .expect("read v12 sqlite manifest");
-    let mut manifest: serde_json::Value =
-        serde_json::from_str(&initialized).expect("decode v12 sqlite manifest");
-    manifest["schema_id"] = serde_json::json!("beetle_memory_store_schema_v8");
-    manifest["schema_version"] = serde_json::json!(8);
-    let v8_manifest = serde_json::to_string(&manifest).expect("encode v8 sqlite manifest");
-    connection
-        .execute(
-            "UPDATE bm_schema SET schema_id = ?1, schema_version = ?2, manifest_json = ?3",
-            rusqlite::params!["beetle_memory_store_schema_v8", 8_u32, &v8_manifest],
-        )
-        .expect("write synthetic v8 sqlite manifest");
-    drop(connection);
+        .unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let previous = STORE_SCHEMA_VERSION - 1;
+    manifest["schema_version"] = previous.into();
+    db.execute(
+        "UPDATE bm_schema SET schema_version=?1, manifest_json=?2",
+        rusqlite::params![previous, manifest.to_string()],
+    )
+    .unwrap();
+    db.pragma_update(None, "user_version", previous).unwrap();
+    drop(db);
 
-    let error = match support::open_store(
-        StoreBackendConfig::sqlite(&path, support::native_persistent_profile())
-            .expect("sqlite config"),
-    ) {
-        Ok(_) => panic!("v8 sqlite store must require rebuild under v12"),
-        Err(error) => error,
-    };
+    let original = std::fs::read(&path).unwrap();
+    let before = directory_footprint(&dir);
+    let error = bm_sdk::MemoryStoreHandle::open(config)
+        .err()
+        .expect("previous store requires a separate database");
     assert_eq!(error.stage(), "store_rebuild_required");
-
-    let connection = rusqlite::Connection::open(&path).expect("reopen rejected sqlite fixture");
-    let persisted: (String, u32, String) = connection
-        .query_row(
-            "SELECT schema_id, schema_version, manifest_json FROM bm_schema",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    assert_eq!(directory_footprint(&dir), before);
+    let fresh = dir.join("fresh.sqlite3");
+    drop(
+        bm_sdk::MemoryStoreHandle::open(
+            StoreBackendConfig::sqlite(&fresh, support::native_persistent_profile()).unwrap(),
         )
-        .expect("read rejected v8 sqlite manifest");
-    assert_eq!(
-        persisted,
-        ("beetle_memory_store_schema_v8".to_string(), 8, v8_manifest),
-        "v8 rejection must not migrate or rewrite the schema row"
+        .unwrap(),
     );
-    drop(connection);
-    std::fs::remove_dir_all(root).expect("remove sqlite test root");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

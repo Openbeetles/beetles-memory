@@ -672,14 +672,7 @@ pub(crate) fn merge_conditions(
     values: impl IntoIterator<Item = StoreJsonPrecondition>,
 ) -> Result<()> {
     for condition in values {
-        let address = |condition: &StoreJsonPrecondition| match condition {
-            StoreJsonPrecondition::Exact { namespace, key, .. }
-            | StoreJsonPrecondition::Absent { namespace, key } => (namespace.clone(), key.clone()),
-        };
-        if let Some(existing) = target
-            .iter()
-            .find(|item| address(item) == address(&condition))
-        {
+        if let Some(existing) = target.iter().find(|item| item.same_target(&condition)) {
             if *existing != condition {
                 return Err(Error::conflict(STAGE, "source read changed while planning"));
             }

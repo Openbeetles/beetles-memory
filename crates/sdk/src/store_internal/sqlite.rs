@@ -101,13 +101,14 @@ impl Drop for SqliteImmutableReadSession<'_> {
 }
 
 impl StoreImmutableReadSession for SqliteImmutableReadSession<'_> {
-    fn archive_address_keys(
+    fn json_keys_with_prefix(
         &mut self,
+        namespace: &str,
         prefix: &str,
         after: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
-        archive_keys(&self.connection, prefix, after, limit)
+        json_prefix_keys(&self.connection, namespace, prefix, after, limit)
     }
     fn recent_catalog_heads(
         &mut self,
@@ -538,7 +539,7 @@ impl StoreEngine for SqliteStoreEngine {
         Some(self)
     }
 
-    fn with_atomic_turn_batch(
+    fn with_atomic_write(
         &self,
         run: &mut dyn FnMut(std::sync::Arc<dyn StoreEngine>) -> Result<()>,
     ) -> Result<()> {
@@ -1369,7 +1370,7 @@ mod archive_publication;
 #[cfg(not(feature = "target-esp"))]
 mod archive_restore_rows;
 mod archive_roots;
-use archive_roots::{archive_keys, read_scoped_json_exact};
+use archive_roots::{json_prefix_keys, read_scoped_json_exact};
 mod admission;
 mod atomic_turn_batch;
 mod cell;

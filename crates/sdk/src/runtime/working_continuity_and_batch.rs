@@ -232,7 +232,7 @@ impl MemoryRuntime {
             &self.perception,
             request.items.iter().map(|item| item.turn.turn_id.as_str()),
         )?;
-        let result = store.with_atomic_turn_batch(|store| {
+        let result = store.with_atomic_write("finalize_turn_batch", |store| {
             let runtime = self.batch_runtime(store, visual.working.clone(), &events, clock)?;
             let report = runtime.finalize_batch_items(request)?;
             let conversation = runtime

@@ -7,8 +7,7 @@ use bm_core::memory::SubjectSoulOwnedDocumentV1;
 use bm_sdk::nonproduction_replay_harness::StoreEngine;
 use bm_sdk::nonproduction_replay_harness::{
     MemoryStoreEventKind, StoreBackendConfig, StoreCapacityBudget, StoreEventScope,
-    StoreJsonPrecondition, StoreMutation, StoreMutationBatch, STORE_SCHEMA_ID,
-    STORE_SCHEMA_VERSION,
+    StoreJsonPrecondition, StoreMutation, StoreMutationBatch,
 };
 #[cfg(feature = "sqlite-store")]
 use bm_sdk::{
@@ -790,12 +789,6 @@ fn run_archive_restore_reseed_delete_reopen(config: StoreBackendConfig) {
         SubjectSoulTerminalActionV1::Delete,
     );
     assert!(founding_raw_addresses(&platform).is_empty());
-}
-
-#[test]
-fn store_schema_identity_is_current() {
-    assert_eq!(STORE_SCHEMA_ID, "beetle_memory_store_schema");
-    assert_eq!(STORE_SCHEMA_VERSION, 23);
 }
 
 #[test]

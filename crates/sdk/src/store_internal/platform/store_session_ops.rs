@@ -1247,11 +1247,7 @@ impl StorePlatform {
             &batch,
             &preconditions,
         )?;
-        validate_recall_index_mutation_closure(
-            &batch,
-            |namespace, key| self.engine.get_json_value(namespace, key),
-            |namespace, key| self.engine.get_blob(namespace, key),
-        )?;
+        self.validate_planned_recall_indexes(&batch, &preconditions)?;
         validate_evidence_effect_address_closure(&batch, &preconditions)?;
         validate_governed_owner_facet_closure(&batch, &preconditions)?;
         validate_graph_manifest_closure(&batch, &preconditions)?;
@@ -1404,162 +1400,9 @@ impl StorePlatform {
             events: engine_report.appended_events,
             changed_json: engine_report.changed_json,
             changed_blobs: engine_report.changed_blobs,
+            learning_work_enqueued: engine_report.learning_work_enqueued,
             budget_report: engine_report.budget_report,
             event_ids: engine_report.event_ids,
         })
-    }
-
-    #[inline(never)]
-    pub(super) fn append_recall_owner_scope_binding_closure(
-        &self,
-        batch: &mut StoreMutationBatch,
-        preconditions: &mut Vec<StoreJsonPrecondition>,
-    ) -> Result<()> {
-        let mut plans = Vec::new();
-        let mut seen = BTreeSet::new();
-        for mutation in &batch.mutations {
-            let plan = match mutation {
-                StoreMutation::PutJson {
-                    namespace,
-                    key,
-                    value,
-                    ..
-                } if recall_index_namespace_for_json_owner(namespace).is_some() => {
-                    let digest =
-                        RecallIndexAddress::json(namespace, key, 1, 0, value)?.content_sha256;
-                    Some(("json", namespace.as_str(), key.as_str(), Some(digest)))
-                }
-                StoreMutation::DeleteJson { namespace, key, .. }
-                    if recall_index_namespace_for_json_owner(namespace).is_some() =>
-                {
-                    Some(("json", namespace.as_str(), key.as_str(), None))
-                }
-                StoreMutation::PutBlob {
-                    namespace,
-                    key,
-                    value,
-                    ..
-                } if recall_index_namespace_for_blob_owner(namespace).is_some() => {
-                    let digest =
-                        RecallIndexAddress::blob(namespace, key, 1, 0, value)?.content_sha256;
-                    Some(("blob", namespace.as_str(), key.as_str(), Some(digest)))
-                }
-                StoreMutation::DeleteBlob { namespace, key, .. }
-                    if recall_index_namespace_for_blob_owner(namespace).is_some() =>
-                {
-                    Some(("blob", namespace.as_str(), key.as_str(), None))
-                }
-                _ => None,
-            };
-            let Some((owner_kind, owner_namespace, owner_key, content_digest)) = plan else {
-                continue;
-            };
-            let identity = (
-                owner_kind.to_string(),
-                owner_namespace.to_string(),
-                owner_key.to_string(),
-            );
-            if !seen.insert(identity.clone()) {
-                return Err(Error::config(
-                    "recall_owner_scope_binding",
-                    "one transaction cannot mutate the same recall owner twice",
-                ));
-            }
-            plans.push((identity.0, identity.1, identity.2, content_digest));
-        }
-        for (owner_kind, owner_namespace, owner_key, content_digest) in plans {
-            let binding_key =
-                recall_owner_scope_binding_key(&owner_kind, &owner_namespace, &owner_key)?;
-            let previous = self
-                .engine
-                .get_json_value(RECALL_OWNER_SCOPE_BINDING_NAMESPACE, &binding_key)?;
-            preconditions.push(match previous.clone() {
-                Some(value) => StoreJsonPrecondition::Exact {
-                    namespace: RECALL_OWNER_SCOPE_BINDING_NAMESPACE.to_string(),
-                    key: binding_key.clone(),
-                    value,
-                },
-                None => StoreJsonPrecondition::Absent {
-                    namespace: RECALL_OWNER_SCOPE_BINDING_NAMESPACE.to_string(),
-                    key: binding_key.clone(),
-                },
-            });
-            match content_digest {
-                Some(content_digest) => {
-                    if let Some(previous) = previous {
-                        let previous = bm_core::compact_runtime::json::from_value::<
-                            RecallOwnerScopeBinding,
-                        >(previous)
-                        .map_err(|error| {
-                            Error::config(
-                                "recall_owner_scope_binding",
-                                format!("existing binding decode failed: {error}"),
-                            )
-                        })?;
-                        previous.validate()?;
-                        if previous.memory_space_id != batch.scope.memory_space_id
-                            || previous.mounted_subject_id != batch.scope.subject_id
-                        {
-                            return Err(Error::config(
-                                "recall_owner_scope_binding",
-                                "recall owner is already bound to another exact subject scope",
-                            ));
-                        }
-                    }
-                    let binding = RecallOwnerScopeBinding::build(
-                        &batch.scope.memory_space_id,
-                        &batch.scope.subject_id,
-                        &owner_kind,
-                        &owner_namespace,
-                        &owner_key,
-                        &content_digest,
-                    )?;
-                    batch.mutations.push(StoreMutation::PutJson {
-                        namespace: RECALL_OWNER_SCOPE_BINDING_NAMESPACE.to_string(),
-                        key: binding_key.clone(),
-                        value: bm_core::compact_runtime::json::to_value(binding).map_err(
-                            |error| Error::config("recall_owner_scope_binding", error.to_string()),
-                        )?,
-                        event_kind: MemoryStoreEventKind::MemoryMaintenance,
-                        plane: RECALL_OWNER_SCOPE_BINDING_NAMESPACE.to_string(),
-                        record_key: binding_key,
-                    });
-                }
-                None => {
-                    let previous = previous.ok_or_else(|| {
-                        Error::config(
-                            "recall_owner_scope_binding",
-                            "recall owner delete requires an existing exact scope binding",
-                        )
-                    })?;
-                    let previous = bm_core::compact_runtime::json::from_value::<
-                        RecallOwnerScopeBinding,
-                    >(previous)
-                    .map_err(|error| {
-                        Error::config(
-                            "recall_owner_scope_binding",
-                            format!("existing binding decode failed: {error}"),
-                        )
-                    })?;
-                    previous.validate()?;
-                    if previous.memory_space_id != batch.scope.memory_space_id
-                        || previous.mounted_subject_id != batch.scope.subject_id
-                    {
-                        return Err(Error::config(
-                            "recall_owner_scope_binding",
-                            "recall owner delete scope differs from its exact binding",
-                        ));
-                    }
-                    batch.mutations.push(StoreMutation::DeleteJson {
-                        namespace: RECALL_OWNER_SCOPE_BINDING_NAMESPACE.to_string(),
-                        key: binding_key.clone(),
-                        event_kind: MemoryStoreEventKind::MemoryMaintenance,
-                        plane: RECALL_OWNER_SCOPE_BINDING_NAMESPACE.to_string(),
-                        record_key: binding_key,
-                    });
-                }
-            }
-        }
-        Ok(())
     }
 }

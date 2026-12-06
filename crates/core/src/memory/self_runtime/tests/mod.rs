@@ -1201,7 +1201,7 @@ struct StubLongTermMemoryStore {
 }
 
 #[derive(Default)]
-struct StubContinuityCapsuleStore {
+pub(super) struct StubContinuityCapsuleStore {
     entries: Mutex<Vec<ContinuityCapsule>>,
 }
 
@@ -1491,5 +1491,6 @@ fn sample_loaded_self_runtime_state() -> LoadedSelfRuntimeState {
     }
 }
 
+mod continuity;
 mod part1;
 mod part2;

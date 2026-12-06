@@ -1400,10 +1400,11 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
                 spec: registered.binding.spec.clone(),
             })
             .unwrap();
-        let jobs = memory.due_procedural_feedback_jobs(8).unwrap();
-        let job = jobs
-            .iter()
-            .find(|job| {
+        let job = memory
+            .discover_procedural_feedback_jobs(memory.governance_now_secs())
+            .unwrap()
+            .due
+            .filter(|job| {
                 matches!(
                     job.work,
                     bm_core::memory::ProceduralLearningWorkV1::Reconcile { .. }
@@ -1541,10 +1542,10 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
                 && blocked.terminal_at.is_none()
         );
         assert!(!memory
-            .due_procedural_feedback_jobs(8)
+            .discover_procedural_feedback_jobs(memory.governance_now_secs())
             .unwrap()
-            .iter()
-            .any(|candidate| candidate.job_id == job.job_id));
+            .due
+            .is_some_and(|candidate| candidate.job_id == job.job_id));
         if backend != "memory" {
             drop(memory);
             drop(governor);
@@ -1561,10 +1562,10 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
             );
             assert!(
                 !memory
-                    .due_procedural_feedback_jobs(8)
+                    .discover_procedural_feedback_jobs(memory.governance_now_secs())
                     .unwrap()
-                    .iter()
-                    .any(|candidate| candidate.job_id == job.job_id),
+                    .due
+                    .is_some_and(|candidate| candidate.job_id == job.job_id),
                 "{backend}: runtime reopen must not implicitly resume capacity work"
             );
         }
@@ -1584,10 +1585,22 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
             .claim_due_procedural_feedback_job(&job.job_id, "bypass-block", 1_800_000_060)
             .is_err());
         assert_eq!(image(&platform), blocked_image);
+        let wake = Arc::new(super::scheduling::WakeCounter::default());
+        governor.register_learning_wake_sink(wake.clone());
         let resumed = governor
             .resume_procedural_reconciliation(resume_request.clone())
             .unwrap();
         assert!(!resumed.replayed);
+        assert_eq!(wake.count(), 1);
+        assert_eq!(
+            memory
+                .discover_procedural_feedback_jobs(memory.governance_now_secs())
+                .unwrap()
+                .due
+                .unwrap()
+                .job_id,
+            resumed.job.job_id
+        );
         assert_eq!(
             resumed.job.status,
             ProceduralFeedbackJobStatusV1::ReadyToContinue
@@ -1600,6 +1613,7 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
             .resume_procedural_reconciliation(resume_request)
             .unwrap();
         assert!(resume_replay.replayed);
+        assert_eq!(wake.count(), 1);
         assert_eq!(resume_replay.job, resumed.job);
         assert_eq!(resume_replay.receipt, resumed.receipt);
         assert_eq!(image(&platform), resumed_image);
@@ -1665,10 +1679,12 @@ fn pfi2_reconciliation_first_page_closes_real_sources() {
             })
             .unwrap();
         let newer = memory
-            .due_procedural_feedback_jobs(8)
+            .discover_procedural_feedback_jobs(memory.governance_now_secs())
             .unwrap()
-            .into_iter()
-            .find(|candidate| matches!(candidate.work, ProceduralLearningWorkV1::Reconcile { .. }))
+            .due
+            .filter(|candidate| {
+                matches!(candidate.work, ProceduralLearningWorkV1::Reconcile { .. })
+            })
             .unwrap();
         let blocked_claim = memory
             .claim_due_procedural_feedback_job(&newer.job_id, "blocked-epoch-worker", 1_800_000_060)
@@ -1816,7 +1832,7 @@ fn pfi2_authority_cancellation_is_atomic_and_survives_persistent_reopen() {
             let before_materials = platform
                 .read_json_namespace(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE)
                 .unwrap();
-            match engine
+            match *engine
                 .run_due_cycle(
                     crate::MemoryLearningCycleRequest {
                         lease_owner: "cancel-worker".into(),
@@ -1825,6 +1841,7 @@ fn pfi2_authority_cancellation_is_atomic_and_survives_persistent_reopen() {
                     &mut NoProvider,
                 )
                 .unwrap()
+                .outcome
             {
                 crate::MemoryLearningCycleOutcome::ProceduralFailed(report) => {
                     cancellation = Some((report, before_materials));

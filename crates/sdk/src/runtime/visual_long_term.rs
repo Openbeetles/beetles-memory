@@ -203,18 +203,22 @@ impl MemoryRuntime {
             )
         );
         let now_secs = self.config.clock.now_secs();
-        platform.commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget_at(
-            StoreMutationBatch {
-                transaction_id,
-                operation: "visual_long_term_consolidation".into(),
-                scope: event_scope,
-                mutations: plan.mutations,
-            },
-            &plan.preconditions,
-            &plan.blob_preconditions,
-            &self.runtime_budget(),
-            now_secs,
-        )?;
+        let report = platform
+            .commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget_at(
+                StoreMutationBatch {
+                    transaction_id,
+                    operation: "visual_long_term_consolidation".into(),
+                    scope: event_scope,
+                    mutations: plan.mutations,
+                },
+                &plan.preconditions,
+                &plan.blob_preconditions,
+                &self.runtime_budget(),
+                now_secs,
+            )?;
+        if report.learning_work_enqueued {
+            self.notify_learning_wake_sinks();
+        }
         Ok(true)
     }
 }

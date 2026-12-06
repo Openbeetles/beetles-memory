@@ -400,12 +400,24 @@ impl ContinuityCapsuleStore for RecallReadView {
     }
 
     fn get(&self, capsule_id: &str) -> Result<Option<ContinuityCapsule>> {
-        self.json("continuity_capsule", capsule_id)
+        let namespace = "continuity_capsule";
+        self.json
+            .range((namespace.to_owned(), String::new())..)
+            .take_while(|((ns, _), _)| ns == namespace)
+            .filter_map(|(_, value)| value.as_ref())
+            .find(|value| {
+                value.get("capsule_id").and_then(serde_json::Value::as_str) == Some(capsule_id)
+            })
+            .map(|value| {
+                bm_core::compact_runtime::json::from_value_ref(value)
+                    .map_err(|error| Error::config("recall_read_view", error.to_string()))
+            })
+            .transpose()
     }
 
     fn list(&self, limit: usize) -> Result<Vec<ContinuityCapsule>> {
         let mut values = self.json_docs::<ContinuityCapsule>("continuity_capsule")?;
-        values.compact_sort_by_key(|capsule| Reverse(capsule.updated_at));
+        bm_core::memory::sort_continuity_capsules_by_recency(&mut values);
         values.truncate(limit);
         Ok(values)
     }

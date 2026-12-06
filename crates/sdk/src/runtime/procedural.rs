@@ -8,7 +8,7 @@ use super::*;
 
 use crate::store_internal::procedural_feedback::{
     claim_procedural_feedback_job, complete_procedural_feedback_job,
-    list_due_procedural_feedback_jobs, retry_procedural_feedback_job,
+    discover_procedural_feedback_jobs, retry_procedural_feedback_job,
     terminate_procedural_feedback_job, ProceduralFeedbackCompletionInput,
     ProceduralFeedbackCompletionOutcome,
 };
@@ -1104,7 +1104,7 @@ impl MemoryRuntime {
                 .store_platform
                 .as_ref()
                 .ok_or_else(|| reject(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
-            let (binding, receipt) =
+            let (binding, receipt, queued_reconciliation) =
                 crate::store_internal::procedural_feedback::control_procedural_producer(
                     store,
                     self.memory_write_transaction_scope(),
@@ -1116,6 +1116,9 @@ impl MemoryRuntime {
                     self.config.clock.now_secs(),
                     &source_preconditions,
                 )?;
+            if queued_reconciliation {
+                self.notify_learning_wake_sinks();
+            }
             Ok(crate::MemoryProceduralProducerControlReport { binding, receipt })
         })()
         .map_err(|error| {

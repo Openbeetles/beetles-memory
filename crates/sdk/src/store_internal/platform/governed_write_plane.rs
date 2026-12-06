@@ -132,17 +132,12 @@ pub(super) fn validate_recall_index_mutation_closure(
                         index.entries
                     }
                     CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE => {
-                        let index = decode_typed_recall_index::<ContinuityCapsuleScopeIndex>(
+                        continuity_capsules::capsule_scope_index_entries(
+                            batch,
                             key,
-                            value.clone(),
-                        )?;
-                        if index.memory_space_id != batch.scope.memory_space_id {
-                            return Err(Error::config(
-                                "recall_index_mutation_closure",
-                                "continuity index memory space differs from transaction scope",
-                            ));
-                        }
-                        index.entries
+                            read_before_json(namespace, key)?,
+                            Some(value),
+                        )?
                     }
                     ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE => {
                         let index = decode_typed_recall_index::<ActiveTaskRunByChatIndex>(
@@ -173,6 +168,25 @@ pub(super) fn validate_recall_index_mutation_closure(
                     _ => unreachable!("guarded recall index namespace"),
                 };
                 indexes.insert((namespace.clone(), key.clone()), entries);
+            }
+            StoreMutation::DeleteJson { namespace, key, .. }
+                if namespace == CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE =>
+            {
+                let entries = continuity_capsules::capsule_scope_index_entries(
+                    batch,
+                    key,
+                    read_before_json(namespace, key)?,
+                    None,
+                )?;
+                if indexes
+                    .insert((namespace.clone(), key.clone()), entries)
+                    .is_some()
+                {
+                    return Err(Error::config(
+                        "recall_index_mutation_closure",
+                        "duplicate capsule scope index mutation",
+                    ));
+                }
             }
             StoreMutation::DeleteJson { namespace, .. }
                 if index_namespaces.contains(&namespace.as_str()) =>
@@ -554,22 +568,16 @@ pub(super) fn expected_json_owner_recall_roots(
                 true,
             )),
             "continuity_capsule" => {
-                let capsule =
-                    bm_core::compact_runtime::json::from_value::<ContinuityCapsule>(value.clone())
-                        .map_err(|error| {
-                            Error::config("recall_index_mutation_closure", error.to_string())
-                        })?;
-                Ok((
-                    ContinuityCapsuleScopeIndex::build(
-                        1,
-                        &batch.scope.memory_space_id,
-                        capsule.scope_kind.label(),
-                        &capsule.scope_id,
-                        std::iter::empty(),
-                    )?
-                    .physical_key,
-                    true,
-                ))
+                let stored = StoredContinuityCapsule::decode(key, value)?;
+                if stored.memory_space_id != batch.scope.memory_space_id
+                    || stored.mounted_subject_id != batch.scope.subject_id
+                {
+                    return Err(Error::config(
+                        "recall_index_mutation_closure",
+                        "continuity capsule owner differs from transaction scope",
+                    ));
+                }
+                Ok((stored.scope_index_key()?, true))
             }
             "task_run" => {
                 let record =

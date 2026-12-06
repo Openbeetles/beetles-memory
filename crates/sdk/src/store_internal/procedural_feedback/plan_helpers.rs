@@ -1357,7 +1357,7 @@ mod tests {
         platform
             .prepare_procedural_selection_authority("space:test", now_secs, &budget)
             .unwrap();
-        let (binding, _) = control_procedural_producer(
+        let (binding, _, _) = control_procedural_producer(
             platform,
             scope(),
             &budget,

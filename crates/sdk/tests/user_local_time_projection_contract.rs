@@ -320,7 +320,7 @@ fn official_background_job_uses_exact_local_clock_and_drops_it_when_unavailable(
             expected,
             saw_background: AtomicBool::new(false),
         };
-        let outcome = MemoryLearningEngine::attach(runtime.clone())
+        let outcome = *MemoryLearningEngine::attach(runtime.clone())
             .unwrap()
             .run_due_cycle(
                 MemoryLearningCycleRequest {
@@ -329,7 +329,8 @@ fn official_background_job_uses_exact_local_clock_and_drops_it_when_unavailable(
                 },
                 &mut Port(&capture),
             )
-            .unwrap();
+            .unwrap()
+            .outcome;
         assert!(
             matches!(outcome, MemoryLearningCycleOutcome::Completed(_)),
             "{outcome:?}"

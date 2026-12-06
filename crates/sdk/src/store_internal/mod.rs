@@ -47,6 +47,8 @@ pub(crate) mod perception;
 #[cfg(not(feature = "target-esp"))]
 mod platform;
 #[cfg(not(feature = "target-esp"))]
+pub(crate) use platform::StoredContinuityCapsule;
+#[cfg(not(feature = "target-esp"))]
 pub(crate) mod post_turn_governance;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod procedural_feedback;

@@ -314,7 +314,7 @@ mod additional_boundaries {
         // Keep Entry's background service disabled. Only the official SDK cycle
         // runs explicitly, with the same Store, registry and mounted subject.
         let engine = MemoryLearningEngine::attach(scoped_worker(entry, "entry-chat")).unwrap();
-        let outcome = engine
+        let outcome = *engine
             .run_due_cycle(
                 MemoryLearningCycleRequest {
                     lease_owner: "entry-synthetic-worker".into(),
@@ -322,7 +322,8 @@ mod additional_boundaries {
                 },
                 &mut NoProvider,
             )
-            .unwrap();
+            .unwrap()
+            .outcome;
         let MemoryLearningCycleOutcome::ProceduralCompleted(applied) = outcome else {
             panic!("the actual procedural job must apply, got {outcome:?}")
         };
@@ -401,7 +402,7 @@ mod additional_boundaries {
             // The official scheduler fairly services both lanes. A missing
             // semantic binding is a durable block, not task-application failure.
             for _ in 0..4 {
-                let outcome = engine
+                let outcome = *engine
                     .run_due_cycle(
                         MemoryLearningCycleRequest {
                             lease_owner: "entry-synthetic-worker".into(),
@@ -409,7 +410,8 @@ mod additional_boundaries {
                         },
                         &mut NoProvider,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .outcome;
                 match outcome {
                     MemoryLearningCycleOutcome::ProceduralCompleted(report) => {
                         assert_eq!(report.job.job_id, expected);

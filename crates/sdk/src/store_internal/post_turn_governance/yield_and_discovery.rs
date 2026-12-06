@@ -1,7 +1,4 @@
-use bm_core::memory::{
-    PostTurnGovernanceJob, PostTurnGovernanceJobStatusV2,
-    POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
-};
+use bm_core::memory::{PostTurnGovernanceJob, PostTurnGovernanceJobStatusV2};
 use bm_core::{Error, Result};
 
 use crate::{RuntimeBudgetReport, StoreEventScope};
@@ -87,38 +84,4 @@ pub(crate) fn yield_claimed_governance_job(
         now_secs,
     )?;
     Ok(after_job)
-}
-
-pub(crate) fn list_subject_active_governance_jobs(
-    platform: &StorePlatform,
-    memory_space_id: &str,
-    mounted_subject_id: &str,
-) -> Result<Vec<PostTurnGovernanceJob>> {
-    let mut jobs = Vec::new();
-    for key in platform.list_json_keys(POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE)? {
-        let Some(index) = read_scope_index(platform, &key)? else {
-            continue;
-        };
-        if index.memory_space_id != memory_space_id
-            || index.mounted_subject_id != mounted_subject_id
-        {
-            continue;
-        }
-        for reference in &index.active_jobs {
-            let job = read_job(platform, &reference.job_id)?.ok_or_else(|| {
-                Error::config(
-                    "post_turn_governance_subject_active_jobs",
-                    "scope index references a missing governance job",
-                )
-            })?;
-            if reference.state_revision != job.state_revision || reference.status != job.status {
-                return Err(Error::conflict(
-                    "post_turn_governance_subject_active_jobs",
-                    "scope index ref differs from governance job authority",
-                ));
-            }
-            jobs.push(job);
-        }
-    }
-    Ok(jobs)
 }

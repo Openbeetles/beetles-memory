@@ -1136,6 +1136,9 @@ fn policy_snapshot_from_precondition(
     precondition: &StoreJsonPrecondition,
 ) -> Result<(u64, Option<String>)> {
     match precondition {
+        StoreJsonPrecondition::PrefixCount { .. } => {
+            Err(invalid("expected a policy document precondition"))
+        }
         StoreJsonPrecondition::Absent { .. } => Ok((0, None)),
         StoreJsonPrecondition::Exact { value, .. } => {
             let manifest: crate::store_internal::schema::ControlPlaneScopeManifest =

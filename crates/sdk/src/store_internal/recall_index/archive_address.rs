@@ -177,20 +177,3 @@ impl TypedRecallIndex for ArchiveRecallAddress {
         ]
     }
 }
-
-pub(crate) fn map_keys<T>(
-    json: &std::collections::BTreeMap<(String, String), T>,
-    prefix: &str,
-    after: &str,
-    limit: usize,
-) -> Vec<String> {
-    use std::ops::Bound::{Excluded, Unbounded};
-    let ns = ArchiveRecallAddress::NAMESPACE;
-    let start = (ns.to_owned(), prefix.max(after).to_owned());
-    json.range((Excluded(start), Unbounded))
-        .map(|((n, k), _)| (n, k))
-        .take_while(|(n, k)| *n == ns && k.starts_with(prefix))
-        .take(limit)
-        .map(|(_, k)| k.clone())
-        .collect()
-}

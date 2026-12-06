@@ -1415,6 +1415,7 @@ impl MemoryRuntime {
             &self.config.scope.chat_id,
         );
         let mut plan = MemoryStoreMutationPlan::default();
+        let mut capsule_changes = Vec::new();
         for effect in effects {
             let owner_plan = match effect {
                 effect if self_runtime_subject_soul_scope_id(effect).is_some() => continue,
@@ -1438,8 +1439,9 @@ impl MemoryRuntime {
                     }
                     store.plan_world_sense_clear(scope_id)?
                 }
-                SelfRuntimePlannedEffectV1::UpsertContinuityCapsules { drafts, now_secs } => {
-                    store.plan_continuity_capsule_upserts(drafts, *now_secs)?
+                SelfRuntimePlannedEffectV1::ApplyContinuityCapsules { changes } => {
+                    capsule_changes.push(changes);
+                    continue;
                 }
                 SelfRuntimePlannedEffectV1::UpsertTaskLearning { record } => {
                     store.plan_task_learning_upsert(record)?
@@ -1471,6 +1473,9 @@ impl MemoryRuntime {
                 }
             };
             plan.merge_store_owner_plan(owner_plan)?;
+        }
+        if !capsule_changes.is_empty() {
+            plan.merge_store_owner_plan(store.plan_continuity_capsule_changes(&capsule_changes)?)?;
         }
         Ok(plan)
     }

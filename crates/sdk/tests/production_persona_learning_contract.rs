@@ -291,7 +291,7 @@ fn run_turn(runtime: &Arc<MemoryRuntime>, turn_id: &str, model: &LearningModel) 
         .finalize_turn(signed_persona_request(runtime, turn_id))
         .unwrap();
     let engine = MemoryLearningEngine::attach(runtime.clone()).unwrap();
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(
             MemoryLearningCycleRequest {
                 lease_owner: "production-persona-learning-test".into(),
@@ -299,7 +299,8 @@ fn run_turn(runtime: &Arc<MemoryRuntime>, turn_id: &str, model: &LearningModel) 
             },
             &mut Port(model),
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     assert!(
         model.calls.load(Ordering::SeqCst) > 0,
         "public learning engine never requested persona interpretation: {outcome:?}"
@@ -1055,7 +1056,7 @@ fn pre_reset_signed_and_queued_turns_never_reauthorize_soul_but_shared_facts_com
                 .memory_consolidation
                 .job_id;
         }
-        let outcome = MemoryLearningEngine::attach(runtime.clone())
+        let outcome = *MemoryLearningEngine::attach(runtime.clone())
             .unwrap()
             .run_due_cycle(
                 MemoryLearningCycleRequest {
@@ -1064,7 +1065,8 @@ fn pre_reset_signed_and_queued_turns_never_reauthorize_soul_but_shared_facts_com
                 },
                 &mut SharedPort,
             )
-            .unwrap();
+            .unwrap()
+            .outcome;
         let MemoryLearningCycleOutcome::Completed(report) = outcome else {
             panic!("independent memory lane must complete: {outcome:?}")
         };

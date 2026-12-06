@@ -437,15 +437,16 @@ impl CompactEspStore {
         if let Some(pages) = &self.core.flash {
             return pages.list(namespace, prefix, after, limit, self.read_output_budget()?);
         }
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        let start = match after {
+            Some(cursor) if cursor >= prefix => Excluded((namespace.to_owned(), cursor.to_owned())),
+            _ => Included((namespace.to_owned(), prefix.to_owned())),
+        };
         let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
         Ok(state
             .json
-            .iter()
-            .filter(|((ns, key), _)| {
-                ns == namespace
-                    && key.starts_with(prefix)
-                    && after.is_none_or(|cursor| key.as_str() > cursor)
-            })
+            .range((start, Unbounded))
+            .take_while(|((ns, key), _)| ns == namespace && key.starts_with(prefix))
             .take(limit)
             .map(|((_, key), raw)| (key.clone(), raw.clone()))
             .collect())

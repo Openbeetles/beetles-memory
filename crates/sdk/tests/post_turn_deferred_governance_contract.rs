@@ -1902,9 +1902,10 @@ fn learning_engine_owns_due_claim_governance_and_atomic_completion() {
         http: &mut http,
         llm: &llm,
     };
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(learning_cycle_request(1), &mut port)
-        .expect("learning cycle");
+        .expect("learning cycle")
+        .outcome;
     let MemoryLearningCycleOutcome::Completed(report) = outcome else {
         panic!("due cycle must complete one exact job")
     };
@@ -1944,9 +1945,10 @@ fn learning_engine_zero_candidate_completion_remains_authoritative_after_port_er
         http: &mut http,
         llm: &llm,
     };
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(learning_cycle_request(1), &mut port)
-        .expect("authoritative completion");
+        .expect("authoritative completion")
+        .outcome;
     let MemoryLearningCycleOutcome::Completed(report) = outcome else {
         panic!("completed Store state must outrank a later port error")
     };
@@ -1979,9 +1981,10 @@ fn learning_engine_dead_letters_port_that_skips_governed_operation() {
         )
         .expect("finalize");
     let engine = MemoryLearningEngine::attach(Arc::clone(&runtime)).expect("attach engine");
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(learning_cycle_request(1), &mut NoopLearningPort)
-        .expect("cycle result");
+        .expect("cycle result")
+        .outcome;
     let MemoryLearningCycleOutcome::Failed(report) = outcome else {
         panic!("a port that skips the governed operation must fail terminally")
     };
@@ -2039,9 +2042,10 @@ fn learning_engine_owns_retry_and_provider_authority_transitions() {
             .expect("finalize");
         let engine = MemoryLearningEngine::attach(Arc::clone(&runtime)).expect("attach engine");
         let mut port = HttpFailureLearningPort { status_code };
-        let outcome = engine
+        let outcome = *engine
             .run_due_cycle(learning_cycle_request(1), &mut port)
-            .expect("classified cycle");
+            .expect("classified cycle")
+            .outcome;
         let job = match outcome {
             MemoryLearningCycleOutcome::Retrying(report)
             | MemoryLearningCycleOutcome::Blocked(report) => report.job,
@@ -2105,9 +2109,10 @@ fn learning_engine_retries_transport_and_model_output_failures_with_typed_diagno
             .expect("finalize");
         let engine = MemoryLearningEngine::attach(Arc::clone(&runtime)).expect("attach engine");
         let mut port = SyntheticFailureLearningPort { error: Some(error) };
-        let outcome = engine
+        let outcome = *engine
             .run_due_cycle(learning_cycle_request(1), &mut port)
-            .expect("classified cycle");
+            .expect("classified cycle")
+            .outcome;
         let MemoryLearningCycleOutcome::Retrying(report) = outcome else {
             panic!("temporary transport and model output failures must retry: {name}")
         };
@@ -2164,12 +2169,13 @@ fn governance_recovery_is_actor_kind_and_intent_bound_with_one_receipt_audit_pai
             )
             .expect("finalize recovery operation");
         let engine = MemoryLearningEngine::attach(Arc::clone(&runtime)).expect("attach engine");
-        let outcome = engine
+        let outcome = *engine
             .run_due_cycle(
                 learning_cycle_request(1),
                 &mut HttpFailureLearningPort { status_code },
             )
-            .expect("persist exact blocked authority");
+            .expect("persist exact blocked authority")
+            .outcome;
         let blocked = match outcome {
             MemoryLearningCycleOutcome::Blocked(report) => report.job,
             _ => panic!("401/403 must become an exact blocked job"),
@@ -2316,9 +2322,10 @@ fn learning_engine_transcript_revocation_cancels_before_first_network_byte() {
         http: &mut http,
         llm: &llm,
     };
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(learning_cycle_request(1), &mut port)
-        .expect("cancelled cycle");
+        .expect("cancelled cycle")
+        .outcome;
     let MemoryLearningCycleOutcome::Cancelled(report) = outcome else {
         panic!("revoked transcript must be represented by its authoritative cancelled state")
     };
@@ -2771,9 +2778,10 @@ fn production_finalize_atomically_persists_semantic_and_procedural_intents() {
 
     let engine = MemoryLearningEngine::attach(Arc::new(runtime)).expect("attach learning engine");
     let mut port = ForbiddenProceduralExecutionPort::default();
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(learning_cycle_request(1), &mut port)
-        .expect("run local procedural lane");
+        .expect("run local procedural lane")
+        .outcome;
     let MemoryLearningCycleOutcome::ProceduralCompleted(report) = outcome else {
         panic!("first fair cycle must complete the due procedural lane")
     };
@@ -2783,9 +2791,10 @@ fn production_finalize_atomically_persists_semantic_and_procedural_intents() {
     assert_eq!(report.receipt.deferred_count, 0);
     assert_eq!(report.receipt.rejected_count, 0);
     assert_feedback_application_closure(&platform, &report);
-    let semantic_outcome = engine
+    let semantic_outcome = *engine
         .run_due_cycle(learning_cycle_request(1), &mut port)
-        .expect("run fair semantic lane after procedural completion");
+        .expect("run fair semantic lane after procedural completion")
+        .outcome;
     let MemoryLearningCycleOutcome::Blocked(semantic_report) = semantic_outcome else {
         panic!("unbound semantic lane must report its independent configuration block")
     };
@@ -2841,9 +2850,10 @@ fn operator_note_never_promotes_one_runtime_observation() {
         .expect("finalize");
     let engine = MemoryLearningEngine::attach(Arc::new(runtime)).expect("attach learning engine");
     let mut port = ForbiddenProceduralExecutionPort::default();
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(learning_cycle_request(1), &mut port)
-        .expect("run local procedural lane");
+        .expect("run local procedural lane")
+        .outcome;
     let MemoryLearningCycleOutcome::ProceduralCompleted(report) = outcome else {
         panic!("procedural governance must retain the fact and unpromoted candidate")
     };
@@ -3007,9 +3017,10 @@ fn complete_reopened_procedural_job(
         .expect("remount exact tool registry");
     let engine = MemoryLearningEngine::attach(Arc::new(runtime)).expect("attach reopened engine");
     let mut port = ForbiddenProceduralExecutionPort::default();
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(learning_cycle_request(1), &mut port)
-        .expect("complete reopened procedural job");
+        .expect("complete reopened procedural job")
+        .outcome;
     let MemoryLearningCycleOutcome::ProceduralCompleted(report) = outcome else {
         panic!("reopened procedural job must remain due")
     };
@@ -3117,12 +3128,13 @@ fn activate_reopened_method(
             .job_id
             .unwrap();
         let engine = MemoryLearningEngine::attach(runtime.clone()).unwrap();
-        let MemoryLearningCycleOutcome::ProceduralCompleted(report) = engine
+        let MemoryLearningCycleOutcome::ProceduralCompleted(report) = *engine
             .run_due_cycle(
                 learning_cycle_request(1),
                 &mut ForbiddenProceduralExecutionPort::default(),
             )
             .unwrap()
+            .outcome
         else {
             panic!("real independent trial must complete locally")
         };
@@ -3306,12 +3318,13 @@ fn assert_feedback_group_owner_accounting(repeated_per_task: bool) {
         .finalize_turn_with_procedural_evidence(&capability, request)
         .expect("finalize multi-task group");
     let engine = MemoryLearningEngine::attach(runtime).unwrap();
-    let MemoryLearningCycleOutcome::ProceduralCompleted(report) = engine
+    let MemoryLearningCycleOutcome::ProceduralCompleted(report) = *engine
         .run_due_cycle(
             learning_cycle_request(1),
             &mut ForbiddenProceduralExecutionPort::default(),
         )
         .expect("learn two owners atomically")
+        .outcome
     else {
         panic!("procedural completion");
     };
@@ -3755,12 +3768,13 @@ fn production_experience_two_revisions_and_source_withdrawal_are_exact() {
             .expect("finalize revision evidence");
         let engine = MemoryLearningEngine::attach(runtime.clone()).expect("engine");
         assert!(matches!(
-            engine
+            *engine
                 .run_due_cycle(
                     learning_cycle_request(1),
                     &mut ForbiddenProceduralExecutionPort::default()
                 )
-                .expect("learn revision"),
+                .expect("learn revision")
+                .outcome,
             MemoryLearningCycleOutcome::ProceduralCompleted(_)
         ));
         if turn == "rev-one" {
@@ -4008,7 +4022,7 @@ fn concurrent_learning_engines_apply_one_procedural_job_once() {
                 let engine = MemoryLearningEngine::attach(runtime).expect("attach worker");
                 let mut port = ForbiddenProceduralExecutionPort::default();
                 barrier.wait();
-                let outcome = engine
+                let outcome = *engine
                     .run_due_cycle(
                         MemoryLearningCycleRequest {
                             lease_owner: format!("procedural-worker-{index}"),
@@ -4016,7 +4030,8 @@ fn concurrent_learning_engines_apply_one_procedural_job_once() {
                         },
                         &mut port,
                     )
-                    .expect("run concurrent worker");
+                    .expect("run concurrent worker")
+                    .outcome;
                 (outcome, port.calls)
             })
         })
@@ -4135,9 +4150,10 @@ fn reconciliation_repairs_missing_semantic_and_procedural_intents_from_transcrip
     let engine = MemoryLearningEngine::attach(Arc::new(runtime)).expect("attach repaired engine");
     let mut port = ForbiddenProceduralExecutionPort::default();
     assert!(matches!(
-        engine
+        *engine
             .run_due_cycle(learning_cycle_request(1), &mut port)
-            .expect("run repaired procedural job"),
+            .expect("run repaired procedural job")
+            .outcome,
         MemoryLearningCycleOutcome::ProceduralCompleted(_)
     ));
     assert_eq!(port.calls, 0);
@@ -4382,9 +4398,10 @@ fn assert_binding_snapshot_survives_runtime_reopen(
         llm: &llm,
         observed: &mut observed,
     };
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(learning_cycle_request(1), &mut port)
-        .expect("execute reopened exact binding");
+        .expect("execute reopened exact binding")
+        .outcome;
     assert!(matches!(outcome, MemoryLearningCycleOutcome::Completed(_)));
     assert_eq!(
         observed,
@@ -5703,9 +5720,10 @@ fn assert_old_pending_learning_preserves_correction(
             "我喜欢冷萃。",
         ))
         .unwrap();
-    let first_cycle = engine
+    let first_cycle = *engine
         .run_due_cycle(learning_cycle_request(1), &mut port)
-        .unwrap();
+        .unwrap()
+        .outcome;
     assert!(
         matches!(first_cycle, MemoryLearningCycleOutcome::Completed(_)),
         "{first_cycle:?}; error={:?}",
@@ -5834,9 +5852,10 @@ fn assert_old_pending_learning_preserves_correction(
             &llm
         },
     };
-    let retry = engine
+    let retry = *engine
         .run_due_cycle(learning_cycle_request(2), &mut retry_port)
-        .unwrap();
+        .unwrap()
+        .outcome;
     let MemoryLearningCycleOutcome::Completed(completed) = retry else {
         panic!("old job did not reach its formal terminal state: {retry:?}");
     };
@@ -5916,9 +5935,10 @@ fn assert_old_pending_learning_preserves_correction(
         http: &mut http,
         llm: &new_llm,
     };
-    let fresh = engine
+    let fresh = *engine
         .run_due_cycle(learning_cycle_request(3), &mut fresh_port)
-        .unwrap();
+        .unwrap()
+        .outcome;
     let MemoryLearningCycleOutcome::Completed(fresh) = fresh else {
         panic!("new canonical source must remain learnable: {fresh:?}");
     };

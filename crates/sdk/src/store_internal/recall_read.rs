@@ -1498,7 +1498,12 @@ impl RecallImmutableReadContext<'_> {
         let prefix = ArchiveRecallAddress::prefix(space, subject, Some("daily"))?;
         let mut after = String::new();
         loop {
-            let keys = self.session.archive_address_keys(&prefix, &after, 16)?;
+            let keys = self.session.json_keys_with_prefix(
+                ArchiveRecallAddress::NAMESPACE,
+                &prefix,
+                &after,
+                16,
+            )?;
             let done = keys.len() < 16;
             for key in keys {
                 if key <= after || !key.starts_with(&prefix) {

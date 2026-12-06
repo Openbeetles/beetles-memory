@@ -208,7 +208,7 @@ fn finish_procedural_learning(runtime: Arc<TestRuntime>, expected_job_id: &str) 
         MemoryLearningEngine::attach(runtime.memory.clone()).expect("attach learning engine");
     let mut port = NoProviderPort::default();
     for attempt in 0..4 {
-        let outcome = engine
+        let outcome = *engine
             .run_due_cycle(
                 MemoryLearningCycleRequest {
                     lease_owner: format!("procedural-security-worker-{attempt}"),
@@ -216,7 +216,8 @@ fn finish_procedural_learning(runtime: Arc<TestRuntime>, expected_job_id: &str) 
                 },
                 &mut port,
             )
-            .expect("learning cycle");
+            .expect("learning cycle")
+            .outcome;
         if let MemoryLearningCycleOutcome::ProceduralCompleted(report) = outcome {
             assert_eq!(report.job.job_id, expected_job_id);
             assert_eq!(port.calls, 0, "procedural lane is local and deterministic");

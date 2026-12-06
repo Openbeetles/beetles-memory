@@ -376,10 +376,7 @@ impl MemoryRuntime {
             });
         }
         if additional_plan.preconditions.iter().any(|precondition| {
-            let namespace = match precondition {
-                StoreJsonPrecondition::Absent { namespace, .. }
-                | StoreJsonPrecondition::Exact { namespace, .. } => namespace,
-            };
+            let (namespace, _) = precondition.address();
             is_subject_soul_protected_json_namespace(namespace)
                 || is_relationship_source_protected_json_namespace(namespace)
         }) || additional_plan.mutations.iter().any(|mutation| {
@@ -986,10 +983,13 @@ impl MemoryRuntime {
             operation_plan,
         )
         .map_err(|error| map_subject_soul_store_failure(operation, error))?;
-        match store
+        let outcome = store
             .commit_subject_soul_mutation_with_runtime_budget(store_plan, &runtime_budget)
-            .map_err(|error| map_subject_soul_store_failure(operation, error))?
-        {
+            .map_err(|error| map_subject_soul_store_failure(operation, error))?;
+        if outcome.learning_work_enqueued() {
+            self.notify_learning_wake_sinks();
+        }
+        match outcome {
             SubjectSoulStoreMutationOutcome::Committed { result, .. }
             | SubjectSoulStoreMutationOutcome::Replayed { result, .. } => Ok(result),
         }

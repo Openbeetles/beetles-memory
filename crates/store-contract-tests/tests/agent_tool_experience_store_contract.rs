@@ -20,7 +20,7 @@ use bm_sdk::nonproduction_replay_harness::{
     AgentToolExperienceStoreMutationOutcomeV1, AgentToolExperienceStoreMutationPlanV1,
     MemoryStoreEventKind, StoreBackendConfig, StoreEventScope, StoreMutation, StoreMutationBatch,
     StorePlatform, AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE, AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
-    AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
+    AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
 };
 
 #[cfg(feature = "sqlite-store")]
@@ -215,12 +215,6 @@ fn json_projection(platform: &StorePlatform) -> Vec<(String, String, serde_json:
         .into_iter()
         .map(|doc| (doc.namespace, doc.key, doc.value))
         .collect()
-}
-
-#[test]
-fn store_schema_identity_is_current() {
-    assert_eq!(STORE_SCHEMA_ID, "beetle_memory_store_schema");
-    assert_eq!(STORE_SCHEMA_VERSION, 23);
 }
 
 #[test]

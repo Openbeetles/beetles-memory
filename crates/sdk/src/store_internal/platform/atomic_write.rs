@@ -1,16 +1,20 @@
 use super::*;
 
 impl StorePlatform {
-    pub(crate) fn with_atomic_turn_batch<T>(
+    /// All reads made through the supplied platform see this writer's transaction.
+    pub(crate) fn with_atomic_write<T>(
         &self,
+        stage: &'static str,
         plan: impl FnOnce(StorePlatform) -> Result<T>,
     ) -> Result<T> {
-        let _guard = self.lock_transaction("finalize_turn_batch")?;
+        let _guard = self.lock_transaction(stage)?;
         let admission = self.current_store_transaction_admission()?;
         let mut plan = Some(plan);
         let mut result = None;
-        self.engine.with_atomic_turn_batch(&mut |engine| {
-            let plan = plan.take().expect("batch engine invokes planner once");
+        self.engine.with_atomic_write(&mut |engine| {
+            let plan = plan
+                .take()
+                .expect("store engine invokes write planner once");
             let scoped = Self {
                 engine,
                 transaction_mutex: Arc::new(Mutex::new(())),
@@ -19,6 +23,6 @@ impl StorePlatform {
             result = Some(plan(scoped)?);
             admission.validate_inside_engine_fence(self.capacity, self.engine.admission_authority())
         })?;
-        result.ok_or_else(|| Error::config("finalize_turn_batch", "batch engine skipped planner"))
+        result.ok_or_else(|| Error::config(stage, "store engine skipped write planner"))
     }
 }

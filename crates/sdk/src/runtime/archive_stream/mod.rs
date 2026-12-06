@@ -283,6 +283,7 @@ impl MemoryRuntime {
             }
         }
         let report = outcome?;
+        self.notify_learning_wake_sinks();
         self.audit(IMPORT, true, "memory_space_stream_restored");
         Ok(report)
     }

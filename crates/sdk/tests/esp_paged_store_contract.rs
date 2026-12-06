@@ -11,6 +11,8 @@ mod catalog_preview;
 mod compaction;
 #[path = "esp_paged_store_contract/flash.rs"]
 mod flash;
+#[path = "esp_paged_store_contract/learning.rs"]
+mod learning;
 
 use bm_sdk::*;
 use flash::{Cut, Firmware, Flash};

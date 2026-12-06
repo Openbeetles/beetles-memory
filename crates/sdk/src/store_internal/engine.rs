@@ -424,14 +424,13 @@ pub(crate) use super::manifest::materialize_metric_event_source;
 pub use super::manifest::StoreMetricEventSourceRead;
 
 pub trait StoreEngine: StoreEventLog {
-    /// Runs the turn planners against one private write view and publishes
-    /// their writes together. An error leaves the committed store unchanged.
-    fn with_atomic_turn_batch(
+    /// Plans and commits writes under one physical writer fence. An error leaves the committed store unchanged.
+    fn with_atomic_write(
         &self,
         _run: &mut dyn FnMut(std::sync::Arc<dyn StoreEngine>) -> Result<()>,
     ) -> Result<()> {
         Err(Error::config_code(
-            "finalize_turn_batch",
+            "store_atomic_write",
             "atomic_batch_unsupported",
         ))
     }

@@ -2,6 +2,9 @@
 use super::*;
 use std::fmt::Write as _;
 
+mod continuity;
+use continuity::PlanningContinuityCapsuleStore;
+
 pub(super) fn self_runtime_push_compact(out: &mut Vec<String>, value: &str) {
     let normalized = truncate_content_to_max(value.trim(), 120)
         .trim()
@@ -440,7 +443,7 @@ pub(super) fn persist_inner_conflict_refresh_outcome(
 }
 
 pub(super) struct SelfRuntimePlanningJournal {
-    pub(super) effects: std::sync::Mutex<Vec<SelfRuntimePlannedEffectV1>>,
+    effects: std::sync::Mutex<Vec<SelfRuntimePlannedEffectV1>>,
 }
 
 impl SelfRuntimePlanningJournal {
@@ -454,26 +457,32 @@ impl SelfRuntimePlanningJournal {
         journal
     }
 
-    pub(super) fn snapshot(&self) -> Vec<SelfRuntimePlannedEffectV1> {
+    pub(super) fn effects(&self) -> std::sync::MutexGuard<'_, Vec<SelfRuntimePlannedEffectV1>> {
         self.effects
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .clone()
+    }
+
+    fn into_effects(self) -> Vec<SelfRuntimePlannedEffectV1> {
+        self.effects
+            .into_inner()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     pub(super) fn record(&self, effect: SelfRuntimePlannedEffectV1) {
         let key = self_runtime_planned_effect_key(&effect);
-        let mut effects = self
-            .effects
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        effects.retain(|existing| self_runtime_planned_effect_key(existing) != key);
+        let mut effects = self.effects();
+        if let Some(key) = key {
+            effects.retain(|existing| {
+                self_runtime_planned_effect_key(existing).as_ref() != Some(&key)
+            });
+        }
         effects.push(effect);
     }
 }
 
-pub(super) fn self_runtime_planned_effect_key(effect: &SelfRuntimePlannedEffectV1) -> String {
-    match effect {
+fn self_runtime_planned_effect_key(effect: &SelfRuntimePlannedEffectV1) -> Option<String> {
+    Some(match effect {
         SelfRuntimePlannedEffectV1::SetWorldSense { scope_id, .. }
         | SelfRuntimePlannedEffectV1::ClearWorldSense { scope_id } => {
             format!("world_sense:{scope_id}")
@@ -534,14 +543,8 @@ pub(super) fn self_runtime_planned_effect_key(effect: &SelfRuntimePlannedEffectV
             subject_id,
             doc_path,
         } => format!("private_garden:{subject_id}:{doc_path}"),
-        SelfRuntimePlannedEffectV1::UpsertContinuityCapsules { drafts, now_secs } => {
-            let ids = drafts
-                .iter()
-                .map(|draft| format!("{:?}:{}", draft.scope_kind, draft.scope_id))
-                .collect::<Vec<_>>()
-                .join("|");
-            format!("continuity_capsules:{now_secs}:{ids}")
-        }
+        // 连续性变更的基线包含前序变更，必须按原顺序保留。
+        SelfRuntimePlannedEffectV1::ApplyContinuityCapsules { .. } => return None,
         SelfRuntimePlannedEffectV1::UpsertTaskLearning { record } => {
             format!("task_learning:{}", record.learning_id)
         }
@@ -563,7 +566,7 @@ pub(super) fn self_runtime_planned_effect_key(effect: &SelfRuntimePlannedEffectV
         SelfRuntimePlannedEffectV1::WriteDailyNote { name, .. } => {
             format!("daily_note:{name}")
         }
-    }
+    })
 }
 
 pub(super) struct PlanningSoulJournalWorkspace<'a> {
@@ -575,7 +578,7 @@ macro_rules! impl_planning_soul_journal_store {
     ($trait_name:ident, $field:ident, $value:ty, $set_variant:ident, $clear_variant:ident) => {
         impl $trait_name for PlanningSoulJournalWorkspace<'_> {
             fn get(&self, scope_id: &str) -> Result<Option<$value>> {
-                for effect in self.journal.snapshot().iter().rev() {
+                for effect in self.journal.effects().iter().rev() {
                     match effect {
                         SelfRuntimePlannedEffectV1::$set_variant {
                             scope_id: candidate,
@@ -730,19 +733,19 @@ impl PlanningPrivateGardenStore<'_> {
                 docs.insert(record.path, Box::new(doc));
             }
         }
-        for effect in self.journal.snapshot() {
+        for effect in self.journal.effects().iter() {
             match effect {
                 SelfRuntimePlannedEffectV1::UpsertPrivateGardenDoc {
                     subject_id,
                     document,
                 } if subject_id == mounted_subject_id => {
-                    docs.insert(document.path.clone(), Box::new(document));
+                    docs.insert(document.path.clone(), Box::new(document.clone()));
                 }
                 SelfRuntimePlannedEffectV1::DeletePrivateGardenDoc {
                     subject_id,
                     doc_path,
                 } if subject_id == mounted_subject_id => {
-                    docs.remove(&doc_path);
+                    docs.remove(doc_path);
                 }
                 _ => {}
             }
@@ -874,59 +877,6 @@ impl PrivateGardenStore for PlanningPrivateGardenStore<'_> {
     }
 }
 
-pub(super) struct PlanningContinuityCapsuleStore<'a> {
-    pub(super) base: &'a dyn ContinuityCapsuleStore,
-    pub(super) journal: &'a SelfRuntimePlanningJournal,
-}
-
-impl PlanningContinuityCapsuleStore<'_> {
-    pub(super) fn materialize(&self) -> Result<Vec<crate::memory::ContinuityCapsule>> {
-        let mut entries = self.base.list(usize::MAX)?;
-        for effect in self.journal.snapshot() {
-            if let SelfRuntimePlannedEffectV1::UpsertContinuityCapsules { drafts, now_secs } =
-                effect
-            {
-                super::super::apply_continuity_capsule_drafts(&mut entries, &drafts, now_secs);
-            }
-        }
-        Ok(entries)
-    }
-}
-
-impl ContinuityCapsuleStore for PlanningContinuityCapsuleStore<'_> {
-    fn upsert_many(
-        &self,
-        drafts: &[ContinuityCapsuleDraft],
-        now_secs: u64,
-    ) -> Result<ContinuityCapsuleWriteOutcome> {
-        let mut entries = self.materialize()?;
-        let outcome = super::super::apply_continuity_capsule_drafts(&mut entries, drafts, now_secs);
-        self.journal
-            .record(SelfRuntimePlannedEffectV1::UpsertContinuityCapsules {
-                drafts: drafts.to_vec(),
-                now_secs,
-            });
-        Ok(outcome)
-    }
-
-    fn get(&self, capsule_id: &str) -> Result<Option<crate::memory::ContinuityCapsule>> {
-        Ok(self
-            .materialize()?
-            .into_iter()
-            .find(|capsule| capsule.capsule_id == capsule_id))
-    }
-
-    fn list(&self, limit: usize) -> Result<Vec<crate::memory::ContinuityCapsule>> {
-        let mut entries = self.materialize()?;
-        entries.truncate(limit);
-        Ok(entries)
-    }
-
-    fn count(&self) -> Result<usize> {
-        Ok(self.materialize()?.len())
-    }
-}
-
 pub(super) struct PlanningTaskLearningStore<'a> {
     pub(super) base: &'a dyn TaskLearningStore,
     pub(super) journal: &'a SelfRuntimePlanningJournal,
@@ -938,9 +888,9 @@ impl PlanningTaskLearningStore<'_> {
             .into_iter()
             .map(|record| (record.learning_id.clone(), Box::new(record)))
             .collect_btree_map();
-        for effect in self.journal.snapshot() {
+        for effect in self.journal.effects().iter() {
             if let SelfRuntimePlannedEffectV1::UpsertTaskLearning { record } = effect {
-                by_id.insert(record.learning_id.clone(), Box::new(record));
+                by_id.insert(record.learning_id.clone(), Box::new(record.clone()));
             }
         }
         by_id.into_values().map(|record| *record).collect()
@@ -949,7 +899,7 @@ impl PlanningTaskLearningStore<'_> {
 
 impl TaskLearningStore for PlanningTaskLearningStore<'_> {
     fn get(&self, learning_id: &str) -> Result<Option<TaskLearningRecord>> {
-        for effect in self.journal.snapshot().iter().rev() {
+        for effect in self.journal.effects().iter().rev() {
             if let SelfRuntimePlannedEffectV1::UpsertTaskLearning { record } = effect {
                 if record.learning_id == learning_id {
                     return Ok(Some(record.clone()));
@@ -1018,18 +968,21 @@ impl TaskArtifactStore for PlanningTaskArtifactStore<'_> {
             .into_iter()
             .map(|record| (record.artifact.artifact_id.clone(), Box::new(record)))
             .collect_btree_map();
-        for effect in self.journal.snapshot() {
+        for effect in self.journal.effects().iter() {
             match effect {
                 SelfRuntimePlannedEffectV1::PutTaskArtifact { record }
                     if record.artifact.run_id == run_id =>
                 {
-                    records.insert(record.artifact.artifact_id.clone(), Box::new(record));
+                    records.insert(
+                        record.artifact.artifact_id.clone(),
+                        Box::new(record.clone()),
+                    );
                 }
                 SelfRuntimePlannedEffectV1::DeleteTaskArtifact {
                     run_id: candidate,
                     artifact_id,
                 } if candidate == run_id => {
-                    records.remove(&artifact_id);
+                    records.remove(artifact_id);
                 }
                 _ => {}
             }
@@ -1066,13 +1019,13 @@ pub(super) struct PlanningSkillStorage<'a> {
 impl SkillStorage for PlanningSkillStorage<'_> {
     fn list_names(&self) -> Result<Vec<String>> {
         let mut names = self.base.list_names()?.into_iter().collect_btree_set();
-        for effect in self.journal.snapshot() {
+        for effect in self.journal.effects().iter() {
             match effect {
                 SelfRuntimePlannedEffectV1::WriteRuntimeSkill { name, .. } => {
-                    names.insert(name);
+                    names.insert(name.clone());
                 }
                 SelfRuntimePlannedEffectV1::RemoveRuntimeSkill { name } => {
-                    names.remove(&name);
+                    names.remove(name);
                 }
                 _ => {}
             }
@@ -1081,7 +1034,7 @@ impl SkillStorage for PlanningSkillStorage<'_> {
     }
 
     fn read(&self, name: &str) -> Result<Vec<u8>> {
-        for effect in self.journal.snapshot().iter().rev() {
+        for effect in self.journal.effects().iter().rev() {
             match effect {
                 SelfRuntimePlannedEffectV1::WriteRuntimeSkill {
                     name: candidate,
@@ -1123,7 +1076,7 @@ pub(super) struct PlanningMemoryStore<'a> {
 
 impl MemoryStore for PlanningMemoryStore<'_> {
     fn get_memory(&self) -> Result<String> {
-        for effect in self.journal.snapshot().iter().rev() {
+        for effect in self.journal.effects().iter().rev() {
             if let SelfRuntimePlannedEffectV1::SetLegacyMemory { content } = effect {
                 return Ok(content.clone());
             }
@@ -1145,9 +1098,9 @@ impl MemoryStore for PlanningMemoryStore<'_> {
             .list_daily_note_names(usize::MAX)?
             .into_iter()
             .collect_btree_set();
-        for effect in self.journal.snapshot() {
+        for effect in self.journal.effects().iter() {
             if let SelfRuntimePlannedEffectV1::WriteDailyNote { name, .. } = effect {
-                names.insert(name);
+                names.insert(name.clone());
             }
         }
         let mut names = names.into_iter().collect::<Vec<_>>();
@@ -1157,7 +1110,7 @@ impl MemoryStore for PlanningMemoryStore<'_> {
     }
 
     fn get_daily_note(&self, name: &str) -> Result<String> {
-        for effect in self.journal.snapshot().iter().rev() {
+        for effect in self.journal.effects().iter().rev() {
             if let SelfRuntimePlannedEffectV1::WriteDailyNote {
                 name: candidate,
                 content,
@@ -1189,12 +1142,12 @@ pub(super) fn execute_self_runtime_with_context(
     chat_id: &str,
     payload: &SelfRuntimeJobPayload,
     mut pulse_state: Option<&mut crate::memory::SoulPulseStateV1>,
-) -> Box<SelfRuntimeOutcome> {
+) -> Result<Box<SelfRuntimeOutcome>> {
     let profile = ctx.memory_system_kind.memory_profile();
     let authority_plan = decide_self_runtime_authority(ctx.memory_system_kind);
     let state = load_self_runtime_state(&ctx, chat_id, payload, profile, authority_plan);
     if let Some(outcome) = self_runtime_load_guard_outcome(chat_id, state.as_ref()) {
-        return outcome;
+        return Ok(outcome);
     }
     if let Some(reason) =
         self_runtime_post_reply_loaded_skip_reason(state.as_ref(), payload, profile)
@@ -1204,7 +1157,7 @@ pub(super) fn execute_self_runtime_with_context(
             chat_id,
             reason
         );
-        return skipped_self_runtime_outcome();
+        return Ok(skipped_self_runtime_outcome());
     }
     if let Some(pulse) = pulse_state.as_deref_mut() {
         let signal = crate::memory::assess_soul_pulse_signals(
@@ -1237,7 +1190,7 @@ pub(super) fn execute_self_runtime_with_context(
                 payload.now_secs,
             );
             let _ = sync_self_runtime_relationship_portfolio(&ctx, payload.now_secs);
-            return skipped_self_runtime_outcome();
+            return Ok(skipped_self_runtime_outcome());
         }
         pulse.substantive_turns_since_l1 = 0;
         pulse.last_l1_pulse_at = payload.now_secs;
@@ -1265,20 +1218,14 @@ pub(super) fn execute_self_runtime_with_context(
     }
     crate::platform::task_wdt::feed_current_task();
     if let Some(decision) = action_results.decision.as_ref() {
-        if let Err(error) = persist_self_runtime_continuity_capsules(
+        persist_self_runtime_continuity_capsules(
             ctx.continuity_capsule_store,
             ctx.task_run_store,
             chat_id,
             payload,
             state.as_ref(),
             decision,
-        ) {
-            log::warn!(
-                "[self_runtime] continuity capsule persistence failed chat_id={}: {}",
-                chat_id,
-                error
-            );
-        }
+        )?;
         crate::platform::task_wdt::feed_current_task();
     }
 
@@ -1324,7 +1271,7 @@ pub(super) fn execute_self_runtime_with_context(
         }
     }
 
-    Box::new(SelfRuntimeOutcome {
+    Ok(Box::new(SelfRuntimeOutcome {
         decision: action_results.decision,
         world_sense_result: prelude.world_sense_result,
         autonomy_strategy_result: prelude.autonomy_strategy_result,
@@ -1343,7 +1290,7 @@ pub(super) fn execute_self_runtime_with_context(
         private_garden_result: action_results.private_garden_result,
         boundary_persona_result: action_results.boundary_persona_result,
         outer_voice_result: action_results.outer_voice_result,
-    })
+    }))
 }
 
 /// Evaluates one complete self-runtime cycle with read-your-writes semantics and zero persistent
@@ -1516,12 +1463,12 @@ pub(super) fn plan_self_runtime_inner(
         chat_id,
         payload,
         pulse_state,
-    );
+    )?;
 
     Ok(SelfRuntimeExecutionPlanV1 {
         operation_id: operation_id.to_string(),
         owner_subject_id: ctx.mounted_subject_id.to_string(),
         outcome,
-        planned_effects: journal.snapshot(),
+        planned_effects: journal.into_effects(),
     })
 }

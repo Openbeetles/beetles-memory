@@ -142,13 +142,15 @@ pub(super) mod recall_immutable_session_observer_tests {
     }
 
     impl StoreImmutableReadSession for ObservedImmutableReadSession<'_> {
-        fn archive_address_keys(
+        fn json_keys_with_prefix(
             &mut self,
+            namespace: &str,
             prefix: &str,
             after: &str,
             limit: usize,
         ) -> Result<Vec<String>> {
-            self.inner.archive_address_keys(prefix, after, limit)
+            self.inner
+                .json_keys_with_prefix(namespace, prefix, after, limit)
         }
 
         fn recent_catalog_heads(
@@ -692,6 +694,7 @@ pub(super) mod recall_immutable_session_observer_tests {
             ContinuityCapsuleScopeIndex::build(
                 1,
                 memory_space_id,
+                mounted_subject_id,
                 "chat",
                 chat_id,
                 std::iter::empty(),

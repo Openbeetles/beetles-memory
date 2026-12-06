@@ -365,7 +365,11 @@ impl Head {
         Ok(affected)
     }
     fn apply(&self, turn: &mut TranscriptTurnRecord, seen: u64) {
-        let mut marks = [self.archive, self.mask, self.delete];
+        let mut marks = [
+            self.archive.as_ref(),
+            self.mask.as_ref(),
+            self.delete.as_ref(),
+        ];
         marks.sort_unstable_by_key(|m| m.map_or(0, |v| v.generation));
         for mark in marks.into_iter().flatten() {
             if turn.sequence <= mark.through && seen < mark.generation {

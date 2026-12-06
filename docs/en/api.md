@@ -108,6 +108,10 @@ Transcript Mask/DeleteRaw atomically withdraws derived factual evidence and its 
 
 ## Universal Long-Term Learning
 
+`MemoryLearningService::builder(...).start()` wakes when an attached runtime commits work and runs at the earliest retry or lease deadline. It also checks for work committed by independent runtimes or other processes every 60 seconds by default. Set `MemoryLearningWorkerLimits::reconciliation_interval_ms` to change that bound.
+
+Hosts that drive learning synchronously, including ESP main loops, receive a `MemoryLearningCycleReport` from `MemoryLearningEngine::run_due_cycle`. Read `outcome` for the result and `next_wake` to run immediately, wait for a duration, or wait for a change notification. Run once at startup, allow notifications to interrupt timed waits, and periodically check for external commits that did not signal the host.
+
 `finalize_turn` commits the canonical turn and its applicable durable governance intent. `bm-sdk::MemoryLearningEngine` then owns the complete due-job cycle: exact scope discovery, lease/CAS, current transcript/subject/privacy admission, minimum provider disclosure, strict candidate validation, accepted long-term mutation, receipt/audit, retry, blocking, cancellation, and terminal completion. Production hosts must not compose the former low-level worker transitions into a second worker.
 
 `bm-entry::MemoryLearningService` is the official process owner for asynchronous execution. Build it with an existing `Arc<MemoryRuntime>`, one `GovernanceBindingSource`, and one `GovernanceCredentialResolver`; attach additional runtimes only when they share the exact Store authority, Subject Registry, and MemorySpace. An exact replay of a committed authorized turn matches its canonical turn, Store-private raw input commitment, sealed historical producer binding, subject, and Store incarnation. Existing semantic and procedural intent identities are returned without Store writes or worker wake, even after producer revocation. If an intent is missing, recovery requires current producer/source authority and exact Store preconditions; changed input and withdrawn raw content are rejected.

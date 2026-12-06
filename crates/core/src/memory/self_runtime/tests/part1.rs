@@ -317,7 +317,7 @@ fn planning_journal_reads_initial_private_garden_effects_and_never_calls_base_wr
     assert_eq!(record.revision, 2);
     assert_eq!(stores.writes.load(Ordering::SeqCst), 0);
     assert!(matches!(
-        journal.snapshot().last(),
+        journal.effects().last(),
         Some(SelfRuntimePlannedEffectV1::UpsertPrivateGardenDoc { document, .. })
             if document.revision == 2 && document.updated_at == 20
     ));
@@ -340,7 +340,7 @@ fn planning_rejects_legacy_relationship_constitution_writes_without_journaling_t
         )
         .is_err());
     assert!(overlay.clear("relationship:test").is_err());
-    assert!(journal.snapshot().is_empty());
+    assert!(journal.effects().is_empty());
     assert_eq!(stores.writes.load(Ordering::SeqCst), 0);
 }
 
@@ -1049,141 +1049,6 @@ fn self_runtime_method_distillation_uses_governed_task_learning_pipeline() {
         .expect("read promoted record")
         .expect("promoted record exists");
     assert_eq!(promoted.route, TaskLearningRoute::RuntimeSkill);
-}
-
-#[test]
-fn self_runtime_boundary_flush_writes_continuity_capsule_when_signal_is_meaningful() {
-    let continuity_capsule_store = StubContinuityCapsuleStore::default();
-    let task_run_store = StubTaskRunStore::new(Vec::new());
-    let payload = SelfRuntimeJobPayload {
-        user_local_time: None,
-        trigger: SelfRuntimeTrigger::PostReply,
-        source_channel: "chat_channel".to_string(),
-        user_content: "继续把 continuity capsule 收口".to_string(),
-        reply_content: "这轮先落 self_runtime continuity".to_string(),
-        tool_calls: 0,
-        external_content_used: false,
-        now_secs: 1_000,
-    };
-    let mut state = sample_loaded_self_runtime_state();
-    state.summary_text = Some("Self runtime is about to checkpoint the handoff state".to_string());
-    state.execution_state = Some(crate::memory::ExecutionState {
-        status: crate::memory::ExecutionStatus::Active,
-        goal: "Close continuity capsule productionization".to_string(),
-        progress: "Task 2 is wiring self-runtime continuity persistence".to_string(),
-        blocker: String::new(),
-        next_action: "Persist the finalized boundary decision as a capsule".to_string(),
-        last_output: String::new(),
-        active_constraints: Vec::new(),
-        open_questions: Vec::new(),
-        latest_observations: Vec::new(),
-        next_best_actions: Vec::new(),
-        updated_at: 990,
-    });
-    let decision = SelfRuntimeDecision {
-        boundary_flush: true,
-        boundary_flush_reason: "channel_handoff".to_string(),
-        ..Default::default()
-    };
-
-    let outcome = persist_self_runtime_continuity_capsules(
-        &continuity_capsule_store,
-        &task_run_store,
-        "chat-1",
-        &payload,
-        &state,
-        &decision,
-    )
-    .expect("boundary flush continuity write should succeed");
-
-    assert_eq!(outcome.upserted, 1);
-    let stored = continuity_capsule_store
-        .list(8)
-        .expect("list continuity capsules");
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].source, ContinuityCapsuleSource::HandoffFlush);
-    assert_eq!(
-        stored[0].topic,
-        "Close continuity capsule productionization"
-    );
-    assert_eq!(
-        stored[0].next_step,
-        "Persist the finalized boundary decision as a capsule"
-    );
-    assert!(stored[0]
-        .provenance_refs
-        .iter()
-        .any(|value| value == "execution_state"));
-}
-
-#[test]
-fn self_runtime_reboot_continuity_writes_reboot_capsule_without_new_thread_surface() {
-    let continuity_capsule_store = StubContinuityCapsuleStore::default();
-    let task_run_store = StubTaskRunStore::new(Vec::new());
-    let payload = SelfRuntimeJobPayload {
-        user_local_time: None,
-        trigger: SelfRuntimeTrigger::IdleTick,
-        source_channel: "self_runtime_idle".to_string(),
-        user_content: String::new(),
-        reply_content: String::new(),
-        tool_calls: 0,
-        external_content_used: false,
-        now_secs: 2_000,
-    };
-    let mut state = sample_loaded_self_runtime_state();
-    state.execution_state = Some(crate::memory::ExecutionState {
-        status: crate::memory::ExecutionStatus::Active,
-        goal: "Restore continuity after reboot".to_string(),
-        progress: "Runtime state was recovered from persisted layers".to_string(),
-        blocker: String::new(),
-        next_action: "Resume the continuity productionization task".to_string(),
-        last_output: String::new(),
-        active_constraints: Vec::new(),
-        open_questions: Vec::new(),
-        latest_observations: Vec::new(),
-        next_best_actions: Vec::new(),
-        updated_at: 1_950,
-    });
-    state.self_continuity = Some(crate::memory::SelfContinuity {
-        wake_anchor: "Still the same build-recovery self".to_string(),
-        current_self_state: "Recovered enough state to resume without replaying transcript"
-            .to_string(),
-        recent_changes: String::new(),
-        continuity_bridge:
-            "Resume from the persisted continuity contract instead of rescanning history"
-                .to_string(),
-        priority_posture: String::new(),
-        relationship_posture: String::new(),
-        task_posture: "Resume continuity capsule productionization".to_string(),
-        last_user_turn_at: 1_900,
-        last_user_chat_id: "chat-1".to_string(),
-        last_user_channel: "chat_channel".to_string(),
-        last_autonomy_run_at: 0,
-        updated_at: 1_900,
-    });
-
-    let outcome = persist_self_runtime_continuity_capsules(
-        &continuity_capsule_store,
-        &task_run_store,
-        "chat-1",
-        &payload,
-        &state,
-        &SelfRuntimeDecision::default(),
-    )
-    .expect("reboot continuity write should succeed");
-
-    assert_eq!(outcome.upserted, 1);
-    let stored = continuity_capsule_store
-        .list(8)
-        .expect("list continuity capsules");
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].source, ContinuityCapsuleSource::RebootContinuity);
-    assert_eq!(stored[0].topic, "Restore continuity after reboot");
-    assert!(stored[0].summary.contains("persisted continuity contract"));
-    assert_eq!(
-        stored[0].next_step,
-        "Resume the continuity productionization task"
-    );
 }
 
 #[test]

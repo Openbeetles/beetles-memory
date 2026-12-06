@@ -1,3 +1,6 @@
+#[cfg(feature = "sqlite-store")]
+#[path = "scoped_archive_restore_contract/continuity_capsule.rs"]
+mod continuity_capsule;
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};

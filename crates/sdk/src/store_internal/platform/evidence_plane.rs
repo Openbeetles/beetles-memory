@@ -1139,15 +1139,12 @@ pub(super) fn validate_protected_json_mutation_preconditions(
         crate::store_internal::schema::SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE,
         crate::store_internal::schema::SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
     ];
-    let mut by_address = BTreeMap::<(String, String), &StoreJsonPrecondition>::new();
+    let mut by_address = BTreeMap::<(&str, &str), &StoreJsonPrecondition>::new();
     for precondition in preconditions {
-        let address = match precondition {
-            StoreJsonPrecondition::Absent { namespace, key }
-            | StoreJsonPrecondition::Exact { namespace, key, .. } => {
-                (namespace.clone(), key.clone())
-            }
+        let Some(address) = precondition.exact_address() else {
+            continue;
         };
-        if let Some(existing) = by_address.insert(address.clone(), precondition) {
+        if let Some(existing) = by_address.insert(address, precondition) {
             if existing != precondition {
                 return Err(Error::config(
                     "memory_write_transaction_precondition_conflict",
@@ -1166,7 +1163,7 @@ pub(super) fn validate_protected_json_mutation_preconditions(
             _ => continue,
         };
         if PROTECTED_NAMESPACES.contains(&namespace.as_str())
-            && !by_address.contains_key(&(namespace.clone(), key.clone()))
+            && !by_address.contains_key(&(namespace.as_str(), key.as_str()))
         {
             return Err(Error::config(
                 "memory_write_transaction_precondition_missing",
@@ -1341,17 +1338,7 @@ pub(super) fn validate_subject_soul_mutation_root_preconditions(
         let find_cas = |namespace: &str, key: &str| {
             preconditions
                 .iter()
-                .find(|precondition| match precondition {
-                    StoreJsonPrecondition::Absent {
-                        namespace: candidate_namespace,
-                        key: candidate_key,
-                    }
-                    | StoreJsonPrecondition::Exact {
-                        namespace: candidate_namespace,
-                        key: candidate_key,
-                        ..
-                    } => candidate_namespace == namespace && candidate_key == key,
-                })
+                .find(|precondition| precondition.exact_address() == Some((namespace, key)))
         };
         let soul_is_exact = [
             SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
@@ -1404,7 +1391,7 @@ pub(super) fn validate_subject_soul_mutation_root_preconditions(
                     Some(StoreJsonPrecondition::Absent { .. })
                 )
             }
-            None => false,
+            _ => false,
         };
         if !soul_is_exact || !relationship_is_cas_bound {
             return Err(Error::config(
@@ -1418,12 +1405,7 @@ pub(super) fn validate_subject_soul_mutation_root_preconditions(
 
     let precondition_addresses = preconditions
         .iter()
-        .map(|precondition| match precondition {
-            StoreJsonPrecondition::Absent { namespace, key }
-            | StoreJsonPrecondition::Exact { namespace, key, .. } => {
-                (namespace.as_str(), key.as_str())
-            }
-        })
+        .filter_map(StoreJsonPrecondition::exact_address)
         .collect_btree_set();
     for (namespace, key) in addresses {
         if (is_subject_soul_protected_json_namespace(namespace)

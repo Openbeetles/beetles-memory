@@ -366,7 +366,7 @@ fn old_public_archive_cannot_reactivate_a_withdrawn_runtime_skill() {
         )
         .unwrap();
     let engine = MemoryLearningEngine::attach(runtime.clone()).unwrap();
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(
             MemoryLearningCycleRequest {
                 lease_owner: "archive-worker".into(),
@@ -374,7 +374,8 @@ fn old_public_archive_cannot_reactivate_a_withdrawn_runtime_skill() {
             },
             &mut NoProvider,
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     let MemoryLearningCycleOutcome::ProceduralCompleted(completed) = outcome else {
         panic!("official worker must complete: {outcome:?}")
     };
@@ -433,7 +434,7 @@ fn old_public_archive_cannot_reactivate_a_withdrawn_runtime_skill() {
         .is_empty());
     let mut reconciled = false;
     for _ in 0..64 {
-        let outcome = engine
+        let outcome = *engine
             .run_due_cycle(
                 MemoryLearningCycleRequest {
                     lease_owner: "archive-worker".into(),
@@ -441,7 +442,8 @@ fn old_public_archive_cannot_reactivate_a_withdrawn_runtime_skill() {
                 },
                 &mut NoProvider,
             )
-            .unwrap();
+            .unwrap()
+            .outcome;
         let MemoryLearningCycleOutcome::ProceduralReconciliation(page) = outcome else {
             panic!("official reconciliation must progress: {outcome:?}")
         };

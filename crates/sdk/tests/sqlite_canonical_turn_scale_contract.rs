@@ -469,7 +469,7 @@ impl GovernanceExecutionPort for LocalModel {
 }
 
 fn complete(engine: &MemoryLearningEngine, job_id: &str) {
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(
             MemoryLearningCycleRequest {
                 lease_owner: "official-scale-worker".into(),
@@ -477,7 +477,8 @@ fn complete(engine: &MemoryLearningEngine, job_id: &str) {
             },
             &mut LocalModel,
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     let MemoryLearningCycleOutcome::Completed(result) = outcome else {
         panic!("governance job {job_id} did not complete: {outcome:?}");
     };

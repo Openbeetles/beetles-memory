@@ -952,6 +952,7 @@ impl MemoryRuntime {
                         events: 0,
                         changed_json: 0,
                         changed_blobs: 0,
+                        learning_work_enqueued: false,
                         event_ids: Vec::new(),
                         budget_report: StoreMutationBudgetReport::default(),
                     };
@@ -983,6 +984,9 @@ impl MemoryRuntime {
                 false,
             ),
         };
+        if store_report.learning_work_enqueued {
+            self.notify_learning_wake_sinks();
+        }
         lifecycle_report.audit_event_id = store_report
             .event_ids
             .iter()
@@ -1009,6 +1013,7 @@ impl MemoryRuntime {
             operation,
             plan,
             self.memory_write_transaction_scope(),
+            StorePlatform::commit_governed_memory_transaction_with_runtime_budget_at,
         )
     }
 
@@ -1017,6 +1022,13 @@ impl MemoryRuntime {
         operation: &str,
         mut plan: MemoryStoreMutationPlan,
         scope: StoreEventScope,
+        commit: impl FnOnce(
+            &StorePlatform,
+            StoreMutationBatch,
+            &[StoreJsonPrecondition],
+            &RuntimeBudgetReport,
+            u64,
+        ) -> Result<StoreMutationBatchReport>,
     ) -> Result<StoreMutationBatchReport> {
         let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
@@ -1033,7 +1045,8 @@ impl MemoryRuntime {
         self.append_graph_owner_cascade_mutations(&mut plan.mutations, &mut plan.preconditions)?;
         self.append_graph_owner_closure_preconditions(&plan.mutations, &mut plan.preconditions)?;
         let runtime_budget = self.runtime_budget();
-        store_platform.commit_governed_memory_transaction_with_runtime_budget_at(
+        let report = commit(
+            store_platform,
             StoreMutationBatch {
                 transaction_id,
                 operation: operation.to_string(),
@@ -1043,7 +1056,11 @@ impl MemoryRuntime {
             &plan.preconditions,
             &runtime_budget,
             transaction_timestamp,
-        )
+        )?;
+        if report.learning_work_enqueued {
+            self.notify_learning_wake_sinks();
+        }
+        Ok(report)
     }
 
     pub(super) fn append_graph_owner_cascade_mutations(

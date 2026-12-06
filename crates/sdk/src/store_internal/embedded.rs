@@ -145,14 +145,16 @@ impl EmbeddedStoreState {
 }
 
 impl StoreImmutableReadSession for EmbeddedImmutableReadSession<'_> {
-    fn archive_address_keys(
+    fn json_keys_with_prefix(
         &mut self,
+        namespace: &str,
         prefix: &str,
         after: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
-        Ok(super::recall_index::archive_range_keys(
+        Ok(super::transaction::json_prefix_keys(
             &self.state.json,
+            namespace,
             prefix,
             after,
             limit,
@@ -431,11 +433,11 @@ impl EmbeddedStoreEngine {
             }
         }
         for (namespace, prefix) in &request.read_set().json_prefixes {
-            for (address, raw) in &state.json {
-                if &address.0 == namespace
-                    && address.1.starts_with(prefix)
-                    && !touched_json.contains_key(address)
-                {
+            for (address, raw) in state.json.range((namespace.clone(), prefix.clone())..) {
+                if address.0 != *namespace || !address.1.starts_with(prefix) {
+                    break;
+                }
+                if !touched_json.contains_key(address) {
                     touched_json.insert(
                         address.clone(),
                         decode_json_bytes(raw, "memory_write_transaction")?,
@@ -575,7 +577,7 @@ impl StoreEventLog for EmbeddedStoreEngine {
 }
 
 impl StoreEngine for EmbeddedStoreEngine {
-    fn with_atomic_turn_batch(
+    fn with_atomic_write(
         &self,
         run: &mut dyn FnMut(Arc<dyn StoreEngine>) -> Result<()>,
     ) -> Result<()> {

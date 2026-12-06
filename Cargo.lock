@@ -233,6 +233,7 @@ dependencies = [
  "bm-replay",
  "bm-sdk",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

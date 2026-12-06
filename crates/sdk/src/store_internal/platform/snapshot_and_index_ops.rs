@@ -45,10 +45,6 @@ pub(super) fn stable_hash_hex<T: Hash + ?Sized>(value: &T) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-pub(super) fn stable_hash_id<T: Hash>(prefix: &str, value: &T) -> String {
-    format!("{prefix}_{}", stable_hash_hex(value))
-}
-
 pub(super) fn validate_transcript_query_engine_open_closure(
     engine: &dyn StoreEngine,
 ) -> Result<()> {

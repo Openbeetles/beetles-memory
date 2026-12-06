@@ -250,7 +250,7 @@ fn submit_feedback_with_task(
     let engine = MemoryLearningEngine::attach(runtime.memory.clone()).expect("learning engine");
     let mut port = NoProviderPort;
     for attempt in 0..4 {
-        match engine
+        match *engine
             .run_due_cycle(
                 MemoryLearningCycleRequest {
                     lease_owner: format!("agent-tool-contract-{attempt}"),
@@ -259,6 +259,7 @@ fn submit_feedback_with_task(
                 &mut port,
             )
             .expect("learning cycle")
+            .outcome
         {
             MemoryLearningCycleOutcome::ProceduralCompleted(report) => {
                 assert_eq!(report.job.job_id, job_id);

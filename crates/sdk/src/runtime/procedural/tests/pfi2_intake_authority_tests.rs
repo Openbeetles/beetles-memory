@@ -1963,10 +1963,12 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                 let mut completed = false;
                 for _ in 0..64 {
                     let job = memory
-                        .due_procedural_feedback_jobs(8)
+                        .discover_procedural_feedback_jobs(memory.governance_now_secs())
                         .unwrap()
-                        .into_iter()
-                        .find(|job| matches!(job.work, ProceduralLearningWorkV1::Reconcile { .. }))
+                        .due
+                        .filter(|job| {
+                            matches!(job.work, ProceduralLearningWorkV1::Reconcile { .. })
+                        })
                         .expect("archive reconciliation must remain discoverable after reopen");
                     let claimed = memory
                         .claim_due_procedural_feedback_job(
@@ -1996,3 +1998,6 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
 
 #[path = "pfi2_intake_authority_tests_part2.rs"]
 mod part2;
+
+#[path = "scheduling.rs"]
+mod scheduling;

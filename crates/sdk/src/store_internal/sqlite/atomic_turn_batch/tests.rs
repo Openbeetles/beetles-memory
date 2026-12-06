@@ -37,7 +37,7 @@ fn private_writes_roll_back_and_publish_to_peer_only_after_commit() {
 
     let mut retained = None;
     let err = writer
-        .with_atomic_turn_batch(&mut |view| {
+        .with_atomic_write(&mut |view| {
             write(view.as_ref(), "a", 1)?;
             assert_eq!(view.get_blob("state_fs", "a")?, Some(vec![1; 128]));
             assert_eq!(peer.get_blob("state_fs", "a")?, None);
@@ -57,7 +57,7 @@ fn private_writes_roll_back_and_publish_to_peer_only_after_commit() {
 
     // Even if a caller catches a failed logical write, the batch must abort.
     let refused = writer
-        .with_atomic_turn_batch(&mut |view| {
+        .with_atomic_write(&mut |view| {
             write(view.as_ref(), "a", 1)?;
             let invalid = StoreTransactionRequest::new(
                 "conflict",
@@ -87,7 +87,7 @@ fn private_writes_roll_back_and_publish_to_peer_only_after_commit() {
     assert_eq!(peer.get_blob("state_fs", "a").unwrap(), None);
 
     let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = writer.with_atomic_turn_batch(&mut |view| {
+        let _ = writer.with_atomic_write(&mut |view| {
             write(view.as_ref(), "a", 1)?;
             panic!("interrupt the planner after a private write");
         });
@@ -96,7 +96,7 @@ fn private_writes_roll_back_and_publish_to_peer_only_after_commit() {
     assert_eq!(writer.get_blob("state_fs", "a").unwrap(), None);
 
     writer
-        .with_atomic_turn_batch(&mut |view| {
+        .with_atomic_write(&mut |view| {
             write(view.as_ref(), "a", 2)?;
             write(view.as_ref(), "b", 3)?;
             assert_eq!(peer.get_blob("state_fs", "b")?, None);

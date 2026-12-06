@@ -520,17 +520,9 @@ pub(crate) fn validate_agent_tool_experience_transition_preconditions(
             continue;
         }
         let after: AgentToolExperienceOwnerHeadV3 = decode(value, stage)?;
-        let before = preconditions.iter().find(|condition| match condition {
-            StoreJsonPrecondition::Exact {
-                namespace: expected_namespace,
-                key: expected_key,
-                ..
-            }
-            | StoreJsonPrecondition::Absent {
-                namespace: expected_namespace,
-                key: expected_key,
-            } => expected_namespace == namespace && expected_key == key,
-        });
+        let before = preconditions
+            .iter()
+            .find(|condition| condition.exact_address() == Some((namespace, key)));
         match before {
             Some(StoreJsonPrecondition::Absent { .. })
                 if after.current_revision == 1

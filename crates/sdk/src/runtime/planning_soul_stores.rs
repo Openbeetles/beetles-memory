@@ -1501,7 +1501,7 @@ impl PlanningSubjectSoulGenerationStores {
                 }
                 SelfRuntimePlannedEffectV1::SetWorldSense { .. }
                 | SelfRuntimePlannedEffectV1::ClearWorldSense { .. }
-                | SelfRuntimePlannedEffectV1::UpsertContinuityCapsules { .. }
+                | SelfRuntimePlannedEffectV1::ApplyContinuityCapsules { .. }
                 | SelfRuntimePlannedEffectV1::UpsertTaskLearning { .. }
                 | SelfRuntimePlannedEffectV1::PutTaskArtifact { .. }
                 | SelfRuntimePlannedEffectV1::DeleteTaskArtifact { .. }

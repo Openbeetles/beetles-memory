@@ -58,27 +58,12 @@ pub(in super::super) fn merge_completion_preconditions(
     target: &mut Vec<StoreJsonPrecondition>,
     incoming: impl IntoIterator<Item = StoreJsonPrecondition>,
 ) -> Result<()> {
-    let mut by_address = std::collections::BTreeMap::new();
-    for precondition in target.drain(..).chain(incoming) {
-        let address = match &precondition {
-            StoreJsonPrecondition::Absent { namespace, key }
-            | StoreJsonPrecondition::Exact { namespace, key, .. } => {
-                (namespace.clone(), key.clone())
-            }
-        };
-        if let Some(existing) = by_address.get(&address) {
-            if existing != &precondition {
-                return Err(Error::conflict(
-                    "post_turn_governance_complete",
-                    "memory plan contains conflicting JSON preconditions",
-                ));
-            }
-        } else {
-            by_address.insert(address, precondition);
-        }
-    }
-    target.extend(by_address.into_values());
-    Ok(())
+    StoreJsonPrecondition::merge(target, incoming, |_, _| {
+        Error::conflict(
+            "post_turn_governance_complete",
+            "memory plan contains conflicting JSON preconditions",
+        )
+    })
 }
 
 pub(crate) fn ensure_binding_snapshot(

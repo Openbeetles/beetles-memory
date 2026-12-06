@@ -584,7 +584,7 @@ fn learn_runtime_skill(path: std::path::PathBuf) -> Arc<MemoryRuntime> {
                 },
             )
             .unwrap();
-        let outcome = MemoryLearningEngine::attach(memory.clone())
+        let outcome = *MemoryLearningEngine::attach(memory.clone())
             .unwrap()
             .run_due_cycle(
                 MemoryLearningCycleRequest {
@@ -593,7 +593,8 @@ fn learn_runtime_skill(path: std::path::PathBuf) -> Arc<MemoryRuntime> {
                 },
                 &mut NoProvider,
             )
-            .unwrap();
+            .unwrap()
+            .outcome;
         let MemoryLearningCycleOutcome::ProceduralCompleted(report) = outcome else {
             panic!("official learning completion required: {outcome:?}")
         };

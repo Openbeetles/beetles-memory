@@ -1,6 +1,7 @@
 //! 结构化长期记忆抽象与轻量召回辅助。
 //! Structured long-term memory abstractions and lightweight recall helpers.
 
+use super::identity::domain_separated_sha256;
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactBTreeExt;
 #[allow(unused_imports)]
@@ -10,7 +11,6 @@ use crate::util::{
     collect_retrieval_terms, is_cjk, normalize_retrieval_text, trigram_overlap_score,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
@@ -114,16 +114,6 @@ fn long_term_memory_space_storage_digest(memory_space_id: &str) -> Result<String
     ))
 }
 
-fn domain_separated_sha256(domain: &str, fields: &[&str]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update((domain.len() as u64).to_be_bytes());
-    hasher.update(domain.as_bytes());
-    for field in fields {
-        hasher.update((field.len() as u64).to_be_bytes());
-        hasher.update(field.as_bytes());
-    }
-    format!("{:x}", hasher.finalize())
-}
 /// 单条支持性引用字节上限。
 pub const MAX_LONG_TERM_MEMORY_CITATION_LEN: usize = 2048;
 /// 注入 prompt 的长期记忆块上限。

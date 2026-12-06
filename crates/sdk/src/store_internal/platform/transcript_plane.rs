@@ -30,16 +30,16 @@ impl SessionStore for StorePlatform {
             .unwrap_or_default();
         let now_secs = current_unix_secs();
         let (speaker_id, speaker_kind) = default_session_speaker_for_role(role);
-        let message_id = stable_hash_id(
-            "msg",
-            &(
+        let message_id = format!(
+            "msg_{}",
+            stable_hash_hex(&(
                 chat_id,
                 role,
                 content,
                 messages.len(),
                 now_secs,
                 current_unix_nanos(),
-            ),
+            )),
         );
         messages.push(SessionMessage::new(
             message_id,

@@ -1,3 +1,8 @@
+#[path = "memory_learning_service_contract/attachment_lifecycle.rs"]
+mod attachment_lifecycle;
+#[cfg(not(target_os = "espidf"))]
+#[path = "memory_learning_service_contract/sqlite_scheduling.rs"]
+mod sqlite_scheduling;
 mod support;
 
 use std::sync::Arc;
@@ -412,6 +417,20 @@ fn embedded_service_attaches_existing_multi_subject_runtimes_with_one_store_auth
 #[cfg(feature = "nonproduction-replay-harness")]
 fn reopened_service_discovers_durable_capacity_without_an_old_job_report() {
     use bm_sdk::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct MemoryHeadroom {
+        host: RuntimeResourceObservation,
+        available: AtomicU64,
+    }
+    impl RuntimeResourceProbe for MemoryHeadroom {
+        fn probe(&self, now: u64) -> bm_sdk::Result<RuntimeResourceObservation> {
+            let mut observation = self.host.clone();
+            observation.observed_at_unix_secs = now;
+            observation.memory_available_bytes = Some(self.available.load(Ordering::Relaxed));
+            Ok(observation)
+        }
+    }
     struct NoExecution;
     impl GovernanceExecutionPort for NoExecution {
         fn execute(
@@ -445,8 +464,37 @@ fn reopened_service_discovers_durable_capacity_without_an_old_job_report() {
             )],
             1,
         );
-        let store = MemoryStoreHandle::open(config.clone()).unwrap();
+        let preparation =
+            MemoryStoreHandle::prepare_for_nonproduction_harness(config.clone()).unwrap();
+        let host = preparation.runtime_budget();
+        let floor = host.static_platform_manifest.memory_floor_bytes;
+        let mut observation = (*host.resource_snapshot).clone();
+        observation.memory_total_bytes = Some(floor * 8);
+        observation.pressure = PressureLevel::Normal;
+        let resources = Arc::new(MemoryHeadroom {
+            host: observation,
+            available: AtomicU64::new(floor),
+        });
+        let open = || {
+            MemoryStoreHandle::open_with_firmware_resource_probe(config.clone(), resources.clone())
+                .unwrap()
+        };
+        let store = open();
+        let constrained_limit = store
+            .runtime_budget()
+            .governed_state_budget
+            .max_agent_tool_experience_revisions_per_owner;
+        let retained_revisions = constrained_limit + 1;
         let runtime = runtime_for_subject(store.clone(), two_agent_registry(), "agent-a");
+        resources.available.store(floor * 4, Ordering::Relaxed);
+        runtime.refresh_runtime_resource_snapshot().unwrap();
+        assert!(
+            store
+                .runtime_budget()
+                .governed_state_budget
+                .max_agent_tool_experience_revisions_per_owner
+                > retained_revisions
+        );
         runtime.upsert_agent_tool_registry(tools.clone()).unwrap();
         let governor = runtime_for_subject_and_actor(
             store.clone(),
@@ -457,7 +505,7 @@ fn reopened_service_discovers_durable_capacity_without_an_old_job_report() {
         governor.upsert_agent_tool_registry(tools.clone()).unwrap();
         let spec = ProceduralProducerSpecV1 {
             method_evaluators: Vec::new(),
-            binding_id: "method-author".into(),
+            binding_id: "execution-observer".into(),
             scope: ProceduralProducerScopeV1 {
                 memory_space_id: runtime.memory_space_id().into(),
                 mounted_subject_id: runtime.subject_id().into(),
@@ -465,15 +513,15 @@ fn reopened_service_discovers_durable_capacity_without_an_old_job_report() {
                 chat_id: runtime.scope().chat_id.clone(),
             },
             principal: ProceduralProducerPrincipalV1::LocalCapability {
-                capability_id: "synthetic-methods".into(),
+                capability_id: "synthetic-executions".into(),
             },
             source_authority: ProceduralProducerSourceAuthorityV1::RuntimeObservation,
             claims: ProceduralProducerClaimsV1 {
                 method_learning_materials: false,
                 method_adoptions: false,
                 method_task_evaluations: false,
-                execution_facts: false,
-                method_declarations: true,
+                execution_facts: true,
+                method_declarations: false,
                 usage_feedback: false,
                 source_classifications: vec![ProceduralSourceSensitivity::NonPrivate],
             },
@@ -486,7 +534,7 @@ fn reopened_service_discovers_durable_capacity_without_an_old_job_report() {
         };
         let registered = governor
             .control_procedural_producer(MemoryProceduralProducerControlRequest {
-                operation_id: "register-capacity-methods".into(),
+                operation_id: "register-capacity-observer".into(),
                 spec: spec.clone(),
                 expected_revision: None,
                 state: ProceduralProducerStateV1::Active,
@@ -496,33 +544,36 @@ fn reopened_service_discovers_durable_capacity_without_an_old_job_report() {
             .procedural_submission_capability(&registered.binding.revision_ref().unwrap())
             .unwrap();
         let engine = MemoryLearningEngine::attach(runtime.clone()).unwrap();
-        let mut filled = false;
-        for ordinal in 0..runtime
-            .runtime_budget()
-            .governed_state_budget
-            .max_agent_tool_experience_owners_per_subject
-        {
+        // Each distinct execution revises the same tool experience. Withdrawing
+        // its source then needs to reconcile the retained revisions.
+        for ordinal in 0..retained_revisions {
             runtime.refresh_runtime_resource_snapshot().unwrap();
             let mut input = finalize_request();
             input.turn.turn_id = format!("capacity-{ordinal}");
             input.turn.subject = runtime.subject_id().into();
+            let fact = ToolExecutionFactV1 {
+                observation_id: format!("observation-{ordinal}"),
+                call_id: format!("call-{ordinal}"),
+                outcome: ToolExecutionOutcome::Succeeded,
+                source_sensitivity: ProceduralSourceSensitivity::NonPrivate,
+                started_at: None,
+                completed_at: None,
+            };
+            input.turn.tool_observations.push(ToolObservationDigest {
+                observation_id: fact.observation_id.clone(),
+                call_id: fact.call_id.clone(),
+                tool_name: "validate".into(),
+                summary: "Validation succeeded".into(),
+                external_content: false,
+            });
             input.learning = PostTurnLearningInputV3 {
-                method_learning_inputs: Vec::new(),
-                method_adoptions: Vec::new(),
-                method_task_evaluations: Vec::new(),
+                tool_call_count: 1,
                 agent_tool_feedback: vec![AgentToolUsageFeedbackV3 {
                     registry_ref: tools.registry_ref(),
                     tool_id: "validate".into(),
                     schema_fingerprint: "schema-one".into(),
-                    execution_facts: vec![],
-                    method_evidence: vec![ToolMethodEvidenceV1 {
-                        method_id: format!("method-{ordinal}"),
-                        task_signature: format!("validate-{ordinal}"),
-                        body: "1. Inspect synthetic input.\n2. Verify synthetic output.".into(),
-                        execution_refs: vec![],
-                        source_sensitivity: ProceduralSourceSensitivity::NonPrivate,
-                        external_content: false,
-                    }],
+                    execution_facts: vec![fact],
+                    method_evidence: vec![],
                 }],
                 ..PostTurnLearningInputV3::empty()
             };
@@ -531,20 +582,25 @@ fn reopened_service_discovers_durable_capacity_without_an_old_job_report() {
                 .unwrap();
             let mut completed = false;
             for _ in 0..4 {
-                let outcome = engine
+                let outcome = *engine
                     .run_due_cycle(
                         MemoryLearningCycleRequest {
-                            lease_owner: "seed-methods".into(),
+                            lease_owner: "seed-executions".into(),
                             lease_duration_secs: 60,
                         },
                         &mut NoExecution,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .outcome;
                 match outcome {
                     MemoryLearningCycleOutcome::ProceduralCompleted(report) => {
                         assert_eq!(
                             Some(report.job.job_id),
                             submitted.procedural_learning.job_id
+                        );
+                        assert!(
+                            report.receipt.changed_count > 0,
+                            "each execution must revise the tool experience"
                         );
                         completed = true;
                         break;
@@ -552,51 +608,35 @@ fn reopened_service_discovers_durable_capacity_without_an_old_job_report() {
                     MemoryLearningCycleOutcome::Blocked(report) => {
                         assert_eq!(report.reason, "governance_execution_binding_unavailable")
                     }
-                    other => panic!("real positive method: {other:?}"),
+                    other => panic!("expected applied tool execution: {other:?}"),
                 }
             }
             assert!(completed);
-            let snapshot = store.export_replay_snapshot().unwrap();
-            let mut capacity = runtime.runtime_budget().store_budget;
-            capacity.kv_max_entries = snapshot.json_docs.len() + snapshot.blobs.len();
-            if config
-                .clone()
-                .try_with_nonproduction_store_budget_limit(capacity)
-                .is_ok()
-            {
-                filled = true;
-                break;
-            }
         }
-        assert!(
-            filled,
-            "real documents reach a valid constrained Store budget"
-        );
         governor
             .control_procedural_producer(MemoryProceduralProducerControlRequest {
-                operation_id: "withdraw-capacity-methods".into(),
+                operation_id: "withdraw-capacity-observer".into(),
                 spec,
                 expected_revision: Some(registered.binding.revision_ref().unwrap()),
                 state: ProceduralProducerStateV1::Revoked,
             })
             .unwrap();
-        let snapshot = store.export_replay_snapshot().unwrap();
-        let mut capacity = runtime.runtime_budget().store_budget;
-        capacity.kv_max_entries = snapshot.json_docs.len() + snapshot.blobs.len();
-        let limited_config = config
-            .clone()
-            .try_with_nonproduction_store_budget_limit(capacity)
-            .unwrap();
-        drop((
-            snapshot, capability, registered, engine, governor, runtime, store,
-        ));
-        let store = MemoryStoreHandle::open(limited_config).unwrap();
+        drop((capability, registered, engine, governor, runtime, store));
+        resources.available.store(floor, Ordering::Relaxed);
+        let store = open();
+        assert_eq!(
+            store
+                .runtime_budget()
+                .governed_state_budget
+                .max_agent_tool_experience_revisions_per_owner,
+            constrained_limit
+        );
         let runtime = runtime_for_subject(store.clone(), two_agent_registry(), "agent-a");
         runtime.upsert_agent_tool_registry(tools.clone()).unwrap();
         let engine = MemoryLearningEngine::attach(runtime.clone()).unwrap();
         let mut blocked = false;
         for _ in 0..32 {
-            match engine
+            match *engine
                 .run_due_cycle(
                     MemoryLearningCycleRequest {
                         lease_owner: "fill-capacity".into(),
@@ -605,10 +645,21 @@ fn reopened_service_discovers_durable_capacity_without_an_old_job_report() {
                     &mut NoExecution,
                 )
                 .unwrap()
+                .outcome
             {
-                MemoryLearningCycleOutcome::ProceduralBlocked(_) => {
+                MemoryLearningCycleOutcome::ProceduralBlocked(report) => {
+                    assert_eq!(
+                        report.reason,
+                        "procedural_reconciliation_capacity_requires_explicit_resume"
+                    );
                     blocked = true;
                     break;
+                }
+                MemoryLearningCycleOutcome::ProceduralReconciliation(page) if !page.completed => {
+                    assert!(
+                        !page.replayed,
+                        "a bounded page must advance before capacity is exhausted"
+                    );
                 }
                 MemoryLearningCycleOutcome::Blocked(_) => {}
                 other => panic!("expected actual capacity block: {other:?}"),
@@ -617,7 +668,8 @@ fn reopened_service_discovers_durable_capacity_without_an_old_job_report() {
         assert!(blocked);
         drop((engine, runtime, store));
         // No old job identity, revision or report survives this boundary.
-        let store = MemoryStoreHandle::open(config).unwrap();
+        resources.available.store(floor * 4, Ordering::Relaxed);
+        let store = open();
         let runtime = runtime_for_subject(store.clone(), two_agent_registry(), "agent-a");
         runtime.upsert_agent_tool_registry(tools).unwrap();
         let governor = runtime_for_subject_and_actor(

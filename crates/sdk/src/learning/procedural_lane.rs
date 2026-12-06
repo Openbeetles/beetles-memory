@@ -2,37 +2,23 @@ use super::*;
 
 impl MemoryLearningEngine {
     pub(super) fn probe_procedural_lane(runtime: &MemoryRuntime) -> Result<()> {
-        runtime.due_procedural_feedback_jobs(1)?;
+        runtime.discover_procedural_feedback_jobs(runtime.governance_now_secs())?;
         Ok(())
     }
 
-    pub(super) fn try_run_procedural_lane(
+    pub(super) fn discover_procedural_lane(
         &self,
-        request: &MemoryLearningCycleRequest,
         now_secs: u64,
-        has_semantic_job: bool,
-        prefer_procedural: bool,
-    ) -> Result<Option<MemoryLearningCycleOutcome>> {
-        if has_semantic_job && !prefer_procedural {
-            return Ok(None);
-        }
-        let Some(job) = self
-            .runtime
-            .due_procedural_feedback_jobs(MAX_LEARNING_CYCLE_JOBS)?
-            .into_iter()
-            .next()
-        else {
-            return Ok(None);
-        };
-        self.run_procedural_cycle(job, request, now_secs).map(Some)
+    ) -> Result<LearningQueueDiscovery<Box<ProceduralFeedbackJobV2>>> {
+        self.runtime.discover_procedural_feedback_jobs(now_secs)
     }
 
-    fn run_procedural_cycle(
+    pub(super) fn run_procedural_cycle(
         &self,
-        job: ProceduralFeedbackJobV2,
+        job: Box<ProceduralFeedbackJobV2>,
         request: &MemoryLearningCycleRequest,
         now_secs: u64,
-    ) -> Result<MemoryLearningCycleOutcome> {
+    ) -> Result<Box<MemoryLearningCycleOutcome>> {
         let lease_until = now_secs
             .checked_add(request.lease_duration_secs)
             .ok_or_else(|| Error::config("memory_learning_cycle", "lease deadline overflow"))?;
@@ -43,9 +29,9 @@ impl MemoryLearningEngine {
         ) {
             Ok(job) => job,
             Err(Error::Conflict { .. }) => {
-                return Ok(MemoryLearningCycleOutcome::Idle {
+                return Ok(Box::new(MemoryLearningCycleOutcome::Idle {
                     reason: "procedural_claim_lost".to_string(),
-                });
+                }));
             }
             Err(error) => return Err(error),
         };
@@ -58,13 +44,15 @@ impl MemoryLearningEngine {
                 .run_claimed_procedural_reconciliation_job(&claimed, &request.lease_owner)
             {
                 Ok(page) => {
-                    return Ok(MemoryLearningCycleOutcome::ProceduralReconciliation(
-                        MemoryProceduralReconciliationRunReport {
-                            job: page.job,
-                            receipt: page.receipt,
-                            completed: page.completed,
-                            replayed: page.replayed,
-                        },
+                    return Ok(Box::new(
+                        MemoryLearningCycleOutcome::ProceduralReconciliation(
+                            MemoryProceduralReconciliationRunReport {
+                                job: page.job,
+                                receipt: page.receipt,
+                                completed: page.completed,
+                                replayed: page.replayed,
+                            },
+                        ),
                     ))
                 }
                 Err(error) => Err(error),
@@ -75,22 +63,22 @@ impl MemoryLearningEngine {
         };
         match result {
             Ok(ProceduralFeedbackCompletionOutcome::Committed { job, receipt }) => {
-                Ok(MemoryLearningCycleOutcome::ProceduralCompleted(
+                Ok(Box::new(MemoryLearningCycleOutcome::ProceduralCompleted(
                     MemoryProceduralLearningRunReport {
                         job,
                         receipt,
                         replayed: false,
                     },
-                ))
+                )))
             }
             Ok(ProceduralFeedbackCompletionOutcome::Replayed { job, receipt }) => {
-                Ok(MemoryLearningCycleOutcome::ProceduralCompleted(
+                Ok(Box::new(MemoryLearningCycleOutcome::ProceduralCompleted(
                     MemoryProceduralLearningRunReport {
                         job,
                         receipt,
                         replayed: true,
                     },
-                ))
+                )))
             }
             Err(error) => {
                 let (error_class, repair_required) = classify_procedural_error(&error);
@@ -101,7 +89,7 @@ impl MemoryLearningEngine {
                         &request.lease_owner,
                         error_class,
                     )?;
-                    return Ok(MemoryLearningCycleOutcome::ProceduralFailed(
+                    return Ok(Box::new(MemoryLearningCycleOutcome::ProceduralFailed(
                         MemoryProceduralLearningStateReport {
                             job: failed,
                             reason: if repair_required {
@@ -111,7 +99,7 @@ impl MemoryLearningEngine {
                             }
                             .to_string(),
                         },
-                    ));
+                    )));
                 }
                 let retrying = self.runtime.retry_claimed_procedural_feedback_job(
                     &claimed,
@@ -119,27 +107,27 @@ impl MemoryLearningEngine {
                     error_class,
                 )?;
                 if retrying.status == ProceduralFeedbackJobStatusV1::BlockedCapacity {
-                    Ok(MemoryLearningCycleOutcome::ProceduralBlocked(
+                    Ok(Box::new(MemoryLearningCycleOutcome::ProceduralBlocked(
                         MemoryProceduralLearningStateReport {
                             job: retrying,
                             reason: "procedural_reconciliation_capacity_requires_explicit_resume"
                                 .into(),
                         },
-                    ))
+                    )))
                 } else if retrying.status == ProceduralFeedbackJobStatusV1::DeadLetter {
-                    Ok(MemoryLearningCycleOutcome::ProceduralFailed(
+                    Ok(Box::new(MemoryLearningCycleOutcome::ProceduralFailed(
                         MemoryProceduralLearningStateReport {
                             job: retrying,
                             reason: "procedural_retry_attempts_exhausted".to_string(),
                         },
-                    ))
+                    )))
                 } else {
-                    Ok(MemoryLearningCycleOutcome::ProceduralRetrying(
+                    Ok(Box::new(MemoryLearningCycleOutcome::ProceduralRetrying(
                         MemoryProceduralLearningStateReport {
                             job: retrying,
                             reason: format!("procedural_{error_class:?}"),
                         },
-                    ))
+                    )))
                 }
             }
         }

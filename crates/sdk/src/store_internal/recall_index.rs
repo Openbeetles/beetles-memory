@@ -23,7 +23,7 @@ pub(crate) const TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE: &str = "task_learning_by
 pub(crate) const CONVERSATION_TRANSCRIPT_PAGE_SIZE: usize = 64;
 pub(crate) const MAX_CONVERSATION_TRANSCRIPT_AUX_ENTRIES: usize = 128;
 
-pub(crate) const MAX_CONTINUITY_SCOPE_RECALL_ENTRIES: usize = 16;
+use bm_core::memory::MAX_CONTINUITY_CAPSULES_PER_SCOPE;
 pub(crate) const MAX_ACTIVE_TASK_RUN_RECALL_ENTRIES: usize = 16;
 pub(crate) const MAX_TASK_LEARNING_RECALL_ENTRIES: usize = 64;
 
@@ -194,6 +194,10 @@ macro_rules! typed_recall_index {
         }
 
         impl $name {
+            pub(crate) fn key($( $field: &str ),+) -> Result<String> {
+                recall_index_physical_key($kind, &[$($field),+])
+            }
+
             pub(crate) fn build(
                 revision: u64,
                 $( $field: &str, )+
@@ -204,7 +208,7 @@ macro_rules! typed_recall_index {
                     return Err(Error::config("typed_recall_index", "revision must be greater than zero"));
                 }
                 let entries = canonical_entries(entries, $max)?;
-                let physical_key = recall_index_physical_key($kind, &[$($field),+])?;
+                let physical_key = Self::key($($field),+)?;
                 let entries_digest = recall_index_entries_digest(
                     $kind,
                     RECALL_INDEX_SCHEMA_VERSION,
@@ -238,7 +242,7 @@ macro_rules! typed_recall_index {
             fn entries(&self) -> &[RecallIndexAddress] { &self.entries }
             fn entries_digest(&self) -> &str { &self.entries_digest }
             fn expected_physical_key(&self) -> Result<String> {
-                recall_index_physical_key($kind, &[$(self.$field.as_str()),+])
+                Self::key($(self.$field.as_str()),+)
             }
             fn scope_digest_parts(&self) -> Vec<&str> {
                 vec![$(self.$field.as_str()),+]
@@ -499,14 +503,14 @@ typed_recall_index!(
     }
 );
 mod archive_address;
-pub(crate) use archive_address::{map_keys as archive_range_keys, ArchiveRecallAddress};
+pub(crate) use archive_address::ArchiveRecallAddress;
 
 typed_recall_index!(
     ContinuityCapsuleScopeIndex,
-    "continuity_capsule_scope_index_v1",
+    "continuity_capsule_scope_index_v2",
     CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
-    MAX_CONTINUITY_SCOPE_RECALL_ENTRIES,
-    { memory_space_id, scope_kind, scope_id }
+    MAX_CONTINUITY_CAPSULES_PER_SCOPE,
+    { memory_space_id, mounted_subject_id, scope_kind, scope_id }
 );
 typed_recall_index!(
     ActiveTaskRunByChatIndex,
@@ -756,6 +760,7 @@ mod tests {
                     ContinuityCapsuleScopeIndex::build(
                         1,
                         "ms",
+                        "subject",
                         "chat",
                         "chat-1",
                         [address.clone()],

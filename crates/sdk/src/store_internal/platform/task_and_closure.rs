@@ -994,6 +994,17 @@ impl ConversationTranscriptStore for StorePlatform {
         mounted_subject_id: &str,
         request: &TranscriptLifecycleRequest,
     ) -> Result<TranscriptLifecycleReport> {
+        self.apply_transcript_lifecycle(mounted_subject_id, request)
+            .map(|(report, _)| report)
+    }
+}
+
+impl StorePlatform {
+    pub(crate) fn apply_transcript_lifecycle(
+        &self,
+        mounted_subject_id: &str,
+        request: &TranscriptLifecycleRequest,
+    ) -> Result<(TranscriptLifecycleReport, bool)> {
         let _transaction_guard = self.lock_transaction("conversation_recall_manifest_lifecycle")?;
         let target_turn_ids = request
             .turn_id
@@ -1011,7 +1022,7 @@ impl ConversationTranscriptStore for StorePlatform {
                 include_query_indexes: true,
             },
         )?;
-        if let Some(owner_plan) = planned.owner_plan {
+        let learning_work_enqueued = if let Some(owner_plan) = planned.owner_plan {
             let TranscriptLifecycleOwnerPlan {
                 request,
                 scope,
@@ -1038,9 +1049,8 @@ impl ConversationTranscriptStore for StorePlatform {
                 )?
             {
                 self.commit_subject_soul_mutation_with_runtime_budget(soul_plan, &runtime_budget)
-                    .map_err(
-                        super::super::subject_soul::SubjectSoulStoreFailure::into_store_error,
-                    )?;
+                    .map_err(super::super::subject_soul::SubjectSoulStoreFailure::into_store_error)?
+                    .learning_work_enqueued()
             } else {
                 let intent_bytes =
                     bm_core::compact_runtime::json::to_vec(&(&request, &mutations, &preconditions))
@@ -1063,7 +1073,7 @@ impl ConversationTranscriptStore for StorePlatform {
                     &request.requested_by,
                     request.requested_at,
                 )?;
-                self.commit_memory_mutation_operation_with_runtime_budget(
+                let outcome = self.commit_memory_mutation_operation_with_runtime_budget(
                     StoreMutationBatch {
                         transaction_id: operation.transaction_id().to_string(),
                         operation: "conversation.transcript.lifecycle".to_string(),
@@ -1074,8 +1084,11 @@ impl ConversationTranscriptStore for StorePlatform {
                     operation,
                     &runtime_budget,
                 )?;
+                matches!(outcome, StoreMutationOperationOutcome::Committed { report, .. } if report.learning_work_enqueued)
             }
-        }
+        } else {
+            false
+        };
         let mut report = planned.report;
         for turn_id in &report.affected_turn_ids {
             report
@@ -1086,7 +1099,7 @@ impl ConversationTranscriptStore for StorePlatform {
                     Some(turn_id),
                 )?);
         }
-        Ok(report)
+        Ok((report, learning_work_enqueued))
     }
 }
 

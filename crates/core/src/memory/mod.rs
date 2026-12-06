@@ -35,6 +35,7 @@ mod governed_post_image;
 ))]
 mod harness;
 mod hygiene;
+mod identity;
 mod inner_conflict;
 mod inner_life;
 mod intelligence_replay;
@@ -150,14 +151,14 @@ pub use autonomy_strategy::{
     AUTONOMY_STRATEGY_TOTAL_CHAR_LIMIT,
 };
 pub use context_window::build_context_messages;
-pub(crate) use continuity_capsule::{
-    apply_continuity_capsule_drafts, build_post_reply_continuity_drafts,
-    canonicalize_continuity_capsule,
-};
+#[cfg(test)]
+pub(crate) use continuity_capsule::apply_continuity_capsule_drafts;
+pub(crate) use continuity_capsule::build_post_reply_continuity_drafts;
 pub use continuity_capsule::{
-    build_continuity_capsule_operator_summary, inspect_continuity_capsule_recall,
-    render_continuity_capsule_block, ContinuityCapsule, ContinuityCapsuleDraft,
-    ContinuityCapsuleKind, ContinuityCapsuleOperatorSummary,
+    build_continuity_capsule_operator_summary, continuity_capsule_set_digest,
+    inspect_continuity_capsule_recall, plan_continuity_capsules, render_continuity_capsule_block,
+    sort_continuity_capsules_by_recency, ContinuityCapsule, ContinuityCapsuleChanges,
+    ContinuityCapsuleDraft, ContinuityCapsuleKind, ContinuityCapsuleOperatorSummary,
     ContinuityCapsuleRecallInspectionInput, ContinuityCapsuleScopeKind, ContinuityCapsuleSource,
     ContinuityCapsuleStatus, ContinuityCapsuleStore, ContinuityCapsuleWriteOutcome,
     MAX_CONTINUITY_CAPSULES, MAX_CONTINUITY_CAPSULES_PER_SCOPE, REL_PATH_CONTINUITY_CAPSULES,

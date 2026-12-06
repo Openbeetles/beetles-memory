@@ -1014,6 +1014,7 @@ pub(super) fn disclosed_recall_manifest_document(
             bm_core::compact_runtime::json::to_value(ContinuityCapsuleScopeIndex::build(
                 manifest.revision,
                 &manifest.memory_space_id,
+                &manifest.mounted_subject_id,
                 &manifest.scope_kind,
                 &manifest.scope_id,
                 disclosed_entries(&manifest.entries)?,

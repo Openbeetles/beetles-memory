@@ -9,19 +9,23 @@ use crate::task_execution::{
     current_or_next_step, TaskArtifactRecord, TaskLearningRecord, TaskLearningRoute, TaskRunRecord,
 };
 use crate::util::truncate_content_to_max;
-#[cfg(feature = "sqlite-index")]
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::cmp::Reverse;
-use std::collections::{hash_map::DefaultHasher, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::hash::{Hash, Hasher};
-#[cfg(feature = "sqlite-index")]
-use std::path::PathBuf;
 
 use super::{
     RecallCandidate, RecallPlane, RecallQuery, RecallScoreBreakdown, RecallSelectionReport,
     SessionMessage,
+};
+
+#[cfg(feature = "sqlite-index")]
+mod index;
+mod planning;
+#[cfg(test)]
+pub(crate) use planning::apply_continuity_capsule_drafts;
+pub use planning::{
+    continuity_capsule_set_digest, plan_continuity_capsules, sort_continuity_capsules_by_recency,
+    ContinuityCapsuleChanges,
 };
 
 pub const REL_PATH_CONTINUITY_CAPSULES: &str = "memory/continuity_capsules.json";
@@ -29,7 +33,6 @@ pub const MAX_CONTINUITY_CAPSULES: usize = 96;
 pub const MAX_CONTINUITY_CAPSULES_PER_SCOPE: usize = 16;
 pub const MAX_CONTINUITY_CAPSULE_BLOCK_LEN: usize = 900;
 
-const MAX_CONTINUITY_CAPSULE_TOPIC_CHARS: usize = 96;
 const MAX_CONTINUITY_CAPSULE_SUMMARY_CHARS: usize = 220;
 const MAX_CONTINUITY_CAPSULE_OUTCOME_CHARS: usize = 180;
 const MAX_CONTINUITY_CAPSULE_NEXT_STEP_CHARS: usize = 180;
@@ -38,13 +41,6 @@ const MAX_CONTINUITY_CAPSULE_LIST_ITEMS: usize = 4;
 const MAX_CONTINUITY_CAPSULE_RECALL_CANDIDATES: usize = 12;
 const MAX_CONTINUITY_CAPSULE_RECALL_SELECTED: usize = 3;
 const CONTINUITY_CAPSULE_STALE_AFTER_SECS: u64 = 14 * 24 * 60 * 60;
-#[cfg(feature = "sqlite-index")]
-const CONTINUITY_CAPSULE_INDEX_VERSION: u32 = 1;
-#[cfg(feature = "sqlite-index")]
-const REL_PATH_CONTINUITY_CAPSULE_INDEX: &str = "memory/continuity_capsule_index.sqlite3";
-#[cfg(feature = "sqlite-index")]
-const CONTINUITY_CAPSULE_INDEX_CANDIDATE_LIMIT: usize = 24;
-
 pub(crate) struct PostReplyContinuityInput<'a> {
     pub run: Option<&'a TaskRunRecord>,
     pub active_work: Option<&'a ActiveWorkRecord>,
@@ -54,14 +50,6 @@ pub(crate) struct PostReplyContinuityInput<'a> {
     pub artifacts: &'a [TaskArtifactRecord],
     pub learning_records: &'a [TaskLearningRecord],
     pub summary_text: Option<&'a str>,
-}
-
-#[cfg(feature = "sqlite-index")]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-struct ContinuityCapsuleIndexSignature {
-    capsule_count: usize,
-    latest_updated_at: u64,
-    digest: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -284,7 +272,7 @@ pub trait ContinuityCapsuleStore: Send + Sync {
         scope_id: &str,
         limit: usize,
     ) -> Result<Vec<ContinuityCapsule>> {
-        let normalized_scope_id = normalize_inline(scope_id, MAX_CONTINUITY_CAPSULE_TOPIC_CHARS);
+        let normalized_scope_id = scope_id.trim();
         if normalized_scope_id.is_empty() {
             return Ok(Vec::new());
         }
@@ -292,77 +280,10 @@ pub trait ContinuityCapsuleStore: Send + Sync {
         items.retain(|capsule| {
             capsule.scope_kind == scope_kind && capsule.scope_id == normalized_scope_id
         });
-        items.compact_sort_by_key(|capsule| Reverse(capsule.updated_at));
+        sort_continuity_capsules_by_recency(&mut items);
         items.truncate(limit.max(1));
         Ok(items)
     }
-}
-
-pub(crate) fn apply_continuity_capsule_drafts(
-    entries: &mut Vec<ContinuityCapsule>,
-    drafts: &[ContinuityCapsuleDraft],
-    now_secs: u64,
-) -> ContinuityCapsuleWriteOutcome {
-    let mut outcome = ContinuityCapsuleWriteOutcome {
-        considered: drafts.len(),
-        ..ContinuityCapsuleWriteOutcome::default()
-    };
-
-    let mut changed = false;
-    for draft in drafts {
-        let Some(mut next) = continuity_capsule_from_draft(draft, now_secs) else {
-            continue;
-        };
-
-        for existing in entries.iter_mut() {
-            if existing.capsule_id == next.capsule_id {
-                changed |= merge_continuity_capsule(existing, &next);
-                next = existing.clone();
-                break;
-            }
-        }
-
-        for existing in entries.iter_mut() {
-            if existing.capsule_id == next.capsule_id {
-                continue;
-            }
-            if !continuity_capsules_conflict(existing, &next) {
-                continue;
-            }
-            if existing.status != ContinuityCapsuleStatus::Superseded {
-                existing.status = ContinuityCapsuleStatus::Superseded;
-                existing.updated_at = now_secs.max(existing.updated_at);
-                changed = true;
-                outcome.superseded = outcome.superseded.saturating_add(1);
-            }
-            if !next
-                .supersedes
-                .iter()
-                .any(|capsule_id| capsule_id == &existing.capsule_id)
-            {
-                next.supersedes.push(existing.capsule_id.clone());
-            }
-        }
-
-        if let Some(existing) = entries
-            .iter_mut()
-            .find(|existing| existing.capsule_id == next.capsule_id)
-        {
-            changed |= merge_continuity_capsule(existing, &next);
-            outcome.upserted = outcome.upserted.saturating_add(1);
-        } else {
-            entries.push(next);
-            changed = true;
-            outcome.upserted = outcome.upserted.saturating_add(1);
-        }
-    }
-
-    changed |= govern_continuity_capsules(entries, now_secs);
-    if changed {
-        entries.compact_sort_by_key(|capsule| Reverse(capsule.updated_at));
-    }
-    outcome.total = entries.len();
-    outcome
 }
 
 pub(crate) fn build_post_reply_continuity_drafts(
@@ -403,7 +324,7 @@ fn build_task_continuity_capsule_drafts(
     artifacts: &[TaskArtifactRecord],
     learning_records: &[TaskLearningRecord],
 ) -> Vec<ContinuityCapsuleDraft> {
-    let topic = first_non_empty(&[
+    let topic = first_topic([
         active_work
             .map(|record| record.title.as_str())
             .unwrap_or(""),
@@ -535,7 +456,7 @@ fn build_active_work_continuity_capsule_draft(
     if !active_work.continuity_open {
         return None;
     }
-    let topic = first_non_empty(&[active_work.title.as_str()]);
+    let topic = first_topic([active_work.title.as_str()]);
     if topic.is_empty() {
         return None;
     }
@@ -656,7 +577,7 @@ pub struct ContinuityCapsuleRecallInspectionInput<'a> {
 pub fn inspect_continuity_capsule_recall(
     input: ContinuityCapsuleRecallInspectionInput<'_>,
 ) -> (RecallSelectionReport, Vec<ContinuityCapsule>) {
-    let normalized_scope_id = normalize_inline(input.scope_id, MAX_CONTINUITY_CAPSULE_TOPIC_CHARS);
+    let normalized_scope_id = input.scope_id.trim();
     let normalized_query = normalize_match_text(input.query);
     let terms = collect_terms(&normalized_query);
     let all_capsules = input
@@ -666,7 +587,7 @@ pub fn inspect_continuity_capsule_recall(
     let (index_hints, backend) = continuity_capsule_index_hints(
         &all_capsules,
         input.scope_kind,
-        &normalized_scope_id,
+        normalized_scope_id,
         &normalized_query,
         &terms,
         input.preferred_chat_id,
@@ -792,7 +713,7 @@ fn continuity_capsule_index_hints(
         {
             return (HashMap::new(), "continuity_capsule_heuristic");
         }
-        match continuity_capsule_index_hints_sqlite(
+        match index::continuity_capsule_index_hints_sqlite(
             capsules,
             scope_kind,
             scope_id,
@@ -818,595 +739,6 @@ fn continuity_capsule_index_hints(
             preferred_chat_id,
         );
         (HashMap::new(), "continuity_capsule_heuristic")
-    }
-}
-
-#[cfg(feature = "sqlite-index")]
-fn continuity_capsule_index_hints_sqlite(
-    capsules: &[ContinuityCapsule],
-    scope_kind: ContinuityCapsuleScopeKind,
-    scope_id: &str,
-    normalized_query: &str,
-    terms: &[String],
-    preferred_chat_id: Option<&str>,
-) -> Result<HashMap<String, ContinuityCapsuleIndexHint>> {
-    let signature = build_continuity_capsule_index_signature(capsules);
-    let Some(path) = continuity_capsule_index_path(&signature)? else {
-        return Err(crate::error::Error::config(
-            "continuity_capsule_index",
-            "sqlite index state dir is not configured",
-        ));
-    };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| crate::error::Error::io("continuity_capsule_index", e))?;
-    }
-    let mut conn = Connection::open(path)
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    ensure_continuity_capsule_sqlite_schema(&conn)?;
-    if continuity_capsule_sqlite_needs_rebuild(&conn, &signature)? {
-        continuity_capsule_sqlite_rebuild(&mut conn, capsules, &signature)?;
-    }
-    query_continuity_capsule_hints_sqlite(
-        &conn,
-        scope_kind,
-        scope_id,
-        normalized_query,
-        terms,
-        preferred_chat_id,
-    )
-}
-
-#[cfg(feature = "sqlite-index")]
-fn build_continuity_capsule_index_signature(
-    capsules: &[ContinuityCapsule],
-) -> ContinuityCapsuleIndexSignature {
-    let mut hasher = DefaultHasher::new();
-    let mut latest_updated_at = 0u64;
-    for capsule in capsules {
-        capsule.capsule_id.hash(&mut hasher);
-        capsule.kind.hash(&mut hasher);
-        capsule.scope_kind.hash(&mut hasher);
-        capsule.scope_id.hash(&mut hasher);
-        capsule.source_chat_id.hash(&mut hasher);
-        capsule.source_channel.hash(&mut hasher);
-        capsule.run_id.hash(&mut hasher);
-        capsule.topic.hash(&mut hasher);
-        capsule.summary.hash(&mut hasher);
-        capsule.outcome.hash(&mut hasher);
-        capsule.decisions.hash(&mut hasher);
-        capsule.next_step.hash(&mut hasher);
-        capsule.unresolved.hash(&mut hasher);
-        capsule.artifact_refs.hash(&mut hasher);
-        capsule.provenance_refs.hash(&mut hasher);
-        capsule.source.hash(&mut hasher);
-        capsule.status.hash(&mut hasher);
-        capsule.supersedes.hash(&mut hasher);
-        capsule.observed_at.hash(&mut hasher);
-        capsule.updated_at.hash(&mut hasher);
-        latest_updated_at = latest_updated_at.max(capsule.updated_at.max(capsule.observed_at));
-    }
-    ContinuityCapsuleIndexSignature {
-        capsule_count: capsules.len(),
-        latest_updated_at,
-        digest: hasher.finish(),
-    }
-}
-
-#[cfg(feature = "sqlite-index")]
-fn continuity_capsule_index_path(
-    _signature: &ContinuityCapsuleIndexSignature,
-) -> Result<Option<PathBuf>> {
-    Ok(crate::platform::sqlite_index_state_dir()?
-        .map(|root| root.join(REL_PATH_CONTINUITY_CAPSULE_INDEX)))
-}
-
-#[cfg(feature = "sqlite-index")]
-fn ensure_continuity_capsule_sqlite_schema(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS continuity_capsule_meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS continuity_capsule_documents (
-            capsule_id TEXT PRIMARY KEY,
-            kind TEXT NOT NULL,
-            status TEXT NOT NULL,
-            scope_kind TEXT NOT NULL,
-            scope_id TEXT NOT NULL,
-            source_chat_id TEXT,
-            run_id TEXT,
-            topic TEXT NOT NULL,
-            summary TEXT NOT NULL,
-            outcome TEXT NOT NULL,
-            next_step TEXT NOT NULL,
-            decisions TEXT NOT NULL,
-            unresolved TEXT NOT NULL,
-            provenance_refs TEXT NOT NULL,
-            updated_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_continuity_capsule_documents_scope
-            ON continuity_capsule_documents(scope_kind, scope_id);
-        CREATE INDEX IF NOT EXISTS idx_continuity_capsule_documents_updated
-            ON continuity_capsule_documents(updated_at);
-        CREATE VIRTUAL TABLE IF NOT EXISTS continuity_capsule_documents_fts USING fts5(
-            capsule_id UNINDEXED,
-            topic,
-            summary,
-            outcome,
-            next_step,
-            decisions,
-            unresolved,
-            provenance_refs,
-            tokenize='unicode61 remove_diacritics 2'
-        );",
-    )
-    .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))
-}
-
-#[cfg(feature = "sqlite-index")]
-fn continuity_capsule_sqlite_needs_rebuild(
-    conn: &Connection,
-    signature: &ContinuityCapsuleIndexSignature,
-) -> Result<bool> {
-    let version = conn
-        .query_row(
-            "SELECT value FROM continuity_capsule_meta WHERE key = 'version'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    if version.as_deref() != Some(&CONTINUITY_CAPSULE_INDEX_VERSION.to_string()) {
-        return Ok(true);
-    }
-    let stored_signature = conn
-        .query_row(
-            "SELECT value FROM continuity_capsule_meta WHERE key = 'signature'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    let Some(stored_signature) = stored_signature else {
-        return Ok(true);
-    };
-    let parsed = crate::compact_runtime::json::from_str::<ContinuityCapsuleIndexSignature>(
-        &stored_signature,
-    )
-    .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    Ok(parsed != *signature)
-}
-
-#[cfg(feature = "sqlite-index")]
-fn continuity_capsule_sqlite_rebuild(
-    conn: &mut Connection,
-    capsules: &[ContinuityCapsule],
-    signature: &ContinuityCapsuleIndexSignature,
-) -> Result<()> {
-    let tx = conn
-        .transaction()
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    tx.execute("DELETE FROM continuity_capsule_documents_fts", [])
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    tx.execute("DELETE FROM continuity_capsule_documents", [])
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    for capsule in capsules {
-        tx.execute(
-            "INSERT INTO continuity_capsule_documents (
-                capsule_id, kind, status, scope_kind, scope_id, source_chat_id, run_id,
-                topic, summary, outcome, next_step, decisions, unresolved,
-                provenance_refs, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![
-                capsule.capsule_id,
-                capsule.kind.label(),
-                capsule.status.label(),
-                capsule.scope_kind.label(),
-                capsule.scope_id,
-                if capsule.source_chat_id.is_empty() {
-                    None::<String>
-                } else {
-                    Some(capsule.source_chat_id.clone())
-                },
-                if capsule.run_id.is_empty() {
-                    None::<String>
-                } else {
-                    Some(capsule.run_id.clone())
-                },
-                capsule.topic,
-                capsule.summary,
-                capsule.outcome,
-                capsule.next_step,
-                capsule.decisions.join("\n"),
-                capsule.unresolved.join("\n"),
-                capsule.provenance_refs.join("\n"),
-                capsule.updated_at as i64,
-            ],
-        )
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-        let rowid = tx.last_insert_rowid();
-        tx.execute(
-            "INSERT INTO continuity_capsule_documents_fts(
-                rowid, capsule_id, topic, summary, outcome, next_step, decisions,
-                unresolved, provenance_refs
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                rowid,
-                capsule.capsule_id,
-                capsule.topic,
-                capsule.summary,
-                capsule.outcome,
-                capsule.next_step,
-                capsule.decisions.join(" "),
-                capsule.unresolved.join(" "),
-                capsule.provenance_refs.join(" "),
-            ],
-        )
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    }
-    tx.execute(
-        "INSERT INTO continuity_capsule_meta(key, value) VALUES('version', ?1)
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![CONTINUITY_CAPSULE_INDEX_VERSION.to_string()],
-    )
-    .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    tx.execute(
-        "INSERT INTO continuity_capsule_meta(key, value) VALUES('signature', ?1)
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![
-            crate::compact_runtime::json::to_string(signature).map_err(|e| {
-                crate::error::Error::config("continuity_capsule_index", e.to_string())
-            })?
-        ],
-    )
-    .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    tx.commit()
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))
-}
-
-#[cfg(feature = "sqlite-index")]
-fn query_continuity_capsule_hints_sqlite(
-    conn: &Connection,
-    scope_kind: ContinuityCapsuleScopeKind,
-    scope_id: &str,
-    normalized_query: &str,
-    terms: &[String],
-    preferred_chat_id: Option<&str>,
-) -> Result<HashMap<String, ContinuityCapsuleIndexHint>> {
-    let Some(match_expr) = continuity_capsule_match_expression(normalized_query, terms) else {
-        return Ok(HashMap::new());
-    };
-    let mut stmt = conn
-        .prepare(
-            "SELECT d.capsule_id, d.source_chat_id, bm25(
-                    continuity_capsule_documents_fts, 5.0, 2.0, 1.8, 1.5, 1.3, 1.3, 1.0
-             ) AS rank
-             FROM continuity_capsule_documents_fts
-             JOIN continuity_capsule_documents d ON d.rowid = continuity_capsule_documents_fts.rowid
-             WHERE continuity_capsule_documents_fts MATCH ?1
-               AND d.scope_kind = ?2
-               AND d.scope_id = ?3
-             ORDER BY CASE
-                    WHEN ?4 IS NOT NULL AND d.source_chat_id = ?4 THEN 0
-                    ELSE 1
-                 END ASC,
-                 rank ASC,
-                 d.updated_at DESC
-             LIMIT ?5",
-        )
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    let rows = stmt
-        .query_map(
-            params![
-                match_expr,
-                scope_kind.label(),
-                scope_id,
-                preferred_chat_id
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty()),
-                CONTINUITY_CAPSULE_INDEX_CANDIDATE_LIMIT as i64,
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, f64>(2)?,
-                ))
-            },
-        )
-        .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-    let mut hints = HashMap::new();
-    for (idx, row) in rows.enumerate() {
-        let (capsule_id, source_chat_id, _rank) = row
-            .map_err(|e| crate::error::Error::config("continuity_capsule_index", e.to_string()))?;
-        let semantic_bonus = match idx {
-            0 => 14,
-            1 => 11,
-            2 => 9,
-            3 => 7,
-            4..=7 => 5,
-            _ => 3,
-        };
-        let same_chat = preferred_chat_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            == source_chat_id.as_deref();
-        let mut reasons = vec!["indexed continuity hit".to_string()];
-        if same_chat {
-            reasons.push("indexed same-chat prior".to_string());
-        }
-        hints.insert(
-            capsule_id,
-            ContinuityCapsuleIndexHint {
-                semantic_bonus: semantic_bonus + u32::from(same_chat) * 2,
-                reasons,
-            },
-        );
-    }
-    Ok(hints)
-}
-
-#[cfg(feature = "sqlite-index")]
-fn continuity_capsule_match_expression(normalized_query: &str, terms: &[String]) -> Option<String> {
-    let mut parts = Vec::new();
-    if normalized_query.contains(' ') {
-        parts.push(format!("\"{}\"", normalized_query.replace('"', "\"\"")));
-    }
-    for term in terms {
-        let escaped = term.replace('"', "\"\"");
-        if escaped.trim().is_empty() {
-            continue;
-        }
-        parts.push(format!("\"{}\"", escaped));
-    }
-    parts.compact_sort();
-    parts.dedup();
-    (!parts.is_empty()).then(|| parts.join(" OR "))
-}
-
-pub(crate) fn continuity_capsule_from_draft(
-    draft: &ContinuityCapsuleDraft,
-    now_secs: u64,
-) -> Option<ContinuityCapsule> {
-    let normalized = normalize_continuity_capsule_draft(draft.clone())?;
-    let capsule_id = continuity_capsule_stable_id(&normalized)?;
-    Some(ContinuityCapsule {
-        capsule_id,
-        kind: normalized.kind,
-        scope_kind: normalized.scope_kind,
-        scope_id: normalized.scope_id,
-        source_chat_id: normalized.source_chat_id,
-        source_channel: normalized.source_channel,
-        run_id: normalized.run_id,
-        topic: normalized.topic,
-        summary: normalized.summary,
-        outcome: normalized.outcome,
-        decisions: normalized.decisions,
-        next_step: normalized.next_step,
-        unresolved: normalized.unresolved,
-        artifact_refs: normalized.artifact_refs,
-        provenance_refs: normalized.provenance_refs,
-        source: normalized.source,
-        status: normalized.status,
-        supersedes: Vec::new(),
-        observed_at: normalized.observed_at.max(1),
-        updated_at: now_secs.max(normalized.observed_at.max(1)),
-    })
-}
-
-pub(crate) fn canonicalize_continuity_capsule(
-    capsule: ContinuityCapsule,
-) -> Option<ContinuityCapsule> {
-    let mut normalized = normalize_continuity_capsule(capsule)?;
-    if normalized.updated_at == 0 {
-        normalized.updated_at = normalized.observed_at.max(1);
-    }
-    if normalized.observed_at == 0 {
-        normalized.observed_at = normalized.updated_at.max(1);
-    }
-    Some(normalized)
-}
-
-fn normalize_continuity_capsule_draft(
-    mut draft: ContinuityCapsuleDraft,
-) -> Option<ContinuityCapsuleDraft> {
-    draft.scope_id = normalize_inline(&draft.scope_id, MAX_CONTINUITY_CAPSULE_TOPIC_CHARS);
-    draft.source_chat_id =
-        normalize_inline(&draft.source_chat_id, MAX_CONTINUITY_CAPSULE_TOPIC_CHARS);
-    draft.source_channel = normalize_inline(&draft.source_channel, 32);
-    draft.run_id = normalize_inline(&draft.run_id, 32);
-    draft.topic = normalize_inline(&draft.topic, MAX_CONTINUITY_CAPSULE_TOPIC_CHARS);
-    draft.summary = normalize_multiline(&draft.summary, MAX_CONTINUITY_CAPSULE_SUMMARY_CHARS);
-    draft.outcome = normalize_multiline(&draft.outcome, MAX_CONTINUITY_CAPSULE_OUTCOME_CHARS);
-    draft.next_step = normalize_multiline(&draft.next_step, MAX_CONTINUITY_CAPSULE_NEXT_STEP_CHARS);
-    draft.decisions = normalize_ref_list(&draft.decisions);
-    draft.unresolved = normalize_ref_list(&draft.unresolved);
-    draft.artifact_refs = normalize_compact_refs(&draft.artifact_refs);
-    draft.provenance_refs = normalize_compact_refs(&draft.provenance_refs);
-    if draft.scope_id.is_empty() || draft.topic.is_empty() {
-        return None;
-    }
-    let meaningful = !draft.summary.is_empty()
-        || !draft.outcome.is_empty()
-        || !draft.next_step.is_empty()
-        || !draft.decisions.is_empty()
-        || !draft.unresolved.is_empty();
-    meaningful.then_some(draft)
-}
-
-fn normalize_continuity_capsule(mut capsule: ContinuityCapsule) -> Option<ContinuityCapsule> {
-    capsule.scope_id = normalize_inline(&capsule.scope_id, MAX_CONTINUITY_CAPSULE_TOPIC_CHARS);
-    capsule.source_chat_id =
-        normalize_inline(&capsule.source_chat_id, MAX_CONTINUITY_CAPSULE_TOPIC_CHARS);
-    capsule.source_channel = normalize_inline(&capsule.source_channel, 32);
-    capsule.run_id = normalize_inline(&capsule.run_id, 32);
-    capsule.topic = normalize_inline(&capsule.topic, MAX_CONTINUITY_CAPSULE_TOPIC_CHARS);
-    capsule.summary = normalize_multiline(&capsule.summary, MAX_CONTINUITY_CAPSULE_SUMMARY_CHARS);
-    capsule.outcome = normalize_multiline(&capsule.outcome, MAX_CONTINUITY_CAPSULE_OUTCOME_CHARS);
-    capsule.next_step =
-        normalize_multiline(&capsule.next_step, MAX_CONTINUITY_CAPSULE_NEXT_STEP_CHARS);
-    capsule.decisions = normalize_ref_list(&capsule.decisions);
-    capsule.unresolved = normalize_ref_list(&capsule.unresolved);
-    capsule.artifact_refs = normalize_compact_refs(&capsule.artifact_refs);
-    capsule.provenance_refs = normalize_compact_refs(&capsule.provenance_refs);
-    capsule.supersedes = normalize_compact_refs(&capsule.supersedes);
-    if capsule.scope_id.is_empty() || capsule.topic.is_empty() {
-        return None;
-    }
-    let meaningful = !capsule.summary.is_empty()
-        || !capsule.outcome.is_empty()
-        || !capsule.next_step.is_empty()
-        || !capsule.decisions.is_empty()
-        || !capsule.unresolved.is_empty();
-    meaningful.then_some(capsule)
-}
-
-fn continuity_capsule_stable_id(draft: &ContinuityCapsuleDraft) -> Option<String> {
-    if draft.scope_id.is_empty() {
-        return None;
-    }
-    let mut hasher = DefaultHasher::new();
-    draft.scope_kind.hash(&mut hasher);
-    0x6133_d4ab_u32.hash(&mut hasher);
-    draft.scope_id.hash(&mut hasher);
-    if !draft.run_id.is_empty() {
-        draft.run_id.hash(&mut hasher);
-    } else {
-        normalize_match_text(&draft.topic).hash(&mut hasher);
-    }
-    let mut id = String::with_capacity(24);
-    id.push_str("cc-");
-    id.push_str(&format!("{:016x}", hasher.finish()));
-    Some(id)
-}
-
-fn merge_continuity_capsule(existing: &mut ContinuityCapsule, next: &ContinuityCapsule) -> bool {
-    let mut changed = false;
-    macro_rules! replace_field {
-        ($field:ident) => {
-            if existing.$field != next.$field {
-                existing.$field = next.$field.clone();
-                changed = true;
-            }
-        };
-    }
-    if existing.kind != next.kind {
-        existing.kind = next.kind;
-        changed = true;
-    }
-    if existing.scope_kind != next.scope_kind {
-        existing.scope_kind = next.scope_kind;
-        changed = true;
-    }
-    if existing.source != next.source {
-        existing.source = next.source;
-        changed = true;
-    }
-    if existing.status != next.status {
-        existing.status = next.status;
-        changed = true;
-    }
-    replace_field!(scope_id);
-    replace_field!(source_chat_id);
-    replace_field!(source_channel);
-    replace_field!(run_id);
-    replace_field!(topic);
-    replace_field!(summary);
-    replace_field!(outcome);
-    replace_field!(decisions);
-    replace_field!(next_step);
-    replace_field!(unresolved);
-    replace_field!(artifact_refs);
-    replace_field!(provenance_refs);
-    if existing.observed_at != 0
-        && next.observed_at != 0
-        && existing.observed_at != existing.observed_at.min(next.observed_at)
-    {
-        existing.observed_at = existing.observed_at.min(next.observed_at);
-        changed = true;
-    } else if existing.observed_at == 0 && next.observed_at != 0 {
-        existing.observed_at = next.observed_at;
-        changed = true;
-    }
-    if existing.updated_at != existing.updated_at.max(next.updated_at) {
-        existing.updated_at = existing.updated_at.max(next.updated_at);
-        changed = true;
-    }
-    let mut merged_supersedes = existing.supersedes.clone();
-    for value in &next.supersedes {
-        if !merged_supersedes
-            .iter()
-            .any(|existing_value| existing_value == value)
-        {
-            merged_supersedes.push(value.clone());
-        }
-    }
-    merged_supersedes = normalize_compact_refs(&merged_supersedes);
-    if existing.supersedes != merged_supersedes {
-        existing.supersedes = merged_supersedes;
-        changed = true;
-    }
-    changed
-}
-
-fn govern_continuity_capsules(entries: &mut Vec<ContinuityCapsule>, now_secs: u64) -> bool {
-    let mut changed = false;
-    *entries = entries
-        .drain(..)
-        .filter_map(canonicalize_continuity_capsule)
-        .collect();
-    for capsule in entries.iter_mut() {
-        if capsule.status == ContinuityCapsuleStatus::Done
-            && now_secs.saturating_sub(capsule.updated_at) >= CONTINUITY_CAPSULE_STALE_AFTER_SECS
-        {
-            capsule.status = ContinuityCapsuleStatus::Stale;
-            changed = true;
-        }
-    }
-    entries.compact_sort_by(|left, right| {
-        capsule_retention_rank(right.status)
-            .cmp(&capsule_retention_rank(left.status))
-            .then_with(|| right.updated_at.cmp(&left.updated_at))
-    });
-    let mut kept = Vec::with_capacity(entries.len().min(MAX_CONTINUITY_CAPSULES));
-    let mut per_scope = HashMap::<String, usize>::new();
-    for capsule in entries.drain(..) {
-        let scope_key = format!("{}:{}", capsule.scope_kind.label(), capsule.scope_id);
-        let scope_count = per_scope.entry(scope_key).or_insert(0);
-        if kept.len() >= MAX_CONTINUITY_CAPSULES
-            || *scope_count >= MAX_CONTINUITY_CAPSULES_PER_SCOPE
-        {
-            changed = true;
-            continue;
-        }
-        *scope_count = scope_count.saturating_add(1);
-        kept.push(capsule);
-    }
-    kept.compact_sort_by_key(|capsule| Reverse(capsule.updated_at));
-    if *entries != kept {
-        changed = true;
-    }
-    *entries = kept;
-    changed
-}
-
-fn continuity_capsules_conflict(existing: &ContinuityCapsule, next: &ContinuityCapsule) -> bool {
-    if existing.scope_kind != next.scope_kind || existing.scope_id != next.scope_id {
-        return false;
-    }
-    if !existing.run_id.is_empty() && !next.run_id.is_empty() {
-        return existing.run_id == next.run_id;
-    }
-    normalize_match_text(&existing.topic) == normalize_match_text(&next.topic)
-}
-
-fn capsule_retention_rank(status: ContinuityCapsuleStatus) -> u8 {
-    match status {
-        ContinuityCapsuleStatus::Active => 4,
-        ContinuityCapsuleStatus::Done => 3,
-        ContinuityCapsuleStatus::Stale => 2,
-        ContinuityCapsuleStatus::Superseded => 1,
     }
 }
 
@@ -1600,6 +932,15 @@ fn non_empty_list(values: &[&str]) -> Vec<String> {
     out
 }
 
+pub(super) fn first_topic<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
+    values
+        .into_iter()
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .unwrap_or("")
+        .to_owned()
+}
+
 fn first_non_empty(values: &[&str]) -> String {
     values
         .iter()
@@ -1611,51 +952,6 @@ fn first_non_empty(values: &[&str]) -> String {
             (!trimmed.is_empty()).then_some(trimmed)
         })
         .unwrap_or_default()
-}
-
-fn normalize_ref_list(values: &[String]) -> Vec<String> {
-    values
-        .iter()
-        .filter_map(|value| {
-            let normalized =
-                truncate_content_to_max(value.trim(), MAX_CONTINUITY_CAPSULE_SUMMARY_CHARS)
-                    .trim()
-                    .to_string();
-            (!normalized.is_empty()).then_some(normalized)
-        })
-        .take(MAX_CONTINUITY_CAPSULE_LIST_ITEMS)
-        .collect()
-}
-
-fn normalize_compact_refs(values: &[String]) -> Vec<String> {
-    values
-        .iter()
-        .filter_map(|value| {
-            let normalized =
-                truncate_content_to_max(value.trim(), MAX_CONTINUITY_CAPSULE_REF_CHARS)
-                    .trim()
-                    .to_string();
-            (!normalized.is_empty()).then_some(normalized)
-        })
-        .take(MAX_CONTINUITY_CAPSULE_LIST_ITEMS)
-        .collect()
-}
-
-fn normalize_multiline(value: &str, max_chars: usize) -> String {
-    truncate_content_to_max(value.trim(), max_chars)
-        .trim()
-        .to_string()
-}
-
-fn normalize_inline(value: &str, max_chars: usize) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .chars()
-        .take(max_chars)
-        .collect()
 }
 
 fn normalize_match_text(input: &str) -> String {
@@ -1685,241 +981,4 @@ fn collect_terms(normalized: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Clone)]
-    struct StubStore {
-        entries: Vec<ContinuityCapsule>,
-    }
-
-    impl ContinuityCapsuleStore for StubStore {
-        fn upsert_many(
-            &self,
-            _drafts: &[ContinuityCapsuleDraft],
-            _now_secs: u64,
-        ) -> Result<ContinuityCapsuleWriteOutcome> {
-            Ok(ContinuityCapsuleWriteOutcome::default())
-        }
-
-        fn get(&self, capsule_id: &str) -> Result<Option<ContinuityCapsule>> {
-            Ok(self
-                .entries
-                .iter()
-                .find(|entry| entry.capsule_id == capsule_id)
-                .cloned())
-        }
-
-        fn list(&self, limit: usize) -> Result<Vec<ContinuityCapsule>> {
-            Ok(self.entries.iter().take(limit).cloned().collect())
-        }
-
-        fn count(&self) -> Result<usize> {
-            Ok(self.entries.len())
-        }
-    }
-
-    #[test]
-    fn stable_id_prefers_run_identity_over_kind_shift() {
-        let active = ContinuityCapsuleDraft {
-            kind: ContinuityCapsuleKind::WorkSession,
-            scope_kind: ContinuityCapsuleScopeKind::Chat,
-            scope_id: "chat-1".to_string(),
-            run_id: "run-1".to_string(),
-            topic: "memory enhancement".to_string(),
-            summary: "continue retrieval work".to_string(),
-            ..Default::default()
-        };
-        let done = ContinuityCapsuleDraft {
-            kind: ContinuityCapsuleKind::TaskResolution,
-            outcome: "phase closed".to_string(),
-            status: ContinuityCapsuleStatus::Done,
-            ..active.clone()
-        };
-        assert_eq!(
-            continuity_capsule_stable_id(&active),
-            continuity_capsule_stable_id(&done)
-        );
-    }
-
-    #[test]
-    fn apply_drafts_supersedes_same_topic_within_scope() {
-        let mut entries = Vec::new();
-        let first = ContinuityCapsuleDraft {
-            scope_kind: ContinuityCapsuleScopeKind::Chat,
-            scope_id: "chat-1".to_string(),
-            topic: "memory enhancement".to_string(),
-            summary: "first pass".to_string(),
-            ..Default::default()
-        };
-        let second = ContinuityCapsuleDraft {
-            scope_kind: ContinuityCapsuleScopeKind::Chat,
-            scope_id: "chat-1".to_string(),
-            topic: "memory enhancement".to_string(),
-            summary: "second pass".to_string(),
-            outcome: "narrowed to continuity capsules".to_string(),
-            status: ContinuityCapsuleStatus::Done,
-            source: ContinuityCapsuleSource::TaskCompletion,
-            ..Default::default()
-        };
-        let first_outcome = apply_continuity_capsule_drafts(&mut entries, &[first], 10);
-        assert_eq!(first_outcome.upserted, 1);
-        let second_outcome = apply_continuity_capsule_drafts(&mut entries, &[second], 20);
-        assert_eq!(second_outcome.upserted, 1);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].status, ContinuityCapsuleStatus::Done);
-        assert_eq!(entries[0].summary, "second pass");
-        assert_eq!(entries[0].outcome, "narrowed to continuity capsules");
-    }
-
-    #[test]
-    fn continuity_capsule_recall_prefers_exact_topic_and_same_chat() {
-        let store = StubStore {
-            entries: vec![
-                continuity_capsule_from_draft(
-                    &ContinuityCapsuleDraft {
-                        scope_kind: ContinuityCapsuleScopeKind::Chat,
-                        scope_id: "chat-1".to_string(),
-                        source_chat_id: "chat-1".to_string(),
-                        topic: "network setup".to_string(),
-                        summary: "bring wifi up and verify route".to_string(),
-                        source: ContinuityCapsuleSource::PostReplyMaintenance,
-                        ..Default::default()
-                    },
-                    100,
-                )
-                .unwrap(),
-                continuity_capsule_from_draft(
-                    &ContinuityCapsuleDraft {
-                        scope_kind: ContinuityCapsuleScopeKind::Chat,
-                        scope_id: "chat-1".to_string(),
-                        source_chat_id: "chat-2".to_string(),
-                        topic: "archive cleanup".to_string(),
-                        summary: "compact old notes".to_string(),
-                        status: ContinuityCapsuleStatus::Done,
-                        ..Default::default()
-                    },
-                    90,
-                )
-                .unwrap(),
-            ],
-        };
-        let (report, hits) =
-            inspect_continuity_capsule_recall(ContinuityCapsuleRecallInspectionInput {
-                store: &store,
-                scope_kind: ContinuityCapsuleScopeKind::Chat,
-                scope_id: "chat-1",
-                preferred_chat_id: Some("chat-1"),
-                query: "继续 network setup",
-                summary_text: None,
-                recent_messages: &[],
-                max_chars: 400,
-                now_secs: 120,
-            });
-        assert_eq!(report.selected_count, 1);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].topic, "network setup");
-        assert!(report.candidates[0]
-            .score
-            .reason_fragments
-            .iter()
-            .any(|reason| reason.contains("exact topic")));
-    }
-
-    #[test]
-    fn continuity_capsule_operator_summary_counts_status_and_source_distribution() {
-        let store = StubStore {
-            entries: vec![
-                continuity_capsule_from_draft(
-                    &ContinuityCapsuleDraft {
-                        scope_kind: ContinuityCapsuleScopeKind::Chat,
-                        scope_id: "chat-1".to_string(),
-                        source_chat_id: "chat-1".to_string(),
-                        topic: "resume release work".to_string(),
-                        summary: "continue validation".to_string(),
-                        source: ContinuityCapsuleSource::PostReplyMaintenance,
-                        status: ContinuityCapsuleStatus::Active,
-                        ..Default::default()
-                    },
-                    120,
-                )
-                .unwrap(),
-                continuity_capsule_from_draft(
-                    &ContinuityCapsuleDraft {
-                        scope_kind: ContinuityCapsuleScopeKind::Chat,
-                        scope_id: "chat-1".to_string(),
-                        source_chat_id: "chat-1".to_string(),
-                        topic: "close release work".to_string(),
-                        outcome: "done".to_string(),
-                        source: ContinuityCapsuleSource::TaskCompletion,
-                        status: ContinuityCapsuleStatus::Done,
-                        ..Default::default()
-                    },
-                    110,
-                )
-                .unwrap(),
-                continuity_capsule_from_draft(
-                    &ContinuityCapsuleDraft {
-                        scope_kind: ContinuityCapsuleScopeKind::Chat,
-                        scope_id: "chat-2".to_string(),
-                        source_chat_id: "chat-2".to_string(),
-                        topic: "boundary carry".to_string(),
-                        next_step: "pick up later".to_string(),
-                        source: ContinuityCapsuleSource::BoundaryFlush,
-                        status: ContinuityCapsuleStatus::Stale,
-                        ..Default::default()
-                    },
-                    100,
-                )
-                .unwrap(),
-                continuity_capsule_from_draft(
-                    &ContinuityCapsuleDraft {
-                        scope_kind: ContinuityCapsuleScopeKind::Chat,
-                        scope_id: "chat-3".to_string(),
-                        source_chat_id: "chat-3".to_string(),
-                        topic: "handoff state".to_string(),
-                        next_step: "resume after handoff".to_string(),
-                        source: ContinuityCapsuleSource::HandoffFlush,
-                        status: ContinuityCapsuleStatus::Superseded,
-                        ..Default::default()
-                    },
-                    90,
-                )
-                .unwrap(),
-                continuity_capsule_from_draft(
-                    &ContinuityCapsuleDraft {
-                        scope_kind: ContinuityCapsuleScopeKind::Chat,
-                        scope_id: "chat-4".to_string(),
-                        source_chat_id: "chat-4".to_string(),
-                        topic: "reboot resume".to_string(),
-                        next_step: "restore operator context".to_string(),
-                        source: ContinuityCapsuleSource::RebootContinuity,
-                        status: ContinuityCapsuleStatus::Active,
-                        ..Default::default()
-                    },
-                    80,
-                )
-                .unwrap(),
-            ],
-        };
-
-        let summary = build_continuity_capsule_operator_summary(&store).unwrap();
-
-        assert_eq!(summary.total, 5);
-        assert_eq!(summary.active, 2);
-        assert_eq!(summary.done, 1);
-        assert_eq!(summary.stale, 1);
-        assert_eq!(summary.superseded, 1);
-        assert_eq!(summary.post_reply, 1);
-        assert_eq!(summary.task_completion, 1);
-        assert_eq!(summary.boundary_flush, 1);
-        assert_eq!(summary.handoff_flush, 1);
-        assert_eq!(summary.reboot_continuity, 1);
-        assert_eq!(summary.recent_capsules.len(), 4);
-        assert!(summary
-            .recent_capsules
-            .iter()
-            .all(|capsule| capsule.status != ContinuityCapsuleStatus::Superseded));
-        assert_eq!(summary.recent_capsules[0].topic, "resume release work");
-    }
-}
+mod tests;

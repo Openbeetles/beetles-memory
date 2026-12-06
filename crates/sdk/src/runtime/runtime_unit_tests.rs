@@ -2,6 +2,13 @@
 use super::*;
 use std::fmt::Write as _;
 
+#[cfg(all(
+    test,
+    feature = "sqlite-store",
+    feature = "nonproduction-replay-harness"
+))]
+mod continuity_capsule;
+
 #[cfg(test)]
 mod projection_budget_truncation_tests {
     use super::super::*;

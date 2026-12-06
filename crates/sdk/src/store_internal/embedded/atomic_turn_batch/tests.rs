@@ -56,7 +56,7 @@ fn private_blob_updates_publish_one_frame_and_rollback_survives_reopen() {
     };
     let mut retained = None;
     let failure = store
-        .with_atomic_turn_batch(&mut |view| {
+        .with_atomic_write(&mut |view| {
             update(view.as_ref())?;
             retained = Some(view);
             Err(Error::config_code("test_second_turn", "late_failure"))
@@ -71,7 +71,7 @@ fn private_blob_updates_publish_one_frame_and_rollback_survives_reopen() {
     assert_eq!(store.get_blob("state_fs", "a").unwrap(), Some(vec![1]));
     assert_eq!(store.get_blob("state_fs", "b").unwrap(), None);
     store
-        .with_atomic_turn_batch(&mut |view| update(view.as_ref()))
+        .with_atomic_write(&mut |view| update(view.as_ref()))
         .unwrap();
     assert_eq!(frame_count(), original_frames + 1);
     drop(store);
@@ -85,7 +85,7 @@ fn private_blob_updates_publish_one_frame_and_rollback_survives_reopen() {
     std::fs::rename(&wal, &saved_wal).unwrap();
     std::fs::create_dir(&wal).unwrap();
     assert!(store
-        .with_atomic_turn_batch(&mut |view| write(view.as_ref(), "a", 4))
+        .with_atomic_write(&mut |view| write(view.as_ref(), "a", 4))
         .is_err());
     std::fs::remove_dir(&wal).unwrap();
     std::fs::rename(&saved_wal, &wal).unwrap();
@@ -96,7 +96,7 @@ fn private_blob_updates_publish_one_frame_and_rollback_survives_reopen() {
 
     let peer = open();
     let failed = store
-        .with_atomic_turn_batch(&mut |view| {
+        .with_atomic_write(&mut |view| {
             write(view.as_ref(), "a", 5)?;
             write(&peer, "a", 6)
         })
@@ -195,7 +195,7 @@ fn durable_frame_orders_blob_publication_and_recovers_append_errors() {
         .0
     };
     let update = |engine: &EmbeddedStoreEngine, value: u8| {
-        engine.with_atomic_turn_batch(&mut |view| {
+        engine.with_atomic_write(&mut |view| {
             view.commit_transaction(&StoreTransactionRequest::new(
                 "set",
                 vec![],

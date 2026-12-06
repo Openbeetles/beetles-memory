@@ -198,12 +198,12 @@ impl StorePlatform {
             self.procedural_transaction_dependency_json_reads(&batch, &preconditions, capacity)?;
         let keys = reads
             .into_iter()
-            .chain(preconditions.iter().map(|condition| match condition {
-                StoreJsonPrecondition::Exact { namespace, key, .. }
-                | StoreJsonPrecondition::Absent { namespace, key } => {
-                    (namespace.clone(), key.clone())
-                }
-            }))
+            .chain(
+                preconditions
+                    .iter()
+                    .filter_map(StoreJsonPrecondition::exact_address)
+                    .map(|(namespace, key)| (namespace.to_owned(), key.to_owned())),
+            )
             .collect_btree_set()
             .into_iter()
             .collect::<Vec<_>>();
@@ -324,6 +324,7 @@ pub(crate) fn prepare(
                 value,
             } => (namespace, key, Some(value)),
             StoreJsonPrecondition::Absent { namespace, key } => (namespace, key, None),
+            StoreJsonPrecondition::PrefixCount { .. } => return Err(conflict()),
         };
         if !seen.insert((namespace.clone(), key.clone())) {
             return Err(conflict());

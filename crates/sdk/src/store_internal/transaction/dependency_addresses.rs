@@ -293,7 +293,7 @@ pub(crate) fn read_bounded_known_keys_from_parts(
 }
 
 #[cfg_attr(feature = "target-esp", allow(dead_code))]
-pub(super) fn read_json_known_keys_exact(
+pub(crate) fn read_json_known_keys_exact(
     session: &mut dyn StoreImmutableReadSession,
     addresses: &[(String, String)],
     stage: &'static str,
@@ -454,7 +454,9 @@ pub(crate) fn json_document_matches_scoped_projection(
                         && keyring_key(&keyring.memory_space_id) == key
                 })
         }
-        ARCHIVE_RECALL_ADDRESS_NAMESPACE
+        "continuity_capsule"
+        | CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE
+        | ARCHIVE_RECALL_ADDRESS_NAMESPACE
         | CONVERSATION_RECALL_MANIFEST_NAMESPACE
         | CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE
         | CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE => {
@@ -492,7 +494,6 @@ pub(crate) fn json_document_matches_scoped_projection(
         | "conversation_transcript_attr"
         | "conversation_transcript_derived_ref"
         | "turn_ledger"
-        | "continuity_capsule"
         | "turn_continuity_evidence" => {
             value.get("memory_space_id").and_then(Value::as_str)
                 == Some(scope.memory_space_id.as_str())
@@ -824,8 +825,8 @@ pub(crate) fn validate_typed_recall_manifest_closure(
                 })?;
                 validate_canonical_recall_json_owner(
                     manifest_namespace,
-                    &entry.namespace,
-                    &entry.key,
+                    manifest_key,
+                    &entry,
                     &owner,
                     scope,
                 )?;
@@ -940,7 +941,11 @@ pub(super) fn decode_typed_recall_manifest_scope(
             let manifest = crate::store_internal::recall_index::decode_typed_recall_index::<
                 crate::store_internal::recall_index::ContinuityCapsuleScopeIndex,
             >(manifest_key, manifest_value.clone())?;
-            Ok((manifest.memory_space_id, None, manifest.entries))
+            Ok((
+                manifest.memory_space_id,
+                Some(manifest.mounted_subject_id),
+                manifest.entries,
+            ))
         }
         ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE => {
             let manifest = crate::store_internal::recall_index::decode_typed_recall_index::<
@@ -975,7 +980,10 @@ pub(super) fn validate_recall_owner_namespace(
         ARCHIVE_RECALL_ADDRESS_NAMESPACE => {
             ArchiveRecallAddress::OWNER_NAMESPACES.contains(&entry.namespace.as_str())
         }
-        CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE => entry.namespace == "continuity_capsule",
+        CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE => {
+            entry.namespace == "continuity_capsule"
+                && entry.kind == crate::store_internal::recall_index::RecallIndexAddressKind::Json
+        }
         ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE => entry.namespace == "task_run",
         TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE => entry.namespace == "task_learning",
         _ => false,
@@ -993,13 +1001,27 @@ pub(super) fn validate_recall_owner_namespace(
     }
 }
 
-pub(super) fn validate_canonical_recall_json_owner(
+fn validate_canonical_recall_json_owner(
     manifest_namespace: &str,
-    owner_namespace: &str,
-    owner_key: &str,
+    manifest_key: &str,
+    entry: &crate::store_internal::recall_index::RecallIndexAddress,
     owner: &Value,
     scope: &crate::StoreScopedProjectionScope,
 ) -> Result<()> {
+    let owner_namespace = entry.namespace.as_str();
+    let owner_key = entry.key.as_str();
+    if manifest_namespace == CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE {
+        let stored = crate::store_internal::StoredContinuityCapsule::decode(owner_key, owner)?;
+        if stored.scope_index_key()? != manifest_key
+            || stored.capsule.updated_at != entry.updated_at
+        {
+            return Err(Error::config(
+                "typed_recall_manifest_closure",
+                "capsule does not match its scope index or timestamp",
+            ));
+        }
+        return Ok(());
+    }
     let mounted_subject_id = scope.mounted_subject_id().ok_or_else(|| {
         Error::config(
             "typed_recall_manifest_closure",
@@ -1289,6 +1311,16 @@ pub(super) fn scoped_typed_recall_index_addresses(
 ) -> Result<Vec<(String, String)>> {
     let mut addresses = BTreeSet::new();
     for ((namespace, key), value) in scoped_json {
+        if namespace == "continuity_capsule"
+            && namespaces.contains(CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE)
+        {
+            let stored = super::super::StoredContinuityCapsule::decode(key, value)?;
+            addresses.insert((
+                CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE.to_owned(),
+                stored.scope_index_key()?,
+            ));
+            continue;
+        }
         if namespace == "conversation_transcript_alias" {
             let mounted_subject_id = scope.mounted_subject_id().ok_or_else(|| {
                 Error::config(
@@ -1372,6 +1404,7 @@ pub(crate) fn validate_scoped_recall_manifest_documents(
     blobs: &BTreeMap<(String, String), Vec<u8>>,
     scope: &crate::StoreScopedProjectionScope,
 ) -> Result<()> {
+    super::super::platform::validate_continuity_capsule_collection(json)?;
     for ((namespace, key), value) in json {
         if !matches!(
             namespace.as_str(),
@@ -1409,6 +1442,7 @@ pub(crate) fn validate_snapshot_recall_manifest_documents(
     json: &BTreeMap<(String, String), Value>,
     blobs: &BTreeMap<(String, String), Vec<u8>>,
 ) -> Result<()> {
+    super::super::platform::validate_continuity_capsule_collection(json)?;
     for ((namespace, key), value) in json {
         if is_recall_manifest(namespace) {
             verify_recall_manifest(

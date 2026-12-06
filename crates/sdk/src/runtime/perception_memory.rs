@@ -994,11 +994,14 @@ impl MemoryRuntime {
                     },
                 )?
             {
-                platform
+                let outcome = platform
                     .commit_subject_soul_mutation_with_runtime_budget(soul_plan, &runtime_budget)
                     .map_err(
                         crate::store_internal::subject_soul::SubjectSoulStoreFailure::into_store_error,
                     )?;
+                if outcome.learning_work_enqueued() {
+                    self.notify_learning_wake_sinks();
+                }
                 return Ok(VisualMemoryDeleteReport {
                     source,
                     deleted: true,
@@ -1006,18 +1009,22 @@ impl MemoryRuntime {
                 });
             }
         }
-        platform.commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget_at(
-            StoreMutationBatch {
-                transaction_id,
-                operation: "visual_source_withdrawal".into(),
-                scope: event_scope,
-                mutations: plan.mutations,
-            },
-            &plan.preconditions,
-            &plan.blob_preconditions,
-            &runtime_budget,
-            now_secs,
-        )?;
+        let report = platform
+            .commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget_at(
+                StoreMutationBatch {
+                    transaction_id,
+                    operation: "visual_source_withdrawal".into(),
+                    scope: event_scope,
+                    mutations: plan.mutations,
+                },
+                &plan.preconditions,
+                &plan.blob_preconditions,
+                &runtime_budget,
+                now_secs,
+            )?;
+        if report.learning_work_enqueued {
+            self.notify_learning_wake_sinks();
+        }
         Ok(VisualMemoryDeleteReport {
             source,
             deleted: true,

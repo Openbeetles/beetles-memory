@@ -8,6 +8,7 @@
 mod batch_ops;
 mod compact_turn_doc;
 mod conversation_compaction;
+mod governance_discovery;
 mod governance_maint;
 mod long_term_skill_ops;
 mod paged_store;

@@ -15,17 +15,18 @@ use bm_core::{Error, Result};
 use crate::store_internal::procedural_feedback::ProceduralFeedbackCompletionOutcome;
 #[cfg_attr(feature = "target-esp", path = "learning/procedural_lane_esp.rs")]
 mod procedural_lane;
+mod scheduling;
 use crate::{
-    MemoryGovernanceActiveJobsRequest, MemoryGovernanceAttemptAuthorityRequest,
-    MemoryGovernanceBlockKind, MemoryGovernanceClaimedJobBlockRequest,
-    MemoryGovernanceClaimedJobYieldRequest, MemoryGovernanceJobBlockRequest,
-    MemoryGovernanceJobClaimRequest, MemoryGovernanceJobFailRequest,
-    MemoryGovernanceJobResumeRequest, MemoryGovernanceJobRetryRequest,
-    MemoryGovernanceJobRunReport, MemoryGovernanceJobRunRequest, MemoryRuntime,
-    PostTurnGovernanceJob,
+    MemoryGovernanceAttemptAuthorityRequest, MemoryGovernanceBlockKind,
+    MemoryGovernanceClaimedJobBlockRequest, MemoryGovernanceClaimedJobYieldRequest,
+    MemoryGovernanceJobBlockRequest, MemoryGovernanceJobClaimRequest,
+    MemoryGovernanceJobFailRequest, MemoryGovernanceJobResumeRequest,
+    MemoryGovernanceJobRetryRequest, MemoryGovernanceJobRunReport, MemoryGovernanceJobRunRequest,
+    MemoryRuntime, PostTurnGovernanceJob,
 };
+pub(crate) use scheduling::{LearningQueueDiscovery, SemanticLearningDiscovery};
+pub use scheduling::{MemoryLearningCycleReport, MemoryLearningWake};
 
-const MAX_LEARNING_CYCLE_JOBS: usize = 32;
 const MAX_LEARNING_LEASE_SECS: u64 = 15 * 60;
 
 /// Explicit opt-in to trying an unvalidated method; ordinary recall never
@@ -438,6 +439,11 @@ pub trait GovernanceExecutionOperation {
 }
 
 pub trait GovernanceExecutionPort {
+    /// Whether this port can resume work previously blocked on execution capability.
+    fn execution_available(&self) -> bool {
+        true
+    }
+
     fn execute(
         &mut self,
         envelope: &AuthorizedGovernanceEnvelope,
@@ -554,7 +560,7 @@ pub struct MemoryLearningEngine {
 
 impl MemoryLearningEngine {
     pub fn attach(runtime: Arc<MemoryRuntime>) -> Result<Self> {
-        runtime.active_governance_jobs(MemoryGovernanceActiveJobsRequest { limit: 1 })?;
+        runtime.discover_semantic_governance_job(false, runtime.governance_now_secs(), false)?;
         Self::probe_procedural_lane(&runtime)?;
         Ok(Self {
             runtime,
@@ -566,7 +572,7 @@ impl MemoryLearningEngine {
     /// Attaches a subject-wide learning engine that fairly discovers and runs due
     /// semantic governance jobs across all conversations of the mounted subject.
     pub fn attach_subject_wide(runtime: Arc<MemoryRuntime>) -> Result<Self> {
-        runtime.active_subject_governance_jobs(1)?;
+        runtime.discover_semantic_governance_job(true, runtime.governance_now_secs(), false)?;
         Self::probe_procedural_lane(&runtime)?;
         Ok(Self {
             runtime,
@@ -592,99 +598,12 @@ impl MemoryLearningEngine {
     }
 
     #[inline(never)]
-    pub fn run_due_cycle(
-        &self,
-        request: MemoryLearningCycleRequest,
-        port: &mut dyn GovernanceExecutionPort,
-    ) -> Result<MemoryLearningCycleOutcome> {
-        Ok(*self.run_due_cycle_boxed(&request, port)?)
-    }
-
-    #[inline(never)]
-    fn run_due_cycle_boxed(
-        &self,
-        request: &MemoryLearningCycleRequest,
-        port: &mut dyn GovernanceExecutionPort,
-    ) -> Result<Box<MemoryLearningCycleOutcome>> {
-        request.validate()?;
-        let now_secs = self.runtime.governance_now_secs();
-        let semantic_job = self.find_due_semantic_governance_job(now_secs)?;
-        let prefer_procedural = self.next_lane.fetch_xor(1, Ordering::AcqRel) == 0;
-        if let Some(outcome) = self.try_run_procedural_lane(
-            request,
-            now_secs,
-            semantic_job.is_some(),
-            prefer_procedural,
-        )? {
-            return Ok(Box::new(outcome));
-        }
-        let Some(job) = semantic_job else {
-            return Ok(boxed_idle_outcome("no_due_learning_job"));
-        };
-        let scoped_engine = if self.subject_wide {
-            self.with_runtime(self.runtime.runtime_for_subject_governance_job(&job)?)
-        } else {
-            self.clone()
-        };
-        let (claimed, binding) =
-            match scoped_engine.claim_due_semantic_governance_job(job, request, now_secs)? {
-                ClaimSemanticOutcome::Claimed(claimed, binding) => (claimed, binding),
-                ClaimSemanticOutcome::Blocked(bjob, reason) => {
-                    return Ok(boxed_blocked_outcome(bjob, reason));
-                }
-                ClaimSemanticOutcome::Idle(reason) => {
-                    return Ok(boxed_idle_outcome(reason));
-                }
-            };
-        scoped_engine.execute_claimed_semantic_governance_job_boxed(claimed, binding, request, port)
-    }
-
-    #[inline(never)]
-    fn find_due_semantic_governance_job(
-        &self,
-        now_secs: u64,
-    ) -> Result<Option<Box<PostTurnGovernanceJob>>> {
-        let jobs = if self.subject_wide {
-            self.runtime
-                .active_subject_governance_jobs(MAX_LEARNING_CYCLE_JOBS)?
-                .jobs
-        } else {
-            self.runtime
-                .active_governance_jobs(MemoryGovernanceActiveJobsRequest {
-                    limit: MAX_LEARNING_CYCLE_JOBS,
-                })?
-                .jobs
-        };
-        Ok(jobs
-            .into_iter()
-            .find(|job| is_due(job, now_secs))
-            .map(Box::new))
-    }
-
-    #[inline(never)]
     fn claim_due_semantic_governance_job(
         &self,
         mut job: Box<PostTurnGovernanceJob>,
         request: &MemoryLearningCycleRequest,
         now_secs: u64,
     ) -> Result<ClaimSemanticOutcome> {
-        if job.status == PostTurnGovernanceJobStatusV2::BlockedPolicy {
-            return Ok(ClaimSemanticOutcome::Blocked(
-                job,
-                "governance_policy_requires_explicit_resume",
-            ));
-        }
-        if job.status == PostTurnGovernanceJobStatusV2::BlockedConfiguration
-            && job.execution_block_authority.as_ref().is_some_and(|block| {
-                block.typed_block_reason
-                    != crate::PostTurnGovernanceExecutionBlockReasonV1::BindingUnavailable
-            })
-        {
-            return Ok(ClaimSemanticOutcome::Blocked(
-                job,
-                "governance_configuration_requires_authorized_resume",
-            ));
-        }
         if job.status == PostTurnGovernanceJobStatusV2::BlockedCapability {
             job = self.call_resume_gov_job(job.job_id.clone())?;
         }
@@ -1253,26 +1172,6 @@ impl GovernanceExecutionOperation for RuntimeGovernanceExecutionOperation {
             .run_claimed_governance(http, Some(llm), request)?;
         self.report = Some(report);
         Ok(())
-    }
-}
-
-fn is_due(job: &PostTurnGovernanceJob, now_secs: u64) -> bool {
-    match job.status {
-        PostTurnGovernanceJobStatusV2::Pending => job
-            .next_attempt_at
-            .is_none_or(|eligible| eligible <= now_secs),
-        PostTurnGovernanceJobStatusV2::RetryWaiting => job
-            .next_attempt_at
-            .is_none_or(|eligible| eligible <= now_secs),
-        PostTurnGovernanceJobStatusV2::Leased => {
-            job.lease_until.is_none_or(|deadline| deadline <= now_secs)
-        }
-        PostTurnGovernanceJobStatusV2::BlockedConfiguration
-        | PostTurnGovernanceJobStatusV2::BlockedCapability
-        | PostTurnGovernanceJobStatusV2::BlockedPolicy => true,
-        PostTurnGovernanceJobStatusV2::Succeeded
-        | PostTurnGovernanceJobStatusV2::Cancelled
-        | PostTurnGovernanceJobStatusV2::DeadLetter => false,
     }
 }
 

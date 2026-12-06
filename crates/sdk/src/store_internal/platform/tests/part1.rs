@@ -264,7 +264,7 @@ fn pfi2_producer_control_backend_consistency_and_persistent_reopen() {
             )
             .unwrap()
         };
-        let (binding, receipt) = control_procedural_producer(
+        let (binding, receipt, queued_reconciliation) = control_procedural_producer(
             &platform,
             scope.clone(),
             &budget,
@@ -276,6 +276,7 @@ fn pfi2_producer_control_backend_consistency_and_persistent_reopen() {
             &[],
         )
         .expect("first-turn producer registration");
+        assert!(!queued_reconciliation);
         assert!(platform
             .read_json_namespace("conversation_transcript")
             .unwrap()
@@ -309,7 +310,7 @@ fn pfi2_producer_control_backend_consistency_and_persistent_reopen() {
             &[],
         )
         .unwrap();
-        assert_eq!(replay, (binding.clone(), receipt));
+        assert_eq!(replay, (binding.clone(), receipt, false));
         assert_eq!(image(&platform), before);
         let key = binding.revision_ref().unwrap().material_key();
         let existing = serde_json::to_value(&binding).unwrap();
@@ -335,7 +336,7 @@ fn pfi2_producer_control_backend_consistency_and_persistent_reopen() {
             .commit_transaction_admitted(&unauthorized, &admission)
             .is_err());
         assert_eq!(image(&platform), before);
-        let (revoked, _) = control_procedural_producer(
+        let (revoked, _, queued_reconciliation) = control_procedural_producer(
             &platform,
             scope,
             &budget,
@@ -347,6 +348,7 @@ fn pfi2_producer_control_backend_consistency_and_persistent_reopen() {
             &[],
         )
         .unwrap();
+        assert!(queued_reconciliation);
         let reopened = if config.backend == StoreBackendKind::InMemory {
             platform.clone()
         } else {

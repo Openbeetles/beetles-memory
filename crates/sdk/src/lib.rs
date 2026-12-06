@@ -152,6 +152,7 @@ mod capability_snapshot;
 mod governed_report;
 mod learning;
 mod local_time;
+mod semantic_discovery;
 pub use bm_core::memory::{
     derive_contextual_user_attribution, AdmittedMethodLearningInputV1, ExternalContentCategoryV1,
     ExternalContentCompletenessV1, MethodAdoptionEvidenceV1, MethodAdoptionStatusV1,
@@ -481,12 +482,12 @@ pub use learning::{
     AuthorizedGovernanceEnvelope, CooperativeYieldReason, GovernanceEgressAuthority,
     GovernanceExecutionOperation, GovernanceExecutionPort, GovernanceExecutionPortFailure,
     ImmutableGovernanceExecutionBinding, MemoryLearningAttachmentIdentity,
-    MemoryLearningAttachmentStatusAuthority, MemoryLearningCycleOutcome,
+    MemoryLearningAttachmentStatusAuthority, MemoryLearningCycleOutcome, MemoryLearningCycleReport,
     MemoryLearningCycleRequest, MemoryLearningEngine, MemoryLearningServiceControlAuthorities,
     MemoryLearningServiceControlAuthority, MemoryLearningServiceControlOperation,
-    MemoryLearningServiceStatusAuthority, MemoryLearningStateReport, MemoryLearningWakeSink,
-    MemoryLearningYieldReport, MemoryMethodTrialCandidate, MemoryMethodTrialReport,
-    MemoryMethodTrialRequest, MemoryProceduralLearningRunReport,
+    MemoryLearningServiceStatusAuthority, MemoryLearningStateReport, MemoryLearningWake,
+    MemoryLearningWakeSink, MemoryLearningYieldReport, MemoryMethodTrialCandidate,
+    MemoryMethodTrialReport, MemoryMethodTrialRequest, MemoryProceduralLearningRunReport,
     MemoryProceduralLearningStateReport, MemoryProceduralProducerControlReport,
     MemoryProceduralProducerControlRequest, MemoryProceduralReconciliationRecoveryTarget,
     MemoryProceduralReconciliationResumeReport, MemoryProceduralReconciliationResumeRequest,

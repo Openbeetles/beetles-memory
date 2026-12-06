@@ -310,9 +310,9 @@ use crate::store_internal::post_turn_governance::{
 
 #[allow(unused_imports)]
 use crate::store_internal::procedural_feedback::{
-    claim_procedural_feedback_job,
+    claim_procedural_feedback_job, discover_procedural_feedback_jobs,
     ensure_post_turn_learning_intents as ensure_durable_post_turn_learning_intents,
-    list_due_procedural_feedback_jobs, read_scope_index as read_procedural_feedback_scope_index,
+    read_scope_index as read_procedural_feedback_scope_index,
     reconcile_procedural_feedback_intents, retry_procedural_feedback_job,
     terminate_procedural_feedback_job, ProceduralIntentEnsureOutcome,
 };
@@ -1250,13 +1250,7 @@ impl MemoryRuntime {
             });
         }
         let next = previous.revise_procedural_content(content, request.observed_at)?;
-        let plan = self
-            .plan_runtime_skill_owner_records(request.locator.owning_scope(), vec![next.clone()])?;
-        self.commit_memory_mutation_batch_in_scope(
-            "runtime_skill.edit",
-            plan,
-            self.runtime_skill_transaction_scope(request.locator.owning_scope())?,
-        )?;
+        self.commit_runtime_skill_revision("runtime_skill.edit", &next)?;
         self.audit("write.skills", true, "runtime_skill_revision_created");
         Ok(RuntimeSkillMutationReport {
             accepted: true,
@@ -1302,13 +1296,7 @@ impl MemoryRuntime {
             });
         }
         let next = previous.revise_availability(availability, request.observed_at)?;
-        let plan = self
-            .plan_runtime_skill_owner_records(request.locator.owning_scope(), vec![next.clone()])?;
-        self.commit_memory_mutation_batch_in_scope(
-            "runtime_skill.set_enabled",
-            plan,
-            self.runtime_skill_transaction_scope(request.locator.owning_scope())?,
-        )?;
+        self.commit_runtime_skill_revision("runtime_skill.set_enabled", &next)?;
         self.audit("write.skills", true, "runtime_skill_availability_revised");
         Ok(RuntimeSkillMutationReport {
             accepted: true,
@@ -1343,13 +1331,7 @@ impl MemoryRuntime {
             });
         }
         let next = previous.retire(request.observed_at)?;
-        let plan = self
-            .plan_runtime_skill_owner_records(request.locator.owning_scope(), vec![next.clone()])?;
-        self.commit_memory_mutation_batch_in_scope(
-            "runtime_skill.retire",
-            plan,
-            self.runtime_skill_transaction_scope(request.locator.owning_scope())?,
-        )?;
+        self.commit_runtime_skill_revision("runtime_skill.retire", &next)?;
         self.audit("write.skills", true, "runtime_skill_retired");
         Ok(RuntimeSkillMutationReport {
             accepted: true,

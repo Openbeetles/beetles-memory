@@ -6,13 +6,19 @@ impl MemoryLearningEngine {
         Ok(())
     }
 
-    pub(super) fn try_run_procedural_lane(
+    pub(super) fn discover_procedural_lane(
         &self,
+        _now_secs: u64,
+    ) -> Result<LearningQueueDiscovery<Box<ProceduralFeedbackJobV2>>> {
+        Ok(LearningQueueDiscovery::default())
+    }
+
+    pub(super) fn run_procedural_cycle(
+        &self,
+        _job: Box<ProceduralFeedbackJobV2>,
         _request: &MemoryLearningCycleRequest,
         _now_secs: u64,
-        _has_semantic_job: bool,
-        _prefer_procedural: bool,
-    ) -> Result<Option<MemoryLearningCycleOutcome>> {
-        Ok(None)
+    ) -> Result<Box<MemoryLearningCycleOutcome>> {
+        unreachable!("compact profile never discovers procedural work")
     }
 }

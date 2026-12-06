@@ -183,7 +183,7 @@ fn production_learning_with_active_receipt(
         })
         .unwrap();
     let engine = MemoryLearningEngine::attach(runtime.clone()).unwrap();
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(
             MemoryLearningCycleRequest {
                 lease_owner: "production-learning-test".into(),
@@ -191,7 +191,8 @@ fn production_learning_with_active_receipt(
             },
             &mut Port(&model),
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     assert!(
         model.0.load(Ordering::SeqCst) > 0,
         "public learning engine never requested extraction: {outcome:?}"
@@ -382,7 +383,7 @@ fn production_learning_with_active_receipt(
             .unwrap();
         let mut applied = false;
         for _ in 0..3 {
-            let outcome = engine
+            let outcome = *engine
                 .run_due_cycle(
                     MemoryLearningCycleRequest {
                         lease_owner: "production-learning-test".into(),
@@ -390,7 +391,8 @@ fn production_learning_with_active_receipt(
                     },
                     &mut Port(&model),
                 )
-                .unwrap();
+                .unwrap()
+                .outcome;
             match outcome {
                 MemoryLearningCycleOutcome::ProceduralCompleted(_) => applied = true,
                 MemoryLearningCycleOutcome::Completed(_) => {}
@@ -657,7 +659,7 @@ fn production_learning_with_active_receipt(
     let reconcile_engine = MemoryLearningEngine::attach(reopened.clone()).unwrap();
     let mut reconciled = false;
     for _ in 0..32 {
-        match reconcile_engine
+        match *reconcile_engine
             .run_due_cycle(
                 MemoryLearningCycleRequest {
                     lease_owner: "method-source-withdrawal-reconcile".into(),
@@ -666,6 +668,7 @@ fn production_learning_with_active_receipt(
                 &mut Port(&model),
             )
             .unwrap()
+            .outcome
         {
             MemoryLearningCycleOutcome::ProceduralReconciliation(report) => {
                 if report.completed {

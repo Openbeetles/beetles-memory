@@ -24,6 +24,68 @@ pub enum StoreJsonPrecondition {
         key: String,
         value: Value,
     },
+    /// Combined with exact reads, fences insertions into a governed range.
+    PrefixCount {
+        namespace: String,
+        prefix: String,
+        count: usize,
+    },
+}
+
+impl StoreJsonPrecondition {
+    pub(crate) fn address(&self) -> (&str, &str) {
+        match self {
+            Self::Absent { namespace, key } | Self::Exact { namespace, key, .. } => {
+                (namespace, key)
+            }
+            Self::PrefixCount {
+                namespace, prefix, ..
+            } => (namespace, prefix),
+        }
+    }
+
+    pub(crate) fn exact_address(&self) -> Option<(&str, &str)> {
+        self.document_read().map(|(address, _)| address)
+    }
+
+    pub(crate) fn document_read(&self) -> Option<((&str, &str), Option<&Value>)> {
+        match self {
+            Self::Exact {
+                namespace,
+                key,
+                value,
+            } => Some(((namespace, key), Some(value))),
+            Self::Absent { namespace, key } => Some(((namespace, key), None)),
+            Self::PrefixCount { .. } => None,
+        }
+    }
+
+    fn target_key(&self) -> (&str, &str, bool) {
+        let (namespace, key) = self.address();
+        (namespace, key, matches!(self, Self::PrefixCount { .. }))
+    }
+
+    pub(crate) fn same_target(&self, other: &Self) -> bool {
+        self.target_key() == other.target_key()
+    }
+
+    pub(crate) fn merge(
+        target: &mut Vec<Self>,
+        incoming: impl IntoIterator<Item = Self>,
+        conflict: impl FnOnce(&str, &str) -> bm_core::Error,
+    ) -> bm_core::Result<()> {
+        target.extend(incoming);
+        target.sort_unstable_by(|a, b| a.target_key().cmp(&b.target_key()));
+        if let Some(pair) = target
+            .windows(2)
+            .find(|pair| pair[0].same_target(&pair[1]) && pair[0] != pair[1])
+        {
+            let (namespace, key) = pair[0].address();
+            return Err(conflict(namespace, key));
+        }
+        target.dedup();
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -127,6 +189,8 @@ pub struct StoreMutationBatchReport {
     pub events: usize,
     pub changed_json: usize,
     pub changed_blobs: usize,
+    #[serde(skip)]
+    pub(crate) learning_work_enqueued: bool,
     pub budget_report: StoreMutationBudgetReport,
     pub event_ids: Vec<String>,
 }

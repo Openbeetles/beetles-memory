@@ -86,14 +86,16 @@ impl InMemoryStoreEngineState {
 }
 
 impl StoreImmutableReadSession for InMemoryImmutableReadSession<'_> {
-    fn archive_address_keys(
+    fn json_keys_with_prefix(
         &mut self,
+        namespace: &str,
         prefix: &str,
         after: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
-        Ok(super::recall_index::archive_range_keys(
+        Ok(super::transaction::json_prefix_keys(
             &self.state.json,
+            namespace,
             prefix,
             after,
             limit,
@@ -264,7 +266,7 @@ impl StoreEventLog for InMemoryStoreEngine {
 }
 
 impl StoreEngine for InMemoryStoreEngine {
-    fn with_atomic_turn_batch(
+    fn with_atomic_write(
         &self,
         run: &mut dyn FnMut(std::sync::Arc<dyn StoreEngine>) -> Result<()>,
     ) -> Result<()> {

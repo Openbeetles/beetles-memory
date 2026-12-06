@@ -444,12 +444,12 @@ impl MemoryRuntime {
         Ok(Some(job))
     }
 
-    pub(crate) fn due_procedural_feedback_jobs(
+    pub(crate) fn discover_procedural_feedback_jobs(
         &self,
-        limit: usize,
-    ) -> Result<Vec<ProceduralFeedbackJobV2>> {
+        now_secs: u64,
+    ) -> Result<crate::learning::LearningQueueDiscovery<Box<ProceduralFeedbackJobV2>>> {
         if !self.procedural_subject_active() {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let scope_key = self.procedural_producer_scope().scope_index_key()?;
         let store = self.config.store_platform.as_ref().ok_or_else(|| {
@@ -458,15 +458,14 @@ impl MemoryRuntime {
                 "durable procedural discovery requires StorePlatform",
             )
         })?;
-        list_due_procedural_feedback_jobs(
+        discover_procedural_feedback_jobs(
             store,
             &scope_key,
             &bm_core::memory::ProceduralSubjectScopeV1 {
                 memory_space_id: self.config.memory_space_id.clone(),
                 mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
             },
-            self.config.clock.now_secs(),
-            limit,
+            now_secs,
         )
     }
 

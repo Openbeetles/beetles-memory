@@ -1334,10 +1334,13 @@ impl MemoryRuntime {
             operation_plan,
         )
         .map_err(|error| map_subject_soul_store_failure(operation, error))?;
-        match store
+        let outcome = store
             .commit_subject_soul_mutation_with_runtime_budget(store_plan, &runtime_budget)
-            .map_err(|error| map_subject_soul_store_failure(operation, error))?
-        {
+            .map_err(|error| map_subject_soul_store_failure(operation, error))?;
+        if outcome.learning_work_enqueued() {
+            self.notify_learning_wake_sinks();
+        }
+        match outcome {
             SubjectSoulStoreMutationOutcome::Committed { result, .. }
             | SubjectSoulStoreMutationOutcome::Replayed { result, .. } => Ok(result),
         }

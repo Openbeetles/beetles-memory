@@ -371,10 +371,7 @@ impl SubjectSoulStoreMutationPlan {
                     if is_subject_soul_protected_json_namespace(namespace)
                         || is_relationship_source_protected_json_namespace(namespace))
         }) || preconditions.iter().any(|precondition| {
-            let namespace = match precondition {
-                StoreJsonPrecondition::Absent { namespace, .. }
-                | StoreJsonPrecondition::Exact { namespace, .. } => namespace,
-            };
+            let (namespace, _) = precondition.address();
             is_subject_soul_protected_json_namespace(namespace)
                 || is_relationship_source_protected_json_namespace(namespace)
         });
@@ -626,17 +623,7 @@ fn find_precondition<'a>(
 ) -> Option<&'a StoreJsonPrecondition> {
     preconditions
         .iter()
-        .find(|precondition| match precondition {
-            StoreJsonPrecondition::Absent {
-                namespace: candidate_namespace,
-                key: candidate_key,
-            }
-            | StoreJsonPrecondition::Exact {
-                namespace: candidate_namespace,
-                key: candidate_key,
-                ..
-            } => candidate_namespace == namespace && candidate_key == key,
-        })
+        .find(|precondition| precondition.exact_address() == Some((namespace, key)))
 }
 
 #[derive(Clone, Debug)]

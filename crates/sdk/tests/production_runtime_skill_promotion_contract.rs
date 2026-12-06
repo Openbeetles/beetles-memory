@@ -423,7 +423,7 @@ fn complete_request_using(
         .finalize_turn_with_procedural_evidence(capability, input)
         .unwrap();
     let expected_job = finalized.procedural_learning.job_id.unwrap();
-    let outcome = MemoryLearningEngine::attach(memory.memory.clone())
+    let outcome = *MemoryLearningEngine::attach(memory.memory.clone())
         .unwrap()
         .run_due_cycle(
             MemoryLearningCycleRequest {
@@ -432,7 +432,8 @@ fn complete_request_using(
             },
             &mut NoProvider,
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     let MemoryLearningCycleOutcome::ProceduralCompleted(report) = outcome else {
         panic!("official procedural completion required: {outcome:?}");
     };
@@ -576,7 +577,7 @@ fn two_accepted_production_turns_create_one_runtime_skill_and_project_it_after_r
         let finalized = memory.submit(task_request(&memory, turn_id)).unwrap();
         let expected_job = finalized.procedural_learning.job_id.unwrap();
         let engine = MemoryLearningEngine::attach(memory.memory.clone()).unwrap();
-        let outcome = engine
+        let outcome = *engine
             .run_due_cycle(
                 MemoryLearningCycleRequest {
                     lease_owner: "promotion-worker".into(),
@@ -584,7 +585,8 @@ fn two_accepted_production_turns_create_one_runtime_skill_and_project_it_after_r
                 },
                 &mut NoProvider,
             )
-            .unwrap();
+            .unwrap()
+            .outcome;
         let MemoryLearningCycleOutcome::ProceduralCompleted(report) = outcome else {
             panic!("official procedural worker must complete: {outcome:?}");
         };
@@ -1008,7 +1010,7 @@ fn pfi2_feedback_owner_capacity_is_not_store_corruption() {
                 .unwrap();
             let job_id = finalized.procedural_learning.job_id.unwrap();
             let before = store.export_replay_snapshot().unwrap();
-            let outcome = MemoryLearningEngine::attach(memory.memory.clone())
+            let outcome = *MemoryLearningEngine::attach(memory.memory.clone())
                 .unwrap()
                 .run_due_cycle(
                     MemoryLearningCycleRequest {
@@ -1017,7 +1019,8 @@ fn pfi2_feedback_owner_capacity_is_not_store_corruption() {
                     },
                     &mut NoProvider,
                 )
-                .unwrap();
+                .unwrap()
+                .outcome;
             if ordinal < accepted_turns {
                 assert!(
                     matches!(outcome, MemoryLearningCycleOutcome::ProceduralCompleted(_)),
@@ -1583,7 +1586,7 @@ fn pfi2_revoked_queued_feedback_is_cancelled_without_transient_retry() {
     let engine = MemoryLearningEngine::attach(memory.memory.clone()).unwrap();
     let mut cancelled = None;
     for _ in 0..16 {
-        match engine
+        match *engine
             .run_due_cycle(
                 MemoryLearningCycleRequest {
                     lease_owner: "revocation-worker".into(),
@@ -1592,6 +1595,7 @@ fn pfi2_revoked_queued_feedback_is_cancelled_without_transient_retry() {
                 &mut NoProvider,
             )
             .unwrap()
+            .outcome
         {
             MemoryLearningCycleOutcome::ProceduralFailed(report) => {
                 cancelled = Some(report);
@@ -1701,7 +1705,7 @@ fn verify_controlled_skill_revision(control: &str) {
     let engine = MemoryLearningEngine::attach(memory.memory.clone()).unwrap();
     let mut finished = false;
     for _ in 0..16 {
-        match engine
+        match *engine
             .run_due_cycle(
                 MemoryLearningCycleRequest {
                     lease_owner: "lifecycle-proof-worker".into(),
@@ -1710,6 +1714,7 @@ fn verify_controlled_skill_revision(control: &str) {
                 &mut NoProvider,
             )
             .unwrap()
+            .outcome
         {
             MemoryLearningCycleOutcome::ProceduralReconciliation(page) => {
                 if page.completed {
@@ -1824,7 +1829,7 @@ fn pfi2_skill_availability_changes_reconcile_exact_revisions_without_losing_the_
             let engine = MemoryLearningEngine::attach(memory.memory.clone()).unwrap();
             let mut completed = false;
             for _ in 0..16 {
-                let outcome = engine
+                let outcome = *engine
                     .run_due_cycle(
                         MemoryLearningCycleRequest {
                             lease_owner: "skill-control-worker".into(),
@@ -1832,7 +1837,8 @@ fn pfi2_skill_availability_changes_reconcile_exact_revisions_without_losing_the_
                         },
                         &mut NoProvider,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .outcome;
                 let report = match outcome {
                     MemoryLearningCycleOutcome::ProceduralReconciliation(report) => report,
                     MemoryLearningCycleOutcome::Blocked(report) => {
@@ -1880,7 +1886,7 @@ fn checkpoint_proof_attack(attack: &str) {
     let engine = MemoryLearningEngine::attach(memory.memory.clone()).unwrap();
     let mut pending = None;
     for _ in 0..16 {
-        let outcome = engine
+        let outcome = *engine
             .run_due_cycle(
                 MemoryLearningCycleRequest {
                     lease_owner: "checkpoint-proof-worker".into(),
@@ -1888,7 +1894,8 @@ fn checkpoint_proof_attack(attack: &str) {
                 },
                 &mut NoProvider,
             )
-            .unwrap();
+            .unwrap()
+            .outcome;
         let report = match outcome {
             MemoryLearningCycleOutcome::ProceduralReconciliation(report) => report,
             MemoryLearningCycleOutcome::Blocked(report) => {
@@ -1980,7 +1987,7 @@ fn checkpoint_proof_attack(attack: &str) {
             },
             &mut NoProvider,
         );
-        match live {
+        match live.map(|cycle| *cycle.outcome) {
             Err(_) => {
                 rejected = true;
                 break;
@@ -2087,7 +2094,7 @@ fn pfi2_reconciliation_pages_reopen_without_reauthorizing_withdrawn_history() {
         let mut pages = Vec::new();
         for _ in 0..16 {
             let engine = MemoryLearningEngine::attach(memory.clone()).unwrap();
-            let outcome = engine
+            let outcome = *engine
                 .run_due_cycle(
                     MemoryLearningCycleRequest {
                         lease_owner: "page-worker".into(),
@@ -2095,7 +2102,8 @@ fn pfi2_reconciliation_pages_reopen_without_reauthorizing_withdrawn_history() {
                     },
                     &mut NoProvider,
                 )
-                .unwrap();
+                .unwrap()
+                .outcome;
             let MemoryLearningCycleOutcome::ProceduralReconciliation(report) = outcome else {
                 panic!("{backend}: authorized reconciliation must commit a durable page, got {outcome:?}");
             };
@@ -2226,7 +2234,7 @@ fn pfi2_new_feedback_never_reuses_fully_withdrawn_method_sources() {
             let engine = MemoryLearningEngine::attach(memory.memory.clone()).unwrap();
             let mut completed = false;
             for _ in 0..16 {
-                match engine
+                match *engine
                     .run_due_cycle(
                         MemoryLearningCycleRequest {
                             lease_owner: "withdraw-all-worker".into(),
@@ -2235,6 +2243,7 @@ fn pfi2_new_feedback_never_reuses_fully_withdrawn_method_sources() {
                         &mut NoProvider,
                     )
                     .unwrap()
+                    .outcome
                 {
                     MemoryLearningCycleOutcome::ProceduralReconciliation(report) => {
                         if report.completed {
@@ -2403,7 +2412,7 @@ fn pfi2_reversible_claim_narrowing_restores_exact_applied_method_sources() {
     fn finish_reconciliation(memory: &TestRuntime) {
         let engine = MemoryLearningEngine::attach(memory.memory.clone()).unwrap();
         for _ in 0..16 {
-            match engine
+            match *engine
                 .run_due_cycle(
                     MemoryLearningCycleRequest {
                         lease_owner: "restore-worker".into(),
@@ -2412,6 +2421,7 @@ fn pfi2_reversible_claim_narrowing_restores_exact_applied_method_sources() {
                     &mut NoProvider,
                 )
                 .unwrap()
+                .outcome
             {
                 MemoryLearningCycleOutcome::ProceduralReconciliation(report) => {
                     if report.completed {
@@ -2587,7 +2597,7 @@ fn verify_usage_authority_restoration(retired: bool, attack_retained: bool) {
     fn reconcile(memory: &TestRuntime) {
         let engine = MemoryLearningEngine::attach(memory.memory.clone()).unwrap();
         for _ in 0..16 {
-            match engine
+            match *engine
                 .run_due_cycle(
                     MemoryLearningCycleRequest {
                         lease_owner: "usage-restoration-worker".into(),
@@ -2596,6 +2606,7 @@ fn verify_usage_authority_restoration(retired: bool, attack_retained: bool) {
                     &mut NoProvider,
                 )
                 .unwrap()
+                .outcome
             {
                 MemoryLearningCycleOutcome::ProceduralReconciliation(report) => {
                     if report.completed {
@@ -2934,7 +2945,7 @@ fn pfi2_failed_execution_is_retained_without_inventing_a_method() {
         .clear();
     let finalized = memory.submit(input).unwrap();
     assert!(finalized.transcript_commit.unwrap().committed);
-    let outcome = MemoryLearningEngine::attach(memory.memory.clone())
+    let outcome = *MemoryLearningEngine::attach(memory.memory.clone())
         .unwrap()
         .run_due_cycle(
             MemoryLearningCycleRequest {
@@ -2943,7 +2954,8 @@ fn pfi2_failed_execution_is_retained_without_inventing_a_method() {
             },
             &mut NoProvider,
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     assert!(matches!(
         outcome,
         MemoryLearningCycleOutcome::ProceduralCompleted(_)

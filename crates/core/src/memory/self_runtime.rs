@@ -5,6 +5,7 @@
 use crate::compact_runtime::CompactBTreeExt;
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactSortExt;
+mod continuity;
 mod governance;
 mod llm;
 mod scheduler;
@@ -17,15 +18,16 @@ use crate::orchestrator::PressureLevel;
 use crate::platform::SkillStorage;
 use crate::task::TaskStore;
 use crate::task_execution::{
-    active_task_run_for_chat, run_task_learning_maintenance, TaskArtifactRecord, TaskArtifactStore,
+    run_task_learning_maintenance, TaskArtifactRecord, TaskArtifactStore,
     TaskLearningMaintenanceContext, TaskLearningMaintenanceOutcome, TaskLearningRecord,
-    TaskLearningStore, TaskRunRecord, TaskRunStore,
+    TaskLearningStore, TaskRunStore,
 };
 use crate::util::{current_unix_secs, scrub_credentials, truncate_content_to_max};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
+use self::continuity::persist_self_runtime_continuity_capsules;
 use self::governance::{
     apply_personality_runtime_governance_gate, detect_boundary_flush_signal,
     normalize_initial_self_runtime_decision, normalize_runtime_distillation_decisions,
@@ -85,9 +87,7 @@ use super::{
     touch_self_continuity_runtime, upsert_relationship_topology_entry, whole_record_lease_advanced,
     AutonomyGovernanceTendency, AutonomyStrategyRefreshContext, AutonomyStrategyRefreshInput,
     AutonomyStrategyRefreshOutcome, AutonomyStrategyStore, BoundaryPersonaRefreshContext,
-    BoundaryPersonaRefreshInput, BoundaryPersonaRefreshOutcome, ContinuityCapsuleDraft,
-    ContinuityCapsuleKind, ContinuityCapsuleScopeKind, ContinuityCapsuleSource,
-    ContinuityCapsuleStatus, ContinuityCapsuleStore, ContinuityCapsuleWriteOutcome,
+    BoundaryPersonaRefreshInput, BoundaryPersonaRefreshOutcome, ContinuityCapsuleStore,
     CoreRevisionGovernanceDigest, CoreRevisionLedgerStore, ExecutionStateStore, FeltSignificance,
     FeltSignificanceRefreshCandidate, FeltSignificanceRefreshOutcome, FeltSignificanceStore,
     InnerConflict, InnerConflictRefreshCandidate, InnerConflictRefreshOutcome, InnerConflictStore,
@@ -412,9 +412,8 @@ pub enum SelfRuntimePlannedEffectV1 {
         subject_id: String,
         doc_path: String,
     },
-    UpsertContinuityCapsules {
-        drafts: Vec<crate::memory::ContinuityCapsuleDraft>,
-        now_secs: u64,
+    ApplyContinuityCapsules {
+        changes: crate::memory::ContinuityCapsuleChanges,
     },
     UpsertTaskLearning {
         record: TaskLearningRecord,
@@ -1858,303 +1857,6 @@ fn apply_self_authored_core_plan_overlay(
     }
 }
 
-fn persist_self_runtime_continuity_capsules(
-    continuity_capsule_store: &dyn ContinuityCapsuleStore,
-    task_run_store: &dyn TaskRunStore,
-    chat_id: &str,
-    payload: &SelfRuntimeJobPayload,
-    state: &LoadedSelfRuntimeState,
-    decision: &SelfRuntimeDecision,
-) -> Result<ContinuityCapsuleWriteOutcome> {
-    let active_run = active_task_run_for_chat(
-        task_run_store,
-        state.active_relationship_channel.as_str(),
-        chat_id,
-    )?;
-    let drafts = build_self_runtime_continuity_drafts(
-        chat_id,
-        payload,
-        state,
-        decision,
-        active_run.as_ref(),
-    );
-    if drafts.is_empty() {
-        return Ok(ContinuityCapsuleWriteOutcome::default());
-    }
-    continuity_capsule_store.upsert_many(&drafts, payload.now_secs)
-}
-
-fn build_self_runtime_continuity_drafts(
-    chat_id: &str,
-    payload: &SelfRuntimeJobPayload,
-    state: &LoadedSelfRuntimeState,
-    decision: &SelfRuntimeDecision,
-    active_run: Option<&TaskRunRecord>,
-) -> Vec<ContinuityCapsuleDraft> {
-    if let Some(draft) =
-        build_reboot_continuity_capsule_draft(chat_id, payload, state, decision, active_run)
-    {
-        return vec![draft];
-    }
-    build_boundary_flush_continuity_capsule_draft(chat_id, payload, state, decision, active_run)
-        .into_iter()
-        .collect()
-}
-
-fn build_boundary_flush_continuity_capsule_draft(
-    chat_id: &str,
-    payload: &SelfRuntimeJobPayload,
-    state: &LoadedSelfRuntimeState,
-    decision: &SelfRuntimeDecision,
-    active_run: Option<&TaskRunRecord>,
-) -> Option<ContinuityCapsuleDraft> {
-    if !decision.boundary_flush {
-        return None;
-    }
-    let topic = self_runtime_continuity_first(&[
-        state
-            .execution_state
-            .as_ref()
-            .map(|value| value.goal.as_str()),
-        active_run.map(|run| run.run.title.as_str()),
-        active_run.map(|run| run.plan.goal.as_str()),
-        state
-            .self_continuity
-            .as_ref()
-            .map(|value| value.task_posture.as_str()),
-        state
-            .self_continuity
-            .as_ref()
-            .map(|value| value.wake_anchor.as_str()),
-    ]);
-    let summary = self_runtime_continuity_first(&[
-        state
-            .execution_state
-            .as_ref()
-            .map(|value| value.progress.as_str()),
-        state.summary_text.as_deref(),
-        state
-            .self_continuity
-            .as_ref()
-            .map(|value| value.current_self_state.as_str()),
-        state
-            .self_continuity
-            .as_ref()
-            .map(|value| value.continuity_bridge.as_str()),
-        Some(decision.boundary_flush_reason.as_str()),
-    ]);
-    let outcome = if state
-        .execution_state
-        .as_ref()
-        .is_some_and(|value| value.status == crate::memory::ExecutionStatus::Done)
-    {
-        self_runtime_continuity_first(&[
-            state
-                .execution_state
-                .as_ref()
-                .map(|value| value.last_output.as_str()),
-            active_run.map(|run| run.run.final_summary.as_str()),
-        ])
-    } else {
-        String::new()
-    };
-    let next_step = if outcome.is_empty() {
-        self_runtime_continuity_first(&[
-            state
-                .execution_state
-                .as_ref()
-                .map(|value| value.next_action.as_str()),
-            active_run.and_then(self_runtime_active_step_instruction),
-            state
-                .self_continuity
-                .as_ref()
-                .map(|value| value.task_posture.as_str()),
-        ])
-    } else {
-        String::new()
-    };
-    if topic.is_empty() || (summary.is_empty() && outcome.is_empty() && next_step.is_empty()) {
-        return None;
-    }
-    let mut unresolved = Vec::new();
-    self_runtime_push_compact(
-        &mut unresolved,
-        state
-            .execution_state
-            .as_ref()
-            .map(|value| value.blocker.as_str())
-            .unwrap_or(""),
-    );
-    let mut provenance_refs = vec![
-        "source=self_runtime".to_string(),
-        format!("trigger={:?}", payload.trigger).to_ascii_lowercase(),
-        format!(
-            "boundary_flush_reason={}",
-            decision.boundary_flush_reason.trim()
-        ),
-    ];
-    if state.execution_state.is_some() {
-        provenance_refs.push("execution_state".to_string());
-    }
-    if state.summary_text.is_some() {
-        provenance_refs.push("summary_snapshot".to_string());
-    }
-    if state.self_continuity.is_some() {
-        provenance_refs.push("self_continuity".to_string());
-    }
-    if let Some(run) = active_run {
-        provenance_refs.push(format!("active_run={}", run.run.run_id));
-    }
-    Some(ContinuityCapsuleDraft {
-        kind: if outcome.is_empty() {
-            ContinuityCapsuleKind::HandoffState
-        } else {
-            ContinuityCapsuleKind::TaskResolution
-        },
-        scope_kind: ContinuityCapsuleScopeKind::Chat,
-        scope_id: chat_id.to_string(),
-        source_chat_id: chat_id.to_string(),
-        source_channel: state.active_relationship_channel.clone(),
-        run_id: active_run
-            .map(|run| run.run.run_id.clone())
-            .unwrap_or_default(),
-        topic,
-        summary,
-        outcome,
-        decisions: Vec::new(),
-        next_step: next_step.clone(),
-        unresolved,
-        artifact_refs: Vec::new(),
-        provenance_refs,
-        source: if decision.boundary_flush_reason.contains("channel_handoff")
-            || decision.boundary_flush_reason.contains("autonomy_shift")
-        {
-            ContinuityCapsuleSource::HandoffFlush
-        } else {
-            ContinuityCapsuleSource::BoundaryFlush
-        },
-        status: if state
-            .execution_state
-            .as_ref()
-            .is_some_and(|value| value.status == crate::memory::ExecutionStatus::Done)
-            && next_step.is_empty()
-        {
-            ContinuityCapsuleStatus::Done
-        } else {
-            ContinuityCapsuleStatus::Active
-        },
-        observed_at: payload.now_secs,
-    })
-}
-
-fn build_reboot_continuity_capsule_draft(
-    chat_id: &str,
-    payload: &SelfRuntimeJobPayload,
-    state: &LoadedSelfRuntimeState,
-    _decision: &SelfRuntimeDecision,
-    active_run: Option<&TaskRunRecord>,
-) -> Option<ContinuityCapsuleDraft> {
-    let continuity = state.self_continuity.as_ref()?;
-    if payload.trigger != SelfRuntimeTrigger::IdleTick
-        || continuity.last_user_turn_at == 0
-        || continuity.last_autonomy_run_at > 0
-    {
-        return None;
-    }
-    let topic = self_runtime_continuity_first(&[
-        state
-            .execution_state
-            .as_ref()
-            .map(|value| value.goal.as_str()),
-        active_run.map(|run| run.run.title.as_str()),
-        active_run.map(|run| run.plan.goal.as_str()),
-        Some(continuity.task_posture.as_str()),
-        Some(continuity.wake_anchor.as_str()),
-    ]);
-    let summary = self_runtime_continuity_first(&[
-        Some(continuity.continuity_bridge.as_str()),
-        Some(continuity.current_self_state.as_str()),
-        state
-            .execution_state
-            .as_ref()
-            .map(|value| value.progress.as_str()),
-        state.summary_text.as_deref(),
-    ]);
-    let next_step = self_runtime_continuity_first(&[
-        state
-            .execution_state
-            .as_ref()
-            .map(|value| value.next_action.as_str()),
-        active_run.and_then(self_runtime_active_step_instruction),
-        Some(continuity.task_posture.as_str()),
-    ]);
-    if topic.is_empty() || (summary.is_empty() && next_step.is_empty()) {
-        return None;
-    }
-    let mut provenance_refs = vec![
-        "source=self_runtime".to_string(),
-        "reboot_continuity".to_string(),
-        "self_continuity".to_string(),
-    ];
-    if state.execution_state.is_some() {
-        provenance_refs.push("execution_state".to_string());
-    }
-    if let Some(run) = active_run {
-        provenance_refs.push(format!("active_run={}", run.run.run_id));
-    }
-    Some(ContinuityCapsuleDraft {
-        kind: ContinuityCapsuleKind::HandoffState,
-        scope_kind: ContinuityCapsuleScopeKind::Chat,
-        scope_id: chat_id.to_string(),
-        source_chat_id: chat_id.to_string(),
-        source_channel: state.active_relationship_channel.clone(),
-        run_id: active_run
-            .map(|run| run.run.run_id.clone())
-            .unwrap_or_default(),
-        topic,
-        summary,
-        outcome: String::new(),
-        decisions: Vec::new(),
-        next_step,
-        unresolved: Vec::new(),
-        artifact_refs: Vec::new(),
-        provenance_refs,
-        source: ContinuityCapsuleSource::RebootContinuity,
-        status: ContinuityCapsuleStatus::Active,
-        observed_at: payload.now_secs,
-    })
-}
-
-fn self_runtime_active_step_instruction(run: &TaskRunRecord) -> Option<&str> {
-    run.plan
-        .ordered_steps
-        .iter()
-        .find(|step| step.step_id == run.run.current_step_id)
-        .or_else(|| {
-            run.plan
-                .ordered_steps
-                .iter()
-                .find(|step| !step.status.is_terminal())
-        })
-        .map(|step| step.instruction.as_str())
-}
-
-fn self_runtime_continuity_first(values: &[Option<&str>]) -> String {
-    values
-        .iter()
-        .flatten()
-        .find_map(|value| {
-            let normalized = truncate_content_to_max(
-                &value.split_whitespace().collect::<Vec<_>>().join(" "),
-                180,
-            )
-            .trim()
-            .to_string();
-            (!normalized.is_empty()).then_some(normalized)
-        })
-        .unwrap_or_default()
-}
-
 #[allow(clippy::too_many_arguments)]
 #[cfg(test)]
 mod tests;
@@ -2201,8 +1903,6 @@ use self::planning_and_distillation::self_runtime_load_failure_error;
 #[allow(unused_imports)]
 use self::planning_and_distillation::self_runtime_load_guard_outcome;
 #[allow(unused_imports)]
-use self::planning_and_distillation::self_runtime_planned_effect_key;
-#[allow(unused_imports)]
 use self::planning_and_distillation::self_runtime_post_reply_loaded_skip_reason;
 #[allow(unused_imports)]
 use self::planning_and_distillation::self_runtime_push_compact;
@@ -2214,8 +1914,6 @@ use self::planning_and_distillation::should_refresh_inner_conflict_runtime;
 use self::planning_and_distillation::should_refresh_temperament_continuity_runtime;
 #[allow(unused_imports)]
 use self::planning_and_distillation::skipped_self_runtime_outcome;
-#[allow(unused_imports)]
-use self::planning_and_distillation::PlanningContinuityCapsuleStore;
 #[allow(unused_imports)]
 use self::planning_and_distillation::PlanningMemoryStore;
 #[allow(unused_imports)]

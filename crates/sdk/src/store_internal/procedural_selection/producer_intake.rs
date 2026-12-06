@@ -60,6 +60,7 @@ pub(super) fn validate_producer_and_tool_intake(
             .ok_or_else(invalid)?;
         for precondition in &proof.source_preconditions {
             let matches = match precondition {
+                crate::StoreJsonPrecondition::PrefixCount { .. } => false,
                 crate::StoreJsonPrecondition::Exact {
                     namespace,
                     key,

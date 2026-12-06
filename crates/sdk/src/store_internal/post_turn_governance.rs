@@ -1412,10 +1412,7 @@ fn plan_governance_job_completion(
         | StoreMutation::DeleteBlob { .. }
         | StoreMutation::AppendEvent { .. } => false,
     }) || memory_preconditions.iter().any(|precondition| {
-        let namespace = match precondition {
-            StoreJsonPrecondition::Absent { namespace, .. }
-            | StoreJsonPrecondition::Exact { namespace, .. } => namespace,
-        };
+        let (namespace, _) = precondition.address();
         is_governance_namespace(namespace)
     }) {
         return Err(Error::invalid_input(
@@ -1680,10 +1677,7 @@ pub(crate) fn complete_governance_job_with_subject_soul_plan(
                 if is_subject_soul_protected_json_namespace(namespace)
                     || is_relationship_source_protected_json_namespace(namespace))
     }) || additional_preconditions.iter().any(|precondition| {
-        let namespace = match precondition {
-            StoreJsonPrecondition::Absent { namespace, .. }
-            | StoreJsonPrecondition::Exact { namespace, .. } => namespace,
-        };
+        let (namespace, _) = precondition.address();
         is_subject_soul_protected_json_namespace(namespace)
             || is_relationship_source_protected_json_namespace(namespace)
     });
@@ -1841,9 +1835,7 @@ use self::reconcile_and_audit::replace_scope_index_ref;
 #[allow(unused_imports)]
 pub(crate) use self::reconcile_and_audit::{append_terminal_ref, outside_recent_terminal_window};
 #[cfg(not(feature = "target-esp"))]
-pub(crate) use self::yield_and_discovery::{
-    list_subject_active_governance_jobs, yield_claimed_governance_job,
-};
+pub(crate) use self::yield_and_discovery::yield_claimed_governance_job;
 
 #[cfg(all(test, feature = "nonproduction-replay-harness"))]
 #[path = "post_turn_governance/method_source_tests.rs"]

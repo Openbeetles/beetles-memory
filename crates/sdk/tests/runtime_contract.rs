@@ -538,7 +538,7 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
         http: &mut http,
         llm: &llm,
     };
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(
             MemoryLearningCycleRequest {
                 lease_owner: "esp-main-loop".to_string(),
@@ -546,7 +546,8 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
             },
             &mut port,
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     let MemoryLearningCycleOutcome::Completed(completed) = outcome else {
         panic!(
             "expected semantic post-turn learning completion on EspEmbeddedSdk, got {outcome:?}"
@@ -791,7 +792,7 @@ fn governance_execution_port_allows_non_send_thread_local_http_borrows() {
         http: http_ref,
         _thread_local_marker: Rc::new(()),
     };
-    let outcome = engine
+    let outcome = *engine
         .run_due_cycle(
             MemoryLearningCycleRequest {
                 lease_owner: "beetle-core1-loop".to_string(),
@@ -799,7 +800,8 @@ fn governance_execution_port_allows_non_send_thread_local_http_borrows() {
             },
             &mut port,
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     assert!(matches!(outcome, MemoryLearningCycleOutcome::Idle { .. }));
 }
 

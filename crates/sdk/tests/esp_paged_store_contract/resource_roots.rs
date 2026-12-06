@@ -1,5 +1,5 @@
 //! Public SDK roots for the Xtensa FatLTO size and static stack gate.
-use bm_sdk::{MemoryRuntime, MemoryRuntimeBuilder, MemoryStoreHandle};
+use bm_sdk::{MemoryLearningEngine, MemoryRuntime, MemoryRuntimeBuilder, MemoryStoreHandle};
 #[no_mangle]
 pub extern "C" fn esp_sdk_probe(index: u32) -> *const () {
     match index {
@@ -37,6 +37,9 @@ pub extern "C" fn esp_sdk_probe(index: u32) -> *const () {
         31 => MemoryRuntime::deferred_governance_report as *const (),
         32 => MemoryRuntime::compact_conversation as *const (),
         33 => MemoryRuntime::compact_conversation_with_model as *const (),
+        34 => MemoryLearningEngine::attach as *const (),
+        35 => MemoryLearningEngine::attach_subject_wide as *const (),
+        36 => MemoryLearningEngine::run_due_cycle as *const (),
         _ => core::ptr::null(),
     }
 }

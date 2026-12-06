@@ -190,7 +190,7 @@ fn cooperative_yield_consumes_zero_attempts_and_subject_wide_engine_runs_cross_c
         http: &mut http,
         llm: &llm,
     };
-    let scoped_out = scoped_engine
+    let scoped_out = *scoped_engine
         .run_due_cycle(
             MemoryLearningCycleRequest {
                 lease_owner: "worker-1".to_owned(),
@@ -198,7 +198,8 @@ fn cooperative_yield_consumes_zero_attempts_and_subject_wide_engine_runs_cross_c
             },
             &mut port,
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     assert!(matches!(
         scoped_out,
         MemoryLearningCycleOutcome::Idle { .. }
@@ -206,7 +207,7 @@ fn cooperative_yield_consumes_zero_attempts_and_subject_wide_engine_runs_cross_c
 
     // `attach_subject_wide` on `rt_cli` discovers `rt_web`'s due job!
     let subject_engine = MemoryLearningEngine::attach_subject_wide(Arc::clone(&rt_cli)).unwrap();
-    let first = subject_engine
+    let first = *subject_engine
         .run_due_cycle(
             MemoryLearningCycleRequest {
                 lease_owner: "worker-1".to_owned(),
@@ -214,7 +215,8 @@ fn cooperative_yield_consumes_zero_attempts_and_subject_wide_engine_runs_cross_c
             },
             &mut port,
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     let MemoryLearningCycleOutcome::Yielded(yield_rep) = first else {
         panic!("expected Yielded outcome, got {first:?}");
     };
@@ -235,7 +237,7 @@ fn cooperative_yield_consumes_zero_attempts_and_subject_wide_engine_runs_cross_c
 
     // Before `retry_after_secs` elapses, cycle is Idle:
     clock.0.store(1_800_000_510, Ordering::SeqCst);
-    let too_early = subject_engine
+    let too_early = *subject_engine
         .run_due_cycle(
             MemoryLearningCycleRequest {
                 lease_owner: "worker-1".to_owned(),
@@ -243,12 +245,13 @@ fn cooperative_yield_consumes_zero_attempts_and_subject_wide_engine_runs_cross_c
             },
             &mut port,
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     assert!(matches!(too_early, MemoryLearningCycleOutcome::Idle { .. }));
 
     // Once `retry_after_secs` elapses, job claims cleanly (`attempt_count == 1`) and succeeds!
     clock.0.store(1_800_000_525, Ordering::SeqCst);
-    let second = subject_engine
+    let second = *subject_engine
         .run_due_cycle(
             MemoryLearningCycleRequest {
                 lease_owner: "worker-1".to_owned(),
@@ -256,7 +259,8 @@ fn cooperative_yield_consumes_zero_attempts_and_subject_wide_engine_runs_cross_c
             },
             &mut port,
         )
-        .unwrap();
+        .unwrap()
+        .outcome;
     let MemoryLearningCycleOutcome::Completed(done) = second else {
         panic!("expected Completed after yield window, got {second:?}");
     };

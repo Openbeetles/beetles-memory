@@ -344,18 +344,19 @@ impl MemoryRuntime {
             request.conversation_id,
         )?;
 
-        let transcript_store = self.config.platform.conversation_transcript_store();
-        let mut transcript = transcript_store.apply_lifecycle_request(
-            &self.config.scoped_runtime.mounted_subject_id,
-            &CoreTranscriptLifecycleRequest {
-                key: key.clone(),
-                turn_id: request.turn_id,
-                transition: request.transition,
-                reason: request.reason,
-                requested_by: self.config.scoped_runtime.actor_subject_id.clone(),
-                requested_at: self.config.clock.now_secs(),
-            },
-        )?;
+        let (mut transcript, learning_work_enqueued) = self
+            .store_platform_for_memory_space("transcript.lifecycle")?
+            .apply_transcript_lifecycle(
+                &self.config.scoped_runtime.mounted_subject_id,
+                &CoreTranscriptLifecycleRequest {
+                    key: key.clone(),
+                    turn_id: request.turn_id,
+                    transition: request.transition,
+                    reason: request.reason,
+                    requested_by: self.config.scoped_runtime.actor_subject_id.clone(),
+                    requested_at: self.config.clock.now_secs(),
+                },
+            )?;
         sanitize_transcript_lifecycle_report_for_view(
             &mut transcript,
             TranscriptReplayView::OperatorAudit,
@@ -366,6 +367,9 @@ impl MemoryRuntime {
             runtime_budget.transcript_governance_budget,
         );
         let transcript_changed = transcript.affected_turns > 0;
+        if learning_work_enqueued {
+            self.notify_learning_wake_sinks();
+        }
         self.audit(
             "transcript.lifecycle",
             true,
@@ -471,6 +475,9 @@ impl MemoryRuntime {
             request,
             Some(&runtime_budget),
         )?;
+        if report.deleted_json_docs > 0 || report.inserted_json_docs > 0 {
+            self.notify_learning_wake_sinks();
+        }
         self.audit("import.memory_space", true, "memory_space_import_completed");
         Ok(report)
     }

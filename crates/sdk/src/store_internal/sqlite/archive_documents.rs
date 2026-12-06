@@ -198,10 +198,13 @@ impl Graph<'_> {
         let scope = &self.scope.memory_space_id;
         let mut read = |ns: &str, prefix: Option<&str>| -> Result<bool> {
             let mut after = String::new();
+            let mut count = 0;
             loop {
                 let keys=self.read(|db| {
                     let limit=page_size(self.capacity);
-                    if let Some(prefix)=prefix { return archive_roots::archive_keys(db,prefix,&after,limit); }
+                    if let Some(prefix) = prefix {
+                        return archive_roots::json_prefix_keys(db, ns, prefix, &after, limit);
+                    }
                     let query=if ns==transcript_query::TRANSCRIPT_CATALOG_HEAD_NAMESPACE {
                         "SELECT document_key FROM bm_transcript_catalog WHERE space=?1 AND subject=?2 AND document_key>?3 AND ?4 IS NOT NULL ORDER BY document_key LIMIT ?5"
                     }else{
@@ -216,6 +219,10 @@ impl Graph<'_> {
                 })?;
                 if keys.is_empty() {
                     return Ok(!after.is_empty());
+                }
+                count += keys.len();
+                if ns == "continuity_capsule" && count > bm_core::memory::MAX_CONTINUITY_CAPSULES {
+                    return Err(invalid("capsule_set_over_capacity"));
                 }
                 for key in &keys {
                     if key.is_empty() || key.len() > self.capacity.logical_key_max_bytes {
@@ -235,6 +242,9 @@ impl Graph<'_> {
         }
         let include_transcript =
             matches!(policy, ArchiveDocumentPolicy::Private { .. }) || has_visual;
+        let capsule_owner =
+            crate::store_internal::platform::continuity_capsule_owner_prefix(scope, self.subject);
+        read("continuity_capsule", Some(&capsule_owner))?;
         for (ns, key) in scoped_projection_root_addresses(self.names, self.scope)? {
             if include_transcript
                 || !(ns == transcript_query::TRANSCRIPT_CATALOG_STATE_NAMESPACE
@@ -284,6 +294,22 @@ impl Graph<'_> {
                 Ok(())
             })?;
             checkpoint()?;
+        }
+        // A validated index can only reference unique owners belonging to that exact scope.
+        // Compare its membership with the independently enumerated physical capsule roots.
+        let all_capsules_indexed: bool = self
+            .work
+            .db()
+            .query_row(
+                "SELECT (SELECT count(*) FROM bm_kv WHERE namespace = ?1) =
+                    (SELECT coalesce(sum(value_json ->> '$.entry_count'), 0)
+                       FROM bm_kv WHERE namespace = ?2)",
+                params!["continuity_capsule", ContinuityCapsuleScopeIndex::NAMESPACE],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        if !all_capsules_indexed {
+            return Err(invalid("capsule_missing_from_scope_index"));
         }
         Ok(())
     }

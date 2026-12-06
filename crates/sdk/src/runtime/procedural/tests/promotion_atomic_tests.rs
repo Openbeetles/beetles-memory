@@ -1126,7 +1126,7 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
             let reopened = StorePlatform::open(config).unwrap();
             let ready =
                 crate::MemoryLearningEngine::attach(Arc::new(build(&reopened, false))).unwrap();
-            let resumed = ready
+            let resumed = *ready
                 .run_due_cycle(
                     crate::MemoryLearningCycleRequest {
                         lease_owner: "restored-medium".into(),
@@ -1134,7 +1134,8 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
                     },
                     &mut NoProvider,
                 )
-                .unwrap();
+                .unwrap()
+                .outcome;
             assert!(
                 matches!(
                     resumed,
@@ -1154,7 +1155,7 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
         let runtime = Arc::new(build(&limited, false));
         let engine = crate::MemoryLearningEngine::attach(runtime.clone()).unwrap();
         let before = limited.export_store_snapshot().unwrap();
-        let outcome = engine
+        let outcome = *engine
             .run_due_cycle(
                 crate::MemoryLearningCycleRequest {
                     lease_owner: "actual-capacity-worker".into(),
@@ -1162,7 +1163,8 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
                 },
                 &mut NoProvider,
             )
-            .unwrap();
+            .unwrap()
+            .outcome;
         let crate::MemoryLearningCycleOutcome::ProceduralBlocked(report) = outcome else {
             panic!("{backend}: actual Store capacity must block official worker: {outcome:?}");
         };
@@ -1195,10 +1197,10 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
         );
         assert_eq!(after.blobs, before.blobs);
         assert!(!runtime
-            .due_procedural_feedback_jobs(256)
+            .discover_procedural_feedback_jobs(runtime.governance_now_secs())
             .unwrap()
-            .iter()
-            .any(|job| job.job_id == report.job.job_id));
+            .due
+            .is_some_and(|job| job.job_id == report.job.job_id));
         drop(engine);
         drop(runtime);
         drop(limited);
@@ -1221,10 +1223,10 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
             .recovery
             .expect("fresh public discovery of durable capacity block");
         assert!(!blocked_runtime
-            .due_procedural_feedback_jobs(256)
+            .discover_procedural_feedback_jobs(blocked_runtime.governance_now_secs())
             .unwrap()
-            .iter()
-            .any(|job| job.job_id == recovery.job_id));
+            .due
+            .is_some_and(|job| job.job_id == recovery.job_id));
         let retained = reopened.export_store_snapshot().unwrap();
         drop(blocked_runtime);
         drop(reopened);
@@ -1246,7 +1248,7 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
             // each synthetic host scheduling boundary. Keep the real Store
             // budget and all transaction TTL/authority checks unchanged.
             runtime.refresh_runtime_resource_snapshot().unwrap();
-            match engine
+            match *engine
                 .run_due_cycle(
                     crate::MemoryLearningCycleRequest {
                         lease_owner: "capacity-restored-worker".into(),
@@ -1255,6 +1257,7 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
                     &mut NoProvider,
                 )
                 .unwrap()
+                .outcome
             {
                 crate::MemoryLearningCycleOutcome::ProceduralReconciliation(page) => {
                     assert_eq!(page.job.job_id, recovery.job_id);
@@ -1320,11 +1323,11 @@ fn pfi2_reconciliation_retry_exhaustion_is_a_valid_discoverable_block() {
                     reason: "synthetic retry exhaustion".into(),
                 })
                 .unwrap();
-            let mut job = memory
-                .due_procedural_feedback_jobs(32)
+            let mut job = *memory
+                .discover_procedural_feedback_jobs(memory.governance_now_secs())
                 .unwrap()
-                .into_iter()
-                .find(|job| {
+                .due
+                .filter(|job| {
                     matches!(
                         job.work,
                         bm_core::memory::ProceduralLearningWorkV1::Reconcile { .. }
@@ -1519,10 +1522,10 @@ fn finish_actual_task_reconciliation(
 ) -> bm_core::memory::ProceduralFeedbackJobV2 {
     use bm_core::memory::{ProceduralFeedbackJobStatusV1, ProceduralLearningWorkV1};
     let job_id = memory
-        .due_procedural_feedback_jobs(32)
+        .discover_procedural_feedback_jobs(memory.governance_now_secs())
         .unwrap()
-        .into_iter()
-        .find(|job| matches!(job.work, ProceduralLearningWorkV1::Reconcile { .. }))
+        .due
+        .filter(|job| matches!(job.work, ProceduralLearningWorkV1::Reconcile { .. }))
         .unwrap()
         .job_id;
     for _ in 0..64 {

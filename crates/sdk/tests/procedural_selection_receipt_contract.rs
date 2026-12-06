@@ -237,7 +237,7 @@ fn complete_job(
 ) -> MemoryProceduralLearningRunReport {
     let engine = MemoryLearningEngine::attach(runtime.memory.clone()).unwrap();
     for _ in 0..16 {
-        match engine
+        match *engine
             .run_due_cycle(
                 MemoryLearningCycleRequest {
                     lease_owner: "receipt-worker".into(),
@@ -246,6 +246,7 @@ fn complete_job(
                 &mut NoProvider,
             )
             .unwrap()
+            .outcome
         {
             MemoryLearningCycleOutcome::ProceduralCompleted(report) => {
                 assert_eq!(report.job.job_id, expected_job);

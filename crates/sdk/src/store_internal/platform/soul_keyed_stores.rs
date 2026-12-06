@@ -1010,10 +1010,7 @@ pub(super) fn validate_batch_mutation_namespaces(
     mut get_blob: impl FnMut(&str, &str) -> Result<Option<Vec<u8>>>,
 ) -> Result<()> {
     for precondition in preconditions {
-        let (namespace, key) = match precondition {
-            StoreJsonPrecondition::Absent { namespace, key }
-            | StoreJsonPrecondition::Exact { namespace, key, .. } => (namespace, key),
-        };
+        let (namespace, key) = precondition.address();
         ensure_batch_json_address(namespace, key)?;
     }
     for mutation in &batch.mutations {
@@ -1090,17 +1087,7 @@ pub(super) fn validate_typed_json_mutation(
     }
     let precondition = preconditions
         .iter()
-        .find(|precondition| match precondition {
-            StoreJsonPrecondition::Absent {
-                namespace: expected_namespace,
-                key: expected_key,
-            }
-            | StoreJsonPrecondition::Exact {
-                namespace: expected_namespace,
-                key: expected_key,
-                ..
-            } => expected_namespace == namespace && expected_key == key,
-        });
+        .find(|precondition| precondition.exact_address() == Some((namespace, key)));
     let prior_value = match precondition {
         Some(StoreJsonPrecondition::Exact { value, .. }) => Some(value),
         _ => None,

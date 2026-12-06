@@ -605,6 +605,29 @@ pub(super) fn validate_preconditions(
     let mut addresses = BTreeSet::new();
     for precondition in preconditions {
         let (namespace, key, expected) = match precondition {
+            StoreJsonPrecondition::PrefixCount {
+                namespace,
+                prefix,
+                count,
+            } => {
+                enforce_logical_key_budget(
+                    capacity,
+                    namespace,
+                    prefix,
+                    "memory_write_transaction",
+                )?;
+                let actual = json
+                    .range((namespace.clone(), prefix.clone())..)
+                    .take_while(|((ns, key), _)| ns == namespace && key.starts_with(prefix))
+                    .count();
+                if actual != *count {
+                    return Err(Error::conflict(
+                        "memory_write_transaction_precondition_failed",
+                        format!("JSON key count changed for {namespace}/{prefix}"),
+                    ));
+                }
+                continue;
+            }
             StoreJsonPrecondition::Absent { namespace, key } => (namespace, key, None),
             StoreJsonPrecondition::Exact {
                 namespace,

@@ -332,14 +332,18 @@ impl MemoryRuntime {
                 bm_core::memory::MemoryMutationOperationKind::ProceduralLearning,
             )?;
             let store = self.config.store_platform.as_ref().ok_or_else(repair)?;
-            owner::resume_reconciliation_capacity(
+            let report = owner::resume_reconciliation_capacity(
                 store,
                 self.memory_write_transaction_scope(),
                 &self.runtime_budget(),
                 identity,
                 request,
                 self.config.clock.now_secs(),
-            )
+            )?;
+            if !report.replayed {
+                self.notify_learning_wake_sinks();
+            }
+            Ok(report)
         })()
         .map_err(|error| {
             crate::ProceduralLearningSdkError::from_owner_error(operation, &error).into_core_error()

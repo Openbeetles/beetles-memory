@@ -65,6 +65,8 @@ const PROCEDURAL_RETRY_MAX_SECS: u64 = 300;
 
 mod method_reconciliation;
 
+mod discovery;
+
 mod reconciliation;
 
 pub(crate) use method_reconciliation::{
@@ -693,6 +695,7 @@ pub(crate) fn control_procedural_producer(
 ) -> Result<(
     bm_core::memory::ProceduralProducerBindingV1,
     MemoryMutationReceipt,
+    bool,
 )> {
     use super::schema::{
         PROCEDURAL_PRODUCER_BINDING_NAMESPACE as MATERIAL,
@@ -724,7 +727,7 @@ pub(crate) fn control_procedural_producer(
         .ok_or_else(|| Error::invalid_input(stage, "producer revision capacity is exhausted"))?;
     let material_key = format!("{binding_key}:{revision}");
     let read_committed =
-        |receipt: MemoryMutationReceipt| -> Result<(Binding, MemoryMutationReceipt)> {
+        |receipt: MemoryMutationReceipt| -> Result<(Binding, MemoryMutationReceipt, bool)> {
             let doc = platform
                 .read_json_docs_by_keys(MATERIAL, std::slice::from_ref(&material_key))?
                 .pop()
@@ -742,7 +745,7 @@ pub(crate) fn control_procedural_producer(
                 ));
             }
             read_verified_procedural_producer(platform, &binding.revision_ref()?)?;
-            Ok((binding, receipt))
+            Ok((binding, receipt, false))
         };
     if let Some(receipt) = platform.preflight_memory_mutation_operation(
         &super::StoreMutationOperationPreflight::new(operation_identity.clone(), intent.clone())?,
@@ -963,7 +966,9 @@ pub(crate) fn control_procedural_producer(
         operation,
         runtime_budget,
     )? {
-        StoreMutationOperationOutcome::Committed { receipt, .. } => Ok((binding, receipt)),
+        StoreMutationOperationOutcome::Committed { receipt, .. } => {
+            Ok((binding, receipt, previous.is_some()))
+        }
         StoreMutationOperationOutcome::Replayed { receipt } => read_committed(receipt),
     }
 }
@@ -1613,12 +1618,11 @@ impl<'a> TranscriptLearningSource<'a> {
 mod method_application_state_tests;
 
 mod source_withdrawal;
+pub(crate) use self::discovery::discover_procedural_feedback_jobs;
 #[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::claim_procedural_feedback_job;
 #[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::complete_procedural_feedback_job;
-#[allow(unused_imports)]
-pub(crate) use self::source_withdrawal::list_due_procedural_feedback_jobs;
 #[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::plan_transcript_learning_lifecycle;
 #[allow(unused_imports)]

@@ -107,6 +107,10 @@ Transcript Mask/DeleteRaw 会在同一事务撤回派生事实的来源证据与
 
 ## Universal Long-Term Learning
 
+`MemoryLearningService::builder(...).start()` 会在挂载的 Runtime 提交新任务时唤醒，并按最早的重试或租约截止时间运行。独立 Runtime 或其他进程提交的任务也会在低频复查时被发现，默认间隔为 60 秒，可通过 `MemoryLearningWorkerLimits::reconciliation_interval_ms` 设置。
+
+在 ESP 主循环等自行驱动学习的宿主上，`MemoryLearningEngine::run_due_cycle` 同步返回 `MemoryLearningCycleReport`。`outcome` 给出本轮业务结果，`next_wake` 指示立即继续、经过指定时长再运行或等待变更通知。宿主应在启动时运行一次，等待期间处理通知，并为未收到通知的外部写入保留有界复查。
+
 `finalize_turn` 会提交 canonical turn 及适用的 durable governance intent。之后由 `bm-sdk::MemoryLearningEngine` 统一拥有完整 due-job cycle：exact scope discovery、lease/CAS、当前 transcript/subject/privacy 准入、最小 Provider 外发、候选严格验证、accepted long-term mutation、receipt/audit、retry、blocking、cancellation 与 terminal completion。生产宿主不得再把旧 low-level worker transition 拼成第二套 Worker。
 
 `bm-entry::MemoryLearningService` 是官方异步执行的 process owner。它从已有 `Arc<MemoryRuntime>`、唯一 `GovernanceBindingSource` 和唯一 `GovernanceCredentialResolver` 启动；只有 Store authority、Subject Registry 与 MemorySpace 全部一致的其他 Runtime 才能 attach。已提交授权回合的精确重放同时校验 canonical turn、Store 私有原始输入承诺、历史封存 producer 绑定、主体和 Store 实例。任务已存在时只返回原任务标识，不写 Store、不唤醒 worker，producer 后续撤权也不改变历史回执。缺任务恢复须重新通过当前 producer／来源授权并带精确 Store 前置条件；输入变化和原文撤回均拒绝。
