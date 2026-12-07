@@ -622,6 +622,9 @@ pub(crate) fn load_private_projection_stage(
                 user_local_time: params.user_local_time,
                 self_continuity: constitutional.self_continuity.as_deref(),
                 perceptions: &[],
+                resource_snapshot: params.resource_snapshot,
+                host_environment: params.host_environment,
+                latest_system_event_at: params.latest_system_event_at,
                 remind_store: params.remind_store,
                 task_store: params.task_store,
             };

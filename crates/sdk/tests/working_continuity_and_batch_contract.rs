@@ -519,3 +519,243 @@ fn cross_relationship_isolation_and_finalize_turn_batch_idempotency() {
         );
     }
 }
+
+#[test]
+fn system_event_continuity_bridges_owner_channels_isolates_quota_and_withdraws() {
+    use bm_core::memory::{
+        ContinuityPulseKind, MemoryEvidenceAuthority, TranscriptLifecycleTransition,
+    };
+    use bm_sdk::{
+        MemoryCapabilityPolicy, MemoryTranscriptLifecycleRequest, MemoryTurnFinalizeRequest,
+        NoopMemoryAuditSink,
+    };
+
+    let store = support::open_memory_store(
+        StoreBackendConfig::in_memory(support::host_test_profile()).unwrap(),
+    )
+    .unwrap();
+
+    let daemon_rt = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-main", "owner-1").unwrap())
+        .scope(MemoryScope::new("daemon", "host-ops").unwrap())
+        .store(store.clone())
+        .clock(Arc::new(FixedClock(1_800_001_000)))
+        .capability_policy(MemoryCapabilityPolicy::strict_profile())
+        .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+        .audit_sink(Arc::new(NoopMemoryAuditSink))
+        .build()
+        .unwrap();
+
+    let user_turn = make_turn(
+        "user-desktop-1",
+        "desktop",
+        "desk-1",
+        daemon_rt.subject_id(),
+        "USER-ANCHOR-91 keep this conversation",
+        "Noted.",
+    );
+    let desktop_rt = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-main", "owner-1").unwrap())
+        .scope(MemoryScope::new("desktop", "desk-1").unwrap())
+        .store(store.clone())
+        .clock(Arc::new(FixedClock(1_800_000_900)))
+        .capability_policy(MemoryCapabilityPolicy::strict_profile())
+        .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+        .build()
+        .unwrap();
+    desktop_rt
+        .finalize_turn(MemoryTurnFinalizeRequest {
+            turn: user_turn,
+            learning: PostTurnLearningInputV3::empty(),
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .unwrap();
+
+    let make_sys_turn = |id: &str, channel: &str, text: &str| CanonicalTurnDelta {
+        turn_id: id.to_owned(),
+        conversation: ConversationScope {
+            channel: channel.to_owned(),
+            chat_id: "host-ops".to_owned(),
+            conversation_id: Some("host-ops".to_owned()),
+        },
+        subject: daemon_rt.subject_id().to_owned(),
+        delivery_status: MemoryTurnDeliveryStatus::Delivered,
+        source: MemoryTurnSource {
+            ingress: IngressKind::System,
+            channel: channel.to_owned(),
+            provider: None,
+            protocol: MemoryTurnProtocol::Native,
+            endpoint: None,
+            model_alias: None,
+            model_resolved: None,
+            request_id: None,
+            client_conversation_hint: None,
+        },
+        actor: None,
+        input_messages: vec![TranscriptInputMessage::new(
+            "system",
+            text,
+            MemoryEvidenceAuthority::RuntimeObservation,
+        )],
+        assistant_messages: vec![TranscriptAssistantMessage::complete(
+            TranscriptInputMessage::assistant("restarted worker"),
+        )],
+        tool_observations: Vec::new(),
+        external_content_used: false,
+        candidate_ids: Vec::new(),
+    };
+
+    // `cron` channel system ticks must NOT enter working continuity.
+    let cron_rt = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-main", "owner-1").unwrap())
+        .scope(MemoryScope::new("cron", "host-ops").unwrap())
+        .store(store.clone())
+        .clock(Arc::new(FixedClock(1_800_000_950)))
+        .capability_policy(MemoryCapabilityPolicy::strict_profile())
+        .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+        .build()
+        .unwrap();
+    cron_rt
+        .finalize_turn(MemoryTurnFinalizeRequest {
+            turn: make_sys_turn("cron-1", "cron", "CRON-NOISE-99"),
+            learning: PostTurnLearningInputV3::empty(),
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .unwrap();
+
+    // Non-cron system events (>6) must evict only old system events, preserving UserExchange.
+    for i in 0..8 {
+        let mut t = make_sys_turn(
+            &format!("sys-{i}"),
+            "daemon",
+            &format!("SYS-REPAIR-{i} service restarted"),
+        );
+        if i == 7 {
+            t.turn_id = "sys-latest".to_owned();
+        }
+        daemon_rt
+            .finalize_turn(MemoryTurnFinalizeRequest {
+                turn: t,
+                learning: PostTurnLearningInputV3::empty(),
+                pressure: PressureLevel::Normal,
+                mode_input: RuntimeLifecycleModeInput::default(),
+            })
+            .unwrap();
+    }
+
+    let wechat_owner = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-main", "owner-1").unwrap())
+        .scope(MemoryScope::new("wechat", "owner-dm").unwrap())
+        .store(store.clone())
+        .clock(Arc::new(FixedClock(1_800_001_100)))
+        .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+        .build()
+        .unwrap();
+    let owner_brief = wechat_owner
+        .project_brief(MemoryBriefProjectionRequest {
+            binding: ProceduralProjectionBindingV1::Turn {
+                turn_id: "wechat-ask-1".to_owned(),
+            },
+            temporal_operation: MemoryRecallTemporalOperation::Current,
+            user_query: "昨晚出啥事没？".to_owned(),
+            system_max_len: 4096,
+            max_episodic_pulses: 8,
+            max_factual_items: 0,
+            include_procedural_hints: false,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    let owner_block = owner_brief.provider_payload().system_memory_block();
+    assert!(
+        owner_block.contains("USER-ANCHOR-91"),
+        "system events must not evict user exchange:\n{owner_block}"
+    );
+    assert!(
+        owner_block.contains("(daemon [system]) SYS-REPAIR-7"),
+        "latest system event must render with [system] tag:\n{owner_block}"
+    );
+    assert!(!owner_block.contains("CRON-NOISE-99"));
+    assert!(!owner_block.contains("SYS-REPAIR-0"));
+    assert!(!owner_block.contains("SYS-REPAIR-1"));
+
+    // External relationship scope must NEVER receive SystemEvent pulses.
+    let external_rel_rt = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-main", "owner-1").unwrap())
+        .scope(MemoryScope::new("dm", "chat-bob").unwrap())
+        .scoped_runtime(explicit_rel_scoped_runtime(
+            "owner-1",
+            "agent-main",
+            "dm",
+            "chat-bob",
+            Some("rel-bob"),
+        ))
+        .store(store.clone())
+        .clock(Arc::new(FixedClock(1_800_001_100)))
+        .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+        .build()
+        .unwrap();
+    let ext_out = external_rel_rt
+        .project(MemoryProjectionRequest {
+            binding: ProceduralProjectionBindingV1::Turn {
+                turn_id: "ext-ask-1".to_owned(),
+            },
+            temporal_operation: MemoryRecallTemporalOperation::Current,
+            user_query: "Any updates?".to_owned(),
+            system_max_len: 4096,
+            recent_messages_limit: 4,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    assert!(
+        !ext_out
+            .provider_payload()
+            .system_memory_block()
+            .contains("SYS-REPAIR-"),
+        "external relationship must never see system events"
+    );
+
+    // Mask withdraws the system event pulse from continuity.
+    let _ = ContinuityPulseKind::SystemEvent;
+    daemon_rt
+        .request_transcript_lifecycle(MemoryTranscriptLifecycleRequest {
+            memory_space_id: daemon_rt.memory_space_id().to_owned(),
+            channel_id: "daemon".to_owned(),
+            conversation_id: "host-ops".to_owned(),
+            turn_id: Some("sys-latest".to_owned()),
+            transition: TranscriptLifecycleTransition::Mask,
+            reason: "hide_ops_event".to_owned(),
+        })
+        .unwrap();
+    let after_mask = wechat_owner
+        .project_brief(MemoryBriefProjectionRequest {
+            binding: ProceduralProjectionBindingV1::Turn {
+                turn_id: "wechat-ask-2".to_owned(),
+            },
+            temporal_operation: MemoryRecallTemporalOperation::Current,
+            user_query: "昨晚出啥事没？".to_owned(),
+            system_max_len: 4096,
+            max_episodic_pulses: 8,
+            max_factual_items: 0,
+            include_procedural_hints: false,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    assert!(
+        !after_mask
+            .provider_payload()
+            .system_memory_block()
+            .contains("SYS-REPAIR-7"),
+        "Mask must withdraw system event pulse"
+    );
+}

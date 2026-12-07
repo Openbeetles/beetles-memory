@@ -52,6 +52,130 @@ impl AutonomyGovernanceTendency {
     }
 }
 
+pub const AUTONOMY_CADENCE_READOUT_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutonomyCadenceAvailability {
+    Ready,
+    StrategyNotInitialized,
+    ProfileDisabled,
+    InspectionDenied,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum AutonomyIdleDisposition {
+    Executed = 1,
+    SkippedNoMaterial = 2,
+    YieldedPressure = 3,
+    SkippedDisabled = 4,
+    SkippedCooldown = 5,
+}
+
+impl AutonomyIdleDisposition {
+    pub const fn to_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Executed),
+            2 => Some(Self::SkippedNoMaterial),
+            3 => Some(Self::YieldedPressure),
+            4 => Some(Self::SkippedDisabled),
+            5 => Some(Self::SkippedCooldown),
+            _ => None,
+        }
+    }
+}
+
+/// Sanitized, operator-safe readout of autonomous idle cadence.
+/// Never exposes private `AutonomyStrategy` prose (`current_mode`,
+/// `active_priorities`, `write_policy`, `next_focus`, `cadence_reason`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutonomyCadenceReadoutV1 {
+    pub schema_version: u32,
+    pub availability: AutonomyCadenceAvailability,
+    pub idle_enabled: bool,
+    pub idle_interval_secs: Option<u64>,
+    pub last_autonomy_run_at: Option<u64>,
+    pub last_user_turn_at: Option<u64>,
+    pub next_eligible_idle_at: Option<u64>,
+    pub last_cycle_disposition: Option<AutonomyIdleDisposition>,
+}
+
+impl AutonomyCadenceReadoutV1 {
+    pub const fn inspection_denied() -> Self {
+        Self {
+            schema_version: AUTONOMY_CADENCE_READOUT_SCHEMA_VERSION,
+            availability: AutonomyCadenceAvailability::InspectionDenied,
+            idle_enabled: false,
+            idle_interval_secs: None,
+            last_autonomy_run_at: None,
+            last_user_turn_at: None,
+            next_eligible_idle_at: None,
+            last_cycle_disposition: None,
+        }
+    }
+
+    pub const fn profile_disabled() -> Self {
+        Self {
+            schema_version: AUTONOMY_CADENCE_READOUT_SCHEMA_VERSION,
+            availability: AutonomyCadenceAvailability::ProfileDisabled,
+            idle_enabled: false,
+            idle_interval_secs: None,
+            last_autonomy_run_at: None,
+            last_user_turn_at: None,
+            next_eligible_idle_at: None,
+            last_cycle_disposition: None,
+        }
+    }
+}
+
+pub fn compile_autonomy_cadence_readout(
+    strategy: Option<&AutonomyStrategy>,
+    continuity: Option<&SelfContinuity>,
+    last_cycle_disposition: Option<AutonomyIdleDisposition>,
+) -> AutonomyCadenceReadoutV1 {
+    let last_autonomy_run_at =
+        continuity.and_then(|c| (c.last_autonomy_run_at > 0).then_some(c.last_autonomy_run_at));
+    let last_user_turn_at =
+        continuity.and_then(|c| (c.last_user_turn_at > 0).then_some(c.last_user_turn_at));
+    match strategy {
+        None => AutonomyCadenceReadoutV1 {
+            schema_version: AUTONOMY_CADENCE_READOUT_SCHEMA_VERSION,
+            availability: AutonomyCadenceAvailability::StrategyNotInitialized,
+            idle_enabled: false,
+            idle_interval_secs: None,
+            last_autonomy_run_at,
+            last_user_turn_at,
+            next_eligible_idle_at: None,
+            last_cycle_disposition,
+        },
+        Some(strategy) => {
+            let idle_interval_secs = (strategy.idle_enabled && strategy.idle_interval_secs > 0)
+                .then_some(strategy.idle_interval_secs);
+            let next_eligible_idle_at = match (idle_interval_secs, last_autonomy_run_at) {
+                (Some(interval), Some(last)) => Some(last.saturating_add(interval)),
+                _ => None,
+            };
+            AutonomyCadenceReadoutV1 {
+                schema_version: AUTONOMY_CADENCE_READOUT_SCHEMA_VERSION,
+                availability: AutonomyCadenceAvailability::Ready,
+                idle_enabled: strategy.idle_enabled,
+                idle_interval_secs,
+                last_autonomy_run_at,
+                last_user_turn_at,
+                next_eligible_idle_at,
+                last_cycle_disposition,
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AutonomyStrategy {
     #[serde(default)]
@@ -699,5 +823,100 @@ mod tests {
         assert!(block.contains("Current mode"));
         assert!(block.contains("Governance tendencies:"));
         assert!(block.contains("Idle autonomy: enabled=true"));
+    }
+
+    #[test]
+    fn compile_autonomy_cadence_readout_redacts_private_prose_and_respects_gates() {
+        let denied = AutonomyCadenceReadoutV1::inspection_denied();
+        assert_eq!(
+            denied.availability,
+            AutonomyCadenceAvailability::InspectionDenied
+        );
+        assert!(!denied.idle_enabled);
+        assert_eq!(denied.idle_interval_secs, None);
+        assert_eq!(denied.last_autonomy_run_at, None);
+
+        let disabled = AutonomyCadenceReadoutV1::profile_disabled();
+        assert_eq!(
+            disabled.availability,
+            AutonomyCadenceAvailability::ProfileDisabled
+        );
+
+        let continuity = SelfContinuity {
+            last_autonomy_run_at: 1_000,
+            last_user_turn_at: 800,
+            ..SelfContinuity::default()
+        };
+        let uninit = compile_autonomy_cadence_readout(None, Some(&continuity), None);
+        assert_eq!(
+            uninit.availability,
+            AutonomyCadenceAvailability::StrategyNotInitialized
+        );
+        assert!(!uninit.idle_enabled);
+        assert_eq!(uninit.idle_interval_secs, None);
+        assert_eq!(uninit.last_autonomy_run_at, Some(1_000));
+        assert_eq!(uninit.last_user_turn_at, Some(800));
+        assert_eq!(uninit.next_eligible_idle_at, None);
+
+        let strategy = AutonomyStrategy {
+            current_mode: "SECRET_MODE".to_string(),
+            active_priorities: "SECRET_PRIORITY".to_string(),
+            write_policy: "SECRET_POLICY".to_string(),
+            next_focus: "SECRET_FOCUS".to_string(),
+            cadence_reason: "SECRET_REASON".to_string(),
+            idle_enabled: true,
+            idle_interval_secs: 900,
+            ..AutonomyStrategy::default()
+        };
+        let ready = compile_autonomy_cadence_readout(
+            Some(&strategy),
+            Some(&continuity),
+            Some(AutonomyIdleDisposition::Executed),
+        );
+        assert_eq!(ready.availability, AutonomyCadenceAvailability::Ready);
+        assert!(ready.idle_enabled);
+        assert_eq!(ready.idle_interval_secs, Some(900));
+        assert_eq!(ready.next_eligible_idle_at, Some(1_900));
+        assert_eq!(
+            ready.last_cycle_disposition,
+            Some(AutonomyIdleDisposition::Executed)
+        );
+
+        let json_text = serde_json::to_string(&ready).unwrap();
+        for forbidden in [
+            "current_mode",
+            "active_priorities",
+            "write_policy",
+            "next_focus",
+            "cadence_reason",
+            "SECRET_",
+        ] {
+            assert!(!json_text.contains(forbidden), "leaked {forbidden}");
+        }
+
+        let idle_off = compile_autonomy_cadence_readout(
+            Some(&AutonomyStrategy {
+                idle_enabled: false,
+                idle_interval_secs: 900,
+                ..strategy
+            }),
+            Some(&continuity),
+            None,
+        );
+        assert_eq!(idle_off.availability, AutonomyCadenceAvailability::Ready);
+        assert!(!idle_off.idle_enabled);
+        assert_eq!(idle_off.idle_interval_secs, None);
+        assert_eq!(idle_off.next_eligible_idle_at, None);
+
+        for disp in [
+            AutonomyIdleDisposition::Executed,
+            AutonomyIdleDisposition::SkippedNoMaterial,
+            AutonomyIdleDisposition::YieldedPressure,
+            AutonomyIdleDisposition::SkippedDisabled,
+            AutonomyIdleDisposition::SkippedCooldown,
+        ] {
+            assert_eq!(AutonomyIdleDisposition::from_u8(disp.to_u8()), Some(disp));
+        }
+        assert_eq!(AutonomyIdleDisposition::from_u8(0), None);
     }
 }

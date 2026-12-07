@@ -12,12 +12,13 @@ use bm_adapter::{
 use bm_replay::{load_memory_benchmark_fixture_dir, run_memory_benchmark_wall};
 use bm_sdk::{
     default_agent_subject_id, resolve_memory_capabilities, AgentSkillDirConfig, Error,
-    MemoryArchiveScope, MemoryCapabilityPolicy, MemoryCloseRequest, MemoryFacetRecallIndexReport,
-    MemoryIdentity, MemoryInspectionRequest, MemoryLearningAttachmentIdentity,
-    MemoryLearningEngine, MemoryPrivacyPolicy, MemoryProjectionRequest, MemoryRecallRequest,
-    MemoryRuntime, MemoryScope, MemorySpaceExportRequest, MemorySpacePrivateMaterialPolicy,
-    MemoryStoreHandle, NoopMemoryAuditSink, PressureLevel, ProfileId, Result, RuntimeBudgetLease,
-    RuntimeBudgetReport, RuntimeLifecycleModeInput, RuntimeMetricsQuery, RuntimeSkillDetailRequest,
+    HostEnvironmentProvider, MemoryArchiveScope, MemoryCapabilityPolicy, MemoryCloseRequest,
+    MemoryFacetRecallIndexReport, MemoryIdentity, MemoryInspectionRequest,
+    MemoryLearningAttachmentIdentity, MemoryLearningEngine, MemoryPrivacyPolicy,
+    MemoryProjectionRequest, MemoryRecallRequest, MemoryRuntime, MemoryScope,
+    MemorySpaceExportRequest, MemorySpacePrivateMaterialPolicy, MemoryStoreHandle,
+    NoopMemoryAuditSink, PressureLevel, ProfileId, Result, RuntimeBudgetLease, RuntimeBudgetReport,
+    RuntimeLifecycleModeInput, RuntimeMetricsQuery, RuntimeSkillDetailRequest,
     RuntimeSkillEditRequest, RuntimeSkillListRequest, RuntimeSkillOwnerLocator,
     RuntimeSkillOwningScope, RuntimeSkillRetireRequest, RuntimeSkillSetEnabledRequest,
     StoreBackendConfig, StoreOpenReport, UserLocalTimeProvider, WorkbenchApiMap, WorkbenchSurface,
@@ -98,6 +99,7 @@ pub struct EntryRuntimeFactory {
     base: EntryRuntimeBaseConfig,
     store: MemoryStoreHandle,
     user_local_time_provider: Option<Arc<dyn UserLocalTimeProvider>>,
+    host_environment_provider: Option<Arc<dyn HostEnvironmentProvider>>,
     learning_services: Mutex<Vec<EntryLearningServiceGroup>>,
 }
 
@@ -115,8 +117,19 @@ impl EntryRuntimeFactory {
             base,
             store,
             user_local_time_provider: None,
+            host_environment_provider: None,
             learning_services: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Attaches an optional host environment observer to every runtime mounted
+    /// by this factory.
+    pub fn with_host_environment_provider(
+        mut self,
+        provider: Arc<dyn HostEnvironmentProvider>,
+    ) -> Self {
+        self.host_environment_provider = Some(provider);
+        self
     }
 
     /// Supplies trusted user-local time for every runtime mounted by this
@@ -149,6 +162,7 @@ impl EntryRuntimeFactory {
             config,
             self.store.clone(),
             self.user_local_time_provider.clone(),
+            self.host_environment_provider.clone(),
             &self.learning_services,
         )
     }
@@ -370,6 +384,7 @@ fn governor_control_runtime(
         .scoped_runtime(scoped_runtime)
         .clock(Arc::clone(&runtime.config().clock))
         .user_local_time_provider(Arc::clone(&runtime.config().user_local_time_provider))
+        .host_environment_provider(Arc::clone(&runtime.config().host_environment_provider))
         .capability_policy(runtime.config().capability_policy.clone())
         .privacy_policy(runtime.config().privacy_policy.clone())
         .audit_sink(Arc::clone(&runtime.config().audit_sink))
@@ -434,6 +449,7 @@ impl EntryRuntime {
         config: EntryRuntimeConfig,
         store: MemoryStoreHandle,
         user_local_time_provider: Option<Arc<dyn UserLocalTimeProvider>>,
+        host_environment_provider: Option<Arc<dyn HostEnvironmentProvider>>,
         learning_services: &Mutex<Vec<EntryLearningServiceGroup>>,
     ) -> Result<Self> {
         let capability_policy = enabled_capability_policy(config.capability.clone());
@@ -456,6 +472,10 @@ impl EntryRuntime {
             .audit_sink(Arc::new(NoopMemoryAuditSink));
         let builder = match user_local_time_provider {
             Some(provider) => builder.user_local_time_provider(provider),
+            None => builder,
+        };
+        let builder = match host_environment_provider {
+            Some(provider) => builder.host_environment_provider(provider),
             None => builder,
         };
         let runtime = Arc::new(builder.build()?);

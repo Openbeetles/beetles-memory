@@ -236,6 +236,9 @@ impl MemoryRuntime {
             last_conversation_id: Mutex::new(Some(job.identity.conversation_id.clone())),
             governance_current_binding: Mutex::new(cur_binding),
             learning_wake_sinks: Mutex::new(wake_sinks),
+            last_idle_cycle_disposition: AtomicU8::new(
+                self.last_idle_cycle_disposition.load(Ordering::Relaxed),
+            ),
             perception: Default::default(),
         }))
     }

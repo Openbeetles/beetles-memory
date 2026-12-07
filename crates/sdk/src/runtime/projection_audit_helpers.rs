@@ -1114,6 +1114,10 @@ impl MemoryRuntime {
             self.config.user_local_time_provider.as_ref(),
             authority.operation_time,
         )?;
+        let host_environment = crate::host_environment::resolve(
+            self.config.host_environment_provider.as_ref(),
+            authority.operation_time,
+        )?;
         let checkpoint_key = self.active_transcript_key(
             self.config
                 .platform
@@ -1128,6 +1132,7 @@ impl MemoryRuntime {
             runtime_budget: &runtime_budget,
             operation_time: authority.operation_time,
             user_local_time: user_local_time.as_ref(),
+            host_environment: host_environment.as_ref(),
             subject_soul_selector: effective_soul_selector.as_ref(),
             subject_soul_read: subject_soul.as_ref(),
             brief_episodic_pulses: brief_spec.map(|(pulses, _, _)| pulses),

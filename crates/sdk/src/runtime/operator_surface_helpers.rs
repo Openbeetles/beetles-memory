@@ -627,6 +627,7 @@ pub struct MemoryRuntimeBuilder {
     pub(super) llm: Option<Arc<dyn LlmClient>>,
     pub(super) clock: Option<Arc<dyn MemoryClock>>,
     pub(super) user_local_time_provider: Option<Arc<dyn crate::UserLocalTimeProvider>>,
+    pub(super) host_environment_provider: Option<Arc<dyn crate::HostEnvironmentProvider>>,
     pub(super) capability_policy: MemoryCapabilityPolicy,
     pub(super) privacy_policy: MemoryPrivacyPolicy,
     pub(super) audit_sink: Option<Arc<dyn MemoryAuditSink>>,
@@ -651,6 +652,7 @@ impl Default for MemoryRuntimeBuilder {
             llm: None,
             clock: Some(Arc::new(SystemMemoryClock)),
             user_local_time_provider: None,
+            host_environment_provider: None,
             capability_policy: MemoryCapabilityPolicy::strict_profile(),
             privacy_policy: MemoryPrivacyPolicy::standard_private_boundary(),
             audit_sink: Some(Arc::new(NoopMemoryAuditSink)),
@@ -719,6 +721,16 @@ impl MemoryRuntimeBuilder {
         provider: Arc<dyn crate::UserLocalTimeProvider>,
     ) -> Self {
         self.user_local_time_provider = Some(provider);
+        self
+    }
+
+    /// Supplies optional non-resource host environment state for world-sense
+    /// and projection grounding.
+    pub fn host_environment_provider(
+        mut self,
+        provider: Arc<dyn crate::HostEnvironmentProvider>,
+    ) -> Self {
+        self.host_environment_provider = Some(provider);
         self
     }
 
@@ -1023,6 +1035,9 @@ impl MemoryRuntimeBuilder {
             user_local_time_provider: self
                 .user_local_time_provider
                 .unwrap_or_else(|| crate::local_time::default_provider(profile)),
+            host_environment_provider: self
+                .host_environment_provider
+                .unwrap_or_else(crate::host_environment::default_provider),
             capability_policy: self.capability_policy,
             privacy_policy: self.privacy_policy,
             audit_sink,
@@ -1041,6 +1056,7 @@ impl MemoryRuntimeBuilder {
             last_conversation_id: Mutex::new(None),
             governance_current_binding: Mutex::new(None),
             learning_wake_sinks: Mutex::new(Vec::new()),
+            last_idle_cycle_disposition: AtomicU8::new(0),
             perception: Default::default(),
         };
         if initialize_on_mount {

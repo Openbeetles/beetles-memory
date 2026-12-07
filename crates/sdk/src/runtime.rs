@@ -6,6 +6,7 @@ pub mod perception_memory;
 
 mod visual_long_term;
 
+mod autonomy_cadence;
 mod governance_yield_and_subject_discovery;
 mod working_continuity_and_batch;
 
@@ -680,6 +681,7 @@ pub struct MemoryRuntimeConfig {
     pub llm: Option<Arc<dyn LlmClient>>,
     pub clock: Arc<dyn MemoryClock>,
     pub user_local_time_provider: Arc<dyn crate::UserLocalTimeProvider>,
+    pub host_environment_provider: Arc<dyn crate::HostEnvironmentProvider>,
     pub capability_policy: MemoryCapabilityPolicy,
     pub privacy_policy: MemoryPrivacyPolicy,
     pub audit_sink: Arc<dyn MemoryAuditSink>,
@@ -699,6 +701,7 @@ pub struct MemoryRuntime {
     last_conversation_id: Mutex<Option<String>>,
     governance_current_binding: Mutex<Option<PostTurnGovernanceExecutionBindingV1>>,
     learning_wake_sinks: Mutex<Vec<Weak<dyn crate::MemoryLearningWakeSink>>>,
+    pub(crate) last_idle_cycle_disposition: AtomicU8,
     pub(crate) perception: Arc<Mutex<crate::perception::RuntimePerceptionState>>,
 }
 

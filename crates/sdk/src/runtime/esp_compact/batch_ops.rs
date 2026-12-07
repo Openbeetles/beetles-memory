@@ -3,7 +3,7 @@ use bm_core::memory::{
     subject_working_continuity_key, CanonicalTurnDelta, ConversationKey, EpisodicContinuityPulseV1,
     MemoryTurnDeliveryStatus, SubjectWorkingContinuityV1, TranscriptCommitReport,
     TranscriptLifecycleTransition, MAX_WORKING_CONTINUITY_PULSES_ESP,
-    SUBJECT_WORKING_CONTINUITY_NAMESPACE,
+    MAX_WORKING_CONTINUITY_SYSTEM_PULSES_ESP, SUBJECT_WORKING_CONTINUITY_NAMESPACE,
 };
 use bm_core::runtime::{
     RuntimeLifecycleEffect, RuntimeLifecycleOperation, RuntimeLifecycleTrigger,
@@ -76,7 +76,11 @@ impl MemoryRuntime {
                 )
             });
         for p in pulses {
-            swc.record_pulse(p, MAX_WORKING_CONTINUITY_PULSES_ESP);
+            swc.record_pulse(
+                p,
+                MAX_WORKING_CONTINUITY_PULSES_ESP,
+                MAX_WORKING_CONTINUITY_SYSTEM_PULSES_ESP,
+            );
         }
         Ok(Some(CompactEspStore::put_json_serialized(
             SUBJECT_WORKING_CONTINUITY_NAMESPACE,

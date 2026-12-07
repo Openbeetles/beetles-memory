@@ -4,7 +4,8 @@ use std::sync::atomic::AtomicBool;
 use bm_core::memory::{
     distill_episodic_pulse_from_turn, effective_continuity_relationship_id,
     subject_working_continuity_key, SubjectWorkingContinuityV1, TranscriptLifecycleState,
-    MAX_WORKING_CONTINUITY_PULSES_HOST, SUBJECT_WORKING_CONTINUITY_NAMESPACE,
+    MAX_WORKING_CONTINUITY_PULSES_HOST, MAX_WORKING_CONTINUITY_SYSTEM_PULSES_HOST,
+    SUBJECT_WORKING_CONTINUITY_NAMESPACE,
 };
 
 use crate::{
@@ -117,7 +118,11 @@ impl MemoryRuntime {
                 },
             ),
         };
-        swc.record_pulse(pulse, MAX_WORKING_CONTINUITY_PULSES_HOST);
+        swc.record_pulse(
+            pulse,
+            MAX_WORKING_CONTINUITY_PULSES_HOST,
+            MAX_WORKING_CONTINUITY_SYSTEM_PULSES_HOST,
+        );
         swc.validate_contract()?;
         let next_val = bm_core::compact_runtime::json::to_value(&swc)
             .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
@@ -144,16 +149,9 @@ impl MemoryRuntime {
         Ok(true)
     }
 
-    pub(super) fn load_filtered_working_continuity_prose(
+    pub(super) fn load_subject_working_continuity(
         &self,
-        include_same_conversation: bool,
-        runtime_private_allowed: bool,
-        max_pulses: usize,
-        max_chars: usize,
-    ) -> Result<Option<String>> {
-        if !runtime_private_allowed || max_pulses == 0 {
-            return Ok(None);
-        }
+    ) -> Result<Option<SubjectWorkingContinuityV1>> {
         let Some(store) = self.config.store_platform.as_ref() else {
             return Ok(None);
         };
@@ -169,9 +167,24 @@ impl MemoryRuntime {
         else {
             return Ok(None);
         };
-        let mut swc: SubjectWorkingContinuityV1 =
-            bm_core::compact_runtime::json::from_value(doc.value)
-                .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
+        let swc: SubjectWorkingContinuityV1 = bm_core::compact_runtime::json::from_value(doc.value)
+            .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
+        Ok(Some(swc))
+    }
+
+    pub(super) fn load_filtered_working_continuity_prose(
+        &self,
+        include_same_conversation: bool,
+        runtime_private_allowed: bool,
+        max_pulses: usize,
+        max_chars: usize,
+    ) -> Result<Option<String>> {
+        if !runtime_private_allowed || max_pulses == 0 {
+            return Ok(None);
+        }
+        let Some(mut swc) = self.load_subject_working_continuity()? else {
+            return Ok(None);
+        };
         let tx_store = self.config.platform.conversation_transcript_store();
         swc.pulses.retain(|p| {
             let Ok(ckey) = ConversationKey::new(
@@ -309,6 +322,10 @@ impl MemoryRuntime {
                     .clone(),
             ),
             learning_wake_sinks: Mutex::new(vec![Arc::downgrade(&sink)]),
+            last_idle_cycle_disposition: AtomicU8::new(
+                self.last_idle_cycle_disposition
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            ),
             perception,
         })
     }

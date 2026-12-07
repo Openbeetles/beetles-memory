@@ -145,9 +145,11 @@ pub(crate) use autonomy_strategy::{
     autonomy_idle_interval_secs, run_autonomy_strategy_refresh_with_state,
 };
 pub use autonomy_strategy::{
-    render_autonomy_strategy_block, run_autonomy_strategy_refresh, AutonomyGovernanceTendency,
-    AutonomyStrategy, AutonomyStrategyRefreshContext, AutonomyStrategyRefreshInput,
-    AutonomyStrategyRefreshOutcome, AUTONOMY_STRATEGY_SYSTEM_PROMPT,
+    compile_autonomy_cadence_readout, render_autonomy_strategy_block,
+    run_autonomy_strategy_refresh, AutonomyCadenceAvailability, AutonomyCadenceReadoutV1,
+    AutonomyGovernanceTendency, AutonomyIdleDisposition, AutonomyStrategy,
+    AutonomyStrategyRefreshContext, AutonomyStrategyRefreshInput, AutonomyStrategyRefreshOutcome,
+    AUTONOMY_CADENCE_READOUT_SCHEMA_VERSION, AUTONOMY_STRATEGY_SYSTEM_PROMPT,
     AUTONOMY_STRATEGY_TOTAL_CHAR_LIMIT,
 };
 pub use context_window::build_context_messages;
@@ -735,11 +737,11 @@ pub use self_model::{
 };
 pub use self_runtime::{
     enqueue_self_runtime_idle_tick, enqueue_self_runtime_operator_request,
-    enqueue_self_runtime_post_reply, plan_self_runtime, plan_self_runtime_with_pulse_state,
-    self_runtime_tick, SelfRuntimeContext, SelfRuntimeDecision, SelfRuntimeExecutionPlanV1,
-    SelfRuntimeInitialPlanningStateV1, SelfRuntimeJobPayload, SelfRuntimeOutcome,
-    SelfRuntimePlannedEffectV1, SelfRuntimeTrigger, SubjectSoulRelationshipRuntimeReadStore,
-    SELF_RUNTIME_CHANNEL, SELF_RUNTIME_SYSTEM_PROMPT,
+    enqueue_self_runtime_post_reply, idle_resource_pressure_blocks_run, plan_self_runtime,
+    plan_self_runtime_with_pulse_state, self_runtime_tick, SelfRuntimeContext, SelfRuntimeDecision,
+    SelfRuntimeExecutionPlanV1, SelfRuntimeInitialPlanningStateV1, SelfRuntimeJobPayload,
+    SelfRuntimeOutcome, SelfRuntimePlannedEffectV1, SelfRuntimeTrigger,
+    SubjectSoulRelationshipRuntimeReadStore, SELF_RUNTIME_CHANNEL, SELF_RUNTIME_SYSTEM_PROMPT,
 };
 pub use self_scope::{
     default_agent_subject_id, default_memory_space_id, primary_human_subject_id,
@@ -850,9 +852,11 @@ pub use subject_space::{
 };
 pub use subject_working_continuity::{
     distill_episodic_pulse_from_turn, effective_continuity_relationship_id,
-    subject_working_continuity_key, EpisodicContinuityPulseV1, SubjectWorkingContinuityV1,
-    MAX_WORKING_CONTINUITY_PULSES_ESP, MAX_WORKING_CONTINUITY_PULSES_HOST,
-    SUBJECT_WORKING_CONTINUITY_NAMESPACE, SUBJECT_WORKING_CONTINUITY_SCHEMA_VERSION,
+    subject_working_continuity_key, ContinuityPulseKind, EpisodicContinuityPulseV1,
+    SubjectWorkingContinuityV1, MAX_WORKING_CONTINUITY_PULSES_ESP,
+    MAX_WORKING_CONTINUITY_PULSES_HOST, MAX_WORKING_CONTINUITY_SYSTEM_PULSES_ESP,
+    MAX_WORKING_CONTINUITY_SYSTEM_PULSES_HOST, SUBJECT_WORKING_CONTINUITY_NAMESPACE,
+    SUBJECT_WORKING_CONTINUITY_SCHEMA_VERSION,
 };
 pub(crate) use temperament_continuity::{
     build_temperament_continuity_refresh_input, run_temperament_continuity_refresh_with_state,
@@ -949,9 +953,9 @@ pub use work_continuity::{
 pub(crate) use world_sense::run_world_sense_refresh_with_state;
 pub use world_sense::{
     build_world_snapshot, render_world_sense_block, render_world_snapshot_block,
-    run_world_sense_refresh, world_snapshot_fingerprint, WorldSense, WorldSenseRefreshContext,
-    WorldSenseRefreshInput, WorldSenseRefreshOutcome, WorldSnapshot, WorldSnapshotContext,
-    WORLD_SENSE_SYSTEM_PROMPT, WORLD_SENSE_TOTAL_CHAR_LIMIT,
+    run_world_sense_refresh, world_snapshot_fingerprint, HostEnvironmentSnapshot, WorldSense,
+    WorldSenseRefreshContext, WorldSenseRefreshInput, WorldSenseRefreshOutcome, WorldSnapshot,
+    WorldSnapshotContext, WORLD_SENSE_SYSTEM_PROMPT, WORLD_SENSE_TOTAL_CHAR_LIMIT,
 };
 pub(crate) use world_sense::{
     build_world_snapshot_from_commitments, load_world_snapshot_reminders, load_world_snapshot_tasks,

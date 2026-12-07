@@ -29,6 +29,17 @@ pub const WORLD_SENSE_TOTAL_CHAR_LIMIT: usize = WORLD_SENSE_FIELD_MAX_CHARS * 5;
 const WORLD_TASK_QUERY_LIMIT: usize = 50;
 const WORLD_REMINDER_PREVIEW_LIMIT: usize = 8;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostEnvironmentSnapshot {
+    pub network_online: Option<bool>,
+    pub host_user_idle_secs: Option<u64>,
+    pub host_active_tasks: Option<u32>,
+    pub inbound_depth: Option<u32>,
+    pub outbound_depth: Option<u32>,
+    pub audio_recording: Option<bool>,
+    pub audio_playing: Option<bool>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorldSnapshot {
     /// UTC instant used for duration/due comparisons, never rendered as local time.
@@ -40,18 +51,17 @@ pub struct WorldSnapshot {
     pub activity_rhythm: String,
     pub situational_pull: String,
     pub resource_tension: String,
-    pub pressure: PressureLevel,
-    pub memory_available_bytes: u32,
-    pub active_http_count: u32,
-    pub active_wss_count: u32,
-    pub active_agent_tasks: u32,
-    pub inbound_depth: u32,
-    pub outbound_depth: u32,
-    pub storage_used_kb: u32,
-    pub storage_total_kb: u32,
-    pub wifi_connected: bool,
-    pub audio_recording: bool,
-    pub audio_playing: bool,
+    pub pressure: Option<PressureLevel>,
+    pub memory_available_bytes: Option<u64>,
+    pub storage_used_bytes: Option<u64>,
+    pub storage_total_bytes: Option<u64>,
+    pub network_online: Option<bool>,
+    pub host_user_idle_secs: Option<u64>,
+    pub active_agent_tasks: Option<u32>,
+    pub inbound_depth: Option<u32>,
+    pub outbound_depth: Option<u32>,
+    pub audio_recording: Option<bool>,
+    pub audio_playing: Option<bool>,
     pub source_channel: String,
     pub open_tasks: usize,
     pub in_progress_tasks: usize,
@@ -59,8 +69,9 @@ pub struct WorldSnapshot {
     pub high_priority_tasks: usize,
     pub upcoming_reminders: usize,
     pub next_reminder_at: u64,
-    pub user_idle_secs: u64,
+    pub conversation_idle_secs: u64,
     pub autonomy_idle_secs: u64,
+    pub latest_system_event_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -100,6 +111,9 @@ pub struct WorldSnapshotContext<'a> {
     pub self_continuity: Option<&'a SelfContinuity>,
     /// Frozen, governed source views selected by the caller for this operation.
     pub perceptions: &'a [PerceptionView],
+    pub resource_snapshot: Option<&'a crate::resource::RuntimeResourceSnapshot>,
+    pub host_environment: Option<&'a HostEnvironmentSnapshot>,
+    pub latest_system_event_at: Option<u64>,
     pub remind_store: &'a dyn RemindAtStore,
     pub task_store: &'a dyn TaskStore,
 }
@@ -217,7 +231,29 @@ pub(crate) fn build_world_snapshot_from_commitments(
     for perception in ctx.perceptions {
         perception.validate_contract()?;
     }
-    let resource = crate::orchestrator::snapshot();
+    let live_resource = ctx.resource_snapshot.filter(|snap| {
+        snap.source != crate::resource::RuntimeResourceProbeSource::Unavailable && !snap.stale
+    });
+    let pressure = live_resource.map(|r| r.pressure);
+    let memory_available_bytes =
+        live_resource.and_then(|r| r.memory_available_bytes.or(r.internal_heap_free_bytes));
+    let storage_total_bytes = live_resource.and_then(|r| r.storage_total_bytes);
+    let storage_used_bytes =
+        live_resource.and_then(
+            |r| match (r.storage_total_bytes, r.storage_available_bytes) {
+                (Some(total), Some(avail)) => Some(total.saturating_sub(avail)),
+                _ => None,
+            },
+        );
+    let host_env = ctx.host_environment;
+    let network_online = host_env.and_then(|env| env.network_online);
+    let host_user_idle_secs = host_env.and_then(|env| env.host_user_idle_secs);
+    let active_agent_tasks = host_env.and_then(|env| env.host_active_tasks);
+    let inbound_depth = host_env.and_then(|env| env.inbound_depth);
+    let outbound_depth = host_env.and_then(|env| env.outbound_depth);
+    let audio_recording = host_env.and_then(|env| env.audio_recording);
+    let audio_playing = host_env.and_then(|env| env.audio_playing);
+
     let source_channel = normalize_channel(ctx.source_channel).to_string();
     let open_tasks = tasks
         .iter()
@@ -235,20 +271,23 @@ pub(crate) fn build_world_snapshot_from_commitments(
         .iter()
         .filter(|task| task.priority == TaskPriority::High)
         .count();
-    let user_idle_secs = ctx.self_continuity.map_or(0, |continuity| {
+    let conversation_idle_secs = ctx.self_continuity.map_or(0, |continuity| {
         ctx.now_secs.saturating_sub(continuity.last_user_turn_at)
     });
     let autonomy_idle_secs = ctx.self_continuity.map_or(0, |continuity| {
         ctx.now_secs.saturating_sub(continuity.last_autonomy_run_at)
     });
-    let interaction_mode =
-        describe_interaction_mode(source_channel.as_str(), user_idle_secs, autonomy_idle_secs)
-            .to_string();
-    let activity_rhythm = describe_activity_rhythm(
-        user_idle_secs,
+    let interaction_mode = describe_interaction_mode(
+        source_channel.as_str(),
+        conversation_idle_secs,
         autonomy_idle_secs,
-        resource.active_http_count,
-        resource.active_agent_tasks,
+    )
+    .to_string();
+    let activity_rhythm = describe_activity_rhythm(
+        conversation_idle_secs,
+        host_user_idle_secs,
+        autonomy_idle_secs,
+        active_agent_tasks,
         reminders.len(),
         due_tasks,
         in_progress_tasks,
@@ -256,7 +295,7 @@ pub(crate) fn build_world_snapshot_from_commitments(
     .to_string();
     let situational_pull = describe_situational_pull(
         source_channel.as_str(),
-        user_idle_secs,
+        conversation_idle_secs,
         due_tasks,
         high_priority_tasks,
         reminders.first().map(|item| item.at_unix_secs).unwrap_or(0),
@@ -264,12 +303,12 @@ pub(crate) fn build_world_snapshot_from_commitments(
     )
     .to_string();
     let resource_tension = describe_resource_tension(
-        resource.pressure,
-        resource.heap_free_internal,
-        resource.storage_used_kb,
-        resource.storage_total_kb,
-        resource.inbound_depth,
-        resource.outbound_depth,
+        pressure,
+        memory_available_bytes,
+        storage_used_bytes,
+        storage_total_bytes,
+        inbound_depth,
+        outbound_depth,
     )
     .to_string();
     Ok(WorldSnapshot {
@@ -280,18 +319,17 @@ pub(crate) fn build_world_snapshot_from_commitments(
         activity_rhythm,
         situational_pull,
         resource_tension,
-        pressure: resource.pressure,
-        memory_available_bytes: resource.heap_free_internal,
-        active_http_count: resource.active_http_count,
-        active_wss_count: resource.active_wss_count,
-        active_agent_tasks: resource.active_agent_tasks,
-        inbound_depth: resource.inbound_depth,
-        outbound_depth: resource.outbound_depth,
-        storage_used_kb: resource.storage_used_kb,
-        storage_total_kb: resource.storage_total_kb,
-        wifi_connected: crate::state::wifi_sta_connected(),
-        audio_recording: resource.audio_recording,
-        audio_playing: resource.audio_playing,
+        pressure,
+        memory_available_bytes,
+        storage_used_bytes,
+        storage_total_bytes,
+        network_online,
+        host_user_idle_secs,
+        active_agent_tasks,
+        inbound_depth,
+        outbound_depth,
+        audio_recording,
+        audio_playing,
         source_channel,
         open_tasks,
         in_progress_tasks,
@@ -299,8 +337,9 @@ pub(crate) fn build_world_snapshot_from_commitments(
         high_priority_tasks,
         upcoming_reminders: reminders.len(),
         next_reminder_at: reminders.first().map(|item| item.at_unix_secs).unwrap_or(0),
-        user_idle_secs,
+        conversation_idle_secs,
         autonomy_idle_secs,
+        latest_system_event_at: ctx.latest_system_event_at,
     })
 }
 
@@ -379,34 +418,52 @@ fn render_world_snapshot_context(
             }
         }
     }
-    let _ = writeln!(
-        out,
-        "Derived state: interaction_mode={}, activity_rhythm={}, situational_pull={}, resource_tension={}.",
-        snapshot.interaction_mode,
-        snapshot.activity_rhythm,
-        snapshot.situational_pull,
-        snapshot.resource_tension
-    );
-    let _ = writeln!(
-        out,
-        "Device/body: pressure={:?}, wifi_connected={}, mem_available_kb={}, active_http={}, active_wss={}, audio_recording={}, audio_playing={}.",
-        snapshot.pressure,
-        snapshot.wifi_connected,
-        snapshot.memory_available_bytes / 1024,
-        snapshot.active_http_count,
-        snapshot.active_wss_count,
-        snapshot.audio_recording,
-        snapshot.audio_playing
-    );
-    let _ = writeln!(
-        out,
-        "Runtime load: agent_tasks={}, inbound_depth={}, outbound_depth={}, storage={} / {} KB.",
-        snapshot.active_agent_tasks,
-        snapshot.inbound_depth,
-        snapshot.outbound_depth,
-        snapshot.storage_used_kb,
-        snapshot.storage_total_kb
-    );
+    let mut derived_parts = vec![
+        format!("interaction_mode={}", snapshot.interaction_mode),
+        format!("activity_rhythm={}", snapshot.activity_rhythm),
+        format!("situational_pull={}", snapshot.situational_pull),
+    ];
+    if !snapshot.resource_tension.is_empty() {
+        derived_parts.push(format!("resource_tension={}", snapshot.resource_tension));
+    }
+    let _ = writeln!(out, "Derived state: {}.", derived_parts.join(", "));
+
+    let mut device_parts = Vec::new();
+    if let Some(pressure) = snapshot.pressure {
+        device_parts.push(format!("pressure={pressure:?}"));
+    }
+    if let Some(online) = snapshot.network_online {
+        device_parts.push(format!("network_online={online}"));
+    }
+    if let Some(mem_bytes) = snapshot.memory_available_bytes {
+        device_parts.push(format!("mem_available_kb={}", mem_bytes / 1024));
+    }
+    if let Some(recording) = snapshot.audio_recording {
+        device_parts.push(format!("audio_recording={recording}"));
+    }
+    if let Some(playing) = snapshot.audio_playing {
+        device_parts.push(format!("audio_playing={playing}"));
+    }
+    if !device_parts.is_empty() {
+        let _ = writeln!(out, "Device/body: {}.", device_parts.join(", "));
+    }
+
+    let mut load_parts = Vec::new();
+    if let Some(tasks) = snapshot.active_agent_tasks {
+        load_parts.push(format!("agent_tasks={tasks}"));
+    }
+    if let Some(depth) = snapshot.inbound_depth {
+        load_parts.push(format!("inbound_depth={depth}"));
+    }
+    if let Some(depth) = snapshot.outbound_depth {
+        load_parts.push(format!("outbound_depth={depth}"));
+    }
+    if let (Some(used), Some(total)) = (snapshot.storage_used_bytes, snapshot.storage_total_bytes) {
+        load_parts.push(format!("storage={} / {} KB", used / 1024, total / 1024));
+    }
+    if !load_parts.is_empty() {
+        let _ = writeln!(out, "Runtime load: {}.", load_parts.join(", "));
+    }
     if !snapshot.source_channel.is_empty() {
         let _ = writeln!(
             out,
@@ -414,6 +471,24 @@ fn render_world_snapshot_context(
             snapshot.source_channel
         );
     }
+    let host_idle = snapshot
+        .host_user_idle_secs
+        .map(|secs| format!(", host_user_idle_secs={secs}"))
+        .unwrap_or_default();
+    let system_event_age = snapshot
+        .latest_system_event_at
+        .map(|ts| {
+            format!(
+                ", latest_system_event_age_secs={}",
+                snapshot.now_secs.saturating_sub(ts)
+            )
+        })
+        .unwrap_or_default();
+    let _ = writeln!(
+        out,
+        "Recent activity: conversation_idle_secs={}, autonomy_idle_secs={}{}{}.",
+        snapshot.conversation_idle_secs, snapshot.autonomy_idle_secs, host_idle, system_event_age
+    );
     let next_reminder = if snapshot.next_reminder_at != 0 {
         format!(
             ", next_reminder_in_secs={}",
@@ -431,11 +506,6 @@ fn render_world_snapshot_context(
         snapshot.high_priority_tasks,
         snapshot.upcoming_reminders,
         next_reminder
-    );
-    let _ = writeln!(
-        out,
-        "Recent activity: user_idle_secs={}, autonomy_idle_secs={}.",
-        snapshot.user_idle_secs, snapshot.autonomy_idle_secs
     );
     let capped = truncate_content_to_max(out.trim_end(), max_len).into_owned();
     (!capped.trim().is_empty()).then_some(capped)
@@ -517,16 +587,30 @@ pub fn world_snapshot_fingerprint(snapshot: &WorldSnapshot) -> u64 {
     snapshot.activity_rhythm.hash(&mut hasher);
     snapshot.situational_pull.hash(&mut hasher);
     snapshot.resource_tension.hash(&mut hasher);
-    format!("{:?}", snapshot.pressure).hash(&mut hasher);
-    snapshot.memory_available_bytes.hash(&mut hasher);
-    snapshot.active_http_count.hash(&mut hasher);
-    snapshot.active_wss_count.hash(&mut hasher);
-    snapshot.active_agent_tasks.hash(&mut hasher);
-    snapshot.inbound_depth.hash(&mut hasher);
-    snapshot.outbound_depth.hash(&mut hasher);
-    snapshot.storage_used_kb.hash(&mut hasher);
-    snapshot.storage_total_kb.hash(&mut hasher);
-    snapshot.wifi_connected.hash(&mut hasher);
+    snapshot
+        .pressure
+        .map(PressureLevel::as_str)
+        .hash(&mut hasher);
+    snapshot
+        .memory_available_bytes
+        .map(|bytes| {
+            if bytes < 64 * 1024 * 1024 {
+                (0u8, bytes / (64 * 1024))
+            } else {
+                (1u8, bytes / (64 * 1024 * 1024))
+            }
+        })
+        .hash(&mut hasher);
+    snapshot
+        .storage_used_bytes
+        .zip(snapshot.storage_total_bytes)
+        .filter(|(_, total)| *total > 0)
+        .map(|(used, total)| ((used.saturating_mul(100) / total) / 5).min(20))
+        .hash(&mut hasher);
+    snapshot.network_online.hash(&mut hasher);
+    snapshot.active_agent_tasks.map(|n| n > 0).hash(&mut hasher);
+    snapshot.inbound_depth.map(|n| n > 0).hash(&mut hasher);
+    snapshot.outbound_depth.map(|n| n > 0).hash(&mut hasher);
     snapshot.audio_recording.hash(&mut hasher);
     snapshot.audio_playing.hash(&mut hasher);
     snapshot.source_channel.hash(&mut hasher);
@@ -536,6 +620,7 @@ pub fn world_snapshot_fingerprint(snapshot: &WorldSnapshot) -> u64 {
     snapshot.high_priority_tasks.hash(&mut hasher);
     snapshot.upcoming_reminders.hash(&mut hasher);
     snapshot.next_reminder_at.hash(&mut hasher);
+    snapshot.latest_system_event_at.hash(&mut hasher);
     // Do not hash the raw idle counters here. They move every second, which turns every
     // idle tick into an artificial "world changed" signal and wakes background LLM work
     // even when the qualitative world state is unchanged. The derived fields above
@@ -802,21 +887,23 @@ fn describe_interaction_mode(
 }
 
 fn describe_activity_rhythm(
-    user_idle_secs: u64,
+    conversation_idle_secs: u64,
+    host_user_idle_secs: Option<u64>,
     autonomy_idle_secs: u64,
-    active_http_count: u32,
-    active_agent_tasks: u32,
+    active_agent_tasks: Option<u32>,
     upcoming_reminders: usize,
     due_tasks: usize,
     in_progress_tasks: usize,
 ) -> &'static str {
-    if active_http_count > 0 || active_agent_tasks > 0 {
+    if active_agent_tasks.is_some_and(|n| n > 0) {
         "active_processing"
     } else if due_tasks > 0 || in_progress_tasks > 0 {
         "task_pulled"
-    } else if upcoming_reminders > 0 && user_idle_secs <= 30 * 60 {
+    } else if upcoming_reminders > 0 && conversation_idle_secs <= 30 * 60 {
         "lightly_primed"
-    } else if user_idle_secs > 2 * 60 * 60 {
+    } else if host_user_idle_secs.is_some_and(|s| s > 2 * 60 * 60)
+        || conversation_idle_secs > 2 * 60 * 60
+    {
         "long_idle"
     } else if autonomy_idle_secs > 2 * 60 * 60 {
         "autonomy_dormant"
@@ -827,7 +914,7 @@ fn describe_activity_rhythm(
 
 fn describe_situational_pull(
     source_channel: &str,
-    user_idle_secs: u64,
+    conversation_idle_secs: u64,
     due_tasks: usize,
     high_priority_tasks: usize,
     next_reminder_at: u64,
@@ -839,9 +926,9 @@ fn describe_situational_pull(
         "time_sensitive"
     } else if high_priority_tasks > 0 {
         "task_followthrough"
-    } else if !source_channel.is_empty() && user_idle_secs <= 5 * 60 {
+    } else if !source_channel.is_empty() && conversation_idle_secs <= 5 * 60 {
         "reply_ready"
-    } else if source_channel.is_empty() || user_idle_secs > 60 * 60 {
+    } else if source_channel.is_empty() || conversation_idle_secs > 60 * 60 {
         "self_maintenance_window"
     } else {
         "light_watch"
@@ -849,28 +936,36 @@ fn describe_situational_pull(
 }
 
 fn describe_resource_tension(
-    pressure: PressureLevel,
-    memory_available_bytes: u32,
-    storage_used_kb: u32,
-    storage_total_kb: u32,
-    inbound_depth: u32,
-    outbound_depth: u32,
+    pressure: Option<PressureLevel>,
+    memory_available_bytes: Option<u64>,
+    storage_used_bytes: Option<u64>,
+    storage_total_bytes: Option<u64>,
+    inbound_depth: Option<u32>,
+    outbound_depth: Option<u32>,
 ) -> &'static str {
-    let storage_ratio = storage_used_kb
-        .saturating_mul(100)
-        .checked_div(storage_total_kb)
-        .unwrap_or(0);
-    if pressure != PressureLevel::Normal
-        || memory_available_bytes < 128 * 1024
-        || storage_ratio >= 90
-        || inbound_depth >= 3
-        || outbound_depth >= 3
+    let storage_ratio = match (storage_used_bytes, storage_total_bytes) {
+        (Some(used), Some(total)) if total > 0 => Some(used.saturating_mul(100) / total),
+        _ => None,
+    };
+    if pressure.is_none()
+        && memory_available_bytes.is_none()
+        && storage_ratio.is_none()
+        && inbound_depth.is_none()
+        && outbound_depth.is_none()
+    {
+        return "";
+    }
+    if pressure.is_some_and(|p| p != PressureLevel::Normal)
+        || memory_available_bytes.is_some_and(|m| m < 128 * 1024)
+        || storage_ratio.is_some_and(|r| r >= 90)
+        || inbound_depth.is_some_and(|d| d >= 3)
+        || outbound_depth.is_some_and(|d| d >= 3)
     {
         "tight"
-    } else if memory_available_bytes < 512 * 1024
-        || storage_ratio >= 75
-        || inbound_depth > 0
-        || outbound_depth > 0
+    } else if memory_available_bytes.is_some_and(|m| m < 512 * 1024)
+        || storage_ratio.is_some_and(|r| r >= 75)
+        || inbound_depth.is_some_and(|d| d > 0)
+        || outbound_depth.is_some_and(|d| d > 0)
     {
         "guarded"
     } else {
@@ -964,18 +1059,17 @@ mod tests {
             activity_rhythm: "steady".to_string(),
             situational_pull: "reply_ready".to_string(),
             resource_tension: "light".to_string(),
-            pressure: PressureLevel::Normal,
-            memory_available_bytes: 512 * 1024,
-            active_http_count: 1,
-            active_wss_count: 1,
-            active_agent_tasks: 0,
-            inbound_depth: 0,
-            outbound_depth: 0,
-            storage_used_kb: 8,
-            storage_total_kb: 64,
-            wifi_connected: true,
-            audio_recording: false,
-            audio_playing: false,
+            pressure: Some(PressureLevel::Normal),
+            memory_available_bytes: Some(512 * 1024),
+            storage_used_bytes: Some(8 * 1024),
+            storage_total_bytes: Some(64 * 1024),
+            network_online: Some(true),
+            host_user_idle_secs: None,
+            active_agent_tasks: Some(0),
+            inbound_depth: Some(0),
+            outbound_depth: Some(0),
+            audio_recording: Some(false),
+            audio_playing: Some(false),
             source_channel: "qq".to_string(),
             open_tasks: 1,
             in_progress_tasks: 0,
@@ -983,8 +1077,9 @@ mod tests {
             high_priority_tasks: 0,
             upcoming_reminders: 0,
             next_reminder_at: 0,
-            user_idle_secs: 0,
+            conversation_idle_secs: 0,
             autonomy_idle_secs: 0,
+            latest_system_event_at: None,
         };
         let raw = json!({
             "current_scene": { "place": "desk", "status": ["quiet", "focused"] },
@@ -1016,18 +1111,17 @@ mod tests {
                 activity_rhythm: "steady".to_string(),
                 situational_pull: "reply_ready".to_string(),
                 resource_tension: "light".to_string(),
-                pressure: PressureLevel::Normal,
-                memory_available_bytes: 512 * 1024,
-                active_http_count: 1,
-                active_wss_count: 1,
-                active_agent_tasks: 0,
-                inbound_depth: 0,
-                outbound_depth: 0,
-                storage_used_kb: 8,
-                storage_total_kb: 64,
-                wifi_connected: true,
-                audio_recording: false,
-                audio_playing: false,
+                pressure: Some(PressureLevel::Normal),
+                memory_available_bytes: Some(512 * 1024),
+                storage_used_bytes: Some(8 * 1024),
+                storage_total_bytes: Some(64 * 1024),
+                network_online: Some(true),
+                host_user_idle_secs: None,
+                active_agent_tasks: Some(0),
+                inbound_depth: Some(0),
+                outbound_depth: Some(0),
+                audio_recording: Some(false),
+                audio_playing: Some(false),
                 source_channel: "chat_channel".to_string(),
                 open_tasks: 2,
                 in_progress_tasks: 1,
@@ -1035,8 +1129,9 @@ mod tests {
                 high_priority_tasks: 1,
                 upcoming_reminders: 2,
                 next_reminder_at: 123,
-                user_idle_secs: 45,
+                conversation_idle_secs: 45,
                 autonomy_idle_secs: 90,
+                latest_system_event_at: None,
             },
             1024,
         )
@@ -1075,18 +1170,17 @@ mod tests {
             activity_rhythm: "steady".to_string(),
             situational_pull: "light_watch".to_string(),
             resource_tension: "light".to_string(),
-            pressure: PressureLevel::Normal,
-            memory_available_bytes: 512 * 1024,
-            active_http_count: 0,
-            active_wss_count: 1,
-            active_agent_tasks: 0,
-            inbound_depth: 0,
-            outbound_depth: 0,
-            storage_used_kb: 8,
-            storage_total_kb: 64,
-            wifi_connected: true,
-            audio_recording: false,
-            audio_playing: false,
+            pressure: Some(PressureLevel::Normal),
+            memory_available_bytes: Some(512 * 1024),
+            storage_used_bytes: Some(8 * 1024),
+            storage_total_bytes: Some(64 * 1024),
+            network_online: Some(true),
+            host_user_idle_secs: None,
+            active_agent_tasks: Some(0),
+            inbound_depth: Some(0),
+            outbound_depth: Some(0),
+            audio_recording: Some(false),
+            audio_playing: Some(false),
             source_channel: "chat_channel".to_string(),
             open_tasks: 0,
             in_progress_tasks: 0,
@@ -1094,8 +1188,9 @@ mod tests {
             high_priority_tasks: 0,
             upcoming_reminders: 0,
             next_reminder_at: 0,
-            user_idle_secs: 600,
+            conversation_idle_secs: 600,
             autonomy_idle_secs: 120,
+            latest_system_event_at: None,
         }
     }
 
@@ -1103,8 +1198,9 @@ mod tests {
     fn world_snapshot_fingerprint_ignores_raw_idle_counter_drift() {
         let first = sample_snapshot();
         let mut second = first.clone();
-        second.user_idle_secs = 660;
+        second.conversation_idle_secs = 660;
         second.autonomy_idle_secs = 180;
+        second.host_user_idle_secs = Some(1800);
 
         assert_eq!(
             world_snapshot_fingerprint(&first),
@@ -1116,6 +1212,175 @@ mod tests {
             world_snapshot_fingerprint(&first),
             world_snapshot_fingerprint(&second)
         );
+    }
+
+    #[derive(Default)]
+    struct EmptyRemindAtStore;
+    impl RemindAtStore for EmptyRemindAtStore {
+        fn get(&self, _channel: &str, _chat_id: &str, _id: &str) -> Result<Option<ReminderItem>> {
+            Ok(None)
+        }
+        fn upsert(&self, _reminder: &ReminderItem) -> Result<()> {
+            Ok(())
+        }
+        fn delete(&self, _channel: &str, _chat_id: &str, _id: &str) -> Result<bool> {
+            Ok(false)
+        }
+        fn list_due(&self, _now_unix_secs: u64, _limit: usize) -> Result<Vec<ReminderItem>> {
+            Ok(Vec::new())
+        }
+        fn delete_due(&self, _reminder: &ReminderItem) -> Result<bool> {
+            Ok(false)
+        }
+        fn list_upcoming(
+            &self,
+            _channel: &str,
+            _chat_id: &str,
+            _now_unix_secs: u64,
+            _limit: usize,
+        ) -> Result<Vec<ReminderItem>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[derive(Default)]
+    struct EmptyTaskStore;
+    impl TaskStore for EmptyTaskStore {
+        fn list(
+            &self,
+            _channel: &str,
+            _chat_id: &str,
+            _query: TaskQuery,
+        ) -> Result<Vec<crate::task::TaskItem>> {
+            Ok(Vec::new())
+        }
+        fn get(
+            &self,
+            _channel: &str,
+            _chat_id: &str,
+            _id: &str,
+        ) -> Result<Option<crate::task::TaskItem>> {
+            Ok(None)
+        }
+        fn upsert(&self, _task: &crate::task::TaskItem) -> Result<()> {
+            Ok(())
+        }
+        fn delete(&self, _channel: &str, _chat_id: &str, _id: &str) -> Result<bool> {
+            Ok(false)
+        }
+        fn list_due_unnotified(
+            &self,
+            _now_unix_secs: u64,
+            _limit: usize,
+        ) -> Result<Vec<crate::task::TaskItem>> {
+            Ok(Vec::new())
+        }
+        fn mark_due_notified(
+            &self,
+            _task: &crate::task::TaskItem,
+            _notified_at_unix_secs: u64,
+        ) -> Result<bool> {
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn world_snapshot_omits_unavailable_telemetry_and_buckets_memory() {
+        let ctx = WorldSnapshotContext {
+            chat_id: "c1",
+            source_channel: "desktop",
+            now_secs: 10_000,
+            user_local_time: None,
+            self_continuity: None,
+            perceptions: &[],
+            resource_snapshot: None,
+            host_environment: None,
+            latest_system_event_at: None,
+            remind_store: &EmptyRemindAtStore,
+            task_store: &EmptyTaskStore,
+        };
+        let empty = build_world_snapshot_from_commitments(ctx, &[], &[]).unwrap();
+        assert!(empty.resource_tension.is_empty());
+        assert_eq!(empty.pressure, None);
+        assert_eq!(empty.network_online, None);
+        let rendered = render_world_snapshot_block(&empty, 2048).unwrap();
+        assert!(!rendered.contains("Device/body:"));
+        assert!(!rendered.contains("Runtime load:"));
+        assert!(!rendered.contains("wifi_connected"));
+        assert!(!rendered.contains("mem_available_kb"));
+        assert!(!rendered.contains("resource_tension"));
+        assert!(render_world_snapshot_context_without_clock(&empty, 1024)
+            .is_none_or(|fg| !fg.contains("operating resources")));
+
+        let mut mem_a = sample_snapshot();
+        mem_a.memory_available_bytes = Some(128 * 1024 * 1024 + 1024);
+        let mut mem_b = mem_a.clone();
+        mem_b.memory_available_bytes = Some(128 * 1024 * 1024 + 512 * 1024);
+        assert_eq!(
+            world_snapshot_fingerprint(&mem_a),
+            world_snapshot_fingerprint(&mem_b)
+        );
+        mem_b.memory_available_bytes = Some(256 * 1024 * 1024);
+        assert_ne!(
+            world_snapshot_fingerprint(&mem_a),
+            world_snapshot_fingerprint(&mem_b)
+        );
+        let mut net = mem_a.clone();
+        net.network_online = Some(false);
+        assert_ne!(
+            world_snapshot_fingerprint(&mem_a),
+            world_snapshot_fingerprint(&net)
+        );
+
+        let mut host_a = build_world_snapshot_from_commitments(
+            WorldSnapshotContext {
+                host_environment: Some(&HostEnvironmentSnapshot {
+                    host_user_idle_secs: Some(600),
+                    ..HostEnvironmentSnapshot::default()
+                }),
+                ..ctx
+            },
+            &[],
+            &[],
+        )
+        .unwrap();
+        let host_b = build_world_snapshot_from_commitments(
+            WorldSnapshotContext {
+                host_environment: Some(&HostEnvironmentSnapshot {
+                    host_user_idle_secs: Some(650),
+                    ..HostEnvironmentSnapshot::default()
+                }),
+                ..ctx
+            },
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            world_snapshot_fingerprint(&host_a),
+            world_snapshot_fingerprint(&host_b)
+        );
+        let host_long = build_world_snapshot_from_commitments(
+            WorldSnapshotContext {
+                host_environment: Some(&HostEnvironmentSnapshot {
+                    host_user_idle_secs: Some(3 * 60 * 60),
+                    ..HostEnvironmentSnapshot::default()
+                }),
+                ..ctx
+            },
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(host_long.activity_rhythm, "long_idle");
+        assert_ne!(
+            world_snapshot_fingerprint(&host_a),
+            world_snapshot_fingerprint(&host_long)
+        );
+        host_a.host_user_idle_secs = Some(600);
+        assert!(render_world_snapshot_block(&host_a, 2048)
+            .unwrap()
+            .contains("host_user_idle_secs=600"));
     }
     #[test]
     fn local_clock_rendering_and_fingerprint_preserve_zone_and_calendar_identity() {

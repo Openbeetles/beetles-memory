@@ -1,0 +1,431 @@
+use std::sync::atomic::Ordering;
+
+use bm_core::llm::{LlmClient as CoreLlmClient, LlmHttpClient};
+use bm_core::memory::{
+    build_world_snapshot, compile_autonomy_cadence_readout, idle_resource_pressure_blocks_run,
+    plan_self_runtime, world_snapshot_fingerprint, AutonomyCadenceReadoutV1,
+    AutonomyIdleDisposition, AutonomyStrategy, AutonomyStrategyStore, PerceptionView,
+    SelfAuthoredCoreRefreshPlanV1, SelfContinuity, SelfContinuityStore, SelfRuntimeContext,
+    SelfRuntimeInitialPlanningStateV1, SelfRuntimeJobPayload, SelfRuntimePlannedEffectV1,
+    SelfRuntimeTrigger, SubjectSoulLifecycleStateV1, SubjectSoulReadOutcomeV1,
+    SubjectSoulReadRequestV1, SubjectSoulReadSelectorV1, SubjectSoulReadViewV1,
+    WorldSnapshotContext,
+};
+use bm_core::{Error, Result};
+
+use super::planning_soul_stores::{
+    self_runtime_relationship_scope_id, SubjectSoulAutonomousStoreMutationInput,
+    VerifiedSubjectSoulProjectionStores, VerifiedSubjectSoulRelationshipRuntimeStore,
+};
+use super::MemoryRuntime;
+use crate::{
+    MemoryIdleSelfRuntimeReport, MemoryIdleSelfRuntimeRequest, PressureLevel,
+    SubjectSoulSdkOperation,
+};
+
+impl MemoryRuntime {
+    fn record_idle_disposition(
+        &self,
+        disposition: AutonomyIdleDisposition,
+    ) -> AutonomyIdleDisposition {
+        self.last_idle_cycle_disposition
+            .store(disposition.to_u8(), Ordering::Relaxed);
+        disposition
+    }
+
+    fn idle_report(
+        &self,
+        disposition: AutonomyIdleDisposition,
+        next_eligible_idle_at: Option<u64>,
+        reason: impl Into<String>,
+    ) -> MemoryIdleSelfRuntimeReport {
+        self.record_idle_disposition(disposition);
+        MemoryIdleSelfRuntimeReport {
+            disposition,
+            next_eligible_idle_at,
+            soul_mutated: false,
+            non_soul_mutated: false,
+            world_sense_updated: false,
+            reason: reason.into(),
+        }
+    }
+
+    /// Returns a sanitized, operator-safe readout of autonomous idle cadence.
+    /// Never exposes private `AutonomyStrategy` prose.
+    pub fn read_autonomy_cadence(&self) -> Result<AutonomyCadenceReadoutV1> {
+        if !self.config.privacy_policy.operator_inspection_allowed {
+            return Ok(AutonomyCadenceReadoutV1::inspection_denied());
+        }
+        if !(self.capabilities.maintenance.profile_allowed
+            && self.capabilities.maintenance.compiled
+            && self.capabilities.maintenance.config_enabled)
+        {
+            return Ok(AutonomyCadenceReadoutV1::profile_disabled());
+        }
+        let target_subject_id = self.config.scoped_runtime.mounted_subject_id.clone();
+        let owner = self
+            .subject_soul_owner_for_mounted(SubjectSoulSdkOperation::Read)
+            .map_err(|error| Error::config("read_autonomy_cadence", error.to_string()))?;
+        let read = self
+            .read_verified_subject_soul(
+                SubjectSoulReadRequestV1 {
+                    target_subject_id: target_subject_id.clone(),
+                    selector: SubjectSoulReadSelectorV1::Current,
+                    view: SubjectSoulReadViewV1::RuntimePrivate,
+                },
+                SubjectSoulSdkOperation::Read,
+            )
+            .map_err(|error| Error::config("read_autonomy_cadence", error.to_string()))?;
+        let (strategy, continuity): (Option<AutonomyStrategy>, Option<SelfContinuity>) =
+            match &read.outcome {
+                SubjectSoulReadOutcomeV1::Verified { view }
+                    if view.state == SubjectSoulLifecycleStateV1::Active =>
+                {
+                    let verified_stores = VerifiedSubjectSoulProjectionStores::from_verified_read(
+                        &target_subject_id,
+                        &owner,
+                        &read,
+                        true,
+                        view.runtime_private_core.clone(),
+                    )?;
+                    (
+                        AutonomyStrategyStore::get(&verified_stores, &target_subject_id)?,
+                        SelfContinuityStore::get(&verified_stores, &target_subject_id)?,
+                    )
+                }
+                _ => (None, None),
+            };
+        let disposition = AutonomyIdleDisposition::from_u8(
+            self.last_idle_cycle_disposition.load(Ordering::Relaxed),
+        );
+        Ok(compile_autonomy_cadence_readout(
+            strategy.as_ref(),
+            continuity.as_ref(),
+            disposition,
+        ))
+    }
+
+    /// Runs a single synchronous, budget-gated autonomous `IdleTick` cycle.
+    /// Zero LLM calls are made when strategy is disabled, cooling down, under
+    /// resource pressure, or when no new situational material exists.
+    pub fn run_idle_self_runtime_tick(
+        &self,
+        http: &mut dyn LlmHttpClient,
+        llm: &(dyn CoreLlmClient + Send + Sync),
+        request: MemoryIdleSelfRuntimeRequest,
+    ) -> Result<MemoryIdleSelfRuntimeReport> {
+        let _lease = self.ensure_active_runtime_budget_lease()?;
+        if !(self.capabilities.maintenance.profile_allowed
+            && self.capabilities.maintenance.compiled
+            && self.capabilities.maintenance.config_enabled)
+        {
+            return Ok(self.idle_report(
+                AutonomyIdleDisposition::SkippedDisabled,
+                None,
+                "maintenance_capability_disabled",
+            ));
+        }
+        let now_secs = self.config.clock.now_secs();
+        let resource_snapshot = self.runtime_resource_snapshot();
+        let host_environment = crate::host_environment::resolve(
+            self.config.host_environment_provider.as_ref(),
+            now_secs,
+        )?;
+        if request.pressure == PressureLevel::Critical
+            || idle_resource_pressure_blocks_run(
+                Some(&resource_snapshot),
+                host_environment.as_ref(),
+            )
+        {
+            return Ok(self.idle_report(
+                AutonomyIdleDisposition::YieldedPressure,
+                Some(now_secs.saturating_add(60)),
+                "resource_pressure_or_host_busy",
+            ));
+        }
+
+        let subject_soul_base =
+            self.read_subject_soul_autonomous_planning_base("idle_self_runtime.subject_soul")?;
+        let is_active = matches!(
+            &subject_soul_base.verified.outcome,
+            SubjectSoulReadOutcomeV1::Verified { view }
+                if view.state == SubjectSoulLifecycleStateV1::Active
+        );
+        if !is_active {
+            return Ok(self.idle_report(
+                AutonomyIdleDisposition::SkippedDisabled,
+                None,
+                "subject_soul_not_active",
+            ));
+        }
+        let mut verified_stores = VerifiedSubjectSoulProjectionStores::from_verified_read(
+            &subject_soul_base.owner.subject_id,
+            &subject_soul_base.owner,
+            &subject_soul_base.verified,
+            subject_soul_base.include_current_generation_layers,
+            subject_soul_base.selected_core.clone(),
+        )?;
+        let strategy =
+            AutonomyStrategyStore::get(&verified_stores, &subject_soul_base.owner.subject_id)?;
+        let continuity =
+            SelfContinuityStore::get(&verified_stores, &subject_soul_base.owner.subject_id)?;
+        let Some(strategy) = strategy.filter(|s| s.idle_enabled && s.idle_interval_secs > 0) else {
+            return Ok(self.idle_report(
+                AutonomyIdleDisposition::SkippedDisabled,
+                None,
+                "autonomy_idle_disabled",
+            ));
+        };
+        let last_run = continuity
+            .as_ref()
+            .map(|c| c.last_autonomy_run_at)
+            .unwrap_or(0);
+        if last_run > 0 && now_secs < last_run.saturating_add(strategy.idle_interval_secs) {
+            return Ok(self.idle_report(
+                AutonomyIdleDisposition::SkippedCooldown,
+                Some(last_run.saturating_add(strategy.idle_interval_secs)),
+                "autonomy_idle_cooldown",
+            ));
+        }
+
+        let platform = self.config.platform.as_ref();
+        let relationship_scope_id = self_runtime_relationship_scope_id(
+            &self.config.scoped_runtime,
+            &self.config.scope.channel,
+            &self.config.scope.chat_id,
+        );
+        let existing_world_sense = platform.world_sense_store().get(&relationship_scope_id)?;
+        let swc = self.load_subject_working_continuity()?;
+        let latest_system_event_at = swc
+            .as_ref()
+            .and_then(|s| s.latest_system_event_watermark().map(|(ts, _)| ts));
+        let user_local_time =
+            crate::local_time::resolve(self.config.user_local_time_provider.as_ref(), now_secs)?;
+        let perception_views = if self.visual_sdk_profile_supported() {
+            self.current_visual_views()?
+                .into_iter()
+                .map(PerceptionView::Visual)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let snapshot = build_world_snapshot(WorldSnapshotContext {
+            chat_id: &self.config.scope.chat_id,
+            source_channel: &self.config.scope.channel,
+            now_secs,
+            user_local_time: user_local_time.as_ref(),
+            self_continuity: continuity.as_ref(),
+            perceptions: &perception_views,
+            resource_snapshot: Some(&resource_snapshot),
+            host_environment: host_environment.as_ref(),
+            latest_system_event_at,
+            remind_store: platform.remind_at_store().as_ref(),
+            task_store: platform.task_store().as_ref(),
+        })?;
+        let fp = world_snapshot_fingerprint(&snapshot);
+        let world_changed = existing_world_sense
+            .as_ref()
+            .is_some_and(|ws| ws.source_fingerprint != fp);
+        let new_activity = continuity
+            .as_ref()
+            .is_some_and(|c| c.last_user_turn_at > last_run)
+            || swc
+                .as_ref()
+                .is_some_and(|s| s.pulses.iter().any(|p| p.observed_at > last_run));
+        let daily_boundary = last_run > 0 && (last_run / 86_400) != (now_secs / 86_400);
+        let idle_settlement = continuity.as_ref().is_some_and(|c| {
+            c.last_user_turn_at > 0
+                && last_run <= c.last_user_turn_at
+                && now_secs.saturating_sub(c.last_user_turn_at) >= 30 * 60
+        });
+        if !(world_changed || new_activity || daily_boundary || idle_settlement) {
+            return Ok(self.idle_report(
+                AutonomyIdleDisposition::SkippedNoMaterial,
+                Some(now_secs.saturating_add(strategy.idle_interval_secs)),
+                "no_new_idle_material",
+            ));
+        }
+
+        let review_basis = subject_soul_base
+            .verified
+            .manifest
+            .as_ref()
+            .and_then(|manifest| manifest.source_review.pending_basis());
+        if review_basis.is_some() {
+            verified_stores.core = None;
+            verified_stores.ledger = None;
+            verified_stores
+                .documents
+                .retain(|(namespace, _), _| namespace == "soul_turn_persona_evidence");
+        }
+        let persona_context = verified_stores.persona.clone();
+        let proven_session = persona_context.session(&self.config.scope.chat_id);
+        let verified_relationship_store = VerifiedSubjectSoulRelationshipRuntimeStore {
+            mounted_subject_id: &subject_soul_base.owner.subject_id,
+            verified: Some(&subject_soul_base.verified),
+        };
+        let memory_store = platform.memory_store();
+        let execution_state_store = platform.execution_state_store();
+        let long_term_memory_store = self.config.long_term_memory_read_store.clone();
+        let continuity_capsule_store = platform.continuity_capsule_store();
+        let world_sense_store = platform.world_sense_store();
+        let remind_store = platform.remind_at_store();
+        let task_store = platform.task_store();
+        let task_run_store = platform.task_run_store();
+        let task_artifact_store = platform.task_artifact_store();
+        let task_learning_store = platform.task_learning_store();
+        let turn_ledger_store = platform.turn_ledger_store();
+        let skill_storage = platform.skill_storage();
+
+        let operation_id = format!(
+            "idle-self-runtime:{}:{}:{now_secs}",
+            self.config.scope.conversation_id_or_chat_id(),
+            subject_soul_base.revision.unwrap_or(0)
+        );
+        let payload = SelfRuntimeJobPayload {
+            trigger: SelfRuntimeTrigger::IdleTick,
+            source_channel: self.config.scope.channel.clone(),
+            user_content: String::new(),
+            reply_content: String::new(),
+            tool_calls: 0,
+            external_content_used: false,
+            now_secs,
+            user_local_time,
+        };
+        let plan = plan_self_runtime(
+            &operation_id,
+            SelfRuntimeInitialPlanningStateV1 {
+                owner_subject_id: subject_soul_base.owner.subject_id.clone(),
+                planned_effects: Vec::new(),
+            },
+            http,
+            llm,
+            SelfRuntimeContext {
+                perceptions: &perception_views,
+                resource_snapshot: Some(&resource_snapshot),
+                host_environment: host_environment.as_ref(),
+                latest_system_event_at,
+                mounted_subject_id: &subject_soul_base.owner.subject_id,
+                active_relationship_id: self
+                    .config
+                    .scoped_runtime
+                    .relationship_scope
+                    .as_ref()
+                    .map(|scope| scope.relationship_id.as_str()),
+                memory_system_kind: self.memory_profile().memory_system_kind(),
+                session_store: &proven_session,
+                memory_store: memory_store.as_ref(),
+                session_summary_store: &proven_session,
+                execution_state_store: execution_state_store.as_ref(),
+                long_term_memory_store: long_term_memory_store.as_ref(),
+                continuity_capsule_store: continuity_capsule_store.as_ref(),
+                self_model_store: &verified_stores,
+                self_authored_core_store: &verified_stores,
+                core_revision_ledger_store: &verified_stores,
+                relationship_constitutional_read_store: &verified_relationship_store,
+                private_doc_store: &verified_stores,
+                private_garden_store: &verified_stores,
+                inner_life_store: &verified_stores,
+                self_continuity_store: &verified_stores,
+                felt_significance_store: &verified_stores,
+                temperament_continuity_store: &verified_stores,
+                inner_conflict_store: &verified_stores,
+                relationship_portfolio_store: &verified_stores,
+                relationship_topology_store: &verified_stores,
+                world_sense_store: world_sense_store.as_ref(),
+                autonomy_strategy_store: &verified_stores,
+                outer_voice_store: &verified_stores,
+                mental_privacy_store: &verified_stores,
+                remind_store: remind_store.as_ref(),
+                task_store: task_store.as_ref(),
+                task_run_store: task_run_store.as_ref(),
+                task_artifact_store: task_artifact_store.as_ref(),
+                task_learning_store: task_learning_store.as_ref(),
+                turn_continuity_evidence_store: &persona_context,
+                turn_ledger_store: turn_ledger_store.as_ref(),
+                skill_storage: skill_storage.as_ref(),
+            },
+            &self.config.scope.chat_id,
+            &payload,
+        )?;
+        let compiled = self.compile_self_runtime_plan_effects(
+            &subject_soul_base,
+            verified_stores,
+            persona_context,
+            plan,
+            review_basis.as_ref(),
+            &self.config.scope.channel,
+            now_secs,
+            "idle_self_runtime",
+        )?;
+        let world_sense_updated = compiled.planned_effects.iter().any(|eff| {
+            matches!(
+                eff,
+                SelfRuntimePlannedEffectV1::SetWorldSense { .. }
+                    | SelfRuntimePlannedEffectV1::ClearWorldSense { .. }
+            )
+        });
+        let autonomous_additional =
+            self.plan_self_runtime_non_soul_effects(&compiled.planned_effects, now_secs)?;
+        let non_soul_mutated = !autonomous_additional.mutations.is_empty();
+        let soul_mutated = !compiled.layer_mutations.is_empty()
+            || !matches!(
+                compiled.refresh_plan,
+                SelfAuthoredCoreRefreshPlanV1::Skipped
+            );
+
+        if soul_mutated {
+            let soul_plan = self
+                .plan_subject_soul_autonomous_store_mutation(
+                    SubjectSoulAutonomousStoreMutationInput {
+                        base: &subject_soul_base,
+                        operation_id: &operation_id,
+                        layer_mutations: compiled.layer_mutations,
+                        refresh_plan: &compiled.refresh_plan,
+                        source_lineage: compiled.source_lineage,
+                        additional_plan: autonomous_additional,
+                        scope: self.memory_write_transaction_scope(),
+                        planned_at: now_secs,
+                    },
+                )
+                .map_err(|error| {
+                    Error::config("idle_self_runtime.subject_soul", error.to_string())
+                })?
+                .ok_or_else(|| {
+                    Error::config(
+                        "idle_self_runtime.subject_soul",
+                        "autonomous idle effects produced no typed owner plan",
+                    )
+                })?;
+            let store = self.config.store_platform.as_ref().ok_or_else(|| {
+                Error::config(
+                    "idle_self_runtime.subject_soul",
+                    "autonomous Soul governance requires StorePlatform",
+                )
+            })?;
+            let outcome = store
+                .commit_subject_soul_mutation_with_runtime_budget(soul_plan, &self.runtime_budget())
+                .map_err(|error| {
+                    Error::config(
+                        "idle_self_runtime.subject_soul",
+                        error.into_store_error().to_string(),
+                    )
+                })?;
+            if outcome.learning_work_enqueued() {
+                self.notify_learning_wake_sinks();
+            }
+        } else if non_soul_mutated {
+            self.commit_memory_mutation_batch("idle_self_runtime.non_soul", autonomous_additional)?;
+        }
+        let next_eligible = Some(now_secs.saturating_add(strategy.idle_interval_secs));
+        self.record_idle_disposition(AutonomyIdleDisposition::Executed);
+        Ok(MemoryIdleSelfRuntimeReport {
+            disposition: AutonomyIdleDisposition::Executed,
+            next_eligible_idle_at: next_eligible,
+            soul_mutated,
+            non_soul_mutated,
+            world_sense_updated,
+            reason: "idle_tick_executed".to_string(),
+        })
+    }
+}

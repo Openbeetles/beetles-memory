@@ -253,6 +253,9 @@ pub(super) fn load_self_runtime_state(
         user_local_time: payload.user_local_time.as_ref(),
         self_continuity: self_continuity.as_ref(),
         perceptions: ctx.perceptions,
+        resource_snapshot: ctx.resource_snapshot,
+        host_environment: ctx.host_environment,
+        latest_system_event_at: ctx.latest_system_event_at,
         remind_store: ctx.remind_store,
         task_store: ctx.task_store,
     };

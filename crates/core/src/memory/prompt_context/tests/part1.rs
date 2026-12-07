@@ -566,6 +566,9 @@ fn normalize_projection_groups_for_prompt_returns_owned_groups_without_materiali
 fn prompt_memory_records_unreadable_layers_as_health_issues() {
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -644,6 +647,9 @@ fn prompt_memory_records_unreadable_layers_as_health_issues() {
 fn prompt_memory_records_unreadable_world_snapshot_commitments_as_health_issues() {
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -705,6 +711,9 @@ fn prompt_memory_records_unreadable_world_snapshot_commitments_as_health_issues(
 fn prompt_memory_records_unreadable_turn_continuity_layers_as_health_issues() {
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -866,6 +875,9 @@ fn embedded_first_user_turn_skips_governed_recall_private_depth_and_background()
 
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -930,6 +942,9 @@ fn embedded_first_user_turn_skips_governed_recall_private_depth_and_background()
 fn stage_seed_marks_esp_compact_first_turn_graph() {
     let params = PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1005,6 +1020,9 @@ fn prompt_seed_queries_exact_relationship_owner_without_alias_or_fallback() {
     };
     let mut params = PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1105,6 +1123,9 @@ fn esp_compact_first_user_turn_prefers_stored_constitution_without_relation_rebu
 
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1188,6 +1209,9 @@ fn esp_compact_first_user_turn_skips_recent_persona_history_scan_when_constituti
 
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1256,6 +1280,9 @@ fn esp_compact_first_user_turn_skips_recent_persona_history_scan_without_constit
 
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1339,6 +1366,9 @@ fn linux_full_first_user_turn_keeps_relation_rebuild_reads_available() {
 
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1428,6 +1458,9 @@ fn linux_full_background_governance_loads_p3_subjective_projection_layers() {
 
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1529,6 +1562,9 @@ fn esp_compact_first_user_turn_skips_p3_foreground_store_reads() {
 
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",

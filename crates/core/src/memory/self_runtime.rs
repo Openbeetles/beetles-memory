@@ -41,7 +41,7 @@ use self::governance::{
 use self::llm::decide_self_runtime;
 pub use self::scheduler::{
     enqueue_self_runtime_idle_tick, enqueue_self_runtime_operator_request,
-    enqueue_self_runtime_post_reply, self_runtime_tick,
+    enqueue_self_runtime_post_reply, idle_resource_pressure_blocks_run, self_runtime_tick,
 };
 use self::scheduler::{
     idle_memory_hygiene_budget_allows_run, self_runtime_post_reply_no_trigger_reason,
@@ -218,6 +218,9 @@ pub struct SelfRuntimeContext<'a> {
     pub active_relationship_id: Option<&'a str>,
     /// Operation-frozen, SDK-governed current sense views.
     pub perceptions: &'a [PerceptionView],
+    pub resource_snapshot: Option<&'a crate::resource::RuntimeResourceSnapshot>,
+    pub host_environment: Option<&'a crate::memory::HostEnvironmentSnapshot>,
+    pub latest_system_event_at: Option<u64>,
     pub memory_system_kind: crate::memory::MemorySystemKind,
     pub session_store: &'a dyn SessionStore,
     pub memory_store: &'a dyn MemoryStore,

@@ -932,6 +932,7 @@ pub(super) struct ProjectionContextInput<'a> {
     pub(super) runtime_budget: &'a RuntimeBudgetReport,
     pub(super) operation_time: u64,
     pub(super) user_local_time: Option<&'a crate::UserLocalTimeContext>,
+    pub(super) host_environment: Option<&'a bm_core::memory::HostEnvironmentSnapshot>,
     pub(super) subject_soul_selector: Option<&'a SubjectSoulReadSelectorV1>,
     pub(super) subject_soul_read: Option<&'a SubjectSoulVerifiedStoreRead>,
     pub(super) brief_episodic_pulses: Option<usize>,

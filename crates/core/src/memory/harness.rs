@@ -442,6 +442,9 @@ impl HarnessStores {
     ) -> PromptMemoryContextParams<'a> {
         PromptMemoryContextParams {
             user_local_time: None,
+            resource_snapshot: None,
+            host_environment: None,
+            latest_system_event_at: None,
             mounted_subject_id: "agent:test",
             chat_id: CHAT_ID,
             current_channel: CHANNEL,

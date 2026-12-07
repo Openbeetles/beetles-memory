@@ -1,4 +1,14 @@
-use super::ResolvedGovernanceCredential;
+use super::{
+    MemoryLearningServiceBuilder, MemoryLearningWorkerLimits, ResolvedGovernanceCredential,
+};
+
+#[test]
+fn idle_autonomy_tick_is_opt_in_by_default_and_configurable() {
+    let defaults = MemoryLearningWorkerLimits::default();
+    assert!(!defaults.idle_autonomy_tick_enabled);
+    let _setter_signature: fn(MemoryLearningServiceBuilder, bool) -> MemoryLearningServiceBuilder =
+        MemoryLearningServiceBuilder::idle_autonomy_tick_enabled;
+}
 
 #[test]
 fn resolved_governance_credential_secret_validates_inputs_and_matches_bearer_alias() {

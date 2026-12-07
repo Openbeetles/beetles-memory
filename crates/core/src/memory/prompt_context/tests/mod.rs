@@ -1846,6 +1846,9 @@ fn continuity_router_context_for_regression() -> PromptMemoryContext {
 
     load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1972,6 +1975,9 @@ fn procedural_router_context_for_regression() -> PromptMemoryContext {
 
     load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -2082,6 +2088,9 @@ fn evidence_router_context_for_regression() -> PromptMemoryContext {
 
     load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -2192,6 +2201,9 @@ fn factual_router_context_for_regression() -> PromptMemoryContext {
 
     load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",

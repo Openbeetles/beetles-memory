@@ -150,11 +150,30 @@ fn run_attachment_cycle(
         },
         &mut port,
     );
-    let next_wake = match &outcome {
+    let mut next_wake = match &outcome {
         Ok(cycle) => cycle.next_wake,
         Err(_) => MemoryLearningWake::OnNotification,
     };
     let outcome = outcome.map(|cycle| cycle.outcome);
+    if inner.limits.idle_autonomy_tick_enabled
+        && matches!(
+            outcome.as_deref(),
+            Ok(MemoryLearningCycleOutcome::Idle { .. })
+        )
+    {
+        if let Some(idle_wake) = super::run_idle_autonomy_tick_if_due(inner, attachment) {
+            next_wake = match (next_wake, idle_wake) {
+                (MemoryLearningWake::Immediately, _) | (_, MemoryLearningWake::Immediately) => {
+                    MemoryLearningWake::Immediately
+                }
+                (MemoryLearningWake::After(a), MemoryLearningWake::After(b)) => {
+                    MemoryLearningWake::After(a.min(b))
+                }
+                (MemoryLearningWake::OnNotification, other)
+                | (other, MemoryLearningWake::OnNotification) => other,
+            };
+        }
+    }
     let mut service_report = inner.report.lock().expect("learning service report lock");
     service_report.cycles = service_report.cycles.saturating_add(1);
     let mut attachment_report = attachment

@@ -13,6 +13,7 @@ impl MemoryRuntime {
             runtime_budget,
             operation_time,
             user_local_time,
+            host_environment,
             subject_soul_selector,
             subject_soul_read,
             brief_episodic_pulses,
@@ -157,6 +158,9 @@ impl MemoryRuntime {
         let include_private_runtime_projection =
             self.config.privacy_policy.private_plane_projection_allowed
                 && lifecycle.admission.private_depth_allowed;
+        let latest_system_event_at = self
+            .load_subject_working_continuity()?
+            .and_then(|swc| swc.latest_system_event_watermark().map(|(ts, _)| ts));
         let context = load_prompt_memory_context(PromptMemoryContextParams {
             mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.as_str(),
             chat_id: &self.config.scope.chat_id,
@@ -174,6 +178,9 @@ impl MemoryRuntime {
                 .context_assembly_max_chars,
             now_secs: operation_time,
             user_local_time,
+            resource_snapshot: Some(&runtime_budget.resource_snapshot),
+            host_environment,
+            latest_system_event_at,
             participation_plan: self.prompt_participation_plan(),
             recent_messages_limit: request.recent_messages_limit.min(
                 runtime_budget
@@ -1195,6 +1202,14 @@ impl MemoryRuntime {
         let now_secs = self.config.clock.now_secs();
         let user_local_time =
             crate::local_time::resolve(self.config.user_local_time_provider.as_ref(), now_secs)?;
+        let resource_snapshot = self.runtime_resource_snapshot();
+        let host_environment = crate::host_environment::resolve(
+            self.config.host_environment_provider.as_ref(),
+            now_secs,
+        )?;
+        let latest_system_event_at = self
+            .load_subject_working_continuity()?
+            .and_then(|swc| swc.latest_system_event_watermark().map(|(ts, _)| ts));
         let payload = SelfRuntimeJobPayload {
             trigger: SelfRuntimeTrigger::PostReply,
             source_channel: request.turn.source.channel.clone(),
@@ -1228,6 +1243,9 @@ impl MemoryRuntime {
             governance_llm,
             SelfRuntimeContext {
                 perceptions: &perception_views,
+                resource_snapshot: Some(&resource_snapshot),
+                host_environment: host_environment.as_ref(),
+                latest_system_event_at,
                 mounted_subject_id: &base.owner.subject_id,
                 active_relationship_id: self
                     .config
@@ -1277,19 +1295,41 @@ impl MemoryRuntime {
                 "Core self-runtime plan identity differs from the durable governance job",
             ));
         }
+        self.compile_self_runtime_plan_effects(
+            base,
+            verified_stores,
+            persona_context,
+            plan,
+            review_basis.as_ref(),
+            &request.turn.source.channel,
+            now_secs,
+            "post_turn",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn compile_self_runtime_plan_effects(
+        &self,
+        base: &SubjectSoulAutonomousPlanningBase,
+        verified_stores: VerifiedSubjectSoulProjectionStores,
+        persona_context: persona_learning::VerifiedPersonaEvidenceView,
+        plan: bm_core::memory::SelfRuntimeExecutionPlanV1,
+        review_basis: Option<&bm_core::memory::SubjectSoulSourceReviewBasisV1>,
+        channel: &str,
+        now_secs: u64,
+        stage_prefix: &'static str,
+    ) -> Result<PostTurnSelfRuntimePlan> {
         let outcome = plan.outcome;
         let mut refresh_plan = outcome
             .self_authored_core_result
-            .map_err(|error| Error::config("post_turn.subject_soul", error.to_string()))?;
-        if let Some(review) = &review_basis {
+            .map_err(|error| Error::config(stage_prefix, error.to_string()))?;
+        if let Some(review) = review_basis {
             let snapshot = self
                 .subject_soul_snapshot_from_read(
                     &base.verified,
                     SubjectSoulSdkOperation::EvidenceUpdate,
                 )
-                .map_err(|error| {
-                    Error::config("post_turn.soul_source_review", error.to_string())
-                })?;
+                .map_err(|error| Error::config(stage_prefix, error.to_string()))?;
             let evidence = bm_core::memory::SubjectSoulRevisionEvidenceV1 {
                 source_lineage: persona_context.read_sources()?,
                 source_review: Some(review.clone()),
@@ -1302,7 +1342,7 @@ impl MemoryRuntime {
                 &refresh_plan,
                 now_secs,
             )
-            .map_err(|error| Error::config("post_turn.soul_source_review", error.to_string()))?;
+            .map_err(|error| Error::config(stage_prefix, error.to_string()))?;
         } else if base
             .verified
             .manifest
@@ -1314,14 +1354,14 @@ impl MemoryRuntime {
                     &base.verified,
                     SubjectSoulSdkOperation::EvidenceUpdate,
                 )
-                .map_err(|error| Error::config("post_turn.soul_safe_history", error.to_string()))?;
+                .map_err(|error| Error::config(stage_prefix, error.to_string()))?;
             refresh_plan = bm_core::memory::rebase_subject_soul_safe_history_plan_v1(
                 &base.owner,
                 &snapshot,
                 &refresh_plan,
                 now_secs,
             )
-            .map_err(|error| Error::config("post_turn.soul_safe_history", error.to_string()))?;
+            .map_err(|error| Error::config(stage_prefix, error.to_string()))?;
         }
         let planning_soul_stores = PlanningSubjectSoulGenerationStores::new(verified_stores);
         if let Some(evidence) = &base.persona_evidence {
@@ -1371,7 +1411,7 @@ impl MemoryRuntime {
         }
         let relationship_scope_id = self_runtime_relationship_scope_id(
             &self.config.scoped_runtime,
-            &request.turn.source.channel,
+            channel,
             &self.config.scope.chat_id,
         );
         let planned_effects = if review_basis.is_some()

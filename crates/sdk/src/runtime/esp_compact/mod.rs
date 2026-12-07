@@ -5,6 +5,7 @@
 //! directory mounting, lightweight `RuntimeSkill` (`CompactTypedDirect`), and HMAC-signed
 //! `selection_receipt`, while eliminating the 23-table desktop audit ledger and fat vtables.
 
+mod autonomy_cadence;
 mod batch_ops;
 mod compact_turn_doc;
 mod conversation_compaction;
@@ -76,6 +77,7 @@ pub struct MemoryRuntimeConfig {
     pub llm: Option<Arc<dyn LlmClient>>,
     pub clock: Arc<dyn MemoryClock>,
     pub user_local_time_provider: Arc<dyn crate::UserLocalTimeProvider>,
+    pub host_environment_provider: Arc<dyn crate::HostEnvironmentProvider>,
     pub capability_policy: MemoryCapabilityPolicy,
     pub privacy_policy: MemoryPrivacyPolicy,
     pub audit_sink: Arc<dyn MemoryAuditSink>,
@@ -92,6 +94,7 @@ pub struct MemoryRuntime {
     pub(crate) last_conversation_id: Mutex<Option<String>>,
     pub(crate) governance_current_binding: Mutex<Option<PostTurnGovernanceExecutionBindingV1>>,
     pub(crate) learning_wake_sinks: Mutex<Vec<Weak<dyn crate::MemoryLearningWakeSink>>>,
+    pub(crate) last_idle_cycle_disposition: std::sync::atomic::AtomicU8,
 }
 
 impl MemoryRuntime {
@@ -408,6 +411,7 @@ pub struct MemoryRuntimeBuilder {
     llm: Option<Arc<dyn LlmClient>>,
     clock: Option<Arc<dyn MemoryClock>>,
     user_local_time_provider: Option<Arc<dyn crate::UserLocalTimeProvider>>,
+    host_environment_provider: Option<Arc<dyn crate::HostEnvironmentProvider>>,
     capability_policy: MemoryCapabilityPolicy,
     privacy_policy: MemoryPrivacyPolicy,
     audit_sink: Option<Arc<dyn MemoryAuditSink>>,
@@ -431,6 +435,7 @@ impl Default for MemoryRuntimeBuilder {
             llm: None,
             clock: Some(Arc::new(SystemMemoryClock)),
             user_local_time_provider: None,
+            host_environment_provider: None,
             capability_policy: MemoryCapabilityPolicy::strict_profile(),
             privacy_policy: MemoryPrivacyPolicy::standard_private_boundary(),
             audit_sink: Some(Arc::new(NoopMemoryAuditSink)),
@@ -495,6 +500,14 @@ impl MemoryRuntimeBuilder {
         provider: Arc<dyn crate::UserLocalTimeProvider>,
     ) -> Self {
         self.user_local_time_provider = Some(provider);
+        self
+    }
+
+    pub fn host_environment_provider(
+        mut self,
+        provider: Arc<dyn crate::HostEnvironmentProvider>,
+    ) -> Self {
+        self.host_environment_provider = Some(provider);
         self
     }
 
@@ -744,6 +757,10 @@ impl MemoryRuntimeBuilder {
                 .user_local_time_provider
                 .take()
                 .unwrap_or_else(|| crate::local_time::default_provider(profile)),
+            host_environment_provider: this
+                .host_environment_provider
+                .take()
+                .unwrap_or_else(crate::host_environment::default_provider),
             capability_policy: this.capability_policy.clone(),
             privacy_policy: this.privacy_policy.clone(),
             audit_sink,
@@ -759,6 +776,7 @@ impl MemoryRuntimeBuilder {
             last_conversation_id: Mutex::new(None),
             governance_current_binding: Mutex::new(None),
             learning_wake_sinks: Mutex::new(Vec::new()),
+            last_idle_cycle_disposition: std::sync::atomic::AtomicU8::new(0),
         })
     }
 

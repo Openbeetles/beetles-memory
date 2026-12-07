@@ -1249,7 +1249,7 @@ pub(super) fn execute_self_runtime_with_context(
     });
     crate::platform::task_wdt::feed_current_task();
     if matches!(payload.trigger, SelfRuntimeTrigger::IdleTick) {
-        if idle_memory_hygiene_budget_allows_run() {
+        if idle_memory_hygiene_budget_allows_run(ctx.resource_snapshot, ctx.host_environment) {
             let _ = run_memory_hygiene_jobs(
                 MemoryHygieneContext {
                     session_store: ctx.session_store,
@@ -1423,6 +1423,9 @@ pub(super) fn plan_self_runtime_inner(
         mounted_subject_id: ctx.mounted_subject_id,
         active_relationship_id: ctx.active_relationship_id,
         perceptions: ctx.perceptions,
+        resource_snapshot: ctx.resource_snapshot,
+        host_environment: ctx.host_environment,
+        latest_system_event_at: ctx.latest_system_event_at,
         memory_system_kind: ctx.memory_system_kind,
         session_store: ctx.session_store,
         memory_store: &memory_store,

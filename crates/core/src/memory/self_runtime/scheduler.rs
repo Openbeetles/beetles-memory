@@ -753,14 +753,28 @@ pub(super) fn idle_self_runtime_due(
     uptime_secs >= idle_interval_secs
 }
 
-pub(super) fn idle_memory_hygiene_budget_allows_run() -> bool {
-    let snap = crate::orchestrator::snapshot();
-    let wss_budget_available =
-        !cfg!(any(target_arch = "xtensa", target_arch = "riscv32")) || snap.active_wss_count == 0;
-    wss_budget_available
-        && snap.active_agent_tasks == 0
-        && snap.inbound_depth == 0
-        && snap.outbound_depth == 0
+pub fn idle_resource_pressure_blocks_run(
+    resource_snapshot: Option<&crate::resource::RuntimeResourceSnapshot>,
+    host_environment: Option<&crate::memory::HostEnvironmentSnapshot>,
+) -> bool {
+    let pressure_critical = resource_snapshot.is_some_and(|snap| {
+        snap.source != crate::resource::RuntimeResourceProbeSource::Unavailable
+            && !snap.stale
+            && snap.pressure == PressureLevel::Critical
+    });
+    let host_busy = host_environment.is_some_and(|env| {
+        env.host_active_tasks.is_some_and(|n| n > 0)
+            || env.inbound_depth.is_some_and(|n| n > 0)
+            || env.outbound_depth.is_some_and(|n| n > 0)
+    });
+    pressure_critical || host_busy
+}
+
+pub(super) fn idle_memory_hygiene_budget_allows_run(
+    resource_snapshot: Option<&crate::resource::RuntimeResourceSnapshot>,
+    host_environment: Option<&crate::memory::HostEnvironmentSnapshot>,
+) -> bool {
+    !idle_resource_pressure_blocks_run(resource_snapshot, host_environment)
 }
 
 fn base_idle_self_runtime_block_reason(

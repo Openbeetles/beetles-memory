@@ -323,6 +323,9 @@ pub struct MemoryLearningWorkerLimits {
     /// Maximum time until durable queues are checked for work committed without a notification.
     pub reconciliation_interval_ms: u64,
     pub lease_duration_secs: u64,
+    /// Explicit opt-in for running `run_idle_self_runtime_tick` when post-turn
+    /// learning queues are idle. Disabled by default.
+    pub idle_autonomy_tick_enabled: bool,
 }
 
 impl Default for MemoryLearningWorkerLimits {
@@ -331,6 +334,7 @@ impl Default for MemoryLearningWorkerLimits {
             max_attachments: 32,
             reconciliation_interval_ms: 60_000,
             lease_duration_secs: 120,
+            idle_autonomy_tick_enabled: false,
         }
     }
 }
@@ -469,6 +473,11 @@ impl MemoryLearningServiceBuilder {
 
     pub fn worker_limits(mut self, limits: MemoryLearningWorkerLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    pub fn idle_autonomy_tick_enabled(mut self, enabled: bool) -> Self {
+        self.limits.idle_autonomy_tick_enabled = enabled;
         self
     }
 
@@ -1285,6 +1294,99 @@ fn ensure_learning_execution_active(
         });
     }
     Ok(())
+}
+
+#[cfg_attr(not(feature = "governance-model-client-std"), allow(dead_code))]
+fn run_idle_autonomy_tick_if_due(
+    inner: &ServiceInner,
+    attachment: &AttachedRuntime,
+) -> Option<MemoryLearningWake> {
+    let runtime = attachment.engine.runtime();
+    let cadence = runtime.read_autonomy_cadence().ok()?;
+    if cadence.availability != bm_sdk::AutonomyCadenceAvailability::Ready || !cadence.idle_enabled {
+        return None;
+    }
+    let now_secs = runtime.config().clock.now_secs();
+    if let Some(next_at) = cadence.next_eligible_idle_at {
+        if next_at > now_secs {
+            return Some(MemoryLearningWake::After(Duration::from_secs(
+                next_at - now_secs,
+            )));
+        }
+    }
+    #[cfg(not(feature = "governance-model-client-std"))]
+    {
+        let _ = (inner, attachment);
+        None
+    }
+    #[cfg(feature = "governance-model-client-std")]
+    {
+        if ensure_learning_execution_active(&inner.stop, &attachment.active).is_err() {
+            return None;
+        }
+        let binding = inner.binding_source.current_binding().ok().flatten()?;
+        if binding.validate().is_err() {
+            return None;
+        }
+        let credential = match binding.credential_reference.as_ref() {
+            Some(reference) => {
+                let safe_id = credential_reference_safe_id(reference);
+                let request = GovernanceCredentialRequest {
+                    binding_id: binding.source_config_id.clone(),
+                    binding_revision: binding.source_revision,
+                    credential_reference: reference.clone(),
+                    credential_reference_safe_id: safe_id.clone(),
+                    purpose: "idle_self_runtime_tick",
+                };
+                let resolved = inner.credential_resolver.resolve(&request).ok()?;
+                if resolved.reference_safe_id != safe_id {
+                    return None;
+                }
+                Some(resolved)
+            }
+            None => None,
+        };
+        let entry_binding = EntryGovernanceModelExecutionBinding {
+            binding_id: binding.source_config_id.clone(),
+            protocol: binding.protocol,
+            endpoint: binding.endpoint.clone(),
+            model: binding.model_id.clone(),
+            auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+            request_timeout_ms: binding.request_timeout_ms,
+            max_input_tokens: binding.max_input_tokens,
+            max_output_tokens: binding.max_output_tokens,
+            config_revision: binding.source_revision,
+        };
+        let mut http = crate::ReqwestGovernanceLlmHttpClient::for_endpoint(
+            &binding.endpoint,
+            binding.request_timeout_ms,
+            DEFAULT_RESPONSE_MAX_BYTES,
+        )
+        .ok()?;
+        let llm = ConfiguredGovernanceLlmClient::new(entry_binding);
+        let mut authorized_http = CredentialInjectingHttpClient {
+            inner: &mut http,
+            protocol: binding.install_request().protocol,
+            credential,
+            stop: Arc::clone(&inner.stop),
+            attachment_active: Arc::clone(&attachment.active),
+        };
+        let report = runtime
+            .run_idle_self_runtime_tick(
+                &mut authorized_http,
+                &llm,
+                bm_sdk::MemoryIdleSelfRuntimeRequest::default(),
+            )
+            .ok()?;
+        report.next_eligible_idle_at.map(|next_at| {
+            let finished_at = runtime.config().clock.now_secs();
+            if next_at <= finished_at {
+                MemoryLearningWake::Immediately
+            } else {
+                MemoryLearningWake::After(Duration::from_secs(next_at - finished_at))
+            }
+        })
+    }
 }
 
 #[cfg(test)]

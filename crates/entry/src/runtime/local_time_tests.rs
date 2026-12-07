@@ -158,3 +158,45 @@ fn manager_rejects_zero_capacity_with_an_injected_factory() {
     .unwrap();
     assert!(EntryRuntimeManager::from_factory(factory, Some(0)).is_err());
 }
+
+#[test]
+fn factory_and_governor_remount_preserve_host_environment_provider() {
+    use bm_sdk::{HostEnvironmentProvider, HostEnvironmentSnapshot};
+
+    struct SyntheticEnv;
+    impl HostEnvironmentProvider for SyntheticEnv {
+        fn current_environment(&self, _unix_secs: u64) -> Result<Option<HostEnvironmentSnapshot>> {
+            Ok(Some(HostEnvironmentSnapshot {
+                network_online: Some(true),
+                host_user_idle_secs: Some(120),
+                ..HostEnvironmentSnapshot::default()
+            }))
+        }
+    }
+
+    let provider: Arc<dyn HostEnvironmentProvider> = Arc::new(SyntheticEnv);
+    let scope_cfg = config("host-env");
+    let factory = EntryRuntimeFactory::open(scope_cfg.base_config())
+        .unwrap()
+        .with_host_environment_provider(Arc::clone(&provider));
+    let mounted = factory
+        .runtime_for_scope(scope_cfg.runtime_scope())
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &mounted.runtime().config().host_environment_provider,
+        &provider
+    ));
+    let governor = governor_control_runtime(mounted.runtime(), mounted.store.clone()).unwrap();
+    assert!(Arc::ptr_eq(
+        &governor.config().host_environment_provider,
+        &provider
+    ));
+    let env = governor
+        .config()
+        .host_environment_provider
+        .current_environment(1_700_000_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(env.network_online, Some(true));
+    assert_eq!(env.host_user_idle_secs, Some(120));
+}

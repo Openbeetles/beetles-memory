@@ -1720,6 +1720,22 @@ pub struct MemoryMaintenanceRequest {
     pub mode_input: RuntimeLifecycleModeInput,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct MemoryIdleSelfRuntimeRequest {
+    pub pressure: crate::PressureLevel,
+    pub mode_input: RuntimeLifecycleModeInput,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryIdleSelfRuntimeReport {
+    pub disposition: bm_core::memory::AutonomyIdleDisposition,
+    pub next_eligible_idle_at: Option<u64>,
+    pub soul_mutated: bool,
+    pub non_soul_mutated: bool,
+    pub world_sense_updated: bool,
+    pub reason: String,
+}
+
 pub struct MemoryMaintenanceReport {
     pub report: Option<PostReplyMemoryMaintenanceOutcome>,
     pub long_term_refresh_enqueued: bool,

@@ -229,6 +229,9 @@ fn loads_summary_and_uses_it_for_weak_query_recall() {
     .unwrap();
     let mut context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -583,6 +586,9 @@ fn skips_long_term_recall_when_system_budget_is_below_block_threshold() {
 
     let mut context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -777,6 +783,9 @@ fn fast_mode_skips_long_term_recall_but_keeps_recent_messages() {
 
     let mut context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -908,6 +917,9 @@ fn prompt_memory_uses_mounted_subject_private_garden_scope_and_renders_contract_
 
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: TEST_SUBJECT_ID,
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1022,6 +1034,9 @@ fn persistent_self_authored_core_overrides_fallback_render() {
     let continuity_capsule_store = StubContinuityCapsuleStore::default();
     let context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1108,6 +1123,9 @@ fn missing_self_authored_core_does_not_render_programmatic_fallback() {
 
     let mut context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1253,6 +1271,9 @@ fn continuity_router_moves_capsule_into_active_task_context() {
 
     let mut context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1414,6 +1435,9 @@ fn active_task_context_deduplicates_operator_turn_observation() {
 
     let mut context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1564,6 +1588,9 @@ fn procedural_router_prioritizes_runtime_skill_before_capsule_and_archive() {
 
     let mut context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
@@ -1683,6 +1710,9 @@ fn evidence_router_prioritizes_archive_before_capsule_and_canonical_memory() {
 
     let mut context = load_prompt_memory_context(PromptMemoryContextParams {
         user_local_time: None,
+        resource_snapshot: None,
+        host_environment: None,
+        latest_system_event_at: None,
         mounted_subject_id: "agent:test",
         chat_id: "chat-1",
         current_channel: "chat_channel",
