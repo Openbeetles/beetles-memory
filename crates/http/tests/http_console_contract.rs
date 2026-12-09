@@ -87,6 +87,7 @@ fn factual_http_write_body(candidate_id: &str, body: &str) -> String {
                 governed_target: Some(target),
                 reason: "typed factual HTTP transport contract".to_string(),
             }),
+            governed_evidence_refs: Vec::new(),
         }],
     })
     .expect("serialize factual HTTP write")
@@ -120,6 +121,7 @@ fn procedural_http_candidate_body(candidate_id: &str) -> String {
                 governed_target: Some(target),
                 reason: "negative HTTP authority contract".to_string(),
             }),
+            governed_evidence_refs: Vec::new(),
         }],
     })
     .expect("serialize procedural HTTP write")
@@ -255,6 +257,7 @@ fn seed_memory_runtime_activity(runtime: &EntryRuntime) {
                     governed_target: Some(target),
                     reason: "http_console_metrics_fixture".to_string(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("write");

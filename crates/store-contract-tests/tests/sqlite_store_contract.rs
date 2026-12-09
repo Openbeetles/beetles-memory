@@ -156,6 +156,7 @@ fn sqlite_store_persists_core_runtime_paths_across_reopen() {
                 evidence_count: Some(1),
                 observed_at: Some(100),
                 source_revision: Some(1),
+                governed_evidence_refs: Vec::new(),
             },
             100,
         );

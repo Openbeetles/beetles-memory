@@ -358,6 +358,7 @@ fn long_term_candidate() -> MemoryWriteCandidate {
             kind: LongTermMemoryKind::Profile,
             topic: "transaction_profile".to_string(),
         })),
+        governed_evidence_refs: Vec::new(),
     }
 }
 
@@ -380,6 +381,7 @@ fn secondary_long_term_candidate() -> MemoryWriteCandidate {
         evidence_refs: vec!["chat-a:turn-2".to_string()],
         canonical_entities: Vec::new(),
         semantic_judgment: Some(llm_accept(target)),
+        governed_evidence_refs: Vec::new(),
     }
 }
 
@@ -414,6 +416,7 @@ fn typed_entity_candidate(
             ],
         }],
         semantic_judgment: Some(llm_accept(target)),
+        governed_evidence_refs: Vec::new(),
     }
 }
 
@@ -451,6 +454,7 @@ fn extraction_draft() -> LongTermMemoryDraft {
         evidence_count: Some(1),
         observed_at: Some(1_800_000_000),
         source_revision: Some(1),
+        governed_evidence_refs: Vec::new(),
     }
 }
 
@@ -902,6 +906,7 @@ fn candidate_to_draft_to_entry_to_exact_entity_posting_to_typed_query_is_reachab
             ],
         }],
         semantic_judgment: Some(llm_accept(target)),
+        governed_evidence_refs: Vec::new(),
     };
 
     runtime

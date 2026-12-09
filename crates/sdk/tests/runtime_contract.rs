@@ -209,6 +209,7 @@ fn esp_embedded_sdk_persists_across_reboot_and_runs_host_driven_lightweight_main
                         evidence_count: Some(1),
                         observed_at: Some(1_800_000_100),
                         source_revision: Some(1),
+                        governed_evidence_refs: Vec::new(),
                     }],
                     deletes: Vec::new(),
                     skill_writes: Vec::new(),
@@ -698,6 +699,7 @@ fn embedded_sdk_anthropic_binding_recover_and_verified_archive_roundtrip() {
                     governed_target: Some(target),
                     reason: "llm_semantic_judgment".to_string(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .unwrap();
@@ -870,6 +872,7 @@ fn esp_persistent_store_handles_spiffs_compat_dir_pruning_and_reports_io_paths()
                     evidence_count: Some(1),
                     observed_at: Some(1_800_010_000),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),

@@ -49,6 +49,7 @@ fn draft(topic: &str, content: &str, evidence_ref: &str) -> LongTermMemoryDraft 
         evidence_count: Some(1),
         observed_at: Some(1_800_000_000),
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     }
 }
 
@@ -873,6 +874,13 @@ fn cross_subject_long_term_cascade_preserves_other_subject_private_evidence_owne
                     memory_space_id: "space:owner-default".to_string(),
                     mounted_subject_id: subject_b.clone(),
                     document_id: evidence_id.to_string(),
+                    scope: Default::default(),
+                    collection_id: None,
+                    logical_document_id: None,
+                    part_index: None,
+                    part_count: None,
+                    valid_from: None,
+                    valid_until: None,
                     source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
                     source_locator: source_locator.to_string(),
                     canonical_evidence_group: evidence_group.clone(),
@@ -1778,6 +1786,7 @@ fn candidate(topic: &str, body: &str) -> MemoryWriteCandidate {
             governed_target: Some(target),
             reason: "graph_v2_contract".to_string(),
         }),
+        governed_evidence_refs: Vec::new(),
     }
 }
 

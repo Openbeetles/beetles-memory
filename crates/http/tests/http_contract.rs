@@ -25,6 +25,8 @@ fn route_catalog_declares_method_body_auth_and_profile_gate() {
             "/memory/long-term/policy/list",
             "/memory/long-term/policy/detail",
             "/memory/long-term/policy",
+            "/memory/evidence-documents/list",
+            "/memory/evidence-documents/replace-logical",
             "/memory/transcript/attrs",
         ]
     );
@@ -51,6 +53,14 @@ fn route_catalog_declares_method_body_auth_and_profile_gate() {
         (
             "/memory/long-term/policy/detail",
             AdapterOperation::LongTermPolicyDetail,
+        ),
+        (
+            "/memory/evidence-documents/list",
+            AdapterOperation::EvidenceDocumentList,
+        ),
+        (
+            "/memory/evidence-documents/replace-logical",
+            AdapterOperation::EvidenceDocumentReplaceLogical,
         ),
         (
             "/memory/transcript/attrs",

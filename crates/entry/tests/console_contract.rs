@@ -98,6 +98,7 @@ fn console_overview_aggregates_memory_runtime_events_from_the_store() {
                     governed_target: Some(target),
                     reason: "console telemetry fixture".to_string(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("write");

@@ -119,6 +119,7 @@ mod tests {
             evidence_count: None,
             observed_at: Some(10),
             source_revision: None,
+            governed_evidence_refs: Vec::new(),
         }
     }
 
@@ -152,6 +153,7 @@ mod tests {
             evidence_count: None,
             observed_at: Some(10),
             source_revision: None,
+            governed_evidence_refs: Vec::new(),
         });
         assert_eq!(routed.plane, MemoryPlane::Factual);
         assert!(routed.factual_draft.is_some());

@@ -39,6 +39,13 @@ fn fixture_draft() -> GovernedEvidenceDocumentDraft {
         memory_space_id: "space-a".to_string(),
         mounted_subject_id: "subject-a".to_string(),
         document_id: "release/P7.4.1/evidence.json".to_string(),
+        scope: Default::default(),
+        collection_id: None,
+        logical_document_id: None,
+        part_index: None,
+        part_count: None,
+        valid_from: None,
+        valid_until: None,
         source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
         source_locator,
         canonical_evidence_group,
@@ -578,4 +585,64 @@ fn derived_source_ref_is_typed_owner_bound_and_locator_free() {
     );
     assert!(encoded.get("source_locator").is_none());
     assert!(!encoded.to_string().contains(&document.source_locator));
+}
+
+#[test]
+fn k1_scope_parts_and_validity_window_enforce_fail_closed_contracts() {
+    let mut bad_scope = fixture_draft();
+    bad_scope.scope = bm_core::memory::EvidenceDocumentScope::SpaceShared;
+    assert_eq!(
+        validate_governed_evidence_document_draft(&bad_scope),
+        Err(GovernedEvidenceDocumentRejection::SpaceSharedRequiresPublicPrivacy)
+    );
+
+    let mut bad_part = fixture_draft();
+    bad_part.part_index = Some(1);
+    bad_part.part_count = Some(2);
+    assert_eq!(
+        validate_governed_evidence_document_draft(&bad_part),
+        Err(GovernedEvidenceDocumentRejection::InvalidPartRange)
+    );
+
+    let mut bad_window = fixture_draft();
+    bad_window.valid_from = Some(200);
+    bad_window.valid_until = Some(100);
+    assert_eq!(
+        validate_governed_evidence_document_draft(&bad_window),
+        Err(GovernedEvidenceDocumentRejection::InvalidValidityWindow)
+    );
+
+    let mut valid_shared = fixture_draft();
+    valid_shared.scope = bm_core::memory::EvidenceDocumentScope::SpaceShared;
+    valid_shared.privacy = MemoryPrivacyClass::PublicRuntime;
+    valid_shared.collection_id = Some("cs_policy".into());
+    valid_shared.logical_document_id = Some("manual:fresh".into());
+    valid_shared.part_index = Some(1);
+    valid_shared.part_count = Some(2);
+    valid_shared.valid_from = Some(NOW - 10);
+    valid_shared.valid_until = Some(NOW + 100);
+    let GovernedEvidenceDocumentPlan::Created(doc) =
+        plan_governed_evidence_document_upsert(None, &valid_shared, NOW)
+    else {
+        panic!("valid shared part must create");
+    };
+    assert!(!doc.is_valid_at(NOW - 11));
+    assert!(doc.is_valid_at(NOW));
+    assert!(!doc.is_valid_at(NOW + 100));
+
+    let mut shortened_same_rev = valid_shared.clone();
+    shortened_same_rev.valid_until = Some(NOW + 10);
+    assert_eq!(
+        plan_governed_evidence_document_upsert(Some(&doc), &shortened_same_rev, NOW + 1),
+        GovernedEvidenceDocumentPlan::Rejected(
+            GovernedEvidenceDocumentRejection::SourceRevisionConflict
+        )
+    );
+
+    let mut shortened_next_rev = shortened_same_rev;
+    shortened_next_rev.source_revision += 1;
+    assert!(matches!(
+        plan_governed_evidence_document_upsert(Some(&doc), &shortened_next_rev, NOW + 1),
+        GovernedEvidenceDocumentPlan::Updated(_)
+    ));
 }

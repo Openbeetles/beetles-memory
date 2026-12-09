@@ -59,6 +59,7 @@ fn text_candidate(
         evidence_refs: vec![format!("turn:{id}")],
         canonical_entities: Vec::new(),
         semantic_judgment,
+        governed_evidence_refs: Vec::new(),
     }
 }
 
@@ -97,6 +98,7 @@ fn sdk_candidate_write_mutates_only_llm_governed_plane_not_host_claimed_target()
                     },
                     "llm_routed_to_project_memory",
                 )),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("candidate write");
@@ -208,6 +210,7 @@ fn sdk_candidate_write_reports_soul_handoff_without_long_term_or_procedural_muta
                     },
                     "llm_detected_soul_candidate",
                 )),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("candidate write");
@@ -256,6 +259,7 @@ fn sdk_candidate_write_keeps_private_garden_out_of_common_candidate_mutation() {
                     },
                     "llm_must_not_override_private_garden_boundary",
                 )),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("candidate write");

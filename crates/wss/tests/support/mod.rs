@@ -240,6 +240,7 @@ pub fn factual_write_body() -> serde_json::Value {
                 governed_target: Some(target),
                 reason: "remote factual fixture".into(),
             }),
+            governed_evidence_refs: Vec::new(),
         }],
     })
     .unwrap()

@@ -630,6 +630,7 @@ pub struct MemoryRuntimeBuilder {
     pub(super) host_environment_provider: Option<Arc<dyn crate::HostEnvironmentProvider>>,
     pub(super) capability_policy: MemoryCapabilityPolicy,
     pub(super) privacy_policy: MemoryPrivacyPolicy,
+    pub(super) space_knowledge_write_allowed: bool,
     pub(super) audit_sink: Option<Arc<dyn MemoryAuditSink>>,
     pub(super) store_platform: Option<StorePlatform>,
     pub(super) agent_skill_dirs: Vec<AgentSkillDirConfig>,
@@ -655,6 +656,7 @@ impl Default for MemoryRuntimeBuilder {
             host_environment_provider: None,
             capability_policy: MemoryCapabilityPolicy::strict_profile(),
             privacy_policy: MemoryPrivacyPolicy::standard_private_boundary(),
+            space_knowledge_write_allowed: false,
             audit_sink: Some(Arc::new(NoopMemoryAuditSink)),
             store_platform: None,
             agent_skill_dirs: Vec::new(),
@@ -746,6 +748,13 @@ impl MemoryRuntimeBuilder {
 
     pub fn privacy_policy(mut self, policy: MemoryPrivacyPolicy) -> Self {
         self.privacy_policy = policy;
+        self
+    }
+
+    /// Explicitly permits this runtime handle to mutate `SpaceShared` evidence
+    /// documents owned by the active `system_governor`.
+    pub fn space_knowledge_write_allowed(mut self, allowed: bool) -> Self {
+        self.space_knowledge_write_allowed = allowed;
         self
     }
 
@@ -1040,6 +1049,7 @@ impl MemoryRuntimeBuilder {
                 .unwrap_or_else(crate::host_environment::default_provider),
             capability_policy: self.capability_policy,
             privacy_policy: self.privacy_policy,
+            space_knowledge_write_allowed: self.space_knowledge_write_allowed,
             audit_sink,
             runtime_budget_authority,
             agent_skill_registry,

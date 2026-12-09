@@ -93,6 +93,7 @@ fn write_command(name: &str, chat_id: &str, marker: &str) -> AdapterCommand {
                 governed_target: Some(target),
                 reason: "entry runtime shared-store fixture".to_string(),
             }),
+            governed_evidence_refs: Vec::new(),
         }],
     })
 }

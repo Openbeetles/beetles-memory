@@ -24,6 +24,7 @@ mod continuity_capsule;
 mod continuity_snapshot;
 mod core_revision_ledger;
 mod execution_state;
+mod external_knowledge;
 mod felt_significance;
 mod governed_evidence_document;
 mod governed_memory_owner;
@@ -197,6 +198,15 @@ pub(crate) use execution_state::{
     run_execution_state_refresh_with_state, seed_execution_state_from_turn,
     should_refresh_execution_state, ProvisionalExecutionStateInput,
 };
+pub use external_knowledge::{
+    flatten_external_snippet_whitespace, normalize_external_grounded_snippets,
+    sanitize_external_snippet_text, ExternalGroundedSnippetV1,
+    FORBIDDEN_PROJECTION_PRIVATE_MARKERS, MAX_EXTERNAL_GROUNDED_SNIPPETS,
+    MAX_EXTERNAL_SNIPPET_COLLECTION_ID_BYTES, MAX_EXTERNAL_SNIPPET_CONTENT_BYTES,
+    MAX_EXTERNAL_SNIPPET_ID_BYTES, MAX_EXTERNAL_SNIPPET_LOCATOR_BYTES,
+    MAX_EXTERNAL_SNIPPET_SOURCE_SYSTEM_BYTES, MAX_EXTERNAL_SNIPPET_TITLE_BYTES,
+    MAX_EXTERNAL_SNIPPET_TOTAL_CONTENT_BYTES,
+};
 pub(crate) use felt_significance::{
     build_felt_significance_refresh_input, run_felt_significance_refresh_with_state,
     FeltSignificanceRefreshCandidate,
@@ -206,12 +216,13 @@ pub use felt_significance::{
     FELT_SIGNIFICANCE_SYSTEM_CONTRACT, FELT_SIGNIFICANCE_TOTAL_CHAR_LIMIT,
 };
 pub use governed_evidence_document::{
-    governed_evidence_document_content_digest, governed_evidence_source_locator_digest,
-    governed_evidence_source_ref_from_document, plan_governed_evidence_document_delete,
-    plan_governed_evidence_document_upsert, scoped_governed_evidence_document_key,
-    scoped_governed_evidence_source_ref_key, validate_governed_evidence_document,
-    validate_governed_evidence_document_draft, validate_governed_evidence_source_ref,
-    GovernedEvidenceDocument, GovernedEvidenceDocumentChunk, GovernedEvidenceDocumentDeletePlan,
+    evidence_document_visible_to_subject, governed_evidence_document_content_digest,
+    governed_evidence_source_locator_digest, governed_evidence_source_ref_from_document,
+    plan_governed_evidence_document_delete, plan_governed_evidence_document_upsert,
+    scoped_governed_evidence_document_key, scoped_governed_evidence_source_ref_key,
+    validate_governed_evidence_document, validate_governed_evidence_document_draft,
+    validate_governed_evidence_source_ref, EvidenceDocumentScope, GovernedEvidenceDocument,
+    GovernedEvidenceDocumentChunk, GovernedEvidenceDocumentDeletePlan,
     GovernedEvidenceDocumentDraft, GovernedEvidenceDocumentPlan, GovernedEvidenceDocumentReadStore,
     GovernedEvidenceDocumentRejection, GovernedEvidenceDocumentSourceKind,
     GovernedEvidenceSourceRef, GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION,
@@ -239,7 +250,7 @@ pub use governed_memory_validity::{
     GovernedUpdateLineageItem, MemoryUpdateLineageFailure, MemoryUpdateLineageReport,
     PremiseEvaluationDecision, PremiseEvaluationItem, PremiseEvaluationReport, PremiseTypedSource,
     ProceduralMemoryDeliveryReport, GOVERNED_MEMORY_LIFECYCLE_SCHEMA_VERSION,
-    MAX_GOVERNED_ELIGIBILITY_REASONS,
+    MAX_GOVERNED_ELIGIBILITY_REASONS, MAX_GOVERNED_PREMISE_DECISION_REF_BYTES,
 };
 pub use governed_post_image::{GovernedDocumentImage, GovernedPostImageValidation};
 pub(crate) use hygiene::run_memory_hygiene_jobs;
@@ -287,8 +298,9 @@ pub use long_term::{
     LongTermMemorySlotLookup, LongTermMemorySourceScope, LongTermMemorySourceType,
     LongTermMemoryStaleHint, LongTermMemoryStore, LongTermVisualReplayLineage,
     MemorySemanticJudgmentSource, MemorySubjectVisibilityDecision, MemorySubjectVisibilityPolicy,
-    MAX_LONG_TERM_MEMORY_BLOCK_LEN, MAX_LONG_TERM_MEMORY_CONTENT_LEN, MAX_LONG_TERM_MEMORY_ITEMS,
-    MAX_LONG_TERM_MEMORY_KEYWORDS, MAX_LONG_TERM_MEMORY_KEYWORD_LEN, REL_PATH_LONG_TERM_MEMORIES,
+    MAX_LONG_TERM_GOVERNED_EVIDENCE_REFS, MAX_LONG_TERM_MEMORY_BLOCK_LEN,
+    MAX_LONG_TERM_MEMORY_CONTENT_LEN, MAX_LONG_TERM_MEMORY_ITEMS, MAX_LONG_TERM_MEMORY_KEYWORDS,
+    MAX_LONG_TERM_MEMORY_KEYWORD_LEN, REL_PATH_LONG_TERM_MEMORIES,
 };
 pub(crate) use long_term::{
     canonicalize_long_term_memory_entry, compare_long_term_memory_query_results,
@@ -375,19 +387,20 @@ pub use maintenance::{
 };
 pub use memory_facet::{
     build_governed_evidence_document_facet_index_doc, build_long_term_memory_facet_index_doc,
-    memory_facet_manifest_key, memory_facet_posting_key, scoped_memory_facet_owner_storage_key,
-    validate_memory_facet_manifest, validate_memory_facet_post_image,
-    validate_memory_facet_post_image_with_owners, validate_memory_facet_posting,
-    validate_memory_facet_read_chain, FacetCoverageSelectionReport, FacetIndexRebuildReport,
-    FacetRankFusionCandidateReport, FacetRankFusionReport, FacetReportAudience, FacetReportView,
-    HumanFacetSuggestion, MemoryFacet, MemoryFacetContractValidation, MemoryFacetIndexDoc,
-    MemoryFacetIndexManifest, MemoryFacetNamespace, MemoryFacetOwnerObservations,
-    MemoryFacetOwnerVersion, MemoryFacetPostImageClosure, MemoryFacetPostingDoc,
-    MemoryFacetPostingRevision, MemoryFacetStatus, MemoryFacetValidationError, MemoryFacetValue,
-    QueryFacet, QueryFacetInput, QueryFacetMatchKind, QueryFacetParseOutcome, QueryFacetParser,
-    StructuredFacetParseOutcome, StructuredFacetParser, TemporalAnchor, TemporalAnchorKind,
-    TemporalAnchorPrecision, MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS,
-    MEMORY_FACET_INDEX_NAMESPACE, MEMORY_FACET_POSTING_NAMESPACE, MEMORY_FACET_SCHEMA_VERSION,
+    extract_mixed_lexical_terms, memory_facet_manifest_key, memory_facet_posting_key,
+    scoped_memory_facet_owner_storage_key, validate_memory_facet_manifest,
+    validate_memory_facet_post_image, validate_memory_facet_post_image_with_owners,
+    validate_memory_facet_posting, validate_memory_facet_read_chain, FacetCoverageSelectionReport,
+    FacetIndexRebuildReport, FacetRankFusionCandidateReport, FacetRankFusionReport,
+    FacetReportAudience, FacetReportView, HumanFacetSuggestion, MemoryFacet,
+    MemoryFacetContractValidation, MemoryFacetIndexDoc, MemoryFacetIndexManifest,
+    MemoryFacetNamespace, MemoryFacetOwnerObservations, MemoryFacetOwnerVersion,
+    MemoryFacetPostImageClosure, MemoryFacetPostingDoc, MemoryFacetPostingRevision,
+    MemoryFacetStatus, MemoryFacetValidationError, MemoryFacetValue, QueryFacet, QueryFacetInput,
+    QueryFacetMatchKind, QueryFacetParseOutcome, QueryFacetParser, StructuredFacetParseOutcome,
+    StructuredFacetParser, TemporalAnchor, TemporalAnchorKind, TemporalAnchorPrecision,
+    MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS, MEMORY_FACET_INDEX_NAMESPACE,
+    MEMORY_FACET_POSTING_NAMESPACE, MEMORY_FACET_SCHEMA_VERSION,
 };
 pub(crate) use memory_governance::run_memory_governance_kernel;
 pub use memory_governance::{
@@ -452,16 +465,16 @@ pub use next_gen_contract::{
     MemoryGraphNodeKind, MemoryGraphNodeMembership, MemoryGraphOwnerBinding,
     MemoryGraphOwnerObservations, MemoryGraphPersistencePlan, MemoryGraphPostImageClosure,
     MemoryGraphReadChainValidation, MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc,
-    MemoryGraphScopeManifest, MemoryGraphWritePlan, MemoryHygieneDiff, MemoryOperationSkill,
-    NextGenCapabilityContract, NextGenContractValidation, NextGenPhase, PrivacyVaultGateReport,
-    PrivateDisclosureIntegrityGuard, PrivateMaterialRedactionReport, ProceduralEvolutionGateReport,
-    ProceduralMemoryPromotionInput, ProceduralMemoryPromotionPolicy,
-    ProceduralMemoryPromotionReport, ProceduralMemoryRecordV2, ProcedureGenome,
-    ProjectionBudgetDecision, ProjectionFaithfulnessCheck, ProjectionPrivacyDecision,
-    RelationshipBoundaryAudit, SkillEvolutionReport, SoulCompactDigest, SoulFeedbackReport,
-    SoulGrowthDecision, SoulGrowthProposal, SoulKernel2GateReport, SoulRegressionSuite,
-    SubjectProjectionBoundaryProtocolReport, SubjectProjectionMountReport, SubjectProjectionReport,
-    SubjectProjectionWorkIntegrityReport, TaskExperienceToProcedure,
+    MemoryGraphScopeManifest, MemoryGraphUntouchedEvidenceOwner, MemoryGraphWritePlan,
+    MemoryHygieneDiff, MemoryOperationSkill, NextGenCapabilityContract, NextGenContractValidation,
+    NextGenPhase, PrivacyVaultGateReport, PrivateDisclosureIntegrityGuard,
+    PrivateMaterialRedactionReport, ProceduralEvolutionGateReport, ProceduralMemoryPromotionInput,
+    ProceduralMemoryPromotionPolicy, ProceduralMemoryPromotionReport, ProceduralMemoryRecordV2,
+    ProcedureGenome, ProjectionBudgetDecision, ProjectionFaithfulnessCheck,
+    ProjectionPrivacyDecision, RelationshipBoundaryAudit, SkillEvolutionReport, SoulCompactDigest,
+    SoulFeedbackReport, SoulGrowthDecision, SoulGrowthProposal, SoulKernel2GateReport,
+    SoulRegressionSuite, SubjectProjectionBoundaryProtocolReport, SubjectProjectionMountReport,
+    SubjectProjectionReport, SubjectProjectionWorkIntegrityReport, TaskExperienceToProcedure,
     TemporalMemoryGraphBuildReport, TemporalMemoryGraphGateReport, TemporalValidity, VaultManifest,
     VaultMigrationPreflight, WorkbenchApiMap, WorkbenchGateReport, WorkbenchSurface,
     MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_BACKLINK_NAMESPACE,

@@ -106,6 +106,14 @@ pub fn tool_specs() -> Vec<McpToolSpec> {
             "memory_long_term_policy_detail",
             AdapterOperation::LongTermPolicyDetail,
         ),
+        governed_tool(
+            "memory_evidence_document_list",
+            AdapterOperation::EvidenceDocumentList,
+        ),
+        governed_tool(
+            "memory_evidence_document_replace_logical",
+            AdapterOperation::EvidenceDocumentReplaceLogical,
+        ),
         tool(
             "memory_transcript_attr_write",
             AdapterOperation::TranscriptAttrWrite,
@@ -303,7 +311,8 @@ fn mcp_operation_visible(catalog: &MemoryCapabilityCatalog, operation: AdapterOp
     match operation {
         AdapterOperation::Write
         | AdapterOperation::FinalizeTurn
-        | AdapterOperation::TranscriptAttrWrite => catalog.write.visible,
+        | AdapterOperation::TranscriptAttrWrite
+        | AdapterOperation::EvidenceDocumentReplaceLogical => catalog.write.visible,
         AdapterOperation::ListConversations | AdapterOperation::QueryTranscriptTimeline => {
             catalog.transcript_replay.visible && catalog.projection.visible
         }
@@ -311,7 +320,7 @@ fn mcp_operation_visible(catalog: &MemoryCapabilityCatalog, operation: AdapterOp
             catalog.transcript_search.visible && catalog.projection.visible
         }
         AdapterOperation::CompactConversation => catalog.transcript_compact.visible,
-        AdapterOperation::Recall => catalog.recall.visible,
+        AdapterOperation::Recall | AdapterOperation::EvidenceDocumentList => catalog.recall.visible,
         AdapterOperation::Project => catalog.projection.visible,
         AdapterOperation::Maintain => catalog.maintenance.visible,
         AdapterOperation::Inspect => catalog.inspection.visible,
@@ -1393,6 +1402,12 @@ fn tool_description(name: &str) -> &'static str {
         "memory_replay" => "Replay safe memory timeline events for a chat scope.",
         "memory_write_candidate" => {
             "Submit typed factual candidates, long-term extraction, or governed evidence. Procedural feedback belongs to memory_finalize_turn."
+        }
+        "memory_evidence_document_list" => {
+            "List governed evidence documents without inline full document bodies."
+        }
+        "memory_evidence_document_replace_logical" => {
+            "Atomically replace one logical governed evidence document across its parts."
         }
         _ => "Beetle Memory MCP tool.",
     }

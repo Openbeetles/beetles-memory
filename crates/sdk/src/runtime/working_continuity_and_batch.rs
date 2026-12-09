@@ -22,6 +22,14 @@ impl MemoryRuntime {
         &self,
         request: MemoryBriefProjectionRequest,
     ) -> Result<MemoryProjectionOutput> {
+        self.project_brief_with_external_snippets(request, &[])
+    }
+
+    pub fn project_brief_with_external_snippets(
+        &self,
+        request: MemoryBriefProjectionRequest,
+        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+    ) -> Result<MemoryProjectionOutput> {
         let brief_spec = (
             request.max_episodic_pulses as usize,
             request.max_factual_items as usize,
@@ -46,6 +54,7 @@ impl MemoryRuntime {
             None,
             None,
             Some(brief_spec),
+            snippets,
         )
     }
 

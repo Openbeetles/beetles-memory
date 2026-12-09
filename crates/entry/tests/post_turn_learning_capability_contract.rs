@@ -1,4 +1,4 @@
-#![cfg(not(feature = "governance-model-client-std"))]
+#![cfg(not(feature = "governance-model-client-reqwest"))]
 
 mod support;
 

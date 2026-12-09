@@ -46,6 +46,7 @@ fn long_term_candidate(
             governed_target: Some(target),
             reason: format!("candidate_decision_{decision:?}").to_lowercase(),
         }),
+        governed_evidence_refs: Vec::new(),
     }
 }
 

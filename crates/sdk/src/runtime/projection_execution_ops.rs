@@ -104,9 +104,18 @@ impl MemoryRuntime {
                 {
                     return None;
                 }
+                let scope_id = match owner_ref.owner_plane {
+                    GovernedMemoryOwnerPlane::EvidenceDocument => match records.get(candidate_id) {
+                        Some(GovernedRecallOwnerMaterial::EvidenceDocument(document)) => {
+                            document.mounted_subject_id.as_str()
+                        }
+                        _ => self.governed_facet_owner_scope_id(owner_ref),
+                    },
+                    _ => self.governed_facet_owner_scope_id(owner_ref),
+                };
                 match scoped_memory_facet_owner_storage_key(
                     &self.config.memory_space_id,
-                    self.governed_facet_owner_scope_id(owner_ref),
+                    scope_id,
                     owner_ref,
                 ) {
                     Ok(key) => Some(key),
@@ -253,6 +262,10 @@ impl MemoryRuntime {
                 },
             );
         }
+        let effective_time = match temporal_operation {
+            crate::MemoryRecallTemporalOperation::Current => self.config.clock.now_secs(),
+            crate::MemoryRecallTemporalOperation::HistoricalAsOf { as_of_time } => as_of_time,
+        };
         let delivery_texts = governed_candidate_ids
             .iter()
             .filter_map(|candidate_id| {
@@ -271,7 +284,13 @@ impl MemoryRuntime {
                                     )
                                 })
                             }
-                            GovernedMemoryOwnerPlane::EvidenceDocument => true,
+                            GovernedMemoryOwnerPlane::EvidenceDocument => {
+                                matches!(
+                                    material.owner.as_ref(),
+                                    Some(GovernedRecallOwnerMaterial::EvidenceDocument(document))
+                                        if document.is_valid_at(effective_time)
+                                )
+                            }
                             GovernedMemoryOwnerPlane::ConversationTranscript
                             | GovernedMemoryOwnerPlane::MemoryGraph
                             | GovernedMemoryOwnerPlane::RuntimeSkill
@@ -370,6 +389,11 @@ impl MemoryRuntime {
                         if owner_ref.owner_plane == GovernedMemoryOwnerPlane::EvidenceDocument =>
                     {
                         score.is_none_or(|score| score.stale_superseded_penalty == 0)
+                            && matches!(
+                                material.owner.as_ref(),
+                                Some(GovernedRecallOwnerMaterial::EvidenceDocument(document))
+                                    if document.is_valid_at(effective_time)
+                            )
                     }
                     _ => false,
                 };
@@ -1254,34 +1278,64 @@ impl MemoryRuntime {
         preconditions: &mut Vec<StoreJsonPrecondition>,
     ) -> Result<()> {
         let mut owner_refs = BTreeSet::new();
+        let mut evidence_owner_subjects = BTreeMap::new();
+        let mut mutated_or_preconditioned_evidence_keys = BTreeSet::new();
         for mutation in mutations {
-            let StoreMutation::PutJson {
-                namespace, value, ..
-            } = mutation
-            else {
-                continue;
-            };
-            if namespace == MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE {
-                let membership = serde_json::from_value::<MemoryGraphNodeMembership>(value.clone())
-                    .map_err(|error| {
-                        Error::config("memory_graph_owner_precondition", error.to_string())
-                    })?;
-                owner_refs.insert(membership.owner_ref);
+            match mutation {
+                StoreMutation::PutJson {
+                    namespace,
+                    key,
+                    value,
+                    ..
+                } if namespace == MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE => {
+                    let membership =
+                        serde_json::from_value::<MemoryGraphNodeMembership>(value.clone())
+                            .map_err(|error| {
+                                Error::config("memory_graph_owner_precondition", error.to_string())
+                            })?;
+                    if membership.owner_ref.owner_plane
+                        == GovernedMemoryOwnerPlane::EvidenceDocument
+                    {
+                        evidence_owner_subjects
+                            .insert(membership.owner_ref.clone(), membership.mounted_subject_id);
+                    }
+                    owner_refs.insert(membership.owner_ref);
+                    let _ = key;
+                }
+                StoreMutation::PutJson { namespace, key, .. }
+                | StoreMutation::DeleteJson { namespace, key, .. }
+                    if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
+                {
+                    mutated_or_preconditioned_evidence_keys.insert(key.clone());
+                }
+                _ => {}
             }
         }
         for precondition in preconditions.iter() {
-            let StoreJsonPrecondition::Exact {
-                namespace, value, ..
-            } = precondition
-            else {
-                continue;
-            };
-            if namespace == MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE {
-                let membership = serde_json::from_value::<MemoryGraphNodeMembership>(value.clone())
-                    .map_err(|error| {
-                        Error::config("memory_graph_owner_precondition", error.to_string())
-                    })?;
-                owner_refs.insert(membership.owner_ref);
+            match precondition {
+                StoreJsonPrecondition::Exact {
+                    namespace, value, ..
+                } if namespace == MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE => {
+                    let membership =
+                        serde_json::from_value::<MemoryGraphNodeMembership>(value.clone())
+                            .map_err(|error| {
+                                Error::config("memory_graph_owner_precondition", error.to_string())
+                            })?;
+                    if membership.owner_ref.owner_plane
+                        == GovernedMemoryOwnerPlane::EvidenceDocument
+                    {
+                        evidence_owner_subjects
+                            .insert(membership.owner_ref.clone(), membership.mounted_subject_id);
+                    }
+                    owner_refs.insert(membership.owner_ref);
+                }
+                StoreJsonPrecondition::Exact { namespace, key, .. }
+                | StoreJsonPrecondition::Absent { namespace, key }
+                    if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
+                {
+                    mutated_or_preconditioned_evidence_keys.insert(key.clone());
+                }
+                _ => {}
             }
         }
         if owner_refs.is_empty() {
@@ -1294,6 +1348,8 @@ impl MemoryRuntime {
             )
         })?;
         let mut owner_preconditions = Vec::new();
+        let mut manifest_cache: BTreeMap<String, Option<GovernedEvidenceSourceClaimManifest>> =
+            BTreeMap::new();
         for owner_ref in owner_refs {
             match owner_ref.owner_plane {
                 GovernedMemoryOwnerPlane::LongTerm => {
@@ -1347,6 +1403,71 @@ impl MemoryRuntime {
                         &self.config.memory_space_id,
                         &owner_ref.owner_id,
                     )?;
+                    if mutated_or_preconditioned_evidence_keys.contains(&key) {
+                        continue;
+                    }
+                    let subject_id = evidence_owner_subjects
+                        .get(&owner_ref)
+                        .map(String::as_str)
+                        .unwrap_or_else(|| self.config.scoped_runtime.mounted_subject_id.trim());
+                    if !manifest_cache.contains_key(subject_id) {
+                        let manifest_key = governed_evidence_source_claim_manifest_key(
+                            &self.config.memory_space_id,
+                            subject_id,
+                        )?;
+                        let preconditioned_value = preconditions.iter().find_map(|p| match p {
+                            StoreJsonPrecondition::Exact {
+                                namespace,
+                                key,
+                                value,
+                            } if namespace == GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
+                                && key == &manifest_key =>
+                            {
+                                Some(Some(value.clone()))
+                            }
+                            StoreJsonPrecondition::Absent { namespace, key }
+                                if namespace
+                                    == GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
+                                    && key == &manifest_key =>
+                            {
+                                Some(None)
+                            }
+                            _ => None,
+                        });
+                        let manifest_value = match preconditioned_value {
+                            Some(existing) => existing,
+                            None => {
+                                let loaded = store
+                                    .read_json_docs_by_keys(
+                                        GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+                                        std::slice::from_ref(&manifest_key),
+                                    )?
+                                    .into_iter()
+                                    .next()
+                                    .map(|doc| doc.value);
+                                owner_preconditions.push(json_precondition(
+                                    GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+                                    &manifest_key,
+                                    loaded.clone(),
+                                ));
+                                loaded
+                            }
+                        };
+                        let decoded = manifest_value
+                            .map(serde_json::from_value::<GovernedEvidenceSourceClaimManifest>)
+                            .transpose()
+                            .map_err(|error| {
+                                Error::config("memory_graph_owner_precondition", error.to_string())
+                            })?;
+                        manifest_cache.insert(subject_id.to_string(), decoded);
+                    }
+                    if manifest_cache
+                        .get(subject_id)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|manifest| manifest.binding_for_owner(&key).is_some())
+                    {
+                        continue;
+                    }
                     let value = store
                         .read_json_docs_by_keys(
                             GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
@@ -1570,6 +1691,7 @@ impl MemoryRuntime {
                 context,
             )?;
             self.reject_reported_subject_visibility_transition(&plan.outcome)?;
+            planning_store.stage_governed_evidence_refs(&plan.accepted_drafts)?;
             planning_store.stage_entries(&plan.accepted_entries)?;
             changed = changed.saturating_add(plan.outcome.changed);
             Some(plan.outcome)

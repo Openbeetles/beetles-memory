@@ -37,6 +37,7 @@ fn draft(index: usize) -> LongTermMemoryDraft {
         evidence_count: None,
         observed_at: None,
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     }
 }
 

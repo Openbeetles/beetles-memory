@@ -15,6 +15,13 @@ pub(super) fn save_evidence(runtime: &MemoryRuntime, n: usize, body: &str) {
         memory_space_id: runtime.memory_space_id().into(),
         mounted_subject_id: runtime.subject_id().into(),
         document_id: id,
+        scope: Default::default(),
+        collection_id: None,
+        logical_document_id: None,
+        part_index: None,
+        part_count: None,
+        valid_from: None,
+        valid_until: None,
         source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
         source_locator: locator.clone(),
         canonical_evidence_group: group.clone(),
@@ -69,6 +76,7 @@ pub(super) fn save_fact(runtime: &MemoryRuntime, n: usize, text: &str) -> String
         evidence_count: None,
         observed_at: None,
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     };
     let id = draft.stable_id().unwrap();
     let report = runtime

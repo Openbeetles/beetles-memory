@@ -51,6 +51,19 @@ pub fn project_adapter_report(
     })
 }
 
+pub fn project_adapter_report_with_external_snippets(
+    runtime: &MemoryRuntime,
+    request: MemoryProjectionRequest,
+    external_grounded_snippets: &[bm_sdk::ExternalGroundedSnippetV1],
+) -> Result<AdapterProjectionReport> {
+    let lease = runtime.acquire_runtime_budget_lease()?;
+    runtime.execute_with_runtime_budget_lease(&lease, || {
+        runtime
+            .project_safe_with_external_snippets(request, external_grounded_snippets)
+            .map(AdapterProjectionReport::from)
+    })
+}
+
 pub fn dispatch_adapter_command_with_services(
     runtime: &MemoryRuntime,
     lease: &RuntimeBudgetLease,
@@ -194,6 +207,14 @@ fn dispatch_adapter_command_with_services_in_lease(
         AdapterCommand::Project(request) => {
             AdapterSdkReport::Project(Box::new(project_adapter_report(runtime, request)?))
         }
+        AdapterCommand::ProjectWithExternalSnippets {
+            request,
+            external_grounded_snippets,
+        } => AdapterSdkReport::Project(Box::new(project_adapter_report_with_external_snippets(
+            runtime,
+            request,
+            &external_grounded_snippets,
+        )?)),
         AdapterCommand::Maintain(request) => {
             let Some(http) = http else {
                 return Ok(AdapterResponse::Rejected {
@@ -277,6 +298,14 @@ fn dispatch_adapter_command_with_services_in_lease(
         AdapterCommand::LongTermPolicyDetail(request) => AdapterSdkReport::LongTermPolicyDetail(
             Box::new(runtime.get_memory_governance_policy(request)?),
         ),
+        AdapterCommand::EvidenceDocumentList(request) => AdapterSdkReport::EvidenceDocumentList(
+            Box::new(runtime.list_evidence_documents(request)?),
+        ),
+        AdapterCommand::EvidenceDocumentReplaceLogical(request) => {
+            AdapterSdkReport::EvidenceDocumentReplaceLogical(Box::new(
+                runtime.replace_logical_evidence_document(*request)?,
+            ))
+        }
         AdapterCommand::LongTermPolicy(request) => {
             let operation_id = mutation_operation_id
                 .as_deref()

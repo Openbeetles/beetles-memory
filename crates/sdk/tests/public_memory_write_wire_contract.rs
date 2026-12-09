@@ -42,6 +42,7 @@ fn requests() -> Vec<MemoryWriteRequest> {
         evidence_count: Some(1),
         observed_at: Some(1_800_000_000),
         source_revision: Some(1),
+        governed_evidence_refs: Vec::new(),
     };
     let candidate = MemoryWriteCandidate {
         candidate_id: "wire-candidate".into(),
@@ -68,6 +69,7 @@ fn requests() -> Vec<MemoryWriteRequest> {
             }),
             reason: "factual source classification".into(),
         }),
+        governed_evidence_refs: Vec::new(),
     };
     let body = "One canonical evidence document.";
     let locator = "opaque://wire/document";
@@ -81,6 +83,13 @@ fn requests() -> Vec<MemoryWriteRequest> {
         memory_space_id: "space:wire".into(),
         mounted_subject_id: "agent:wire".into(),
         document_id: "document:wire".into(),
+        scope: Default::default(),
+        collection_id: None,
+        logical_document_id: None,
+        part_index: None,
+        part_count: None,
+        valid_from: None,
+        valid_until: None,
         source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
         source_locator: locator.into(),
         canonical_evidence_group: group.into(),
@@ -117,6 +126,7 @@ fn requests() -> Vec<MemoryWriteRequest> {
                 MemoryEvidenceDocumentMutation::Delete {
                     document_id: "document:old-wire".into(),
                     expected_owner_revision: 1,
+                    scope: Default::default(),
                 },
             ],
         },

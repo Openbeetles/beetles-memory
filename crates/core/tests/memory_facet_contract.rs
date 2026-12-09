@@ -232,6 +232,13 @@ fn fixture_evidence_document() -> GovernedEvidenceDocument {
         memory_space_id: "space:main".to_string(),
         mounted_subject_id: "subject:user".to_string(),
         document_id: "shared-owner-id".to_string(),
+        scope: bm_core::memory::EvidenceDocumentScope::SubjectPrivate,
+        collection_id: None,
+        logical_document_id: None,
+        part_index: None,
+        part_count: None,
+        valid_from: None,
+        valid_until: None,
         source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
         source_locator: source_locator.clone(),
         canonical_evidence_group: canonical_evidence_group.clone(),
@@ -1606,4 +1613,61 @@ fn human_facet_suggestion_requires_governed_proposal() {
         ..suggestion
     };
     assert!(governed.validate_contract().accepted);
+}
+
+#[test]
+fn k1_mixed_latin_and_long_chinese_document_tail_terms_match_within_64_budget() {
+    let mixed = bm_core::memory::extract_mixed_lexical_terms("SKU-102退货政策", 16);
+    assert!(mixed.iter().any(|term| term == "sku-102"));
+    assert!(mixed.iter().any(|term| term == "退货"));
+    assert!(mixed.iter().any(|term| term == "政策"));
+
+    let mut doc = fixture_evidence_document();
+    doc.collection_id = Some("cs_policy".into());
+    let filler_lines = (0..12)
+        .map(|i| format!("第{i}条标准流程说明与通用服务准则解释条款涵盖基础接待礼仪和记录规范。"))
+        .collect::<Vec<_>>();
+    let mut all_lines = filler_lines[..9].to_vec();
+    all_lines.push("特殊规则：生鲜签收超四十八小时按生鲜赔付标准处理并附照片。".to_string());
+    all_lines.extend_from_slice(&filler_lines[9..]);
+    doc.body = all_lines.join("\n");
+    doc.content_digest = bm_core::memory::governed_evidence_document_content_digest(
+        &doc.source_locator,
+        &doc.canonical_evidence_group,
+        doc.evidence_family_group.as_deref(),
+        &doc.body,
+        &doc.chunks,
+    );
+
+    let index_doc = build_governed_evidence_document_facet_index_doc(
+        &doc,
+        vec![doc.mounted_subject_id.clone()],
+        1,
+    )
+    .expect("long chinese document must index");
+    let serialized = serde_json::to_string(&index_doc).expect("serialize");
+    assert!(!serialized.contains("must-not-become-a-facet"));
+    let keywords: Vec<&str> = index_doc
+        .exact_facets
+        .iter()
+        .filter_map(|facet| match &facet.value {
+            bm_core::memory::MemoryFacetValue::Keyword { normalized } => Some(normalized.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(keywords.len() <= bm_core::memory::MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS);
+    assert!(
+        keywords.contains(&"生鲜") || keywords.contains(&"赔付"),
+        "75% tail Chinese clause must be sampled within 64-term budget, got {keywords:?}"
+    );
+
+    let head = "标准客服礼仪与基础应答模板条目说明与接待流程细节描述，".repeat(8);
+    let tail_query = format!("{head}尾段专属冷链赔付专词");
+    let extracted = bm_core::memory::extract_mixed_lexical_terms(&tail_query, 64);
+    assert!(
+        extracted
+            .iter()
+            .any(|t| t == "冷链" || t == "赔付" || t == "专词"),
+        "pure-Chinese >128 char multi-run query must retain tail run coverage, got {extracted:?}"
+    );
 }

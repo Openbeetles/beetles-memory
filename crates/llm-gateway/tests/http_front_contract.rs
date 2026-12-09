@@ -1,4 +1,8 @@
-#![cfg(all(feature = "server-async", feature = "client-reqwest"))]
+#![cfg(all(
+    feature = "server-async",
+    feature = "client-reqwest-no-tls-provider",
+    any(feature = "tls-ring", feature = "tls-aws-lc")
+))]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};

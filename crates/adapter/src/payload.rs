@@ -64,6 +64,54 @@ pub fn governed_adapter_json_command_schema(
                 "operation":{"type":"object"}, "reason":{"type":"string"}, "dry_run":{"type":"boolean"}, "mode_input":{"type":"object"}},
                 "required":["operation","reason"], "additionalProperties":false}),
         }),
+        AdapterOperation::EvidenceDocumentList => Some(GovernedAdapterJsonCommandSchema {
+            field_names: &[
+                "memory_space_id",
+                "scope",
+                "collection_id",
+                "logical_document_id",
+                "include_expired",
+                "cursor",
+                "limit",
+            ],
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "memory_space_id": {"type": "string", "minLength": 1},
+                    "scope": {"type": ["string", "null"], "enum": ["subject_private", "space_shared", null]},
+                    "collection_id": {"type": ["string", "null"]},
+                    "logical_document_id": {"type": ["string", "null"]},
+                    "include_expired": {"type": "boolean"},
+                    "cursor": {"type": ["string", "null"]},
+                    "limit": {"type": "integer", "minimum": 1}
+                },
+                "required": ["memory_space_id", "limit"],
+                "additionalProperties": false
+            }),
+        }),
+        AdapterOperation::EvidenceDocumentReplaceLogical => {
+            Some(GovernedAdapterJsonCommandSchema {
+                field_names: &[
+                    "memory_space_id",
+                    "scope",
+                    "collection_id",
+                    "logical_document_id",
+                    "parts",
+                ],
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "memory_space_id": {"type": "string", "minLength": 1},
+                        "scope": {"type": "string", "enum": ["subject_private", "space_shared"]},
+                        "collection_id": {"type": ["string", "null"]},
+                        "logical_document_id": {"type": "string", "minLength": 1},
+                        "parts": {"type": "array", "items": {"type": "object"}}
+                    },
+                    "required": ["memory_space_id", "scope", "logical_document_id", "parts"],
+                    "additionalProperties": false
+                }),
+            })
+        }
         AdapterOperation::Write => Some(GovernedAdapterJsonCommandSchema {
             field_names: &["kind", "candidates", "extraction", "mutations"],
             input_schema: json!({
@@ -136,6 +184,7 @@ pub fn governed_adapter_json_command_schema(
                 "mode_input",
                 "structured_query_facets",
                 "tool_registry_refs",
+                "external_grounded_snippets",
             ],
             input_schema: json!({
                 "type": "object",
@@ -172,6 +221,25 @@ pub fn governed_adapter_json_command_schema(
                     "tool_registry_refs": {
                         "type": "array",
                         "items": {"type": "object"}
+                    },
+                    "external_grounded_snippets": {
+                        "type": "array",
+                        "maxItems": bm_sdk::MAX_EXTERNAL_GROUNDED_SNIPPETS,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "snippet_id": {"type": "string", "minLength": 1},
+                                "source_system": {"type": "string", "minLength": 1},
+                                "collection_id": {"type": "string"},
+                                "title": {"type": "string"},
+                                "locator": {"type": "string"},
+                                "content": {"type": "string", "minLength": 1},
+                                "relevance_score_bps": {"type": "integer", "minimum": 0, "maximum": 10000},
+                                "observed_at": {"type": "integer", "minimum": 0}
+                            },
+                            "required": ["snippet_id", "source_system", "content"],
+                            "additionalProperties": false
+                        }
                     }
                 },
                 "required": ["binding", "temporal_operation", "user_query", "system_max_len"],
@@ -239,7 +307,7 @@ pub fn decode_json_adapter_command(
         }
         AdapterOperation::Project => {
             let payload: ProjectPayload = parse_json(body)?;
-            Ok(AdapterCommand::Project(MemoryProjectionRequest {
+            let request = MemoryProjectionRequest {
                 binding: payload.binding,
                 temporal_operation: payload.temporal_operation,
                 user_query: payload.user_query,
@@ -249,7 +317,15 @@ pub fn decode_json_adapter_command(
                 mode_input: payload.mode_input,
                 structured_query_facets: payload.structured_query_facets,
                 tool_registry_refs: payload.tool_registry_refs,
-            }))
+            };
+            if payload.external_grounded_snippets.is_empty() {
+                Ok(AdapterCommand::Project(request))
+            } else {
+                Ok(AdapterCommand::ProjectWithExternalSnippets {
+                    request,
+                    external_grounded_snippets: payload.external_grounded_snippets,
+                })
+            }
         }
         AdapterOperation::Maintain => {
             let payload: MaintainPayload = parse_json(body)?;
@@ -321,6 +397,12 @@ pub fn decode_json_adapter_command(
         AdapterOperation::LongTermPolicyDetail => {
             Ok(AdapterCommand::LongTermPolicyDetail(parse_json(body)?))
         }
+        AdapterOperation::EvidenceDocumentList => {
+            Ok(AdapterCommand::EvidenceDocumentList(parse_json(body)?))
+        }
+        AdapterOperation::EvidenceDocumentReplaceLogical => Ok(
+            AdapterCommand::EvidenceDocumentReplaceLogical(Box::new(parse_json(body)?)),
+        ),
         AdapterOperation::LongTermPolicy => {
             let payload: LongTermPolicyPayload = parse_json(body)?;
             Ok(AdapterCommand::LongTermPolicy(
@@ -393,6 +475,8 @@ struct ProjectPayload {
     structured_query_facets: Vec<QueryFacetInput>,
     #[serde(default)]
     tool_registry_refs: Vec<AgentToolRegistryRef>,
+    #[serde(default)]
+    external_grounded_snippets: Vec<bm_sdk::ExternalGroundedSnippetV1>,
 }
 
 #[derive(Deserialize)]

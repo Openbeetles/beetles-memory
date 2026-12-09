@@ -248,6 +248,7 @@ fn write_shared_fact(runtime: &MemoryRuntime, revision: u32) -> String {
         evidence_count: None,
         observed_at: Some(1_800_000_000 + u64::from(revision)),
         source_revision: Some(u64::from(revision)),
+        governed_evidence_refs: Vec::new(),
     };
     let id = draft.stable_id().unwrap();
     let report = runtime

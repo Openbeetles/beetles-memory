@@ -374,6 +374,7 @@ fn seed_memory_runtime_activity(runtime: &EntryRuntime) -> usize {
                     stale_hint: None,
                     supporting_citations: vec!["fixture:desktop-overview".into()],
                     canonical_entities: Vec::new(),
+                    governed_evidence_refs: Vec::new(),
                     evidence_count: Some(1),
                     observed_at: None,
                     source_revision: None,

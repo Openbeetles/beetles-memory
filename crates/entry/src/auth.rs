@@ -21,6 +21,8 @@ pub enum EntryOperationCapability {
     LongTermPolicyList,
     LongTermPolicyDetail,
     LongTermPolicy,
+    EvidenceDocumentList,
+    EvidenceDocumentReplaceLogical,
     TranscriptAttrWrite,
     ListConversations,
     QueryTranscriptTimeline,
@@ -53,6 +55,8 @@ impl EntryOperationCapability {
             Self::LongTermPolicyList => "long_term_policy_list",
             Self::LongTermPolicyDetail => "long_term_policy_detail",
             Self::LongTermPolicy => "long_term_policy",
+            Self::EvidenceDocumentList => "evidence_document_list",
+            Self::EvidenceDocumentReplaceLogical => "evidence_document_replace_logical",
             Self::TranscriptAttrWrite => "transcript_attr_write",
             Self::ListConversations => "list_conversations",
             Self::QueryTranscriptTimeline => "query_transcript_timeline",
@@ -85,6 +89,10 @@ impl EntryOperationCapability {
             AdapterOperation::LongTermPolicyList => Self::LongTermPolicyList,
             AdapterOperation::LongTermPolicyDetail => Self::LongTermPolicyDetail,
             AdapterOperation::LongTermPolicy => Self::LongTermPolicy,
+            AdapterOperation::EvidenceDocumentList => Self::EvidenceDocumentList,
+            AdapterOperation::EvidenceDocumentReplaceLogical => {
+                Self::EvidenceDocumentReplaceLogical
+            }
             AdapterOperation::TranscriptAttrWrite => Self::TranscriptAttrWrite,
             AdapterOperation::ListConversations => Self::ListConversations,
             AdapterOperation::QueryTranscriptTimeline => Self::QueryTranscriptTimeline,
@@ -113,6 +121,8 @@ impl EntryOperationCapability {
             Self::LongTermPolicyList,
             Self::LongTermPolicyDetail,
             Self::LongTermPolicy,
+            Self::EvidenceDocumentList,
+            Self::EvidenceDocumentReplaceLogical,
             Self::TranscriptAttrWrite,
             Self::ListConversations,
             Self::QueryTranscriptTimeline,

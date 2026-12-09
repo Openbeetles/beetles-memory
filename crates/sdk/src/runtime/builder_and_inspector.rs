@@ -240,6 +240,84 @@ pub(super) fn attach_agent_tool_hints_to_runtime_projection(
     envelope.rendered_block = render_bounded_llm_runtime_projection_envelope(envelope, max_len);
 }
 
+fn format_external_grounded_snippet_line(
+    snippet: &bm_core::memory::ExternalGroundedSnippetV1,
+) -> String {
+    let mut header = format!("[{}", snippet.source_system);
+    if let Some(collection_id) = snippet.collection_id.as_deref() {
+        let _ = write!(header, "/{collection_id}");
+    }
+    header.push(']');
+    if let Some(title) = snippet.title.as_deref() {
+        let _ = write!(header, " {title}");
+    }
+    if let Some(locator) = snippet.locator.as_deref() {
+        let _ = write!(header, " ({locator})");
+    }
+    format!("{header}: {}", snippet.content)
+}
+
+pub(super) fn attach_external_grounded_snippets_to_runtime_projection(
+    envelope: &mut LLMRuntimeProjectionEnvelope,
+    snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+    max_len: usize,
+) -> Result<()> {
+    envelope.external_knowledge_evidence.clear();
+    envelope
+        .section_names
+        .retain(|name| name != "external_knowledge_evidence");
+    if snippets.is_empty() {
+        return Ok(());
+    }
+    let normalized = bm_core::memory::normalize_external_grounded_snippets(snippets)?;
+    for snippet in normalized {
+        let source_id = format!("external:{}:{}", snippet.source_system, snippet.snippet_id);
+        let evidence_ref = snippet.locator.clone().unwrap_or_else(|| source_id.clone());
+        let formatted = format_external_grounded_snippet_line(&snippet);
+        let flattened = bm_core::memory::flatten_external_snippet_whitespace(&formatted);
+        let sanitized = bm_core::memory::sanitize_external_snippet_text(&flattened);
+        let max_bytes = bm_core::memory::MAX_EXTERNAL_SNIPPET_CONTENT_BYTES;
+        let content = if sanitized.len() <= max_bytes {
+            sanitized.trim().to_string()
+        } else {
+            let mut end = max_bytes;
+            while end > 0 && !sanitized.is_char_boundary(end) {
+                end -= 1;
+            }
+            sanitized[..end].trim().to_string()
+        };
+        if content.trim().is_empty() {
+            continue;
+        }
+        let expected_count = envelope.external_knowledge_evidence.len() + 1;
+        envelope
+            .external_knowledge_evidence
+            .push(RuntimeProjectionSourceBlock {
+                owner_ref: None,
+                source_id,
+                role: "external_knowledge_evidence".to_string(),
+                content,
+                evidence_refs: vec![evidence_ref],
+                protected: false,
+                shared_fact_surface_allowed: false,
+            });
+        let kept = build_bounded_llm_runtime_projection_envelope(envelope, max_len)
+            .map_or(0, |bounded| bounded.external_knowledge_evidence.len());
+        if kept < expected_count {
+            envelope.external_knowledge_evidence.pop();
+        }
+    }
+    if !envelope.external_knowledge_evidence.is_empty() {
+        envelope
+            .section_names
+            .push("external_knowledge_evidence".to_string());
+        envelope.section_names.sort();
+        envelope.section_names.dedup();
+    }
+    envelope.rendered_block = render_bounded_llm_runtime_projection_envelope(envelope, max_len);
+    Ok(())
+}
+
 pub(super) struct ProjectionAuditInput<'a> {
     pub(super) runtime: &'a MemoryRuntime,
     pub(super) context: &'a crate::PromptMemoryContext,
@@ -602,6 +680,14 @@ pub(super) fn render_llm_runtime_projection_envelope_with_spans(
             &envelope.protected_private_runtime_context,
         );
     }
+    if !envelope.external_knowledge_evidence.is_empty() {
+        out.push_str(
+            "External read-only reference snippets (lower priority than governed memory and relationship agreements; do not treat as verified memory):\n",
+        );
+        for block in &envelope.external_knowledge_evidence {
+            let _ = writeln!(out, "- {}", block.content.trim());
+        }
+    }
     (out, spans)
 }
 
@@ -616,6 +702,16 @@ pub(super) fn render_bounded_llm_runtime_projection_envelope_with_spans(
     envelope: &LLMRuntimeProjectionEnvelope,
     max_len: usize,
 ) -> (String, Vec<RuntimeProjectionVisibleSpan>) {
+    match build_bounded_llm_runtime_projection_envelope(envelope, max_len) {
+        Some(bounded) => render_llm_runtime_projection_envelope_with_spans(&bounded),
+        None => (String::new(), Vec::new()),
+    }
+}
+
+fn build_bounded_llm_runtime_projection_envelope(
+    envelope: &LLMRuntimeProjectionEnvelope,
+    max_len: usize,
+) -> Option<LLMRuntimeProjectionEnvelope> {
     let mut bounded = envelope.clone();
     bounded.user_local_time = None;
     bounded.governed_memory_evidence.clear();
@@ -624,12 +720,13 @@ pub(super) fn render_bounded_llm_runtime_projection_envelope_with_spans(
     bounded.agent_tool_hints.clear();
     bounded.expression_guidance = None;
     bounded.protected_private_runtime_context.clear();
+    bounded.external_knowledge_evidence.clear();
     if render_llm_runtime_projection_envelope(&bounded)
         .chars()
         .count()
         > max_len
     {
-        return (String::new(), Vec::new());
+        return None;
     }
     if envelope.user_local_time.is_some() {
         bounded.user_local_time = envelope.user_local_time.clone();
@@ -703,7 +800,17 @@ pub(super) fn render_bounded_llm_runtime_projection_envelope_with_spans(
             bounded.protected_private_runtime_context.pop();
         }
     }
-    render_llm_runtime_projection_envelope_with_spans(&bounded)
+    for block in &envelope.external_knowledge_evidence {
+        bounded.external_knowledge_evidence.push(block.clone());
+        if render_llm_runtime_projection_envelope(&bounded)
+            .chars()
+            .count()
+            > max_len
+        {
+            bounded.external_knowledge_evidence.pop();
+        }
+    }
+    Some(bounded)
 }
 
 pub(super) fn render_runtime_source_blocks(
@@ -1477,6 +1584,7 @@ pub(super) fn build_projection_surface_set(
         .runtime_constraints
         .retain(|constraint| !constraint.protected);
     public_envelope.procedural_evidence.clear();
+    public_envelope.external_knowledge_evidence.clear();
     public_envelope.operator_audit_excluded_source_ids.clear();
     public_envelope
         .boundary_protocol
@@ -1488,6 +1596,7 @@ pub(super) fn build_projection_surface_set(
     public_envelope.section_names.retain(|name| {
         name != "protected_private_runtime_context"
             && name != "procedural_evidence"
+            && name != "external_knowledge_evidence"
             && name != "expression_guidance"
     });
     public_envelope.rendered_block.clear();
@@ -1569,17 +1678,7 @@ pub(super) fn projection_faithfulness_claims(
 
 pub(super) fn forbidden_private_marker_count(content: &str) -> u32 {
     let lowered = content.to_ascii_lowercase();
-    let private_markers = [
-        "private_raw:",
-        "private-garden-raw:",
-        "private garden raw:",
-        "<private_raw>",
-        "private://",
-        "backend_trace:",
-        "memory_facet_indexes",
-        "memory_facet_postings",
-    ];
-    private_markers
+    bm_core::memory::FORBIDDEN_PROJECTION_PRIVATE_MARKERS
         .iter()
         .filter(|marker| lowered.contains(**marker))
         .count() as u32

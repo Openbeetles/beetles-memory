@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::skills::{runtime_skill_name_for_topic, RuntimeSkillWrite};
 
 use super::{
-    CanonicalEntityRef, GovernedWriteDecision, LongTermMemoryConfidence, LongTermMemoryDraft,
-    LongTermMemoryFreshness, LongTermMemoryKind, LongTermMemoryProvenance,
+    CanonicalEntityRef, GovernedOwnerRevisionRef, GovernedWriteDecision, LongTermMemoryConfidence,
+    LongTermMemoryDraft, LongTermMemoryFreshness, LongTermMemoryKind, LongTermMemoryProvenance,
     LongTermMemorySourceScope, LongTermMemorySourceType, LongTermMemoryStaleHint,
     MemoryEvidenceAuthority, MemoryPlaneGovernanceReport, MemoryPrivacyClass,
     MemorySemanticJudgmentSource, MemorySubjectVisibilityPolicy, MemoryWriteAuthority,
@@ -150,6 +150,8 @@ pub struct MemoryWriteCandidate {
     pub canonical_entities: Vec<CanonicalEntityRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantic_judgment: Option<MemoryCandidateSemanticJudgment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub governed_evidence_refs: Vec<GovernedOwnerRevisionRef>,
 }
 
 impl MemoryWriteCandidate {
@@ -223,6 +225,7 @@ impl MemoryWriteCandidate {
                 .then_some(self.evidence_refs.len() as u32),
             observed_at: Some(now_secs),
             source_revision: None,
+            governed_evidence_refs: self.governed_evidence_refs.clone(),
         })
     }
 

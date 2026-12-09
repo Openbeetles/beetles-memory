@@ -66,6 +66,7 @@ fn sdk_audit_events_bind_operation_to_memory_identity_and_scope() {
                     governed_target: Some(target),
                     reason: "factual audit contract".into(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("formal factual write");

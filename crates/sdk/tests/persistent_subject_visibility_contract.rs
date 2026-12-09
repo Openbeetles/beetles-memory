@@ -143,6 +143,7 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
                             evidence_count: Some(1),
                             observed_at: Some(1_800_000_000),
                             source_revision: Some(1),
+                            governed_evidence_refs: Vec::new(),
                         },
                         LongTermMemoryDraft {
                             kind: LongTermMemoryKind::Fact,
@@ -170,6 +171,7 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
                             evidence_count: Some(1),
                             observed_at: Some(1_800_000_001),
                             source_revision: Some(1),
+                            governed_evidence_refs: Vec::new(),
                         },
                     ],
                     deletes: Vec::new(),
@@ -243,6 +245,7 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
                         evidence_count: Some(1),
                         observed_at: Some(1_800_000_002),
                         source_revision: Some(1),
+                        governed_evidence_refs: Vec::new(),
                     },
                 },
                 reason: "persist typed Correct confirmation across reopen".to_string(),
@@ -491,6 +494,7 @@ fn initial_visibility_unknown_subject_rejects_before_any_write() {
                     evidence_count: Some(1),
                     observed_at: Some(1_800_000_001),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),
@@ -546,6 +550,7 @@ fn candidate_visibility_unknown_subject_rejects_before_any_write() {
                     governed_target: Some(target),
                     reason: "trusted runtime gate".to_string(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect_err("unknown candidate visibility subject must fail before commit");
@@ -599,6 +604,7 @@ fn candidate_initial_only_subjects_is_revision_one_and_plain_update_cannot_chang
                     governed_target: Some(target),
                     reason: "trusted runtime gate".to_string(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("create candidate with initial OnlySubjects");
@@ -668,6 +674,7 @@ fn candidate_initial_only_subjects_is_revision_one_and_plain_update_cannot_chang
                     evidence_count: Some(1),
                     observed_at: Some(1_800_000_002),
                     source_revision: Some(2),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),
@@ -744,6 +751,7 @@ fn assert_cross_subject_source_proof(open: impl Fn() -> MemoryStoreHandle) {
                     governed_target: Some(target),
                     reason: "synthetic explicit preference".into(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         }
     };

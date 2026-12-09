@@ -437,6 +437,10 @@ fn parse_capability(raw: &str) -> bm_sdk::Result<EntryOperationCapability> {
         "long_term_policy_list" => EntryOperationCapability::LongTermPolicyList,
         "long_term_policy_detail" => EntryOperationCapability::LongTermPolicyDetail,
         "long_term_policy" => EntryOperationCapability::LongTermPolicy,
+        "evidence_document_list" => EntryOperationCapability::EvidenceDocumentList,
+        "evidence_document_replace_logical" => {
+            EntryOperationCapability::EvidenceDocumentReplaceLogical
+        }
         "transcript_attr_write" => EntryOperationCapability::TranscriptAttrWrite,
         "capabilities" => EntryOperationCapability::Capabilities,
         "subscribe" => EntryOperationCapability::Subscribe,

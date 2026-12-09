@@ -147,11 +147,16 @@ use bm_core::compact_runtime::CompactSortExt;
 ))]
 compile_error!("nonproduction-replay-harness cannot be combined with a production SDK profile");
 
+#[cfg(all(feature = "target-esp", feature = "local-knowledge-sync"))]
+compile_error!("local-knowledge-sync is not supported on target-esp profiles");
+
 mod capability;
 mod capability_snapshot;
 mod governed_report;
 mod host_environment;
 mod learning;
+#[cfg(feature = "local-knowledge-sync")]
+pub mod local_knowledge_sync;
 mod local_time;
 mod semantic_discovery;
 pub use bm_core::memory::{
@@ -171,6 +176,10 @@ pub use bm_core::memory::{
     VisualSceneAttributionEvidence, VisualVideo, VisualView,
 };
 pub use host_environment::{HostEnvironmentProvider, UnavailableHostEnvironmentProvider};
+#[cfg(feature = "local-knowledge-sync")]
+pub use local_knowledge_sync::{
+    sync_local_knowledge_directory, LocalKnowledgeSyncConfig, LocalKnowledgeSyncReport,
+};
 pub use local_time::{
     SystemUserLocalTimeProvider, UnavailableUserLocalTimeProvider, UserLocalTimeProvider,
 };
@@ -386,13 +395,14 @@ pub use bm_core::memory::{
 pub use bm_core::memory::{
     governed_evidence_document_content_digest, governed_evidence_source_locator_digest,
     AdmittedAgentToolEvidenceV1, AgentSkillUsageFeedbackV1, AgentToolExperienceSelectionV1,
-    AgentToolUsageFeedbackV3, FacetReportView, ForgettingDecisionReport,
-    GovernedEvidenceDocumentChunk, GovernedEvidenceDocumentDraft,
+    AgentToolUsageFeedbackV3, EvidenceDocumentScope, ExternalGroundedSnippetV1, FacetReportView,
+    ForgettingDecisionReport, GovernedEvidenceDocumentChunk, GovernedEvidenceDocumentDraft,
     GovernedEvidenceDocumentSourceKind, GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef,
-    GovernedOwnerTermination, GovernedOwnerTransition, GovernedRecallEligibility,
-    GovernedRecallEligibilityReason, GovernedSourceLifecycleError, LongTermMemoryGovernedContent,
-    LongTermMemoryHeadManifest, LongTermMemoryRetainedRevisionDigest,
-    LongTermMemoryVersionMaterial, LongTermMemoryVersionOrigin, LongTermMemoryVersionScopeManifest,
+    GovernedOwnerRevisionRef, GovernedOwnerTermination, GovernedOwnerTransition,
+    GovernedRecallEligibility, GovernedRecallEligibilityReason, GovernedSourceLifecycleError,
+    LongTermMemoryGovernedContent, LongTermMemoryHeadManifest,
+    LongTermMemoryRetainedRevisionDigest, LongTermMemoryVersionMaterial,
+    LongTermMemoryVersionOrigin, LongTermMemoryVersionScopeManifest,
     MemoryLongTermAffectedFacetDoc, MemoryTurnProjectionReceiptV2, MemoryUpdateLineageFailure,
     PostTurnLearningEvidenceV3, PostTurnLearningInputV3, PremiseEvaluationDecision,
     PremiseTypedSource, ProceduralApplicabilityContextV1, ProceduralExecutionOutcomeV1,
@@ -406,8 +416,9 @@ pub use bm_core::memory::{
     ProceduralReconciliationBlockV1, ProceduralSourceSensitivity, RuntimeSkillSelectionV1,
     RuntimeSkillUsageFeedbackV1, StandardAgentSkillSelectionV1, TaskLearningSelectionV1,
     TaskLearningUsageFeedbackV1, ToolExecutionCountsV1, ToolExecutionFactV1, ToolExecutionOutcome,
-    ToolMethodEvidenceV1, GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION,
-    LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+    ToolMethodEvidenceV1, FORBIDDEN_PROJECTION_PRIVATE_MARKERS,
+    GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION, LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+    MAX_EXTERNAL_GROUNDED_SNIPPETS,
 };
 pub use bm_core::memory::{
     ConversationCompactionModel, MemoryConversationCompactionReport,
@@ -513,10 +524,12 @@ pub use ops::{
     MemoryEvalRecallGraphDistanceToGold, MemoryEvalRecallLossEntry, MemoryEvalRecallLossLedger,
     MemoryEvalRecallMetrics, MemoryEvalRecallPrivacyReport, MemoryEvalRecallReport,
     MemoryEvalRecallRequest, MemoryEvalRecallStageCandidateMatch, MemoryEvalRecallStageDiagnostics,
-    MemoryEvalRecallStageEvidenceRefs, MemoryEvidenceDocumentMutation,
+    MemoryEvalRecallStageEvidenceRefs, MemoryEvidenceDependentReconcileReport,
+    MemoryEvidenceDependentReconcileRequest, MemoryEvidenceDocumentListReport,
+    MemoryEvidenceDocumentListRequest, MemoryEvidenceDocumentMutation,
     MemoryEvidenceDocumentReadReport, MemoryEvidenceDocumentReadRequest,
-    MemoryEvidenceDocumentView, MemoryEvidenceDocumentWriteSummary, MemoryEvidenceRefView,
-    MemoryEvidenceRefVisibility, MemoryFacetRecallIndexReport,
+    MemoryEvidenceDocumentSummary, MemoryEvidenceDocumentView, MemoryEvidenceDocumentWriteSummary,
+    MemoryEvidenceRefView, MemoryEvidenceRefVisibility, MemoryFacetRecallIndexReport,
     MemoryGovernanceBindingInstallReport, MemoryGovernanceBindingInstallRequest,
     MemoryGovernanceCredentialChangedReport, MemoryGovernanceCredentialChangedRequest,
     MemoryGovernanceJobRunReport, MemoryGovernanceJobStatusReport,
@@ -525,9 +538,10 @@ pub use ops::{
     MemoryGovernanceProviderPermissionChangedRequest, MemoryGraphIntegrityMaintenanceReport,
     MemoryGraphIntegrityMaintenanceRequest, MemoryGraphRecallIndexReport,
     MemoryIdleSelfRuntimeReport, MemoryIdleSelfRuntimeRequest, MemoryInspectionReport,
-    MemoryInspectionRequest, MemoryLongTermDetailReport, MemoryLongTermDetailRequest,
-    MemoryLongTermListReport, MemoryLongTermListRequest, MemoryLongTermMutationReport,
-    MemoryLongTermMutationRequest, MemoryLongTermPolicyDetailReport,
+    MemoryInspectionRequest, MemoryLogicalEvidenceDocumentReplaceReport,
+    MemoryLogicalEvidenceDocumentReplaceRequest, MemoryLongTermDetailReport,
+    MemoryLongTermDetailRequest, MemoryLongTermListReport, MemoryLongTermListRequest,
+    MemoryLongTermMutationReport, MemoryLongTermMutationRequest, MemoryLongTermPolicyDetailReport,
     MemoryLongTermPolicyDetailRequest, MemoryLongTermPolicyListReport,
     MemoryLongTermPolicyListRequest, MemoryLongTermPolicyRequest, MemoryLongTermPolicyView,
     MemoryMaintenanceReport, MemoryMaintenanceRequest, MemoryMutationExecution,

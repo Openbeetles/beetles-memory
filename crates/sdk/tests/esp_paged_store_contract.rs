@@ -768,3 +768,59 @@ fn stale_firmware_observation_is_refreshed_at_public_entry_before_page_work() {
     rt.finalize_turn(turn(&rt, "long", 2)).unwrap();
     assert_eq!(fw.calls.load(SeqCst), probes + 1);
 }
+
+#[test]
+fn esp_compact_rejects_non_empty_external_grounded_snippets_and_forwards_empty() {
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let rt = runtime(flash, fw);
+    let req = MemoryProjectionRequest {
+        binding: ProceduralProjectionBindingV1::Preview,
+        temporal_operation: MemoryRecallTemporalOperation::Current,
+        user_query: "history".into(),
+        system_max_len: 512,
+        recent_messages_limit: 2,
+        pressure: PressureLevel::Normal,
+        mode_input: RuntimeLifecycleModeInput::default(),
+        structured_query_facets: Vec::new(),
+        tool_registry_refs: Vec::new(),
+    };
+    assert!(rt.project_with_external_snippets(req.clone(), &[]).is_ok());
+
+    let snippets = [ExternalGroundedSnippetV1 {
+        snippet_id: "esp-ext-1".to_string(),
+        source_system: "ragflow".to_string(),
+        collection_id: None,
+        title: None,
+        locator: None,
+        content: "external snippet rejected on esp".to_string(),
+        relevance_score_bps: Some(8000),
+        observed_at: Some(1_800_000_000),
+    }];
+    let err = match rt.project_with_external_snippets(req, &snippets) {
+        Ok(_) => panic!("non-empty external snippets must fail on esp"),
+        Err(err) => err,
+    };
+    assert_eq!(err.stage(), "external_grounded_snippets");
+    assert!(err.to_string().contains("unsupported_plane_on_esp"));
+
+    let brief_req = MemoryBriefProjectionRequest {
+        binding: ProceduralProjectionBindingV1::Preview,
+        temporal_operation: MemoryRecallTemporalOperation::Current,
+        user_query: "brief".into(),
+        system_max_len: 512,
+        pressure: PressureLevel::Normal,
+        mode_input: RuntimeLifecycleModeInput::default(),
+        structured_query_facets: Vec::new(),
+        tool_registry_refs: Vec::new(),
+        max_episodic_pulses: 2,
+        max_factual_items: 2,
+        include_procedural_hints: false,
+    };
+    let brief_err = match rt.project_brief_with_external_snippets(brief_req, &snippets) {
+        Ok(_) => panic!("non-empty brief external snippets must fail on esp"),
+        Err(err) => err,
+    };
+    assert_eq!(brief_err.stage(), "external_grounded_snippets");
+    assert!(brief_err.to_string().contains("unsupported_plane_on_esp"));
+}

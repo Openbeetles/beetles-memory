@@ -1189,12 +1189,14 @@ impl MemoryRuntime {
     pub(super) fn plan_evidence_document_graph_changes(
         &self,
         changes: &BTreeMap<GovernedMemoryOwnerRef, Option<Box<GovernedEvidenceDocument>>>,
+        existing_manifest: Option<&GovernedEvidenceSourceClaimManifest>,
+        target_subject_id: &str,
     ) -> Result<MemoryStoreMutationPlan> {
         if changes.is_empty() {
             return Ok(MemoryStoreMutationPlan::default());
         }
         let previous = self
-            .load_current_graph_closure_for_mutation()
+            .load_graph_closure_for_mutation(target_subject_id)
             .map_err(|failures| {
                 Error::config("evidence_document_graph_plan", failures.join(","))
             })?;
@@ -1306,7 +1308,7 @@ impl MemoryRuntime {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
+        let mounted_subject_id = target_subject_id.trim();
         let graph_preconditions = memory_graph_closure_preconditions(
             previous.as_ref(),
             &self.config.memory_space_id,
@@ -1356,23 +1358,47 @@ impl MemoryRuntime {
                     });
                 }
                 GovernedMemoryOwnerPlane::EvidenceDocument => {
-                    let document = changes
-                        .get(owner_ref)
-                        .and_then(Option::as_deref)
-                        .cloned()
-                        .or(self.read_evidence_document_from_store(owner_ref.owner_id.as_str())?)
-                        .ok_or_else(|| {
-                            Error::config(
-                                "evidence_document_graph_plan",
-                                "memory_graph_evidence_owner_missing",
-                            )
-                        })?;
+                    let (owner_revision, visible) = if let Some(document) =
+                        changes.get(owner_ref).and_then(Option::as_deref)
+                    {
+                        (
+                            document.owner_revision,
+                            self.evidence_document_visible_to_subject(document, mounted_subject_id),
+                        )
+                    } else if let Some(binding) = existing_manifest.and_then(|manifest| {
+                        scoped_governed_evidence_document_key(
+                            &self.config.memory_space_id,
+                            &owner_ref.owner_id,
+                        )
+                        .ok()
+                        .and_then(|key| manifest.binding_for_owner(&key))
+                    }) {
+                        (
+                            binding.owner_revision,
+                            binding.privacy.projection_content_allowed(),
+                        )
+                    } else {
+                        let document = self
+                            .read_evidence_document_from_store(owner_ref.owner_id.as_str())?
+                            .ok_or_else(|| {
+                                Error::config(
+                                    "evidence_document_graph_plan",
+                                    "memory_graph_evidence_owner_missing",
+                                )
+                            })?;
+                        (
+                            document.owner_revision,
+                            self.evidence_document_visible_to_subject(
+                                &document,
+                                mounted_subject_id,
+                            ),
+                        )
+                    };
                     owner_bindings.push(MemoryGraphOwnerBinding {
                         node_id: node.node_id.clone(),
                         owner_ref: owner_ref.clone(),
-                        owner_revision: document.owner_revision,
-                        visible: self
-                            .evidence_document_visible_to_subject(&document, mounted_subject_id),
+                        owner_revision,
+                        visible,
                     });
                 }
                 _ => {

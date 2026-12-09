@@ -99,6 +99,7 @@ fn long_term_draft(topic: &str, content: &str, citation: &str) -> LongTermMemory
         evidence_count: Some(1),
         observed_at: None,
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     }
 }
 

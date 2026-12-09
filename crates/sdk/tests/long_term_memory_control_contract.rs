@@ -523,6 +523,7 @@ fn retained_revision_budget_rejects_owner_advance_without_any_store_change() {
         evidence_count: Some(1),
         observed_at: Some(1_800_000_000 + revision as u64),
         source_revision: Some(1),
+        governed_evidence_refs: Vec::new(),
     };
 
     runtime
@@ -634,6 +635,7 @@ fn long_term_control_list_and_detail_use_the_governed_runtime_view() {
                         evidence_count: Some(1),
                         observed_at: Some(1_800_000_000),
                         source_revision: Some(1),
+                        governed_evidence_refs: Vec::new(),
                     },
                     bm_sdk::LongTermMemoryDraft {
                         kind: LongTermMemoryKind::Fact,
@@ -656,6 +658,7 @@ fn long_term_control_list_and_detail_use_the_governed_runtime_view() {
                         evidence_count: Some(1),
                         observed_at: Some(1_800_000_000),
                         source_revision: Some(1),
+                        governed_evidence_refs: Vec::new(),
                     },
                 ],
                 deletes: Vec::new(),
@@ -717,6 +720,7 @@ fn long_term_control_list_and_detail_use_the_governed_runtime_view() {
                     evidence_count: Some(1),
                     observed_at: Some(1_800_000_000),
                     source_revision: Some(2),
+                    governed_evidence_refs: Vec::new(),
                 },
             },
             reason: "known visible metadata must remain scope governed".to_string(),
@@ -815,6 +819,7 @@ fn long_term_control_mutation_reports_affected_facet_docs_for_operator_review() 
                     evidence_count: Some(1),
                     observed_at: Some(1_800_000_000),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),
@@ -1338,6 +1343,7 @@ fn runtime_mark_stale_excludes_owner_before_rank_selection_and_render() {
         evidence_count: Some(record.evidence_count),
         observed_at: Some(record.observed_at),
         source_revision: Some(source_revision),
+        governed_evidence_refs: Vec::new(),
     };
     runtime
         .mutate_long_term_memory(MemoryLongTermMutationRequest {
@@ -1459,6 +1465,7 @@ fn runtime_supersede_excludes_predecessor_and_admits_exact_cross_owner_successor
                     evidence_count: Some(predecessor.evidence_count),
                     observed_at: Some(predecessor.observed_at),
                     source_revision: predecessor.source_revision,
+                    governed_evidence_refs: Vec::new(),
                 },
             },
             reason: "agent-authored correction before supersede".to_string(),
@@ -1504,6 +1511,7 @@ fn runtime_supersede_excludes_predecessor_and_admits_exact_cross_owner_successor
                             .unwrap_or_default()
                             .saturating_add(1),
                     ),
+                    governed_evidence_refs: Vec::new(),
                 },
             },
             reason: "replace the prior owner with a new governed authority".to_string(),
@@ -1781,6 +1789,7 @@ fn runtime_correct_recall_uses_only_the_exact_current_revision_and_validity() {
                     evidence_count: Some(previous.evidence_count),
                     observed_at: Some(previous.observed_at),
                     source_revision: previous.source_revision.map(|revision| revision + 1),
+                    governed_evidence_refs: Vec::new(),
                 },
             },
             reason: "replace the obsolete release instruction".to_string(),
@@ -1874,6 +1883,7 @@ fn operation_aware_long_term_correct_delete_and_noop_are_terminal_and_replay_saf
         evidence_count: Some(previous.evidence_count),
         observed_at: Some(previous.observed_at),
         source_revision,
+        governed_evidence_refs: Vec::new(),
     };
     let namespace_count = |namespace: &str| {
         platform
@@ -2109,6 +2119,7 @@ fn runtime_suppression_policy_blocks_future_candidate_long_term_writes() {
                     }),
                     reason: "llm_accepts_candidate".to_string(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("candidate write");
@@ -2191,6 +2202,7 @@ fn runtime_suppression_policy_blocks_long_term_extraction_writes() {
                     evidence_count: Some(1),
                     observed_at: Some(1_800_000_000),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),
@@ -2359,6 +2371,7 @@ fn runtime_mutates_long_term_memory_from_transcript_derived_ref_target() {
                     }),
                     reason: "user_asserted_preference".to_string(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .unwrap();

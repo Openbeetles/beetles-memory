@@ -1161,6 +1161,7 @@ fn factual_draft(
         evidence_count: None,
         observed_at: Some(observed_at),
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     }
 }
 

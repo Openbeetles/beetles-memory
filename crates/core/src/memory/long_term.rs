@@ -22,8 +22,9 @@ use super::recall_anchor::{
     CanonicalRecallEvidenceFamilyGroup,
 };
 use super::{
-    memory_policy, shared_long_term_governance_policy, LongTermRecallPolicy,
-    MemoryEvidenceAuthority, MemoryPrivacyClass, MemoryProfile, SessionMessage, SubjectId,
+    memory_policy, shared_long_term_governance_policy, GovernedMemoryOwnerPlane,
+    GovernedOwnerRevisionRef, LongTermRecallPolicy, MemoryEvidenceAuthority, MemoryPrivacyClass,
+    MemoryProfile, SessionMessage, SubjectId,
 };
 
 /// 结构化长期记忆存储路径（相对状态根）。
@@ -40,6 +41,8 @@ pub const MAX_LONG_TERM_MEMORY_KEYWORD_LEN: usize = 24;
 pub const MAX_LONG_TERM_MEMORY_TOPIC_LEN: usize = 40;
 /// 单条记忆保留的支持性引用上限。
 pub const MAX_LONG_TERM_MEMORY_SUPPORTING_CITATIONS: usize = 6;
+/// 单条长期记忆绑定的受治理证据文档引用上限。
+pub const MAX_LONG_TERM_GOVERNED_EVIDENCE_REFS: usize = 16;
 
 /// Physical owner key for the MemorySpace-owned shared factual plane.
 pub fn scoped_long_term_memory_storage_key(
@@ -821,6 +824,8 @@ pub struct LongTermMemoryDraft {
     pub observed_at: Option<u64>,
     #[serde(default)]
     pub source_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub governed_evidence_refs: Vec<GovernedOwnerRevisionRef>,
 }
 
 /// 长期记忆槽位键，用于更新/删除同一条结构化记忆。
@@ -901,6 +906,17 @@ impl LongTermMemoryDraft {
         if self.subject_visibility.validate_canonical().is_err() {
             return Err(LongTermMemoryEntryRejection::InvalidDraft);
         }
+        if self.governed_evidence_refs.len() > MAX_LONG_TERM_GOVERNED_EVIDENCE_REFS
+            || self.governed_evidence_refs.iter().any(|evidence| {
+                !evidence.is_valid()
+                    || evidence.owner_ref.owner_plane != GovernedMemoryOwnerPlane::EvidenceDocument
+            })
+        {
+            return Err(LongTermMemoryEntryRejection::InvalidDraft);
+        }
+        let mut governed_evidence_refs = self.governed_evidence_refs.clone();
+        governed_evidence_refs.compact_sort();
+        governed_evidence_refs.dedup();
         Ok(Self {
             kind: self.kind.clone(),
             topic,
@@ -925,6 +941,7 @@ impl LongTermMemoryDraft {
             evidence_count: self.evidence_count.filter(|value| *value > 0),
             observed_at: self.observed_at.filter(|value| *value > 0),
             source_revision: self.source_revision.filter(|value| *value > 0),
+            governed_evidence_refs,
         })
     }
 

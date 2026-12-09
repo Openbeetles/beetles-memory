@@ -85,6 +85,7 @@ fn write_payload(name: &str, summary: &str) -> String {
                 governed_target: Some(target),
                 reason: "typed factual A2A transport contract".to_string(),
             }),
+            governed_evidence_refs: Vec::new(),
         }],
     })
     .expect("serialize factual A2A write")
@@ -119,6 +120,17 @@ fn finalize_payload() -> String {
                 "observed_at": 1,
                 "speaker_id": "user",
                 "speaker_kind": "human"
+            }],
+            "assistant_messages": [{
+                "settlement": "complete",
+                "message": {
+                    "role": "assistant",
+                    "content": "acknowledged",
+                    "authority": "assistant_utterance",
+                    "observed_at": 1,
+                    "speaker_id": "agent",
+                    "speaker_kind": "llm_agent"
+                }
             }],
             "external_content_used": false
         },

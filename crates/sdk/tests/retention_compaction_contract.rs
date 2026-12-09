@@ -77,6 +77,7 @@ fn retention_compaction_executor_compacts_metadata_without_deleting_accepted_mem
                     evidence_count: Some(9),
                     observed_at: Some(1_800_000_000),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),

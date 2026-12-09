@@ -230,6 +230,21 @@ pub(in super::super) fn facet_post_image(
     }
     owner_refs.extend(external_owners.iter().cloned());
     let mut observed = MemoryFacetOwnerObservations::default();
+    let evidence_manifest = if source.is_none() {
+        let key = governed_evidence_source_claim_manifest_key(memory_space_id, subject_id)?;
+        governed_image::<GovernedEvidenceSourceClaimManifest>(
+            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+            &key,
+            before,
+            after,
+        )?
+    } else {
+        GovernedDocumentImage {
+            physical_key: String::new(),
+            before: None,
+            after: None,
+        }
+    };
     for owner_ref in owner_refs {
         let physical = source
             .map(|reader| reader.owner_state(memory_space_id, &owner_ref))
@@ -280,7 +295,38 @@ pub(in super::super) fn facet_post_image(
                     before,
                     after,
                 )?;
-                observed.observe_evidence(&image, memory_space_id, subject_id);
+                if source.is_some() || image.before.is_some() || image.after.is_some() {
+                    observed.observe_evidence(&image, memory_space_id, subject_id);
+                } else if let (Some(before_manifest), Some(after_manifest)) = (
+                    evidence_manifest.before.as_ref(),
+                    evidence_manifest.after.as_ref(),
+                ) {
+                    if before_manifest.memory_space_id == memory_space_id
+                        && before_manifest.mounted_subject_id == subject_id
+                        && after_manifest.memory_space_id == memory_space_id
+                        && after_manifest.mounted_subject_id == subject_id
+                    {
+                        if let (Some(before_binding), Some(after_binding)) = (
+                            before_manifest.binding_for_owner(&key),
+                            after_manifest.binding_for_owner(&key),
+                        ) {
+                            if before_binding == after_binding
+                                && before_binding.document_id == owner_ref.owner_id
+                                && before_binding.validate().is_ok()
+                            {
+                                observed.observe_untouched_evidence_binding(
+                                    &before_binding.document_id,
+                                    before_binding.owner_revision,
+                                    before_binding.privacy,
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                    observed.observe_evidence(&image, memory_space_id, subject_id);
+                } else {
+                    observed.observe_evidence(&image, memory_space_id, subject_id);
+                }
             }
             _ => {
                 return Err(Error::config(

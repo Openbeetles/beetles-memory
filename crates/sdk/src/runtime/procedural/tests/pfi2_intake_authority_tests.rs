@@ -992,6 +992,13 @@ fn pfi2_governed_source_revision_fences_intake_and_claimed_application() {
             } else {
                 "pfi2-method-source".into()
             },
+            scope: Default::default(),
+            collection_id: None,
+            logical_document_id: None,
+            part_index: None,
+            part_count: None,
+            valid_from: None,
+            valid_until: None,
             source_kind: if !external {
                 GovernedEvidenceDocumentSourceKind::StructuredMaterial
             } else {
@@ -1243,6 +1250,13 @@ fn shared_sources(memory: &MemoryRuntime, revision: u64) -> MemoryWriteRequest {
                         memory_space_id: memory.memory_space_id().into(),
                         mounted_subject_id: memory.subject_id().into(),
                         document_id: id.into(),
+                        scope: Default::default(),
+                        collection_id: None,
+                        logical_document_id: None,
+                        part_index: None,
+                        part_count: None,
+                        valid_from: None,
+                        valid_until: None,
                         source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
                         source_locator: locator.clone(),
                         canonical_evidence_group: group.clone(),
@@ -1849,6 +1863,7 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                             .map(|id| MemoryEvidenceDocumentMutation::Delete {
                                 document_id: id.into(),
                                 expected_owner_revision: 1,
+                                scope: Default::default(),
                             })
                             .collect(),
                     })

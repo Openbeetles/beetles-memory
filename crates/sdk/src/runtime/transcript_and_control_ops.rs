@@ -61,6 +61,10 @@ impl MemoryRuntime {
                 governed_state_budget.max_as_of_candidates,
             )?;
             self.materialize_visual_long_term_sources(context, &authority.runtime_budget)?;
+            self.materialize_long_term_governed_evidence_sources(
+                context,
+                &authority.runtime_budget,
+            )?;
             return Ok(ProductionRecallReadViewMaterialization::Ready {
                 read_view: context.take_materialized_view(),
                 runtime_skill_materializer,
@@ -307,6 +311,7 @@ impl MemoryRuntime {
         self.materialize_graph_recall_closure(context, &authority.runtime_budget)?;
         self.materialize_cached_long_term_owner_closures(context, &authority.runtime_budget)?;
         self.materialize_visual_long_term_sources(context, &authority.runtime_budget)?;
+        self.materialize_long_term_governed_evidence_sources(context, &authority.runtime_budget)?;
         Ok(ProductionRecallReadViewMaterialization::Ready {
             read_view: context.take_materialized_view(),
             runtime_skill_materializer,
@@ -680,6 +685,39 @@ impl MemoryRuntime {
         Ok(())
     }
 
+    pub(super) fn materialize_long_term_governed_evidence_sources(
+        &self,
+        context: &mut RecallImmutableReadContext<'_>,
+        _runtime_budget: &RuntimeBudgetReport,
+    ) -> Result<()> {
+        let has_evidence_refs = context
+            .cached_json_docs::<LongTermMemoryVersionMaterial>(
+                crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+            )?
+            .iter()
+            .any(|material| !material.governed_evidence_refs.is_empty());
+        if !has_evidence_refs {
+            return Ok(());
+        }
+        let scope_ids = self.governed_evidence_facet_scope_ids();
+        if scope_ids.is_empty() {
+            return Ok(());
+        }
+        let mut addresses = Vec::with_capacity(scope_ids.len());
+        for subject_id in scope_ids {
+            addresses.push((
+                crate::store_internal::GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
+                    .to_string(),
+                governed_evidence_source_claim_manifest_key(
+                    &self.config.memory_space_id,
+                    &subject_id,
+                )?,
+            ));
+        }
+        context.read_json_values(&addresses)?;
+        Ok(())
+    }
+
     pub(super) fn materialize_projection_subject_owner_closure(
         &self,
         context: &mut RecallImmutableReadContext<'_>,
@@ -707,7 +745,7 @@ impl MemoryRuntime {
         if query_facets.is_empty() {
             return Ok(());
         }
-        let shared_owner_count = self.materialize_facet_recall_scope(
+        let mut consumed_owner_count = self.materialize_facet_recall_scope(
             context,
             query_facets,
             self.config.memory_space_id.as_str(),
@@ -715,14 +753,17 @@ impl MemoryRuntime {
             max_owner_docs,
             runtime_budget,
         )?;
-        self.materialize_facet_recall_scope(
-            context,
-            query_facets,
-            self.config.scoped_runtime.mounted_subject_id.as_str(),
-            GovernedMemoryOwnerPlane::EvidenceDocument,
-            max_owner_docs.saturating_sub(shared_owner_count),
-            runtime_budget,
-        )?;
+        for scope_id in self.governed_evidence_facet_scope_ids() {
+            consumed_owner_count =
+                consumed_owner_count.saturating_add(self.materialize_facet_recall_scope(
+                    context,
+                    query_facets,
+                    &scope_id,
+                    GovernedMemoryOwnerPlane::EvidenceDocument,
+                    max_owner_docs.saturating_sub(consumed_owner_count),
+                    runtime_budget,
+                )?);
+        }
         Ok(())
     }
 
@@ -818,6 +859,17 @@ impl MemoryRuntime {
     ) -> Result<()> {
         let memory_space_id = self.config.memory_space_id.as_str();
         let subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
+        let selected_index_keys = context
+            .cached_json_docs::<MemoryFacetIndexDoc>(MEMORY_FACET_INDEX_NAMESPACE)?
+            .into_iter()
+            .map(|doc| {
+                memory_graph_recall_index_key(
+                    memory_space_id,
+                    subject_id,
+                    &governed_memory_recall_candidate_id(&doc.owner_ref),
+                )
+            })
+            .collect::<BTreeSet<_>>();
         let manifest_key = memory_graph_scope_manifest_key(memory_space_id, subject_id);
         let Some(manifest) = context.read_json::<MemoryGraphScopeManifest>(
             MEMORY_GRAPH_MANIFEST_NAMESPACE,
@@ -875,6 +927,17 @@ impl MemoryRuntime {
         let backlink_memberships = context.cached_json_docs::<MemoryGraphBacklinkMembership>(
             MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
         )?;
+        let selected_node_membership_keys = context
+            .cached_json_docs::<MemoryGraphRecallIndexDoc>(MEMORY_GRAPH_INDEX_NAMESPACE)?
+            .into_iter()
+            .filter(|index| selected_index_keys.contains(&index.index_key))
+            .flat_map(|index| {
+                index
+                    .node_memberships
+                    .into_iter()
+                    .map(|dependency| dependency.storage_key)
+            })
+            .collect::<BTreeSet<_>>();
         context.read_json_values(
             &node_memberships
                 .iter()
@@ -898,11 +961,19 @@ impl MemoryRuntime {
                 }))
                 .collect::<Vec<_>>(),
         )?;
+        let _ = subject_id;
+        let mut scope_lanes = vec![(
+            memory_space_id.to_string(),
+            GovernedMemoryOwnerPlane::LongTerm,
+        )];
+        for evidence_scope_id in self.governed_evidence_facet_scope_ids() {
+            scope_lanes.push((
+                evidence_scope_id,
+                GovernedMemoryOwnerPlane::EvidenceDocument,
+            ));
+        }
         let mut proven_owner_refs = BTreeSet::new();
-        for (facet_scope_id, owner_plane) in [
-            (memory_space_id, GovernedMemoryOwnerPlane::LongTerm),
-            (subject_id, GovernedMemoryOwnerPlane::EvidenceDocument),
-        ] {
+        for (facet_scope_id, owner_plane) in scope_lanes {
             let scoped_memberships = node_memberships
                 .iter()
                 .filter(|membership| membership.owner_ref.owner_plane == owner_plane)
@@ -910,7 +981,7 @@ impl MemoryRuntime {
             if scoped_memberships.is_empty() {
                 continue;
             }
-            let facet_manifest_key = memory_facet_manifest_key(memory_space_id, facet_scope_id)
+            let facet_manifest_key = memory_facet_manifest_key(memory_space_id, &facet_scope_id)
                 .map_err(|error| {
                     Error::config("production_recall_materialize", error.to_string())
                 })?;
@@ -919,7 +990,7 @@ impl MemoryRuntime {
                 &facet_manifest_key,
             )?;
             let Some(facet_manifest) = facet_manifest.filter(|manifest| {
-                validate_memory_facet_manifest(memory_space_id, facet_scope_id, manifest).is_ok()
+                validate_memory_facet_manifest(memory_space_id, &facet_scope_id, manifest).is_ok()
             }) else {
                 continue;
             };
@@ -928,7 +999,7 @@ impl MemoryRuntime {
                 .map(|membership| {
                     scoped_memory_facet_owner_storage_key(
                         memory_space_id,
-                        facet_scope_id,
+                        &facet_scope_id,
                         &membership.owner_ref,
                     )
                     .map(|key| (MEMORY_FACET_INDEX_NAMESPACE.to_string(), key))
@@ -953,7 +1024,7 @@ impl MemoryRuntime {
                     && owner
                         .subject_ids
                         .iter()
-                        .any(|mounted| mounted == facet_scope_id)
+                        .any(|mounted| mounted == &facet_scope_id)
                     && owner.status == MemoryFacetStatus::Active
                     && owner.owner_revision == version.owner_revision
                     && owner.facet_index_revision == version.facet_index_revision
@@ -963,9 +1034,15 @@ impl MemoryRuntime {
             }
         }
         for membership in &node_memberships {
-            if proven_owner_refs.contains(&membership.owner_ref) {
-                self.materialize_recall_owner(context, &membership.owner_ref, runtime_budget)?;
+            if !proven_owner_refs.contains(&membership.owner_ref) {
+                continue;
             }
+            if membership.owner_ref.owner_plane == GovernedMemoryOwnerPlane::EvidenceDocument
+                && !selected_node_membership_keys.contains(&membership.membership_key)
+            {
+                continue;
+            }
+            self.materialize_recall_owner(context, &membership.owner_ref, runtime_budget)?;
         }
         Ok(())
     }

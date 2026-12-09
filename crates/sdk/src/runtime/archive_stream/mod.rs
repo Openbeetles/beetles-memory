@@ -81,7 +81,11 @@ impl MemoryRuntime {
             EXPORT
         };
         self.ensure_visible(operation, self.capabilities.export)?;
-        self.ensure_runtime_archive_scope(operation, &request.scope)?;
+        self.ensure_runtime_archive_scope(
+            operation,
+            &request.scope,
+            request.private_material_policy,
+        )?;
         if visual {
             crate::require_visual_archive_scope(&request)?;
         }
@@ -179,7 +183,11 @@ impl MemoryRuntime {
         file.sync_all().map_err(|e| Error::io(STAGE, e))?;
         drop(file);
         self.ensure_visible(operation, self.capabilities.export)?;
-        self.ensure_runtime_archive_scope(operation, &request.scope)?;
+        self.ensure_runtime_archive_scope(
+            operation,
+            &request.scope,
+            request.private_material_policy,
+        )?;
         source.publish_archive_at_stamp(&stamp, || staging.publish())?;
         self.audit(operation, true, "memory_space_stream_published");
         Ok(report)
@@ -195,7 +203,7 @@ impl MemoryRuntime {
         mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
     ) -> Result<MemorySpaceArchiveStreamReport> {
         self.ensure_visible(IMPORT, self.capabilities.import)?;
-        self.ensure_runtime_archive_scope(IMPORT, &scope)?;
+        self.ensure_runtime_archive_scope(IMPORT, &scope, policy)?;
         let platform = self.store_platform_for_memory_space(IMPORT)?;
         let native = platform.sqlite_archive_source()?;
         let store_scope = crate::store_scoped_projection_scope(&scope)?;
@@ -239,7 +247,7 @@ impl MemoryRuntime {
                     &mut on_progress,
                 )?;
                 self.ensure_visible(IMPORT, self.capabilities.import)?;
-                self.ensure_runtime_archive_scope(IMPORT, &scope)?;
+                self.ensure_runtime_archive_scope(IMPORT, &scope, policy)?;
                 native.publish_archive_documents(
                     staged,
                     &store_scope,
@@ -263,7 +271,7 @@ impl MemoryRuntime {
                     &mut on_progress,
                 )?;
                 self.ensure_visible(IMPORT, self.capabilities.import)?;
-                self.ensure_runtime_archive_scope(IMPORT, &scope)?;
+                self.ensure_runtime_archive_scope(IMPORT, &scope, policy)?;
                 native.publish_shared_archive_events(
                     staged,
                     &store_scope,
@@ -299,7 +307,7 @@ impl MemoryRuntime {
         mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
     ) -> Result<MemorySpaceArchiveStreamReport> {
         self.ensure_visible(IMPORT, self.capabilities.import)?;
-        self.ensure_runtime_archive_scope(IMPORT, &scope)?;
+        self.ensure_runtime_archive_scope(IMPORT, &scope, policy)?;
         let platform = self.store_platform_for_memory_space(IMPORT)?;
         platform.sqlite_archive_source()?;
         let budget = self.runtime_budget();
@@ -325,7 +333,7 @@ impl MemoryRuntime {
         };
         staging.seal_database()?;
         self.ensure_visible(IMPORT, self.capabilities.import)?;
-        self.ensure_runtime_archive_scope(IMPORT, &scope)?;
+        self.ensure_runtime_archive_scope(IMPORT, &scope, policy)?;
         StorePlatform::check_archive_destination(destination)?;
         staging.publish()?;
         self.audit(IMPORT, true, "memory_space_stream_restored");

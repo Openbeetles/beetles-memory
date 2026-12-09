@@ -273,6 +273,7 @@ fn pfi2_source_delete_is_atomic_irreversible_and_reopen_preserves_identity() {
                 .map(|id| MemoryEvidenceDocumentMutation::Delete {
                     document_id: id.into(),
                     expected_owner_revision: expected,
+                    scope: Default::default(),
                 })
                 .collect(),
         };
@@ -367,6 +368,7 @@ fn pfi2_long_term_source_respects_current_staleness_and_exact_correction() {
             evidence_count: Some(1),
             observed_at: Some(1_799_999_900),
             source_revision: Some(1),
+            governed_evidence_refs: Vec::new(),
         };
         memory
             .write(MemoryWriteRequest::LongTermExtraction {
@@ -620,6 +622,13 @@ fn pfi2_corrupt_sqlite_source_returns_only_safe_typed_error() {
                     memory_space_id: memory.memory_space_id().into(),
                     mounted_subject_id: memory.subject_id().into(),
                     document_id: "pfi2-safe-error-source".into(),
+                    scope: Default::default(),
+                    collection_id: None,
+                    logical_document_id: None,
+                    part_index: None,
+                    part_count: None,
+                    valid_from: None,
+                    valid_until: None,
                     source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
                     source_locator: locator.into(),
                     canonical_evidence_group: group.clone(),

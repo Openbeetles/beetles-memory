@@ -203,6 +203,16 @@ fn mutation_reliability_inventory_is_exhaustive_and_distinguishes_durable_receip
             true,
         ),
         (
+            AdapterOperation::EvidenceDocumentList,
+            AdapterMutationReliability::NotMutation,
+            false,
+        ),
+        (
+            AdapterOperation::EvidenceDocumentReplaceLogical,
+            AdapterMutationReliability::ExplicitlyNonDurable,
+            true,
+        ),
+        (
             AdapterOperation::TranscriptAttrWrite,
             AdapterMutationReliability::ExplicitlyNonDurable,
             true,
@@ -501,6 +511,7 @@ fn durable_write_command(summary: &str) -> AdapterCommand {
                 governed_target: Some(target),
                 reason: "adapter V2 durable receipt fixture".to_string(),
             }),
+            governed_evidence_refs: Vec::new(),
         }],
     })
 }
@@ -554,6 +565,7 @@ fn adapter_rejects_procedural_candidate_without_creating_a_runtime_skill() {
                 governed_target: Some(target),
                 reason: "negative transport authority contract".to_string(),
             }),
+            governed_evidence_refs: Vec::new(),
         }],
     };
     let body = serde_json::to_string(&request).expect("serialize procedural request");
@@ -1124,6 +1136,7 @@ fn governed_request_schema_is_owned_once_by_the_adapter_contract() {
             "mode_input",
             "structured_query_facets",
             "tool_registry_refs",
+            "external_grounded_snippets",
         ]
     );
     assert_eq!(
@@ -1840,4 +1853,106 @@ fn policy_mutation_safe_result_returns_exact_identity_for_management() {
         })
         .unwrap();
     assert_eq!(detail.policy.unwrap().policy.policy_id, id);
+}
+
+#[test]
+fn project_command_schema_decodes_and_dispatches_external_grounded_snippets() {
+    let schema = bm_adapter::governed_adapter_json_command_schema(AdapterOperation::Project)
+        .expect("project schema");
+    assert!(schema.field_names.contains(&"external_grounded_snippets"));
+
+    let bad_snippet_json = r#"{
+        "binding":{"kind":"preview"},
+        "temporal_operation":{"kind":"current"},
+        "user_query":"q",
+        "system_max_len":4096,
+        "external_grounded_snippets":[{"snippet_id":"s1","source_system":"rag","content":"ok","unexpected":true}]
+    }"#;
+    assert!(decode_json_adapter_command(AdapterOperation::Project, bad_snippet_json).is_err());
+
+    let valid_json = r#"{
+        "binding":{"kind":"preview"},
+        "temporal_operation":{"kind":"current"},
+        "user_query":"refund rules",
+        "system_max_len":4096,
+        "external_grounded_snippets":[{
+            "snippet_id":"ext-adapter-1",
+            "source_system":"dify",
+            "collection_id":"faq",
+            "title":"Adapter FAQ",
+            "locator":"dify://faq/1",
+            "content":"Adapter external_rag_marker_only snippet content.",
+            "relevance_score_bps":8800,
+            "observed_at":1800000000
+        }]
+    }"#;
+    let command = decode_json_adapter_command(AdapterOperation::Project, valid_json)
+        .expect("decode project with external snippets");
+    assert!(matches!(
+        command,
+        AdapterCommand::ProjectWithExternalSnippets { .. }
+    ));
+
+    let runtime = runtime();
+    let response = dispatch_adapter_command(
+        &runtime,
+        envelope(&runtime, AdapterOperation::Project, command),
+    )
+    .expect("dispatch project with external snippets");
+    let AdapterResponse::Accepted { report, .. } = response else {
+        panic!("expected accepted project response");
+    };
+    let safe = report.governed_safe_report().expect("safe report");
+    let safe_json = serde_json::to_string(&safe).unwrap();
+    assert!(!safe_json.contains("external_rag_marker_only"));
+}
+
+#[test]
+fn evidence_document_list_and_replace_logical_roundtrip_pure_data_through_adapter() {
+    let runtime = runtime();
+    let list_cmd = decode_json_adapter_command(
+        AdapterOperation::EvidenceDocumentList,
+        r#"{"memory_space_id":"space:owner-default","include_expired":true,"limit":16}"#,
+    )
+    .expect("decode evidence document list");
+    assert!(matches!(list_cmd, AdapterCommand::EvidenceDocumentList(_)));
+    let list_res = dispatch_adapter_command(
+        &runtime,
+        envelope(&runtime, AdapterOperation::EvidenceDocumentList, list_cmd),
+    )
+    .expect("dispatch evidence document list");
+    let AdapterResponse::Accepted { report, .. } = list_res else {
+        panic!("expected accepted list response");
+    };
+    let safe = report.governed_safe_report().expect("safe list report");
+    let safe_json = serde_json::to_value(safe).unwrap();
+    assert_eq!(safe_json["operation"], "evidence_document_list");
+    assert_eq!(safe_json["report"]["total_matched"], 0);
+
+    let replace_cmd = decode_json_adapter_command(
+        AdapterOperation::EvidenceDocumentReplaceLogical,
+        r#"{"memory_space_id":"space:owner-default","scope":"subject_private","logical_document_id":"logical:empty","parts":[]}"#,
+    )
+    .expect("decode replace logical");
+    assert!(matches!(
+        replace_cmd,
+        AdapterCommand::EvidenceDocumentReplaceLogical(_)
+    ));
+    let replace_res = dispatch_adapter_command(
+        &runtime,
+        envelope(
+            &runtime,
+            AdapterOperation::EvidenceDocumentReplaceLogical,
+            replace_cmd,
+        ),
+    )
+    .expect("dispatch replace logical");
+    let AdapterResponse::Accepted { report, .. } = replace_res else {
+        panic!("expected accepted replace response");
+    };
+    let safe = report.governed_safe_report().expect("safe replace report");
+    let safe_json = serde_json::to_value(safe).unwrap();
+    assert_eq!(safe_json["operation"], "evidence_document_replace_logical");
+    assert_eq!(safe_json["report"]["accepted"], true);
+    assert_eq!(safe_json["report"]["transactions_committed"], 0);
 }

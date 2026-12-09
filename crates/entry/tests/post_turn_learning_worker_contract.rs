@@ -1,4 +1,7 @@
-#![cfg(feature = "governance-model-client-std")]
+#![cfg(all(
+    feature = "governance-model-client-reqwest",
+    any(feature = "tls-ring", feature = "tls-aws-lc")
+))]
 
 mod support;
 

@@ -284,6 +284,7 @@ impl MemoryRuntime {
                         evidence_count: Some(cand.evidence_refs.len().max(1) as u32),
                         observed_at: Some(now),
                         source_revision: Some(1),
+                        governed_evidence_refs: cand.governed_evidence_refs.clone(),
                     });
                 }
             }
@@ -300,6 +301,15 @@ impl MemoryRuntime {
     ) -> Result<(MemoryWriteReport, Option<MemoryMutationReceipt>)> {
         let now = self.config.clock.now_secs().max(1);
         let (drafts, delete_topics) = self.extract_write_drafts_and_deletes(request, now)?;
+        if drafts
+            .iter()
+            .any(|draft| !draft.governed_evidence_refs.is_empty())
+        {
+            return Err(Error::config_code(
+                "long_term_governed_evidence",
+                "unsupported_plane_on_esp",
+            ));
+        }
         let mut records = Vec::new();
         let mut changed = 0usize;
         for draft in &drafts {
@@ -1145,8 +1155,45 @@ impl MemoryRuntime {
         &self,
         _request: MemoryEvidenceDocumentReadRequest,
     ) -> Result<MemoryEvidenceDocumentReadReport> {
+        self.ensure_visible("evidence_document.inspect", self.capabilities.recall)?;
         Err(Error::config_code(
             "evidence_document_inspect",
+            "unsupported_plane_on_esp",
+        ))
+    }
+
+    pub fn list_evidence_documents(
+        &self,
+        _request: crate::MemoryEvidenceDocumentListRequest,
+    ) -> Result<crate::MemoryEvidenceDocumentListReport> {
+        self.ensure_visible("evidence_document.list", self.capabilities.recall)?;
+        Err(Error::config_code(
+            "evidence_document_list",
+            "unsupported_plane_on_esp",
+        ))
+    }
+
+    pub fn replace_logical_evidence_document(
+        &self,
+        _request: crate::MemoryLogicalEvidenceDocumentReplaceRequest,
+    ) -> Result<crate::MemoryLogicalEvidenceDocumentReplaceReport> {
+        self.ensure_visible("write", self.capabilities.write)?;
+        Err(Error::config_code(
+            "evidence_document_replace_logical",
+            "unsupported_plane_on_esp",
+        ))
+    }
+
+    pub fn reconcile_stale_evidence_dependents(
+        &self,
+        _request: crate::MemoryEvidenceDependentReconcileRequest,
+    ) -> Result<crate::MemoryEvidenceDependentReconcileReport> {
+        self.ensure_visible(
+            "maintain.evidence_dependents",
+            self.capabilities.maintenance,
+        )?;
+        Err(Error::config_code(
+            "evidence_dependent_reconcile",
             "unsupported_plane_on_esp",
         ))
     }

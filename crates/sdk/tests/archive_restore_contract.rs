@@ -102,6 +102,7 @@ fn write_project_candidate_with_privacy(
                     kind: LongTermMemoryKind::Project,
                     topic: topic.to_string(),
                 })),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("write project candidate");
@@ -618,6 +619,13 @@ fn governed_evidence_draft(scope: &MemoryArchiveScope) -> Box<GovernedEvidenceDo
             .expect("subject archive scope")
             .to_string(),
         document_id: document_id.to_string(),
+        scope: Default::default(),
+        collection_id: None,
+        logical_document_id: None,
+        part_index: None,
+        part_count: None,
+        valid_from: None,
+        valid_until: None,
         source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
         source_locator: source_locator.to_string(),
         canonical_evidence_group: canonical_evidence_group.clone(),

@@ -577,6 +577,13 @@ fn governed_evidence_document(document_id: &str, owner_revision: u64) -> Governe
         memory_space_id: memory_space_id.to_string(),
         mounted_subject_id: "system".to_string(),
         document_id: document_id.to_string(),
+        scope: bm_core::memory::EvidenceDocumentScope::SubjectPrivate,
+        collection_id: None,
+        logical_document_id: None,
+        part_index: None,
+        part_count: None,
+        valid_from: None,
+        valid_until: None,
         source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
         source_locator: source_locator.clone(),
         canonical_evidence_group: canonical_evidence_group.clone(),
@@ -2548,6 +2555,96 @@ fn evidence_source_claim_json_excludes_raw_locator_and_uses_digest_metadata() {
     assert_eq!(locator_digest.len(), 64);
     assert!(locator_digest.chars().all(|ch| ch.is_ascii_hexdigit()));
     assert!(!claim.to_string().contains(&owner.source_locator));
+}
+
+#[test]
+fn governed_transaction_rejects_removed_manifest_binding_leaving_orphan_owner_atomically() {
+    let platform = support::open_store_in_memory(
+        StoreBackendConfig::in_memory(
+            ProfileId::native_dev_full().expect("native dev-full profile"),
+        )
+        .expect("config"),
+    )
+    .expect("store");
+    let owner1 = governed_evidence_document("evidence-owner:orphan-check-1", 1);
+    commit_complete_evidence_graph_closure(&platform, &owner1);
+
+    let prior_manifest_doc = platform
+        .read_json_namespace(GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE)
+        .expect("read manifest")
+        .into_iter()
+        .next()
+        .expect("seeded manifest");
+    let owner2 = governed_evidence_document("evidence-owner:orphan-check-2", 1);
+    let source_ref2 = governed_evidence_source_ref_from_document(&owner2).expect("source ref 2");
+    let binding2 = GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner2, &source_ref2)
+        .expect("binding 2");
+    let manifest_only_2 = GovernedEvidenceSourceClaimManifest::build(
+        &owner2.memory_space_id,
+        &owner2.mounted_subject_id,
+        [binding2],
+        256,
+    )
+    .expect("manifest dropping owner1");
+
+    let transaction_id = "txn-remove-manifest-binding-orphan";
+    let operation = "write.governed_evidence_documents";
+    let (mut mutations, mut preconditions) = complete_evidence_graph_closure(&owner2);
+    for mutation in &mut mutations {
+        if let StoreMutation::PutJson {
+            namespace, value, ..
+        } = mutation
+        {
+            if namespace == GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE {
+                *value = serde_json::to_value(&manifest_only_2).expect("manifest json");
+            }
+        }
+    }
+    for precondition in &mut preconditions {
+        if let StoreJsonPrecondition::Absent { namespace, key } = precondition {
+            if namespace == GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE {
+                *precondition = StoreJsonPrecondition::Exact {
+                    namespace: namespace.clone(),
+                    key: key.clone(),
+                    value: prior_manifest_doc.value.clone(),
+                };
+            } else if let Some(existing) = platform
+                .read_json_namespace(namespace)
+                .expect("read existing namespace")
+                .into_iter()
+                .find(|doc| doc.key == *key)
+            {
+                *precondition = StoreJsonPrecondition::Exact {
+                    namespace: namespace.clone(),
+                    key: key.clone(),
+                    value: existing.value,
+                };
+            }
+        }
+    }
+    mutations.push(evidence_lifecycle_mutation(
+        "lifecycle-remove-manifest-binding-orphan",
+        transaction_id,
+        operation,
+    ));
+
+    let before = platform.export_store_snapshot().expect("snapshot before");
+    let error = platform
+        .commit_governed_memory_transaction_with_preconditions(
+            StoreMutationBatch {
+                transaction_id: transaction_id.to_string(),
+                operation: operation.to_string(),
+                scope: StoreEventScope::system(operation),
+                mutations,
+            },
+            &preconditions,
+        )
+        .expect_err("dropping manifest binding without deleting owner/claim must fail");
+    assert_eq!(
+        error.stage(),
+        "memory_write_transaction_evidence_source_ref_post_image_invalid"
+    );
+    assert_eq!(platform.export_store_snapshot().unwrap(), before);
 }
 
 #[test]

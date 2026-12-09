@@ -59,6 +59,7 @@ fn sdk_runtime_accepts_store_platform_without_host_store_traits() {
                     evidence_count: Some(1),
                     observed_at: Some(1_800_000_000),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),

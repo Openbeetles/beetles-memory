@@ -429,7 +429,11 @@ impl MemoryRuntime {
         request: MemorySpaceExportRequest,
     ) -> Result<MemorySpaceExportReport> {
         self.ensure_visible("export.memory_space", self.capabilities.export)?;
-        self.ensure_runtime_archive_scope("export.memory_space", &request.scope)?;
+        self.ensure_runtime_archive_scope(
+            "export.memory_space",
+            &request.scope,
+            request.private_material_policy,
+        )?;
         let platform = self.store_platform_for_memory_space("export.memory_space")?;
         let runtime_budget = self.runtime_budget();
         let report = crate::export_memory_space_from_platform_with_budget(
@@ -446,7 +450,11 @@ impl MemoryRuntime {
         request: MemorySpaceExportRequest,
     ) -> Result<MemorySpaceExportReport> {
         self.ensure_visible("export.memory_space.visual_media", self.capabilities.export)?;
-        self.ensure_runtime_archive_scope("export.memory_space.visual_media", &request.scope)?;
+        self.ensure_runtime_archive_scope(
+            "export.memory_space.visual_media",
+            &request.scope,
+            request.private_material_policy,
+        )?;
         let platform = self.store_platform_for_memory_space("export.memory_space.visual_media")?;
         let runtime_budget = self.runtime_budget();
         let report = crate::export_memory_space_with_visual_media_from_platform_with_budget(
@@ -467,7 +475,11 @@ impl MemoryRuntime {
         request: MemorySpaceImportRequest,
     ) -> Result<MemorySpaceImportReport> {
         self.ensure_visible("import.memory_space", self.capabilities.import)?;
-        self.ensure_runtime_archive_scope("import.memory_space", &request.scope)?;
+        self.ensure_runtime_archive_scope(
+            "import.memory_space",
+            &request.scope,
+            request.expected_private_material_policy,
+        )?;
         let platform = self.store_platform_for_memory_space("import.memory_space")?;
         let runtime_budget = self.runtime_budget();
         let report = crate::import_memory_space_from_platform_with_budget(
@@ -746,13 +758,32 @@ impl MemoryRuntime {
         &self,
         operation: &'static str,
         requested_scope: &MemoryArchiveScope,
+        private_material_policy: crate::MemorySpacePrivateMaterialPolicy,
     ) -> Result<()> {
         requested_scope.validate()?;
+        let delegated_governor_scope =
+            requested_scope
+                .mounted_subject_id()
+                .is_some_and(|mounted_subject_id| {
+                    mounted_subject_id != self.config.scoped_runtime.mounted_subject_id
+                        && self.config.space_knowledge_write_allowed
+                        && self.active_system_governor_subject_id() == Some(mounted_subject_id)
+                });
+        if delegated_governor_scope
+            && private_material_policy != crate::MemorySpacePrivateMaterialPolicy::ExcludePrivate
+        {
+            self.audit(operation, false, "memory_archive_private_material_denied");
+            return Err(Error::config(
+                "memory_runtime_archive_scope",
+                "memory_archive_private_material_denied",
+            ));
+        }
         let matches_runtime = requested_scope.memory_space_id() == self.config.memory_space_id
             && requested_scope
                 .mounted_subject_id()
                 .is_none_or(|mounted_subject_id| {
                     mounted_subject_id == self.config.scoped_runtime.mounted_subject_id
+                        || delegated_governor_scope
                 });
         if matches_runtime {
             return Ok(());
@@ -1860,6 +1891,7 @@ pub(super) fn build_llm_runtime_projection_envelope(
         protected_private_runtime_context,
         governed_memory_evidence,
         procedural_evidence,
+        external_knowledge_evidence: Vec::new(),
         runtime_constraints,
         work_integrity,
         operator_audit_excluded_source_ids,

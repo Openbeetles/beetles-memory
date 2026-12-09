@@ -135,6 +135,7 @@ fn revoked_source_admission(config: StoreBackendConfig, reopen: bool, contract: 
                     evidence_count: Some(1),
                     observed_at: Some(NOW),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: vec![],
                 skill_writes: vec![],

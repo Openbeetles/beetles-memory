@@ -27,20 +27,31 @@ fn resolved_governance_credential_secret_validates_inputs_and_matches_bearer_ali
     assert_eq!(from_secret.secret, from_bearer.secret);
 }
 
-#[cfg(feature = "governance-model-client-std")]
-mod std_http_tests {
+mod http_client_tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     use bm_sdk::{
-        ImmutableGovernanceExecutionBinding, LlmClient as _, LlmHttpClient as _, Message,
-        PostTurnGovernanceProviderProtocolV1, ResponseBody, ToolChoicePolicy,
+        GovernanceExecutionPort as _, ImmutableGovernanceExecutionBinding, LlmClient as _,
+        LlmHttpClient as _, Message, PostTurnGovernanceProviderProtocolV1, ResponseBody,
+        ToolChoicePolicy,
     };
 
     use super::super::{
-        CredentialInjectingHttpClient, GovernanceProviderBinding, ResolvedGovernanceCredential,
+        CredentialInjectingHttpClient, GovernanceCredentialRequest, GovernanceCredentialResolver,
+        GovernanceProviderBinding, OfficialLearningExecutionPort, ResolvedGovernanceCredential,
+        DEFAULT_RESPONSE_MAX_BYTES,
     };
-    use crate::ConfiguredGovernanceLlmClient;
+    use crate::{
+        ConfiguredGovernanceLlmClient, EntryGovernanceModelAuthMode, EntryGovernanceModelProbePlan,
+        EntryGovernanceModelProtocol, GovernanceLlmHttpClientFactory,
+        GovernanceModelConnectionProbe as _, HttpClientGovernanceModelConnectionProbe,
+    };
+
+    fn origin(url: &str) -> (String, String, u16) {
+        let parsed = url::Url::parse(url).expect("parse origin url");
+        crate::governance_model_client::exact_origin(&parsed).expect("exact origin")
+    }
 
     #[derive(Default)]
     struct RecordingHttpClient {
@@ -114,8 +125,10 @@ mod std_http_tests {
                 .expect("credential");
         let mut client = CredentialInjectingHttpClient {
             inner: &mut inner,
+            expected_origin: origin("https://api.anthropic.com/v1"),
             protocol: PostTurnGovernanceProviderProtocolV1::AnthropicMessages,
             credential: Some(credential),
+            response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
             stop,
             attachment_active,
         };
@@ -191,8 +204,10 @@ mod std_http_tests {
                 ResolvedGovernanceCredential::secret("ref-bearer", 2, secret).expect("credential");
             let mut client = CredentialInjectingHttpClient {
                 inner: &mut inner,
+                expected_origin: origin("https://example.com/v1"),
                 protocol,
                 credential: Some(credential),
+                response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
                 stop,
                 attachment_active,
             };
@@ -239,8 +254,10 @@ mod std_http_tests {
         let (stop, attachment_active) = active_flags();
         let mut client = CredentialInjectingHttpClient {
             inner: &mut inner,
+            expected_origin: origin("http://127.0.0.1:8080/v1"),
             protocol: PostTurnGovernanceProviderProtocolV1::AnthropicMessages,
             credential: None,
+            response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
             stop,
             attachment_active,
         };
@@ -285,11 +302,13 @@ mod std_http_tests {
         let (stop, attachment_active) = active_flags();
         let mut authorized_http = CredentialInjectingHttpClient {
             inner: &mut inner,
+            expected_origin: origin(&anthropic_binding.endpoint),
             protocol: anthropic_binding.protocol,
             credential: Some(
                 ResolvedGovernanceCredential::secret("ref-ant", 1, "sk-ant-synthetic")
                     .expect("credential"),
             ),
+            response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
             stop,
             attachment_active,
         };
@@ -347,11 +366,13 @@ mod std_http_tests {
         let (stop, attachment_active) = active_flags();
         let mut authorized_http = CredentialInjectingHttpClient {
             inner: &mut inner,
+            expected_origin: origin(&openai_binding.endpoint),
             protocol: openai_binding.protocol,
             credential: Some(
                 ResolvedGovernanceCredential::secret("ref-oai", 1, "sk-openai-synthetic")
                     .expect("credential"),
             ),
+            response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
             stop,
             attachment_active,
         };
@@ -383,5 +404,204 @@ mod std_http_tests {
         );
         assert!(header_values(&inner.calls[0].1, "x-api-key").is_empty());
         assert!(header_values(&inner.calls[0].1, "anthropic-version").is_empty());
+    }
+
+    struct FixedHttpClientFactory {
+        response_body: Vec<u8>,
+    }
+
+    impl GovernanceLlmHttpClientFactory for FixedHttpClientFactory {
+        fn build_for_endpoint(
+            &self,
+            _endpoint: &str,
+            _request_timeout_ms: u64,
+            _response_max_bytes: usize,
+        ) -> bm_sdk::Result<Box<dyn bm_sdk::LlmHttpClient>> {
+            Ok(Box::new(RecordingHttpClient {
+                response_body: self.response_body.clone(),
+                ..RecordingHttpClient::default()
+            }))
+        }
+    }
+
+    struct UnusedCredentialResolver;
+
+    impl GovernanceCredentialResolver for UnusedCredentialResolver {
+        fn resolve(
+            &self,
+            _request: &GovernanceCredentialRequest,
+        ) -> bm_sdk::Result<ResolvedGovernanceCredential> {
+            unreachable!("custom factory test should not invoke credential resolver")
+        }
+    }
+
+    #[test]
+    fn custom_http_client_factory_enables_execution_and_probe_and_rejects_origin_drift() {
+        let mut inner = RecordingHttpClient {
+            response_body: b"ok".to_vec(),
+            ..RecordingHttpClient::default()
+        };
+        let (stop, attachment_active) = active_flags();
+        let mut pinned = CredentialInjectingHttpClient {
+            inner: &mut inner,
+            expected_origin: origin("https://api.example.com/v1"),
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+            credential: Some(
+                ResolvedGovernanceCredential::secret("ref-pin", 1, "sk-pin").expect("cred"),
+            ),
+            response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
+            stop,
+            attachment_active,
+        };
+        let err = pinned
+            .do_post(
+                "https://evil.example.net/v1/chat/completions",
+                &[("content-type", "application/json")],
+                b"{}",
+            )
+            .expect_err("credential injector must reject cross-origin URLs");
+        assert_eq!(err.stage(), "governance_model_http");
+        assert!(inner.calls.is_empty());
+
+        let (stop, attachment_active) = active_flags();
+        let factory = Arc::new(FixedHttpClientFactory {
+            response_body:
+                br#"{"choices":[{"message":{"content":"probe-ok"},"finish_reason":"stop"}]}"#
+                    .to_vec(),
+        });
+        let port = OfficialLearningExecutionPort {
+            credential_resolver: Arc::new(UnusedCredentialResolver),
+            http_client_factory: Some(factory.clone()),
+            stop,
+            attachment_active,
+        };
+        assert!(port.execution_available());
+
+        let probe = HttpClientGovernanceModelConnectionProbe::new(factory);
+        let report = probe
+            .probe(&EntryGovernanceModelProbePlan {
+                url: "https://api.example.com/v1/chat/completions".to_string(),
+                protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+                model: "gpt-4o-mini".to_string(),
+                auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+                request_timeout_ms: 2_000,
+                response_max_bytes: 64 * 1024,
+                body: b"{}".to_vec(),
+            })
+            .expect("probe succeeds with custom injected factory");
+        assert_eq!(report.status, "ready");
+        assert_eq!(report.reason, "model_protocol_probe_succeeded");
+    }
+
+    #[test]
+    fn exact_origin_and_custom_factory_enforce_ipv6_loopback_and_byte_budgets() {
+        let ipv6_loopback = url::Url::parse("http://[::1]:11434/api/chat").expect("ipv6 loopback");
+        assert_eq!(
+            crate::governance_model_client::exact_origin(&ipv6_loopback).expect("allow [::1]"),
+            ("http".to_string(), "[::1]".to_string(), 11434)
+        );
+        let remote_plain = url::Url::parse("http://example.com/v1").expect("remote plain");
+        assert_eq!(
+            crate::governance_model_client::exact_origin(&remote_plain)
+                .expect_err("reject remote http")
+                .stage(),
+            "governance_model_http"
+        );
+
+        let factory = Arc::new(FixedHttpClientFactory {
+            response_body: vec![b'x'; 32],
+        });
+        let probe = HttpClientGovernanceModelConnectionProbe::new(factory);
+        let zero_budget_err = probe
+            .probe(&EntryGovernanceModelProbePlan {
+                url: "https://api.example.com/v1/chat/completions".to_string(),
+                protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+                model: "gpt-4o-mini".to_string(),
+                auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+                request_timeout_ms: 2_000,
+                response_max_bytes: 0,
+                body: b"{}".to_vec(),
+            })
+            .expect_err("zero budget must fail closed");
+        assert_eq!(zero_budget_err.stage(), "governance_model_http");
+
+        let over_budget_err = probe
+            .probe(&EntryGovernanceModelProbePlan {
+                url: "https://api.example.com/v1/chat/completions".to_string(),
+                protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+                model: "gpt-4o-mini".to_string(),
+                auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+                request_timeout_ms: 2_000,
+                response_max_bytes: 8,
+                body: b"{}".to_vec(),
+            })
+            .expect_err("oversized probe response must fail closed");
+        assert_eq!(over_budget_err.stage(), "governance_model_http_budget");
+
+        let mut inner = RecordingHttpClient {
+            response_body: vec![b'x'; 16],
+            ..RecordingHttpClient::default()
+        };
+        let (stop, attachment_active) = active_flags();
+        let mut bounded = CredentialInjectingHttpClient {
+            inner: &mut inner,
+            expected_origin: origin("https://api.example.com/v1"),
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+            credential: None,
+            response_max_bytes: 8,
+            stop,
+            attachment_active,
+        };
+        let injector_budget_err = bounded
+            .do_post(
+                "https://api.example.com/v1/chat/completions",
+                &[("content-type", "application/json")],
+                b"{}",
+            )
+            .expect_err("oversized injector response must fail closed");
+        assert_eq!(injector_budget_err.stage(), "governance_model_http_budget");
+    }
+
+    #[cfg(all(
+        feature = "governance-model-client-reqwest",
+        any(feature = "tls-ring", feature = "tls-aws-lc")
+    ))]
+    #[test]
+    fn reqwest_governance_client_and_factory_initialize_with_selected_provider() {
+        let direct = crate::ReqwestGovernanceLlmHttpClient::for_endpoint(
+            "https://api.example.com/v1",
+            2_000,
+            1024,
+        );
+        assert!(direct.is_ok());
+
+        let factory = crate::ReqwestGovernanceLlmHttpClientFactory;
+        let built = crate::GovernanceLlmHttpClientFactory::build_for_endpoint(
+            &factory,
+            "https://api.example.com/v1",
+            2_000,
+            1024,
+        );
+        assert!(built.is_ok());
+    }
+
+    #[cfg(all(
+        feature = "governance-model-client-reqwest",
+        not(any(feature = "tls-ring", feature = "tls-aws-lc"))
+    ))]
+    #[test]
+    fn reqwest_governance_client_fails_cleanly_without_rustls_provider() {
+        let err = match crate::ReqwestGovernanceLlmHttpClient::for_endpoint(
+            "https://api.example.com/v1",
+            2_000,
+            1024,
+        ) {
+            Ok(_) => panic!("expected missing rustls provider error"),
+            Err(error) => error,
+        };
+        assert_eq!(err.stage(), "governance_model_http");
+        assert!(err
+            .to_string()
+            .contains("no rustls crypto provider is installed"));
     }
 }

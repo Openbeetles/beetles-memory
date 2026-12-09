@@ -153,6 +153,7 @@ fn seed_and_tamper_facet(platform: &StorePlatform) {
             evidence_count: None,
             observed_at: None,
             source_revision: None,
+            governed_evidence_refs: Vec::new(),
         },
         100,
     );

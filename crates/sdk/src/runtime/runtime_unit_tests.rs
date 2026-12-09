@@ -369,6 +369,7 @@ mod projection_budget_truncation_tests {
                         evidence_count: Some(1),
                         observed_at: Some(1_800_000_000),
                         source_revision: Some(1),
+                        governed_evidence_refs: Vec::new(),
                     }],
                     deletes: Vec::new(),
                     skill_writes: Vec::new(),
@@ -397,6 +398,7 @@ mod projection_budget_truncation_tests {
                 evidence_count: Some(1),
                 observed_at: Some(1_900_000_000 + index),
                 source_revision: Some(1),
+                governed_evidence_refs: Vec::new(),
             })
             .collect::<Vec<_>>();
         runtime
@@ -723,6 +725,7 @@ mod projection_budget_truncation_tests {
                         evidence_count: Some(1),
                         observed_at: Some(1_800_000_000),
                         source_revision: Some(1),
+                        governed_evidence_refs: Vec::new(),
                     }],
                     deletes: Vec::new(),
                     skill_writes: Vec::new(),
@@ -853,6 +856,7 @@ mod concurrent_memory_plan_tests {
             evidence_count: Some(1),
             observed_at: Some(1_900_000_000),
             source_revision: Some(1),
+            governed_evidence_refs: Vec::new(),
         }
     }
 

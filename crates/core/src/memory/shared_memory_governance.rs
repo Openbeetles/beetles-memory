@@ -566,6 +566,7 @@ mod tests {
             evidence_count: None,
             observed_at: Some(20),
             source_revision: Some(2),
+            governed_evidence_refs: Vec::new(),
         }
     }
 

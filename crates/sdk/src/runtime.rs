@@ -69,8 +69,7 @@ use crate::store_internal::subject_soul::{
 
 use crate::store_internal::{
     canonical_subject_soul_full_intent_digest, governed_evidence_source_claim_manifest_key,
-    materialize_runtime_lifecycle_store_event,
-    validate_governed_evidence_source_claim_scope_closure, GovernedEvidenceOwnerClaimBinding,
+    materialize_runtime_lifecycle_store_event, GovernedEvidenceOwnerClaimBinding,
     GovernedEvidenceSourceClaimManifest, GraphRepairAuthority, MemoryStoreEvent,
     MemoryStoreEventKind, RuntimeLifecycleStoreBinding, StoreBackendKind, StoreBlobPrecondition,
     StoreEventScope, StoreGovernedEvidenceExactReadRequest, StoreJsonPrecondition, StoreMutation,
@@ -135,17 +134,17 @@ use bm_core::memory::{
     ConversationTranscriptStore, CoreRevisionLedger, CoreRevisionLedgerStore,
     DeferredGovernanceQueueReport, DerivedMemoryPlane, DerivedMemoryRef,
     DroppedProjectionCandidate, DynamicStateResolutionReport, EvidenceBacklink,
-    FacetCoverageSelectionReport, FacetRankFusionCandidateReport, FacetRankFusionReport,
-    FacetReportAudience, FeltSignificance, FeltSignificanceStore, GovernedEvidenceBinding,
-    GovernedEvidenceDocument, GovernedEvidenceDocumentDeletePlan, GovernedEvidenceDocumentPlan,
-    GovernedEvidenceSourceRef, GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef,
-    GovernedProfileBudgetDrop, GovernedRecallAuthorityGates, GovernedRecallDisclosure,
-    GovernedRecallEligibility, GovernedRecallEligibilityDecision, GovernedRecallEligibilityReason,
-    GovernedRecallEligibilityReport, GovernedRecallTemporalQuery, GovernedRequiredPremiseGate,
-    GovernedWriteDecision, GraphFacetPropagationContext, GraphRecallCandidateScore,
-    GraphRecallExpansionBudget, GraphRecallRerankReport, IngressKind, InhabitedSubjectProjection,
-    InhabitedSubjectProjectionInput, InnerConflict, InnerConflictStore, InnerLife, InnerLifeStore,
-    LongTermControlOperation, LongTermMemoryControlAuditEvent,
+    EvidenceDocumentScope, FacetCoverageSelectionReport, FacetRankFusionCandidateReport,
+    FacetRankFusionReport, FacetReportAudience, FeltSignificance, FeltSignificanceStore,
+    GovernedEvidenceBinding, GovernedEvidenceDocument, GovernedEvidenceDocumentDeletePlan,
+    GovernedEvidenceDocumentPlan, GovernedEvidenceSourceRef, GovernedMemoryOwnerPlane,
+    GovernedMemoryOwnerRef, GovernedProfileBudgetDrop, GovernedRecallAuthorityGates,
+    GovernedRecallDisclosure, GovernedRecallEligibility, GovernedRecallEligibilityDecision,
+    GovernedRecallEligibilityReason, GovernedRecallEligibilityReport, GovernedRecallTemporalQuery,
+    GovernedRequiredPremiseGate, GovernedWriteDecision, GraphFacetPropagationContext,
+    GraphRecallCandidateScore, GraphRecallExpansionBudget, GraphRecallRerankReport, IngressKind,
+    InhabitedSubjectProjection, InhabitedSubjectProjectionInput, InnerConflict, InnerConflictStore,
+    InnerLife, InnerLifeStore, LongTermControlOperation, LongTermMemoryControlAuditEvent,
     LongTermMemoryControlDetailRequest as CoreLongTermMemoryControlDetailRequest,
     LongTermMemoryControlListRequest as CoreLongTermMemoryControlListRequest,
     LongTermMemoryControlMutationRequest as CoreLongTermMemoryControlMutationRequest,
@@ -684,6 +683,7 @@ pub struct MemoryRuntimeConfig {
     pub host_environment_provider: Arc<dyn crate::HostEnvironmentProvider>,
     pub capability_policy: MemoryCapabilityPolicy,
     pub privacy_policy: MemoryPrivacyPolicy,
+    pub space_knowledge_write_allowed: bool,
     pub audit_sink: Arc<dyn MemoryAuditSink>,
     runtime_budget_authority: Arc<RuntimeBudgetAuthority>,
     pub agent_skill_registry: AgentSkillRegistrySnapshot,
@@ -720,10 +720,31 @@ impl MemoryRuntime {
                 subject_visibility, ..
             } => self.validate_subject_visibility_policy_against_registry(subject_visibility)?,
             MemoryLongTermMutation::Correct { replacement, .. }
-            | MemoryLongTermMutation::Supersede { replacement, .. } => self
-                .validate_subject_visibility_policy_against_registry(
+            | MemoryLongTermMutation::Supersede { replacement, .. } => {
+                self.validate_subject_visibility_policy_against_registry(
                     &replacement.subject_visibility,
-                )?,
+                )?;
+                if !replacement.governed_evidence_refs.is_empty() {
+                    let sources = LongTermSourceContext {
+                        platform: self.config.store_platform.as_ref(),
+                        memory_space_id: &self.config.memory_space_id,
+                        mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
+                        mounted_relationship_id: self
+                            .config
+                            .scoped_runtime
+                            .relationship_scope
+                            .as_ref()
+                            .map(|scope| scope.relationship_id.as_str()),
+                        admitted_turn: None,
+                    };
+                    let mut dry_run_preconditions = Vec::new();
+                    let _ = sources.admit_governed_evidence_refs(
+                        &replacement.governed_evidence_refs,
+                        &replacement.subject_visibility,
+                        &mut dry_run_preconditions,
+                    )?;
+                }
+            }
             MemoryLongTermMutation::Invalidate { .. }
             | MemoryLongTermMutation::Delete { .. }
             | MemoryLongTermMutation::ForgetByQuery { .. }
@@ -1623,6 +1644,7 @@ mod conversation_catalog;
 mod evidence_matching_helpers;
 mod formatting_helpers;
 mod governance_worker_ops;
+mod governed_knowledge_ops;
 mod projection_audit_helpers;
 mod projection_execution_ops;
 mod recall_execution_ops;
@@ -1662,6 +1684,8 @@ mod builder_and_inspector;
 use self::builder_and_inspector::attach_agent_skill_hints_to_runtime_projection;
 #[allow(unused_imports)]
 use self::builder_and_inspector::attach_agent_tool_hints_to_runtime_projection;
+#[allow(unused_imports)]
+use self::builder_and_inspector::attach_external_grounded_snippets_to_runtime_projection;
 #[allow(unused_imports)]
 use self::builder_and_inspector::attach_recall_evidence_capsules_to_runtime_projection;
 #[allow(unused_imports)]

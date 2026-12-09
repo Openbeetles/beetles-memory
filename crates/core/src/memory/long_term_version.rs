@@ -474,22 +474,24 @@ impl LongTermMemoryVersionMaterial {
         {
             failures.push(GovernedContractFailure::ContentDigestMismatch);
         }
-        let evidence_refs = self
+        let unique_owners = self
             .governed_evidence_refs
             .iter()
-            .cloned()
+            .map(|evidence| &evidence.owner_ref)
             .collect_btree_set();
-        if self.governed_evidence_refs.iter().any(|evidence| {
-            !evidence.is_valid()
-                || evidence.owner_ref.owner_plane != GovernedMemoryOwnerPlane::EvidenceDocument
-        }) || self
-            .governed_evidence_refs
-            .windows(2)
-            .any(|pair| pair[0] >= pair[1])
+        if self.governed_evidence_refs.len() > super::MAX_LONG_TERM_GOVERNED_EVIDENCE_REFS
+            || self.governed_evidence_refs.iter().any(|evidence| {
+                !evidence.is_valid()
+                    || evidence.owner_ref.owner_plane != GovernedMemoryOwnerPlane::EvidenceDocument
+            })
+            || self
+                .governed_evidence_refs
+                .windows(2)
+                .any(|pair| pair[0] >= pair[1])
         {
             failures.push(GovernedContractFailure::OwnerRevisionRefInvalid);
         }
-        if evidence_refs.len() != self.governed_evidence_refs.len() {
+        if unique_owners.len() != self.governed_evidence_refs.len() {
             failures.push(GovernedContractFailure::LineageDuplicateRevision);
         }
         if self.governed_content.content.trim().is_empty()

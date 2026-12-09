@@ -204,6 +204,7 @@ fn observation_to_metadata_draft(
         ),
         observed_at: (last_confirmed_at > 0).then_some(last_confirmed_at),
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     })
 }
 

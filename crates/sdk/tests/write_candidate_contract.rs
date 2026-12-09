@@ -54,6 +54,7 @@ fn sdk_candidate_write_persists_subject_memory_for_cross_chat_projection() {
                     kind: LongTermMemoryKind::Profile,
                     topic: "preferred_name".to_string(),
                 })),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("candidate write");
@@ -122,6 +123,7 @@ fn sdk_candidate_write_rejects_procedural_targets_before_mutation() {
                     name: String::new(),
                     topic: "release_checklist".to_string(),
                 })),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect_err("public candidate writes cannot own procedural creation");

@@ -843,8 +843,18 @@ pub(super) fn parse_runtime_query_facets(
     }
 
     // Core owns free-text tokenization. Keep explicit structured facets first,
-    // then spend the profile-bounded remainder on grounded Chinese phrases.
-    for facet in QueryFacetParser::parse(QueryFacetInput::FreeText(query.to_string())).facets {
+    // then spend the profile-bounded remainder on mixed Latin + Chinese terms.
+    let bounded_free_text = if query.chars().count() > 128 {
+        let head: String = query.chars().take(64).collect();
+        let tail: String = query
+            .chars()
+            .skip(query.chars().count().saturating_sub(63))
+            .collect();
+        format!("{head} {tail}")
+    } else {
+        query.to_string()
+    };
+    for facet in QueryFacetParser::parse(QueryFacetInput::FreeText(bounded_free_text)).facets {
         if !unique.iter().any(|existing| existing == &facet) {
             unique.push(facet);
         }
@@ -855,17 +865,7 @@ pub(super) fn parse_runtime_query_facets(
 
     let mut text_facets =
         QueryFacetParser::parse(QueryFacetInput::TopicFull(query.to_string())).facets;
-    let segments = query
-        .split_whitespace()
-        .map(|segment| {
-            segment
-                .trim_matches(|character: char| {
-                    !character.is_alphanumeric() && character != '_' && character != '-'
-                })
-                .to_string()
-        })
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
+    let segments = bm_core::memory::extract_mixed_lexical_terms(query, limit);
     text_facets
         .extend(QueryFacetParser::parse(QueryFacetInput::TopicSegments(segments.clone())).facets);
     for segment in segments {

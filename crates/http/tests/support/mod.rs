@@ -34,6 +34,7 @@ pub fn factual_memory_write_body(candidate_id: &str, body: &str) -> String {
                 governed_target: Some(target),
                 reason: "typed factual HTTP transport contract".to_string(),
             }),
+            governed_evidence_refs: Vec::new(),
         }],
     })
     .expect("serialize factual HTTP write")

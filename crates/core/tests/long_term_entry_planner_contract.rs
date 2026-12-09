@@ -78,6 +78,7 @@ fn draft(content: &str, source_revision: Option<u64>) -> LongTermMemoryDraft {
         evidence_count: Some(1),
         observed_at: Some(NOW - 10),
         source_revision,
+        governed_evidence_refs: Vec::new(),
     }
 }
 

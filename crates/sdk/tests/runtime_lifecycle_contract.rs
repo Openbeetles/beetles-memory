@@ -186,6 +186,7 @@ fn runtime_lifecycle_events_record_memory_hit_telemetry_for_recall_and_projectio
                     evidence_count: Some(1),
                     observed_at: Some(1_800_000_000),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),

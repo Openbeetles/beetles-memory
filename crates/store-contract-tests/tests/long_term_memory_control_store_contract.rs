@@ -83,6 +83,7 @@ fn preferred_editor_draft(content: &str, source_revision: u64) -> LongTermMemory
         evidence_count: Some(1),
         observed_at: Some(NOW_SECS - 60),
         source_revision: Some(source_revision),
+        governed_evidence_refs: Vec::new(),
     }
 }
 

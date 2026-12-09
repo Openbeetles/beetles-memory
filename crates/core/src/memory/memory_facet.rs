@@ -195,7 +195,7 @@ impl QueryFacetParser {
                 if query.chars().count() > 128 {
                     return rejected_query_facets("free_text_query_exceeds_bound");
                 }
-                cjk_free_text_keyword_facets(&query)
+                mixed_free_text_keyword_facets(&query)
             }
             QueryFacetInput::SourceScope(scope) => {
                 one_query_facet(MemoryFacetNamespace::SourceScope, source_scope_value(scope))
@@ -245,36 +245,112 @@ impl QueryFacetParser {
     }
 }
 
-fn cjk_free_text_keyword_facets(query: &str) -> Vec<QueryFacet> {
-    const MAX_FACETS: usize = 64;
-    let mut runs = Vec::<Vec<char>>::new();
-    for ch in query.chars() {
-        if crate::util::is_cjk(ch) {
-            if runs.last().is_none_or(|run| run.is_empty()) {
-                runs.push(Vec::new());
+/// Extracts interleaved normalized Latin/alphanumeric identifiers and CJK
+/// 2/3-gram terms as the single source of truth for mixed lexical retrieval.
+pub fn extract_mixed_lexical_terms(input: &str, max_terms: usize) -> Vec<String> {
+    const STOP_WORDS: &[&str] = &[
+        "a", "an", "and", "are", "at", "be", "did", "do", "does", "for", "from", "has", "have",
+        "in", "is", "it", "of", "on", "or", "the", "to", "was", "were", "what", "when", "where",
+        "which", "who", "why", "with", "would",
+    ];
+    if max_terms == 0 {
+        return Vec::new();
+    }
+    let mut latin_terms = Vec::new();
+    let mut latin_token = String::new();
+    let mut cjk_runs = Vec::<Vec<char>>::new();
+    let flush_latin = |token: &mut String, out: &mut Vec<String>| {
+        if token.is_empty() {
+            return;
+        }
+        let raw = std::mem::take(token);
+        let trimmed = raw
+            .trim_matches(|ch: char| ch == '-' || ch == '_')
+            .to_ascii_lowercase();
+        let len = trimmed.chars().count();
+        if len >= 2 && len <= 64 && !STOP_WORDS.contains(&trimmed.as_str()) {
+            out.push(trimmed);
+        }
+    };
+    for ch in input.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            if cjk_runs.last().is_some_and(|run| !run.is_empty()) {
+                cjk_runs.push(Vec::new());
             }
-            runs.last_mut().expect("CJK run exists").push(ch);
-        } else if runs.last().is_some_and(|run| !run.is_empty()) {
-            runs.push(Vec::new());
+            latin_token.push(ch);
+        } else if crate::util::is_cjk(ch) {
+            flush_latin(&mut latin_token, &mut latin_terms);
+            if cjk_runs.last().is_none_or(|run| run.is_empty()) {
+                cjk_runs.push(Vec::new());
+            }
+            cjk_runs.last_mut().expect("CJK run exists").push(ch);
+        } else {
+            flush_latin(&mut latin_token, &mut latin_terms);
+            if cjk_runs.last().is_some_and(|run| !run.is_empty()) {
+                cjk_runs.push(Vec::new());
+            }
         }
     }
-    let mut facets = Vec::new();
-    for run in runs.iter().filter(|run| run.len() >= 2) {
-        for distance in 0..run.len() {
-            for width in [3usize, 2, 4] {
-                if run.len() < width || distance > run.len() - width {
+    let active_runs: Vec<&Vec<char>> = cjk_runs.iter().filter(|run| run.len() >= 2).collect();
+    let max_run_len = active_runs.iter().map(|run| run.len()).max().unwrap_or(0);
+    let mut cjk_terms = Vec::new();
+    let max_cjk_terms = max_terms.saturating_mul(2);
+    'cjk_outer: for distance in 0..max_run_len {
+        let mut any_in_range = false;
+        for run in &active_runs {
+            for width in [3usize, 2] {
+                if run.len() < width {
                     continue;
                 }
-                for start in [run.len() - width - distance, distance] {
-                    let value = run[start..start + width].iter().collect::<String>();
-                    if let Some(facet) = QueryFacet::exact(MemoryFacetNamespace::Keyword, &value) {
-                        push_unique_query_facet(&mut facets, facet);
-                    }
-                    if facets.len() >= MAX_FACETS {
-                        return facets;
+                let max_distance = (run.len() - width) / 2;
+                if distance > max_distance {
+                    continue;
+                }
+                any_in_range = true;
+                let right = run.len() - width - distance;
+                let left = distance;
+                let starts: &[usize] = if right == left {
+                    &[left]
+                } else {
+                    &[right, left]
+                };
+                for &start in starts {
+                    cjk_terms.push(run[start..start + width].iter().collect::<String>());
+                    if cjk_terms.len() >= max_cjk_terms {
+                        break 'cjk_outer;
                     }
                 }
             }
+        }
+        if !any_in_range {
+            break;
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut merged = Vec::with_capacity(max_terms.min(latin_terms.len() + cjk_terms.len()));
+    let max_len = latin_terms.len().max(cjk_terms.len());
+    for index in 0..max_len {
+        for candidate in [latin_terms.get(index), cjk_terms.get(index)]
+            .into_iter()
+            .flatten()
+        {
+            if seen.insert(candidate.clone()) {
+                merged.push(candidate.clone());
+                if merged.len() >= max_terms {
+                    return merged;
+                }
+            }
+        }
+    }
+    merged
+}
+
+fn mixed_free_text_keyword_facets(query: &str) -> Vec<QueryFacet> {
+    const MAX_FACETS: usize = 64;
+    let mut facets = Vec::new();
+    for term in extract_mixed_lexical_terms(query, MAX_FACETS) {
+        if let Some(facet) = QueryFacet::exact(MemoryFacetNamespace::Keyword, &term) {
+            push_unique_query_facet(&mut facets, facet);
         }
     }
     facets
@@ -697,6 +773,36 @@ impl MemoryFacetOwnerObservations {
                 FacetOwnerPostImageState {
                     owner_revision: owner.owner_revision,
                     privacy: owner.privacy,
+                },
+            )
+            .is_some()
+        {
+            failures.push("memory_facet_owner_duplicate".to_string());
+        }
+    }
+
+    pub fn observe_untouched_evidence_binding(
+        &mut self,
+        document_id: &str,
+        owner_revision: u64,
+        privacy: MemoryPrivacyClass,
+    ) {
+        let Self { owners, failures } = self;
+        if document_id.trim().is_empty() || document_id != document_id.trim() || owner_revision == 0
+        {
+            failures.push("memory_facet_owner_scope_or_schema_drift".to_string());
+            return;
+        }
+        let owner_ref = GovernedMemoryOwnerRef::new(
+            GovernedMemoryOwnerPlane::EvidenceDocument,
+            document_id.to_string(),
+        );
+        if owners
+            .insert(
+                owner_ref,
+                FacetOwnerPostImageState {
+                    owner_revision,
+                    privacy,
                 },
             )
             .is_some()
@@ -1560,7 +1666,39 @@ pub fn build_governed_evidence_document_facet_index_doc(
             vec![evidence_ref.clone()],
         );
     }
-    for term in evidence_document_lexical_terms(material.lexical_content()) {
+    if let Some(valid_from) = document.valid_from {
+        push_facet(
+            &mut exact_facets,
+            &owner_ref,
+            MemoryFacetNamespace::Temporal,
+            MemoryFacetValue::Temporal {
+                anchor: TemporalAnchor {
+                    anchor_kind: TemporalAnchorKind::ValidFrom,
+                    epoch_secs: valid_from,
+                    precision: TemporalAnchorPrecision::Second,
+                    evidence_ref: evidence_ref.clone(),
+                },
+            },
+            vec![evidence_ref.clone()],
+        );
+    }
+    if let Some(valid_until) = document.valid_until {
+        push_facet(
+            &mut exact_facets,
+            &owner_ref,
+            MemoryFacetNamespace::Temporal,
+            MemoryFacetValue::Temporal {
+                anchor: TemporalAnchor {
+                    anchor_kind: TemporalAnchorKind::ValidUntil,
+                    epoch_secs: valid_until,
+                    precision: TemporalAnchorPrecision::Second,
+                    evidence_ref: evidence_ref.clone(),
+                },
+            },
+            vec![evidence_ref.clone()],
+        );
+    }
+    for term in evidence_document_lexical_terms_for_document(document, material.lexical_content()) {
         push_facet(
             &mut exact_facets,
             &owner_ref,
@@ -1736,23 +1874,92 @@ fn evidence_document_source_kind_value(
     }
 }
 
-fn evidence_document_lexical_terms(content: &GovernedLexicalContent<'_>) -> Vec<String> {
-    let mut terms = BTreeSet::new();
-    for input in content.segments().iter().map(|segment| segment.text()) {
-        for raw in input.split(|character: char| {
-            !character.is_alphanumeric() && character != '-' && character != '_'
-        }) {
-            let normalized = normalize_text_value(raw);
-            if normalized.chars().count() < 2 || normalized.chars().count() > 64 {
-                continue;
-            }
-            terms.insert(normalized);
-            if terms.len() == MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS {
-                return terms.into_iter().collect();
+fn evidence_document_lexical_terms_for_document(
+    document: &GovernedEvidenceDocument,
+    content: &GovernedLexicalContent<'_>,
+) -> Vec<String> {
+    const LEAD_SLOTS: usize = 16;
+    let mut seen = BTreeSet::new();
+    let mut terms = Vec::with_capacity(MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS);
+    let mut push_term = |term: String, limit: usize| -> bool {
+        if terms.len() < limit && seen.insert(term.clone()) {
+            terms.push(term);
+        }
+        terms.len() >= MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS
+    };
+
+    // Layer 1 (<= 16 slots): safe structural tags + lead title/sentence.
+    // Never read document.source_locator so private locators cannot leak into plaintext facets.
+    for meta in [
+        document.collection_id.as_deref(),
+        document.logical_document_id.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for term in extract_mixed_lexical_terms(meta, LEAD_SLOTS) {
+            if push_term(
+                term,
+                LEAD_SLOTS.min(MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS),
+            ) {
+                return terms;
             }
         }
     }
-    terms.into_iter().collect()
+    let lead_body: String = document.body.chars().take(256).collect();
+    for term in extract_mixed_lexical_terms(&lead_body, LEAD_SLOTS) {
+        if push_term(
+            term,
+            LEAD_SLOTS.min(MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS),
+        ) {
+            return terms;
+        }
+    }
+
+    // Layer 2: round-robin across lines/chunks so long Chinese documents retain middle and tail coverage.
+    let mut block_streams = Vec::new();
+    for segment in content.segments() {
+        let mut lines = segment
+            .text()
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>();
+        if lines.is_empty() {
+            continue;
+        }
+        // Group very tall segments into <= 16 sections so round-robin stays bounded.
+        let step = (lines.len() / 16).max(1);
+        if step > 1 {
+            let sampled = lines
+                .iter()
+                .step_by(step)
+                .chain(lines.last())
+                .copied()
+                .collect::<Vec<_>>();
+            lines = sampled;
+        }
+        for line in lines {
+            let extracted =
+                extract_mixed_lexical_terms(line, MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS);
+            if !extracted.is_empty() {
+                block_streams.push(extracted);
+            }
+        }
+    }
+
+    let max_depth = block_streams.iter().map(Vec::len).max().unwrap_or(0);
+    for depth in 0..max_depth {
+        for stream in &block_streams {
+            if let Some(term) = stream.get(depth) {
+                if push_term(term.clone(), MAX_EVIDENCE_DOCUMENT_FACET_LEXICAL_TERMS) {
+                    return terms;
+                }
+            }
+        }
+    }
+    drop(push_term);
+    terms
 }
 
 fn push_unique_evidence_ref(refs: &mut Vec<CanonicalEvidenceRef>, value: CanonicalEvidenceRef) {

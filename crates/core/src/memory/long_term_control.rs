@@ -1340,8 +1340,30 @@ pub fn bind_long_term_version_mutation(
                         )
                     })?,
             );
-    let mut governed_evidence_refs = predecessor.governed_evidence_refs.clone();
-    governed_evidence_refs.extend(control_intent.governed_evidence_refs.iter().cloned());
+    let mut governed_evidence_refs = match operation {
+        LongTermControlOperation::Correct | LongTermControlOperation::Supersede => {
+            control_intent.governed_evidence_refs.clone()
+        }
+        LongTermControlOperation::Refresh => {
+            if control_intent.governed_evidence_refs.is_empty() {
+                predecessor.governed_evidence_refs.clone()
+            } else {
+                control_intent.governed_evidence_refs.clone()
+            }
+        }
+        LongTermControlOperation::MarkStale
+        | LongTermControlOperation::ChangeScope
+        | LongTermControlOperation::ChangePrivacy
+        | LongTermControlOperation::Invalidate
+        | LongTermControlOperation::Delete
+        | LongTermControlOperation::ForgetByQuery
+        | LongTermControlOperation::PolicySuppress
+        | LongTermControlOperation::PolicyPause
+        | LongTermControlOperation::PolicyResume
+        | LongTermControlOperation::PolicyRemoveSuppression => {
+            predecessor.governed_evidence_refs.clone()
+        }
+    };
     governed_evidence_refs.compact_sort();
     governed_evidence_refs.dedup();
     let mut successor_material = intent

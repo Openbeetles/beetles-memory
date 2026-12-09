@@ -65,6 +65,7 @@ fn draft(topic: &str) -> LongTermMemoryDraft {
         evidence_count: None,
         observed_at: Some(1_800_000_000),
         source_revision: Some(1),
+        governed_evidence_refs: Vec::new(),
     }
 }
 fn write(runtime: &MemoryRuntime, topic: &str) -> MemoryWriteReport {

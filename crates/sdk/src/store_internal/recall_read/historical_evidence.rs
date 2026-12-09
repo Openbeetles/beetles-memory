@@ -8,7 +8,7 @@ use bm_core::memory::{
     validate_governed_evidence_document, GovernedEvidenceDocument, GovernedMemoryOwnerRef,
     GovernedOwnerRevisionRef, LongTermHistoricalRecallAuthority, LongTermMemoryControlRevision,
     LongTermMemoryHeadManifest, LongTermMemoryVersionMaterial, LongTermMemoryVersionReadProjection,
-    LongTermMemoryVersionScopeManifest,
+    LongTermMemoryVersionScopeManifest, MemoryPrivacyClass,
 };
 use bm_core::skills::RuntimeSkillPremise;
 use bm_core::{Error, Result};
@@ -201,7 +201,12 @@ impl<'a> RecallImmutableReadContext<'a> {
                         )
                     })?;
                     document.memory_space_id == memory_space_id
-                        && document.mounted_subject_id == mounted_subject_id
+                        && bm_core::memory::evidence_document_visible_to_subject(
+                            document.scope,
+                            document.privacy,
+                            &document.mounted_subject_id,
+                            mounted_subject_id,
+                        )
                         && document.document_id == evidence_ref.owner_ref.owner_id
                         && document.owner_revision == evidence_ref.owner_revision
                 }

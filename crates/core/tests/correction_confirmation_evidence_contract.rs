@@ -27,6 +27,7 @@ fn user_draft(content: &str) -> LongTermMemoryDraft {
         evidence_count: None,
         observed_at: Some(NOW),
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     }
 }
 

@@ -903,6 +903,13 @@ pub struct MemoryGraphReadChainValidation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryGraphUntouchedEvidenceOwner {
+    pub owner_ref: GovernedMemoryOwnerRef,
+    pub owner_revision: u64,
+    pub projection_visible: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryGraphPostImageClosure {
     pub memory_space_id: String,
     pub long_term_owner_id: String,
@@ -911,6 +918,7 @@ pub struct MemoryGraphPostImageClosure {
     pub validate_transition_successors: bool,
     pub long_term_owners: Vec<LongTermMemoryVersionMaterialImage>,
     pub evidence_document_owners: Vec<GovernedDocumentImage<GovernedEvidenceDocument>>,
+    pub untouched_evidence_owners: Vec<MemoryGraphUntouchedEvidenceOwner>,
     pub manifest: GovernedDocumentImage<MemoryGraphScopeManifest>,
     pub revision: GovernedDocumentImage<MemoryGraphRevisionDoc>,
     pub node_memberships: Vec<GovernedDocumentImage<MemoryGraphNodeMembership>>,
@@ -1100,6 +1108,22 @@ fn validate_graph_with_observations(
                 mounted_subject_id,
                 closure.validate_transition_successors,
             );
+        }
+        for owner in &closure.untouched_evidence_owners {
+            if owner.owner_ref.owner_plane != GovernedMemoryOwnerPlane::EvidenceDocument
+                || owner.owner_revision == 0
+            {
+                observed
+                    .failures
+                    .push("memory_graph_owner_scope_or_schema_drift".to_string());
+            } else {
+                observed.owners.push((
+                    owner.owner_ref.clone(),
+                    owner.owner_revision,
+                    owner.projection_visible,
+                    true,
+                ));
+            }
         }
         &observed
     };
@@ -1378,6 +1402,12 @@ fn memory_graph_before_image(closure: &MemoryGraphPostImageClosure) -> MemoryGra
             })
             .map(graph_before_image)
             .collect(),
+        untouched_evidence_owners: closure
+            .untouched_evidence_owners
+            .iter()
+            .filter(|owner| before_owner_refs.contains(&owner.owner_ref))
+            .cloned()
+            .collect(),
         manifest: graph_before_image(&closure.manifest),
         revision: graph_before_image(&closure.revision),
         node_memberships: graph_before_images(&closure.node_memberships),
@@ -1410,6 +1440,12 @@ fn graph_missing_before_owner_ids(
                     owner.document_id.clone(),
                 )
             }),
+    );
+    available_owner_refs.extend(
+        closure
+            .untouched_evidence_owners
+            .iter()
+            .map(|owner| owner.owner_ref.clone()),
     );
     closure
         .node_memberships

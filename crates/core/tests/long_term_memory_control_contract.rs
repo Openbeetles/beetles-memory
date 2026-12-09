@@ -462,6 +462,7 @@ fn draft(kind: LongTermMemoryKind, topic: &str, content: &str) -> LongTermMemory
         evidence_count: Some(1),
         observed_at: Some(NOW_SECS - 10),
         source_revision: Some(1),
+        governed_evidence_refs: Vec::new(),
     }
 }
 

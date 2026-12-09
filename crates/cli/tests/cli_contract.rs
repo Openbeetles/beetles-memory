@@ -145,6 +145,8 @@ fn command_catalog_covers_adapter_plan_without_core_store_bypass() {
             "long-term-policy-list",
             "long-term-policy-detail",
             "long-term-policy",
+            "evidence-document-list",
+            "evidence-document-replace-logical",
             "long-term-policy-suppress",
             "transcript-attr-write",
             "skill-list",
@@ -654,6 +656,7 @@ fn memory_cli_typed_factual_write_reopens_and_replays_without_duplicate_mutation
                 }),
                 reason: "explicit factual intake".into(),
             }),
+            governed_evidence_refs: Vec::new(),
         }],
     };
     std::fs::write(&input, serde_json::to_vec(&request).unwrap()).unwrap();

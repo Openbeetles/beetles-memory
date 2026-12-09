@@ -100,6 +100,7 @@ pub struct EntryRuntimeFactory {
     store: MemoryStoreHandle,
     user_local_time_provider: Option<Arc<dyn UserLocalTimeProvider>>,
     host_environment_provider: Option<Arc<dyn HostEnvironmentProvider>>,
+    governance_http_client_factory: Option<Arc<dyn crate::GovernanceLlmHttpClientFactory>>,
     learning_services: Mutex<Vec<EntryLearningServiceGroup>>,
 }
 
@@ -118,6 +119,7 @@ impl EntryRuntimeFactory {
             store,
             user_local_time_provider: None,
             host_environment_provider: None,
+            governance_http_client_factory: None,
             learning_services: Mutex::new(Vec::new()),
         })
     }
@@ -129,6 +131,16 @@ impl EntryRuntimeFactory {
         provider: Arc<dyn HostEnvironmentProvider>,
     ) -> Self {
         self.host_environment_provider = Some(provider);
+        self
+    }
+
+    /// Attaches an optional host HTTP client factory for background governance
+    /// learning, allowing hosts without reqwest to inject their own transport.
+    pub fn with_governance_http_client_factory(
+        mut self,
+        factory: Arc<dyn crate::GovernanceLlmHttpClientFactory>,
+    ) -> Self {
+        self.governance_http_client_factory = Some(factory);
         self
     }
 
@@ -163,6 +175,7 @@ impl EntryRuntimeFactory {
             self.store.clone(),
             self.user_local_time_provider.clone(),
             self.host_environment_provider.clone(),
+            self.governance_http_client_factory.clone(),
             &self.learning_services,
         )
     }
@@ -450,6 +463,7 @@ impl EntryRuntime {
         store: MemoryStoreHandle,
         user_local_time_provider: Option<Arc<dyn UserLocalTimeProvider>>,
         host_environment_provider: Option<Arc<dyn HostEnvironmentProvider>>,
+        governance_http_client_factory: Option<Arc<dyn crate::GovernanceLlmHttpClientFactory>>,
         learning_services: &Mutex<Vec<EntryLearningServiceGroup>>,
     ) -> Result<Self> {
         let capability_policy = enabled_capability_policy(config.capability.clone());
@@ -526,15 +540,18 @@ impl EntryRuntime {
                     "primary-governance-provider",
                     runtime_budget.profile.as_str(),
                 )?);
-                let (service, attachment) =
+                let mut service_builder =
                     crate::MemoryLearningService::builder(Arc::clone(&runtime))
                         .control_authorities(control_authorities)
                         .binding_source(Arc::clone(&governance_model)
                             as Arc<dyn crate::GovernanceBindingSource>)
                         .credential_resolver(Arc::new(
                             crate::EnvironmentGovernanceCredentialResolver,
-                        ))
-                        .start()?;
+                        ));
+                if let Some(factory) = governance_http_client_factory {
+                    service_builder = service_builder.http_client_factory(factory);
+                }
+                let (service, attachment) = service_builder.start()?;
                 groups.push(EntryLearningServiceGroup {
                     source_owner_id: config.identity.owner_id.clone(),
                     identity: learning_identity,

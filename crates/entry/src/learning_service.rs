@@ -16,14 +16,12 @@ use sha2::{Digest, Sha256};
 mod scheduler;
 use scheduler::{service_loop, AttachmentSchedule, WakeState};
 
-#[cfg(feature = "governance-model-client-std")]
 use crate::ConfiguredGovernanceLlmClient;
 use crate::{
     EntryGovernanceModelAuthMode, EntryGovernanceModelExecutionBinding,
     EntryGovernanceModelProtocol,
 };
 
-#[cfg(feature = "governance-model-client-std")]
 const DEFAULT_RESPONSE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,7 +129,6 @@ impl GovernanceProviderBinding {
         }
     }
 
-    #[cfg(feature = "governance-model-client-std")]
     fn llm_binding(
         binding: &ImmutableGovernanceExecutionBinding,
     ) -> bm_sdk::Result<EntryGovernanceModelExecutionBinding> {
@@ -181,7 +178,6 @@ impl GovernanceProviderBinding {
     }
 }
 
-#[cfg(feature = "governance-model-client-std")]
 fn entry_protocol(protocol: PostTurnGovernanceProviderProtocolV1) -> EntryGovernanceModelProtocol {
     match protocol {
         PostTurnGovernanceProviderProtocolV1::OpenAiCompatible => {
@@ -217,7 +213,6 @@ pub trait GovernanceCredentialResolver: Send + Sync {
 }
 
 pub struct ResolvedGovernanceCredential {
-    #[cfg_attr(not(feature = "governance-model-client-std"), allow(dead_code))]
     reference_safe_id: String,
     generation: u64,
     secret: Vec<u8>,
@@ -260,7 +255,6 @@ impl ResolvedGovernanceCredential {
         self.generation
     }
 
-    #[cfg(feature = "governance-model-client-std")]
     fn auth_header(
         &self,
         protocol: PostTurnGovernanceProviderProtocolV1,
@@ -409,10 +403,23 @@ struct AttachedRuntime {
     schedule: Arc<AttachmentSchedule>,
 }
 
+fn default_governance_http_client_factory() -> Option<Arc<dyn crate::GovernanceLlmHttpClientFactory>>
+{
+    #[cfg(feature = "governance-model-client-reqwest")]
+    {
+        Some(Arc::new(crate::ReqwestGovernanceLlmHttpClientFactory))
+    }
+    #[cfg(not(feature = "governance-model-client-reqwest"))]
+    {
+        None
+    }
+}
+
 struct ServiceInner {
     attachments: Mutex<Vec<Arc<AttachedRuntime>>>,
     binding_source: Arc<dyn GovernanceBindingSource>,
     credential_resolver: Arc<dyn GovernanceCredentialResolver>,
+    http_client_factory: Option<Arc<dyn crate::GovernanceLlmHttpClientFactory>>,
     limits: MemoryLearningWorkerLimits,
     stop: Arc<AtomicBool>,
     done: AtomicBool,
@@ -430,6 +437,7 @@ pub struct MemoryLearningServiceBuilder {
     control_authorities: Option<bm_sdk::MemoryLearningServiceControlAuthorities>,
     binding_source: Option<Arc<dyn GovernanceBindingSource>>,
     credential_resolver: Option<Arc<dyn GovernanceCredentialResolver>>,
+    http_client_factory: Option<Arc<dyn crate::GovernanceLlmHttpClientFactory>>,
     limits: MemoryLearningWorkerLimits,
 }
 
@@ -471,6 +479,14 @@ impl MemoryLearningServiceBuilder {
         self
     }
 
+    pub fn http_client_factory(
+        mut self,
+        factory: Arc<dyn crate::GovernanceLlmHttpClientFactory>,
+    ) -> Self {
+        self.http_client_factory = Some(factory);
+        self
+    }
+
     pub fn worker_limits(mut self, limits: MemoryLearningWorkerLimits) -> Self {
         self.limits = limits;
         self
@@ -495,6 +511,9 @@ impl MemoryLearningServiceBuilder {
                 "SystemGovernor control authorities are required",
             )
         })?;
+        let http_client_factory = self
+            .http_client_factory
+            .or_else(default_governance_http_client_factory);
         let engine = MemoryLearningEngine::attach(Arc::clone(&self.first_runtime))?;
         let identity = engine.attachment_identity()?;
         validate_control_authorities(&identity, &control_authorities)?;
@@ -519,6 +538,7 @@ impl MemoryLearningServiceBuilder {
             attachments: Mutex::new(vec![Arc::clone(&registration)]),
             binding_source,
             credential_resolver,
+            http_client_factory,
             limits,
             stop: Arc::new(AtomicBool::new(false)),
             done: AtomicBool::new(false),
@@ -575,6 +595,7 @@ impl MemoryLearningService {
             control_authorities: None,
             binding_source: None,
             credential_resolver: None,
+            http_client_factory: None,
             limits: MemoryLearningWorkerLimits::default(),
         }
     }
@@ -1093,16 +1114,16 @@ fn install_current_binding(
     Ok(true)
 }
 
-#[cfg_attr(not(feature = "governance-model-client-std"), allow(dead_code))]
 struct OfficialLearningExecutionPort {
     credential_resolver: Arc<dyn GovernanceCredentialResolver>,
+    http_client_factory: Option<Arc<dyn crate::GovernanceLlmHttpClientFactory>>,
     stop: Arc<AtomicBool>,
     attachment_active: Arc<AtomicBool>,
 }
 
 impl GovernanceExecutionPort for OfficialLearningExecutionPort {
     fn execution_available(&self) -> bool {
-        cfg!(feature = "governance-model-client-std")
+        self.http_client_factory.is_some()
     }
 
     fn execute(
@@ -1112,103 +1133,110 @@ impl GovernanceExecutionPort for OfficialLearningExecutionPort {
         egress: &GovernanceEgressAuthority,
         operation: &mut dyn GovernanceExecutionOperation,
     ) -> std::result::Result<(), GovernanceExecutionPortFailure> {
-        #[cfg(not(feature = "governance-model-client-std"))]
-        {
+        let Some(http_client_factory) = &self.http_client_factory else {
             let _ = (binding, egress, operation);
-            Err(GovernanceExecutionPortFailure::CapabilityUnavailable)
-        }
-        #[cfg(feature = "governance-model-client-std")]
-        {
-            ensure_learning_execution_active(&self.stop, &self.attachment_active)
-                .map_err(GovernanceExecutionPortFailure::Other)?;
-            egress
-                .revalidate_before_egress()
-                .map_err(GovernanceExecutionPortFailure::Other)?;
-            let credential = binding
-                .credential_reference
-                .as_ref()
-                .map(|reference| {
-                    let safe_id = credential_reference_safe_id(reference);
-                    let request = GovernanceCredentialRequest {
-                        binding_id: binding.binding_id.clone(),
-                        binding_revision: binding.binding_revision,
-                        credential_reference: reference.clone(),
-                        credential_reference_safe_id: safe_id.clone(),
-                        purpose: "post_turn_long_term_learning",
-                    };
-                    match self.credential_resolver.resolve(&request) {
-                        Ok(resolved) => {
-                            if resolved.reference_safe_id != safe_id {
-                                return Err(GovernanceExecutionPortFailure::Other(
-                                    bm_sdk::Error::conflict(
-                                        "governance_credential",
-                                        "resolver returned a different credential reference",
-                                    ),
-                                ));
-                            }
-                            Ok(resolved)
+            return Err(GovernanceExecutionPortFailure::CapabilityUnavailable);
+        };
+        ensure_learning_execution_active(&self.stop, &self.attachment_active)
+            .map_err(GovernanceExecutionPortFailure::Other)?;
+        egress
+            .revalidate_before_egress()
+            .map_err(GovernanceExecutionPortFailure::Other)?;
+        let credential = binding
+            .credential_reference
+            .as_ref()
+            .map(|reference| {
+                let safe_id = credential_reference_safe_id(reference);
+                let request = GovernanceCredentialRequest {
+                    binding_id: binding.binding_id.clone(),
+                    binding_revision: binding.binding_revision,
+                    credential_reference: reference.clone(),
+                    credential_reference_safe_id: safe_id.clone(),
+                    purpose: "post_turn_long_term_learning",
+                };
+                match self.credential_resolver.resolve(&request) {
+                    Ok(resolved) => {
+                        if resolved.reference_safe_id != safe_id {
+                            return Err(GovernanceExecutionPortFailure::Other(
+                                bm_sdk::Error::conflict(
+                                    "governance_credential",
+                                    "resolver returned a different credential reference",
+                                ),
+                            ));
                         }
-                        Err(error) if error.stage() == "governance_credential_missing" => {
-                            Err(GovernanceExecutionPortFailure::CredentialMissing {
-                                credential_ref_safe_id: safe_id,
-                            })
-                        }
-                        Err(error) if error.stage() == "governance_credential_locked" => {
-                            Err(GovernanceExecutionPortFailure::CredentialLocked {
-                                credential_ref_safe_id: safe_id,
-                            })
-                        }
-                        Err(error) => Err(GovernanceExecutionPortFailure::Other(error)),
+                        Ok(resolved)
                     }
-                })
-                .transpose()?;
-            egress
-                .revalidate_before_egress()
-                .map_err(GovernanceExecutionPortFailure::Other)?;
-            let credential_authority = credential
-                .as_ref()
-                .map(|credential| (credential.reference_safe_id.clone(), credential.generation));
-            let mut http = crate::ReqwestGovernanceLlmHttpClient::for_endpoint(
+                    Err(error) if error.stage() == "governance_credential_missing" => {
+                        Err(GovernanceExecutionPortFailure::CredentialMissing {
+                            credential_ref_safe_id: safe_id,
+                        })
+                    }
+                    Err(error) if error.stage() == "governance_credential_locked" => {
+                        Err(GovernanceExecutionPortFailure::CredentialLocked {
+                            credential_ref_safe_id: safe_id,
+                        })
+                    }
+                    Err(error) => Err(GovernanceExecutionPortFailure::Other(error)),
+                }
+            })
+            .transpose()?;
+        egress
+            .revalidate_before_egress()
+            .map_err(GovernanceExecutionPortFailure::Other)?;
+        let credential_authority = credential
+            .as_ref()
+            .map(|credential| (credential.reference_safe_id.clone(), credential.generation));
+        let parsed_endpoint = url::Url::parse(&binding.endpoint).map_err(|error| {
+            GovernanceExecutionPortFailure::Other(bm_sdk::Error::invalid_input(
+                "governance_model_http",
+                error.to_string(),
+            ))
+        })?;
+        let expected_origin = crate::governance_model_client::exact_origin(&parsed_endpoint)
+            .map_err(GovernanceExecutionPortFailure::Other)?;
+        let mut http = http_client_factory
+            .build_for_endpoint(
                 &binding.endpoint,
                 binding.request_timeout_ms,
                 DEFAULT_RESPONSE_MAX_BYTES,
             )
             .map_err(GovernanceExecutionPortFailure::Other)?;
-            let llm = ConfiguredGovernanceLlmClient::new(
-                GovernanceProviderBinding::llm_binding(binding)
-                    .map_err(GovernanceExecutionPortFailure::Other)?,
-            );
-            let mut authorized_http = CredentialInjectingHttpClient {
-                inner: &mut http,
-                protocol: binding.protocol,
-                credential,
-                stop: Arc::clone(&self.stop),
-                attachment_active: Arc::clone(&self.attachment_active),
-            };
-            match operation.run(&mut authorized_http, &llm) {
-                Err(bm_sdk::Error::Http {
-                    status_code: 401, ..
-                }) => {
-                    let (credential_ref_safe_id, credential_generation) = credential_authority
-                        .ok_or_else(|| {
-                            GovernanceExecutionPortFailure::Other(bm_sdk::Error::config(
-                                "governance_credential",
-                                "remote authentication rejection lacks credential authority",
-                            ))
-                        })?;
-                    Err(GovernanceExecutionPortFailure::CredentialRejected {
-                        credential_ref_safe_id,
-                        credential_generation,
-                    })
-                }
-                Err(bm_sdk::Error::Http {
-                    status_code: 403, ..
-                }) => Err(GovernanceExecutionPortFailure::ProviderPermissionDenied {
-                    provider_permission_generation: binding.provider_permission_generation,
-                }),
-                Err(error) => Err(GovernanceExecutionPortFailure::Other(error)),
-                Ok(()) => Ok(()),
+        let llm = ConfiguredGovernanceLlmClient::new(
+            GovernanceProviderBinding::llm_binding(binding)
+                .map_err(GovernanceExecutionPortFailure::Other)?,
+        );
+        let mut authorized_http = CredentialInjectingHttpClient {
+            inner: http.as_mut(),
+            expected_origin,
+            protocol: binding.protocol,
+            credential,
+            response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
+            stop: Arc::clone(&self.stop),
+            attachment_active: Arc::clone(&self.attachment_active),
+        };
+        match operation.run(&mut authorized_http, &llm) {
+            Err(bm_sdk::Error::Http {
+                status_code: 401, ..
+            }) => {
+                let (credential_ref_safe_id, credential_generation) = credential_authority
+                    .ok_or_else(|| {
+                        GovernanceExecutionPortFailure::Other(bm_sdk::Error::config(
+                            "governance_credential",
+                            "remote authentication rejection lacks credential authority",
+                        ))
+                    })?;
+                Err(GovernanceExecutionPortFailure::CredentialRejected {
+                    credential_ref_safe_id,
+                    credential_generation,
+                })
             }
+            Err(bm_sdk::Error::Http {
+                status_code: 403, ..
+            }) => Err(GovernanceExecutionPortFailure::ProviderPermissionDenied {
+                provider_permission_generation: binding.provider_permission_generation,
+            }),
+            Err(error) => Err(GovernanceExecutionPortFailure::Other(error)),
+            Ok(()) => Ok(()),
         }
     }
 }
@@ -1220,23 +1248,34 @@ fn credential_reference_safe_id(reference: &str) -> String {
     )
 }
 
-#[cfg(feature = "governance-model-client-std")]
 struct CredentialInjectingHttpClient<'a> {
     inner: &'a mut dyn bm_sdk::LlmHttpClient,
+    expected_origin: (String, String, u16),
     protocol: PostTurnGovernanceProviderProtocolV1,
     credential: Option<ResolvedGovernanceCredential>,
+    response_max_bytes: usize,
     stop: Arc<AtomicBool>,
     attachment_active: Arc<AtomicBool>,
 }
 
-#[cfg(feature = "governance-model-client-std")]
 impl CredentialInjectingHttpClient<'_> {
     fn with_authorized_headers<T>(
         &mut self,
+        url: &str,
         headers: &[(&str, &str)],
         call: impl FnOnce(&mut dyn bm_sdk::LlmHttpClient, &[(&str, &str)]) -> bm_sdk::Result<T>,
     ) -> bm_sdk::Result<T> {
         ensure_learning_execution_active(&self.stop, &self.attachment_active)?;
+        let target = url::Url::parse(url).map_err(|error| {
+            bm_sdk::Error::invalid_input("governance_model_http", error.to_string())
+        })?;
+        let target_origin = crate::governance_model_client::exact_origin(&target)?;
+        if target_origin != self.expected_origin {
+            return Err(bm_sdk::Error::conflict(
+                "governance_model_http",
+                "governance request origin differs from the immutable binding",
+            ));
+        }
         let auth_header = self
             .credential
             .as_ref()
@@ -1252,7 +1291,6 @@ impl CredentialInjectingHttpClient<'_> {
     }
 }
 
-#[cfg(feature = "governance-model-client-std")]
 impl bm_sdk::LlmHttpClient for CredentialInjectingHttpClient<'_> {
     fn do_post(
         &mut self,
@@ -1260,9 +1298,20 @@ impl bm_sdk::LlmHttpClient for CredentialInjectingHttpClient<'_> {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> bm_sdk::Result<(u16, bm_sdk::ResponseBody)> {
-        self.with_authorized_headers(headers, |inner, exact_headers| {
-            inner.do_post(url, exact_headers, body)
-        })
+        let (status, response) =
+            self.with_authorized_headers(url, headers, |inner, exact_headers| {
+                inner.do_post(url, exact_headers, body)
+            })?;
+        if response.as_ref().len() > self.response_max_bytes {
+            return Err(bm_sdk::Error::config(
+                "governance_model_http_budget",
+                format!(
+                    "governance model response exceeded {} byte budget",
+                    self.response_max_bytes
+                ),
+            ));
+        }
+        Ok((status, response))
     }
 
     fn do_post_streaming(
@@ -1273,13 +1322,12 @@ impl bm_sdk::LlmHttpClient for CredentialInjectingHttpClient<'_> {
         max_response_bytes: Option<usize>,
         on_chunk: &mut dyn FnMut(&[u8]) -> bm_sdk::Result<()>,
     ) -> bm_sdk::Result<u16> {
-        self.with_authorized_headers(headers, |inner, exact_headers| {
+        self.with_authorized_headers(url, headers, |inner, exact_headers| {
             inner.do_post_streaming(url, exact_headers, body, max_response_bytes, on_chunk)
         })
     }
 }
 
-#[cfg(feature = "governance-model-client-std")]
 fn ensure_learning_execution_active(
     stop: &AtomicBool,
     attachment_active: &AtomicBool,
@@ -1296,7 +1344,6 @@ fn ensure_learning_execution_active(
     Ok(())
 }
 
-#[cfg_attr(not(feature = "governance-model-client-std"), allow(dead_code))]
 fn run_idle_autonomy_tick_if_due(
     inner: &ServiceInner,
     attachment: &AttachedRuntime,
@@ -1314,79 +1361,77 @@ fn run_idle_autonomy_tick_if_due(
             )));
         }
     }
-    #[cfg(not(feature = "governance-model-client-std"))]
-    {
-        let _ = (inner, attachment);
-        None
+    let factory = inner.http_client_factory.as_ref()?;
+    if ensure_learning_execution_active(&inner.stop, &attachment.active).is_err() {
+        return None;
     }
-    #[cfg(feature = "governance-model-client-std")]
-    {
-        if ensure_learning_execution_active(&inner.stop, &attachment.active).is_err() {
-            return None;
-        }
-        let binding = inner.binding_source.current_binding().ok().flatten()?;
-        if binding.validate().is_err() {
-            return None;
-        }
-        let credential = match binding.credential_reference.as_ref() {
-            Some(reference) => {
-                let safe_id = credential_reference_safe_id(reference);
-                let request = GovernanceCredentialRequest {
-                    binding_id: binding.source_config_id.clone(),
-                    binding_revision: binding.source_revision,
-                    credential_reference: reference.clone(),
-                    credential_reference_safe_id: safe_id.clone(),
-                    purpose: "idle_self_runtime_tick",
-                };
-                let resolved = inner.credential_resolver.resolve(&request).ok()?;
-                if resolved.reference_safe_id != safe_id {
-                    return None;
-                }
-                Some(resolved)
+    let binding = inner.binding_source.current_binding().ok().flatten()?;
+    if binding.validate().is_err() {
+        return None;
+    }
+    let parsed_endpoint = url::Url::parse(&binding.endpoint).ok()?;
+    let expected_origin = crate::governance_model_client::exact_origin(&parsed_endpoint).ok()?;
+    let credential = match binding.credential_reference.as_ref() {
+        Some(reference) => {
+            let safe_id = credential_reference_safe_id(reference);
+            let request = GovernanceCredentialRequest {
+                binding_id: binding.source_config_id.clone(),
+                binding_revision: binding.source_revision,
+                credential_reference: reference.clone(),
+                credential_reference_safe_id: safe_id.clone(),
+                purpose: "idle_self_runtime_tick",
+            };
+            let resolved = inner.credential_resolver.resolve(&request).ok()?;
+            if resolved.reference_safe_id != safe_id {
+                return None;
             }
-            None => None,
-        };
-        let entry_binding = EntryGovernanceModelExecutionBinding {
-            binding_id: binding.source_config_id.clone(),
-            protocol: binding.protocol,
-            endpoint: binding.endpoint.clone(),
-            model: binding.model_id.clone(),
-            auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
-            request_timeout_ms: binding.request_timeout_ms,
-            max_input_tokens: binding.max_input_tokens,
-            max_output_tokens: binding.max_output_tokens,
-            config_revision: binding.source_revision,
-        };
-        let mut http = crate::ReqwestGovernanceLlmHttpClient::for_endpoint(
+            Some(resolved)
+        }
+        None => None,
+    };
+    let entry_binding = EntryGovernanceModelExecutionBinding {
+        binding_id: binding.source_config_id.clone(),
+        protocol: binding.protocol,
+        endpoint: binding.endpoint.clone(),
+        model: binding.model_id.clone(),
+        auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+        request_timeout_ms: binding.request_timeout_ms,
+        max_input_tokens: binding.max_input_tokens,
+        max_output_tokens: binding.max_output_tokens,
+        config_revision: binding.source_revision,
+    };
+    let mut http = factory
+        .build_for_endpoint(
             &binding.endpoint,
             binding.request_timeout_ms,
             DEFAULT_RESPONSE_MAX_BYTES,
         )
         .ok()?;
-        let llm = ConfiguredGovernanceLlmClient::new(entry_binding);
-        let mut authorized_http = CredentialInjectingHttpClient {
-            inner: &mut http,
-            protocol: binding.install_request().protocol,
-            credential,
-            stop: Arc::clone(&inner.stop),
-            attachment_active: Arc::clone(&attachment.active),
-        };
-        let report = runtime
-            .run_idle_self_runtime_tick(
-                &mut authorized_http,
-                &llm,
-                bm_sdk::MemoryIdleSelfRuntimeRequest::default(),
-            )
-            .ok()?;
-        report.next_eligible_idle_at.map(|next_at| {
-            let finished_at = runtime.config().clock.now_secs();
-            if next_at <= finished_at {
-                MemoryLearningWake::Immediately
-            } else {
-                MemoryLearningWake::After(Duration::from_secs(next_at - finished_at))
-            }
-        })
-    }
+    let llm = ConfiguredGovernanceLlmClient::new(entry_binding);
+    let mut authorized_http = CredentialInjectingHttpClient {
+        inner: http.as_mut(),
+        expected_origin,
+        protocol: binding.install_request().protocol,
+        credential,
+        response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
+        stop: Arc::clone(&inner.stop),
+        attachment_active: Arc::clone(&attachment.active),
+    };
+    let report = runtime
+        .run_idle_self_runtime_tick(
+            &mut authorized_http,
+            &llm,
+            bm_sdk::MemoryIdleSelfRuntimeRequest::default(),
+        )
+        .ok()?;
+    report.next_eligible_idle_at.map(|next_at| {
+        let finished_at = runtime.config().clock.now_secs();
+        if next_at <= finished_at {
+            MemoryLearningWake::Immediately
+        } else {
+            MemoryLearningWake::After(Duration::from_secs(next_at - finished_at))
+        }
+    })
 }
 
 #[cfg(test)]

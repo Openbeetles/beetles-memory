@@ -831,7 +831,7 @@ impl MemoryRuntime {
 impl MemoryRuntime {
     pub(super) fn write_governed_evidence_documents_transactional(
         &self,
-        mutations: Vec<MemoryEvidenceDocumentMutation>,
+        mut mutations: Vec<MemoryEvidenceDocumentMutation>,
         lifecycle: RuntimeLifecycleReport,
         now_secs: u64,
         mutation_operation: Option<MemoryMutationExecutionContext>,
@@ -851,20 +851,72 @@ impl MemoryRuntime {
             ));
         }
 
+        let mut batch_scope: Option<EvidenceDocumentScope> = None;
+        for mutation in &mutations {
+            let mutation_scope = match mutation {
+                MemoryEvidenceDocumentMutation::Upsert { draft } => draft.scope,
+                MemoryEvidenceDocumentMutation::Delete { scope, .. } => *scope,
+            };
+            match batch_scope {
+                None => batch_scope = Some(mutation_scope),
+                Some(expected) if expected != mutation_scope => {
+                    return Err(Error::config(
+                        "evidence_document_write_scope",
+                        "evidence_document_batch_mixed_scope_forbidden",
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        let batch_scope = batch_scope.unwrap_or(EvidenceDocumentScope::SubjectPrivate);
+        let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
+        let target_subject_id = match batch_scope {
+            EvidenceDocumentScope::SubjectPrivate => mounted_subject_id.to_string(),
+            EvidenceDocumentScope::SpaceShared => {
+                let governor_id = self.active_system_governor_subject_id().ok_or_else(|| {
+                    Error::config(
+                        "evidence_document_write_scope",
+                        "evidence_document_space_governor_unavailable",
+                    )
+                })?;
+                if mounted_subject_id != governor_id
+                    && self.config.scoped_runtime.actor_subject_id.trim() != governor_id
+                    && !self.config.space_knowledge_write_allowed
+                {
+                    return Err(Error::config(
+                        "evidence_document_write_scope",
+                        "evidence_document_space_shared_write_forbidden",
+                    ));
+                }
+                governor_id.to_string()
+            }
+        };
+
         let mut seen_document_ids = BTreeSet::new();
         let mut document_ids = Vec::with_capacity(mutations.len());
         let mut total_input_bytes = 0_usize;
-        for mutation in &mutations {
+        for mutation in &mut mutations {
             let document_id = match mutation {
                 MemoryEvidenceDocumentMutation::Upsert { draft } => {
+                    let caller_subject_matches = match batch_scope {
+                        EvidenceDocumentScope::SubjectPrivate => {
+                            draft.mounted_subject_id == mounted_subject_id
+                        }
+                        EvidenceDocumentScope::SpaceShared => {
+                            draft.mounted_subject_id == mounted_subject_id
+                                || draft.mounted_subject_id == target_subject_id
+                        }
+                    };
                     if draft.memory_space_id != self.config.memory_space_id
-                        || draft.mounted_subject_id
-                            != self.config.scoped_runtime.mounted_subject_id.trim()
+                        || !caller_subject_matches
                     {
                         return Err(Error::config(
                             "evidence_document_write_scope",
                             "evidence_document_runtime_scope_mismatch",
                         ));
+                    }
+                    if batch_scope == EvidenceDocumentScope::SpaceShared {
+                        draft.mounted_subject_id = target_subject_id.clone();
                     }
                     let document_bytes = draft
                         .checked_caller_controlled_persisted_bytes(0)
@@ -926,18 +978,38 @@ impl MemoryRuntime {
             .collect::<Result<Vec<_>>>()?;
         let manifest_key = governed_evidence_source_claim_manifest_key(
             &self.config.memory_space_id,
-            &self.config.scoped_runtime.mounted_subject_id,
+            &target_subject_id,
         )?;
         let exact_scope = store.read_governed_evidence_exact(
             &runtime_budget,
             StoreGovernedEvidenceExactReadRequest {
                 memory_space_id: self.config.memory_space_id.clone(),
-                mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
+                mounted_subject_id: target_subject_id.clone(),
                 owner_keys: physical_keys.clone(),
-                include_all_manifest_bindings: true,
+                include_all_manifest_bindings: false,
                 allow_missing_manifest_for_empty_scope: true,
             },
         )?;
+        let missing_owner_keys = physical_keys
+            .iter()
+            .filter(|key| {
+                exact_scope
+                    .manifest
+                    .as_ref()
+                    .is_none_or(|manifest| manifest.binding_for_owner(key).is_none())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if !missing_owner_keys.is_empty() {
+            let existing_other = store
+                .read_governed_evidence_owners_by_keys(&runtime_budget, &missing_owner_keys)?;
+            if !existing_other.is_empty() {
+                return Err(Error::config(
+                    "evidence_document_write_scope",
+                    "evidence_document_owned_by_other_subject",
+                ));
+            }
+        }
         let existing_manifest = exact_scope.manifest;
         let manifest_raw = existing_manifest
             .as_ref()
@@ -1024,27 +1096,10 @@ impl MemoryRuntime {
             }
         }
         if let Some(manifest) = existing_manifest.as_ref() {
-            let existing_bindings = existing_by_id
-                .values()
-                .map(|document| {
-                    let expected = governed_evidence_source_ref_from_document(document)?;
-                    let claim =
-                        source_refs_by_key
-                            .get(&expected.physical_key)
-                            .ok_or_else(|| {
-                                Error::config(
-                                    "evidence_document_write_manifest",
-                                    "manifest evidence owner is missing its source claim",
-                                )
-                            })?;
-                    GovernedEvidenceOwnerClaimBinding::from_document_claim(document, claim)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            validate_governed_evidence_source_claim_scope_closure(
-                Some(manifest),
+            manifest.validate_exact(
                 &self.config.memory_space_id,
-                &self.config.scoped_runtime.mounted_subject_id,
-                existing_bindings,
+                &target_subject_id,
+                manifest.owner_claim_bindings.clone(),
                 store.capacity().kv_max_entries,
             )?;
             for document in existing_by_id.values() {
@@ -1061,25 +1116,14 @@ impl MemoryRuntime {
                 validate_governed_evidence_source_ref(document, source_ref).map_err(|error| {
                     Error::config("evidence_document_write_manifest", format!("{error:?}"))
                 })?;
-            }
-            for claim_key in &manifest.claim_keys {
-                let claim = source_refs_by_key.get(claim_key).ok_or_else(|| {
-                    Error::config(
+                let actual_binding =
+                    GovernedEvidenceOwnerClaimBinding::from_document_claim(document, source_ref)?;
+                if manifest.binding_for_owner(&document.physical_key) != Some(&actual_binding) {
+                    return Err(Error::config(
                         "evidence_document_write_manifest",
-                        "manifest source claim document is missing",
-                    )
-                })?;
-                let owner = existing_by_id
-                    .get(&claim.owner_ref.owner_id)
-                    .ok_or_else(|| {
-                        Error::config(
-                            "evidence_document_write_manifest",
-                            "manifest source claim owner is missing",
-                        )
-                    })?;
-                validate_governed_evidence_source_ref(owner, claim).map_err(|error| {
-                    Error::config("evidence_document_write_manifest", format!("{error:?}"))
-                })?;
+                        "manifest evidence owner binding differs from loaded owner claim",
+                    ));
+                }
             }
         } else if !existing_by_id.is_empty()
             || source_refs_by_key
@@ -1122,28 +1166,12 @@ impl MemoryRuntime {
             &manifest_key,
             manifest_raw.as_ref().map(|raw| raw.value.clone()),
         ));
-        for owner_key in existing_manifest
-            .as_ref()
-            .into_iter()
-            .flat_map(|manifest| manifest.owner_keys.iter())
-        {
-            preconditions.push(json_precondition(
-                GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
-                owner_key,
-                raw_by_key.get(owner_key).cloned(),
-            ));
-        }
-        for claim_key in existing_manifest
-            .as_ref()
-            .into_iter()
-            .flat_map(|manifest| manifest.claim_keys.iter())
-        {
-            preconditions.push(json_precondition(
-                GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
-                claim_key,
-                raw_source_ref_by_key.get(claim_key).cloned(),
-            ));
-        }
+        let claim_key_occupied = |claim_key: &str| {
+            source_refs_by_key.contains_key(claim_key)
+                || existing_manifest
+                    .as_ref()
+                    .is_some_and(|manifest| manifest.claim_keys.iter().any(|key| key == claim_key))
+        };
         let mut next_bindings = existing_manifest
             .as_ref()
             .map(|manifest| {
@@ -1181,7 +1209,7 @@ impl MemoryRuntime {
                         GovernedEvidenceDocumentPlan::Created(document) => {
                             let new_source_ref =
                                 governed_evidence_source_ref_from_document(&document)?;
-                            if source_refs_by_key.contains_key(&new_source_ref.physical_key) {
+                            if claim_key_occupied(&new_source_ref.physical_key) {
                                 return Err(Error::config(
                                     "evidence_document_write_identity",
                                     "evidence_document_source_identity_claim_occupied",
@@ -1205,7 +1233,7 @@ impl MemoryRuntime {
                             next_bindings.insert(document.physical_key.clone(), binding);
                             let facet = build_governed_evidence_document_facet_index_doc(
                                 &document,
-                                self.governed_subject_facet_index_subject_ids(),
+                                vec![target_subject_id.clone()],
                                 1,
                             )
                             .map_err(|error| {
@@ -1227,7 +1255,7 @@ impl MemoryRuntime {
                             let new_source_ref =
                                 governed_evidence_source_ref_from_document(&document)?;
                             if new_source_ref.physical_key != old_source_ref_key
-                                && source_refs_by_key.contains_key(&new_source_ref.physical_key)
+                                && claim_key_occupied(&new_source_ref.physical_key)
                             {
                                 return Err(Error::config(
                                     "evidence_document_write_identity",
@@ -1283,7 +1311,7 @@ impl MemoryRuntime {
                             next_bindings.insert(document.physical_key.clone(), binding);
                             let facet = build_governed_evidence_document_facet_index_doc(
                                 &document,
-                                self.governed_subject_facet_index_subject_ids(),
+                                vec![target_subject_id.clone()],
                                 1,
                             )
                             .map_err(|error| {
@@ -1381,7 +1409,7 @@ impl MemoryRuntime {
         if changed == 0 {
             if mutation_operation.is_some() {
                 let (lifecycle_report, transaction) = self
-                    .commit_memory_write_transaction_with_operation(
+                    .commit_memory_write_transaction_with_graph_repair_authority_and_scope(
                         MemoryWriteTransactionCommit {
                             lifecycle,
                             operation: "write.governed_evidence_documents",
@@ -1393,7 +1421,13 @@ impl MemoryRuntime {
                             plan: MemoryStoreMutationPlan::default(),
                             changed_count: 0,
                         },
+                        None,
+                        Some(
+                            self.memory_write_transaction_scope()
+                                .with_subject(target_subject_id.clone()),
+                        ),
                         mutation_operation,
+                        None,
                     )?;
                 return Ok(MemoryWriteReport {
                     accepted: true,
@@ -1430,7 +1464,7 @@ impl MemoryRuntime {
 
         let next_manifest = GovernedEvidenceSourceClaimManifest::build(
             &self.config.memory_space_id,
-            &self.config.scoped_runtime.mounted_subject_id,
+            &target_subject_id,
             next_bindings.into_values(),
             store.capacity().kv_max_entries,
         )?;
@@ -1445,11 +1479,13 @@ impl MemoryRuntime {
             record_key: next_manifest.physical_key,
         });
 
-        let facet_plan = self.plan_governed_owner_facet_index_changes(
-            facet_changes,
-            self.config.scoped_runtime.mounted_subject_id.as_str(),
+        let facet_plan =
+            self.plan_governed_owner_facet_index_changes(facet_changes, &target_subject_id)?;
+        let graph_plan = self.plan_evidence_document_graph_changes(
+            &owner_changes,
+            existing_manifest.as_ref(),
+            &target_subject_id,
         )?;
-        let graph_plan = self.plan_evidence_document_graph_changes(&owner_changes)?;
         let mut planned = MemoryStoreMutationPlan {
             mutations: owner_mutations,
             preconditions,
@@ -1459,20 +1495,27 @@ impl MemoryRuntime {
         merge_json_preconditions(&mut planned.preconditions, facet_plan.preconditions)?;
         planned.mutations.extend(graph_plan.mutations);
         merge_json_preconditions(&mut planned.preconditions, graph_plan.preconditions)?;
-        let (lifecycle_report, transaction) = self.commit_memory_write_transaction_with_operation(
-            MemoryWriteTransactionCommit {
-                lifecycle,
-                operation: "write.governed_evidence_documents",
-                lifecycle_kind: RuntimeLifecycleEventKind::RuntimeLifecycle,
-                lifecycle_effect: RuntimeLifecycleEffect::RunMaintenance,
-                changed: true,
-                summary: "write.governed_evidence_documents".to_string(),
-                extra_payload: &[("changed_count", changed.to_string())],
-                plan: planned,
-                changed_count: changed,
-            },
-            mutation_operation,
-        )?;
+        let (lifecycle_report, transaction) = self
+            .commit_memory_write_transaction_with_graph_repair_authority_and_scope(
+                MemoryWriteTransactionCommit {
+                    lifecycle,
+                    operation: "write.governed_evidence_documents",
+                    lifecycle_kind: RuntimeLifecycleEventKind::RuntimeLifecycle,
+                    lifecycle_effect: RuntimeLifecycleEffect::RunMaintenance,
+                    changed: true,
+                    summary: "write.governed_evidence_documents".to_string(),
+                    extra_payload: &[("changed_count", changed.to_string())],
+                    plan: planned,
+                    changed_count: changed,
+                },
+                None,
+                Some(
+                    self.memory_write_transaction_scope()
+                        .with_subject(target_subject_id),
+                ),
+                mutation_operation,
+                None,
+            )?;
         Ok(MemoryWriteReport {
             accepted: true,
             changed,

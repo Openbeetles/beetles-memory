@@ -5778,6 +5778,7 @@ fn assert_old_pending_learning_preserves_correction(
                 evidence_count: Some(before.evidence_count),
                 observed_at: None,
                 source_revision: None,
+                governed_evidence_refs: Vec::new(),
             },
         },
         reason: "explicit correction".into(),

@@ -958,6 +958,24 @@ impl MemoryRuntime {
     ) -> Result<MemoryProjectionOutput> {
         self.project_with_perception_host_context(request, subject_soul_selector, None)
     }
+
+    /// Projects governed memory plus caller-supplied read-only external RAG snippets.
+    pub fn project_with_external_snippets(
+        &self,
+        request: MemoryProjectionRequest,
+        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+    ) -> Result<MemoryProjectionOutput> {
+        self.project_with_perception_host_and_brief(request, None, None, None, snippets)
+    }
+
+    pub fn project_safe_with_external_snippets(
+        &self,
+        request: MemoryProjectionRequest,
+        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+    ) -> Result<MemoryProjectionReport> {
+        self.project_with_external_snippets(request, snippets)
+            .map(|output| output.into_parts().1)
+    }
 }
 
 impl MemoryRuntime {
@@ -972,6 +990,7 @@ impl MemoryRuntime {
             subject_soul_selector,
             perception_host,
             None,
+            &[],
         )
     }
 
@@ -981,6 +1000,7 @@ impl MemoryRuntime {
         subject_soul_selector: Option<SubjectSoulReadSelectorV1>,
         perception_host: Option<&crate::PerceptionHostHandle>,
         brief_spec: Option<(usize, usize, bool)>,
+        external_snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
     ) -> Result<MemoryProjectionOutput> {
         if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
             let lease = self.acquire_runtime_budget_lease()?;
@@ -990,10 +1010,20 @@ impl MemoryRuntime {
                     subject_soul_selector,
                     perception_host,
                     brief_spec,
+                    external_snippets,
                 )
             });
         }
         self.ensure_visible("project", self.capabilities.projection)?;
+        if !external_snippets.is_empty() {
+            if request.temporal_operation != crate::MemoryRecallTemporalOperation::Current {
+                return Err(Error::config(
+                    "external_grounded_snippets",
+                    "external_grounded_snippets_require_current_temporal_operation",
+                ));
+            }
+            let _ = bm_core::memory::normalize_external_grounded_snippets(external_snippets)?;
+        }
         if let bm_core::memory::ProceduralProjectionBindingV1::Turn { turn_id } = &request.binding {
             if !self
                 .capabilities
@@ -1257,6 +1287,11 @@ impl MemoryRuntime {
             agent_skill_audit.selected.clear();
             agent_tool_selection.audit.selected.clear();
         }
+        attach_external_grounded_snippets_to_runtime_projection(
+            &mut runtime_projection,
+            external_snippets,
+            render_max_chars,
+        )?;
         let procedural_delivery_reports =
             public_safe_runtime_skill_delivery_views(&procedural_projection_items)?;
         let system_memory_block = runtime_projection.rendered_block.clone();

@@ -44,6 +44,7 @@ fn scoped_long_term_store_isolates_identical_logical_owners_by_memory_space() {
         evidence_count: None,
         observed_at: None,
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     };
 
     let entry_a = seed_scoped_long_term(&platform, "space:a", &draft("space a"), 1);
@@ -154,6 +155,7 @@ fn in_memory_store_platform_covers_core_runtime_paths() {
         evidence_count: None,
         observed_at: None,
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     };
     seed_scoped_long_term(&platform, "space:test", &long_term_draft, 100);
     let long_term = platform
@@ -208,6 +210,7 @@ fn core_revision_planner_rejects_stale_and_same_revision_conflicts() {
         evidence_count: Some(1),
         observed_at: Some(100),
         source_revision: Some(source_revision),
+        governed_evidence_refs: Vec::new(),
     };
 
     let owner = match plan_long_term_memory_upsert(None, &make_draft("v3", 3), 100, None) {

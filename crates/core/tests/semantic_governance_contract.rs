@@ -36,6 +36,7 @@ fn text_candidate(
         evidence_refs: vec![format!("turn:{id}")],
         canonical_entities: Vec::new(),
         semantic_judgment,
+        governed_evidence_refs: Vec::new(),
     }
 }
 

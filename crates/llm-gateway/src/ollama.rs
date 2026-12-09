@@ -9,8 +9,10 @@ use bm_sdk::{
 use serde_json::{Map, Value};
 
 use crate::agent_tools::request_scoped_agent_tool_registry;
-#[cfg(feature = "client-reqwest")]
-use crate::budget_io::{bounded_json_request, read_bounded_json, BoundedStreamReader};
+#[cfg(feature = "client-reqwest-no-tls-provider")]
+use crate::budget_io::{
+    bounded_json_request, ensure_rustls_crypto_provider, read_bounded_json, BoundedStreamReader,
+};
 use crate::budget_io::{validate_json, StreamBudgetTracker, StreamProtocol};
 use crate::maintenance::{
     canonical_gateway_turn_id, ensure_gateway_request_id, run_text_maintenance, BoundedText,
@@ -1239,21 +1241,23 @@ impl OllamaReplyAccumulator {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 pub struct ReqwestOllamaNativeUpstream {
     client: reqwest::blocking::Client,
     response_budget: Option<GatewayUpstreamResponseBudget>,
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 impl ReqwestOllamaNativeUpstream {
     pub fn new() -> Result<Self> {
         Self::new_with_timeout(std::time::Duration::from_secs(600))
     }
 
     pub fn new_with_timeout(timeout: std::time::Duration) -> Result<Self> {
+        ensure_rustls_crypto_provider()?;
         let client = reqwest::blocking::Client::builder()
             .timeout(timeout)
+            .tls_backend_rustls()
             .build()
             .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
         Ok(Self {
@@ -1263,7 +1267,7 @@ impl ReqwestOllamaNativeUpstream {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 impl OllamaNativeUpstream for ReqwestOllamaNativeUpstream {
     fn bind_response_budget(&mut self, budget: GatewayUpstreamResponseBudget) -> Result<()> {
         self.response_budget = Some(budget);
@@ -1427,7 +1431,7 @@ impl OllamaNativeUpstream for ReqwestOllamaNativeUpstream {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 impl ReqwestOllamaNativeUpstream {
     fn response_budget(&self) -> Result<&GatewayUpstreamResponseBudget> {
         self.response_budget.as_ref().ok_or_else(|| {
@@ -1453,7 +1457,7 @@ impl ReqwestOllamaNativeUpstream {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 fn ollama_response_to_json(
     response: reqwest::blocking::Response,
     budget: &GatewayUpstreamResponseBudget,
@@ -1463,12 +1467,12 @@ fn ollama_response_to_json(
     Ok(OllamaUpstreamResponse::Json { status_code, body })
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 struct ReqwestLineNdjsonStream {
     reader: BoundedStreamReader<reqwest::blocking::Response>,
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 impl ReqwestLineNdjsonStream {
     fn new(response: reqwest::blocking::Response, budget: GatewayUpstreamResponseBudget) -> Self {
         Self {
@@ -1477,7 +1481,7 @@ impl ReqwestLineNdjsonStream {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 impl OllamaNdjsonStream for ReqwestLineNdjsonStream {
     fn next_chunk(&mut self) -> Result<Option<String>> {
         self.reader.next_ndjson_line()

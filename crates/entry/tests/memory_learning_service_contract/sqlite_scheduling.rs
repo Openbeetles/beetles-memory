@@ -272,6 +272,7 @@ fn empty_and_enqueue(root: &Path) {
                     governed_target: Some(target),
                     reason: "fixture project evidence".into(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .unwrap();

@@ -65,6 +65,13 @@ fn evidence_draft_with_source(
         memory_space_id: memory_space_id.to_string(),
         mounted_subject_id: mounted_subject_id.to_string(),
         document_id: document_id.to_string(),
+        scope: Default::default(),
+        collection_id: None,
+        logical_document_id: None,
+        part_index: None,
+        part_count: None,
+        valid_from: None,
+        valid_until: None,
         source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
         source_locator: source_locator.to_string(),
         canonical_evidence_group: canonical_evidence_group.clone(),
@@ -1214,6 +1221,7 @@ fn same_owner_id_does_not_collide_across_long_term_and_evidence_document_planes(
                     evidence_count: Some(1),
                     observed_at: Some(1_799_999_900),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),
@@ -1353,6 +1361,7 @@ fn recall_snapshot_keeps_long_term_and_evidence_typed_owner_bindings_consistent(
                     evidence_count: Some(1),
                     observed_at: Some(1_799_999_900),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),
@@ -1465,6 +1474,7 @@ fn concurrent_mixed_owner_updates_never_produce_a_torn_recall_snapshot() {
                     evidence_count: Some(1),
                     observed_at: Some(1_799_999_800),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),
@@ -1510,6 +1520,7 @@ fn concurrent_mixed_owner_updates_never_produce_a_torn_recall_snapshot() {
                             evidence_count: Some(1),
                             observed_at: Some(1_799_999_810 + index),
                             source_revision: Some(index + 2),
+                            governed_evidence_refs: Vec::new(),
                         }],
                         deletes: Vec::new(),
                         skill_writes: Vec::new(),
@@ -1636,6 +1647,7 @@ fn delete_atomically_removes_evidence_owner_facet_graph_membership_and_writes_li
             mutations: vec![MemoryEvidenceDocumentMutation::Delete {
                 document_id: document_id.to_string(),
                 expected_owner_revision: 1,
+                scope: Default::default(),
             }],
         })
         .expect("delete evidence owner");
@@ -1696,6 +1708,7 @@ fn delete_with_the_wrong_expected_owner_revision_fails_closed() {
             mutations: vec![MemoryEvidenceDocumentMutation::Delete {
                 document_id: "evidence:delete-conflict".to_string(),
                 expected_owner_revision: 2,
+                scope: Default::default(),
             }],
         })
         .expect_err("wrong expected owner revision must fail closed");

@@ -85,6 +85,7 @@ impl MemoryRuntime {
                 context,
             )?;
             self.reject_reported_subject_visibility_transition(&plan.outcome)?;
+            planning_store.stage_governed_evidence_refs(&plan.accepted_drafts)?;
             planning_store.stage_entries(&plan.accepted_entries)?;
             let owner_plan = planning_store.into_plan(
                 &self.config.memory_space_id,
@@ -180,6 +181,137 @@ impl MemoryRuntime {
         })
     }
 
+    pub(super) fn evaluate_long_term_governed_evidence_gate(
+        &self,
+        read_view: &RecallReadView,
+        evidence_refs: &[bm_core::memory::GovernedOwnerRevisionRef],
+        effective_time: u64,
+    ) -> Result<GovernedRequiredPremiseGate> {
+        use bm_core::memory::{PremiseEvaluationDecision, MAX_GOVERNED_PREMISE_DECISION_REF_BYTES};
+        if evidence_refs.is_empty() {
+            return Ok(GovernedRequiredPremiseGate::NotApplicable);
+        }
+        let bounded_ref = |prefix: &str, id: &str| {
+            let max_id = MAX_GOVERNED_PREMISE_DECISION_REF_BYTES
+                .saturating_sub(prefix.len())
+                .saturating_sub(1);
+            let mut end = max_id.min(id.len());
+            while end > 0 && !id.is_char_boundary(end) {
+                end -= 1;
+            }
+            let suffix = id[..end].trim();
+            if suffix.is_empty() {
+                prefix.to_string()
+            } else {
+                format!("{prefix}:{suffix}")
+            }
+        };
+        let scope_ids = self.governed_evidence_facet_scope_ids();
+        let max_entries = crate::store_internal::StoreCapacityBudget::from_runtime_budget(
+            self.runtime_budget().store_budget,
+        )
+        .kv_max_entries;
+        let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
+        let mut bindings_by_key = BTreeMap::new();
+        for subject_id in scope_ids {
+            let manifest_key = governed_evidence_source_claim_manifest_key(
+                &self.config.memory_space_id,
+                &subject_id,
+            )?;
+            let Some(raw_manifest) = read_view.json_value(
+                crate::store_internal::GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+                &manifest_key,
+            ) else {
+                continue;
+            };
+            let Ok(manifest) = bm_core::compact_runtime::json::from_value::<
+                crate::store_internal::GovernedEvidenceSourceClaimManifest,
+            >(raw_manifest.clone()) else {
+                return Ok(GovernedRequiredPremiseGate::Blocked {
+                    decision_ref: "evidence_corrupt:manifest".to_string(),
+                    decision: PremiseEvaluationDecision::Unsatisfied,
+                });
+            };
+            if manifest.mounted_subject_id != subject_id
+                || manifest
+                    .validate_exact(
+                        &self.config.memory_space_id,
+                        &subject_id,
+                        manifest.owner_claim_bindings.clone(),
+                        max_entries,
+                    )
+                    .is_err()
+            {
+                return Ok(GovernedRequiredPremiseGate::Blocked {
+                    decision_ref: "evidence_invalid:manifest".to_string(),
+                    decision: PremiseEvaluationDecision::Unsatisfied,
+                });
+            }
+            for binding in manifest.owner_claim_bindings {
+                bindings_by_key.insert(
+                    binding.owner_physical_key.clone(),
+                    (subject_id.clone(), binding),
+                );
+            }
+        }
+        for ev_ref in evidence_refs {
+            if !ev_ref.is_valid()
+                || ev_ref.owner_ref.owner_plane != GovernedMemoryOwnerPlane::EvidenceDocument
+            {
+                return Ok(GovernedRequiredPremiseGate::Blocked {
+                    decision_ref: bounded_ref("evidence_invalid_ref", &ev_ref.owner_ref.owner_id),
+                    decision: PremiseEvaluationDecision::Unsatisfied,
+                });
+            }
+            let key = scoped_governed_evidence_document_key(
+                &self.config.memory_space_id,
+                &ev_ref.owner_ref.owner_id,
+            )?;
+            let Some((subject_id, binding)) = bindings_by_key.get(&key) else {
+                return Ok(GovernedRequiredPremiseGate::Blocked {
+                    decision_ref: bounded_ref("evidence_missing", &ev_ref.owner_ref.owner_id),
+                    decision: PremiseEvaluationDecision::Unsatisfied,
+                });
+            };
+            if binding.document_id != ev_ref.owner_ref.owner_id {
+                return Ok(GovernedRequiredPremiseGate::Blocked {
+                    decision_ref: bounded_ref("evidence_invalid", &ev_ref.owner_ref.owner_id),
+                    decision: PremiseEvaluationDecision::Unsatisfied,
+                });
+            }
+            if !bm_core::memory::evidence_document_visible_to_subject(
+                binding.scope,
+                binding.privacy,
+                subject_id,
+                mounted_subject_id,
+            ) {
+                return Ok(GovernedRequiredPremiseGate::Blocked {
+                    decision_ref: bounded_ref("evidence_private", &ev_ref.owner_ref.owner_id),
+                    decision: PremiseEvaluationDecision::PrivacyBlocked,
+                });
+            }
+            if binding.owner_revision != ev_ref.owner_revision {
+                return Ok(GovernedRequiredPremiseGate::Blocked {
+                    decision_ref: bounded_ref("evidence_stale_rev", &ev_ref.owner_ref.owner_id),
+                    decision: PremiseEvaluationDecision::Unsatisfied,
+                });
+            }
+            let valid_at = binding.valid_from.is_none_or(|from| effective_time >= from)
+                && binding
+                    .valid_until
+                    .is_none_or(|until| effective_time < until);
+            if !valid_at {
+                return Ok(GovernedRequiredPremiseGate::Blocked {
+                    decision_ref: bounded_ref("evidence_expired", &ev_ref.owner_ref.owner_id),
+                    decision: PremiseEvaluationDecision::Expired,
+                });
+            }
+        }
+        Ok(GovernedRequiredPremiseGate::Satisfied {
+            decision_ref: format!("evidence_verified:{}", evidence_refs.len()),
+        })
+    }
+
     pub(super) fn memory_write_transaction_scope(&self) -> StoreEventScope {
         let conversation_id = self
             .last_conversation_id
@@ -218,8 +350,27 @@ impl MemoryRuntime {
         }
     }
 
-    pub(super) fn governed_subject_facet_index_subject_ids(&self) -> Vec<String> {
-        vec![self.config.scoped_runtime.mounted_subject_id.clone()]
+    pub(super) fn active_system_governor_subject_id(&self) -> Option<&str> {
+        self.config
+            .subject_registry
+            .system_governor()
+            .filter(|subject| subject.lifecycle_state == SubjectLifecycleState::Active)
+            .map(|subject| subject.subject_id.as_str())
+    }
+
+    pub(super) fn governed_evidence_facet_scope_ids(&self) -> Vec<String> {
+        let mounted = self.config.scoped_runtime.mounted_subject_id.trim();
+        let mut scopes = Vec::with_capacity(2);
+        if !mounted.is_empty() {
+            scopes.push(mounted.to_string());
+        }
+        if let Some(governor_id) = self.active_system_governor_subject_id() {
+            let governor_id = governor_id.trim();
+            if !governor_id.is_empty() && !scopes.iter().any(|existing| existing == governor_id) {
+                scopes.push(governor_id.to_string());
+            }
+        }
+        scopes
     }
 
     pub(super) fn governed_long_term_facet_index_subject_ids(&self) -> Vec<String> {
@@ -432,13 +583,18 @@ impl MemoryRuntime {
                         } else {
                             GovernedRecallDisclosure::PrivacyBlocked
                         };
+                        let required_premise = self.evaluate_long_term_governed_evidence_gate(
+                            read_view,
+                            &projection.material.governed_evidence_refs,
+                            query_time,
+                        )?;
                         let dynamic_state_resolution =
                             build_current_dynamic_state_resolution_report(
                                 &lifecycle,
                                 query_time,
                                 GovernedRecallAuthorityGates {
                                     disclosure,
-                                    required_premise: GovernedRequiredPremiseGate::NotApplicable,
+                                    required_premise,
                                     profile_budget_drop: GovernedProfileBudgetDrop::None,
                                 },
                             )?;
@@ -542,6 +698,11 @@ impl MemoryRuntime {
                         } else {
                             GovernedRecallDisclosure::PrivacyBlocked
                         };
+                        let required_premise = self.evaluate_long_term_governed_evidence_gate(
+                            read_view,
+                            &projection.material.governed_evidence_refs,
+                            as_of_time,
+                        )?;
                         let dynamic_state_resolution =
                             build_historical_dynamic_state_resolution_report(
                                 &lifecycle,
@@ -549,7 +710,7 @@ impl MemoryRuntime {
                                 as_of_time,
                                 GovernedRecallAuthorityGates {
                                     disclosure,
-                                    required_premise: GovernedRequiredPremiseGate::NotApplicable,
+                                    required_premise,
                                     profile_budget_drop: GovernedProfileBudgetDrop::None,
                                 },
                             )?;
@@ -625,9 +786,12 @@ impl MemoryRuntime {
     ) -> bool {
         validate_governed_evidence_document(document).is_ok()
             && document.memory_space_id == self.config.memory_space_id
-            && document.privacy.projection_content_allowed()
-            && (document.privacy == MemoryPrivacyClass::PublicRuntime
-                || document.mounted_subject_id == mounted_subject_id.trim())
+            && bm_core::memory::evidence_document_visible_to_subject(
+                document.scope,
+                document.privacy,
+                &document.mounted_subject_id,
+                mounted_subject_id.trim(),
+            )
     }
 
     pub(super) fn evidence_document_visible_to_runtime(
@@ -653,9 +817,10 @@ impl MemoryRuntime {
             && facet.memory_space_id == self.config.memory_space_id
             && facet.privacy == document.privacy
             && facet.owner_revision == document.owner_revision
-            && facet.subject_ids.iter().any(|subject_id| {
-                subject_id == self.config.scoped_runtime.mounted_subject_id.trim()
-            })
+            && facet
+                .subject_ids
+                .iter()
+                .any(|subject_id| subject_id == document.mounted_subject_id.trim())
     }
 
     pub(super) fn memory_facet_owner_version_map(
@@ -875,20 +1040,20 @@ impl MemoryRuntime {
             postings: Vec<MemoryFacetPostingDoc>,
         }
 
-        let lane_specs = [
-            (
-                self.config.memory_space_id.as_str(),
-                GovernedMemoryOwnerPlane::LongTerm,
-                self.governed_long_term_facet_index_subject_ids(),
-            ),
-            (
-                self.config.scoped_runtime.mounted_subject_id.as_str(),
+        let mut lane_specs: Vec<(String, GovernedMemoryOwnerPlane, Vec<String>)> = vec![(
+            self.config.memory_space_id.clone(),
+            GovernedMemoryOwnerPlane::LongTerm,
+            self.governed_long_term_facet_index_subject_ids(),
+        )];
+        for scope_id in self.governed_evidence_facet_scope_ids() {
+            lane_specs.push((
+                scope_id.clone(),
                 GovernedMemoryOwnerPlane::EvidenceDocument,
-                self.governed_subject_facet_index_subject_ids(),
-            ),
-        ];
+                vec![scope_id],
+            ));
+        }
         let mut lanes = Vec::new();
-        let mut owner_refs = BTreeSet::new();
+        let mut owner_refs = BTreeSet::<(String, GovernedMemoryOwnerRef)>::new();
         let mut posting_key_lookup_count = 0_usize;
         let mut manifest_matched_posting_count = 0_usize;
         let mut posting_doc_read_count = 0_usize;
@@ -900,7 +1065,7 @@ impl MemoryRuntime {
 
         for (scope_id, owner_plane, visible_subject_ids) in lane_specs {
             let manifest_key =
-                match memory_facet_manifest_key(&self.config.memory_space_id, scope_id) {
+                match memory_facet_manifest_key(&self.config.memory_space_id, &scope_id) {
                     Ok(key) => key,
                     Err(error) => {
                         return passthrough(
@@ -934,7 +1099,7 @@ impl MemoryRuntime {
             };
             let Some(manifest) = manifest else { continue };
             if let Err(error) =
-                validate_memory_facet_manifest(&self.config.memory_space_id, scope_id, &manifest)
+                validate_memory_facet_manifest(&self.config.memory_space_id, &scope_id, &manifest)
             {
                 return passthrough(
                     unavailable_memory_facet_index_report(
@@ -947,7 +1112,7 @@ impl MemoryRuntime {
             let posting_keys = match query_facets
                 .iter()
                 .map(|facet| {
-                    memory_facet_posting_key(&self.config.memory_space_id, scope_id, facet)
+                    memory_facet_posting_key(&self.config.memory_space_id, &scope_id, facet)
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()
             {
@@ -1017,7 +1182,7 @@ impl MemoryRuntime {
                 match serde_json::from_value::<MemoryFacetPostingDoc>(posting_doc.value) {
                     Ok(posting) => match validate_memory_facet_posting(
                         &self.config.memory_space_id,
-                        scope_id,
+                        &scope_id,
                         &manifest,
                         &posting,
                     ) {
@@ -1029,7 +1194,9 @@ impl MemoryRuntime {
                                     .filter(|membership| {
                                         membership.owner_ref.owner_plane == owner_plane
                                     })
-                                    .map(|membership| membership.owner_ref.clone()),
+                                    .map(|membership| {
+                                        (scope_id.clone(), membership.owner_ref.clone())
+                                    }),
                             );
                             postings.push(posting);
                         }
@@ -1052,7 +1219,7 @@ impl MemoryRuntime {
                 }
             }
             lanes.push(FacetRecallLane {
-                scope_id: scope_id.to_string(),
+                scope_id,
                 owner_plane,
                 visible_subject_ids,
                 manifest,
@@ -1139,10 +1306,10 @@ impl MemoryRuntime {
         let owner_keys = match owner_refs
             .iter()
             .take(doc_limit)
-            .map(|owner_ref| {
+            .map(|(scope_id, owner_ref)| {
                 scoped_memory_facet_owner_storage_key(
                     &self.config.memory_space_id,
-                    self.governed_facet_owner_scope_id(owner_ref),
+                    scope_id,
                     owner_ref,
                 )
                 .map_err(|error| error.to_string())
@@ -1231,10 +1398,10 @@ impl MemoryRuntime {
         let mut expanded_doc_count = 0_usize;
 
         for doc in decoded_docs {
-            let Some(lane) = lanes
-                .iter()
-                .find(|lane| lane.owner_plane == doc.owner_ref.owner_plane)
-            else {
+            let Some(lane) = lanes.iter().find(|lane| {
+                lane.owner_plane == doc.owner_ref.owner_plane
+                    && doc.subject_ids.iter().any(|id| id == &lane.scope_id)
+            }) else {
                 manifest_integrity_verified = false;
                 failures.push("memory_facet_owner_lane_missing".to_string());
                 continue;

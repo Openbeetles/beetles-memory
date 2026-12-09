@@ -49,11 +49,13 @@ pub use governance_model::{
     EntryGovernanceModelProtocol,
 };
 pub use governance_model_client::{
-    ConfiguredGovernanceLlmClient, GovernanceModelConnectionProbe, GovernanceModelConnectionReport,
+    ConfiguredGovernanceLlmClient, GovernanceLlmHttpClientFactory, GovernanceModelConnectionProbe,
+    GovernanceModelConnectionReport, HttpClientGovernanceModelConnectionProbe,
 };
-#[cfg(feature = "governance-model-client-std")]
+#[cfg(feature = "governance-model-client-reqwest")]
 pub use governance_model_client::{
-    ReqwestGovernanceLlmHttpClient, ReqwestGovernanceModelConnectionProbe,
+    ReqwestGovernanceLlmHttpClient, ReqwestGovernanceLlmHttpClientFactory,
+    ReqwestGovernanceModelConnectionProbe,
 };
 pub use http_ingress::{
     read_authorized_http_request, EntryAuthorizedHttpRequest, EntryHttpAuthorization,
@@ -78,5 +80,5 @@ pub use runtime::{
 pub use source::EntryTransportContext;
 
 pub const fn entry_governance_model_client_compiled() -> bool {
-    cfg!(feature = "governance-model-client-std")
+    cfg!(feature = "governance-model-client-reqwest")
 }

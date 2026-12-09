@@ -321,6 +321,10 @@ fn mcp_auth_from_env() -> Result<(bm_entry::EntryAuthConfig, String, String), St
             "long_term_policy_list" => Ok(EntryOperationCapability::LongTermPolicyList),
             "long_term_policy_detail" => Ok(EntryOperationCapability::LongTermPolicyDetail),
             "long_term_policy" => Ok(EntryOperationCapability::LongTermPolicy),
+            "evidence_document_list" => Ok(EntryOperationCapability::EvidenceDocumentList),
+            "evidence_document_replace_logical" => {
+                Ok(EntryOperationCapability::EvidenceDocumentReplaceLogical)
+            }
             "transcript_attr_write" => Ok(EntryOperationCapability::TranscriptAttrWrite),
             "list_conversations" => Ok(EntryOperationCapability::ListConversations),
             "query_transcript_timeline" => Ok(EntryOperationCapability::QueryTranscriptTimeline),

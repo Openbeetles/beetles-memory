@@ -1364,6 +1364,7 @@ fn candidate_write_records_transcript_derived_ref_for_lifecycle_impact() {
                     }),
                     reason: "user_asserted_preference".to_string(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .unwrap();
@@ -1465,6 +1466,7 @@ fn candidate_write_records_only_second_stage_accepted_derived_refs() {
                         reason: "candidate_requires_second_stage_shared_fact_governance"
                             .to_string(),
                     }),
+                    governed_evidence_refs: Vec::new(),
                 },
                 MemoryWriteCandidate {
                     candidate_id: "candidate-positive-preference".to_string(),
@@ -1491,6 +1493,7 @@ fn candidate_write_records_only_second_stage_accepted_derived_refs() {
                         }),
                         reason: "explicit_user_preference".to_string(),
                     }),
+                    governed_evidence_refs: Vec::new(),
                 },
             ],
         })
@@ -1613,6 +1616,7 @@ fn long_term_extraction_records_transcript_derived_ref_for_lifecycle_impact() {
                     evidence_count: None,
                     observed_at: Some(10),
                     source_revision: None,
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),
@@ -1782,6 +1786,7 @@ fn soul_candidate_handoff_records_transcript_derived_ref_for_lifecycle_impact() 
                     }),
                     reason: "requires_soul_governance".to_string(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .unwrap();

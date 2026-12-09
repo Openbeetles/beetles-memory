@@ -457,6 +457,7 @@ pub fn parse_long_term_memory_extraction_response(
                     evidence_count: None,
                     observed_at: None,
                     source_revision: None,
+                    governed_evidence_refs: Vec::new(),
                 })
             }
             _ => continue,

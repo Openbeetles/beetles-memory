@@ -679,6 +679,7 @@ fn source_review_recovery_proof(config: StoreBackendConfig, persistent: bool) {
                     evidence_count: None,
                     observed_at: Some(1_800_000_000),
                     source_revision: None,
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: vec![],
                 skill_writes: vec![],

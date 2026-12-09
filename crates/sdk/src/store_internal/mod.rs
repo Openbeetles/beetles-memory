@@ -177,7 +177,7 @@ pub(crate) use transaction::StoreReadReceipt;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) use transaction::{
     scoped_projection_json_addresses, GraphRepairAuthority, StoreGovernedEvidenceExactReadRequest,
-    StoreTransactionAdmission,
+    StoreGovernedEvidenceExactReadResult, StoreTransactionAdmission,
 };
 #[cfg(all(
     test,

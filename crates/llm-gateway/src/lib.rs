@@ -29,7 +29,7 @@ pub use config::{
 };
 pub use error::{GatewayError, GatewayErrorKey, Result};
 pub use http_front::{GatewayHttpConnectionHandler, GatewayHttpFront, GatewayHttpFrontConfig};
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 pub use ollama::ReqwestOllamaNativeUpstream;
 pub use ollama::{
     handle_ollama_request, OllamaGatewayBody, OllamaGatewayMethod, OllamaGatewayRequest,
@@ -40,7 +40,7 @@ pub use ollama_passthrough::{
     classify_ollama_route, OllamaKnownEndpoint, OllamaPassthroughRequest, OllamaRouteAction,
     OllamaRouteDecision,
 };
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 pub use openai::ReqwestOpenAiCompatibleUpstream;
 pub use openai::{
     handle_openai_request, OpenAiCompatibleUpstream, OpenAiGatewayBody, OpenAiGatewayMethod,

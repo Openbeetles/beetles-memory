@@ -110,6 +110,20 @@ fn binding(owner: &str, claim: &str, revision: u64) -> GovernedEvidenceOwnerClai
         revision,
         revision,
         format!("content:{revision}"),
+        crate::store_internal::schema::namespace_validators::GovernedEvidenceOwnerClaimMetadata {
+            document_id: owner.to_string(),
+            scope: bm_core::memory::EvidenceDocumentScope::SubjectPrivate,
+            collection_id: None,
+            logical_document_id: None,
+            part_index: None,
+            part_count: None,
+            source_kind: bm_core::memory::GovernedEvidenceDocumentSourceKind::StructuredMaterial,
+            source_locator_digest: format!("{revision:064x}"),
+            privacy: bm_core::memory::MemoryPrivacyClass::SharedWithSubject,
+            valid_from: None,
+            valid_until: None,
+            updated_at: revision,
+        },
     )
     .unwrap()
 }

@@ -230,6 +230,7 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
                     evidence_count: Some(1),
                     observed_at: Some(1_800_000_000),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),
@@ -583,6 +584,7 @@ fn restricted_supersede_inherits_policy_and_never_opens_the_successor_to_other_s
                     evidence_count: Some(1),
                     observed_at: Some(1_800_000_000),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),
@@ -631,6 +633,7 @@ fn restricted_supersede_inherits_policy_and_never_opens_the_successor_to_other_s
         evidence_count: Some(1),
         observed_at: Some(1_800_000_001),
         source_revision: Some(2),
+        governed_evidence_refs: Vec::new(),
     };
     let successor_id = replacement.stable_id().expect("successor id");
     let supersede = runtime_a
@@ -751,6 +754,7 @@ fn restricted_subject_is_exact_zero_for_facet_only_hit_and_audit_is_safe() {
                     evidence_count: Some(1),
                     observed_at: Some(1_800_000_000),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),

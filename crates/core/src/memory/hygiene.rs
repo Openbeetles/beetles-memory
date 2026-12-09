@@ -464,6 +464,7 @@ fn collect_factual_compaction_candidates(
             ),
             observed_at: Some(entry.observed_at),
             source_revision: entry.source_revision,
+            governed_evidence_refs: Vec::new(),
         };
         if draft.evidence_count != Some(entry.evidence_count) {
             should_compact = true;

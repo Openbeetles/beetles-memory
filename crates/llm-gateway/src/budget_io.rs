@@ -1,13 +1,35 @@
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 use std::io::Read;
 use std::io::{self, Write};
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 use std::io::{BufRead, BufReader};
 
 use bm_sdk::{LlmGatewayBudget, RuntimeBudgetReport};
 use serde_json::Value;
 
 use crate::{GatewayError, Result};
+
+#[cfg(feature = "client-reqwest-no-tls-provider")]
+pub(crate) fn ensure_rustls_crypto_provider() -> Result<()> {
+    #[cfg(all(feature = "tls-ring", not(feature = "tls-aws-lc")))]
+    {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        return Ok(());
+    }
+    #[cfg(feature = "tls-aws-lc")]
+    {
+        return Ok(());
+    }
+    #[cfg(not(any(feature = "tls-ring", feature = "tls-aws-lc")))]
+    {
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            return Err(GatewayError::upstream_unavailable(
+                "no rustls crypto provider is installed; enable `tls-ring` or `tls-aws-lc`, or install a process default rustls::crypto::CryptoProvider",
+            ));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GatewayUpstreamResponseBudget {
@@ -107,7 +129,7 @@ pub(crate) fn validate_json(value: &Value, budget: &GatewayUpstreamResponseBudge
         .map_err(|_| response_budget_error("buffered JSON"))
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 pub(crate) fn bounded_json_request(
     builder: reqwest::blocking::RequestBuilder,
     value: &Value,
@@ -121,7 +143,7 @@ pub(crate) fn bounded_json_request(
         .body(body))
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 pub(crate) fn read_bounded_json(
     mut response: reqwest::blocking::Response,
     budget: &GatewayUpstreamResponseBudget,
@@ -130,7 +152,7 @@ pub(crate) fn read_bounded_json(
     read_bounded_json_body(&mut response, declared_length, budget)
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 fn read_bounded_json_body(
     reader: &mut impl Read,
     declared_length: Option<u64>,
@@ -192,7 +214,7 @@ impl Write for BoundedWriteCounter {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 pub(crate) struct BoundedStreamReader<R> {
     reader: BufReader<R>,
     budget: GatewayUpstreamResponseBudget,
@@ -200,7 +222,7 @@ pub(crate) struct BoundedStreamReader<R> {
     events: usize,
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 impl<R: Read> BoundedStreamReader<R> {
     pub(crate) fn new(reader: R, budget: GatewayUpstreamResponseBudget) -> Self {
         Self {
@@ -300,7 +322,7 @@ impl<R: Read> BoundedStreamReader<R> {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 fn decode_stream_item(bytes: Vec<u8>) -> Result<Option<String>> {
     String::from_utf8(bytes)
         .map(Some)
@@ -311,7 +333,7 @@ pub(crate) fn response_budget_error(kind: &str) -> GatewayError {
     GatewayError::upstream_unavailable(format!("{kind} exceeds pinned LLM gateway response budget"))
 }
 
-#[cfg(all(test, feature = "client-reqwest"))]
+#[cfg(all(test, feature = "client-reqwest-no-tls-provider"))]
 mod tests {
     use std::io::Cursor;
 

@@ -133,6 +133,7 @@ pub fn plan_visual_long_term_draft(
         evidence_count: Some(1),
         observed_at: Some(observed_at),
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     };
     let draft = draft.normalized().ok_or_else(|| {
         Error::invalid_input(

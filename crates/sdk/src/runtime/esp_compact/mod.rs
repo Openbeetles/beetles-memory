@@ -526,6 +526,10 @@ impl MemoryRuntimeBuilder {
         self
     }
 
+    pub fn space_knowledge_write_allowed(self, _allowed: bool) -> Self {
+        self
+    }
+
     pub fn audit_sink(mut self, audit_sink: Arc<dyn MemoryAuditSink>) -> Self {
         self.audit_sink = Some(audit_sink);
         self

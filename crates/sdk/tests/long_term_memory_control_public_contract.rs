@@ -92,6 +92,7 @@ fn public_detail_returns_memory_space_scoped_human_tombstone_by_record_id() {
                     evidence_count: Some(1),
                     observed_at: Some(1_800_000_000),
                     source_revision: Some(1),
+                    governed_evidence_refs: Vec::new(),
                 }],
                 deletes: Vec::new(),
                 skill_writes: Vec::new(),
@@ -139,6 +140,7 @@ fn public_detail_returns_memory_space_scoped_human_tombstone_by_record_id() {
                     evidence_count: Some(record.evidence_count),
                     observed_at: Some(record.observed_at.saturating_add(1)),
                     source_revision: record.source_revision.map(|value| value.saturating_add(1)),
+                    governed_evidence_refs: Vec::new(),
                 },
             },
             reason: "active HumanUser confirms a corrected model-inferred fact".to_string(),
@@ -231,6 +233,7 @@ fn public_detail_returns_memory_space_scoped_human_tombstone_by_record_id() {
                         source_revision: current
                             .source_revision
                             .map(|value| value.saturating_add(1)),
+                        governed_evidence_refs: Vec::new(),
                     },
                 },
                 reason: format!("{actor_label} performs a neutral correction"),

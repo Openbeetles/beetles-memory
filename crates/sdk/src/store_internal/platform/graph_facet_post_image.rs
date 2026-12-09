@@ -4,7 +4,7 @@ use super::*;
 use bm_core::compact_runtime::{CompactBTreeExt, CompactSortExt};
 use bm_core::memory::{
     validate_memory_facet_post_image_with_owners, validate_memory_graph_snapshot_with_owners,
-    MemoryFacetOwnerObservations, MemoryGraphOwnerObservations,
+    MemoryFacetOwnerObservations, MemoryGraphOwnerObservations, MemoryGraphUntouchedEvidenceOwner,
 };
 
 pub(super) fn is_graph_namespace(namespace: &str) -> bool {
@@ -582,6 +582,22 @@ fn validate_graph_scope_post_image(
     let mut observed = MemoryGraphOwnerObservations::default();
     let (mut long_term_owners, mut evidence_document_owners) = (Vec::new(), Vec::new());
     let mut source_availability_by_owner = BTreeMap::new();
+    let before_evidence_manifest = if source.is_none() {
+        let key = governed_evidence_source_claim_manifest_key(memory_space_id, subject_id)?;
+        governed_image::<GovernedEvidenceSourceClaimManifest>(
+            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+            &key,
+            before,
+            after,
+        )?
+    } else {
+        GovernedDocumentImage {
+            physical_key: String::new(),
+            before: None,
+            after: None,
+        }
+    };
+    let mut untouched_evidence_owners = Vec::new();
     for owner_ref in owner_refs {
         let physical = source
             .map(|reader| reader.owner_state(memory_space_id, &owner_ref))
@@ -637,6 +653,37 @@ fn validate_graph_scope_post_image(
                 )?;
                 if source.is_some() {
                     observed.observe_evidence(&image, memory_space_id, subject_id, true);
+                } else if image.before.is_some() || image.after.is_some() {
+                    evidence_document_owners.push(image);
+                } else if let (Some(before_manifest), Some(after_manifest)) = (
+                    before_evidence_manifest.before.as_ref(),
+                    before_evidence_manifest.after.as_ref(),
+                ) {
+                    if before_manifest.memory_space_id == memory_space_id
+                        && before_manifest.mounted_subject_id == subject_id
+                        && after_manifest.memory_space_id == memory_space_id
+                        && after_manifest.mounted_subject_id == subject_id
+                    {
+                        if let (Some(before_binding), Some(after_binding)) = (
+                            before_manifest.binding_for_owner(&key),
+                            after_manifest.binding_for_owner(&key),
+                        ) {
+                            if before_binding == after_binding
+                                && before_binding.document_id == owner_ref.owner_id
+                                && before_binding.validate().is_ok()
+                            {
+                                untouched_evidence_owners.push(MemoryGraphUntouchedEvidenceOwner {
+                                    owner_ref: owner_ref.clone(),
+                                    owner_revision: before_binding.owner_revision,
+                                    projection_visible: before_binding
+                                        .privacy
+                                        .projection_content_allowed(),
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                    evidence_document_owners.push(image);
                 } else {
                     evidence_document_owners.push(image);
                 }
@@ -727,6 +774,7 @@ fn validate_graph_scope_post_image(
         validate_transition_successors: true,
         long_term_owners,
         evidence_document_owners,
+        untouched_evidence_owners,
         manifest,
         revision,
         node_memberships,
@@ -1141,22 +1189,10 @@ pub(super) fn append_thick_transaction_dependency_reads(
 ) -> Result<bool> {
     match namespace {
         GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE => {
-            let manifest = decode_transaction_dependency::<GovernedEvidenceSourceClaimManifest>(
+            let _manifest = decode_transaction_dependency::<GovernedEvidenceSourceClaimManifest>(
                 value,
                 "evidence source claim manifest",
             )?;
-            reads.extend(
-                manifest
-                    .owner_keys
-                    .into_iter()
-                    .map(|key| (GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(), key)),
-            );
-            reads.extend(
-                manifest
-                    .claim_keys
-                    .into_iter()
-                    .map(|key| (GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(), key)),
-            );
             Ok(true)
         }
         GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
@@ -1202,12 +1238,22 @@ pub(super) fn append_thick_transaction_dependency_reads(
                             )
                         })?,
                     ));
-                    reads.extend(governed_owner_storage_addresses(
-                        &batch.scope.memory_space_id,
-                        &batch.scope.subject_id,
-                        &owner.owner_ref,
-                        owner.owner_revision,
-                    )?);
+                    if owner.owner_ref.owner_plane == GovernedMemoryOwnerPlane::EvidenceDocument {
+                        reads.insert((
+                            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+                            governed_evidence_source_claim_manifest_key(
+                                &batch.scope.memory_space_id,
+                                &batch.scope.subject_id,
+                            )?,
+                        ));
+                    } else {
+                        reads.extend(governed_owner_storage_addresses(
+                            &batch.scope.memory_space_id,
+                            &batch.scope.subject_id,
+                            &owner.owner_ref,
+                            owner.owner_revision,
+                        )?);
+                    }
                 }
                 reads.extend(manifest.posting_revisions.into_iter().map(|posting| {
                     (
@@ -1221,12 +1267,22 @@ pub(super) fn append_thick_transaction_dependency_reads(
         MEMORY_FACET_INDEX_NAMESPACE => {
             let facet =
                 decode_transaction_dependency::<MemoryFacetIndexDoc>(value, "memory facet owner")?;
-            reads.extend(governed_owner_storage_addresses(
-                &batch.scope.memory_space_id,
-                &batch.scope.subject_id,
-                &facet.owner_ref,
-                facet.owner_revision,
-            )?);
+            if facet.owner_ref.owner_plane == GovernedMemoryOwnerPlane::EvidenceDocument {
+                reads.insert((
+                    GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+                    governed_evidence_source_claim_manifest_key(
+                        &batch.scope.memory_space_id,
+                        &batch.scope.subject_id,
+                    )?,
+                ));
+            } else {
+                reads.extend(governed_owner_storage_addresses(
+                    &batch.scope.memory_space_id,
+                    &batch.scope.subject_id,
+                    &facet.owner_ref,
+                    facet.owner_revision,
+                )?);
+            }
             Ok(true)
         }
         _ => append_thick_graph_dependency_reads(namespace, value, reads),
@@ -1293,12 +1349,22 @@ fn append_thick_graph_dependency_reads(
                     .into_iter()
                     .map(|key| (MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE.to_string(), key)),
             );
-            reads.extend(governed_owner_storage_addresses(
-                &membership.memory_space_id,
-                &membership.mounted_subject_id,
-                &membership.owner_ref,
-                membership.owner_revision,
-            )?);
+            if membership.owner_ref.owner_plane == GovernedMemoryOwnerPlane::EvidenceDocument {
+                reads.insert((
+                    GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+                    governed_evidence_source_claim_manifest_key(
+                        &membership.memory_space_id,
+                        &membership.mounted_subject_id,
+                    )?,
+                ));
+            } else {
+                reads.extend(governed_owner_storage_addresses(
+                    &membership.memory_space_id,
+                    &membership.mounted_subject_id,
+                    &membership.owner_ref,
+                    membership.owner_revision,
+                )?);
+            }
             Ok(true)
         }
         MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE => {

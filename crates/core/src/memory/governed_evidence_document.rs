@@ -19,13 +19,43 @@ pub const MAX_GOVERNED_EVIDENCE_DOCUMENT_BYTES: usize = 256 * 1024;
 pub const MAX_GOVERNED_EVIDENCE_DOCUMENT_BODY_BYTES: usize = 256 * 1024;
 pub const MAX_GOVERNED_EVIDENCE_DOCUMENT_CHUNK_BYTES: usize = 32 * 1024;
 pub const MAX_GOVERNED_EVIDENCE_DOCUMENT_CHUNKS: usize = 64;
-pub const GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION: u32 = 3;
+pub const GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION: u32 = 4;
 
 const EVIDENCE_DOCUMENT_KEY_DOMAIN: &str = "governed_evidence_document_key_v1";
 const EVIDENCE_DOCUMENT_CONTENT_DOMAIN: &str = "governed_evidence_document_content_v2";
 const EVIDENCE_SOURCE_REF_KEY_DOMAIN: &str = "governed_evidence_source_ref_key_v2";
 const EVIDENCE_SOURCE_LOCATOR_DIGEST_DOMAIN: &str = "governed_evidence_source_locator_digest_v1";
-pub const GOVERNED_EVIDENCE_SOURCE_REF_SCHEMA_VERSION: u32 = 3;
+pub const GOVERNED_EVIDENCE_SOURCE_REF_SCHEMA_VERSION: u32 = 4;
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceDocumentScope {
+    #[default]
+    SubjectPrivate,
+    SpaceShared,
+}
+
+impl EvidenceDocumentScope {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SubjectPrivate => "subject_private",
+            Self::SpaceShared => "space_shared",
+        }
+    }
+}
+
+/// Single source of truth for governed evidence-document subject visibility.
+pub fn evidence_document_visible_to_subject(
+    scope: EvidenceDocumentScope,
+    privacy: MemoryPrivacyClass,
+    document_mounted_subject_id: &str,
+    viewer_subject_id: &str,
+) -> bool {
+    privacy.projection_content_allowed()
+        && (document_mounted_subject_id == viewer_subject_id
+            || (scope == EvidenceDocumentScope::SpaceShared
+                && privacy == MemoryPrivacyClass::PublicRuntime))
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +97,20 @@ pub struct GovernedEvidenceDocumentDraft {
     pub memory_space_id: String,
     pub mounted_subject_id: String,
     pub document_id: String,
+    #[serde(default)]
+    pub scope: EvidenceDocumentScope,
+    #[serde(default)]
+    pub collection_id: Option<String>,
+    #[serde(default)]
+    pub logical_document_id: Option<String>,
+    #[serde(default)]
+    pub part_index: Option<u16>,
+    #[serde(default)]
+    pub part_count: Option<u16>,
+    #[serde(default)]
+    pub valid_from: Option<u64>,
+    #[serde(default)]
+    pub valid_until: Option<u64>,
     pub source_kind: GovernedEvidenceDocumentSourceKind,
     pub source_locator: String,
     pub canonical_evidence_group: String,
@@ -84,6 +128,8 @@ impl GovernedEvidenceDocumentDraft {
     pub const MAX_MEMORY_SPACE_ID_BYTES: usize = 256;
     pub const MAX_MOUNTED_SUBJECT_ID_BYTES: usize = 256;
     pub const MAX_DOCUMENT_ID_BYTES: usize = 1024;
+    pub const MAX_COLLECTION_ID_BYTES: usize = 256;
+    pub const MAX_LOGICAL_DOCUMENT_ID_BYTES: usize = 512;
     pub const MAX_SOURCE_LOCATOR_BYTES: usize = 8 * 1024;
     pub const MAX_CANONICAL_EVIDENCE_GROUP_BYTES: usize = 1024;
     pub const MAX_EVIDENCE_FAMILY_GROUP_BYTES: usize = 1024;
@@ -105,6 +151,16 @@ impl GovernedEvidenceDocumentDraft {
             .iter()
             .try_fold(accumulated, |total, field| total.checked_add(field.len()))?;
         let total = self
+            .collection_id
+            .as_deref()
+            .map_or(Some(total), |collection| {
+                total.checked_add(collection.len())
+            })?;
+        let total = self
+            .logical_document_id
+            .as_deref()
+            .map_or(Some(total), |logical| total.checked_add(logical.len()))?;
+        let total = self
             .evidence_family_group
             .as_deref()
             .map_or(Some(total), |family| total.checked_add(family.len()))?;
@@ -123,6 +179,13 @@ pub struct GovernedEvidenceDocument {
     pub memory_space_id: String,
     pub mounted_subject_id: String,
     pub document_id: String,
+    pub scope: EvidenceDocumentScope,
+    pub collection_id: Option<String>,
+    pub logical_document_id: Option<String>,
+    pub part_index: Option<u16>,
+    pub part_count: Option<u16>,
+    pub valid_from: Option<u64>,
+    pub valid_until: Option<u64>,
     pub source_kind: GovernedEvidenceDocumentSourceKind,
     pub source_locator: String,
     pub canonical_evidence_group: String,
@@ -160,6 +223,20 @@ pub struct GovernedEvidenceSourceRef {
 impl GovernedEvidenceDocument {
     pub const fn shared_fact_surface_allowed(&self) -> bool {
         false
+    }
+
+    pub const fn is_valid_at(&self, epoch_secs: u64) -> bool {
+        if let Some(valid_from) = self.valid_from {
+            if epoch_secs < valid_from {
+                return false;
+            }
+        }
+        if let Some(valid_until) = self.valid_until {
+            if epoch_secs >= valid_until {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn owner_material(&self) -> Result<GovernedMemoryOwnerMaterial<'_>> {
@@ -286,6 +363,13 @@ pub enum GovernedEvidenceDocumentRejection {
     OwnerDocumentMissing,
     OwnerRevisionConflict,
     SourceRefMismatch,
+    SpaceSharedRequiresPublicPrivacy,
+    InvalidCollectionId,
+    CollectionIdTooLarge,
+    InvalidLogicalDocumentId,
+    LogicalDocumentIdTooLarge,
+    InvalidPartRange,
+    InvalidValidityWindow,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -606,6 +690,47 @@ fn validate_content(
     {
         return Err(GovernedEvidenceDocumentRejection::NonCanonicalIdentity);
     }
+    if draft.scope == EvidenceDocumentScope::SpaceShared
+        && draft.privacy != MemoryPrivacyClass::PublicRuntime
+    {
+        return Err(GovernedEvidenceDocumentRejection::SpaceSharedRequiresPublicPrivacy);
+    }
+    if let Some(collection_id) = &draft.collection_id {
+        if collection_id.trim().is_empty() || collection_id != collection_id.trim() {
+            return Err(GovernedEvidenceDocumentRejection::InvalidCollectionId);
+        }
+        if collection_id.len() > GovernedEvidenceDocumentDraft::MAX_COLLECTION_ID_BYTES {
+            return Err(GovernedEvidenceDocumentRejection::CollectionIdTooLarge);
+        }
+    }
+    if let Some(logical_document_id) = &draft.logical_document_id {
+        if logical_document_id.trim().is_empty()
+            || logical_document_id != logical_document_id.trim()
+        {
+            return Err(GovernedEvidenceDocumentRejection::InvalidLogicalDocumentId);
+        }
+        if logical_document_id.len() > GovernedEvidenceDocumentDraft::MAX_LOGICAL_DOCUMENT_ID_BYTES
+        {
+            return Err(GovernedEvidenceDocumentRejection::LogicalDocumentIdTooLarge);
+        }
+    }
+    match (draft.part_index, draft.part_count) {
+        (None, None) => {}
+        (Some(part_index), Some(part_count))
+            if draft.logical_document_id.is_some()
+                && part_index >= 1
+                && part_index <= part_count => {}
+        _ => return Err(GovernedEvidenceDocumentRejection::InvalidPartRange),
+    }
+    match (draft.valid_from, draft.valid_until) {
+        (Some(0), _) | (_, Some(0)) => {
+            return Err(GovernedEvidenceDocumentRejection::InvalidValidityWindow);
+        }
+        (Some(valid_from), Some(valid_until)) if valid_from >= valid_until => {
+            return Err(GovernedEvidenceDocumentRejection::InvalidValidityWindow);
+        }
+        _ => {}
+    }
     if draft.source_locator.trim().is_empty() {
         return Err(GovernedEvidenceDocumentRejection::EmptySourceLocator);
     }
@@ -717,6 +842,13 @@ fn same_source_payload(
     existing.memory_space_id == draft.memory_space_id
         && existing.mounted_subject_id == draft.mounted_subject_id
         && existing.document_id == draft.document_id
+        && existing.scope == draft.scope
+        && existing.collection_id == draft.collection_id
+        && existing.logical_document_id == draft.logical_document_id
+        && existing.part_index == draft.part_index
+        && existing.part_count == draft.part_count
+        && existing.valid_from == draft.valid_from
+        && existing.valid_until == draft.valid_until
         && existing.source_kind == draft.source_kind
         && existing.source_locator == draft.source_locator
         && existing.canonical_evidence_group == draft.canonical_evidence_group
@@ -743,6 +875,13 @@ fn document_from_draft(
         memory_space_id: draft.memory_space_id.clone(),
         mounted_subject_id: draft.mounted_subject_id.clone(),
         document_id: draft.document_id.clone(),
+        scope: draft.scope,
+        collection_id: draft.collection_id.clone(),
+        logical_document_id: draft.logical_document_id.clone(),
+        part_index: draft.part_index,
+        part_count: draft.part_count,
+        valid_from: draft.valid_from,
+        valid_until: draft.valid_until,
         source_kind: draft.source_kind,
         source_locator: draft.source_locator.clone(),
         canonical_evidence_group: draft.canonical_evidence_group.clone(),
@@ -765,6 +904,13 @@ fn draft_from_document(document: &GovernedEvidenceDocument) -> GovernedEvidenceD
         memory_space_id: document.memory_space_id.clone(),
         mounted_subject_id: document.mounted_subject_id.clone(),
         document_id: document.document_id.clone(),
+        scope: document.scope,
+        collection_id: document.collection_id.clone(),
+        logical_document_id: document.logical_document_id.clone(),
+        part_index: document.part_index,
+        part_count: document.part_count,
+        valid_from: document.valid_from,
+        valid_until: document.valid_until,
         source_kind: document.source_kind,
         source_locator: document.source_locator.clone(),
         canonical_evidence_group: document.canonical_evidence_group.clone(),

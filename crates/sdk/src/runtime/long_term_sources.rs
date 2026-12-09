@@ -40,6 +40,140 @@ impl LongTermSourceContext<'_> {
         )
     }
 
+    #[cfg(feature = "target-esp")]
+    pub(super) fn admit_governed_evidence_refs(
+        &self,
+        refs: &[bm_core::memory::GovernedOwnerRevisionRef],
+        _subject_visibility: &bm_core::memory::MemorySubjectVisibilityPolicy,
+        _preconditions: &mut Vec<StoreJsonPrecondition>,
+    ) -> Result<Vec<bm_core::memory::GovernedOwnerRevisionRef>> {
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        Err(Error::config_code(
+            "long_term_governed_evidence",
+            "unsupported_plane_on_esp",
+        ))
+    }
+
+    #[cfg(not(feature = "target-esp"))]
+    pub(super) fn admit_governed_evidence_refs(
+        &self,
+        refs: &[bm_core::memory::GovernedOwnerRevisionRef],
+        subject_visibility: &bm_core::memory::MemorySubjectVisibilityPolicy,
+        preconditions: &mut Vec<StoreJsonPrecondition>,
+    ) -> Result<Vec<bm_core::memory::GovernedOwnerRevisionRef>> {
+        use bm_core::memory::{
+            evidence_document_visible_to_subject, scoped_governed_evidence_document_key,
+            validate_governed_evidence_document, EvidenceDocumentScope, GovernedEvidenceDocument,
+            GovernedMemoryOwnerPlane, MemorySubjectVisibilityPolicy,
+            MAX_LONG_TERM_GOVERNED_EVIDENCE_REFS,
+        };
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        if refs.len() > MAX_LONG_TERM_GOVERNED_EVIDENCE_REFS {
+            return Err(Error::config(
+                "long_term_governed_evidence",
+                "long_term_governed_evidence_budget_exceeded",
+            ));
+        }
+        let platform = self.platform.ok_or_else(|| {
+            Error::config(
+                "long_term_governed_evidence",
+                "evidence document Store owner is required",
+            )
+        })?;
+        let mut normalized = refs.to_vec();
+        normalized.compact_sort();
+        normalized.dedup();
+        for ev_ref in &normalized {
+            if !ev_ref.is_valid()
+                || ev_ref.owner_ref.owner_plane != GovernedMemoryOwnerPlane::EvidenceDocument
+            {
+                return Err(Error::config(
+                    "long_term_governed_evidence",
+                    "long_term_governed_evidence_ref_invalid",
+                ));
+            }
+            let key = scoped_governed_evidence_document_key(
+                self.memory_space_id,
+                &ev_ref.owner_ref.owner_id,
+            )?;
+            let doc_entry = platform
+                .read_json_docs_by_keys(
+                    crate::store_internal::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+                    std::slice::from_ref(&key),
+                )?
+                .into_iter()
+                .next()
+                .ok_or_else(|| {
+                    Error::config(
+                        "long_term_governed_evidence",
+                        "long_term_governed_evidence_missing",
+                    )
+                })?;
+            let raw = doc_entry.value;
+            let doc: GovernedEvidenceDocument =
+                bm_core::compact_runtime::json::from_value(raw.clone()).map_err(|_| {
+                    Error::config(
+                        "long_term_governed_evidence",
+                        "long_term_governed_evidence_invalid",
+                    )
+                })?;
+            if validate_governed_evidence_document(&doc).is_err() || doc.physical_key != key {
+                return Err(Error::config(
+                    "long_term_governed_evidence",
+                    "long_term_governed_evidence_invalid",
+                ));
+            }
+            if doc.memory_space_id != self.memory_space_id {
+                return Err(Error::config(
+                    "long_term_governed_evidence",
+                    "long_term_governed_evidence_scope_mismatch",
+                ));
+            }
+            if !evidence_document_visible_to_subject(
+                doc.scope,
+                doc.privacy,
+                &doc.mounted_subject_id,
+                self.mounted_subject_id,
+            ) {
+                return Err(Error::config(
+                    "long_term_governed_evidence",
+                    "long_term_governed_evidence_not_visible",
+                ));
+            }
+            if doc.scope == EvidenceDocumentScope::SubjectPrivate
+                && !matches!(
+                    subject_visibility,
+                    MemorySubjectVisibilityPolicy::OnlySubjects(ids)
+                        if ids.len() == 1 && ids[0] == doc.mounted_subject_id
+                )
+            {
+                return Err(Error::config(
+                    "long_term_governed_evidence",
+                    "long_term_governed_evidence_scope_visibility_mismatch",
+                ));
+            }
+            if doc.owner_revision != ev_ref.owner_revision {
+                return Err(Error::config(
+                    "long_term_governed_evidence",
+                    "long_term_governed_evidence_revision_mismatch",
+                ));
+            }
+            merge_json_preconditions(
+                preconditions,
+                vec![json_precondition(
+                    crate::store_internal::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+                    &key,
+                    Some(raw),
+                )],
+            )?;
+        }
+        Ok(normalized)
+    }
+
     #[cfg(not(feature = "target-esp"))]
     pub(super) fn admit_visual_draft(
         &self,

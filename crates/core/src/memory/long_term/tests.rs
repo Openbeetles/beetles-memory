@@ -76,6 +76,7 @@ fn test_draft(
         evidence_count: None,
         observed_at: None,
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     }
 }
 
@@ -756,6 +757,7 @@ fn canonicalize_allows_human_confirmation_of_model_inferred_provenance() {
             evidence_count: Some(1),
             observed_at: Some(20),
             source_revision: Some(1),
+            governed_evidence_refs: Vec::new(),
         },
         "entry-confirmed-inference".to_string(),
         20,

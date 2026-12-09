@@ -1523,4 +1523,6 @@ pub(super) struct PlanningLongTermMemoryStore<'a> {
     pub(super) changes: Mutex<BTreeMap<String, PlanningLongTermVersionIntent>>,
     pub(super) read_set: Mutex<BTreeMap<String, Option<Box<LongTermMemoryEntry>>>>,
     pub(super) complete_snapshot_read: Mutex<bool>,
+    pub(super) governed_evidence_refs:
+        Mutex<BTreeMap<String, Vec<bm_core::memory::GovernedOwnerRevisionRef>>>,
 }

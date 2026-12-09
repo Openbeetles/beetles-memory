@@ -169,6 +169,7 @@ fn seed_archive_payload(runtime: &MemoryRuntime, label: &str, factual_root: bool
                     governed_target: Some(target),
                     reason: "canonical archive fixture".into(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         }
     } else {
@@ -184,6 +185,13 @@ fn seed_archive_payload(runtime: &MemoryRuntime, label: &str, factual_root: bool
                     memory_space_id: runtime.memory_space_id().into(),
                     mounted_subject_id: runtime.subject_id().into(),
                     document_id: label.into(),
+                    scope: Default::default(),
+                    collection_id: None,
+                    logical_document_id: None,
+                    part_index: None,
+                    part_count: None,
+                    valid_from: None,
+                    valid_until: None,
                     source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
                     source_locator: label.into(),
                     canonical_evidence_group: group.clone(),

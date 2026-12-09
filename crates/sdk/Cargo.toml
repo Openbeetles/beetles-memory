@@ -20,6 +20,7 @@ required-features = ["target-esp"]
 
 [features]
 default = []
+local-knowledge-sync = []
 nonproduction-replay-harness = ["bm-core/nonproduction-replay-harness", "desktop-system-time"]
 desktop-system-time = ["dep:iana-time-zone", "dep:jiff"]
 sqlite-index = ["bm-core/sqlite-index"]

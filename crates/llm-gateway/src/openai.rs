@@ -9,8 +9,10 @@ use bm_sdk::{
 use serde_json::{Map, Value};
 
 use crate::agent_tools::request_scoped_agent_tool_registry;
-#[cfg(feature = "client-reqwest")]
-use crate::budget_io::{bounded_json_request, read_bounded_json, BoundedStreamReader};
+#[cfg(feature = "client-reqwest-no-tls-provider")]
+use crate::budget_io::{
+    bounded_json_request, ensure_rustls_crypto_provider, read_bounded_json, BoundedStreamReader,
+};
 use crate::budget_io::{validate_json, StreamBudgetTracker, StreamProtocol};
 use crate::projection::render_model_facing_projection;
 use crate::provider::select_provider_for_kind;
@@ -1122,21 +1124,23 @@ fn extract_content_text(content: Option<&Value>, parts: &mut Vec<String>) {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 pub struct ReqwestOpenAiCompatibleUpstream {
     client: reqwest::blocking::Client,
     response_budget: Option<GatewayUpstreamResponseBudget>,
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 impl ReqwestOpenAiCompatibleUpstream {
     pub fn new() -> Result<Self> {
         Self::new_with_timeout(std::time::Duration::from_secs(600))
     }
 
     pub fn new_with_timeout(timeout: std::time::Duration) -> Result<Self> {
+        ensure_rustls_crypto_provider()?;
         let client = reqwest::blocking::Client::builder()
             .timeout(timeout)
+            .tls_backend_rustls()
             .build()
             .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
         Ok(Self {
@@ -1146,7 +1150,7 @@ impl ReqwestOpenAiCompatibleUpstream {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 impl OpenAiCompatibleUpstream for ReqwestOpenAiCompatibleUpstream {
     fn bind_response_budget(&mut self, budget: GatewayUpstreamResponseBudget) -> Result<()> {
         self.response_budget = Some(budget);
@@ -1229,7 +1233,7 @@ impl OpenAiCompatibleUpstream for ReqwestOpenAiCompatibleUpstream {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 impl ReqwestOpenAiCompatibleUpstream {
     fn response_budget(&self) -> Result<&GatewayUpstreamResponseBudget> {
         self.response_budget.as_ref().ok_or_else(|| {
@@ -1255,7 +1259,7 @@ impl ReqwestOpenAiCompatibleUpstream {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 fn response_to_json(
     response: reqwest::blocking::Response,
     budget: &GatewayUpstreamResponseBudget,
@@ -1265,12 +1269,12 @@ fn response_to_json(
     Ok(OpenAiUpstreamResponse::Json { status_code, body })
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 struct ReqwestLineSseStream {
     reader: BoundedStreamReader<reqwest::blocking::Response>,
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 impl ReqwestLineSseStream {
     fn new(response: reqwest::blocking::Response, budget: GatewayUpstreamResponseBudget) -> Self {
         Self {
@@ -1279,7 +1283,7 @@ impl ReqwestLineSseStream {
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(feature = "client-reqwest-no-tls-provider")]
 impl OpenAiSseStream for ReqwestLineSseStream {
     fn next_chunk(&mut self) -> Result<Option<String>> {
         self.reader.next_sse_event()
@@ -1307,5 +1311,38 @@ mod tests {
         assert_eq!(transcript.messages[0].role, "user");
         assert_eq!(transcript.messages[0].speaker_id, "reviewer-agent");
         assert_eq!(transcript.messages[0].speaker_kind, "human");
+    }
+
+    #[cfg(all(
+        feature = "client-reqwest-no-tls-provider",
+        any(feature = "tls-ring", feature = "tls-aws-lc")
+    ))]
+    #[test]
+    fn reqwest_upstreams_initialize_with_selected_provider() {
+        assert!(ReqwestOpenAiCompatibleUpstream::new().is_ok());
+        assert!(crate::ReqwestOllamaNativeUpstream::new().is_ok());
+    }
+
+    #[cfg(all(
+        feature = "client-reqwest-no-tls-provider",
+        not(any(feature = "tls-ring", feature = "tls-aws-lc"))
+    ))]
+    #[test]
+    fn reqwest_upstreams_fail_cleanly_without_rustls_provider() {
+        let openai_err = match ReqwestOpenAiCompatibleUpstream::new() {
+            Ok(_) => panic!("expected missing rustls provider error"),
+            Err(error) => error,
+        };
+        assert!(openai_err
+            .to_string()
+            .contains("no rustls crypto provider is installed"));
+
+        let ollama_err = match crate::ReqwestOllamaNativeUpstream::new() {
+            Ok(_) => panic!("expected missing rustls provider error"),
+            Err(error) => error,
+        };
+        assert!(ollama_err
+            .to_string()
+            .contains("no rustls crypto provider is installed"));
     }
 }

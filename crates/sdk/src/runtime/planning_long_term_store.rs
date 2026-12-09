@@ -18,6 +18,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
             changes: Mutex::new(BTreeMap::new()),
             read_set: Mutex::new(BTreeMap::new()),
             complete_snapshot_read: Mutex::new(false),
+            governed_evidence_refs: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -127,6 +128,40 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
     pub(super) fn stage_delete_ids(&self, entry_ids: &[String]) -> Result<()> {
         for entry_id in entry_ids {
             LongTermMemoryStore::delete(self, entry_id)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn stage_governed_evidence_refs(
+        &self,
+        drafts: &[LongTermMemoryDraft],
+    ) -> Result<()> {
+        for draft in drafts {
+            if draft.governed_evidence_refs.is_empty() {
+                continue;
+            }
+            let normalized = self.sources.admit_governed_evidence_refs(
+                &draft.governed_evidence_refs,
+                &draft.subject_visibility,
+                &mut *self.source_preconditions.lock().map_err(|_| {
+                    Error::config(
+                        "long_term_governed_evidence",
+                        "source preconditions poisoned",
+                    )
+                })?,
+            )?;
+            let Some(id) = draft.stable_id() else {
+                return Err(Error::config(
+                    "long_term_entry_plan",
+                    "draft has no canonical stable id",
+                ));
+            };
+            self.governed_evidence_refs
+                .lock()
+                .map_err(|_| {
+                    Error::config("long_term_governed_evidence", "evidence refs poisoned")
+                })?
+                .insert(id, normalized);
         }
         Ok(())
     }
@@ -352,6 +387,10 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
             .factual_authorities
             .into_inner()
             .map_err(|_| Error::config("long_term_source_authority", "authority set poisoned"))?;
+        let mut staged_evidence_refs = self
+            .governed_evidence_refs
+            .into_inner()
+            .map_err(|_| Error::config("long_term_governed_evidence", "evidence refs poisoned"))?;
         for (id, mut value) in changes {
             let transition = match &mut value {
                 PlanningLongTermVersionIntent::Advance { transition, .. }
@@ -439,13 +478,15 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                             "create intent observed an existing owner",
                         ));
                     }
+                    let governed_evidence_refs =
+                        staged_evidence_refs.remove(&entry.id).unwrap_or_default();
                     let bound_creation = bm_core::memory::bind_long_term_version_creation(
                         bm_core::memory::LongTermMemoryVersionCreateIntent {
                             memory_space_id: memory_space_id.to_string(),
                             factual_owner_id: factual_owner_id.to_string(),
                             requested_at: entry.updated_at,
                             projection: *entry,
-                            governed_evidence_refs: Vec::new(),
+                            governed_evidence_refs,
                         },
                         bm_core::memory::LongTermVersionRetentionLease::try_new(
                             max_retained_revisions_per_owner,
@@ -503,13 +544,28 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                 PlanningLongTermVersionIntent::Advance {
                     before,
                     after,
-                    transition,
+                    mut transition,
                 } => {
                     if prior.as_ref() != Some(before.as_ref()) {
                         return Err(Error::config(
                             "long_term_version_plan",
                             "advance intent does not match the exact planning read",
                         ));
+                    }
+                    let mut refs_already_admitted = false;
+                    if transition.operation == bm_core::memory::LongTermControlOperation::Refresh {
+                        if let Some(staged_refs) = staged_evidence_refs.remove(&after.id) {
+                            transition.governed_evidence_refs = staged_refs;
+                            refs_already_admitted = true;
+                        }
+                    }
+                    if !refs_already_admitted && !transition.governed_evidence_refs.is_empty() {
+                        transition.governed_evidence_refs =
+                            self.sources.admit_governed_evidence_refs(
+                                &transition.governed_evidence_refs,
+                                &after.subject_visibility,
+                                &mut plan.preconditions,
+                            )?;
                     }
                     if before.id != after.id {
                         if transition.operation
@@ -1224,6 +1280,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
             ) {
                 LongTermMemoryEntryPlan::Created(entry)
                 | LongTermMemoryEntryPlan::Updated(entry) => {
+                    self.stage_governed_evidence_refs(std::slice::from_ref(draft))?;
                     self.stage_entries(std::slice::from_ref(&entry))?;
                     changed = changed.saturating_add(1);
                 }
@@ -1596,6 +1653,7 @@ pub(super) fn plan_owner_writes(
         changes: Mutex::new(changes),
         read_set: Mutex::new(read_set),
         complete_snapshot_read: Mutex::new(false),
+        governed_evidence_refs: Mutex::new(BTreeMap::new()),
     };
     let mut plan = planning_store.into_plan(
         memory_space_id,

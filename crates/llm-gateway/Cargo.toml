@@ -15,12 +15,15 @@ path = "src/lib.rs"
 [[bin]]
 name = "bm-llm-gateway"
 path = "src/bin/bm-llm-gateway.rs"
-required-features = ["server-async", "client-reqwest"]
+required-features = ["server-async", "client-reqwest-no-tls-provider"]
 
 [features]
 default = []
-server-async = ["bm-entry/governance-model-client-std"]
-client-reqwest = ["dep:reqwest"]
+server-async = ["bm-entry/governance-model-client-reqwest"]
+client-reqwest = ["client-reqwest-no-tls-provider", "tls-ring"]
+client-reqwest-no-tls-provider = ["dep:reqwest", "dep:rustls"]
+tls-ring = ["dep:rustls", "rustls/ring", "rustls/std", "rustls/tls12", "bm-entry/tls-ring"]
+tls-aws-lc = ["reqwest?/rustls", "bm-entry/tls-aws-lc"]
 nonproduction-replay-harness = ["bm-sdk/nonproduction-replay-harness"]
 profile-server-linux-memory-gateway = ["bm-entry/profile-server-linux-memory-gateway"]
 profile-desktop-macos-standalone-memory = ["bm-entry/profile-desktop-macos-standalone-memory"]
@@ -34,7 +37,8 @@ bm-entry.workspace = true
 bm-sdk.workspace = true
 getrandom.workspace = true
 libc.workspace = true
-reqwest = { version = "0.13.3", default-features = false, features = ["blocking", "json", "rustls"], optional = true }
+reqwest = { version = "0.13.3", default-features = false, features = ["blocking", "json", "rustls-no-provider"], optional = true }
+rustls = { version = "0.23.40", default-features = false, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

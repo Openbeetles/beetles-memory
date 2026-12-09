@@ -8,9 +8,9 @@ use bm_core::memory::IngressKind;
 
 use bm_core::memory::{
     CanonicalTurnDelta, ConversationCatalogPage, ConversationKey, DeferredGovernanceQueueReport,
-    DerivedMemoryRef, GovernedEvidenceDocumentChunk, GovernedEvidenceDocumentDraft,
-    GovernedEvidenceDocumentSourceKind, GovernedMemoryOwnerRef, HostOpaqueRef, LongTermMemoryQuery,
-    MemoryEvidenceAuthority, MemoryGovernancePolicyMutation,
+    DerivedMemoryRef, EvidenceDocumentScope, GovernedEvidenceDocumentChunk,
+    GovernedEvidenceDocumentDraft, GovernedEvidenceDocumentSourceKind, GovernedMemoryOwnerRef,
+    HostOpaqueRef, LongTermMemoryQuery, MemoryEvidenceAuthority, MemoryGovernancePolicyMutation,
     MemoryGovernancePolicyMutationReport as CoreMemoryGovernancePolicyMutationReport,
     MemoryHygieneInspection, MemoryHygieneOutcome, MemoryLongTermAffectedFacetDoc,
     MemoryLongTermAffectedRecord, MemoryLongTermControlDecision, MemoryLongTermControlView,
@@ -617,6 +617,8 @@ pub enum MemoryEvidenceDocumentMutation {
     Delete {
         document_id: String,
         expected_owner_revision: u64,
+        #[serde(default)]
+        scope: EvidenceDocumentScope,
     },
 }
 
@@ -776,6 +778,13 @@ pub struct MemoryEvidenceDocumentView {
     pub owner_ref: GovernedMemoryOwnerRef,
     pub memory_space_id: String,
     pub mounted_subject_id: String,
+    pub scope: EvidenceDocumentScope,
+    pub collection_id: Option<String>,
+    pub logical_document_id: Option<String>,
+    pub part_index: Option<u16>,
+    pub part_count: Option<u16>,
+    pub valid_from: Option<u64>,
+    pub valid_until: Option<u64>,
     pub source_kind: GovernedEvidenceDocumentSourceKind,
     pub source_locator_view: MemoryEvidenceRefView,
     pub canonical_evidence_group: String,
@@ -1342,6 +1351,7 @@ pub struct LLMRuntimeProjectionEnvelope {
     pub protected_private_runtime_context: Vec<RuntimeProjectionSourceBlock>,
     pub governed_memory_evidence: Vec<RuntimeProjectionSourceBlock>,
     pub procedural_evidence: Vec<RuntimeProjectionSourceBlock>,
+    pub external_knowledge_evidence: Vec<RuntimeProjectionSourceBlock>,
     pub agent_skill_hints: Vec<ProjectedAgentSkillHint>,
     pub agent_tool_hints: Vec<AgentToolHint>,
     pub runtime_constraints: Vec<RuntimeProjectionSourceBlock>,
@@ -1918,6 +1928,7 @@ pub struct MemoryGovernanceJobResumeRequest {
 
 mod archive_digest;
 mod governance_and_soul_ops;
+mod governed_knowledge_ops;
 #[allow(unused_imports)]
 use self::governance_and_soul_ops::archive_root_digest;
 #[allow(unused_imports)]
@@ -2058,3 +2069,9 @@ pub use self::governance_and_soul_ops::RuntimeOperatorActionReport;
 use self::governance_and_soul_ops::GOVERNED_SCOPE_ARCHIVE_ROOT_DIGEST_DOMAIN;
 #[allow(unused_imports)]
 pub use self::governance_and_soul_ops::GOVERNED_SCOPE_ARCHIVE_ROOT_SCHEMA_VERSION;
+pub use self::governed_knowledge_ops::{
+    MemoryEvidenceDependentReconcileReport, MemoryEvidenceDependentReconcileRequest,
+    MemoryEvidenceDocumentListReport, MemoryEvidenceDocumentListRequest,
+    MemoryEvidenceDocumentSummary, MemoryLogicalEvidenceDocumentReplaceReport,
+    MemoryLogicalEvidenceDocumentReplaceRequest,
+};

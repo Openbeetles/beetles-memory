@@ -1774,6 +1774,11 @@ pub(super) fn runtime_projection_section_chars(
             .iter()
             .map(|hint| hint.prompt_snippet.chars().count())
             .sum(),
+        "external_knowledge_evidence" => runtime_projection
+            .external_knowledge_evidence
+            .iter()
+            .map(|block| block.content.chars().count())
+            .sum(),
         _ => 0,
     }
 }

@@ -88,6 +88,7 @@ fn runtime_metrics_report_counts_write_recall_project_finalize_and_deferred_from
                     }),
                     reason: "runtime_metrics_contract".to_string(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("write");

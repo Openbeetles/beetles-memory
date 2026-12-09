@@ -24,6 +24,8 @@ fn tool_schema_maps_to_adapter_commands_not_memory_planes() {
             "memory_long_term_policy",
             "memory_long_term_policy_list",
             "memory_long_term_policy_detail",
+            "memory_evidence_document_list",
+            "memory_evidence_document_replace_logical",
             "memory_transcript_attr_write",
         ]
     );
@@ -55,6 +57,14 @@ fn tool_schema_maps_to_adapter_commands_not_memory_planes() {
         (
             "memory_long_term_policy_detail",
             AdapterOperation::LongTermPolicyDetail,
+        ),
+        (
+            "memory_evidence_document_list",
+            AdapterOperation::EvidenceDocumentList,
+        ),
+        (
+            "memory_evidence_document_replace_logical",
+            AdapterOperation::EvidenceDocumentReplaceLogical,
         ),
     ] {
         assert!(tools

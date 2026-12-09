@@ -84,6 +84,7 @@ fn run_host_turn_lifecycle(runtime: &MemoryRuntime) -> bm_sdk::Result<()> {
             },
             evidence_refs: vec!["rust-sdk-embedded:turn-1".to_string()],
             canonical_entities: Vec::new(),
+            governed_evidence_refs: Vec::new(),
             semantic_judgment: Some(runtime_accept(MemoryCandidateTarget::LongTermMemory {
                 kind: LongTermMemoryKind::Project,
                 topic: "sdk_host_readiness".to_string(),

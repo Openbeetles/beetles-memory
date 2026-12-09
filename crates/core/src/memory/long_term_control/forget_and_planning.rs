@@ -902,7 +902,7 @@ pub(super) fn apply_correct(
             &previous,
             Some(&updated),
             request,
-            Vec::new(),
+            replacement.governed_evidence_refs.clone(),
         )?;
         control_store.put_long_term_control_revision_intent(&revision)?;
     }
@@ -1014,7 +1014,7 @@ pub(super) fn apply_supersede(
             &previous,
             Some(&replacement_entry),
             request,
-            Vec::new(),
+            replacement.governed_evidence_refs.clone(),
         )?;
         control_store.put_long_term_control_revision_intent(&revision)?;
     }

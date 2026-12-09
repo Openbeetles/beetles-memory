@@ -45,6 +45,7 @@ fn accepted_fact_candidate(id: &str, body: &str) -> MemoryWriteCandidate {
             }),
             reason: "llm_confirmed_shared_fact_candidate".to_string(),
         }),
+        governed_evidence_refs: Vec::new(),
     }
 }
 
@@ -81,6 +82,7 @@ fn conflicting_shared_fact(content: &str) -> LongTermMemoryDraft {
         evidence_count: Some(1),
         observed_at: Some(1_800_000_000),
         source_revision: Some(7),
+        governed_evidence_refs: Vec::new(),
     }
 }
 

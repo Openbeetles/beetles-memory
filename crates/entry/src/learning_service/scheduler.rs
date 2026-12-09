@@ -140,6 +140,7 @@ fn run_attachment_cycle(
     let sequence = inner.worker_sequence.fetch_add(1, Ordering::AcqRel);
     let mut port = OfficialLearningExecutionPort {
         credential_resolver: Arc::clone(&inner.credential_resolver),
+        http_client_factory: inner.http_client_factory.clone(),
         stop: Arc::clone(&inner.stop),
         attachment_active: Arc::clone(&attachment.active),
     };

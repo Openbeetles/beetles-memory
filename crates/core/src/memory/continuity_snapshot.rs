@@ -1478,6 +1478,7 @@ fn long_term_entry_to_draft(entry: &LongTermMemoryEntry) -> LongTermMemoryDraft 
         evidence_count: Some(entry.evidence_count),
         observed_at: Some(entry.observed_at),
         source_revision: entry.source_revision,
+        governed_evidence_refs: Vec::new(),
     }
 }
 

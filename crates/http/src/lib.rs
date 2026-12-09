@@ -123,6 +123,14 @@ const ROUTES: &[RouteSpec] = &[
     ),
     memory_post("/memory/long-term/policy", AdapterOperation::LongTermPolicy),
     memory_post(
+        "/memory/evidence-documents/list",
+        AdapterOperation::EvidenceDocumentList,
+    ),
+    memory_post(
+        "/memory/evidence-documents/replace-logical",
+        AdapterOperation::EvidenceDocumentReplaceLogical,
+    ),
+    memory_post(
         "/memory/transcript/attrs",
         AdapterOperation::TranscriptAttrWrite,
     ),
@@ -1622,7 +1630,10 @@ fn render_report(report: AdapterSdkReport) -> bm_sdk::Result<String> {
         })
         .to_string(),
         AdapterSdkReport::Project(_) => unreachable!("governed project DTO handled above"),
-        AdapterSdkReport::LongTermPolicyList(_) | AdapterSdkReport::LongTermPolicyDetail(_) => {
+        AdapterSdkReport::LongTermPolicyList(_)
+        | AdapterSdkReport::LongTermPolicyDetail(_)
+        | AdapterSdkReport::EvidenceDocumentList(_)
+        | AdapterSdkReport::EvidenceDocumentReplaceLogical(_) => {
             unreachable!("governed policy DTO handled above")
         }
         AdapterSdkReport::LongTermList(report) => json!({

@@ -153,6 +153,7 @@ fn write_command_with_summary(summary: &str) -> AdapterCommand {
                 governed_target: Some(target),
                 reason: "entry durable mutation receipt fixture".to_string(),
             }),
+            governed_evidence_refs: Vec::new(),
         }],
     })
 }

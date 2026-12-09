@@ -954,6 +954,7 @@ impl MemoryRuntime {
             evidence_count: Some(1),
             observed_at: Some(now),
             source_revision: Some(1),
+            governed_evidence_refs: Vec::new(),
         };
         Box::new(self.draft_to_entry(&draft, now))
     }

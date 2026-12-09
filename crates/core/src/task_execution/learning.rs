@@ -1762,6 +1762,7 @@ fn build_task_learning_factual_draft(
         evidence_count: Some(record.source_artifact_ids.len().max(1) as u32),
         observed_at: Some(record.observed_at),
         source_revision: None,
+        governed_evidence_refs: Vec::new(),
     }
 }
 

@@ -210,6 +210,7 @@ fn candidate_carries_exact_visibility_and_provenance_without_false_confirmation(
             governed_target: Some(target),
             reason: "runtime observation accepted".into(),
         }),
+        governed_evidence_refs: Vec::new(),
     };
 
     let draft = candidate
@@ -262,6 +263,7 @@ fn model_inferred_candidate_is_accepted_but_never_marked_confirmed() {
             governed_target: Some(target),
             reason: "derived conclusion".into(),
         }),
+        governed_evidence_refs: Vec::new(),
     };
 
     let report = govern_write_candidates(std::slice::from_ref(&candidate));
@@ -304,6 +306,7 @@ fn candidate_visibility_shape_is_fail_closed_for_missing_invalid_and_non_long_te
             governed_target: Some(long_term_target),
             reason: "semantic acceptance cannot supply ACL".into(),
         }),
+        governed_evidence_refs: Vec::new(),
     };
     let mut duplicate = base.clone();
     duplicate.candidate_id = "candidate-duplicate-policy".into();

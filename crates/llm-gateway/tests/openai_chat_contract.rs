@@ -76,6 +76,7 @@ fn seed_gateway_memory(
                     governed_target: Some(target),
                     reason: "OpenAI projection fixture".to_string(),
                 }),
+                governed_evidence_refs: Vec::new(),
             }],
         })
         .expect("seed gateway memory");
@@ -458,7 +459,10 @@ fn repeated_turn_window_preserves_new_user_even_after_empty_assistant_boundary()
     }
 }
 
-#[cfg(feature = "client-reqwest")]
+#[cfg(all(
+    feature = "client-reqwest-no-tls-provider",
+    any(feature = "tls-ring", feature = "tls-aws-lc")
+))]
 #[test]
 fn partial_soul_projection_reaches_loopback_http_once_without_payload_drift() {
     use std::io::{Read, Write};

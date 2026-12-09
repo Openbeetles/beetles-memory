@@ -199,7 +199,7 @@ pub(super) fn legacy_runtime_skill_marker_matches(value: &[u8]) -> bool {
     })
 }
 
-pub const GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_SCHEMA_VERSION: u32 = 2;
+pub const GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_SCHEMA_VERSION: u32 = 3;
 
 pub const GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE: &str =
     "governed_evidence_source_claim_manifests";
@@ -545,6 +545,23 @@ pub(super) fn digest_fields(domain: &[u8], fields: &[&[u8]]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "target-esp", allow(dead_code))]
+pub struct GovernedEvidenceOwnerClaimMetadata {
+    pub document_id: String,
+    pub scope: EvidenceDocumentScope,
+    pub collection_id: Option<String>,
+    pub logical_document_id: Option<String>,
+    pub part_index: Option<u16>,
+    pub part_count: Option<u16>,
+    pub source_kind: GovernedEvidenceDocumentSourceKind,
+    pub source_locator_digest: String,
+    pub privacy: MemoryPrivacyClass,
+    pub valid_from: Option<u64>,
+    pub valid_until: Option<u64>,
+    pub updated_at: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GovernedEvidenceOwnerClaimBinding {
@@ -553,6 +570,18 @@ pub struct GovernedEvidenceOwnerClaimBinding {
     pub owner_revision: u64,
     pub source_revision: u64,
     pub content_digest: String,
+    pub document_id: String,
+    pub scope: EvidenceDocumentScope,
+    pub collection_id: Option<String>,
+    pub logical_document_id: Option<String>,
+    pub part_index: Option<u16>,
+    pub part_count: Option<u16>,
+    pub source_kind: GovernedEvidenceDocumentSourceKind,
+    pub source_locator_digest: String,
+    pub privacy: MemoryPrivacyClass,
+    pub valid_from: Option<u64>,
+    pub valid_until: Option<u64>,
+    pub updated_at: u64,
     pub binding_digest: String,
 }
 
@@ -566,6 +595,9 @@ impl GovernedEvidenceOwnerClaimBinding {
             || document.owner_revision != claim.owner_revision
             || document.source_revision != claim.source_revision
             || document.content_digest != claim.content_digest
+            || document.source_kind != claim.source_kind
+            || governed_evidence_source_locator_digest(&document.source_locator)
+                != claim.source_locator_digest
         {
             return Err(Error::config(
                 "governed_evidence_source_claim_manifest",
@@ -578,6 +610,20 @@ impl GovernedEvidenceOwnerClaimBinding {
             document.owner_revision,
             document.source_revision,
             document.content_digest.clone(),
+            GovernedEvidenceOwnerClaimMetadata {
+                document_id: document.document_id.clone(),
+                scope: document.scope,
+                collection_id: document.collection_id.clone(),
+                logical_document_id: document.logical_document_id.clone(),
+                part_index: document.part_index,
+                part_count: document.part_count,
+                source_kind: document.source_kind,
+                source_locator_digest: claim.source_locator_digest.clone(),
+                privacy: document.privacy,
+                valid_from: document.valid_from,
+                valid_until: document.valid_until,
+                updated_at: document.updated_at,
+            },
         )
     }
 
@@ -587,6 +633,7 @@ impl GovernedEvidenceOwnerClaimBinding {
         owner_revision: u64,
         source_revision: u64,
         content_digest: impl Into<String>,
+        metadata: GovernedEvidenceOwnerClaimMetadata,
     ) -> Result<Self> {
         let owner_physical_key = owner_physical_key.into();
         let claim_physical_key = claim_physical_key.into();
@@ -594,11 +641,16 @@ impl GovernedEvidenceOwnerClaimBinding {
         if owner_physical_key.trim().is_empty()
             || claim_physical_key.trim().is_empty()
             || content_digest.trim().is_empty()
+            || metadata.document_id.trim().is_empty()
+            || metadata.source_locator_digest.trim().is_empty()
             || owner_physical_key != owner_physical_key.trim()
             || claim_physical_key != claim_physical_key.trim()
             || content_digest != content_digest.trim()
+            || metadata.document_id != metadata.document_id.trim()
+            || metadata.source_locator_digest != metadata.source_locator_digest.trim()
             || owner_revision == 0
             || source_revision == 0
+            || metadata.updated_at == 0
         {
             return Err(Error::config(
                 "governed_evidence_source_claim_manifest",
@@ -611,6 +663,7 @@ impl GovernedEvidenceOwnerClaimBinding {
             owner_revision,
             source_revision,
             &content_digest,
+            &metadata,
         );
         Ok(Self {
             owner_physical_key,
@@ -618,6 +671,18 @@ impl GovernedEvidenceOwnerClaimBinding {
             owner_revision,
             source_revision,
             content_digest,
+            document_id: metadata.document_id,
+            scope: metadata.scope,
+            collection_id: metadata.collection_id,
+            logical_document_id: metadata.logical_document_id,
+            part_index: metadata.part_index,
+            part_count: metadata.part_count,
+            source_kind: metadata.source_kind,
+            source_locator_digest: metadata.source_locator_digest,
+            privacy: metadata.privacy,
+            valid_from: metadata.valid_from,
+            valid_until: metadata.valid_until,
+            updated_at: metadata.updated_at,
             binding_digest,
         })
     }
@@ -629,6 +694,20 @@ impl GovernedEvidenceOwnerClaimBinding {
             self.owner_revision,
             self.source_revision,
             self.content_digest.clone(),
+            GovernedEvidenceOwnerClaimMetadata {
+                document_id: self.document_id.clone(),
+                scope: self.scope,
+                collection_id: self.collection_id.clone(),
+                logical_document_id: self.logical_document_id.clone(),
+                part_index: self.part_index,
+                part_count: self.part_count,
+                source_kind: self.source_kind,
+                source_locator_digest: self.source_locator_digest.clone(),
+                privacy: self.privacy,
+                valid_from: self.valid_from,
+                valid_until: self.valid_until,
+                updated_at: self.updated_at,
+            },
         )?;
         if self == &expected {
             Ok(())
@@ -841,6 +920,7 @@ pub(super) fn governed_evidence_source_claim_binding_digest(
     owner_revision: u64,
     source_revision: u64,
     content_digest: &str,
+    metadata: &GovernedEvidenceOwnerClaimMetadata,
 ) -> String {
     let mut hasher = Sha256::new();
     hash_field(
@@ -852,7 +932,49 @@ pub(super) fn governed_evidence_source_claim_binding_digest(
     hash_field(&mut hasher, &owner_revision.to_be_bytes());
     hash_field(&mut hasher, &source_revision.to_be_bytes());
     hash_field(&mut hasher, content_digest.as_bytes());
+    hash_field(&mut hasher, metadata.document_id.as_bytes());
+    hash_field(&mut hasher, metadata.scope.as_str().as_bytes());
+    hash_optional_str(&mut hasher, metadata.collection_id.as_deref());
+    hash_optional_str(&mut hasher, metadata.logical_document_id.as_deref());
+    hash_optional_u16(&mut hasher, metadata.part_index);
+    hash_optional_u16(&mut hasher, metadata.part_count);
+    hash_field(&mut hasher, metadata.source_kind.as_str().as_bytes());
+    hash_field(&mut hasher, metadata.source_locator_digest.as_bytes());
+    hash_field(&mut hasher, metadata.privacy.label().as_bytes());
+    hash_optional_u64(&mut hasher, metadata.valid_from);
+    hash_optional_u64(&mut hasher, metadata.valid_until);
+    hash_field(&mut hasher, &metadata.updated_at.to_be_bytes());
     format!("{:x}", hasher.finalize())
+}
+
+fn hash_optional_str(hasher: &mut Sha256, value: Option<&str>) {
+    match value {
+        Some(value) => {
+            hasher.update([1]);
+            hash_field(hasher, value.as_bytes());
+        }
+        None => hasher.update([0]),
+    }
+}
+
+fn hash_optional_u16(hasher: &mut Sha256, value: Option<u16>) {
+    match value {
+        Some(value) => {
+            hasher.update([1]);
+            hash_field(hasher, &value.to_be_bytes());
+        }
+        None => hasher.update([0]),
+    }
+}
+
+fn hash_optional_u64(hasher: &mut Sha256, value: Option<u64>) {
+    match value {
+        Some(value) => {
+            hasher.update([1]);
+            hash_field(hasher, &value.to_be_bytes());
+        }
+        None => hasher.update([0]),
+    }
 }
 
 pub(super) fn governed_evidence_source_claim_closure_digest(

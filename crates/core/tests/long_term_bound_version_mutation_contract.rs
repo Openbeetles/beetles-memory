@@ -764,3 +764,105 @@ fn unknown_correction_lifecycle_fails_closed_at_v5_decode() {
     encoded["governed_content"]["correction_evidence"]["lifecycle"] = serde_json::json!("refresh");
     assert!(serde_json::from_value::<LongTermMemoryVersionMaterial>(encoded).is_err());
 }
+
+fn evidence_ref_rev(rev: u64) -> GovernedOwnerRevisionRef {
+    GovernedOwnerRevisionRef::try_new(
+        GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::EvidenceDocument, "evidence-1"),
+        rev,
+    )
+    .expect("evidence revision ref")
+}
+
+#[test]
+fn bound_correct_supersede_and_refresh_governed_evidence_replacement_semantics() {
+    let predecessor = predecessor_material();
+    let mut correct_intent = advance_intent(&predecessor);
+    let rev2 = evidence_ref_rev(2);
+    correct_intent
+        .control_revision_intent
+        .governed_evidence_refs = vec![rev2.clone()];
+    let corrected = bind_long_term_version_mutation(
+        correct_intent,
+        &owner_snapshot(predecessor.clone()),
+        LongTermVersionRetentionLease::try_new(2).expect("lease"),
+    )
+    .expect("correct with rev2")
+    .successor_material
+    .expect("corrected successor");
+    assert_eq!(corrected.governed_evidence_refs, vec![rev2.clone()]);
+
+    let before_sup = corrected.to_current_projection().expect("proj");
+    let mut after_sup = before_sup.clone();
+    after_sup.id = "state-2".into();
+    after_sup.content = "Replaced region content".into();
+    after_sup.owner_revision = 1;
+    after_sup.updated_at = 30;
+    after_sup.observed_at = 30;
+    let rev3 = evidence_ref_rev(3);
+    let sup_intent = LongTermMemoryVersionMutationIntent {
+        control_revision_intent: LongTermMemoryControlRevisionIntent::for_owner_change(
+            "revision-3",
+            LongTermControlOperation::Supersede,
+            &before_sup,
+            Some(&after_sup),
+            "supersede evidence",
+            FACTUAL_OWNER_ID.into(),
+            Some("operator-1".into()),
+            MEMORY_SPACE_ID,
+            30,
+            vec![rev3.clone()],
+        )
+        .expect("supersede intent"),
+        successor_projection: Some(after_sup.clone()),
+        human_confirmation_authority: None,
+        audit_transaction_id: "pending".into(),
+    };
+    let superseded = bind_long_term_version_mutation(
+        sup_intent,
+        &owner_snapshot(corrected),
+        LongTermVersionRetentionLease::try_new(3).expect("lease"),
+    )
+    .expect("supersede binds exact rev3")
+    .successor_material
+    .expect("superseded successor");
+    assert_eq!(superseded.governed_evidence_refs, vec![rev3.clone()]);
+
+    let mut refresh_inherit_after = superseded.to_current_projection().expect("proj");
+    refresh_inherit_after.owner_revision = 2;
+    refresh_inherit_after.updated_at = 40;
+    refresh_inherit_after.observed_at = 40;
+    let refresh_inherit_intent = LongTermMemoryVersionMutationIntent {
+        control_revision_intent: LongTermMemoryControlRevisionIntent::for_owner_change(
+            "revision-4",
+            LongTermControlOperation::Refresh,
+            &superseded.to_current_projection().unwrap(),
+            Some(&refresh_inherit_after),
+            "refresh inherit empty",
+            FACTUAL_OWNER_ID.into(),
+            Some("operator-1".into()),
+            MEMORY_SPACE_ID,
+            40,
+            Vec::new(),
+        )
+        .expect("refresh inherit"),
+        successor_projection: Some(refresh_inherit_after),
+        human_confirmation_authority: None,
+        audit_transaction_id: "pending".into(),
+    };
+    let refreshed_inherit = bind_long_term_version_mutation(
+        refresh_inherit_intent,
+        &owner_snapshot(superseded.clone()),
+        LongTermVersionRetentionLease::try_new(4).expect("lease"),
+    )
+    .expect("refresh inherits predecessor refs")
+    .successor_material
+    .expect("refreshed inherit successor");
+    assert_eq!(refreshed_inherit.governed_evidence_refs, vec![rev3.clone()]);
+
+    let mut duplicate_owner_material = superseded;
+    duplicate_owner_material.governed_evidence_refs = vec![evidence_ref_rev(1), rev3];
+    duplicate_owner_material.content_digest = duplicate_owner_material
+        .canonical_content_digest()
+        .expect("digest");
+    assert!(!duplicate_owner_material.validate_contract().accepted);
+}

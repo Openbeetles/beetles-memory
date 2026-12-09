@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::*;
+use crate::store_internal::schema::GovernedEvidenceOwnerClaimBinding;
 
 pub(super) const TRANSCRIPT_OPEN_CLOSURE_NAMESPACES: &[&str] = &[
     "conversation_transcript",
@@ -40,6 +41,53 @@ impl StorePlatform {
         let capacity = StoreCapacityBudget::from_runtime_budget(runtime_budget.store_budget);
         let mut session = self.engine.open_immutable_read_session(capacity)?;
         read_governed_evidence_exact_in_session(session.as_mut(), &request)
+    }
+
+    pub(crate) fn read_governed_evidence_owners_by_keys(
+        &self,
+        runtime_budget: &RuntimeBudgetReport,
+        owner_keys: &[String],
+    ) -> Result<BTreeMap<String, serde_json::Value>> {
+        if owner_keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let stage = "governed_evidence_owner_probe_admission";
+        runtime_budget.validate_for_admission(current_unix_secs())?;
+        let active_report = crate::RuntimeBudgetLease::active_report(
+            &self.runtime_budget_authority,
+        )
+        .ok_or_else(|| {
+            Error::config(
+                stage,
+                "evidence owner probe requires an active request-scoped runtime budget lease",
+            )
+        })?;
+        if active_report.report_id != runtime_budget.report_id {
+            return Err(Error::config(
+                stage,
+                "evidence owner probe budget identity differs from the active request lease",
+            ));
+        }
+        let capacity = StoreCapacityBudget::from_runtime_budget(runtime_budget.store_budget);
+        let mut session = self.engine.open_immutable_read_session(capacity)?;
+        let addresses = owner_keys
+            .iter()
+            .map(|key| {
+                (
+                    GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                    key.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let reads = crate::store_internal::transaction::read_json_known_keys_exact(
+            session.as_mut(),
+            &addresses,
+            stage,
+        )?;
+        Ok(reads
+            .into_iter()
+            .filter_map(|read| read.value.map(|value| (read.key, value)))
+            .collect())
     }
 }
 
@@ -103,8 +151,12 @@ pub(super) fn validate_evidence_source_ref_post_image(
         }
     }
 
+    let mut verified_owner_keys = BTreeSet::new();
     for owner_key in owner_keys {
-        let owner_address = (GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(), owner_key);
+        let owner_address = (
+            GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+            owner_key.clone(),
+        );
         let before_owner = decode_optional_governed_doc::<GovernedEvidenceDocument>(
             before.json.get(&owner_address),
             stage,
@@ -132,17 +184,58 @@ pub(super) fn validate_evidence_source_ref_post_image(
                 stage,
             )?;
         }
+        verified_owner_keys.insert(owner_key);
     }
-    validate_evidence_source_claim_manifest_image(before, batch, false, max_scope_entries, stage)?;
-    validate_evidence_source_claim_manifest_image(after, batch, true, max_scope_entries, stage)?;
+    let before_manifest_key = governed_evidence_source_claim_manifest_key(
+        &batch.scope.memory_space_id,
+        &batch.scope.subject_id,
+    )?;
+    let before_bindings = decode_optional_governed_doc::<GovernedEvidenceSourceClaimManifest>(
+        before.json.get(&(
+            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+            before_manifest_key,
+        )),
+        stage,
+    )?
+    .map(|manifest| {
+        manifest
+            .owner_claim_bindings
+            .into_iter()
+            .map(|binding| (binding.owner_physical_key.clone(), binding))
+            .collect::<BTreeMap<_, _>>()
+    });
+    validate_evidence_source_claim_manifest_image(
+        before,
+        batch,
+        false,
+        max_scope_entries,
+        &verified_owner_keys,
+        &source_ref_keys,
+        None,
+        stage,
+    )?;
+    validate_evidence_source_claim_manifest_image(
+        after,
+        batch,
+        true,
+        max_scope_entries,
+        &verified_owner_keys,
+        &source_ref_keys,
+        before_bindings.as_ref(),
+        stage,
+    )?;
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_evidence_source_claim_manifest_image(
     image: &BackendTransactionState,
     batch: &StoreMutationBatch,
     required: bool,
     max_scope_entries: usize,
+    touched_owner_keys: &BTreeSet<String>,
+    touched_claim_keys: &BTreeSet<String>,
+    prior_bindings: Option<&BTreeMap<String, GovernedEvidenceOwnerClaimBinding>>,
     stage: &'static str,
 ) -> Result<()> {
     let manifest_key = governed_evidence_source_claim_manifest_key(
@@ -172,27 +265,98 @@ fn validate_evidence_source_claim_manifest_image(
         manifest.owner_claim_bindings.clone(),
         max_scope_entries,
     )?;
-    for owner_key in &manifest.owner_keys {
-        let owner = decode_optional_governed_doc::<GovernedEvidenceDocument>(
-            image.json.get(&(
-                GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-                owner_key.clone(),
-            )),
-            stage,
-        )?
-        .ok_or_else(|| Error::config(stage, "manifest evidence owner is missing"))?;
-        validate_evidence_owner_source_ref_image(&owner, owner_key, batch, image, stage)?;
+    for binding in &manifest.owner_claim_bindings {
+        let owner_address = (
+            GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+            binding.owner_physical_key.clone(),
+        );
+        let claim_address = (
+            GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+            binding.claim_physical_key.clone(),
+        );
+        let changed_from_prior = prior_bindings.is_some_and(|prior| {
+            prior
+                .get(&binding.owner_physical_key)
+                .is_none_or(|old| old != binding)
+        }) || (required && prior_bindings.is_none());
+        let owner_must_exist = touched_owner_keys.contains(&binding.owner_physical_key)
+            || changed_from_prior
+            || image.json.contains_key(&owner_address);
+        if owner_must_exist {
+            let owner = decode_optional_governed_doc::<GovernedEvidenceDocument>(
+                image.json.get(&owner_address),
+                stage,
+            )?
+            .ok_or_else(|| Error::config(stage, "manifest evidence owner is missing"))?;
+            validate_evidence_owner_source_ref_image(
+                &owner,
+                &binding.owner_physical_key,
+                batch,
+                image,
+                stage,
+            )?;
+            let claim = decode_optional_governed_doc::<GovernedEvidenceSourceRef>(
+                image.json.get(&claim_address),
+                stage,
+            )?
+            .ok_or_else(|| Error::config(stage, "manifest evidence source claim is missing"))?;
+            let actual = GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &claim)?;
+            if &actual != binding {
+                return Err(Error::config(
+                    stage,
+                    "manifest evidence binding differs from committed owner claim",
+                ));
+            }
+        }
+        let claim_must_exist = owner_must_exist
+            || touched_claim_keys.contains(&binding.claim_physical_key)
+            || image.json.contains_key(&claim_address);
+        if claim_must_exist {
+            let claim = decode_optional_governed_doc::<GovernedEvidenceSourceRef>(
+                image.json.get(&claim_address),
+                stage,
+            )?
+            .ok_or_else(|| Error::config(stage, "manifest evidence source claim is missing"))?;
+            validate_evidence_source_ref_image(
+                &claim,
+                &binding.claim_physical_key,
+                batch,
+                image,
+                stage,
+            )?;
+        }
     }
-    for claim_key in &manifest.claim_keys {
-        let claim = decode_optional_governed_doc::<GovernedEvidenceSourceRef>(
-            image.json.get(&(
-                GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                claim_key.clone(),
-            )),
-            stage,
-        )?
-        .ok_or_else(|| Error::config(stage, "manifest evidence source claim is missing"))?;
-        validate_evidence_source_ref_image(&claim, claim_key, batch, image, stage)?;
+    if required {
+        if let Some(prior) = prior_bindings {
+            let after_owner_keys: BTreeSet<&str> = manifest
+                .owner_claim_bindings
+                .iter()
+                .map(|binding| binding.owner_physical_key.as_str())
+                .collect();
+            for (owner_key, old_binding) in prior {
+                if after_owner_keys.contains(owner_key.as_str()) {
+                    continue;
+                }
+                let owner_address = (
+                    GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                    owner_key.clone(),
+                );
+                let claim_address = (
+                    GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                    old_binding.claim_physical_key.clone(),
+                );
+                if !touched_owner_keys.contains(owner_key)
+                    || image.json.contains_key(&owner_address)
+                    || !touched_claim_keys.contains(&old_binding.claim_physical_key)
+                    || image.json.contains_key(&claim_address)
+                {
+                    return Err(Error::config(
+                        stage,
+                        "removed_manifest_binding_orphaned_owner_or_claim",
+                    ));
+                }
+            }
+        }
     }
     Ok(())
 }

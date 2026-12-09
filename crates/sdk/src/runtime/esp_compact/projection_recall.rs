@@ -660,6 +660,45 @@ impl MemoryRuntime {
         Ok(self.project_internal_boxed(&request, None, None)?.report)
     }
 
+    pub fn project_with_external_snippets(
+        &self,
+        request: MemoryProjectionRequest,
+        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+    ) -> Result<MemoryProjectionOutput> {
+        self.ensure_visible("project", self.capabilities.projection)?;
+        if snippets.is_empty() {
+            return self.project(request);
+        }
+        Err(Error::config_code(
+            "external_grounded_snippets",
+            "unsupported_plane_on_esp",
+        ))
+    }
+
+    pub fn project_safe_with_external_snippets(
+        &self,
+        request: MemoryProjectionRequest,
+        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+    ) -> Result<MemoryProjectionReport> {
+        self.project_with_external_snippets(request, snippets)
+            .map(|output| output.report)
+    }
+
+    pub fn project_brief_with_external_snippets(
+        &self,
+        request: MemoryBriefProjectionRequest,
+        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+    ) -> Result<MemoryProjectionOutput> {
+        self.ensure_visible("project", self.capabilities.projection)?;
+        if snippets.is_empty() {
+            return self.project_brief(request);
+        }
+        Err(Error::config_code(
+            "external_grounded_snippets",
+            "unsupported_plane_on_esp",
+        ))
+    }
+
     #[inline(never)]
     fn project_internal(
         &self,

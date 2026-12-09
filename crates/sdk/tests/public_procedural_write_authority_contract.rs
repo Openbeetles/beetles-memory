@@ -38,6 +38,7 @@ fn runtime_skill_candidate() -> MemoryWriteCandidate {
             name: String::new(),
             topic: "transaction_skill".to_string(),
         })),
+        governed_evidence_refs: Vec::new(),
     }
 }
 

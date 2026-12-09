@@ -264,6 +264,13 @@ fn evidence_owner_entry(id: &str, owner_revision: u64) -> GovernedEvidenceDocume
         memory_space_id: SPACE.to_string(),
         mounted_subject_id: SUBJECT.to_string(),
         document_id: id.to_string(),
+        scope: bm_core::memory::EvidenceDocumentScope::SubjectPrivate,
+        collection_id: None,
+        logical_document_id: None,
+        part_index: None,
+        part_count: None,
+        valid_from: None,
+        valid_until: None,
         source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
         source_locator: source_locator.clone(),
         canonical_evidence_group: canonical_evidence_group.clone(),
@@ -487,6 +494,7 @@ fn graph_closure_for_owner(
         validate_transition_successors: true,
         long_term_owners,
         evidence_document_owners,
+        untouched_evidence_owners: Vec::new(),
         manifest: GovernedDocumentImage::created(
             bm_core::memory::memory_graph_scope_manifest_key(SPACE, SUBJECT),
             plan.scope_manifest.expect("manifest"),
@@ -787,6 +795,7 @@ fn graph_post_image_accepts_complete_scope_deletion() {
             .into_iter()
             .map(deleted_image)
             .collect(),
+        untouched_evidence_owners: Vec::new(),
         manifest: deleted_image(created.manifest),
         revision: deleted_image(created.revision),
         node_memberships: created

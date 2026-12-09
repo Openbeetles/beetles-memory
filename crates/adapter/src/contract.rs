@@ -190,6 +190,8 @@ pub enum AdapterOperation {
     LongTermPolicyList,
     LongTermPolicyDetail,
     LongTermPolicy,
+    EvidenceDocumentList,
+    EvidenceDocumentReplaceLogical,
     TranscriptAttrWrite,
     ListConversations,
     QueryTranscriptTimeline,
@@ -201,7 +203,7 @@ pub enum AdapterOperation {
 }
 
 impl AdapterOperation {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::Write,
         Self::FinalizeTurn,
         Self::Recall,
@@ -216,6 +218,8 @@ impl AdapterOperation {
         Self::LongTermPolicyList,
         Self::LongTermPolicyDetail,
         Self::LongTermPolicy,
+        Self::EvidenceDocumentList,
+        Self::EvidenceDocumentReplaceLogical,
         Self::TranscriptAttrWrite,
         Self::ListConversations,
         Self::QueryTranscriptTimeline,
@@ -242,6 +246,8 @@ impl AdapterOperation {
             Self::LongTermPolicyList => "long_term_policy_list",
             Self::LongTermPolicyDetail => "long_term_policy_detail",
             Self::LongTermPolicy => "long_term_policy",
+            Self::EvidenceDocumentList => "evidence_document_list",
+            Self::EvidenceDocumentReplaceLogical => "evidence_document_replace_logical",
             Self::TranscriptAttrWrite => "transcript_attr_write",
             Self::ListConversations => "list_conversations",
             Self::QueryTranscriptTimeline => "query_transcript_timeline",
@@ -262,6 +268,7 @@ impl AdapterOperation {
             | Self::Recover
             | Self::LongTermMutate
             | Self::LongTermPolicy
+            | Self::EvidenceDocumentReplaceLogical
             | Self::TranscriptAttrWrite
             | Self::CompactConversation
             | Self::Close => true,
@@ -276,6 +283,7 @@ impl AdapterOperation {
             | Self::LongTermDetail
             | Self::LongTermPolicyList
             | Self::LongTermPolicyDetail
+            | Self::EvidenceDocumentList
             | Self::Capabilities
             | Self::Subscribe => false,
         }
@@ -290,6 +298,7 @@ impl AdapterOperation {
             Self::FinalizeTurn
             | Self::Maintain
             | Self::Recover
+            | Self::EvidenceDocumentReplaceLogical
             | Self::TranscriptAttrWrite
             | Self::Close => AdapterMutationReliability::ExplicitlyNonDurable,
             Self::ListConversations
@@ -303,6 +312,7 @@ impl AdapterOperation {
             | Self::LongTermDetail
             | Self::LongTermPolicyList
             | Self::LongTermPolicyDetail
+            | Self::EvidenceDocumentList
             | Self::Capabilities
             | Self::Subscribe => AdapterMutationReliability::NotMutation,
         }
@@ -677,6 +687,10 @@ pub enum AdapterCommand {
     FinalizeTurn(Box<MemoryTurnFinalizeRequest>),
     Recall(MemoryRecallRequest),
     Project(MemoryProjectionRequest),
+    ProjectWithExternalSnippets {
+        request: MemoryProjectionRequest,
+        external_grounded_snippets: Vec<bm_sdk::ExternalGroundedSnippetV1>,
+    },
     Maintain(MemoryMaintenanceRequest),
     Inspect(MemoryInspectionRequest),
     Recover(MemoryRecoverRequest),
@@ -687,6 +701,8 @@ pub enum AdapterCommand {
     LongTermPolicyList(bm_sdk::MemoryLongTermPolicyListRequest),
     LongTermPolicyDetail(bm_sdk::MemoryLongTermPolicyDetailRequest),
     LongTermPolicy(MemoryLongTermPolicyRequest),
+    EvidenceDocumentList(bm_sdk::MemoryEvidenceDocumentListRequest),
+    EvidenceDocumentReplaceLogical(Box<bm_sdk::MemoryLogicalEvidenceDocumentReplaceRequest>),
     TranscriptAttrWrite(MemoryTranscriptAttrWriteRequest),
     ListConversations(crate::transcript::ListConversationsArguments),
     QueryTranscriptTimeline(crate::transcript::QueryTranscriptTimelineArguments),
@@ -801,6 +817,8 @@ pub enum AdapterGovernedSafeReportV1 {
     LongTermPolicy(Box<AdapterLongTermPolicySafeReportV1>),
     LongTermPolicyList(Box<bm_sdk::MemoryLongTermPolicyListReport>),
     LongTermPolicyDetail(Box<bm_sdk::MemoryLongTermPolicyDetailReport>),
+    EvidenceDocumentList(Box<bm_sdk::MemoryEvidenceDocumentListReport>),
+    EvidenceDocumentReplaceLogical(Box<bm_sdk::MemoryLogicalEvidenceDocumentReplaceReport>),
     Recall(Box<AdapterGovernedRecallSafeReportV1>),
     Project(Box<AdapterGovernedProjectSafeReportV1>),
 }
@@ -819,7 +837,9 @@ impl AdapterCommand {
             Self::Write(_) => AdapterOperation::Write,
             Self::FinalizeTurn(_) => AdapterOperation::FinalizeTurn,
             Self::Recall(_) => AdapterOperation::Recall,
-            Self::Project(_) => AdapterOperation::Project,
+            Self::Project(_) | Self::ProjectWithExternalSnippets { .. } => {
+                AdapterOperation::Project
+            }
             Self::Maintain(_) => AdapterOperation::Maintain,
             Self::Inspect(_) => AdapterOperation::Inspect,
             Self::Recover(_) => AdapterOperation::Recover,
@@ -830,6 +850,10 @@ impl AdapterCommand {
             Self::LongTermPolicyList(_) => AdapterOperation::LongTermPolicyList,
             Self::LongTermPolicyDetail(_) => AdapterOperation::LongTermPolicyDetail,
             Self::LongTermPolicy(_) => AdapterOperation::LongTermPolicy,
+            Self::EvidenceDocumentList(_) => AdapterOperation::EvidenceDocumentList,
+            Self::EvidenceDocumentReplaceLogical(_) => {
+                AdapterOperation::EvidenceDocumentReplaceLogical
+            }
             Self::TranscriptAttrWrite(_) => AdapterOperation::TranscriptAttrWrite,
             Self::ListConversations(_) => AdapterOperation::ListConversations,
             Self::QueryTranscriptTimeline(_) => AdapterOperation::QueryTranscriptTimeline,
@@ -848,7 +872,9 @@ impl AdapterCommand {
             Self::FinalizeTurn(request) => {
                 serde_json::to_vec(&AdapterTurnFinalizeFingerprint::from(request.as_ref()))?
             }
-            Self::Recall(_) | Self::Project(_) => Vec::new(),
+            Self::Recall(_) | Self::Project(_) | Self::ProjectWithExternalSnippets { .. } => {
+                Vec::new()
+            }
             Self::Maintain(request) => serde_json::to_vec(request)?,
             Self::Inspect(_) => Vec::new(),
             Self::Recover(request) => serde_json::to_vec(request)?,
@@ -859,6 +885,8 @@ impl AdapterCommand {
             Self::LongTermPolicyList(request) => serde_json::to_vec(request)?,
             Self::LongTermPolicyDetail(request) => serde_json::to_vec(request)?,
             Self::LongTermPolicy(request) => serde_json::to_vec(request)?,
+            Self::EvidenceDocumentList(_) => Vec::new(),
+            Self::EvidenceDocumentReplaceLogical(request) => serde_json::to_vec(request)?,
             Self::TranscriptAttrWrite(request) => serde_json::to_vec(request)?,
             Self::ListConversations(_)
             | Self::QueryTranscriptTimeline(_)
@@ -954,6 +982,8 @@ pub enum AdapterSdkReport {
     LongTermPolicyList(Box<bm_sdk::MemoryLongTermPolicyListReport>),
     LongTermPolicyDetail(Box<bm_sdk::MemoryLongTermPolicyDetailReport>),
     LongTermPolicy(Box<MemoryGovernancePolicyMutationReport>),
+    EvidenceDocumentList(Box<bm_sdk::MemoryEvidenceDocumentListReport>),
+    EvidenceDocumentReplaceLogical(Box<bm_sdk::MemoryLogicalEvidenceDocumentReplaceReport>),
     TranscriptAttrWrite(Box<MemoryTranscriptAttrWriteReport>),
     ListConversations(Box<bm_sdk::ConversationCatalogPage>),
     QueryTranscriptTimeline(
@@ -982,6 +1012,8 @@ impl AdapterSdkReport {
             Self::LongTermPolicyList(_) => "long_term_policy_list",
             Self::LongTermPolicyDetail(_) => "long_term_policy_detail",
             Self::LongTermPolicy(_) => "long_term_policy",
+            Self::EvidenceDocumentList(_) => "evidence_document_list",
+            Self::EvidenceDocumentReplaceLogical(_) => "evidence_document_replace_logical",
             Self::TranscriptAttrWrite(_) => "transcript_attr_write",
             Self::ListConversations(_) => "list_conversations",
             Self::QueryTranscriptTimeline(_) => "query_transcript_timeline",
@@ -1009,6 +1041,12 @@ impl AdapterSdkReport {
             ),
             Self::LongTermPolicyDetail(report) => Some(
                 AdapterGovernedSafeReportV1::LongTermPolicyDetail(report.clone()),
+            ),
+            Self::EvidenceDocumentList(report) => Some(
+                AdapterGovernedSafeReportV1::EvidenceDocumentList(report.clone()),
+            ),
+            Self::EvidenceDocumentReplaceLogical(report) => Some(
+                AdapterGovernedSafeReportV1::EvidenceDocumentReplaceLogical(report.clone()),
             ),
             Self::Recall(report) => Some(AdapterGovernedSafeReportV1::Recall(Box::new(
                 AdapterGovernedRecallSafeReportV1 {
@@ -1050,6 +1088,8 @@ impl std::fmt::Debug for AdapterSdkReport {
             Self::LongTermPolicyList(_) => "LongTermPolicyList",
             Self::LongTermPolicyDetail(_) => "LongTermPolicyDetail",
             Self::LongTermPolicy(_) => "LongTermPolicy",
+            Self::EvidenceDocumentList(_) => "EvidenceDocumentList",
+            Self::EvidenceDocumentReplaceLogical(_) => "EvidenceDocumentReplaceLogical",
             Self::TranscriptAttrWrite(_) => "TranscriptAttrWrite",
             Self::ListConversations(_) => "ListConversations",
             Self::QueryTranscriptTimeline(_) => "QueryTranscriptTimeline",

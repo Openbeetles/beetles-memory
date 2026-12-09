@@ -71,18 +71,50 @@ pub struct GovernanceModelConnectionReport {
     pub reason: String,
 }
 
-#[cfg(feature = "governance-model-client-std")]
-#[derive(Default)]
-pub struct ReqwestGovernanceModelConnectionProbe;
+/// Host-injectable HTTP client factory for background governance learning and connection probes.
+///
+/// Implementations must disable automatic HTTP redirects (to prevent leaking
+/// credentials or bodies across origins), disable implicit environment proxies,
+/// enforce request timeouts and `response_max_bytes` budgets, and redact
+/// credentials or sensitive headers from returned `bm_sdk::Error` values.
+pub trait GovernanceLlmHttpClientFactory: Send + Sync {
+    fn build_for_endpoint(
+        &self,
+        endpoint: &str,
+        request_timeout_ms: u64,
+        response_max_bytes: usize,
+    ) -> bm_sdk::Result<Box<dyn bm_sdk::LlmHttpClient>>;
+}
 
-#[cfg(feature = "governance-model-client-std")]
-impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
+pub struct HttpClientGovernanceModelConnectionProbe {
+    http_client_factory: std::sync::Arc<dyn GovernanceLlmHttpClientFactory>,
+}
+
+impl HttpClientGovernanceModelConnectionProbe {
+    pub fn new(http_client_factory: std::sync::Arc<dyn GovernanceLlmHttpClientFactory>) -> Self {
+        Self {
+            http_client_factory,
+        }
+    }
+}
+
+impl GovernanceModelConnectionProbe for HttpClientGovernanceModelConnectionProbe {
     fn probe(
         &self,
         plan: &EntryGovernanceModelProbePlan,
     ) -> bm_sdk::Result<GovernanceModelConnectionReport> {
         let started = std::time::Instant::now();
-        let mut http = ReqwestGovernanceLlmHttpClient::for_endpoint(
+        if plan.response_max_bytes == 0 {
+            return Err(bm_sdk::Error::invalid_input(
+                "governance_model_http",
+                "response byte budget must be greater than zero",
+            ));
+        }
+        let target = url::Url::parse(&plan.url).map_err(|error| {
+            bm_sdk::Error::invalid_input("governance_model_http", error.to_string())
+        })?;
+        let _ = exact_origin(&target)?;
+        let mut http = self.http_client_factory.build_for_endpoint(
             &plan.url,
             plan.request_timeout_ms,
             plan.response_max_bytes,
@@ -110,11 +142,20 @@ impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
             headers.push(auth_header.as_header());
         }
         let (status, response) =
-            bm_sdk::LlmHttpClient::do_post(&mut http, &plan.url, &headers, &plan.body)?;
+            bm_sdk::LlmHttpClient::do_post(http.as_mut(), &plan.url, &headers, &plan.body)?;
+        let bytes = response.as_ref();
+        if bytes.len() > plan.response_max_bytes {
+            return Err(bm_sdk::Error::config(
+                "governance_model_http_budget",
+                format!(
+                    "governance model response exceeded {} byte budget",
+                    plan.response_max_bytes
+                ),
+            ));
+        }
         if !(200..300).contains(&status) {
             return Err(bm_sdk::Error::http("governance_model_probe", status));
         }
-        let bytes = response.as_ref();
         let value: serde_json::Value = serde_json::from_slice(bytes)
             .map_err(|error| bm_sdk::Error::config("governance_model_probe", error.to_string()))?;
         let content = match plan.protocol {
@@ -149,14 +190,74 @@ impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
     }
 }
 
-#[cfg(feature = "governance-model-client-std")]
+#[cfg(feature = "governance-model-client-reqwest")]
+#[derive(Default)]
+pub struct ReqwestGovernanceLlmHttpClientFactory;
+
+#[cfg(feature = "governance-model-client-reqwest")]
+impl GovernanceLlmHttpClientFactory for ReqwestGovernanceLlmHttpClientFactory {
+    fn build_for_endpoint(
+        &self,
+        endpoint: &str,
+        request_timeout_ms: u64,
+        response_max_bytes: usize,
+    ) -> bm_sdk::Result<Box<dyn bm_sdk::LlmHttpClient>> {
+        Ok(Box::new(ReqwestGovernanceLlmHttpClient::for_endpoint(
+            endpoint,
+            request_timeout_ms,
+            response_max_bytes,
+        )?))
+    }
+}
+
+#[cfg(feature = "governance-model-client-reqwest")]
+#[derive(Default)]
+pub struct ReqwestGovernanceModelConnectionProbe;
+
+#[cfg(feature = "governance-model-client-reqwest")]
+impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
+    fn probe(
+        &self,
+        plan: &EntryGovernanceModelProbePlan,
+    ) -> bm_sdk::Result<GovernanceModelConnectionReport> {
+        HttpClientGovernanceModelConnectionProbe::new(std::sync::Arc::new(
+            ReqwestGovernanceLlmHttpClientFactory,
+        ))
+        .probe(plan)
+    }
+}
+
+#[cfg(feature = "governance-model-client-reqwest")]
+fn ensure_rustls_crypto_provider() -> bm_sdk::Result<()> {
+    #[cfg(all(feature = "tls-ring", not(feature = "tls-aws-lc")))]
+    {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        return Ok(());
+    }
+    #[cfg(feature = "tls-aws-lc")]
+    {
+        return Ok(());
+    }
+    #[cfg(not(any(feature = "tls-ring", feature = "tls-aws-lc")))]
+    {
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            return Err(bm_sdk::Error::config(
+                "governance_model_http",
+                "no rustls crypto provider is installed; enable `tls-ring` or `tls-aws-lc`, or install a process default rustls::crypto::CryptoProvider",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "governance-model-client-reqwest")]
 pub struct ReqwestGovernanceLlmHttpClient {
     client: reqwest::blocking::Client,
     response_max_bytes: usize,
     expected_origin: Option<(String, String, u16)>,
 }
 
-#[cfg(feature = "governance-model-client-std")]
+#[cfg(feature = "governance-model-client-reqwest")]
 impl ReqwestGovernanceLlmHttpClient {
     pub fn new(request_timeout_ms: u64, response_max_bytes: usize) -> bm_sdk::Result<Self> {
         Self::build(request_timeout_ms, response_max_bytes, None)
@@ -189,6 +290,7 @@ impl ReqwestGovernanceLlmHttpClient {
                 "response byte budget must be greater than zero",
             ));
         }
+        ensure_rustls_crypto_provider()?;
         let client = reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_millis(request_timeout_ms))
             .redirect(reqwest::redirect::Policy::none())
@@ -204,8 +306,7 @@ impl ReqwestGovernanceLlmHttpClient {
     }
 }
 
-#[cfg(feature = "governance-model-client-std")]
-fn exact_origin(url: &url::Url) -> bm_sdk::Result<(String, String, u16)> {
+pub(crate) fn exact_origin(url: &url::Url) -> bm_sdk::Result<(String, String, u16)> {
     if !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -222,10 +323,12 @@ fn exact_origin(url: &url::Url) -> bm_sdk::Result<(String, String, u16)> {
             "governance endpoint host is missing",
         )
     })?;
-    let loopback = host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
+    let loopback = match url.host() {
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
     if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
         return Err(bm_sdk::Error::invalid_input(
             "governance_model_http",
@@ -241,7 +344,7 @@ fn exact_origin(url: &url::Url) -> bm_sdk::Result<(String, String, u16)> {
     Ok((url.scheme().to_string(), host.to_ascii_lowercase(), port))
 }
 
-#[cfg(feature = "governance-model-client-std")]
+#[cfg(feature = "governance-model-client-reqwest")]
 impl bm_sdk::LlmHttpClient for ReqwestGovernanceLlmHttpClient {
     fn do_post(
         &mut self,

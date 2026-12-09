@@ -1170,53 +1170,101 @@ impl MemoryRuntime {
                 scoped_governed_evidence_document_key(&self.config.memory_space_id, document_id)
             })
             .collect::<Result<Vec<_>>>()?;
+        let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
+        let governor_id = self
+            .active_system_governor_subject_id()
+            .filter(|id| *id != mounted_subject_id)
+            .map(str::to_string);
+        let validate_exact_snapshot =
+            |exact: &crate::store_internal::StoreGovernedEvidenceExactReadResult,
+             keys: &[String],
+             allow_missing: bool|
+             -> Result<()> {
+                let Some(exact_manifest) = exact.manifest.as_ref() else {
+                    if allow_missing
+                        && exact.scope_index.owner_count == 0
+                        && exact.scope_index.claim_count == 0
+                        && exact.reads.iter().all(|r| {
+                            r.owner.is_none() && r.claim.is_none() && r.claim_key.is_none()
+                        })
+                    {
+                        return Ok(());
+                    }
+                    return Err(Error::config(
+                        "evidence_document_inspect",
+                        "exact evidence read did not return its required manifest owner",
+                    ));
+                };
+                let requested_claim_count = keys
+                    .iter()
+                    .filter(|owner_key| exact_manifest.binding_for_owner(owner_key).is_some())
+                    .count();
+                let expected_entry_count =
+                    1usize.saturating_add(requested_claim_count.saturating_mul(2));
+                let store_snapshot_consistent = exact.receipt.entry_count == expected_entry_count
+                    && exact.scope_index.owner_count == exact_manifest.owner_count
+                    && exact.scope_index.claim_count == exact_manifest.claim_count
+                    && exact.scope_index.owner_keys_digest == exact_manifest.owner_keys_digest
+                    && exact.scope_index.claim_keys_digest == exact_manifest.claim_keys_digest
+                    && !exact_manifest.closure_digest.is_empty();
+                if !store_snapshot_consistent {
+                    return Err(Error::config(
+                        "evidence_document_inspect",
+                        "exact evidence read receipt is incomplete",
+                    ));
+                }
+                Ok(())
+            };
+
         let exact = store.read_governed_evidence_exact(
             &runtime_budget,
             StoreGovernedEvidenceExactReadRequest {
                 memory_space_id: self.config.memory_space_id.clone(),
-                mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
+                mounted_subject_id: mounted_subject_id.to_string(),
                 owner_keys: physical_keys.clone(),
                 include_all_manifest_bindings: false,
-                allow_missing_manifest_for_empty_scope: false,
+                allow_missing_manifest_for_empty_scope: governor_id.is_some(),
             },
         )?;
-        let exact_manifest = exact.manifest.as_ref().ok_or_else(|| {
-            Error::config(
-                "evidence_document_inspect",
-                "exact evidence read did not return its required manifest owner",
-            )
-        })?;
-        let requested_claim_count = physical_keys
-            .iter()
-            .filter(|owner_key| exact_manifest.binding_for_owner(owner_key).is_some())
-            .count();
-        let expected_entry_count = 1usize.saturating_add(requested_claim_count.saturating_mul(2));
-        let store_snapshot_consistent = exact.receipt.entry_count == expected_entry_count
-            && exact.scope_index.owner_count == exact_manifest.owner_count
-            && exact.scope_index.claim_count == exact_manifest.claim_count
-            && exact.scope_index.owner_keys_digest == exact_manifest.owner_keys_digest
-            && exact.scope_index.claim_keys_digest == exact_manifest.claim_keys_digest
-            && !exact_manifest.closure_digest.is_empty();
-        if !store_snapshot_consistent {
-            return Err(Error::config(
-                "evidence_document_inspect",
-                "exact evidence read receipt is incomplete",
-            ));
-        }
+        validate_exact_snapshot(&exact, &physical_keys, governor_id.is_some())?;
         let mut exact_reads = exact
             .reads
             .into_iter()
+            .filter(|read| read.owner.is_some() || read.claim.is_some() || read.claim_key.is_some())
             .map(|read| (read.owner_key.clone(), read))
             .collect::<BTreeMap<_, _>>();
+        let remaining_keys: Vec<String> = physical_keys
+            .iter()
+            .filter(|key| !exact_reads.contains_key(*key))
+            .cloned()
+            .collect();
+        if !remaining_keys.is_empty() {
+            if let Some(governor_id) = governor_id {
+                let gov_exact = store.read_governed_evidence_exact(
+                    &runtime_budget,
+                    StoreGovernedEvidenceExactReadRequest {
+                        memory_space_id: self.config.memory_space_id.clone(),
+                        mounted_subject_id: governor_id,
+                        owner_keys: remaining_keys.clone(),
+                        include_all_manifest_bindings: false,
+                        allow_missing_manifest_for_empty_scope: true,
+                    },
+                )?;
+                validate_exact_snapshot(&gov_exact, &remaining_keys, true)?;
+                for read in gov_exact.reads {
+                    if read.owner.is_some() || read.claim.is_some() || read.claim_key.is_some() {
+                        exact_reads.insert(read.owner_key.clone(), read);
+                    }
+                }
+            }
+        }
         let mut documents = Vec::new();
         let mut missing_document_ids = Vec::new();
         for (document_id, physical_key) in request.document_ids.into_iter().zip(physical_keys) {
-            let exact_read = exact_reads.remove(&physical_key).ok_or_else(|| {
-                Error::config(
-                    "evidence_document_inspect",
-                    "exact evidence read omitted a requested address",
-                )
-            })?;
+            let Some(exact_read) = exact_reads.remove(&physical_key) else {
+                missing_document_ids.push(document_id);
+                continue;
+            };
             let (document, source_ref) = match (exact_read.owner, exact_read.claim) {
                 (None, None) if exact_read.claim_key.is_none() => {
                     missing_document_ids.push(document_id);
@@ -1258,6 +1306,13 @@ impl MemoryRuntime {
                 ),
                 memory_space_id: document.memory_space_id,
                 mounted_subject_id: document.mounted_subject_id,
+                scope: document.scope,
+                collection_id: document.collection_id,
+                logical_document_id: document.logical_document_id,
+                part_index: document.part_index,
+                part_count: document.part_count,
+                valid_from: document.valid_from,
+                valid_until: document.valid_until,
                 source_kind: document.source_kind,
                 source_locator_view: opaque_governed_source_key_view(&source_ref.physical_key),
                 canonical_evidence_group: document.canonical_evidence_group,
@@ -1277,7 +1332,7 @@ impl MemoryRuntime {
         Ok(MemoryEvidenceDocumentReadReport {
             documents,
             missing_document_ids,
-            store_snapshot_consistent,
+            store_snapshot_consistent: true,
         })
     }
 
