@@ -23,6 +23,7 @@ const PENDING_FILE: &str = ".revision.pending";
 #[serde(rename_all = "snake_case")]
 pub enum EntryGovernanceModelProtocol {
     OpenAiCompatible,
+    OpenAiResponses,
     OllamaNative,
     AnthropicMessages,
 }
@@ -289,6 +290,16 @@ impl EntryGovernanceModelStore {
                     "messages": [{"role": "user", "content": "Reply with OK."}],
                     "stream": false,
                     "max_tokens": 8
+                }),
+            ),
+            EntryGovernanceModelProtocol::OpenAiResponses => (
+                "responses",
+                json!({
+                    "model": binding.model,
+                    "input": [{"role": "user", "content": "Reply with OK."}],
+                    "stream": false,
+                    "store": false,
+                    "max_output_tokens": 16
                 }),
             ),
             EntryGovernanceModelProtocol::OllamaNative => (

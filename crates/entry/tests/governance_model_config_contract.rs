@@ -552,6 +552,13 @@ fn saved_binding_drives_the_exact_governance_llm_protocol_client() {
                 .as_slice(),
         ),
         (
+            EntryGovernanceModelProtocol::OpenAiResponses,
+            "http://127.0.0.1:11434/v1",
+            "http://127.0.0.1:11434/v1/responses",
+            br#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"responses-ok"}]}]}"#
+                .as_slice(),
+        ),
+        (
             EntryGovernanceModelProtocol::OllamaNative,
             "http://127.0.0.1:11434/api",
             "http://127.0.0.1:11434/api/chat",
@@ -629,4 +636,41 @@ fn immutable_config_revision_remains_resolvable_after_a_model_update() {
     assert_eq!(pinned.model, "model-v1");
     assert_eq!(current.config_revision, 2);
     assert_eq!(current.model, "model-v2");
+}
+
+#[test]
+fn openai_responses_config_serializes_as_open_ai_responses_and_builds_safe_probe_plan() {
+    assert_eq!(
+        serde_json::to_string(&EntryGovernanceModelProtocol::OpenAiResponses)
+            .expect("serialize protocol"),
+        "\"open_ai_responses\""
+    );
+    let runtime = default_runtime(
+        StoreBackendConfig::in_memory(support::host_production_profile()).expect("memory store"),
+    );
+    let saved = runtime
+        .console_update_governance_model(update(
+            EntryGovernanceModelProtocol::OpenAiResponses,
+            "https://api.openai.com/v1/",
+        ))
+        .expect("save openai responses config");
+    assert_eq!(
+        saved.protocol,
+        Some(EntryGovernanceModelProtocol::OpenAiResponses)
+    );
+
+    let probe = runtime
+        .console_governance_model_probe_plan()
+        .expect("responses probe plan");
+    assert_eq!(
+        probe.protocol,
+        EntryGovernanceModelProtocol::OpenAiResponses
+    );
+    assert_eq!(probe.url, "https://api.openai.com/v1/responses");
+    let body: serde_json::Value = serde_json::from_slice(&probe.body).expect("probe body json");
+    assert_eq!(body["model"], "qwen3:8b");
+    assert_eq!(body["stream"], false);
+    assert_eq!(body["store"], false);
+    assert_eq!(body["max_output_tokens"], 16);
+    assert_eq!(body["input"][0]["role"], "user");
 }

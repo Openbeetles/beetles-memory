@@ -112,6 +112,9 @@ impl GovernanceProviderBinding {
                 EntryGovernanceModelProtocol::OpenAiCompatible => {
                     PostTurnGovernanceProviderProtocolV1::OpenAiCompatible
                 }
+                EntryGovernanceModelProtocol::OpenAiResponses => {
+                    PostTurnGovernanceProviderProtocolV1::OpenAiResponses
+                }
                 EntryGovernanceModelProtocol::OllamaNative => {
                     PostTurnGovernanceProviderProtocolV1::OllamaNative
                 }
@@ -182,6 +185,9 @@ fn entry_protocol(protocol: PostTurnGovernanceProviderProtocolV1) -> EntryGovern
     match protocol {
         PostTurnGovernanceProviderProtocolV1::OpenAiCompatible => {
             EntryGovernanceModelProtocol::OpenAiCompatible
+        }
+        PostTurnGovernanceProviderProtocolV1::OpenAiResponses => {
+            EntryGovernanceModelProtocol::OpenAiResponses
         }
         PostTurnGovernanceProviderProtocolV1::OllamaNative => {
             EntryGovernanceModelProtocol::OllamaNative

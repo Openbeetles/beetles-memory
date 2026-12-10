@@ -655,12 +655,39 @@ fn embedded_sdk_anthropic_binding_recover_and_verified_archive_roundtrip() {
             provider_permission_generation: 1,
         })
         .unwrap();
+    let openai_responses = runtime
+        .install_governance_binding(MemoryGovernanceBindingInstallRequest {
+            source_owner_id: "beetle-host".to_string(),
+            source_config_id: "primary-claude".to_string(),
+            source_revision: 3,
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
+            endpoint: "https://api.anthropic.com/v1".to_string(),
+            model_id: "claude-sonnet-4-20250514".to_string(),
+            credential_reference: Some("ANTHROPIC_API_KEY".to_string()),
+            request_timeout_ms: 20_000,
+            max_input_tokens: 4096,
+            max_output_tokens: 1024,
+            provider_permission_generation: 1,
+        })
+        .unwrap();
     assert_eq!(
         anthropic.binding.protocol,
         PostTurnGovernanceProviderProtocolV1::AnthropicMessages
     );
+    assert_eq!(
+        openai_responses.binding.protocol,
+        PostTurnGovernanceProviderProtocolV1::OpenAiResponses
+    );
     assert_ne!(
         anthropic.binding.canonical_digest,
+        openai.binding.canonical_digest
+    );
+    assert_ne!(
+        openai_responses.binding.canonical_digest,
+        anthropic.binding.canonical_digest
+    );
+    assert_ne!(
+        openai_responses.binding.canonical_digest,
         openai.binding.canonical_digest
     );
 

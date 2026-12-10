@@ -600,6 +600,7 @@ pub const MAX_POST_TURN_GOVERNANCE_BINDING_REVISIONS: usize = 256;
 #[serde(rename_all = "snake_case")]
 pub enum PostTurnGovernanceProviderProtocolV1 {
     OpenAiCompatible,
+    OpenAiResponses,
     OllamaNative,
     AnthropicMessages,
 }
@@ -727,6 +728,7 @@ impl PostTurnGovernanceBindingSnapshotV1 {
             PostTurnGovernanceProviderProtocolV1::OpenAiCompatible => 1,
             PostTurnGovernanceProviderProtocolV1::OllamaNative => 2,
             PostTurnGovernanceProviderProtocolV1::AnthropicMessages => 3,
+            PostTurnGovernanceProviderProtocolV1::OpenAiResponses => 4,
         });
         payload.extend_from_slice(&self.request_timeout_ms.to_be_bytes());
         payload.extend_from_slice(&self.max_input_tokens.to_be_bytes());
@@ -1981,5 +1983,47 @@ mod transcript_commitment_tests {
             post_turn_governance_transcript_digest(&changed).unwrap(),
             digest
         );
+    }
+
+    #[test]
+    fn openai_responses_protocol_binding_serializes_and_has_distinct_digest() {
+        let serialized =
+            serde_json::to_string(&PostTurnGovernanceProviderProtocolV1::OpenAiResponses)
+                .expect("serialize open_ai_responses");
+        assert_eq!(serialized, "\"open_ai_responses\"");
+        let parsed: PostTurnGovernanceProviderProtocolV1 =
+            serde_json::from_str(&serialized).expect("deserialize open_ai_responses");
+        assert_eq!(
+            parsed,
+            PostTurnGovernanceProviderProtocolV1::OpenAiResponses
+        );
+
+        let digests = [
+            PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+            PostTurnGovernanceProviderProtocolV1::OllamaNative,
+            PostTurnGovernanceProviderProtocolV1::AnthropicMessages,
+            PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
+        ]
+        .into_iter()
+        .map(|protocol| {
+            PostTurnGovernanceBindingSnapshotV1::new(
+                "owner-1",
+                "config-1",
+                1,
+                protocol,
+                "https://api.example.com/v1",
+                "gpt-5.4-mini",
+                Some("OPENAI_API_KEY".to_string()),
+                10_000,
+                4096,
+                1024,
+                1,
+                100,
+            )
+            .expect("valid governance binding snapshot")
+            .canonical_digest
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(digests.len(), 4);
     }
 }

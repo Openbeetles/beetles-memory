@@ -190,6 +190,11 @@ mod http_client_tests {
                 "Bearer sk-openai-synthetic",
             ),
             (
+                PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
+                "sk-responses-synthetic",
+                "Bearer sk-responses-synthetic",
+            ),
+            (
                 PostTurnGovernanceProviderProtocolV1::OllamaNative,
                 "ollama-synthetic",
                 "Bearer ollama-synthetic",
@@ -603,5 +608,191 @@ mod http_client_tests {
         assert!(err
             .to_string()
             .contains("no rustls crypto provider is installed"));
+    }
+
+    #[test]
+    fn openai_responses_protocol_builds_responses_payload_and_parses_native_or_incomplete_replies()
+    {
+        let binding = ImmutableGovernanceExecutionBinding {
+            binding_id: "binding-responses".to_string(),
+            binding_revision: 1,
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
+            endpoint: "https://api.openai.com/v1/".to_string(),
+            model_id: "gpt-5.4-mini".to_string(),
+            credential_reference: Some("OPENAI_API_KEY".to_string()),
+            request_timeout_ms: 5000,
+            max_input_tokens: 4096,
+            max_output_tokens: 1024,
+            provider_permission_generation: 1,
+            canonical_digest: "sha256:synthetic-responses".to_string(),
+        };
+        let llm = ConfiguredGovernanceLlmClient::new(
+            GovernanceProviderBinding::llm_binding(&binding).expect("llm binding"),
+        );
+
+        let mut inner = RecordingHttpClient {
+            response_body: br#"{
+                "id": "resp_1",
+                "status": "completed",
+                "output": [
+                    {"type": "reasoning", "id": "rs_1", "summary": []},
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            {"type": "output_text", "text": "responses-"},
+                            {"type": "output_text", "text": "ok"}
+                        ]
+                    }
+                ]
+            }"#
+            .to_vec(),
+            ..RecordingHttpClient::default()
+        };
+        let (stop, attachment_active) = active_flags();
+        let mut authorized_http = CredentialInjectingHttpClient {
+            inner: &mut inner,
+            expected_origin: origin(&binding.endpoint),
+            protocol: binding.protocol,
+            credential: Some(
+                ResolvedGovernanceCredential::secret("ref-resp", 1, "sk-resp-synthetic")
+                    .expect("credential"),
+            ),
+            response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
+            stop,
+            attachment_active,
+        };
+        let reply = llm
+            .chat(
+                &mut authorized_http,
+                "system-instructions",
+                &[Message {
+                    role: "user".into(),
+                    content: "hello".to_string(),
+                }],
+                None,
+                ToolChoicePolicy::Auto,
+            )
+            .expect("responses chat");
+        assert_eq!(reply.content, "responses-ok");
+        assert_eq!(reply.stop_reason, bm_sdk::StopReason::EndTurn);
+        assert_eq!(inner.calls.len(), 1);
+        assert_eq!(inner.calls[0].0, "https://api.openai.com/v1/responses");
+        assert_eq!(
+            header_values(&inner.calls[0].1, "authorization"),
+            vec!["Bearer sk-resp-synthetic"]
+        );
+        assert!(header_values(&inner.calls[0].1, "x-api-key").is_empty());
+        let sent: serde_json::Value =
+            serde_json::from_slice(&inner.calls[0].2).expect("responses request JSON");
+        assert_eq!(sent["model"], "gpt-5.4-mini");
+        assert_eq!(sent["instructions"], "system-instructions");
+        assert_eq!(sent["stream"], false);
+        assert_eq!(sent["store"], false);
+        assert_eq!(sent["max_output_tokens"], 1024);
+        assert_eq!(sent["input"][0]["role"], "user");
+        assert_eq!(sent["input"][0]["content"], "hello");
+
+        let mut incomplete_inner = RecordingHttpClient {
+            response_body: br#"{
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "output_text": "partial-ok"
+            }"#
+            .to_vec(),
+            ..RecordingHttpClient::default()
+        };
+        let (stop, attachment_active) = active_flags();
+        let mut incomplete_http = CredentialInjectingHttpClient {
+            inner: &mut incomplete_inner,
+            expected_origin: origin(&binding.endpoint),
+            protocol: binding.protocol,
+            credential: None,
+            response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
+            stop,
+            attachment_active,
+        };
+        let incomplete_reply = llm
+            .chat(
+                &mut incomplete_http,
+                "",
+                &[Message {
+                    role: "user".into(),
+                    content: "hello".to_string(),
+                }],
+                None,
+                ToolChoicePolicy::Auto,
+            )
+            .expect("incomplete fallback");
+        assert_eq!(incomplete_reply.content, "partial-ok");
+        assert_eq!(incomplete_reply.stop_reason, bm_sdk::StopReason::MaxTokens);
+
+        let mut reasoning_only = RecordingHttpClient {
+            response_body: br#"{"status":"completed","output":[{"type":"reasoning","id":"rs_2"}]}"#
+                .to_vec(),
+            ..RecordingHttpClient::default()
+        };
+        let (stop, attachment_active) = active_flags();
+        let mut malformed_http = CredentialInjectingHttpClient {
+            inner: &mut reasoning_only,
+            expected_origin: origin(&binding.endpoint),
+            protocol: binding.protocol,
+            credential: None,
+            response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
+            stop,
+            attachment_active,
+        };
+        let malformed = llm
+            .chat(
+                &mut malformed_http,
+                "system",
+                &[Message {
+                    role: "user".into(),
+                    content: "hello".to_string(),
+                }],
+                None,
+                ToolChoicePolicy::Auto,
+            )
+            .expect_err("reasoning-only response must fail closed");
+        assert_eq!(malformed.stage(), "governance_model_response");
+
+        let ok_probe = HttpClientGovernanceModelConnectionProbe::new(Arc::new(
+            FixedHttpClientFactory {
+                response_body: br#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}"#.to_vec(),
+            },
+        ));
+        let report = ok_probe
+            .probe(&EntryGovernanceModelProbePlan {
+                url: "https://api.openai.com/v1/responses".to_string(),
+                protocol: EntryGovernanceModelProtocol::OpenAiResponses,
+                model: "gpt-5.4-mini".to_string(),
+                auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+                request_timeout_ms: 2_000,
+                response_max_bytes: 64 * 1024,
+                body: b"{}".to_vec(),
+            })
+            .expect("responses probe should pass");
+        assert_eq!(report.status, "ready");
+        assert_eq!(
+            report.protocol,
+            EntryGovernanceModelProtocol::OpenAiResponses
+        );
+
+        let bad_probe =
+            HttpClientGovernanceModelConnectionProbe::new(Arc::new(FixedHttpClientFactory {
+                response_body: br#"{"status":"completed","output":[]}"#.to_vec(),
+            }));
+        let bad_probe_err = bad_probe
+            .probe(&EntryGovernanceModelProbePlan {
+                url: "https://api.openai.com/v1/responses".to_string(),
+                protocol: EntryGovernanceModelProtocol::OpenAiResponses,
+                model: "gpt-5.4-mini".to_string(),
+                auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+                request_timeout_ms: 2_000,
+                response_max_bytes: 64 * 1024,
+                body: b"{}".to_vec(),
+            })
+            .expect_err("empty responses probe must fail");
+        assert_eq!(bad_probe_err.stage(), "governance_model_probe");
     }
 }

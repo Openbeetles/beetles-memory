@@ -29,6 +29,7 @@ impl<'a> GovernanceAuthHeader<'a> {
                 value: GovernanceAuthHeaderValue::Borrowed(secret),
             },
             EntryGovernanceModelProtocol::OpenAiCompatible
+            | EntryGovernanceModelProtocol::OpenAiResponses
             | EntryGovernanceModelProtocol::OllamaNative => {
                 let mut value = Vec::with_capacity("Bearer ".len() + secret.len());
                 value.extend_from_slice(b"Bearer ");
@@ -158,21 +159,28 @@ impl GovernanceModelConnectionProbe for HttpClientGovernanceModelConnectionProbe
         }
         let value: serde_json::Value = serde_json::from_slice(bytes)
             .map_err(|error| bm_sdk::Error::config("governance_model_probe", error.to_string()))?;
-        let content = match plan.protocol {
+        let has_content = match plan.protocol {
             EntryGovernanceModelProtocol::OpenAiCompatible => value
                 .get("choices")
                 .and_then(serde_json::Value::as_array)
                 .and_then(|choices| choices.first())
                 .and_then(|choice| choice.get("message"))
                 .and_then(|message| message.get("content"))
-                .and_then(serde_json::Value::as_str),
+                .and_then(serde_json::Value::as_str)
+                .is_some(),
+            EntryGovernanceModelProtocol::OpenAiResponses => {
+                extract_openai_responses_text(&value).is_some()
+            }
             EntryGovernanceModelProtocol::OllamaNative => value
                 .get("message")
                 .and_then(|message| message.get("content"))
-                .and_then(serde_json::Value::as_str),
-            EntryGovernanceModelProtocol::AnthropicMessages => extract_anthropic_text(&value),
+                .and_then(serde_json::Value::as_str)
+                .is_some(),
+            EntryGovernanceModelProtocol::AnthropicMessages => {
+                extract_anthropic_text(&value).is_some()
+            }
         };
-        if content.is_none() {
+        if !has_content {
             return Err(bm_sdk::Error::config(
                 "governance_model_probe",
                 "model probe response does not match the configured protocol",
@@ -461,6 +469,31 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
                     "max_tokens": self.binding.max_output_tokens,
                 }),
             ),
+            EntryGovernanceModelProtocol::OpenAiResponses => {
+                let input = messages
+                    .iter()
+                    .map(|message| {
+                        serde_json::json!({
+                            "role": message.role.as_ref(),
+                            "content": message.content,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let mut payload = serde_json::json!({
+                    "model": self.binding.model,
+                    "input": input,
+                    "stream": false,
+                    "store": false,
+                    "max_output_tokens": self.binding.max_output_tokens,
+                });
+                if !system.trim().is_empty() {
+                    payload["instructions"] = serde_json::Value::String(system.to_string());
+                }
+                (
+                    format!("{}/responses", self.binding.endpoint.trim_end_matches('/')),
+                    payload,
+                )
+            }
             EntryGovernanceModelProtocol::OllamaNative => (
                 format!("{}/chat", self.binding.endpoint.trim_end_matches('/')),
                 serde_json::json!({
@@ -563,6 +596,30 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
                 };
                 (content.to_string(), stop_reason)
             }
+            EntryGovernanceModelProtocol::OpenAiResponses => {
+                let content = extract_openai_responses_text(&value).ok_or_else(|| {
+                    bm_sdk::Error::malformed_model_output(
+                        "governance_model_response",
+                        "openai_responses_content_missing",
+                    )
+                })?;
+                let stop_reason = match value.get("status").and_then(serde_json::Value::as_str) {
+                    Some("completed") | None => bm_sdk::StopReason::EndTurn,
+                    Some("incomplete") => {
+                        let reason = value
+                            .get("incomplete_details")
+                            .and_then(|details| details.get("reason"))
+                            .and_then(serde_json::Value::as_str);
+                        if reason == Some("max_output_tokens") {
+                            bm_sdk::StopReason::MaxTokens
+                        } else {
+                            bm_sdk::StopReason::Other
+                        }
+                    }
+                    Some(_) => bm_sdk::StopReason::Other,
+                };
+                (content, stop_reason)
+            }
             EntryGovernanceModelProtocol::OllamaNative => {
                 let content = value
                     .get("message")
@@ -605,6 +662,35 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
             tool_calls: None,
         })
     }
+}
+
+fn extract_openai_responses_text(value: &serde_json::Value) -> Option<String> {
+    if let Some(output) = value.get("output").and_then(serde_json::Value::as_array) {
+        let mut joined = String::new();
+        for item in output {
+            if item.get("type").and_then(serde_json::Value::as_str) != Some("message") {
+                continue;
+            }
+            let Some(parts) = item.get("content").and_then(serde_json::Value::as_array) else {
+                continue;
+            };
+            for part in parts {
+                if part.get("type").and_then(serde_json::Value::as_str) == Some("output_text") {
+                    if let Some(text) = part.get("text").and_then(serde_json::Value::as_str) {
+                        joined.push_str(text);
+                    }
+                }
+            }
+        }
+        if !joined.is_empty() {
+            return Some(joined);
+        }
+    }
+    value
+        .get("output_text")
+        .and_then(serde_json::Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(ToString::to_string)
 }
 
 fn extract_anthropic_text(value: &serde_json::Value) -> Option<&str> {
