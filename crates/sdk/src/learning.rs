@@ -1286,7 +1286,7 @@ fn classify_model_output_code(reason_code: &str) -> PostTurnGovernanceFailureCod
     match reason_code {
         "response_json_invalid" => R::ResponseJsonInvalid,
         "openai_choices_missing" => R::OpenaiChoicesMissing,
-        "openai_content_missing" => R::OpenaiContentMissing,
+        "openai_content_missing" | "openai_responses_content_missing" => R::OpenaiContentMissing,
         "ollama_content_missing" => R::OllamaContentMissing,
         "anthropic_content_missing" => R::AnthropicContentMissing,
         "output_too_large" => R::OutputTooLarge,
@@ -1354,6 +1354,19 @@ mod governance_error_tests {
         assert_eq!(
             classify_execution_error(&config).class,
             PostTurnGovernanceErrorClassV2::SchemaViolation
+        );
+
+        let responses_missing = Error::malformed_model_output(
+            "governance_model_response",
+            "openai_responses_content_missing",
+        );
+        assert_eq!(
+            classify_execution_error(&responses_missing),
+            ClassifiedGovernanceFailure {
+                class: PostTurnGovernanceErrorClassV2::MalformedModelOutput,
+                stage: PostTurnGovernanceFailureStage::ModelResponseDecode,
+                code: PostTurnGovernanceFailureCode::OpenaiContentMissing,
+            }
         );
     }
 

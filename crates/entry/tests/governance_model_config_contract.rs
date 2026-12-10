@@ -673,4 +673,15 @@ fn openai_responses_config_serializes_as_open_ai_responses_and_builds_safe_probe
     assert_eq!(body["store"], false);
     assert_eq!(body["max_output_tokens"], 16);
     assert_eq!(body["input"][0]["role"], "user");
+
+    runtime
+        .console_update_governance_model(update(
+            EntryGovernanceModelProtocol::OpenAiResponses,
+            "https://api.openai.com/v1/responses",
+        ))
+        .expect("save openai responses endpoint with suffix");
+    let suffixed_probe = runtime
+        .console_governance_model_probe_plan()
+        .expect("suffixed probe plan");
+    assert_eq!(suffixed_probe.url, "https://api.openai.com/v1/responses");
 }

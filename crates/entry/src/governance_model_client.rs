@@ -159,6 +159,11 @@ impl GovernanceModelConnectionProbe for HttpClientGovernanceModelConnectionProbe
         }
         let value: serde_json::Value = serde_json::from_slice(bytes)
             .map_err(|error| bm_sdk::Error::config("governance_model_probe", error.to_string()))?;
+        if plan.protocol == EntryGovernanceModelProtocol::OpenAiResponses {
+            if let Some(reason) = openai_responses_error_reason(&value) {
+                return Err(bm_sdk::Error::config("governance_model_probe", reason));
+            }
+        }
         let has_content = match plan.protocol {
             EntryGovernanceModelProtocol::OpenAiCompatible => value
                 .get("choices")
@@ -490,7 +495,7 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
                     payload["instructions"] = serde_json::Value::String(system.to_string());
                 }
                 (
-                    format!("{}/responses", self.binding.endpoint.trim_end_matches('/')),
+                    crate::governance_model::openai_responses_url(&self.binding.endpoint),
                     payload,
                 )
             }
@@ -597,6 +602,12 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
                 (content.to_string(), stop_reason)
             }
             EntryGovernanceModelProtocol::OpenAiResponses => {
+                if let Some(reason) = openai_responses_error_reason(&value) {
+                    return Err(bm_sdk::Error::Other {
+                        source: Box::new(std::io::Error::other(reason)),
+                        stage: "governance_model_response",
+                    });
+                }
                 let content = extract_openai_responses_text(&value).ok_or_else(|| {
                     bm_sdk::Error::malformed_model_output(
                         "governance_model_response",
@@ -662,6 +673,28 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
             tool_calls: None,
         })
     }
+}
+
+fn openai_responses_error_reason(value: &serde_json::Value) -> Option<String> {
+    let status_failed = value.get("status").and_then(serde_json::Value::as_str) == Some("failed");
+    let error_obj = value.get("error").filter(|error| !error.is_null());
+    if !status_failed && error_obj.is_none() {
+        return None;
+    }
+    let code = error_obj
+        .and_then(|error| error.get("code").or_else(|| error.get("type")))
+        .and_then(serde_json::Value::as_str)
+        .filter(|code| {
+            !code.is_empty()
+                && code.len() <= 64
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        });
+    Some(match code {
+        Some(code) => format!("openai_responses_failed:{code}"),
+        None => "openai_responses_failed".to_string(),
+    })
 }
 
 fn extract_openai_responses_text(value: &serde_json::Value) -> Option<String> {

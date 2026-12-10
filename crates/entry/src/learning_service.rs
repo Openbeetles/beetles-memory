@@ -81,13 +81,17 @@ impl GovernanceProviderBinding {
                 "endpoint must not contain userinfo, query, or fragment",
             ));
         }
-        let host = endpoint.host_str().ok_or_else(|| {
-            bm_sdk::Error::invalid_input("memory_learning_binding", "endpoint host is missing")
-        })?;
-        let loopback = host.eq_ignore_ascii_case("localhost")
-            || host
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|address| address.is_loopback());
+        let loopback = match endpoint.host() {
+            Some(url::Host::Ipv4(address)) => address.is_loopback(),
+            Some(url::Host::Ipv6(address)) => address.is_loopback(),
+            Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+            None => {
+                return Err(bm_sdk::Error::invalid_input(
+                    "memory_learning_binding",
+                    "endpoint host is missing",
+                ));
+            }
+        };
         if endpoint.scheme() != "https" && !(endpoint.scheme() == "http" && loopback) {
             return Err(bm_sdk::Error::invalid_input(
                 "memory_learning_binding",

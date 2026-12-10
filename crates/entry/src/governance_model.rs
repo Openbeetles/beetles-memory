@@ -282,9 +282,12 @@ impl EntryGovernanceModelStore {
                 "memory governance model is disabled",
             ));
         }
-        let (suffix, body) = match binding.protocol {
+        let (url, body) = match binding.protocol {
             EntryGovernanceModelProtocol::OpenAiCompatible => (
-                "chat/completions",
+                format!(
+                    "{}/chat/completions",
+                    binding.endpoint.trim_end_matches('/')
+                ),
                 json!({
                     "model": binding.model,
                     "messages": [{"role": "user", "content": "Reply with OK."}],
@@ -293,7 +296,7 @@ impl EntryGovernanceModelStore {
                 }),
             ),
             EntryGovernanceModelProtocol::OpenAiResponses => (
-                "responses",
+                openai_responses_url(&binding.endpoint),
                 json!({
                     "model": binding.model,
                     "input": [{"role": "user", "content": "Reply with OK."}],
@@ -303,7 +306,7 @@ impl EntryGovernanceModelStore {
                 }),
             ),
             EntryGovernanceModelProtocol::OllamaNative => (
-                "chat",
+                format!("{}/chat", binding.endpoint.trim_end_matches('/')),
                 json!({
                     "model": binding.model,
                     "messages": [{"role": "user", "content": "Reply with OK."}],
@@ -313,7 +316,7 @@ impl EntryGovernanceModelStore {
                 }),
             ),
             EntryGovernanceModelProtocol::AnthropicMessages => (
-                "messages",
+                format!("{}/messages", binding.endpoint.trim_end_matches('/')),
                 json!({
                     "model": binding.model,
                     "messages": [{"role": "user", "content": "Reply with OK."}],
@@ -324,7 +327,7 @@ impl EntryGovernanceModelStore {
         };
         Ok(EntryGovernanceModelProbePlan {
             protocol: binding.protocol,
-            url: format!("{}/{suffix}", binding.endpoint.trim_end_matches('/')),
+            url,
             model: binding.model.clone(),
             auth_mode: binding.auth_mode.clone(),
             request_timeout_ms: binding.request_timeout_ms,
@@ -643,6 +646,18 @@ fn is_loopback_endpoint(endpoint: &Url) -> bool {
         Some(Host::Ipv6(address)) => address.is_loopback(),
         Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
         None => false,
+    }
+}
+
+pub(crate) fn openai_responses_url(endpoint: &str) -> String {
+    let trimmed = endpoint.trim_end_matches('/');
+    if Url::parse(trimmed)
+        .ok()
+        .is_some_and(|parsed| parsed.path().trim_end_matches('/').ends_with("/responses"))
+    {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/responses")
     }
 }
 

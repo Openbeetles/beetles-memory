@@ -795,4 +795,122 @@ mod http_client_tests {
             .expect_err("empty responses probe must fail");
         assert_eq!(bad_probe_err.stage(), "governance_model_probe");
     }
+
+    #[test]
+    fn openai_responses_handles_endpoint_dedup_failed_responses_and_binding_validation() {
+        assert_eq!(
+            crate::governance_model::openai_responses_url("https://api.openai.com/v1/responses"),
+            "https://api.openai.com/v1/responses"
+        );
+        assert_eq!(
+            crate::governance_model::openai_responses_url("https://api.openai.com/v1/responses/"),
+            "https://api.openai.com/v1/responses"
+        );
+        assert_eq!(
+            crate::governance_model::openai_responses_url("https://responses.example.com"),
+            "https://responses.example.com/responses"
+        );
+
+        let binding = ImmutableGovernanceExecutionBinding {
+            binding_id: "binding-responses-dedup".to_string(),
+            binding_revision: 1,
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
+            endpoint: "https://api.openai.com/v1/responses/".to_string(),
+            model_id: "gpt-6.1-sol".to_string(),
+            credential_reference: Some("OPENAI_API_KEY".to_string()),
+            request_timeout_ms: 5000,
+            max_input_tokens: 4096,
+            max_output_tokens: 1024,
+            provider_permission_generation: 1,
+            canonical_digest: "sha256:synthetic-responses-dedup".to_string(),
+        };
+        let llm = ConfiguredGovernanceLlmClient::new(
+            GovernanceProviderBinding::llm_binding(&binding).expect("llm binding"),
+        );
+
+        let mut failed_inner = RecordingHttpClient {
+            response_body: br#"{
+                "status": "failed",
+                "error": {"code": "rate_limit_exceeded", "message": "secret-leak-token"}
+            }"#
+            .to_vec(),
+            ..RecordingHttpClient::default()
+        };
+        let (stop, attachment_active) = active_flags();
+        let mut failed_http = CredentialInjectingHttpClient {
+            inner: &mut failed_inner,
+            expected_origin: origin(&binding.endpoint),
+            protocol: binding.protocol,
+            credential: None,
+            response_max_bytes: DEFAULT_RESPONSE_MAX_BYTES,
+            stop,
+            attachment_active,
+        };
+        let failed_err = llm
+            .chat(
+                &mut failed_http,
+                "system",
+                &[Message {
+                    role: "user".into(),
+                    content: "hello".to_string(),
+                }],
+                None,
+                ToolChoicePolicy::Auto,
+            )
+            .expect_err("failed responses payload must error");
+        assert_eq!(
+            failed_inner.calls[0].0,
+            "https://api.openai.com/v1/responses"
+        );
+        assert_eq!(failed_err.stage(), "governance_model_response");
+        let failed_msg = failed_err.to_string();
+        assert!(failed_msg.contains("openai_responses_failed:rate_limit_exceeded"));
+        assert!(!failed_msg.contains("secret-leak-token"));
+
+        let failed_probe =
+            HttpClientGovernanceModelConnectionProbe::new(Arc::new(FixedHttpClientFactory {
+                response_body: br#"{
+                    "status": "failed",
+                    "error": {"code": "model_not_found", "message": "raw-private-detail"}
+                }"#
+                .to_vec(),
+            }));
+        let failed_probe_err = failed_probe
+            .probe(&EntryGovernanceModelProbePlan {
+                url: "https://api.openai.com/v1/responses".to_string(),
+                protocol: EntryGovernanceModelProtocol::OpenAiResponses,
+                model: "gpt-6.1-sol".to_string(),
+                auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+                request_timeout_ms: 2_000,
+                response_max_bytes: 64 * 1024,
+                body: b"{}".to_vec(),
+            })
+            .expect_err("failed probe must surface sanitized code");
+        assert_eq!(failed_probe_err.stage(), "governance_model_probe");
+        let probe_msg = failed_probe_err.to_string();
+        assert!(probe_msg.contains("openai_responses_failed:model_not_found"));
+        assert!(!probe_msg.contains("raw-private-detail"));
+
+        let remote_binding = GovernanceProviderBinding {
+            source_owner_id: "owner-1".to_string(),
+            source_config_id: "cfg-1".to_string(),
+            source_revision: 1,
+            protocol: EntryGovernanceModelProtocol::OpenAiResponses,
+            endpoint: "https://api.openai.com/v1/responses".to_string(),
+            model_id: "gpt-6.1-sol".to_string(),
+            credential_reference: Some("OPENAI_API_KEY".to_string()),
+            request_timeout_ms: 5000,
+            max_input_tokens: 4096,
+            max_output_tokens: 1024,
+            provider_permission_generation: 1,
+        };
+        assert!(remote_binding.validate().is_ok());
+
+        let ipv6_local_binding = GovernanceProviderBinding {
+            endpoint: "http://[::1]:11434/v1/responses".to_string(),
+            credential_reference: None,
+            ..remote_binding
+        };
+        assert!(ipv6_local_binding.validate().is_ok());
+    }
 }
