@@ -51,14 +51,14 @@ done
 require_fixed "long-term-memory-control-surface-plan.md" dev-docs/README.md
 require_fixed "MemoryLongTermMutationRequest" crates/sdk/src/ops crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "MemoryLongTermPolicyRequest" crates/sdk/src/ops crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "mutate_long_term_memory" crates/sdk/src/runtime.rs crates/sdk/tests/long_term_memory_control_contract.rs docs/en/api.md docs/zh-CN/api.md docs/en/integration.md docs/zh-CN/integration.md
-require_fixed "mutate_memory_governance_policy" crates/sdk/src/runtime.rs docs/en/api.md docs/zh-CN/api.md docs/en/operator-guide.md docs/zh-CN/operator-guide.md
-require_fixed "MemoryGovernancePolicyMutation" crates/core/src/memory/long_term_control.rs crates/sdk/src/ops crates/sdk/tests/long_term_memory_control_contract.rs
+require_fixed "mutate_long_term_memory" crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/long_term_memory_control_contract.rs docs/en/api.md docs/zh-CN/api.md docs/en/integration.md docs/zh-CN/integration.md
+require_fixed "mutate_memory_governance_policy" crates/sdk/src/runtime.rs crates/sdk/src/runtime docs/en/api.md docs/zh-CN/api.md docs/en/operator-guide.md docs/zh-CN/operator-guide.md
+require_fixed "MemoryGovernancePolicyMutation" crates/core/src/memory/long_term_control.rs crates/core/src/memory/long_term_control crates/sdk/src/ops crates/sdk/tests/long_term_memory_control_contract.rs
 require_fixed "long_term_control_mutation" crates/sdk/src/capability.rs fixtures/platform/capabilities
 require_fixed "long_term_control_bulk_forget" crates/sdk/src/capability.rs fixtures/platform/capabilities docs/en/profiles.md docs/zh-CN/profiles.md
-require_fixed "LongTermMemoryControlReadStore" crates/core/src/memory/long_term_control.rs crates/sdk/src/store_internal/platform.rs crates/store-contract-tests/tests/long_term_memory_control_store_contract.rs crates/sdk/src/runtime.rs
-require_fixed "LongTermMemoryControlStore" crates/core/src/memory/long_term_control.rs crates/core/tests/long_term_memory_control_contract.rs crates/sdk/src/runtime.rs
-require_fixed "tombstone" crates/core/src/memory/long_term_control.rs crates/sdk/src/store_internal/platform.rs crates/sdk/tests/long_term_memory_control_contract.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "LongTermMemoryControlReadStore" crates/core/src/memory/long_term_control.rs crates/core/src/memory/long_term_control crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/store-contract-tests/tests/long_term_memory_control_store_contract.rs crates/sdk/src/runtime.rs crates/sdk/src/runtime
+require_fixed "LongTermMemoryControlStore" crates/core/src/memory/long_term_control.rs crates/core/src/memory/long_term_control crates/core/tests/long_term_memory_control_contract.rs crates/sdk/src/runtime.rs crates/sdk/src/runtime
+require_fixed "tombstone" crates/core/src/memory/long_term_control.rs crates/core/src/memory/long_term_control crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/sdk/tests/long_term_memory_control_contract.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "forget_by_query" crates/core/src/memory/long_term_control.rs crates/core/tests/long_term_memory_control_contract.rs crates/sdk/tests/long_term_memory_control_contract.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "suppression policy" docs/en/api.md docs/zh-CN/api.md dev-docs/specs/memory/long-term-memory-control-surface-plan.md
 require_fixed "TranscriptDerivedRef" crates/core/src/memory/long_term_control.rs crates/sdk/tests/long_term_memory_control_contract.rs

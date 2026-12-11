@@ -223,6 +223,7 @@ pub(super) fn inspect(
         };
         finding(&mut report, e.stage(), namespace, None, namespace.is_some());
     }
+    verify_mutation_operation_pairs(tx, capacity.snapshot_max_bytes, &mut report)?;
     if let Some(image) = closure {
         if let Err(e) = check_closures(&image, capacity) {
             finding(&mut report, e.stage(), None, None, false);
@@ -360,6 +361,98 @@ fn verify_authority_pages(
             transcript_page::STAGE,
             "orphan_authoritative_rows",
         ));
+    }
+    Ok(())
+}
+
+fn verify_mutation_operation_pairs(
+    tx: &Connection,
+    record_bytes: usize,
+    report: &mut SqliteVerificationReport,
+) -> Result<()> {
+    const REPAIR_STAGE: &str = "memory_write_transaction_repair_required";
+    use bm_core::memory::{
+        MemoryMutationAuditRecord, MemoryMutationReceipt, MEMORY_MUTATION_AUDIT_NAMESPACE,
+        MEMORY_MUTATION_RECEIPT_NAMESPACE,
+    };
+
+    let mut receipt_stmt = tx
+        .prepare("SELECT rowid, key, value_json FROM bm_kv WHERE namespace = ?1 ORDER BY rowid")
+        .map_err(io)?;
+    let mut rows = receipt_stmt
+        .query([MEMORY_MUTATION_RECEIPT_NAMESPACE])
+        .map_err(io)?;
+    while let Some(row) = rows.next().map_err(io)? {
+        let rowid: i64 = row.get(0).map_err(io)?;
+        let key = row
+            .get_ref(1)
+            .map_err(io)?
+            .as_str()
+            .map_err(|e| Error::storage(STAGE, e))?;
+        let raw = row
+            .get_ref(2)
+            .map_err(io)?
+            .as_str()
+            .map_err(|e| Error::storage(STAGE, e))?;
+        let audit_value = match cell::json(
+            tx,
+            MEMORY_MUTATION_AUDIT_NAMESPACE,
+            key,
+            record_bytes,
+            REPAIR_STAGE,
+        ) {
+            Ok(value) => value,
+            Err(error @ (Error::Storage { .. } | Error::Io { .. })) => return Err(error),
+            Err(_) => None,
+        };
+        let valid = audit_value.is_some_and(|audit_json| {
+            let Ok(receipt) =
+                bm_core::compact_runtime::json::from_str::<MemoryMutationReceipt>(raw)
+            else {
+                return false;
+            };
+            let Ok(audit) =
+                bm_core::compact_runtime::json::from_value::<MemoryMutationAuditRecord>(audit_json)
+            else {
+                return false;
+            };
+            receipt.identity.storage_key() == key
+                && audit.identity.storage_key() == key
+                && receipt.validate_pair_with_audit(&audit).is_ok()
+        });
+        if !valid {
+            finding(
+                report,
+                REPAIR_STAGE,
+                Some(MEMORY_MUTATION_RECEIPT_NAMESPACE),
+                Some(rowid),
+                false,
+            );
+        }
+    }
+
+    let mut orphan_stmt = tx
+        .prepare(
+            "SELECT a.rowid FROM bm_kv a WHERE a.namespace = ?1 \
+             AND NOT EXISTS (SELECT 1 FROM bm_kv r WHERE r.namespace = ?2 AND r.key = a.key) \
+             ORDER BY a.rowid",
+        )
+        .map_err(io)?;
+    let mut orphans = orphan_stmt
+        .query(params![
+            MEMORY_MUTATION_AUDIT_NAMESPACE,
+            MEMORY_MUTATION_RECEIPT_NAMESPACE
+        ])
+        .map_err(io)?;
+    while let Some(row) = orphans.next().map_err(io)? {
+        let rowid: i64 = row.get(0).map_err(io)?;
+        finding(
+            report,
+            REPAIR_STAGE,
+            Some(MEMORY_MUTATION_AUDIT_NAMESPACE),
+            Some(rowid),
+            false,
+        );
     }
     Ok(())
 }

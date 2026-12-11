@@ -117,47 +117,25 @@ impl StorePlatform {
         subject_id: &str,
         now_secs: u64,
     ) -> Result<bool> {
-        use crate::store_internal::schema::{
-            control_plane_scope_manifest_key, ControlPlaneScopeManifest,
-            CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE,
-        };
-        let key = control_plane_scope_manifest_key(memory_space_id, memory_space_id)?;
-        let Some(document) = self
-            .read_json_docs_by_keys(
-                CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE,
-                std::slice::from_ref(&key),
-            )?
+        broad_visual_retention_blocked_with_reader(
+            memory_space_id,
+            subject_id,
+            now_secs,
+            self.capacity().kv_max_entries,
+            &mut |ns, key| self.read_single_json_doc_by_key(ns, key),
+        )
+    }
+
+    fn read_single_json_doc_by_key(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        Ok(self
+            .read_json_docs_by_keys(namespace, std::slice::from_ref(&key.to_owned()))?
             .into_iter()
             .next()
-        else {
-            return Ok(false);
-        };
-        let manifest: ControlPlaneScopeManifest =
-            bm_core::compact_runtime::json::from_value(document.value.clone())
-                .map_err(|error| invalid(error.to_string()))?;
-        manifest.validate(self.capacity().kv_max_entries)?;
-        if manifest.physical_key != key {
-            return Err(invalid("visual policy manifest key mismatch"));
-        }
-        let mut state = BackendTransactionState::default();
-        state.json.insert(
-            (CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE.into(), key),
-            document.value,
-        );
-        for entry in manifest.entries.iter().filter(|entry| {
-            entry.namespace == bm_core::memory::LONG_TERM_GOVERNANCE_POLICY_NAMESPACE
-        }) {
-            let value = self
-                .read_json_docs_by_keys(&entry.namespace, std::slice::from_ref(&entry.key))?
-                .into_iter()
-                .next()
-                .ok_or_else(|| invalid("visual policy manifest owner is missing"))?
-                .value;
-            state
-                .json
-                .insert((entry.namespace.clone(), entry.key.clone()), value);
-        }
-        broad_visual_retention_blocked_by_policy(&state, memory_space_id, subject_id, now_secs)
+            .map(|document| document.value))
     }
 
     pub(crate) fn read_perception_source_authorization(
@@ -534,42 +512,11 @@ impl StorePlatform {
         &self,
         memory_space_id: &str,
     ) -> Result<StoreJsonPrecondition> {
-        use crate::store_internal::schema::{
-            control_plane_scope_manifest_key, ControlPlaneScopeManifest,
-            CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE,
-        };
-        let key = control_plane_scope_manifest_key(memory_space_id, memory_space_id)?;
-        let value = self
-            .read_json_docs_by_keys(
-                CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE,
-                std::slice::from_ref(&key),
-            )?
-            .into_iter()
-            .next()
-            .map(|document| document.value);
-        match value {
-            Some(value) => {
-                let manifest: ControlPlaneScopeManifest =
-                    bm_core::compact_runtime::json::from_value(value.clone())
-                        .map_err(|error| invalid(error.to_string()))?;
-                manifest.validate(self.capacity().kv_max_entries)?;
-                if manifest.physical_key != key
-                    || manifest.memory_space_id != memory_space_id
-                    || manifest.mounted_subject_id != memory_space_id
-                {
-                    return Err(invalid("policy manifest differs from visual scope"));
-                }
-                Ok(StoreJsonPrecondition::Exact {
-                    namespace: CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE.into(),
-                    key,
-                    value,
-                })
-            }
-            None => Ok(StoreJsonPrecondition::Absent {
-                namespace: CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE.into(),
-                key,
-            }),
-        }
+        perception_policy_manifest_precondition_with_reader(
+            memory_space_id,
+            self.capacity().kv_max_entries,
+            &mut |ns, key| self.read_single_json_doc_by_key(ns, key),
+        )
     }
 
     pub(crate) fn current_perception_policy_manifest(
@@ -629,75 +576,9 @@ impl StorePlatform {
         &self,
         source: &PerceptionEpisodeSourceRef,
     ) -> Result<PerceptionEpisodeEvidenceV1> {
-        source.validate_contract()?;
-        let key = perception_episode_storage_key(
-            &source.memory_space_id,
-            &source.subject_id,
-            &source.source,
-            &source.episode_id,
-        )?;
-        let value = self
-            .read_json_docs_by_keys(PERCEPTION_EPISODE_NAMESPACE, std::slice::from_ref(&key))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| invalid("replayed episode is absent"))?
-            .value;
-        let episode: PerceptionEpisodeEvidenceV1 =
-            bm_core::compact_runtime::json::from_value(value)
-                .map_err(|error| invalid(error.to_string()))?;
-        episode.validate_contract()?;
-        if episode.source_ref()? != *source
-            || !self
-                .read_json_docs_by_keys(
-                    PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
-                    std::slice::from_ref(&key),
-                )?
-                .is_empty()
-        {
-            return Err(invalid("replayed episode is missing or withdrawn"));
-        }
-        let historical_value = self
-            .read_json_docs_by_keys(
-                PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE,
-                std::slice::from_ref(&key),
-            )?
-            .into_iter()
-            .next()
-            .ok_or_else(|| invalid("replayed episode lacks historical authorization"))?
-            .value;
-        let historical: PerceptionHistoricalAuthorizationV1 =
-            bm_core::compact_runtime::json::from_value(historical_value)
-                .map_err(|error| invalid(error.to_string()))?;
-        historical.validate_episode(&episode)?;
-        let root_value = self
-            .read_json_docs_by_keys(
-                PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
-                std::slice::from_ref(&key),
-            )?
-            .into_iter()
-            .next()
-            .ok_or_else(|| invalid("replayed episode lacks dependents root"))?
-            .value;
-        let root: PerceptionSourceDependentsRootV1 =
-            bm_core::compact_runtime::json::from_value(root_value)
-                .map_err(|error| invalid(error.to_string()))?;
-        root.validate_contract()?;
-        if root.source != *source {
-            return Err(invalid("replayed episode root differs from source"));
-        }
-        let identity = perception_source_fence_key(
-            &source.memory_space_id,
-            &source.subject_id,
-            source.relationship_id.as_deref(),
-            &source.source,
-        )?;
-        if !self
-            .read_json_docs_by_keys(PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE, &[identity])?
-            .is_empty()
-        {
-            return Err(invalid("replayed episode source is durably forbidden"));
-        }
-        Ok(episode)
+        assert_perception_episode_replay_allowed_with_reader(source, &mut |ns, key| {
+            self.read_single_json_doc_by_key(ns, key)
+        })
     }
 
     pub(super) fn plan_perception_source_fence_records(
@@ -1485,4 +1366,127 @@ impl StorePlatform {
             blob_preconditions,
         }))
     }
+}
+
+pub(crate) fn broad_visual_retention_blocked_with_reader(
+    memory_space_id: &str,
+    subject_id: &str,
+    now_secs: u64,
+    max_entries: usize,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<bool> {
+    use crate::store_internal::schema::{
+        control_plane_scope_manifest_key, ControlPlaneScopeManifest,
+        CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE,
+    };
+    let key = control_plane_scope_manifest_key(memory_space_id, memory_space_id)?;
+    let Some(value) = read_json(CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE, &key)? else {
+        return Ok(false);
+    };
+    let manifest: ControlPlaneScopeManifest =
+        bm_core::compact_runtime::json::from_value(value.clone())
+            .map_err(|error| invalid(error.to_string()))?;
+    manifest.validate(max_entries)?;
+    if manifest.physical_key != key {
+        return Err(invalid("visual policy manifest key mismatch"));
+    }
+    let mut state = BackendTransactionState::default();
+    state
+        .json
+        .insert((CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE.into(), key), value);
+    for entry in manifest
+        .entries
+        .iter()
+        .filter(|entry| entry.namespace == bm_core::memory::LONG_TERM_GOVERNANCE_POLICY_NAMESPACE)
+    {
+        let entry_value = read_json(&entry.namespace, &entry.key)?
+            .ok_or_else(|| invalid("visual policy manifest owner is missing"))?;
+        state
+            .json
+            .insert((entry.namespace.clone(), entry.key.clone()), entry_value);
+    }
+    broad_visual_retention_blocked_by_policy(&state, memory_space_id, subject_id, now_secs)
+}
+
+pub(crate) fn perception_policy_manifest_precondition_with_reader(
+    memory_space_id: &str,
+    max_entries: usize,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<StoreJsonPrecondition> {
+    use crate::store_internal::schema::{
+        control_plane_scope_manifest_key, ControlPlaneScopeManifest,
+        CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE,
+    };
+    let key = control_plane_scope_manifest_key(memory_space_id, memory_space_id)?;
+    match read_json(CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE, &key)? {
+        Some(value) => {
+            let manifest: ControlPlaneScopeManifest =
+                bm_core::compact_runtime::json::from_value(value.clone())
+                    .map_err(|error| invalid(error.to_string()))?;
+            manifest.validate(max_entries)?;
+            if manifest.physical_key != key
+                || manifest.memory_space_id != memory_space_id
+                || manifest.mounted_subject_id != memory_space_id
+            {
+                return Err(invalid("policy manifest differs from visual scope"));
+            }
+            Ok(StoreJsonPrecondition::Exact {
+                namespace: CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE.into(),
+                key,
+                value,
+            })
+        }
+        None => Ok(StoreJsonPrecondition::Absent {
+            namespace: CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE.into(),
+            key,
+        }),
+    }
+}
+
+pub(crate) fn assert_perception_episode_replay_allowed_with_reader(
+    source: &PerceptionEpisodeSourceRef,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<PerceptionEpisodeEvidenceV1> {
+    source.validate_contract()?;
+    let key = perception_episode_storage_key(
+        &source.memory_space_id,
+        &source.subject_id,
+        &source.source,
+        &source.episode_id,
+    )?;
+    let value = read_json(PERCEPTION_EPISODE_NAMESPACE, &key)?
+        .ok_or_else(|| invalid("replayed episode is absent"))?;
+    let episode: PerceptionEpisodeEvidenceV1 = bm_core::compact_runtime::json::from_value(value)
+        .map_err(|error| invalid(error.to_string()))?;
+    episode.validate_contract()?;
+    if episode.source_ref()? != *source
+        || read_json(PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, &key)?.is_some()
+    {
+        return Err(invalid("replayed episode is missing or withdrawn"));
+    }
+    let historical_value = read_json(PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE, &key)?
+        .ok_or_else(|| invalid("replayed episode lacks historical authorization"))?;
+    let historical: PerceptionHistoricalAuthorizationV1 =
+        bm_core::compact_runtime::json::from_value(historical_value)
+            .map_err(|error| invalid(error.to_string()))?;
+    historical.validate_episode(&episode)?;
+    let root_value = read_json(PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE, &key)?
+        .ok_or_else(|| invalid("replayed episode lacks dependents root"))?;
+    let root: PerceptionSourceDependentsRootV1 =
+        bm_core::compact_runtime::json::from_value(root_value)
+            .map_err(|error| invalid(error.to_string()))?;
+    root.validate_contract()?;
+    if root.source != *source {
+        return Err(invalid("replayed episode root differs from source"));
+    }
+    let identity = perception_source_fence_key(
+        &source.memory_space_id,
+        &source.subject_id,
+        source.relationship_id.as_deref(),
+        &source.source,
+    )?;
+    if read_json(PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE, &identity)?.is_some() {
+        return Err(invalid("replayed episode source is durably forbidden"));
+    }
+    Ok(episode)
 }

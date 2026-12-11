@@ -181,8 +181,9 @@ impl MemoryRuntime {
         Ok(Some(swc))
     }
 
-    pub(super) fn load_filtered_working_continuity_prose(
+    pub(super) fn render_working_continuity_prose_from(
         &self,
+        swc: Option<SubjectWorkingContinuityV1>,
         include_same_conversation: bool,
         runtime_private_allowed: bool,
         max_pulses: usize,
@@ -191,7 +192,7 @@ impl MemoryRuntime {
         if !runtime_private_allowed || max_pulses == 0 {
             return Ok(None);
         }
-        let Some(mut swc) = self.load_subject_working_continuity()? else {
+        let Some(mut swc) = swc else {
             return Ok(None);
         };
         let tx_store = self.config.platform.conversation_transcript_store();

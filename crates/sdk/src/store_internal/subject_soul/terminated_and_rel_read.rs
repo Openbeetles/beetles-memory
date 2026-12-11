@@ -842,7 +842,7 @@ pub(in super::super) mod tests {
 
         let db = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(db.execute(
-            "UPDATE bm_kv SET value_json=json_set(value_json,'$.content_digest',?1) WHERE namespace=?2",
+            "UPDATE bm_kv_rows SET value_json=json_set(value_json,'$.content_digest',?1) WHERE namespace=?2",
             rusqlite::params!["0".repeat(64), SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE],
         ).unwrap(), 1);
         drop(db);

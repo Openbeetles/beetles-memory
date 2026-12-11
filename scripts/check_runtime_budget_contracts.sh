@@ -264,23 +264,23 @@ if rg -n '^[[:space:]]*pub[[:space:]]+(backend|profile|memory_system_kind|event_
 fi
 
 if ! rg -n 'open_runtime_budget_authority' \
-  crates/sdk/src/store_internal/config.rs crates/sdk/src/store_internal/platform.rs >/dev/null \
+  crates/sdk/src/store_internal/config.rs crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform >/dev/null \
   || ! rg -n 'prepare_for_nonproduction_harness|NonproductionStorePreparation' \
-    crates/sdk/src/store.rs crates/sdk/src/store_internal/platform.rs >/dev/null; then
+    crates/sdk/src/store.rs crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform >/dev/null; then
   fail "Store preparation must compile one authority/report before opening production or benchmark capacity"
 fi
 
 for owner in \
-  crates/core/src/budget.rs \
+  crates/core/src/budget \
   crates/sdk/src/store_internal/config.rs \
-  crates/sdk/src/runtime.rs; do
+  crates/sdk/src/runtime; do
   if ! rg -n '#\[cfg\(feature = "nonproduction-replay-harness"\)\]' "$owner" >/dev/null; then
     fail "nonproduction budget controls must be feature-gated in $owner"
   fi
 done
 
 if ! rg -n 'NonproductionRuntimeBudgetLimits|compile_nonproduction_runtime_budget' \
-  crates/core/src/budget.rs crates/sdk/src/runtime.rs >/dev/null \
+  crates/core/src/budget.rs crates/core/src/budget crates/sdk/src/runtime.rs crates/sdk/src/runtime >/dev/null \
   || ! rg -n 'try_with_nonproduction_store_budget_limit' \
     crates/sdk/src/store_internal/config.rs >/dev/null \
   || ! rg -n 'open_with_benchmark_store_capacity' \

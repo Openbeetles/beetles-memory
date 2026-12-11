@@ -53,6 +53,7 @@ fn runtime_in_chat(
         .clock(Arc::new(Clock))
         .capability_policy(MemoryCapabilityPolicy::strict_profile())
         .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+        .space_knowledge_write_allowed(true)
         .agent_tool_registry(registry());
     if let Some(graph) = graph {
         builder = builder.subject_relationship_graph(graph);
@@ -1232,6 +1233,7 @@ fn shared_source_runtime(platform: &StorePlatform, agent: &str, governor: bool) 
         .clock(Arc::new(Clock))
         .capability_policy(MemoryCapabilityPolicy::strict_profile())
         .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+        .space_knowledge_write_allowed(true)
         .agent_tool_registry(registry())
         .build()
         .unwrap()
@@ -1250,7 +1252,7 @@ fn shared_sources(memory: &MemoryRuntime, revision: u64) -> MemoryWriteRequest {
                         memory_space_id: memory.memory_space_id().into(),
                         mounted_subject_id: memory.subject_id().into(),
                         document_id: id.into(),
-                        scope: Default::default(),
+                        scope: bm_core::memory::EvidenceDocumentScope::SpaceShared,
                         collection_id: None,
                         logical_document_id: None,
                         part_index: None,
@@ -1831,6 +1833,36 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                 prior_subjects,
                 "identical sources cannot advance subject epochs"
             );
+            let shared_scope = crate::MemoryArchiveScope::subject(
+                a.memory_space_id(),
+                system_governor_subject_id("pfi2-owner"),
+            )
+            .unwrap();
+            let shared_export = |store: &StorePlatform| {
+                crate::export_memory_space_from_platform_with_budget(
+                    store,
+                    crate::MemorySpaceExportRequest {
+                        scope: shared_scope.clone(),
+                        private_material_policy:
+                            crate::MemorySpacePrivateMaterialPolicy::IncludePrivate,
+                    },
+                    None,
+                )
+                .unwrap()
+                .archive
+            };
+            let shared_import = |store: &StorePlatform, archive| {
+                crate::import_memory_space_from_platform_with_budget(
+                    store,
+                    crate::MemorySpaceImportRequest {
+                        scope: shared_scope.clone(),
+                        expected_private_material_policy:
+                            crate::MemorySpacePrivateMaterialPolicy::IncludePrivate,
+                        archive,
+                    },
+                    None,
+                )
+            };
             let donor = StorePlatform::open(crate::StoreBackendConfig::in_memory(profile).unwrap())
                 .unwrap();
             import(&donor, original.clone()).unwrap();
@@ -1854,6 +1886,8 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                 )
                 .unwrap()
                 .is_empty());
+            let original_shared = shared_export(&platform);
+            shared_import(&donor, original_shared.clone()).unwrap();
             let donor_runtime = shared_source_runtime(&donor, "pfi2-agent", false);
             if change == "archive_delete" {
                 donor_runtime
@@ -1863,7 +1897,7 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                             .map(|id| MemoryEvidenceDocumentMutation::Delete {
                                 document_id: id.into(),
                                 expected_owner_revision: 1,
-                                scope: Default::default(),
+                                scope: bm_core::memory::EvidenceDocumentScope::SpaceShared,
                             })
                             .collect(),
                     })
@@ -1873,11 +1907,11 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                     .write(shared_sources(&donor_runtime, 2))
                     .unwrap();
             }
-            import(&platform, export(&donor))
+            shared_import(&platform, shared_export(&donor))
                 .expect("changed archive closes retained target dependents");
             let after = image(&platform);
             assert!(
-                import(&platform, original).is_err(),
+                shared_import(&platform, original_shared).is_err(),
                 "old archive must not resurrect or roll back a source identity"
             );
             assert_eq!(

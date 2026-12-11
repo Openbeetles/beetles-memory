@@ -859,26 +859,12 @@ impl StorePlatform {
                             )
                         }
                     })?;
-                audit.validate_contract().map_err(|error| {
+                receipt.validate_pair_with_audit(&audit).map_err(|error| {
                     Error::config(
                         "memory_write_transaction_repair_required",
                         format!("invalid authoritative mutation audit: {error}"),
                     )
                 })?;
-                if audit.audit_record_id != receipt.audit_record_id
-                    || audit.identity != receipt.identity
-                    || audit.intent_digest != receipt.intent_digest
-                    || audit.effect_plan_digest != receipt.effect_plan_digest
-                    || audit.transaction_id != receipt.transaction_id
-                    || audit.effect != receipt.effect
-                    || audit.changed_count != receipt.changed_count
-                    || audit.committed_at_unix_secs != receipt.committed_at_unix_secs
-                {
-                    return Err(Error::config(
-                        "memory_write_transaction_repair_required",
-                        "mutation receipt and authoritative audit binding differ",
-                    ));
-                }
                 Ok(Some(receipt))
             }
             _ => Err(Error::config(

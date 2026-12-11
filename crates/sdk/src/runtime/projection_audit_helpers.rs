@@ -1255,6 +1255,9 @@ impl MemoryRuntime {
             immutable_session,
             runtime_skill_materializer_dispatch,
             subject_soul,
+            conversation_key: checkpoint_key,
+            compaction_checkpoint: checkpoint,
+            subject_working_continuity,
             #[cfg(feature = "nonproduction-replay-harness")]
                 p8_no_execution_authority: _,
         } = recall_closure;
@@ -1301,13 +1304,6 @@ impl MemoryRuntime {
             self.config.host_environment_provider.as_ref(),
             authority.operation_time,
         )?;
-        let checkpoint_key = self.active_transcript_key(
-            self.config
-                .platform
-                .conversation_transcript_store()
-                .as_ref(),
-        )?;
-        let checkpoint = self.projection_compaction(&checkpoint_key, request.temporal_operation)?;
         let context = self.load_projection_context(ProjectionContextInput {
             checkpoint: checkpoint.as_ref(),
             request,
@@ -1318,6 +1314,7 @@ impl MemoryRuntime {
             host_environment: host_environment.as_ref(),
             subject_soul_selector: effective_soul_selector.as_ref(),
             subject_soul_read: subject_soul.as_ref(),
+            subject_working_continuity: subject_working_continuity.as_ref(),
             brief_episodic_pulses: brief_spec.map(|(pulses, _, _)| pulses),
         })?;
         if context.relationship_constitution.is_some()

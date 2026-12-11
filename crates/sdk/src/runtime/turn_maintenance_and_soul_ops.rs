@@ -16,6 +16,7 @@ impl MemoryRuntime {
             host_environment,
             subject_soul_selector,
             subject_soul_read,
+            subject_working_continuity,
             brief_episodic_pulses,
             checkpoint,
         } = input;
@@ -158,8 +159,7 @@ impl MemoryRuntime {
         let include_private_runtime_projection =
             self.config.privacy_policy.private_plane_projection_allowed
                 && lifecycle.admission.private_depth_allowed;
-        let latest_system_event_at = self
-            .load_subject_working_continuity()?
+        let latest_system_event_at = subject_working_continuity
             .and_then(|swc| swc.latest_system_event_watermark().map(|(ts, _)| ts));
         let context = load_prompt_memory_context(PromptMemoryContextParams {
             mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.as_str(),
@@ -236,7 +236,8 @@ impl MemoryRuntime {
             Some(cap) => (true, cap),
             None => (false, 6),
         };
-        context.subject_working_continuity_text = self.load_filtered_working_continuity_prose(
+        context.subject_working_continuity_text = self.render_working_continuity_prose_from(
+            subject_working_continuity.cloned(),
             include_same_conv,
             include_working_continuity_projection,
             pulse_limit,

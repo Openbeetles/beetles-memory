@@ -1209,18 +1209,48 @@ fn preview_history_cross_subject_and_budget_drops_cannot_mint_false_exposure() {
         .report()
         .selection_receipt()
         .is_none_or(|receipt| receipt.agent_tool_experiences.is_empty()));
+    let full_turn = project(
+        &a,
+        ProceduralProjectionBindingV1::Turn {
+            turn_id: "full-budget".into(),
+        },
+        16_384,
+    );
+    let full_block = full_turn.provider_payload().system_memory_block();
+    let tool_marker = "Tool experience I can draw on if use is permitted:";
+    let marker_byte = full_block
+        .find(tool_marker)
+        .expect("full turn projection includes agent tool hints");
+    let drop_budget = full_block[..marker_byte].trim_end().chars().count();
     let tiny = project(
         &a,
         ProceduralProjectionBindingV1::Turn {
             turn_id: "tiny".into(),
         },
-        128,
+        drop_budget,
     );
     assert!(tiny.provider_payload().agent_tool_hints().is_empty());
     assert!(tiny
         .report()
         .selection_receipt()
         .is_none_or(|receipt| receipt.agent_tool_experiences.is_empty()));
+    let too_tiny = a.project(MemoryProjectionRequest {
+        binding: ProceduralProjectionBindingV1::Turn {
+            turn_id: "too-tiny".into(),
+        },
+        temporal_operation: MemoryRecallTemporalOperation::Current,
+        user_query: "unpack archive".into(),
+        system_max_len: 128,
+        recent_messages_limit: 4,
+        pressure: PressureLevel::Normal,
+        mode_input: RuntimeLifecycleModeInput::default(),
+        structured_query_facets: vec![],
+        tool_registry_refs: vec![registry().registry_ref()],
+    });
+    let Err(too_tiny_err) = too_tiny else {
+        panic!("sub-minimum budget must fail closed without issuing any receipt");
+    };
+    assert_eq!(too_tiny_err.stage(), "memory_projection");
 }
 
 #[test]
@@ -1292,10 +1322,22 @@ fn esp_real_runtime_rejects_every_feedback_class_before_store_but_accepts_empty_
         !receipt.agent_tool_experiences.is_empty(),
         "real tool delivery signs the desktop receipt"
     );
-    let store = support::open_memory_store(
-        StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk).unwrap(),
-    )
-    .unwrap();
+    struct TempMount(std::path::PathBuf);
+    impl Drop for TempMount {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let mount = TempMount(std::env::temp_dir().join(format!(
+        "bm-psr-esp-real-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )));
+    let flash_root = mount.0.join("bm");
+    let store = support::open_esp_embedded_store(ProfileId::EspEmbeddedSdk, &flash_root);
     let esp = MemoryRuntime::builder()
         .identity(MemoryIdentity::new("agent-a", "receipt-owner").unwrap())
         .scope(MemoryScope::new("sdk.direct", "receipt-chat").unwrap())
@@ -1310,10 +1352,21 @@ fn esp_real_runtime_rejects_every_feedback_class_before_store_but_accepts_empty_
             .finalize_feedback
             .visible
     );
-    let mut variants = Vec::new();
     let mut receipt_only = empty_feedback_request(&esp, "esp-denied", receipt.clone());
-    variants.push(receipt_only.clone());
+    let before = store.export_replay_snapshot().unwrap();
+    let Err(Error::Other { source, .. }) = esp.finalize_turn(receipt_only.clone()) else {
+        panic!("foreign receipt needs its typed receipt error");
+    };
+    let typed = source
+        .downcast_ref::<ProceduralLearningSdkError>()
+        .expect("typed SDK error");
+    assert_eq!(typed.key, ProceduralLearningErrorKeyV1::ReceiptInvalid);
+    let after_foreign = store.export_replay_snapshot().unwrap();
+    assert_eq!(after_foreign.json_docs, before.json_docs);
+    assert_eq!(after_foreign.events, before.events);
+
     receipt_only.learning.selection_receipt = None;
+    let mut variants = Vec::new();
     let mut runtime_feedback = receipt_only.clone();
     runtime_feedback
         .learning
@@ -1348,7 +1401,6 @@ fn esp_real_runtime_rejects_every_feedback_class_before_store_but_accepts_empty_
         });
     variants.push(task_feedback);
     variants.push(request(&esp, "esp-denied", None));
-    let before = store.export_replay_snapshot().unwrap();
     for input in variants {
         let result = esp.finalize_turn(input);
         let Err(Error::Other { source, .. }) = result else {

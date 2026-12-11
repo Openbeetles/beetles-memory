@@ -65,9 +65,11 @@ impl MemoryRuntime {
                 context,
                 &authority.runtime_budget,
             )?;
+            let conversation_key = self.active_conversation_key_from_cache(None)?;
             return Ok(ProductionRecallReadViewMaterialization::Ready {
                 read_view: context.take_materialized_view(),
                 runtime_skill_materializer,
+                conversation_key,
             });
         }
         if runtime_skill_deep_premise_sources_allowed(authority.profile_entry.profile)
@@ -128,25 +130,12 @@ impl MemoryRuntime {
             }
         }
         context.materialize_daily_archive(memory_space_id, mounted_subject_id)?;
-        let conversation_id = self
-            .last_conversation_id
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-            .or_else(|| self.config.scope.conversation_id.clone())
-            .or_else(|| {
-                context
-                    .cached_json::<TranscriptConversationAlias>(
-                        "conversation_transcript_alias",
-                        &alias_key,
-                    )
-                    .ok()
-                    .flatten()
-                    .map(|alias| alias.conversation_id)
-            })
-            .unwrap_or_else(|| chat_id.to_string());
-        let conversation_key =
-            ConversationKey::new(memory_space_id, channel_id, conversation_id.clone())?;
+        let alias_override = context
+            .cached_json::<TranscriptConversationAlias>("conversation_transcript_alias", &alias_key)
+            .ok()
+            .flatten()
+            .map(|alias| alias.conversation_id);
+        let conversation_key = self.active_conversation_key_from_cache(alias_override)?;
         let archive_limit = super::transcript_session::archive_chat_limit(
             authority
                 .runtime_budget
@@ -315,7 +304,28 @@ impl MemoryRuntime {
         Ok(ProductionRecallReadViewMaterialization::Ready {
             read_view: context.take_materialized_view(),
             runtime_skill_materializer,
+            conversation_key,
         })
+    }
+
+    fn active_conversation_key_from_cache(
+        &self,
+        alias_conversation_id: Option<String>,
+    ) -> Result<ConversationKey> {
+        let last_conversation_id = self
+            .last_conversation_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let conversation_id = last_conversation_id
+            .or_else(|| self.config.scope.conversation_id.clone())
+            .or(alias_conversation_id)
+            .unwrap_or_else(|| self.config.scope.chat_id.clone());
+        ConversationKey::new(
+            self.config.memory_space_id.clone(),
+            self.config.scope.channel.clone(),
+            conversation_id,
+        )
     }
 
     pub(super) fn build_runtime_skill_projection_items(

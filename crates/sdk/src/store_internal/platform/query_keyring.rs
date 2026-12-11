@@ -2,16 +2,41 @@ use super::*;
 use crate::store_internal::transcript_cursor::fresh_keyring;
 pub(super) use crate::store_internal::transcript_cursor::MountCursorSeed;
 
+pub(crate) fn load_query_keyring_with_reader(
+    memory_space_id: &str,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<TranscriptQueryKeyringV1> {
+    stored_query_keyring_with_reader(memory_space_id, read_json)?.ok_or_else(|| {
+        Error::config(
+            "conversation_transcript_query_cursor",
+            "query keyring is missing",
+        )
+    })
+}
+
+fn stored_query_keyring_with_reader(
+    memory_space_id: &str,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<Option<TranscriptQueryKeyringV1>> {
+    let key = keyring_key(memory_space_id);
+    let Some(value) = read_json(TRANSCRIPT_QUERY_KEYRING_NAMESPACE, &key)? else {
+        return Ok(None);
+    };
+    let keyring = bm_core::compact_runtime::json::from_value::<TranscriptQueryKeyringV1>(value)
+        .map_err(|error| {
+            Error::config("conversation_transcript_query_cursor", error.to_string())
+        })?;
+    keyring.validate_for_memory_space(memory_space_id)?;
+    Ok(Some(keyring))
+}
+
 impl StorePlatform {
     pub(super) fn load_query_keyring(
         &self,
         memory_space_id: &str,
     ) -> Result<TranscriptQueryKeyringV1> {
-        self.stored_query_keyring(memory_space_id)?.ok_or_else(|| {
-            Error::config(
-                "conversation_transcript_query_cursor",
-                "query keyring is missing",
-            )
+        load_query_keyring_with_reader(memory_space_id, &mut |ns, key| {
+            self.engine.get_json_value(ns, key)
         })
     }
 
@@ -19,19 +44,9 @@ impl StorePlatform {
         &self,
         memory_space_id: &str,
     ) -> Result<Option<TranscriptQueryKeyringV1>> {
-        let key = keyring_key(memory_space_id);
-        let Some(value) = self
-            .engine
-            .get_json_value(TRANSCRIPT_QUERY_KEYRING_NAMESPACE, &key)?
-        else {
-            return Ok(None);
-        };
-        let keyring = bm_core::compact_runtime::json::from_value::<TranscriptQueryKeyringV1>(value)
-            .map_err(|error| {
-                Error::config("conversation_transcript_query_cursor", error.to_string())
-            })?;
-        keyring.validate_for_memory_space(memory_space_id)?;
-        Ok(Some(keyring))
+        stored_query_keyring_with_reader(memory_space_id, &mut |ns, key| {
+            self.engine.get_json_value(ns, key)
+        })
     }
 
     pub(super) fn fresh_query_keyring(

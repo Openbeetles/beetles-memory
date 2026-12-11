@@ -177,7 +177,7 @@ fn sqlite_maintenance_preserves_an_unpaired_or_divergent_generic_mutation_operat
                     (audit_rowid, AUDIT_NAMESPACE, &audit)
                 };
                 db.execute(
-                    "INSERT INTO bm_kv(rowid,namespace,key,value_json) VALUES(?1,?2,?3,?4)",
+                    "INSERT INTO bm_kv_rows(rowid,namespace,key,value_json) VALUES(?1,?2,?3,?4)",
                     rusqlite::params![row, namespace, &key, value],
                 )
                 .unwrap();

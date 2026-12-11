@@ -115,6 +115,7 @@ mod projection_budget_truncation_tests {
                     host_environment: None,
                     subject_soul_selector: None,
                     subject_soul_read: None,
+                    subject_working_continuity: None,
                     brief_episodic_pulses: None,
                 })
                 .unwrap();
@@ -302,6 +303,7 @@ mod projection_budget_truncation_tests {
                 host_environment: None,
                 subject_soul_selector: None,
                 subject_soul_read: None,
+                subject_working_continuity: None,
                 brief_episodic_pulses: None,
             })
             .unwrap();

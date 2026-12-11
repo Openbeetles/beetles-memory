@@ -833,6 +833,9 @@ pub(super) struct MaterializedProductionRecall {
     pub(super) procedural: Vec<MaterializedRuntimeSkillProjection>,
     pub(super) runtime_skill_materializer: Option<RuntimeSkillMaterializerObservation>,
     pub(super) subject_soul: Option<SubjectSoulVerifiedStoreRead>,
+    pub(super) conversation_key: bm_core::memory::ConversationKey,
+    pub(super) compaction_checkpoint: Option<crate::store_internal::compaction::StoredCheckpoint>,
+    pub(super) subject_working_continuity: Option<bm_core::memory::SubjectWorkingContinuityV1>,
     pub(super) manifest_closure: ValidatedRecallManifestClosure,
 }
 
@@ -840,6 +843,7 @@ pub(super) enum ProductionRecallReadViewMaterialization {
     Ready {
         read_view: RecallReadView,
         runtime_skill_materializer: Option<RuntimeSkillMaterializerObservation>,
+        conversation_key: bm_core::memory::ConversationKey,
     },
 }
 
@@ -955,6 +959,9 @@ pub(super) struct ProductionRecallClosure {
     pub(super) immutable_session: RecallImmutableSessionBinding,
     pub(super) runtime_skill_materializer_dispatch: Option<RuntimeSkillMaterializerDispatchReceipt>,
     pub(super) subject_soul: Option<SubjectSoulVerifiedStoreRead>,
+    pub(super) conversation_key: bm_core::memory::ConversationKey,
+    pub(super) compaction_checkpoint: Option<crate::store_internal::compaction::StoredCheckpoint>,
+    pub(super) subject_working_continuity: Option<bm_core::memory::SubjectWorkingContinuityV1>,
     #[cfg(feature = "nonproduction-replay-harness")]
     pub(super) p8_no_execution_authority: crate::P8NoExecutionCounterfactualAuthority,
 }

@@ -325,6 +325,28 @@ impl MemoryMutationReceipt {
             _ => Ok(()),
         }
     }
+
+    /// Verifies that a durable mutation receipt and its authoritative audit
+    /// record are both contract-valid and bound to the exact same operation.
+    pub fn validate_pair_with_audit(&self, audit: &MemoryMutationAuditRecord) -> Result<()> {
+        self.validate_contract()?;
+        audit.validate_contract()?;
+        if audit.audit_record_id != self.audit_record_id
+            || audit.identity != self.identity
+            || audit.intent_digest != self.intent_digest
+            || audit.effect_plan_digest != self.effect_plan_digest
+            || audit.transaction_id != self.transaction_id
+            || audit.effect != self.effect
+            || audit.changed_count != self.changed_count
+            || audit.committed_at_unix_secs != self.committed_at_unix_secs
+        {
+            return Err(Error::invalid_input(
+                "memory_mutation_operation_closure",
+                "mutation receipt and authoritative audit are not an exact operation binding",
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn validate_component(value: &str, field: &'static str) -> Result<()> {

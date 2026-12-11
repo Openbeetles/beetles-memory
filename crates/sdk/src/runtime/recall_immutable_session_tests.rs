@@ -744,6 +744,16 @@ pub(super) mod recall_immutable_session_observer_tests {
                 memory_facet_manifest_key(memory_space_id, mounted_subject_id)
                     .expect("subject facet root key"),
             ));
+            if let Some(owner_id) = memory_space_id.strip_prefix("space:") {
+                json_addresses.insert((
+                    MEMORY_FACET_POSTING_NAMESPACE.to_string(),
+                    memory_facet_manifest_key(
+                        memory_space_id,
+                        &bm_core::memory::system_governor_subject_id(owner_id),
+                    )
+                    .expect("governor facet root key"),
+                ));
+            }
             json_addresses.insert((
                 MEMORY_FACET_POSTING_NAMESPACE.to_string(),
                 facet_manifest_key.clone(),

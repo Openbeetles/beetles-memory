@@ -2496,7 +2496,23 @@ fn runtime_mutates_shared_fact_memory_from_transcript_derived_ref_target() {
 
 #[test]
 fn runtime_rejects_bulk_forget_when_profile_hides_capability() {
-    let platform = support::seeded_store_platform(ProfileId::EspStandaloneMemory);
+    struct TempMount(std::path::PathBuf);
+    impl Drop for TempMount {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let mount = TempMount(std::env::temp_dir().join(format!(
+        "bm-ltm-esp-bulk-forget-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    )));
+    let flash_root = mount.0.join("bm");
+    let platform = support::open_esp_embedded_store(ProfileId::EspStandaloneMemory, &flash_root);
+    support::seed_long_term_memory(&platform, ProfileId::EspStandaloneMemory);
     let runtime = support::test_runtime_with_scope(
         platform,
         ProfileId::EspStandaloneMemory,

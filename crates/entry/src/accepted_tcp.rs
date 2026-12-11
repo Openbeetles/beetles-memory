@@ -68,6 +68,10 @@ impl EntryAcceptedTcpStream {
         result.and(restore)
     }
 
+    pub(crate) fn peek(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream.peek(buffer)
+    }
+
     pub(crate) const fn peer_addr(&self) -> SocketAddr {
         self.peer_addr
     }

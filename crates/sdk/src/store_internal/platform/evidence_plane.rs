@@ -1070,21 +1070,16 @@ pub(super) fn validate_mutation_operation_closure(
         || receipt.effect != operation.effect
         || receipt.changed_count != operation.changed_count
         || receipt.audit_record_id != key
-        || audit.audit_record_id != receipt.audit_record_id
-        || audit.identity != receipt.identity
-        || audit.intent_digest != receipt.intent_digest
-        || audit.effect_plan_digest != receipt.effect_plan_digest
-        || audit.transaction_id != receipt.transaction_id
-        || audit.effect != receipt.effect
-        || audit.changed_count != receipt.changed_count
         || audit.actor_subject_id != operation.actor_subject_id
-        || audit.committed_at_unix_secs != receipt.committed_at_unix_secs
     {
         return Err(Error::config(
             "memory_mutation_operation_closure",
             "mutation receipt and authoritative audit are not an exact operation binding",
         ));
     }
+    receipt
+        .validate_pair_with_audit(&audit)
+        .map_err(|error| Error::config("memory_mutation_operation_closure", error.to_string()))?;
     Ok(())
 }
 

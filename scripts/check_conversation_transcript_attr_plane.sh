@@ -44,35 +44,35 @@ require_regex() {
 }
 
 require_fixed "conversation-transcript-attribute-plane-plan.md" dev-docs/README.md
-require_fixed "TranscriptAttrEnvelope" crates/core/src/memory/transcript.rs crates/core/src/memory/mod.rs crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "TranscriptAttrScope" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
-require_fixed "TranscriptAttrValueKind" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "TranscriptAttrSource" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
-require_fixed "TranscriptAttrGovernance" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
-require_fixed "TranscriptAttrLink" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
-require_fixed "TranscriptAttrWriteReport" crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs
-require_fixed "attrs: Vec<TranscriptAttrEnvelope>" crates/core/src/memory/transcript.rs
-require_fixed "attr_id" crates/core/src/memory/transcript.rs docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
-require_fixed "attr_key" crates/core/src/memory/transcript.rs docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
-require_fixed "AttrVisibility" crates/core/src/memory/transcript.rs
-require_fixed "AttrValueBudget" crates/core/src/memory/transcript.rs
-require_fixed "AttrLifecyclePolicy" crates/core/src/memory/transcript.rs
-require_fixed "conversation_transcript_attr" crates/sdk/src/store_internal/platform.rs crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/operator-guide.md docs/zh-CN/operator-guide.md
-require_fixed "upsert_transcript_attrs" crates/core/src/memory/transcript.rs crates/sdk/src/store_internal/platform.rs
-require_fixed "list_transcript_attrs" crates/core/src/memory/transcript.rs crates/sdk/src/store_internal/platform.rs
-require_fixed "inspect_repair_records" crates/core/src/memory/transcript.rs crates/sdk/src/store_internal/platform.rs
-require_fixed "MissingAttrTargetTurn" crates/core/src/memory/transcript.rs docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
-require_fixed "MissingAttrTargetMessage" crates/core/src/memory/transcript.rs docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
+require_fixed "TranscriptAttrEnvelope" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/core/src/memory/mod.rs crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "TranscriptAttrScope" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
+require_fixed "TranscriptAttrValueKind" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "TranscriptAttrSource" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
+require_fixed "TranscriptAttrGovernance" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
+require_fixed "TranscriptAttrLink" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs dev-docs/specs/transcript/conversation-transcript-attribute-plane-plan.md
+require_fixed "TranscriptAttrWriteReport" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs
+require_fixed "attrs: Vec<TranscriptAttrEnvelope>" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
+require_fixed "attr_id" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
+require_fixed "attr_key" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
+require_fixed "AttrVisibility" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
+require_fixed "AttrValueBudget" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
+require_fixed "AttrLifecyclePolicy" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
+require_fixed "conversation_transcript_attr" crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/operator-guide.md docs/zh-CN/operator-guide.md
+require_fixed "upsert_transcript_attrs" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform
+require_fixed "list_transcript_attrs" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform
+require_fixed "inspect_repair_records" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform
+require_fixed "MissingAttrTargetTurn" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
+require_fixed "MissingAttrTargetMessage" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
 require_fixed "MemoryTranscriptAttrWriteRequest" crates/sdk/src/ops crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
 require_fixed "MemoryTranscriptAttrWriteReport" crates/sdk/src/ops crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "redactions_preview" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
-require_fixed "profile_budget_applied" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "audit_event_id" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
-require_fixed "record_transcript_attrs" crates/sdk/src/runtime.rs crates/sdk/tests/conversation_transcript_runtime_contract.rs docs/en/api.md docs/zh-CN/api.md docs/en/operator-guide.md docs/zh-CN/operator-guide.md
-require_fixed "max_attrs_per_turn" crates/core/src/budget.rs crates/sdk/src/runtime.rs
-require_fixed "max_attrs_per_message" crates/core/src/budget.rs crates/sdk/src/runtime.rs crates/sdk/tests/runtime_budget_contract.rs
+require_fixed "redactions_preview" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
+require_fixed "profile_budget_applied" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "audit_event_id" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
+require_fixed "record_transcript_attrs" crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/conversation_transcript_runtime_contract.rs docs/en/api.md docs/zh-CN/api.md docs/en/operator-guide.md docs/zh-CN/operator-guide.md
+require_fixed "max_attrs_per_turn" crates/core/src/budget.rs crates/sdk/src/runtime.rs crates/sdk/src/runtime
+require_fixed "max_attrs_per_message" crates/core/src/budget.rs crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/runtime_budget_contract.rs
 require_fixed "transcript_attr_budget_limits_visible_message_attrs_and_reports_redaction" crates/sdk/tests/runtime_budget_contract.rs
-require_fixed "TranscriptRedactionReason::AttrValueBudget" crates/sdk/src/runtime.rs crates/sdk/tests/runtime_budget_contract.rs
+require_fixed "TranscriptRedactionReason::AttrValueBudget" crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/runtime_budget_contract.rs
 require_fixed "AdapterOperation::TranscriptAttrWrite" crates/adapter/src/contract.rs crates/adapter/src/dispatch.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs crates/cli/src/lib.rs
 require_fixed "memory_transcript_attr_write" crates/mcp/src/lib.rs crates/mcp/tests/mcp_contract.rs
 require_fixed "/memory/transcript/attrs" crates/http/src/lib.rs crates/http/tests/http_contract.rs
@@ -108,14 +108,16 @@ for crate in bm-adapter bm-cli bm-http bm-wss bm-mcp bm-a2a; do
 done
 
 if rg -n 'TaskRecord|TaskDelegationLifecycleEvent|PolicyDecision|HumanGate|CapabilityCall|ArtifactRecord|FileWorkspace' \
-  crates/core/src/memory/transcript.rs crates/sdk/src/runtime.rs crates/sdk/src/ops.rs crates/sdk/src/ops | rg -v 'TranscriptAttr|DerivedMemory|MemoryLongTermTarget'; then
+  crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/src/ops.rs crates/sdk/src/ops \
+  --glob '!**/tests/**' --glob '!*_tests.rs' --glob '!*_tests_*.rs' \
+  | rg -v 'TranscriptAttr|DerivedMemory|MemoryLongTermTarget'; then
   echo "core/store/sdk appear to put host business owner records into transcript attr implementation" >&2
   exit 1
 fi
 
 store_attr_scan="$(
-  sed -n '/fn upsert_transcript_attrs/,/^    fn append_derived_memory_ref/p' crates/sdk/src/store_internal/platform.rs
-  sed -n '/fn transcript_attr_rejection/,/^impl ScopedLongTermMemoryStore/p' crates/sdk/src/store_internal/platform.rs
+  sed -n '/fn upsert_transcript_attrs/,/^    fn append_derived_memory_ref/p' crates/sdk/src/store_internal/platform/task_and_closure.rs
+  sed -n '/fn transcript_attr_rejection/,/^impl ScopedLongTermMemoryStore/p' crates/sdk/src/store_internal/platform/closure_validators.rs
 )"
 if printf '%s\n' "$store_attr_scan" | rg -n 'TaskRecord|TaskDelegationLifecycleEvent|PolicyDecision|HumanGate|CapabilityCall|ArtifactRecord|FileWorkspace' \
   | rg -v 'TranscriptAttr|DerivedMemory|MemoryLongTermTarget'; then

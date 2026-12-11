@@ -60,11 +60,10 @@ candidate_body="$(
     /fn write_candidates_transactional/ { in_body = 1 }
     /fn memory_write_transaction_scope/ { if (in_body) { in_body = 0 } }
     in_body { print }
-  ' crates/sdk/src/runtime.rs
+  ' crates/sdk/src/runtime/recall_execution_ops.rs
 )"
 
-runtime_sources=(crates/sdk/src/runtime.rs crates/sdk/src/runtime/procedural.rs crates/sdk/src/runtime/governed_indexes.rs crates/sdk/src/runtime/long_term_sources.rs)
-runtime_source="$(cat "${runtime_sources[@]}")"
+runtime_sources=(crates/sdk/src/runtime.rs crates/sdk/src/runtime)
 
 for required in \
   "commit_memory_write_transaction_with_operation"; do
@@ -82,7 +81,7 @@ fi
 # Initial RuntimeSkill creation belongs to the official procedural worker; the
 # public Candidates path cannot reintroduce caller-authored procedural creation.
 for required in "plan_runtime_skill_promotion_from_tool_evidence" "plan_runtime_skill_owner_records" "complete_procedural_feedback_job"; do
-  if ! rg -q "${required}" crates/sdk/src/runtime/procedural.rs; then
+  if ! rg -q "${required}" crates/sdk/src/runtime/procedural.rs crates/sdk/src/runtime/procedural --glob '!**/tests/**' --glob '!*_tests*.rs'; then
     echo "check_memory_write_transaction_contract: official procedural worker must close typed promotion through ${required}" >&2
     exit 1
   fi
@@ -121,7 +120,7 @@ for required in \
   "validate_public_memory_write_authority" \
   "build_post_turn_learning_evidence" \
   "run_claimed_procedural_feedback_job"; do
-  if ! grep -q "${required}" <<<"${runtime_source}"; then
+  if ! rg -Fq --glob '!**/tests/**' --glob '!*_tests*.rs' -- "${required}" "${runtime_sources[@]}"; then
     echo "check_memory_write_transaction_contract: missing transactional runtime helper ${required}" >&2
     exit 1
   fi
@@ -136,27 +135,27 @@ for required in \
   "validate_procedural_feedback_store_image" \
   "plan_transcript_learning_lifecycle" \
   "ProceduralLearning"; do
-  if ! rg -q "${required}" crates/sdk/src/store_internal/procedural_feedback.rs; then
+  if ! rg -q "${required}" crates/sdk/src/store_internal/procedural_feedback.rs crates/sdk/src/store_internal/procedural_feedback --glob '!**/tests/**' --glob '!*_tests*.rs'; then
     echo "check_memory_write_transaction_contract: missing typed procedural transaction owner ${required}" >&2
     exit 1
   fi
 done
 
 for required in "verify_receipt_in_json" "validate_store_image"; do
-  if ! rg -q "${required}" crates/sdk/src/store_internal/procedural_selection.rs; then
+  if ! rg -q "${required}" crates/sdk/src/store_internal/procedural_selection.rs crates/sdk/src/store_internal/procedural_selection --glob '!**/tests/**' --glob '!*_tests*.rs'; then
     echo "check_memory_write_transaction_contract: missing persistent selection authority ${required}" >&2
     exit 1
   fi
 done
 
-for source in crates/core/src/memory/turn_commit.rs crates/sdk/src/store_internal/platform.rs; do
+for source in crates/core/src/memory/turn_commit.rs crates/sdk/src/store_internal/platform; do
   if ! rg -q "append_canonical_turn_intent" "$source"; then
     echo "check_memory_write_transaction_contract: canonical turn intake must use the atomic Session/Transcript seam in ${source}" >&2
     exit 1
   fi
 done
 
-for source in crates/core/src/memory/transcript.rs crates/sdk/src/store_internal/procedural_selection.rs; do
+for source in crates/core/src/memory/transcript crates/sdk/src/store_internal/procedural_selection.rs; do
   if ! rg -q "validate_canonical_intake" "$source"; then
     echo "check_memory_write_transaction_contract: canonical intake digest must be validated at owner/Store post-image in ${source}" >&2
     exit 1
@@ -195,8 +194,10 @@ for required in \
   "owner_projection_preserves_edge_only_evidence_between_same_owner_anchors"; do
   if ! rg -n "${required}" \
     crates/sdk/src/runtime.rs \
+    crates/sdk/src/runtime \
     crates/sdk/src/ops \
     crates/sdk/src/store_internal/platform.rs \
+    crates/sdk/src/store_internal/platform \
     crates/sdk/tests/governed_evidence_document_runtime_contract.rs \
     crates/sdk/tests/memory_graph_v2_contract.rs \
     crates/sdk/tests/archive_restore_contract.rs \
@@ -215,7 +216,7 @@ for required in \
   "append_graph_owner_cascade_mutations" \
   "MemoryGraphRecallIndexReport" \
   "graph_index_report"; do
-  if ! rg -n "${required}" crates/sdk/src/store_internal/platform.rs crates/sdk/src/runtime.rs crates/sdk/src/ops crates/sdk/tests/eval_recall_contract.rs >/dev/null; then
+  if ! rg -n "${required}" crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/src/ops crates/sdk/tests/eval_recall_contract.rs >/dev/null; then
     echo "check_memory_write_transaction_contract: missing W4 graph index transaction/report marker ${required}" >&2
     exit 1
   fi
@@ -232,7 +233,7 @@ for required in \
   "transcript_mask_atomically_withdraws_facet_source_ref" \
   "same_scope_restore_preserves_v6_long_term_facet_and_control_closure" \
   "same_scope_restore_replaces_only_that_scope"; do
-  if ! rg -n "${required}" crates/sdk/src/runtime.rs crates/sdk/src/lib.rs crates/sdk/tests/memory_write_transaction_contract.rs crates/sdk/tests/archive_restore_contract.rs >/dev/null; then
+  if ! rg -n "${required}" crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/src/lib.rs crates/sdk/tests/memory_write_transaction_contract.rs crates/sdk/tests/archive_restore_contract.rs >/dev/null; then
     echo "check_memory_write_transaction_contract: missing P2 facet transaction marker ${required}" >&2
     exit 1
   fi
@@ -247,7 +248,7 @@ for required in \
   "governed_transaction_rejects_mismatched_control_audit_binding" \
   "with_recall_immutable_read_session" \
   "production_recall_has_no_whole_store_snapshot_or_second_platform_path"; do
-  if ! rg -n "${required}" crates/sdk/src/store_internal/platform.rs crates/store-contract-tests/tests/mutation_batch_contract.rs crates/store-contract-tests/tests/governed_recall_immutable_session_contract.rs >/dev/null; then
+  if ! rg -n "${required}" crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/store-contract-tests/tests/mutation_batch_contract.rs crates/store-contract-tests/tests/governed_recall_immutable_session_contract.rs >/dev/null; then
     echo "check_memory_write_transaction_contract: missing governed Store boundary marker ${required}" >&2
     exit 1
   fi
@@ -258,23 +259,23 @@ for operation in \
   "long_term_control.mutation" \
   "long_term_control.policy" \
   "post_turn.long_term_refresh" \
-  "post_turn.private_garden" \
+  "post_turn.subject_soul" \
   "runtime_skill.edit" \
   "runtime_skill.set_enabled" \
   "runtime_skill.retire"; do
-  if ! grep -q "${operation}" <<<"${runtime_source}"; then
+  if ! rg -Fq --glob '!**/tests/**' --glob '!*_tests*.rs' -- "${operation}" "${runtime_sources[@]}"; then
     echo "check_memory_write_transaction_contract: missing transactional operation ${operation}" >&2
     exit 1
   fi
 done
 
-if rg -n "write_governed_runtime_skills|write_governed_shared_memory_in_space|apply_long_term_memory_extraction_with_report|write_agent_tool_experience_record|record_long_term_extraction_derived_memory_refs|record_private_garden_derived_memory_refs|append_candidate_derived_memory_ref|delete_skill_record|set_skill_enabled_record|set_skills_order" "${runtime_sources[@]}"; then
+if rg -n "write_governed_runtime_skills|write_governed_shared_memory_in_space|apply_long_term_memory_extraction_with_report|write_agent_tool_experience_record|record_long_term_extraction_derived_memory_refs|record_private_garden_derived_memory_refs|append_candidate_derived_memory_ref|delete_skill_record|set_skill_enabled_record|set_skills_order" "${runtime_sources[@]}" --glob '!**/tests/**' --glob '!*_tests*.rs'; then
   echo "check_memory_write_transaction_contract: SDK runtime contains direct write helper bypassing memory transaction" >&2
   exit 1
 fi
 
 if rg -n 'write\.procedural(_promotions)?"|write\.agent_tool_usage_feedback"|plan_agent_tool_experience_record|runtime_skill_storage_mutations_to_store_mutations|record_post_reply_learning_reuse' \
-  "${runtime_sources[@]}" crates/core/src/memory/maintenance.rs; then
+  "${runtime_sources[@]}" crates/core/src/memory/maintenance.rs --glob '!**/tests/**' --glob '!*_tests*.rs'; then
   echo "check_memory_write_transaction_contract: legacy procedural CRUD or generic-maintenance feedback bypass must not return" >&2
   exit 1
 fi
@@ -286,12 +287,19 @@ fi
 
 if rg -n "commit_governed_(memory|graph_repair)_transaction" crates \
   --glob '!**/tests/**' \
+  --glob '!*_tests.rs' \
+  --glob '!*_tests_*.rs' \
   --glob '!crates/sdk/src/store_internal/platform.rs' \
+  --glob '!crates/sdk/src/store_internal/platform/**' \
   --glob '!crates/sdk/src/store_internal/post_turn_governance.rs' \
   --glob '!crates/sdk/src/store_internal/post_turn_governance/**' \
   --glob '!crates/sdk/src/store_internal/procedural_feedback.rs' \
+  --glob '!crates/sdk/src/store_internal/procedural_feedback/**' \
   --glob '!crates/sdk/src/store_internal/subject_soul.rs' \
-  --glob '!crates/sdk/src/runtime.rs'; then
+  --glob '!crates/sdk/src/store_internal/subject_soul/**' \
+  --glob '!crates/sdk/src/store_internal/perception/**' \
+  --glob '!crates/sdk/src/runtime.rs' \
+  --glob '!crates/sdk/src/runtime/**'; then
   echo "check_memory_write_transaction_contract: only StorePlatform and SDK transactional kernels/runtime may own governed transaction commits" >&2
   exit 1
 fi

@@ -29,8 +29,8 @@ use bm_adapter::{
 };
 #[cfg(feature = "server-std")]
 use bm_entry::{
-    read_http_request_head, validate_loopback_origin, EntryAcceptedTcpStream,
-    EntryHttpIngressErrorKind, EntryHttpIngressLimits,
+    read_accepted_tcp_http_request_head, validate_loopback_origin, EntryAcceptedTcpStream,
+    EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryHttpRequestHead,
 };
 #[cfg(any(feature = "server-std", feature = "client-compact"))]
 use bm_entry::{
@@ -398,12 +398,19 @@ struct WssHandshake {
 
 #[cfg(feature = "server-std")]
 fn read_websocket_handshake(
-    stream: &mut impl Read,
+    stream: &mut EntryAcceptedTcpStream,
     max_header_bytes: usize,
 ) -> bm_sdk::Result<WssHandshake> {
     let limits = EntryHttpIngressLimits::new(max_header_bytes, usize::MAX)
         .map_err(|err| bm_sdk::Error::config("wss_handshake", err.to_string()))?;
-    let head = read_http_request_head(stream, limits).map_err(|err| {
+    parse_websocket_handshake_head(read_accepted_tcp_http_request_head(stream, limits))
+}
+
+#[cfg(feature = "server-std")]
+fn parse_websocket_handshake_head(
+    head: Result<EntryHttpRequestHead, bm_entry::EntryHttpIngressError>,
+) -> bm_sdk::Result<WssHandshake> {
+    let head = head.map_err(|err| {
         let stage = if matches!(
             err.kind(),
             EntryHttpIngressErrorKind::PayloadTooLarge | EntryHttpIngressErrorKind::Io
@@ -837,8 +844,10 @@ pub const fn message_specs() -> &'static [WssMessageSpec] {
 mod tests {
     use std::io::Cursor;
 
+    use bm_entry::{read_http_request_head, EntryHttpIngressLimits};
+
     use super::{
-        read_client_text_frame, read_websocket_handshake, validate_websocket_key,
+        parse_websocket_handshake_head, read_client_text_frame, validate_websocket_key,
         write_server_text_frame, wss_origin_allowed,
     };
 
@@ -862,8 +871,11 @@ mod tests {
             "GET /memory/ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
         ] {
             let mut stream = Cursor::new(request.as_bytes());
-            let error = read_websocket_handshake(&mut stream, 4096)
-                .expect_err("ambiguous websocket handshake must fail closed");
+            let error = parse_websocket_handshake_head(read_http_request_head(
+                &mut stream,
+                EntryHttpIngressLimits::new(4096, usize::MAX).expect("limits"),
+            ))
+            .expect_err("ambiguous websocket handshake must fail closed");
             assert_eq!(error.stage(), "wss_handshake");
         }
     }

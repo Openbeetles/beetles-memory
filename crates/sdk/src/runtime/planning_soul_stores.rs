@@ -935,6 +935,7 @@ pub(super) struct ProjectionContextInput<'a> {
     pub(super) host_environment: Option<&'a bm_core::memory::HostEnvironmentSnapshot>,
     pub(super) subject_soul_selector: Option<&'a SubjectSoulReadSelectorV1>,
     pub(super) subject_soul_read: Option<&'a SubjectSoulVerifiedStoreRead>,
+    pub(super) subject_working_continuity: Option<&'a bm_core::memory::SubjectWorkingContinuityV1>,
     pub(super) brief_episodic_pulses: Option<usize>,
 }
 

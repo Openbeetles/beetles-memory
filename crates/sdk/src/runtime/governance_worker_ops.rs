@@ -568,17 +568,35 @@ impl MemoryRuntime {
         operation_kind: MemoryMutationOperationKind,
         request: &T,
     ) -> Result<MemoryMutationExecutionContext> {
+        self.memory_mutation_execution_context_with_mounted_subject(
+            operation_id,
+            operation_kind,
+            request,
+            None,
+        )
+    }
+
+    pub(super) fn memory_mutation_execution_context_with_mounted_subject<T: Serialize>(
+        &self,
+        operation_id: String,
+        operation_kind: MemoryMutationOperationKind,
+        request: &T,
+        mounted_subject_id_override: Option<&str>,
+    ) -> Result<MemoryMutationExecutionContext> {
         let canonical_request = serde_json::to_vec(request).map_err(|error| {
             Error::config(
                 "memory_mutation_operation_intent",
                 format!("failed to canonicalize mutation intent: {error}"),
             )
         })?;
+        let mounted_subject_id = mounted_subject_id_override
+            .unwrap_or(&self.config.scoped_runtime.mounted_subject_id)
+            .to_string();
         Ok(MemoryMutationExecutionContext {
             identity: MemoryMutationOperationIdentity::new(
                 operation_id,
                 self.config.memory_space_id.clone(),
-                self.config.scoped_runtime.mounted_subject_id.clone(),
+                mounted_subject_id,
                 self.config.scoped_runtime.actor_subject_id.clone(),
                 operation_kind,
             )?,
@@ -709,10 +727,29 @@ impl MemoryRuntime {
             });
         }
         let canonical_request = canonical_memory_write_operation_request(&request);
-        let context = self.memory_mutation_execution_context(
+        let space_shared_governor = match &request {
+            MemoryWriteRequest::GovernedEvidenceDocuments { mutations }
+                if mutations.iter().any(|mutation| {
+                    matches!(
+                        mutation,
+                        MemoryEvidenceDocumentMutation::Upsert { draft }
+                            if draft.scope == bm_core::memory::EvidenceDocumentScope::SpaceShared
+                    ) || matches!(
+                        mutation,
+                        MemoryEvidenceDocumentMutation::Delete { scope, .. }
+                            if *scope == bm_core::memory::EvidenceDocumentScope::SpaceShared
+                    )
+                }) =>
+            {
+                self.active_system_governor_subject_id()
+            }
+            _ => None,
+        };
+        let context = self.memory_mutation_execution_context_with_mounted_subject(
             operation_id.into(),
             MemoryMutationOperationKind::Write,
             &canonical_request,
+            space_shared_governor,
         )?;
         if let Some(receipt) = self.preflight_memory_mutation_operation(&context)? {
             return Ok(MemoryMutationExecution::Replayed { receipt });

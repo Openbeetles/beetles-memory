@@ -1818,6 +1818,12 @@ pub(crate) use self::episode_store_ops::validate_perception_transaction_post_ima
 pub(crate) use self::episode_store_ops::{
     validate_perception_graph_at, verify_media_content, verify_media_owner,
 };
+#[allow(unused_imports)]
+pub(crate) use self::retention_and_fence::{
+    assert_perception_episode_replay_allowed_with_reader,
+    broad_visual_retention_blocked_with_reader,
+    perception_policy_manifest_precondition_with_reader,
+};
 
 mod visual_media_owners;
 #[allow(unused_imports)]

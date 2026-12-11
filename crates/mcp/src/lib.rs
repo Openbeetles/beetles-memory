@@ -701,6 +701,9 @@ fn serve_mcp_stdio_line<W: Write>(
         }
         writeln!(writer, "{response}")
             .map_err(|err| bm_sdk::Error::config("mcp_stdio_write", err.to_string()))?;
+        writer
+            .flush()
+            .map_err(|err| bm_sdk::Error::config("mcp_stdio_write", err.to_string()))?;
     }
     Ok(())
 }
@@ -1110,7 +1113,6 @@ struct HttpRequest {
 }
 
 #[cfg(feature = "server-stdio")]
-#[cfg(feature = "server-stdio")]
 fn write_http_json_response(
     stream: &mut impl Write,
     status: u16,
@@ -1159,14 +1161,13 @@ fn write_http_response(
         415 => "Unsupported Media Type",
         _ => "OK",
     };
-    if content_type.is_empty() {
+    let write_result = if content_type.is_empty() {
         write!(
             stream,
             "HTTP/1.1 {status} {reason}\r\ncontent-length: {}\r\nx-bm-runtime-budget-report-id: {budget_report_id}\r\nconnection: close\r\n\r\n{}",
             body.len(),
             body
         )
-        .map_err(|error| bm_sdk::Error::config("mcp_http_write", error.to_string()))
     } else {
         write!(
             stream,
@@ -1174,8 +1175,10 @@ fn write_http_response(
             body.len(),
             body
         )
+    };
+    write_result
+        .and_then(|()| stream.flush())
         .map_err(|error| bm_sdk::Error::config("mcp_http_write", error.to_string()))
-    }
 }
 
 #[cfg(feature = "server-stdio")]
@@ -1265,12 +1268,6 @@ fn mcp_tool_input_schema(tool: &McpToolSpec) -> Value {
                     "limit" | "system_max_len" | "recent_messages_limit" => json!({
                         "type": "integer",
                         "minimum": 1,
-                    }),
-                    "writes" => json!({
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                        },
                     }),
                     _ => json!({
                         "type": "string",

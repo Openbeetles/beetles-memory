@@ -26,7 +26,7 @@ impl MemoryRuntime {
         self.compact_conversation_prefix(request, Some(model))
     }
 
-    fn compaction_soul_id(&self) -> Option<&str> {
+    pub(super) fn compaction_soul_id(&self) -> Option<&str> {
         self.config
             .subject_registry
             .subject(self.subject_id())
@@ -34,7 +34,7 @@ impl MemoryRuntime {
             .map(|binding| binding.soul_id.as_str())
     }
 
-    fn compaction_relationship(&self) -> Option<&str> {
+    pub(super) fn compaction_relationship(&self) -> Option<&str> {
         self.config
             .scoped_runtime
             .relationship_scope

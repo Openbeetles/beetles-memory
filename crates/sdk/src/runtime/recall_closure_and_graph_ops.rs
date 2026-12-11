@@ -67,7 +67,7 @@ impl MemoryRuntime {
         })?;
         let session_outcome =
             store_platform.with_recall_immutable_read_session(&runtime_budget, |context| {
-                let (read_view, runtime_skill_materializer) = match self
+                let (read_view, runtime_skill_materializer, conversation_key) = match self
                     .materialize_production_recall_read_view(
                         context,
                         &query_facets,
@@ -78,7 +78,8 @@ impl MemoryRuntime {
                     ProductionRecallReadViewMaterialization::Ready {
                         read_view,
                         runtime_skill_materializer,
-                    } => (read_view, runtime_skill_materializer),
+                        conversation_key,
+                    } => (read_view, runtime_skill_materializer, conversation_key),
                 };
                 let read_view = Arc::new(read_view);
                 let session_store = self.transcript_backed_session_store(
@@ -274,6 +275,46 @@ impl MemoryRuntime {
                     delivery_report: &delivery_report,
                 });
                 let graph = public_safe_recall_graph_report(graph);
+                let (compaction_checkpoint, subject_working_continuity) = if purpose
+                    == RecallReadPurpose::SubjectProjection
+                {
+                    let checkpoint = if self.procedural_subject_active()
+                        && self.config.privacy_policy.prompt_projection_allowed
+                    {
+                        let as_of = match request.temporal_operation {
+                            crate::MemoryRecallTemporalOperation::Current => None,
+                            crate::MemoryRecallTemporalOperation::HistoricalAsOf { as_of_time } => {
+                                Some(as_of_time)
+                            }
+                        };
+                        crate::store_internal::compaction::visible_compaction_with_reader(
+                            &conversation_key,
+                            self.subject_id(),
+                            self.compaction_relationship(),
+                            &self.config.scope.chat_id,
+                            self.compaction_soul_id(),
+                            &self.current_privacy_digest(),
+                            self.visual_sdk_profile_supported(),
+                            as_of,
+                            store_platform.capacity().kv_max_entries,
+                            authority.operation_time,
+                            &mut |ns, key| context.read_json_value(ns, key),
+                        )?
+                    } else {
+                        None
+                    };
+                    let swc_key = bm_core::memory::subject_working_continuity_key(
+                        &self.config.memory_space_id,
+                        &self.config.subject_id,
+                    );
+                    let swc = context.read_json::<bm_core::memory::SubjectWorkingContinuityV1>(
+                        bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE,
+                        &swc_key,
+                    )?;
+                    (checkpoint, swc)
+                } else {
+                    (None, None)
+                };
                 // Soul is the final read in this immutable projection session.
                 // Its typed receipt is therefore also the final exact read-set
                 // receipt reused by RecallImmutableReadContext::finish.
@@ -337,6 +378,9 @@ impl MemoryRuntime {
                     procedural: procedural_projection_items,
                     runtime_skill_materializer,
                     subject_soul,
+                    conversation_key,
+                    compaction_checkpoint,
+                    subject_working_continuity,
                     manifest_closure: ValidatedRecallManifestClosure,
                 })
             })?;
@@ -368,6 +412,9 @@ impl MemoryRuntime {
             procedural,
             runtime_skill_materializer: _,
             subject_soul,
+            conversation_key,
+            compaction_checkpoint,
+            subject_working_continuity,
             manifest_closure: _,
         } = materialized_recall;
         #[cfg(feature = "nonproduction-replay-harness")]
@@ -388,6 +435,9 @@ impl MemoryRuntime {
             immutable_session,
             runtime_skill_materializer_dispatch,
             subject_soul,
+            conversation_key,
+            compaction_checkpoint,
+            subject_working_continuity,
             #[cfg(feature = "nonproduction-replay-harness")]
             p8_no_execution_authority,
         };

@@ -18,8 +18,8 @@ use bm_adapter::{
 };
 #[cfg(feature = "server-std")]
 use bm_entry::{
-    ensure_loopback_origin, read_authorized_http_request, EntryAcceptedTcpStream,
-    EntryAuthDecision, EntryConsoleDeviceCreate, EntryConsoleDeviceUpdate,
+    ensure_loopback_origin, percent_decode_query, read_authorized_http_request,
+    EntryAcceptedTcpStream, EntryAuthDecision, EntryConsoleDeviceCreate, EntryConsoleDeviceUpdate,
     EntryConsoleRuntimeSkillEdit, EntryConsoleSkillSetEnabled, EntryConsoleTransportUpdate,
     EntryHttpAuthorization, EntryHttpIngressErrorKind, EntryHttpIngressLimits,
     EntryHttpRequestHead, EntryLocalTransport, EntryOperationCapability, EntryRuntime,
@@ -1455,7 +1455,11 @@ fn query_param(query_string: Option<&str>, key: &str) -> Option<String> {
     let query_string = query_string?;
     query_string.split('&').find_map(|pair| {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (name == key && !value.trim().is_empty()).then(|| value.replace('+', " "))
+        if name != key {
+            return None;
+        }
+        let decoded = percent_decode_query(value);
+        (!decoded.trim().is_empty()).then_some(decoded)
     })
 }
 
@@ -1659,4 +1663,31 @@ fn render_http_response(
             budget_report_id: String::new(),
         },
     })
+}
+
+#[cfg(all(test, feature = "server-std"))]
+mod tests {
+    use super::query_param;
+
+    #[test]
+    fn query_param_decodes_percent_encoding_plus_and_utf8() {
+        assert_eq!(
+            query_param(Some("query=hello+world%20foo%2Fbar"), "query").as_deref(),
+            Some("hello world foo/bar")
+        );
+        assert_eq!(
+            query_param(Some("query=%E4%B8%AD%E6%96%87+%E8%AE%B0%E5%BF%86"), "query").as_deref(),
+            Some("中文 记忆")
+        );
+        assert_eq!(
+            query_param(Some("query=%ZZtrailing%"), "query").as_deref(),
+            Some("%ZZtrailing%")
+        );
+        assert_eq!(query_param(Some("query=%20%20"), "query"), None);
+        assert_eq!(query_param(Some("query=+++"), "query"), None);
+        assert_eq!(
+            query_param(Some("other=1&query=ok"), "query").as_deref(),
+            Some("ok")
+        );
+    }
 }

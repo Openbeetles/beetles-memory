@@ -207,6 +207,13 @@ pub fn read_http_request_head<R: Read>(
     read_head(stream, limits)
 }
 
+pub fn read_accepted_tcp_http_request_head(
+    stream: &mut EntryAcceptedTcpStream,
+    limits: EntryHttpIngressLimits,
+) -> Result<EntryHttpRequestHead, EntryHttpIngressError> {
+    read_accepted_tcp_head(stream, limits)
+}
+
 pub fn is_loopback_authority(authority: &str) -> bool {
     if authority.is_empty()
         || !authority.is_ascii()
@@ -288,7 +295,7 @@ where
         &EntryHttpRequestHead,
     ) -> Result<EntryHttpAuthorization, EntryHttpIngressError>,
 {
-    let head = read_head(stream, limits)?;
+    let head = read_accepted_tcp_head(stream, limits)?;
     let authorization = authorize(stream, &head)?;
     let mut body = vec![0_u8; head.content_length];
     stream.read_exact(&mut body).map_err(|error| {
@@ -299,6 +306,94 @@ where
         body,
         auth: authorization.decision,
     })
+}
+
+fn find_header_end_in_chunk(
+    acc: &[u8],
+    chunk: &[u8],
+    max_bytes: usize,
+) -> Result<Option<usize>, EntryHttpIngressError> {
+    let tail_len = acc.len().min(3);
+    let tail = &acc[acc.len() - tail_len..];
+    let mut window = [0_u8; 3 + 1024];
+    let combined_len = tail_len + chunk.len();
+    if combined_len <= window.len() {
+        window[..tail_len].copy_from_slice(tail);
+        window[tail_len..combined_len].copy_from_slice(chunk);
+        if let Some(pos) = window[..combined_len]
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+        {
+            let consume = pos + 4 - tail_len;
+            if acc.len() + consume > max_bytes {
+                return Err(EntryHttpIngressError::payload_too_large(
+                    "HTTP headers exceed runtime adapter budget",
+                ));
+            }
+            return Ok(Some(consume));
+        }
+    } else {
+        let mut combined = Vec::with_capacity(combined_len);
+        combined.extend_from_slice(tail);
+        combined.extend_from_slice(chunk);
+        if let Some(pos) = combined.windows(4).position(|w| w == b"\r\n\r\n") {
+            let consume = pos + 4 - tail_len;
+            if acc.len() + consume > max_bytes {
+                return Err(EntryHttpIngressError::payload_too_large(
+                    "HTTP headers exceed runtime adapter budget",
+                ));
+            }
+            return Ok(Some(consume));
+        }
+    }
+    if acc.len() + chunk.len() >= max_bytes {
+        return Err(EntryHttpIngressError::payload_too_large(
+            "HTTP headers exceed runtime adapter budget",
+        ));
+    }
+    Ok(None)
+}
+
+fn read_accepted_tcp_head(
+    stream: &mut EntryAcceptedTcpStream,
+    limits: EntryHttpIngressLimits,
+) -> Result<EntryHttpRequestHead, EntryHttpIngressError> {
+    let mut bytes = Vec::new();
+    let mut buf = [0_u8; 1024];
+    loop {
+        let remaining = limits.header_max_bytes.saturating_sub(bytes.len());
+        if remaining == 0 {
+            return Err(EntryHttpIngressError::payload_too_large(
+                "HTTP headers exceed runtime adapter budget",
+            ));
+        }
+        let read_cap = buf.len().min(remaining);
+        let peeked = match stream.peek(&mut buf[..read_cap]) {
+            Ok(0) => {
+                return Err(EntryHttpIngressError::invalid_request(
+                    "unexpected EOF while reading HTTP headers",
+                ));
+            }
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(EntryHttpIngressError::io(err)),
+        };
+        match find_header_end_in_chunk(&bytes, &buf[..peeked], limits.header_max_bytes)? {
+            Some(consume) => {
+                stream
+                    .read_exact(&mut buf[..consume])
+                    .map_err(EntryHttpIngressError::io)?;
+                bytes.extend_from_slice(&buf[..consume]);
+                return parse_http_head_bytes(&bytes, limits);
+            }
+            None => {
+                stream
+                    .read_exact(&mut buf[..peeked])
+                    .map_err(EntryHttpIngressError::io)?;
+                bytes.extend_from_slice(&buf[..peeked]);
+            }
+        }
+    }
 }
 
 fn read_head<R: Read>(
@@ -321,8 +416,14 @@ fn read_head<R: Read>(
         }
         bytes.push(byte[0]);
     }
+    parse_http_head_bytes(&bytes, limits)
+}
 
-    let text = std::str::from_utf8(&bytes)
+fn parse_http_head_bytes(
+    bytes: &[u8],
+    limits: EntryHttpIngressLimits,
+) -> Result<EntryHttpRequestHead, EntryHttpIngressError> {
+    let text = std::str::from_utf8(bytes)
         .map_err(|error| EntryHttpIngressError::invalid_request(error.to_string()))?;
     let mut lines = text.split("\r\n");
     let request_line = lines
@@ -429,6 +530,39 @@ fn is_http_token(value: &str) -> bool {
         })
 }
 
+/// URL query percent-decode: decodes `%XX` bytes and `+` into spaces, keeping literal bytes otherwise.
+pub fn percent_decode_query(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut out = Vec::with_capacity(len);
+    let mut i = 0;
+    while i < len {
+        if bytes[i] == b'%' && i + 2 < len {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(hi << 4 | lo);
+                i += 3;
+                continue;
+            }
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -495,5 +629,79 @@ mod tests {
         )
         .expect_err("missing Host must fail");
         assert_eq!(err.kind(), EntryHttpIngressErrorKind::InvalidRequest);
+    }
+
+    #[test]
+    fn find_header_end_in_chunk_handles_split_terminators_and_exact_budget() {
+        let mut acc = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r".to_vec();
+        assert_eq!(
+            find_header_end_in_chunk(&acc, b"\nBODY", 64).expect("split"),
+            Some(1)
+        );
+
+        let head = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+        assert_eq!(
+            find_header_end_in_chunk(
+                &[],
+                &format!("{}TAIL", std::str::from_utf8(head).unwrap()).into_bytes(),
+                head.len()
+            )
+            .expect("exact max budget"),
+            Some(head.len())
+        );
+
+        acc.clear();
+        let err = find_header_end_in_chunk(&acc, &head[..head.len() - 1], head.len() - 1)
+            .expect_err("over budget without terminator must reject");
+        assert_eq!(err.kind(), EntryHttpIngressErrorKind::PayloadTooLarge);
+    }
+
+    #[test]
+    fn read_accepted_tcp_http_request_head_leaves_body_bytes_untouched() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        let payload =
+            b"POST /memory/recall HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nping";
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let mut accepted = EntryAcceptedTcpStream::accept(&listener).expect("accept");
+        client.write_all(payload).expect("write payload");
+
+        let head = read_accepted_tcp_http_request_head(
+            &mut accepted,
+            EntryHttpIngressLimits::new(payload.len() - 4, 16).expect("exact header budget"),
+        )
+        .expect("head");
+        assert_eq!(head.method(), "POST");
+        assert_eq!(head.content_length(), 4);
+
+        let mut body = [0_u8; 4];
+        accepted
+            .read_exact(&mut body)
+            .expect("body must stay intact");
+        assert_eq!(&body, b"ping");
+    }
+
+    #[test]
+    fn read_accepted_tcp_http_request_head_rejects_oversized_headers() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let mut accepted = EntryAcceptedTcpStream::accept(&listener).expect("accept");
+        client
+            .write_all(b"GET /memory/ws HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("write payload");
+
+        let err = read_accepted_tcp_http_request_head(
+            &mut accepted,
+            EntryHttpIngressLimits::new(16, 0).expect("limits"),
+        )
+        .expect_err("oversized header must fail");
+        assert_eq!(err.kind(), EntryHttpIngressErrorKind::PayloadTooLarge);
     }
 }

@@ -273,7 +273,7 @@ fn pfi2_source_delete_is_atomic_irreversible_and_reopen_preserves_identity() {
                 .map(|id| MemoryEvidenceDocumentMutation::Delete {
                     document_id: id.into(),
                     expected_owner_revision: expected,
-                    scope: Default::default(),
+                    scope: bm_core::memory::EvidenceDocumentScope::SpaceShared,
                 })
                 .collect(),
         };

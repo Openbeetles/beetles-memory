@@ -54,40 +54,40 @@ require_fixed "Conversation Transcript Substrate" docs/en/README.md docs/zh-CN/R
 require_fixed "ConversationKey" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
 require_fixed "HostOpaqueRef" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
 require_fixed "RedactedTranscriptSlice" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md
-require_fixed "TranscriptRedactionReportItem" docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs
-require_fixed "TranscriptEvidenceRef" docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs
-require_fixed "DerivedMemoryRef" docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs
-require_fixed "TranscriptTurnPage" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs
-require_fixed "TranscriptQueryCursor" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs
-require_fixed "TranscriptRepairReport" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs
-require_fixed "HostRefLabel" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/core/tests/conversation_transcript_contract.rs
-require_fixed "MissingSourceMessage" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/store-contract-tests/tests/conversation_transcript_store_contract.rs
-require_fixed "next_cursor" docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/tests/conversation_transcript_runtime_contract.rs
-require_fixed "has_more" docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/tests/conversation_transcript_runtime_contract.rs
+require_fixed "TranscriptRedactionReportItem" docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs
+require_fixed "TranscriptEvidenceRef" docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs
+require_fixed "DerivedMemoryRef" docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs
+require_fixed "TranscriptTurnPage" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs
+require_fixed "TranscriptQueryCursor" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs
+require_fixed "TranscriptRepairReport" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs
+require_fixed "HostRefLabel" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/core/tests/conversation_transcript_contract.rs
+require_fixed "MissingSourceMessage" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/store-contract-tests/tests/conversation_transcript_store_contract.rs
+require_fixed "next_cursor" docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/conversation_transcript_runtime_contract.rs
+require_fixed "has_more" docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "lifecycle_request_without_affected_turns_reports_noop" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "host_ref_label_is_redacted_for_non_owner_views" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/core/tests/conversation_transcript_contract.rs
 require_fixed "transcript_replay_export_page_requests_are_public" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/public_surface.rs
 require_fixed "desktop_profiles_can_read_host_ui_transcript_without_debug_replay" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
-require_fixed "transcript_replay" dev-docs/archive/completed-plans/sdk-profile-contract-plan.md crates/sdk/src/capability.rs crates/sdk/src/runtime.rs crates/sdk/tests/capability_catalog.rs
-require_fixed "conversation_transcript_derived_ref" crates/sdk/src/store_internal/platform.rs crates/store-contract-tests/tests/conversation_transcript_store_contract.rs
-require_fixed "TranscriptBackedSessionStore" crates/sdk/src/runtime.rs dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md
-require_fixed "with_conversation_id" crates/sdk/src/runtime.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "SoulCandidateHandoff" crates/core/src/memory/transcript.rs crates/sdk/src/runtime.rs crates/sdk/tests/conversation_transcript_runtime_contract.rs
-require_fixed "redacted_host_refs" crates/core/src/memory/transcript.rs crates/core/tests/conversation_transcript_contract.rs
-require_fixed "transcript_commit" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/tests/conversation_transcript_runtime_contract.rs
+require_fixed "transcript_replay" dev-docs/archive/completed-plans/sdk-profile-contract-plan.md crates/sdk/src/capability.rs crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/capability_catalog.rs
+require_fixed "conversation_transcript_derived_ref" crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/store-contract-tests/tests/conversation_transcript_store_contract.rs
+require_fixed "TranscriptBackedSessionStore" crates/sdk/src/runtime.rs crates/sdk/src/runtime dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md
+require_fixed "with_conversation_id" crates/sdk/src/runtime.rs crates/sdk/src/runtime docs/en/api.md docs/zh-CN/api.md
+require_fixed "SoulCandidateHandoff" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/conversation_transcript_runtime_contract.rs
+require_fixed "redacted_host_refs" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/core/tests/conversation_transcript_contract.rs
+require_fixed "transcript_commit" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "TranscriptLifecycleRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md
 require_fixed "MemoryTranscriptCommitRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md
 require_fixed "MemoryTranscriptReplayRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md
-require_fixed "MemoryConversationListRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/lib.rs
-require_fixed "list_conversations" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/runtime.rs
-require_fixed "MemoryTranscriptTimelineRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/lib.rs
-require_fixed "query_transcript_timeline" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/runtime.rs
-require_fixed "MemoryTranscriptSearchRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/lib.rs
-require_fixed "search_transcripts" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/runtime.rs
-require_fixed "MemoryTranscriptActivityRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/lib.rs
-require_fixed "query_transcript_activity" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/runtime.rs
-require_fixed "TranscriptTimelineAnchor" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs
-require_fixed "TranscriptUtcRange" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/sdk/src/lib.rs
+require_fixed "MemoryConversationListRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/src/lib.rs
+require_fixed "list_conversations" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/runtime.rs crates/sdk/src/runtime
+require_fixed "MemoryTranscriptTimelineRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/src/lib.rs
+require_fixed "query_transcript_timeline" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/runtime.rs crates/sdk/src/runtime
+require_fixed "MemoryTranscriptSearchRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/src/lib.rs
+require_fixed "search_transcripts" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/runtime.rs crates/sdk/src/runtime
+require_fixed "MemoryTranscriptActivityRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/src/lib.rs
+require_fixed "query_transcript_activity" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/runtime.rs crates/sdk/src/runtime
+require_fixed "TranscriptTimelineAnchor" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs
+require_fixed "TranscriptUtcRange" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/lib.rs
 # Historical substrate/release documents may retain their original v4/v11/v12
 # evidence. Current implementation truth must come from its exact code owner,
 # never an OR-match against one of those historical documents.
@@ -97,16 +97,16 @@ require_fixed "transcript_activity" dev-docs/specs/transcript/conversation-trans
 require_fixed "beetle_memory_store_schema_v11" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md
 require_fixed 'pub const STORE_SCHEMA_ID: &str = "beetle_memory_store_schema";' crates/sdk/src/store_internal/manifest.rs
 require_fixed 'schema_version: STORE_SCHEMA_VERSION' crates/sdk/src/store_internal/manifest.rs
-require_fixed "CanonicalTurnAppendIntent" crates/core/src/memory/transcript.rs
+require_fixed "CanonicalTurnAppendIntent" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
 require_fixed "append_canonical_turn_intent" crates/core/src/memory/turn_commit.rs
 require_fixed "append_canonical_turn_intent" crates/sdk/src/store_internal/platform/task_and_closure.rs
-require_fixed "validate_canonical_intake" crates/core/src/memory/transcript.rs
+require_fixed "validate_canonical_intake" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
 require_fixed "validate_canonical_intake" crates/sdk/src/store_internal/procedural_selection.rs
 require_fixed "canonical_existing_turn_rejects_divergent_payload_without_mutation" crates/core/tests/conversation_transcript_contract.rs
 require_fixed "canonical_atomic_admission_rejection_leaves_session_and_transcript_unchanged" crates/core/tests/conversation_transcript_contract.rs
 require_fixed "MemoryTranscriptLifecycleRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md
 require_fixed "MemoryTranscriptExportRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md
-require_fixed "MemoryTranscriptRepairRequest" docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/lib.rs
+require_fixed "MemoryTranscriptRepairRequest" docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/src/lib.rs
 require_fixed "MemoryRuntime::finalize_turn" docs/en/api.md docs/zh-CN/api.md
 require_fixed "memory_space_id + channel_id + conversation_id" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md
 require_fixed "HostUi" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
@@ -121,29 +121,29 @@ require_fixed "long_term_extraction_records_transcript_derived_ref_for_lifecycle
 require_fixed "automatic_post_turn_extraction_records_transcript_derived_ref_for_lifecycle_impact" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "candidate_write_records_only_second_stage_accepted_derived_refs" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "for source in &entry.transcript_sources" crates/sdk/src/runtime/governed_indexes.rs
-require_fixed "candidate_derived_memory_ref_mutation" crates/sdk/src/runtime.rs
+require_fixed "candidate_derived_memory_ref_mutation" crates/sdk/src/runtime.rs crates/sdk/src/runtime
 require_fixed "SessionMessageRecord" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/core/src/memory/mod.rs crates/core/src/memory/archive_search/live_sources.rs
-require_fixed "transcript_ref" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/core/src/memory/mod.rs crates/sdk/src/runtime.rs
+require_fixed "transcript_ref" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/core/src/memory/mod.rs crates/sdk/src/runtime.rs crates/sdk/src/runtime
 require_fixed "live_archive_transcript_hit_preserves_structured_transcript_evidence_ref" crates/core/src/memory/archive_search/tests.rs
 require_fixed "private_garden_self_work_records_private_garden_derived_refs_without_raw_content" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
-require_fixed "plan_private_garden_derived_memory_ref_mutations" crates/sdk/src/runtime.rs
+require_fixed "plan_private_garden_derived_memory_ref_mutations" crates/sdk/src/runtime.rs crates/sdk/src/runtime
 require_fixed "lifecycle_report_sanitizes_host_refs_for_operator_view" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
-require_fixed "host_ref_redactions" docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/sdk/src/runtime.rs
-require_fixed "filter_host_refs_for_transcript_view" crates/core/src/memory/transcript.rs crates/sdk/src/runtime.rs
+require_fixed "host_ref_redactions" docs/en/api.md docs/zh-CN/api.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/runtime.rs crates/sdk/src/runtime
+require_fixed "filter_host_refs_for_transcript_view" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/runtime.rs crates/sdk/src/runtime
 require_fixed "recall_inspect_and_maintenance_do_not_fallback_to_session_shadow_after_transcript_mask" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "transcript_backed_projection_honors_recent_message_limit" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "fresh_runtime_does_not_fallback_to_session_shadow_after_transcript_mask" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "fresh_runtime_does_not_fallback_to_session_shadow_after_transcript_raw_delete" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
-require_fixed "fresh_runtime_fails_closed_when_transcript_alias_is_corrupt" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/conversation_transcript_runtime_contract.rs
+require_fixed "import_rejects_tampered_transcript_alias_before_runtime_projection" crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "conversation_transcript_key_unavailable" crates/sdk/src/runtime/transcript_session.rs
-require_fixed "conversation_transcript_alias" docs/en/api.md docs/zh-CN/api.md crates/sdk/src/store_internal/platform.rs crates/store-contract-tests/tests/conversation_transcript_store_contract.rs crates/sdk/src/lib.rs
+require_fixed "conversation_transcript_alias" docs/en/api.md docs/zh-CN/api.md crates/sdk/src/store_internal/platform.rs crates/sdk/src/store_internal/platform crates/store-contract-tests/tests/conversation_transcript_store_contract.rs crates/sdk/src/lib.rs
 require_fixed "conversation_transcript_derived_ref" docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/sdk/src/lib.rs crates/sdk/tests/conversation_transcript_runtime_contract.rs
 require_fixed "transcript_governance_budget_is_profile_owned" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md
 require_fixed "TranscriptGovernanceBudget" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/budget.rs crates/sdk/src/lib.rs
-require_fixed "profile_budget_applied" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/sdk/src/runtime.rs crates/sdk/tests/runtime_budget_contract.rs
+require_fixed "profile_budget_applied" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/runtime_budget_contract.rs
 require_fixed "transcript_report_budgets_limit_derived_refs_and_repair_issues" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/runtime_budget_contract.rs
 require_fixed "transcript_replay_budget_limits_visible_host_refs_and_redaction_items" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md crates/sdk/tests/runtime_budget_contract.rs
-require_fixed "repair_transcript" docs/en/api.md docs/zh-CN/api.md crates/sdk/src/runtime.rs crates/sdk/tests/runtime_budget_contract.rs
+require_fixed "repair_transcript" docs/en/api.md docs/zh-CN/api.md crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/tests/runtime_budget_contract.rs
 require_fixed "orphan derived ref" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
 require_fixed "corrupt transcript record" dev-docs/specs/transcript/conversation-transcript-governance-hardening-plan.md docs/en/replay-and-archive.md
 require_fixed "corrupt transcript records" docs/zh-CN/replay-and-archive.md

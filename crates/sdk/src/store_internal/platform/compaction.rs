@@ -134,12 +134,9 @@ impl StorePlatform {
         key: &ConversationKey,
         subject: &str,
     ) -> Result<Option<StoredCheckpoint>> {
-        let address = catalog_head_key(key, subject);
-        let Some(value) = self.engine.get_json_value(CHECKPOINT, &address)? else {
-            return Ok(None);
-        };
-        validate_document(CHECKPOINT, &address, &value)?;
-        decode(value).map(Some)
+        stored_compaction_with_reader(key, subject, &mut |ns, addr| {
+            self.engine.get_json_value(ns, addr)
+        })
     }
 
     pub(crate) fn compaction_source(
@@ -221,60 +218,13 @@ impl StorePlatform {
         source: &PerceptionEpisodeSourceRef,
         checks: &mut Vec<StoreJsonPrecondition>,
     ) -> Result<bool> {
-        use crate::store_internal::perception::{
-            perception_episode_storage_key, perception_source_fence_key,
-            PERCEPTION_EPISODE_NAMESPACE, PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
-            PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE, PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
-            PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE,
-        };
-        let owner = perception_episode_storage_key(
-            &source.memory_space_id,
-            &source.subject_id,
-            &source.source,
-            &source.episode_id,
-        )?;
-        let fence = perception_source_fence_key(
-            &source.memory_space_id,
-            &source.subject_id,
-            source.relationship_id.as_deref(),
-            &source.source,
-        )?;
-        let policy = self.perception_policy_manifest_precondition(&source.memory_space_id)?;
-        if self.broad_visual_retention_blocked_at(
-            &source.memory_space_id,
-            &source.subject_id,
+        compaction_visual_authority_with_reader(
+            source,
+            self.capacity().kv_max_entries,
             current_unix_secs(),
-        )? {
-            return Ok(false);
-        }
-        let mut proof = Vec::new();
-        for (namespace, address) in [
-            (PERCEPTION_EPISODE_NAMESPACE, &owner),
-            (PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, &owner),
-            (PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE, &owner),
-            (PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE, &owner),
-            (PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE, &fence),
-        ] {
-            push_exact_json_precondition(
-                &mut proof,
-                namespace,
-                address,
-                self.engine.get_json_value(namespace, address)?,
-            )?;
-        }
-        if !matches!(&proof[0], StoreJsonPrecondition::Exact { .. })
-            || matches!(&proof[1], StoreJsonPrecondition::Exact { .. })
-            || matches!(&proof[4], StoreJsonPrecondition::Exact { .. })
-        {
-            return Ok(false);
-        }
-        let episode = self.assert_perception_episode_replay_allowed(source)?;
-        if !episode.retention_ceiling.permits_durable_semantic() || episode.observation.is_none() {
-            return Ok(false);
-        }
-        proof.push(policy);
-        super::super::merge_json_preconditions(checks, proof)?;
-        Ok(true)
+            checks,
+            &mut |ns, addr| self.engine.get_json_value(ns, addr),
+        )
     }
 
     /// A subject reset advances the Soul generation. A normal Soul revision keeps it.
@@ -285,33 +235,9 @@ impl StorePlatform {
         soul: Option<&str>,
         checks: &mut Vec<StoreJsonPrecondition>,
     ) -> Result<Option<u64>> {
-        let Some(id) = soul else { return Ok(Some(0)) };
-        use crate::store_internal::schema::{
-            subject_soul_scope_key, SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
-        };
-        let key = subject_soul_scope_key(space, subject, id)?;
-        let value = self
-            .engine
-            .get_json_value(SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE, &key)?;
-        let generation = match value.as_ref() {
-            None => Some(1),
-            Some(value) => {
-                let head: SubjectSoulLifecycleHeadV1 = decode(value.clone())?;
-                head.validate_contract()
-                    .map_err(|_| Error::config_code(STAGE, "invalid_subject_generation_head"))?;
-                if head.soul_id != id || head.subject_id != subject || head.memory_space_id != space
-                {
-                    return Err(conflict());
-                }
-                matches!(
-                    head.state,
-                    SubjectSoulLifecycleStateV1::Active | SubjectSoulLifecycleStateV1::Unseeded
-                )
-                .then_some(head.generation)
-            }
-        };
-        push_exact_json_precondition(checks, SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE, &key, value)?;
-        Ok(generation)
+        compaction_subject_generation_with_reader(space, subject, soul, checks, &mut |ns, addr| {
+            self.engine.get_json_value(ns, addr)
+        })
     }
 
     pub(crate) fn visible_compaction(
@@ -325,31 +251,19 @@ impl StorePlatform {
         visual: bool,
         as_of: Option<u64>,
     ) -> Result<Option<StoredCheckpoint>> {
-        let Some(row) = self.stored_compaction(key, subject)? else {
-            return Ok(None);
-        };
-        if row.chat_id != chat
-            || row.soul_id.as_deref() != soul
-            || self.compaction_subject_generation(
-                &key.memory_space_id,
-                subject,
-                soul,
-                &mut Vec::new(),
-            )? != Some(row.subject_generation)
-            || row.checkpoint.relationship_id.as_deref() != relationship
-            || row.privacy_digest != privacy
-            || as_of
-                .is_some_and(|time| row.checkpoint.created_at > time || row.latest_source_at > time)
-            || self.load_query_keyring(&key.memory_space_id)?.incarnation != row.incarnation
-        {
-            return Ok(None);
-        }
-        for source in &row.visual_sources {
-            if !visual || !self.compaction_visual_authority(&source.source, &mut Vec::new())? {
-                return Ok(None);
-            }
-        }
-        Ok(Some(row))
+        visible_compaction_with_reader(
+            key,
+            subject,
+            relationship,
+            chat,
+            soul,
+            privacy,
+            visual,
+            as_of,
+            self.capacity().kv_max_entries,
+            current_unix_secs(),
+            &mut |ns, addr| self.engine.get_json_value(ns, addr),
+        )
     }
 
     pub(crate) fn governed_session_window(
@@ -549,4 +463,172 @@ fn put(namespace: &str, key: &str, value: serde_json::Value) -> StoreMutation {
         plane: namespace.into(),
         record_key: key.into(),
     }
+}
+
+fn stored_compaction_with_reader(
+    key: &ConversationKey,
+    subject: &str,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<Option<StoredCheckpoint>> {
+    let address = catalog_head_key(key, subject);
+    let Some(value) = read_json(CHECKPOINT, &address)? else {
+        return Ok(None);
+    };
+    validate_document(CHECKPOINT, &address, &value)?;
+    decode(value).map(Some)
+}
+
+fn compaction_subject_generation_with_reader(
+    space: &str,
+    subject: &str,
+    soul: Option<&str>,
+    checks: &mut Vec<StoreJsonPrecondition>,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<Option<u64>> {
+    let Some(id) = soul else { return Ok(Some(0)) };
+    use crate::store_internal::schema::{
+        subject_soul_scope_key, SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
+    };
+    let key = subject_soul_scope_key(space, subject, id)?;
+    let value = read_json(SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE, &key)?;
+    let generation = match value.as_ref() {
+        None => Some(1),
+        Some(value) => {
+            let head: SubjectSoulLifecycleHeadV1 = decode(value.clone())?;
+            head.validate_contract()
+                .map_err(|_| Error::config_code(STAGE, "invalid_subject_generation_head"))?;
+            if head.soul_id != id || head.subject_id != subject || head.memory_space_id != space {
+                return Err(conflict());
+            }
+            matches!(
+                head.state,
+                SubjectSoulLifecycleStateV1::Active | SubjectSoulLifecycleStateV1::Unseeded
+            )
+            .then_some(head.generation)
+        }
+    };
+    push_exact_json_precondition(checks, SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE, &key, value)?;
+    Ok(generation)
+}
+
+fn compaction_visual_authority_with_reader(
+    source: &PerceptionEpisodeSourceRef,
+    max_entries: usize,
+    now_secs: u64,
+    checks: &mut Vec<StoreJsonPrecondition>,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<bool> {
+    use crate::store_internal::perception::{
+        assert_perception_episode_replay_allowed_with_reader,
+        broad_visual_retention_blocked_with_reader, perception_episode_storage_key,
+        perception_policy_manifest_precondition_with_reader, perception_source_fence_key,
+        PERCEPTION_EPISODE_NAMESPACE, PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
+        PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE, PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
+        PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE,
+    };
+    let owner = perception_episode_storage_key(
+        &source.memory_space_id,
+        &source.subject_id,
+        &source.source,
+        &source.episode_id,
+    )?;
+    let fence = perception_source_fence_key(
+        &source.memory_space_id,
+        &source.subject_id,
+        source.relationship_id.as_deref(),
+        &source.source,
+    )?;
+    let policy = perception_policy_manifest_precondition_with_reader(
+        &source.memory_space_id,
+        max_entries,
+        read_json,
+    )?;
+    if broad_visual_retention_blocked_with_reader(
+        &source.memory_space_id,
+        &source.subject_id,
+        now_secs,
+        max_entries,
+        read_json,
+    )? {
+        return Ok(false);
+    }
+    let mut proof = Vec::new();
+    for (namespace, address) in [
+        (PERCEPTION_EPISODE_NAMESPACE, &owner),
+        (PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE, &owner),
+        (PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE, &owner),
+        (PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE, &owner),
+        (PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE, &fence),
+    ] {
+        push_exact_json_precondition(
+            &mut proof,
+            namespace,
+            address,
+            read_json(namespace, address)?,
+        )?;
+    }
+    if !matches!(&proof[0], StoreJsonPrecondition::Exact { .. })
+        || matches!(&proof[1], StoreJsonPrecondition::Exact { .. })
+        || matches!(&proof[4], StoreJsonPrecondition::Exact { .. })
+    {
+        return Ok(false);
+    }
+    let episode = assert_perception_episode_replay_allowed_with_reader(source, read_json)?;
+    if !episode.retention_ceiling.permits_durable_semantic() || episode.observation.is_none() {
+        return Ok(false);
+    }
+    proof.push(policy);
+    super::super::merge_json_preconditions(checks, proof)?;
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visible_compaction_with_reader(
+    key: &ConversationKey,
+    subject: &str,
+    relationship: Option<&str>,
+    chat: &str,
+    soul: Option<&str>,
+    privacy: &str,
+    visual: bool,
+    as_of: Option<u64>,
+    max_entries: usize,
+    now_secs: u64,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<Option<StoredCheckpoint>> {
+    let Some(row) = stored_compaction_with_reader(key, subject, read_json)? else {
+        return Ok(None);
+    };
+    if row.chat_id != chat
+        || row.soul_id.as_deref() != soul
+        || compaction_subject_generation_with_reader(
+            &key.memory_space_id,
+            subject,
+            soul,
+            &mut Vec::new(),
+            read_json,
+        )? != Some(row.subject_generation)
+        || row.checkpoint.relationship_id.as_deref() != relationship
+        || row.privacy_digest != privacy
+        || as_of.is_some_and(|time| row.checkpoint.created_at > time || row.latest_source_at > time)
+        || super::query_keyring::load_query_keyring_with_reader(&key.memory_space_id, read_json)?
+            .incarnation
+            != row.incarnation
+    {
+        return Ok(None);
+    }
+    for source in &row.visual_sources {
+        if !visual
+            || !compaction_visual_authority_with_reader(
+                &source.source,
+                max_entries,
+                now_secs,
+                &mut Vec::new(),
+                read_json,
+            )?
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(row))
 }

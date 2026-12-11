@@ -89,16 +89,134 @@ impl MemoryClock for FixedMemoryClock {
     }
 }
 
+struct TestEspFirmwareProbe;
+
+impl bm_core::resource::RuntimeResourceProbe for TestEspFirmwareProbe {
+    fn probe(
+        &self,
+        now_secs: u64,
+    ) -> bm_core::Result<bm_core::resource::RuntimeResourceObservation> {
+        Ok(bm_core::resource::RuntimeResourceObservation {
+            observed_at_unix_secs: now_secs,
+            ttl_ms: 30_000,
+            stale: false,
+            pressure: bm_core::orchestrator::PressureLevel::Normal,
+            available_parallelism: Some(2),
+            memory_total_bytes: None,
+            memory_available_bytes: None,
+            internal_heap_free_bytes: Some(2 * 1024 * 1024),
+            internal_heap_minimum_free_bytes: Some(1536 * 1024),
+            internal_heap_largest_block_bytes: Some(1024 * 1024),
+            psram_total_bytes: Some(16 * 1024 * 1024),
+            psram_free_bytes: Some(12 * 1024 * 1024),
+            psram_largest_block_bytes: Some(4 * 1024 * 1024),
+            storage_total_bytes: Some(8 * 1024 * 1024),
+            storage_available_bytes: Some(7 * 1024 * 1024),
+            unavailable_reason: None,
+            unavailable_detail: None,
+        })
+    }
+
+    fn samples_volatile_memory_during_probe(&self) -> bool {
+        true
+    }
+}
+
 pub fn empty_store_platform(profile: ProfileId) -> MemoryStoreHandle {
     let config = StoreBackendConfig::in_memory(profile).expect("store config");
     open_memory_store(config).expect("store platform")
 }
 
 pub fn open_memory_store(config: StoreBackendConfig) -> Result<MemoryStoreHandle> {
+    if config.profile().target() == bm_sdk::TargetFeature::Esp {
+        return MemoryStoreHandle::open_with_firmware_resource_probe(
+            config,
+            Arc::new(TestEspFirmwareProbe),
+        );
+    }
     #[cfg(feature = "nonproduction-replay-harness")]
     return MemoryStoreHandle::open_for_nonproduction_harness(config);
     #[cfg(not(feature = "nonproduction-replay-harness"))]
     MemoryStoreHandle::open(config)
+}
+
+struct TestBoundedVfsStorageIo(bm_sdk::DefaultVfsStorageIo, u64);
+
+impl TestBoundedVfsStorageIo {
+    fn new(root: impl AsRef<std::path::Path>, available_bytes: u64) -> Self {
+        Self(
+            bm_sdk::DefaultVfsStorageIo::new(root.as_ref().to_path_buf()),
+            available_bytes,
+        )
+    }
+}
+
+impl bm_sdk::EmbeddedStorageIo for TestBoundedVfsStorageIo {
+    fn file_write_cost(
+        &self,
+        file_bytes: usize,
+    ) -> bm_sdk::Result<Option<bm_sdk::EmbeddedFileWriteCost>> {
+        Ok(Some(bm_sdk::EmbeddedFileWriteCost {
+            available_bytes: self.1,
+            max_additional_bytes: 4096 + (file_bytes as u64).div_ceil(4096) * 4096,
+        }))
+    }
+
+    fn ensure_dir(&self, rel_path: &str) -> bm_sdk::Result<()> {
+        self.0.ensure_dir(rel_path)
+    }
+
+    fn file_exists(&self, rel_path: &str) -> bm_sdk::Result<bool> {
+        self.0.file_exists(rel_path)
+    }
+
+    fn read_file_optional(
+        &self,
+        rel_path: &str,
+        max_bytes: usize,
+    ) -> bm_sdk::Result<Option<Vec<u8>>> {
+        self.0.read_file_optional(rel_path, max_bytes)
+    }
+
+    fn write_file_durable(&self, rel_path: &str, bytes: &[u8], fsync: bool) -> bm_sdk::Result<()> {
+        self.0.write_file_durable(rel_path, bytes, fsync)
+    }
+
+    fn write_file_atomic(
+        &self,
+        staging_rel: &str,
+        final_rel: &str,
+        bytes: &[u8],
+        fsync: bool,
+    ) -> bm_sdk::Result<()> {
+        self.0
+            .write_file_atomic(staging_rel, final_rel, bytes, fsync)
+    }
+
+    fn append_file_durable(&self, rel_path: &str, bytes: &[u8], fsync: bool) -> bm_sdk::Result<()> {
+        self.0.append_file_durable(rel_path, bytes, fsync)
+    }
+
+    fn remove_file_if_present(&self, rel_path: &str) -> bm_sdk::Result<()> {
+        self.0.remove_file_if_present(rel_path)
+    }
+
+    fn list_files_optional(&self, rel_dir: &str) -> bm_sdk::Result<Vec<String>> {
+        self.0.list_files_optional(rel_dir)
+    }
+}
+
+pub fn open_esp_embedded_store(
+    profile: ProfileId,
+    flash_root: &std::path::Path,
+) -> MemoryStoreHandle {
+    let config = StoreBackendConfig::embedded_persistent(flash_root, profile)
+        .expect("esp embedded store config")
+        .with_embedded_storage_io(Arc::new(TestBoundedVfsStorageIo::new(
+            flash_root,
+            7 * 1024 * 1024,
+        )));
+    open_memory_store(config).expect("esp embedded store")
 }
 
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -114,6 +232,11 @@ pub fn empty_store_platform_with_budget(
 
 pub fn seeded_store_platform(profile: ProfileId) -> MemoryStoreHandle {
     let platform = empty_store_platform(profile);
+    seed_long_term_memory(&platform, profile);
+    platform
+}
+
+pub fn seed_long_term_memory(platform: &MemoryStoreHandle, profile: ProfileId) {
     let runtime = test_runtime(platform.clone(), profile);
     runtime
         .write(MemoryWriteRequest::LongTermExtraction {
@@ -147,7 +270,6 @@ pub fn seeded_store_platform(profile: ProfileId) -> MemoryStoreHandle {
             },
         })
         .expect("seed long-term memory");
-    platform
 }
 
 pub fn test_runtime_with_scope(

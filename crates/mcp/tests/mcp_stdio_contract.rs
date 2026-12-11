@@ -227,3 +227,38 @@ fn stdio_accepts_request_at_exact_body_budget() {
 
     assert!(!writer.is_empty());
 }
+
+#[test]
+fn stdio_json_rpc_flushes_writer_after_response() {
+    struct FlushTrackingWriter {
+        bytes: Vec<u8>,
+        flush_count: usize,
+    }
+
+    impl std::io::Write for FlushTrackingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flush_count += 1;
+            Ok(())
+        }
+    }
+
+    let runtime = runtime();
+    let server = McpToolServer::new("mcp-stdio-flush", "mcp-stdio-client");
+    let input = br#"{"jsonrpc":"2.0","id":10,"method":"ping"}
+"#;
+    let mut reader = Cursor::new(input.as_slice());
+    let mut writer = FlushTrackingWriter {
+        bytes: Vec::new(),
+        flush_count: 0,
+    };
+
+    serve_mcp_stdio_once(&server, &runtime, &mut reader, &mut writer).expect("serve stdio once");
+
+    assert!(!writer.bytes.is_empty());
+    assert_eq!(writer.flush_count, 1);
+}

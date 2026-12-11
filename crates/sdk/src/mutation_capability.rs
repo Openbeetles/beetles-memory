@@ -182,6 +182,7 @@ mod tests {
                 MemoryMutationSurface::SubjectSoulDelete,
                 MemoryMutationSurface::RelationshipSourceControl,
                 MemoryMutationSurface::ProceduralProducerControl,
+                MemoryMutationSurface::ConversationCompaction,
             ])
         );
         assert!(catalog.operations.iter().any(|item| {
