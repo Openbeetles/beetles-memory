@@ -62,7 +62,7 @@
     const previousDefault = defaultEndpoint(protocol);
     protocol = next;
     if (!endpoint.trim() || endpoint === previousDefault) endpoint = defaultEndpoint(next);
-    if (next === "ollama_native" && !governanceModel?.credentialConfigured) credentialEnv = "";
+    if (next === "ollama_native" && !governanceModel?.credentialEnv) credentialEnv = "";
     message = "";
   }
 

@@ -204,7 +204,7 @@ impl MemoryRuntime {
             let mut registries = self
                 .agent_tool_registries
                 .lock()
-                .expect("agent tool registry state poisoned");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(existing) = registries
                 .iter_mut()
                 .find(|existing| existing.registry_id == registry.registry_id)
@@ -220,7 +220,7 @@ impl MemoryRuntime {
     pub fn delete_agent_tool_registry(&self, registry_id: &str) -> Result<AgentToolRegistryReport> {
         self.agent_tool_registries
             .lock()
-            .expect("agent tool registry state poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|registry| registry.registry_id != registry_id);
         self.agent_tool_registry_report()
     }
@@ -475,7 +475,7 @@ impl MemoryRuntime {
         *self
             .last_conversation_id
             .lock()
-            .expect("last conversation id state poisoned") = Some(conversation_id.to_string());
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(conversation_id.to_string());
     }
 
     pub(super) fn active_transcript_key(
@@ -485,7 +485,7 @@ impl MemoryRuntime {
         let last_conversation_id = self
             .last_conversation_id
             .lock()
-            .expect("last conversation id state poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let conversation_id = if let Some(conversation_id) = last_conversation_id {
             conversation_id

@@ -18,10 +18,10 @@ use bm_adapter::{
 };
 #[cfg(feature = "server-stdio")]
 use bm_entry::{
-    read_authorized_http_request, EntryAcceptedTcpStream, EntryAuthDecision,
-    EntryHttpAuthorization, EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryLocalTransport,
-    EntryOperationCapability, EntryResponse, EntryRuntime, EntryRuntimeBudgetLease,
-    EntryTransportContext,
+    ensure_loopback_origin, read_authorized_http_request, EntryAcceptedTcpStream,
+    EntryAuthDecision, EntryHttpAuthorization, EntryHttpIngressErrorKind, EntryHttpIngressLimits,
+    EntryLocalTransport, EntryOperationCapability, EntryResponse, EntryRuntime,
+    EntryRuntimeBudgetLease, EntryTransportContext,
 };
 #[cfg(feature = "server-stdio")]
 use bm_sdk::{MemoryCapabilityCatalog, RuntimeBudgetReport};
@@ -785,6 +785,7 @@ pub fn serve_mcp_streamable_http_accepted_stream(
         )
         .map_err(|error| bm_sdk::Error::config("mcp_http_read", error.to_string()))?,
         |accepted, head| {
+            ensure_loopback_origin(head)?;
             let auth = runtime.authenticate_accepted_tcp_stream(
                 accepted,
                 head.header("authorization"),
@@ -804,10 +805,15 @@ pub fn serve_mcp_streamable_http_accepted_stream(
             );
         }
         Err(error) if error.kind() == EntryHttpIngressErrorKind::Forbidden => {
+            let (code, message) = if error.required_capability().is_none() {
+                (-32600, "invalid MCP Origin")
+            } else {
+                (-32003, error.message())
+            };
             return write_http_json_rejection_response(
                 stream,
                 403,
-                mcp_auth_error(-32003, error.message()),
+                mcp_auth_error(code, message),
                 budget_report.report_id.as_str(),
             );
         }
@@ -835,26 +841,6 @@ pub fn serve_mcp_streamable_http_accepted_stream(
             "content-length is required for MCP Streamable HTTP",
         ));
     }
-    if !auth.is_authenticated() {
-        return write_http_json_response(
-            stream,
-            401,
-            mcp_auth_error(
-                -32001,
-                auth.rejection_reason()
-                    .unwrap_or("MCP HTTP authentication failed"),
-            ),
-            budget_report.report_id.as_str(),
-        );
-    }
-    if !auth.allows(EntryOperationCapability::McpProtocol) {
-        return write_http_json_response(
-            stream,
-            403,
-            mcp_auth_error(-32003, "principal lacks MCP protocol capability"),
-            budget_report.report_id.as_str(),
-        );
-    }
     if request
         .headers
         .get("content-type")
@@ -880,23 +866,6 @@ pub fn serve_mcp_streamable_http_accepted_stream(
             mcp_auth_error(-32600, "unsupported MCP protocol version header"),
             budget_report.report_id.as_str(),
         );
-    }
-    if let Some(origin) = request.headers.get("origin") {
-        if !mcp_origin_allowed(origin) {
-            return write_http_json_response(
-                stream,
-                403,
-                json!({
-                    "jsonrpc": "2.0",
-                    "error": {
-                        "code": -32600,
-                        "message": "invalid MCP Origin",
-                    }
-                })
-                .to_string(),
-                budget_report.report_id.as_str(),
-            );
-        }
     }
     if request.method != "POST" {
         return write_http_json_response(
@@ -1064,7 +1033,10 @@ fn handle_mcp_json_rpc_request(
             }
             match server.call_with_budget_lease(runtime, call, lease, auth, &snapshot) {
                 Ok(tool_result) => render_mcp_tool_call_result(tool_result),
-                Err(error) => render_mcp_tool_execution_error(error.to_string()),
+                Err(error) => render_mcp_tool_execution_error(format!(
+                    "tool execution failed at stage {}",
+                    error.stage()
+                )),
             }
         }
         "resources/list" => json!({
@@ -1206,58 +1178,6 @@ fn write_http_response(
     }
 }
 
-#[cfg(feature = "server-stdio")]
-fn mcp_origin_allowed(origin: &str) -> bool {
-    let normalized = origin.trim().to_ascii_lowercase();
-    if normalized == "null" || normalized == "file://" {
-        return true;
-    }
-    let Some((scheme, authority)) = normalized.split_once("://") else {
-        return false;
-    };
-    if !matches!(scheme, "http" | "https")
-        || authority.is_empty()
-        || authority
-            .bytes()
-            .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@'))
-    {
-        return false;
-    }
-    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
-        let Some((host, suffix)) = rest.split_once(']') else {
-            return false;
-        };
-        if host != "::1" {
-            return false;
-        }
-        let port = if suffix.is_empty() {
-            None
-        } else {
-            let Some(port) = suffix.strip_prefix(':') else {
-                return false;
-            };
-            Some(port)
-        };
-        ("::1", port)
-    } else if let Some((host, port)) = authority.rsplit_once(':') {
-        (host, Some(port))
-    } else {
-        (authority, None)
-    };
-    if !matches!(host, "localhost" | "127.0.0.1" | "::1") {
-        return false;
-    }
-    port.is_none_or(valid_origin_port)
-}
-
-#[cfg(feature = "server-stdio")]
-fn valid_origin_port(port: &str) -> bool {
-    !port.is_empty()
-        && port.bytes().all(|byte| byte.is_ascii_digit())
-        && port.parse::<u16>().is_ok_and(|port| port != 0)
-}
-
-#[cfg(feature = "server-stdio")]
 #[cfg(feature = "server-stdio")]
 fn mcp_error(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({
@@ -1503,8 +1423,11 @@ fn render_projection_preview_resource(
                 "projection preview returned non-project governed DTO",
             )),
         },
-        AdapterResponse::Rejected { reason, .. } => Ok(json!({
+        AdapterResponse::Rejected {
+            error_key, reason, ..
+        } => Ok(json!({
             "status": "rejected",
+            "error_key": error_key.as_str(),
             "reason": reason,
             "private_raw_allowed": false,
         })),

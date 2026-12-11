@@ -466,7 +466,7 @@ fn console_metric_failure_is_a_sanitized_structured_wire_response() {
         .expect("HTTP response body");
     let body: serde_json::Value = serde_json::from_str(body).expect("JSON error body");
     assert_eq!(body["status"], "rejected");
-    assert_eq!(body["errorKey"], "RuntimeRejected");
+    assert_eq!(body["error_key"], "RuntimeRejected");
     assert_eq!(body.as_object().expect("error object").len(), 2);
     for forbidden in [
         private_path_marker.to_string_lossy().as_ref(),

@@ -120,12 +120,15 @@ impl GovernanceModelConnectionProbe for HttpClientGovernanceModelConnectionProbe
         )?;
         let token = match &plan.auth_mode {
             EntryGovernanceModelAuthMode::CredentialEnv { credential_env } => {
-                let token = std::env::var(credential_env).map_err(|_| {
-                    bm_sdk::Error::config(
-                        "governance_model_probe",
-                        format!("credential environment variable is unset: {credential_env}"),
-                    )
-                })?;
+                let token = std::env::var(credential_env)
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| {
+                        bm_sdk::Error::config(
+                            "governance_model_probe",
+                            format!("credential environment variable is unset: {credential_env}"),
+                        )
+                    })?;
                 Some(token)
             }
             EntryGovernanceModelAuthMode::LocalUnauthenticated => None,
@@ -497,14 +500,17 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
             }
         };
         let token = match &self.binding.auth_mode {
-            EntryGovernanceModelAuthMode::CredentialEnv { credential_env } => {
-                Some(std::env::var(credential_env).map_err(|_| {
-                    bm_sdk::Error::config(
-                        "governance_model_credential",
-                        "credential environment variable is unset",
-                    )
-                })?)
-            }
+            EntryGovernanceModelAuthMode::CredentialEnv { credential_env } => Some(
+                std::env::var(credential_env)
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| {
+                        bm_sdk::Error::config(
+                            "governance_model_credential",
+                            "credential environment variable is unset",
+                        )
+                    })?,
+            ),
             EntryGovernanceModelAuthMode::LocalUnauthenticated => None,
         };
         let auth_header = token

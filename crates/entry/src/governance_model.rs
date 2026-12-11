@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use bm_sdk::{Error, Result, StoreBackendConfig, StoreBackendKind};
 use serde::{Deserialize, Serialize};
@@ -131,12 +131,21 @@ pub(crate) struct GovernanceUpdateLockGuard<'a> {
     _memory_guard: std::sync::MutexGuard<'a, ()>,
 }
 
+type BindingFileFingerprint = (u64, u64, Option<std::time::SystemTime>);
+
+#[derive(Clone, Debug, Default)]
+struct CachedGovernanceModelState {
+    binding: Option<StoredGovernanceModelBinding>,
+    file_fingerprint: Option<BindingFileFingerprint>,
+    epoch: u64,
+}
+
 pub(crate) struct EntryGovernanceModelStore {
     paths: Option<PersistentBindingPaths>,
     binding_id: String,
     source_owner_id: String,
     source_config_id: String,
-    state: Mutex<Option<StoredGovernanceModelBinding>>,
+    state: Mutex<CachedGovernanceModelState>,
     ephemeral_revisions: Mutex<BTreeMap<u64, StoredGovernanceModelBinding>>,
     update_gate: Mutex<()>,
 }
@@ -159,11 +168,17 @@ impl EntryGovernanceModelStore {
                 "legacy_reset_required",
             ));
         }
-        let binding = paths
-            .as_ref()
-            .map(|paths| read_latest_binding(&paths.binding_dir, &binding_id))
-            .transpose()?
-            .flatten();
+        let (binding, file_fingerprint) = match paths.as_ref() {
+            Some(paths) => match scan_latest_revision_path(&paths.binding_dir)? {
+                Some((revision, path)) => {
+                    let fp = revision_file_fingerprint(&path, revision)?;
+                    let binding = read_validated_revision(&path, revision, &binding_id)?;
+                    (Some(binding), Some(fp))
+                }
+                None => (None, None),
+            },
+            None => (None, None),
+        };
         let ephemeral_revisions = binding
             .iter()
             .map(|binding| (binding.config_revision, binding.clone()))
@@ -173,7 +188,11 @@ impl EntryGovernanceModelStore {
             binding_id,
             source_owner_id: source_owner_id.to_string(),
             source_config_id: source_config_id.to_string(),
-            state: Mutex::new(binding),
+            state: Mutex::new(CachedGovernanceModelState {
+                binding,
+                file_fingerprint,
+                epoch: 0,
+            }),
             ephemeral_revisions: Mutex::new(ephemeral_revisions),
             update_gate: Mutex::new(()),
         })
@@ -209,11 +228,10 @@ impl EntryGovernanceModelStore {
     }
 
     pub(crate) fn view(&self) -> EntryGovernanceModelConfigView {
-        if self.refresh_latest_binding().is_err() {
+        let Ok(binding) = self.refresh_latest_binding() else {
             return self.unconfigured_view("blocked_config_read");
-        }
-        let state = self.state.lock().expect("governance model config lock");
-        match state.as_ref() {
+        };
+        match binding.as_ref() {
             Some(binding) => self.view_from_binding(binding),
             None => self.unconfigured_view("not_configured"),
         }
@@ -243,21 +261,28 @@ impl EntryGovernanceModelStore {
         _gate: &GovernanceUpdateLockGuard<'_>,
     ) -> Result<StoredGovernanceModelBinding> {
         let update = normalize_and_validate_update(update)?;
-        let mut state = self.state.lock().expect("governance model config lock");
-        let binding = if let Some(paths) = self.paths.as_ref() {
+        let (binding, file_fingerprint) = if let Some(paths) = self.paths.as_ref() {
             let latest = read_latest_binding(&paths.binding_dir, &self.binding_id)?;
             let binding = build_binding(&self.binding_id, update, latest.as_ref())?;
             write_immutable_revision(&paths.binding_dir, &binding)?;
-            binding
+            let fp = revision_file_fingerprint(
+                &revision_path(&paths.binding_dir, binding.config_revision),
+                binding.config_revision,
+            )?;
+            (binding, Some(fp))
         } else {
-            let binding = build_binding(&self.binding_id, update, state.as_ref())?;
-            self.ephemeral_revisions
-                .lock()
-                .expect("governance model revision lock")
+            let binding = {
+                let state = lock_recover(&self.state);
+                build_binding(&self.binding_id, update, state.binding.as_ref())?
+            };
+            lock_recover(&self.ephemeral_revisions)
                 .insert(binding.config_revision, binding.clone());
-            binding
+            (binding, None)
         };
-        *state = Some(binding.clone());
+        let mut state = lock_recover(&self.state);
+        state.binding = Some(binding.clone());
+        state.file_fingerprint = file_fingerprint;
+        state.epoch = state.epoch.wrapping_add(1);
         Ok(binding)
     }
 
@@ -285,9 +310,20 @@ impl EntryGovernanceModelStore {
         &self,
         binding: &StoredGovernanceModelBinding,
     ) -> EntryGovernanceModelConfigView {
+        let credential_configured = binding
+            .auth_mode
+            .credential_env()
+            .is_some_and(is_env_var_configured);
+        let readiness = if !binding.enabled {
+            "disabled"
+        } else if binding.auth_mode.credential_env().is_some() && !credential_configured {
+            "missing_credential_env"
+        } else {
+            "ready"
+        };
         EntryGovernanceModelConfigView {
             configured: true,
-            readiness: if binding.enabled { "ready" } else { "disabled" }.to_string(),
+            readiness: readiness.to_string(),
             persistence: self.persistence_label().to_string(),
             binding_id: Some(binding.binding_id.clone()),
             enabled: binding.enabled,
@@ -296,7 +332,7 @@ impl EntryGovernanceModelStore {
             model: Some(binding.model.clone()),
             auth_mode: Some(binding.auth_mode.clone()),
             credential_env: binding.auth_mode.credential_env().map(str::to_string),
-            credential_configured: binding.auth_mode.credential_env().is_some(),
+            credential_configured,
             request_timeout_ms: Some(binding.request_timeout_ms),
             max_input_tokens: Some(binding.max_input_tokens),
             max_output_tokens: Some(binding.max_output_tokens),
@@ -318,9 +354,8 @@ impl EntryGovernanceModelStore {
     }
 
     pub(crate) fn probe_plan(&self) -> Result<EntryGovernanceModelProbePlan> {
-        self.refresh_latest_binding()?;
-        let state = self.state.lock().expect("governance model config lock");
-        let binding = state.as_ref().ok_or_else(|| {
+        let binding = self.refresh_latest_binding()?;
+        let binding = binding.as_ref().ok_or_else(|| {
             Error::config(
                 "entry_governance_model",
                 "memory governance model is not configured",
@@ -388,9 +423,8 @@ impl EntryGovernanceModelStore {
     }
 
     pub(crate) fn execution_binding(&self) -> Result<EntryGovernanceModelExecutionBinding> {
-        self.refresh_latest_binding()?;
-        let state = self.state.lock().expect("governance model config lock");
-        let binding = state.as_ref().ok_or_else(|| {
+        let binding = self.refresh_latest_binding()?;
+        let binding = binding.as_ref().ok_or_else(|| {
             Error::config(
                 "entry_governance_model",
                 "memory governance model is not configured",
@@ -433,9 +467,7 @@ impl EntryGovernanceModelStore {
             }
             binding
         } else {
-            self.ephemeral_revisions
-                .lock()
-                .expect("governance model revision lock")
+            lock_recover(&self.ephemeral_revisions)
                 .get(&config_revision)
                 .cloned()
                 .ok_or_else(|| {
@@ -456,41 +488,45 @@ impl EntryGovernanceModelStore {
         }
     }
 
-    fn refresh_latest_binding(&self) -> Result<()> {
+    fn refresh_latest_binding(&self) -> Result<Option<StoredGovernanceModelBinding>> {
         let Some(paths) = self.paths.as_ref() else {
-            return Ok(());
+            return Ok(lock_recover(&self.state).binding.clone());
         };
-        let latest = read_latest_binding(&paths.binding_dir, &self.binding_id)?;
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let should_update = match (state.as_ref(), latest.as_ref()) {
-            (_, None) => state.is_some(),
-            (None, Some(_)) => true,
-            (Some(current), Some(disk)) => disk.config_revision >= current.config_revision,
+        let (start_epoch, cached_fp, cached_binding) = {
+            let state = lock_recover(&self.state);
+            (state.epoch, state.file_fingerprint, state.binding.clone())
         };
-        if should_update {
-            *state = latest;
+        let (latest, next_fp) = match scan_latest_revision_path(&paths.binding_dir)? {
+            Some((disk_rev, path)) => {
+                let disk_fp = revision_file_fingerprint(&path, disk_rev)?;
+                if cached_fp == Some(disk_fp) {
+                    return Ok(cached_binding);
+                }
+                let binding = read_validated_revision(&path, disk_rev, &self.binding_id)?;
+                (Some(binding), Some(disk_fp))
+            }
+            None => (None, None),
+        };
+        let mut state = lock_recover(&self.state);
+        if state.epoch != start_epoch {
+            return Ok(state.binding.clone());
         }
-        Ok(())
+        state.binding = latest.clone();
+        state.file_fingerprint = next_fp;
+        state.epoch = state.epoch.wrapping_add(1);
+        Ok(latest)
     }
 }
 
 impl crate::GovernanceBindingSource for EntryGovernanceModelStore {
     fn current_binding(&self) -> Result<Option<crate::GovernanceProviderBinding>> {
-        self.refresh_latest_binding()?;
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(binding) = state.as_ref() else {
+        let Some(binding) = self.refresh_latest_binding()? else {
             return Ok(None);
         };
         if !binding.enabled {
             return Ok(None);
         }
-        self.provider_binding_from_stored(binding).map(Some)
+        self.provider_binding_from_stored(&binding).map(Some)
     }
 }
 
@@ -541,6 +577,7 @@ fn normalize_and_validate_update(
     mut update: EntryGovernanceModelConfigUpdate,
 ) -> Result<EntryGovernanceModelConfigUpdate> {
     let endpoint = validate_endpoint(&update.endpoint)?;
+    endpoint.exact_origin_with_stage("entry_governance_model")?;
     update.endpoint = endpoint.as_str().trim_end_matches('/').to_string();
     update.model = update.model.trim().to_string();
     if update.model.is_empty() {
@@ -686,6 +723,16 @@ pub(crate) fn openai_responses_url(endpoint: &str) -> String {
     }
 }
 
+fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn is_env_var_configured(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+}
+
 fn is_valid_env_name(value: &str) -> bool {
     let mut chars = value.chars();
     matches!(chars.next(), Some('_' | 'A'..='Z' | 'a'..='z'))
@@ -707,14 +754,11 @@ fn open_binding_lock(binding_dir: &Path) -> Result<File> {
         })
 }
 
-fn read_latest_binding(
-    binding_dir: &Path,
-    expected_binding_id: &str,
-) -> Result<Option<StoredGovernanceModelBinding>> {
+fn scan_latest_revision_path(binding_dir: &Path) -> Result<Option<(u64, PathBuf)>> {
     if !binding_dir.exists() {
         return Ok(None);
     }
-    let mut revisions = Vec::new();
+    let mut latest: Option<(u64, PathBuf)> = None;
     for entry in fs::read_dir(binding_dir).map_err(|error| {
         Error::config(
             "entry_governance_model",
@@ -735,7 +779,12 @@ fn read_latest_binding(
             )
         })?;
         if let Some(revision) = parse_revision_name(name) {
-            revisions.push((revision, entry.path()));
+            if latest
+                .as_ref()
+                .is_none_or(|(best_rev, _)| revision > *best_rev)
+            {
+                latest = Some((revision, entry.path()));
+            }
         } else if !matches!(name, LOCK_FILE | PENDING_FILE) {
             return Err(Error::config(
                 "entry_governance_model",
@@ -743,19 +792,43 @@ fn read_latest_binding(
             ));
         }
     }
-    revisions.sort_by_key(|(revision, _)| *revision);
-    let Some((revision, path)) = revisions.last() else {
-        return Ok(None);
-    };
+    Ok(latest)
+}
+
+fn revision_file_fingerprint(path: &Path, revision: u64) -> Result<BindingFileFingerprint> {
+    let meta = fs::metadata(path).map_err(|error| {
+        Error::config(
+            "entry_governance_model",
+            format!("failed to stat governance model revision: {error}"),
+        )
+    })?;
+    Ok((revision, meta.len(), meta.modified().ok()))
+}
+
+fn read_validated_revision(
+    path: &Path,
+    revision: u64,
+    expected_binding_id: &str,
+) -> Result<StoredGovernanceModelBinding> {
     let binding = read_binding(path)?;
     validate_stored_binding(&binding, expected_binding_id)?;
-    if binding.config_revision != *revision {
+    if binding.config_revision != revision {
         return Err(Error::config(
             "entry_governance_model",
             "governance model revision filename differs from payload",
         ));
     }
-    Ok(Some(binding))
+    Ok(binding)
+}
+
+fn read_latest_binding(
+    binding_dir: &Path,
+    expected_binding_id: &str,
+) -> Result<Option<StoredGovernanceModelBinding>> {
+    let Some((revision, path)) = scan_latest_revision_path(binding_dir)? else {
+        return Ok(None);
+    };
+    read_validated_revision(&path, revision, expected_binding_id).map(Some)
 }
 
 fn parse_revision_name(name: &str) -> Option<u64> {

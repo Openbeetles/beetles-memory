@@ -215,3 +215,62 @@ fn disabling_governance_model_persists_disabled_state_without_error() {
     drop(runtime);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn entry_runtime_manager_concurrent_scopes_reuse_cached_and_avoid_duplicate_open() {
+    let dir = std::env::temp_dir().join(format!(
+        "bm-runtime-manager-concurrency-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = sqlite_config_for_concurrent_governance_updates(&dir.join("memory.sqlite3"));
+    let manager = Arc::new(
+        EntryRuntimeManager::open_with_requested_max_runtimes(cfg.base_config(), 4)
+            .expect("open runtime manager"),
+    );
+    let barrier = Arc::new(Barrier::new(6));
+    let scopes = [
+        EntryScope {
+            channel: "local".into(),
+            chat_id: "chat-a".into(),
+            conversation_id: None,
+        },
+        EntryScope {
+            channel: "local".into(),
+            chat_id: "chat-b".into(),
+            conversation_id: None,
+        },
+    ];
+
+    let handles = (0..6)
+        .map(|idx| {
+            let manager = Arc::clone(&manager);
+            let barrier = Arc::clone(&barrier);
+            let identity = cfg.identity.clone();
+            let scope = scopes[idx % 2].clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                manager
+                    .runtime_for_scope(EntryRuntimeScope { identity, scope })
+                    .expect("runtime for scope")
+            })
+        })
+        .collect::<Vec<_>>();
+    let resolved = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("manager thread"))
+        .collect::<Vec<_>>();
+
+    for idx in (2..6).step_by(2) {
+        assert!(Arc::ptr_eq(&resolved[0], &resolved[idx]));
+        assert!(Arc::ptr_eq(&resolved[1], &resolved[idx + 1]));
+    }
+    assert!(!Arc::ptr_eq(&resolved[0], &resolved[1]));
+
+    drop(resolved);
+    drop(manager);
+    let _ = std::fs::remove_dir_all(&dir);
+}

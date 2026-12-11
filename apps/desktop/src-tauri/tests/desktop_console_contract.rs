@@ -81,7 +81,7 @@ fn desktop_console_wires_governance_model_connection_probe() {
         .expect("console errors should serialize as HTTP responses for Tauri UI");
     assert_eq!(response.status_code, 422, "{}", response.body);
     let body: Value = serde_json::from_str(&response.body).expect("error json");
-    assert_eq!(body["errorKey"], "GovernanceModelNotReady");
+    assert_eq!(body["error_key"], "GovernanceModelNotReady");
     assert!(
         body["reason"]
             .as_str()

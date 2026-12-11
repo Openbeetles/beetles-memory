@@ -9,7 +9,6 @@ compile_error!("bm-desktop requires profile-desktop-macos-standalone-memory");
 compile_error!("profile-desktop-macos-standalone-memory requires target_os=macos");
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use bm_entry::{
     EntryAuthConfig, EntryIdempotencyConfig, EntryIdentity, EntryRuntime, EntryRuntimeConfig,
@@ -212,13 +211,10 @@ pub mod commands {
 
     #[tauri::command(async)]
     pub fn console_request(
-        state: tauri::State<'_, Mutex<DesktopConsoleState>>,
+        state: tauri::State<'_, DesktopConsoleState>,
         request: DesktopConsoleInvokeRequest,
     ) -> std::result::Result<DesktopConsoleInvokeResponse, String> {
         let request = DesktopConsoleRequest::try_from(request)?;
-        let state = state
-            .lock()
-            .map_err(|_| "desktop console state lock poisoned".to_string())?;
         state
             .handle_console_request(request)
             .map(Into::into)
@@ -248,7 +244,7 @@ pub fn run() {
                 memory,
             })
             .map_err(|error| Box::<dyn std::error::Error>::from(error.to_string()))?;
-            app.manage(Mutex::new(state));
+            app.manage(state);
 
             // On non-macOS platforms (Windows, Linux), re-enable native window decorations.
             // The titleBarStyle "Overlay" + hiddenTitle in tauri.conf.json is macOS-only;

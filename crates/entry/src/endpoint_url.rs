@@ -105,9 +105,16 @@ impl ParsedEndpointUrl {
     }
 
     pub(crate) fn exact_origin(&self) -> bm_sdk::Result<(String, String, u16)> {
+        self.exact_origin_with_stage("governance_model_http")
+    }
+
+    pub(crate) fn exact_origin_with_stage(
+        &self,
+        stage: &'static str,
+    ) -> bm_sdk::Result<(String, String, u16)> {
         if self.scheme != "https" && !(self.scheme == "http" && self.is_loopback()) {
             return Err(bm_sdk::Error::invalid_input(
-                "governance_model_http",
+                stage,
                 "non-loopback governance endpoint must use HTTPS",
             ));
         }

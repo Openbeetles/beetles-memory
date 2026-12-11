@@ -45,3 +45,9 @@ pub use status::{
 #[cfg(test)]
 #[path = "public_surface_tests.rs"]
 mod public_surface_tests;
+
+pub(crate) fn lock_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

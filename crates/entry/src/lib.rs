@@ -59,8 +59,10 @@ pub use governance_model_client::{
     ReqwestGovernanceModelConnectionProbe,
 };
 pub use http_ingress::{
-    read_authorized_http_request, EntryAuthorizedHttpRequest, EntryHttpAuthorization,
-    EntryHttpIngressError, EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryHttpRequestHead,
+    ensure_loopback_origin, is_loopback_authority, read_authorized_http_request,
+    read_http_request_head, validate_loopback_origin, EntryAuthorizedHttpRequest,
+    EntryHttpAuthorization, EntryHttpIngressError, EntryHttpIngressErrorKind,
+    EntryHttpIngressLimits, EntryHttpRequestHead,
 };
 pub use idempotency::EntryIdempotencyCache;
 pub use learning_service::{

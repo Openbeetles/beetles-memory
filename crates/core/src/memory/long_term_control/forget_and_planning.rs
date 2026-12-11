@@ -22,8 +22,8 @@ impl<'a> PlanningLongTermMemoryControlStore<'a> {
         }
     }
 
-    pub(super) fn into_writes(self) -> Vec<LongTermMemoryControlWrite> {
-        self.writes.into_inner().expect("control writes lock")
+    pub(super) fn into_writes(self) -> Result<Vec<LongTermMemoryControlWrite>> {
+        into_inner_planning(self.writes)
     }
 }
 
@@ -45,13 +45,7 @@ impl LongTermMemoryControlReadStore for PlanningLongTermMemoryControlStore<'_> {
         &self,
         record_id: &str,
     ) -> Result<Option<LongTermMemoryTombstone>> {
-        if let Some(tombstone) = self
-            .tombstones
-            .lock()
-            .expect("control tombstones lock")
-            .get(record_id)
-            .cloned()
-        {
+        if let Some(tombstone) = lock_planning(&self.tombstones)?.get(record_id).cloned() {
             return Ok(Some(tombstone));
         }
         self.inner.get_long_term_control_tombstone(record_id)
@@ -67,12 +61,7 @@ impl LongTermMemoryControlReadStore for PlanningLongTermMemoryControlStore<'_> {
             .into_iter()
             .map(|tombstone| (tombstone.record_id.clone(), tombstone))
             .collect_btree_map();
-        tombstones.extend(
-            self.tombstones
-                .lock()
-                .expect("control tombstones lock")
-                .clone(),
-        );
+        tombstones.extend(lock_planning(&self.tombstones)?.clone());
         let mut tombstones = tombstones.into_values().collect::<Vec<_>>();
         tombstones.compact_sort_by_key(|tombstone| std::cmp::Reverse(tombstone.created_at));
         tombstones.truncate(limit);
@@ -89,7 +78,7 @@ impl LongTermMemoryControlReadStore for PlanningLongTermMemoryControlStore<'_> {
             .into_iter()
             .map(|policy| (policy.policy_id.clone(), policy))
             .collect_btree_map();
-        for (policy_id, policy) in self.policies.lock().expect("control policies lock").iter() {
+        for (policy_id, policy) in lock_planning(&self.policies)?.iter() {
             match policy {
                 Some(policy) => {
                     policies.insert(policy_id.clone(), policy.clone());
@@ -110,7 +99,7 @@ impl LongTermMemoryControlReadStore for PlanningLongTermMemoryControlStore<'_> {
         limit: usize,
     ) -> Result<Vec<LongTermMemoryControlAuditEvent>> {
         let mut audits = self.inner.list_long_term_control_audit(usize::MAX)?;
-        audits.extend(self.audits.lock().expect("control audits lock").clone());
+        audits.extend(lock_planning(&self.audits)?.clone());
         audits.compact_sort_by_key(|audit| std::cmp::Reverse(audit.created_at));
         audits.truncate(limit);
         Ok(audits)
@@ -122,24 +111,16 @@ impl LongTermMemoryControlStore for PlanningLongTermMemoryControlStore<'_> {
         &self,
         revision: &LongTermMemoryControlRevisionIntent,
     ) -> Result<()> {
-        self.revision_intents
-            .lock()
-            .expect("control revision intents lock")
-            .push(revision.clone());
-        self.writes.lock().expect("control writes lock").push(
-            LongTermMemoryControlWrite::PutRevisionIntent(revision.clone()),
-        );
+        lock_planning(&self.revision_intents)?.push(revision.clone());
+        lock_planning(&self.writes)?.push(LongTermMemoryControlWrite::PutRevisionIntent(
+            revision.clone(),
+        ));
         Ok(())
     }
 
     fn put_long_term_control_tombstone(&self, tombstone: &LongTermMemoryTombstone) -> Result<()> {
-        self.tombstones
-            .lock()
-            .expect("control tombstones lock")
-            .insert(tombstone.record_id.clone(), tombstone.clone());
-        self.writes
-            .lock()
-            .expect("control writes lock")
+        lock_planning(&self.tombstones)?.insert(tombstone.record_id.clone(), tombstone.clone());
+        lock_planning(&self.writes)?
             .push(LongTermMemoryControlWrite::PutTombstone(tombstone.clone()));
         Ok(())
     }
@@ -148,13 +129,10 @@ impl LongTermMemoryControlStore for PlanningLongTermMemoryControlStore<'_> {
         &self,
         policy: &MemoryLongTermGovernancePolicy,
     ) -> Result<()> {
-        self.policies
-            .lock()
-            .expect("control policies lock")
-            .insert(policy.policy_id.clone(), Some(policy.clone()));
-        self.writes.lock().expect("control writes lock").push(
-            LongTermMemoryControlWrite::PutGovernancePolicy(policy.clone()),
-        );
+        lock_planning(&self.policies)?.insert(policy.policy_id.clone(), Some(policy.clone()));
+        lock_planning(&self.writes)?.push(LongTermMemoryControlWrite::PutGovernancePolicy(
+            policy.clone(),
+        ));
         Ok(())
     }
 
@@ -164,17 +142,12 @@ impl LongTermMemoryControlStore for PlanningLongTermMemoryControlStore<'_> {
             .into_iter()
             .find(|policy| policy.policy_id == policy_id);
         if let Some(existing) = existing {
-            self.policies
-                .lock()
-                .expect("control policies lock")
-                .insert(policy_id.to_string(), None);
-            self.writes.lock().expect("control writes lock").push(
-                LongTermMemoryControlWrite::DeleteGovernancePolicy {
-                    policy_id: policy_id.to_string(),
-                    factual_owner_id: required_policy_factual_owner(&existing.selector)?,
-                    policy_revision: existing.policy_revision,
-                },
-            );
+            lock_planning(&self.policies)?.insert(policy_id.to_string(), None);
+            lock_planning(&self.writes)?.push(LongTermMemoryControlWrite::DeleteGovernancePolicy {
+                policy_id: policy_id.to_string(),
+                factual_owner_id: required_policy_factual_owner(&existing.selector)?,
+                policy_revision: existing.policy_revision,
+            });
             return Ok(true);
         }
         Ok(false)
@@ -182,30 +155,21 @@ impl LongTermMemoryControlStore for PlanningLongTermMemoryControlStore<'_> {
 
     fn put_long_term_control_audit(&self, event: &LongTermMemoryControlAuditEvent) -> Result<()> {
         let mut event = event.clone();
-        event.effects =
-            control_effects_from_writes(&self.writes.lock().expect("control writes lock"))?;
-        self.audits
-            .lock()
-            .expect("control audits lock")
-            .push(event.clone());
-        self.writes
-            .lock()
-            .expect("control writes lock")
-            .push(LongTermMemoryControlWrite::AppendAudit(event));
+        event.effects = control_effects_from_writes(&lock_planning(&self.writes)?)?;
+        lock_planning(&self.audits)?.push(event.clone());
+        lock_planning(&self.writes)?.push(LongTermMemoryControlWrite::AppendAudit(event));
         Ok(())
     }
 
     fn pending_long_term_control_revision_intents(
         &self,
         record_id: &str,
-    ) -> Vec<LongTermMemoryControlRevisionIntent> {
-        self.revision_intents
-            .lock()
-            .expect("control revision intents lock")
+    ) -> Result<Vec<LongTermMemoryControlRevisionIntent>> {
+        Ok(lock_planning(&self.revision_intents)?
             .iter()
             .filter(|intent| intent.transition.predecessor.owner_ref.owner_id == record_id)
             .cloned()
-            .collect()
+            .collect())
     }
 }
 
@@ -215,7 +179,7 @@ pub fn list_long_term_memory_control_page(
     request: LongTermMemoryControlListRequest,
 ) -> Result<MemoryLongTermListReport> {
     let mut records = store.query_all(&request.query)?;
-    records.retain(|entry| !is_tombstoned(control_store, &entry.id));
+    retain_non_tombstoned(control_store, &mut records)?;
     let normalized_query = request.query.normalized();
     let rows = records
         .iter()
@@ -396,8 +360,8 @@ pub fn plan_long_term_memory_control_mutation(
     )?;
     Ok(LongTermMemoryControlMutationPlan {
         report,
-        owner_writes: planning_store.into_writes(),
-        control_writes: planning_control_store.into_writes(),
+        owner_writes: planning_store.into_writes()?,
+        control_writes: planning_control_store.into_writes()?,
     })
 }
 
@@ -482,7 +446,7 @@ pub fn plan_long_term_memory_governance_policy_mutation(
     )?;
     Ok(LongTermMemoryGovernancePolicyMutationPlan {
         report,
-        control_writes: planning_control_store.into_writes(),
+        control_writes: planning_control_store.into_writes()?,
     })
 }
 
@@ -1556,7 +1520,7 @@ where
             ));
         }
     };
-    records.retain(|entry| !is_tombstoned(control_store, &entry.id));
+    retain_non_tombstoned(control_store, &mut records)?;
     let record_ids = records
         .iter()
         .map(|entry| entry.id.clone())
@@ -1662,12 +1626,24 @@ pub(super) fn long_term_record_for_view(
 pub(super) fn is_tombstoned(
     control_store: &dyn LongTermMemoryControlReadStore,
     record_id: &str,
-) -> bool {
-    control_store
-        .get_long_term_control_tombstone(record_id)
-        .ok()
-        .flatten()
-        .is_some()
+) -> Result<bool> {
+    Ok(control_store
+        .get_long_term_control_tombstone(record_id)?
+        .is_some())
+}
+
+fn retain_non_tombstoned(
+    control_store: &dyn LongTermMemoryControlReadStore,
+    records: &mut Vec<LongTermMemoryEntry>,
+) -> Result<()> {
+    let mut kept = Vec::with_capacity(records.len());
+    for record in std::mem::take(records) {
+        if !is_tombstoned(control_store, &record.id)? {
+            kept.push(record);
+        }
+    }
+    *records = kept;
+    Ok(())
 }
 
 pub(super) fn accepted_record_report(
@@ -1850,7 +1826,7 @@ pub(super) fn write_record_audit(
     for record_id in record_ids {
         effects.extend(
             control_store
-                .pending_long_term_control_revision_intents(record_id)
+                .pending_long_term_control_revision_intents(record_id)?
                 .into_iter()
                 .filter(|revision| {
                     revision.operation == typed_operation

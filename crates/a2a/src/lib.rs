@@ -14,20 +14,22 @@ use serde::Serialize;
 
 #[cfg(feature = "bridge-http")]
 use bm_adapter::{
-    decode_json_adapter_command, AdapterRequestIdentityOwner, AdapterResponse, AdapterSdkReport,
-    TransportKind, TransportMode,
+    decode_json_adapter_command, AdapterErrorKey, AdapterRequestIdentityOwner, AdapterResponse,
+    AdapterSdkReport, TransportKind, TransportMode,
 };
 #[cfg(feature = "bridge-http")]
 use bm_entry::{
-    EntryAcceptedTcpStream, EntryAuthDecision, EntryLocalTransport, EntryRuntime,
-    EntryRuntimeBudgetLease, EntryTransportContext,
+    ensure_loopback_origin, read_authorized_http_request, EntryAcceptedTcpStream,
+    EntryAuthDecision, EntryHttpAuthorization, EntryHttpIngressError, EntryHttpIngressErrorKind,
+    EntryHttpIngressLimits, EntryLocalTransport, EntryRuntime, EntryRuntimeBudgetLease,
+    EntryTransportContext,
 };
 #[cfg(feature = "bridge-http")]
 use serde::Deserialize;
 #[cfg(feature = "bridge-http")]
 use serde_json::{json, Value};
 #[cfg(feature = "bridge-http")]
-use std::io::{Read, Write};
+use std::io::Write;
 #[cfg(feature = "bridge-http")]
 use std::net::Shutdown;
 
@@ -265,28 +267,71 @@ pub fn serve_a2a_http_accepted_stream(
 ) -> bm_sdk::Result<()> {
     let lease = acquire_runtime_budget_lease(runtime)?;
     let budget_report = lease.report();
-    let request_head = read_a2a_http_request_head(
-        stream,
+    let limits = EntryHttpIngressLimits::new(
         budget_report.adapter_budget.http_header_max_bytes,
         budget_report.adapter_budget.http_body_max_bytes,
-    )?;
-    let auth = runtime.authenticate_accepted_tcp_stream(
-        stream,
-        request_head.authorization.as_deref(),
-        "a2a-loopback-peer",
-    );
-    if !auth.is_authenticated() || auth.principal_id().is_empty() {
-        write_a2a_http_auth_error(
-            stream,
-            auth.rejection_reason()
-                .unwrap_or("A2A HTTP authentication failed"),
-            &budget_report.report_id,
-        )?;
-        return stream
-            .shutdown(Shutdown::Write)
-            .map_err(|err| bm_sdk::Error::config("a2a_http_write", err.to_string()));
-    }
-    let body = read_a2a_http_body(stream, request_head.content_length)?;
+    )
+    .map_err(|err| bm_sdk::Error::config("a2a_http_read", err.to_string()))?;
+    let ingress = read_authorized_http_request(stream, limits, |accepted, head| {
+        ensure_loopback_origin(head)?;
+        let auth = runtime.authenticate_accepted_tcp_stream(
+            accepted,
+            head.header("authorization"),
+            "a2a-loopback-peer",
+        );
+        if auth.is_authenticated() && auth.principal_id().is_empty() {
+            return Err(EntryHttpIngressError::unauthorized(
+                "A2A HTTP principal is required",
+            ));
+        }
+        let authorization = EntryHttpAuthorization::require_all(auth, [])?;
+        if head.method() != "POST" || head.target() != "/a2a/message" {
+            return Err(EntryHttpIngressError::invalid_request(
+                "unsupported A2A HTTP route",
+            ));
+        }
+        if head.header("content-length").is_none() {
+            return Err(EntryHttpIngressError::invalid_request(
+                "missing A2A HTTP content-length",
+            ));
+        }
+        let content_type_ok = head
+            .header("content-type")
+            .and_then(|value| value.split(';').next())
+            .map(str::trim)
+            .is_some_and(|mime| mime.eq_ignore_ascii_case("application/json"));
+        if !content_type_ok {
+            return Err(EntryHttpIngressError::invalid_request(
+                "A2A HTTP requires application/json content-type",
+            ));
+        }
+        Ok(authorization)
+    });
+    let ingress = match ingress {
+        Ok(ingress) => ingress,
+        Err(error) if error.kind() == EntryHttpIngressErrorKind::Unauthorized => {
+            return write_a2a_http_rejection(
+                stream,
+                "401 Unauthorized",
+                AdapterErrorKey::Unauthorized.as_str(),
+                error.message(),
+                &budget_report.report_id,
+            );
+        }
+        Err(error) if error.kind() == EntryHttpIngressErrorKind::Forbidden => {
+            return write_a2a_http_rejection(
+                stream,
+                "403 Forbidden",
+                AdapterErrorKey::Forbidden.as_str(),
+                error.message(),
+                &budget_report.report_id,
+            );
+        }
+        Err(error) => return Err(map_a2a_ingress_error(error)),
+    };
+    let (_head, body_bytes, auth) = ingress.into_parts();
+    let body = String::from_utf8(body_bytes)
+        .map_err(|err| bm_sdk::Error::config("a2a_http_body", err.to_string()))?;
     let request: A2aHttpRequest = serde_json::from_str(&body)
         .map_err(|err| bm_sdk::Error::config("a2a_http_json", err.to_string()))?;
     let mut message = A2aRuntimeMessage::json(request.name, request.payload.to_string());
@@ -312,150 +357,51 @@ pub fn serve_a2a_http_accepted_stream(
 }
 
 #[cfg(feature = "bridge-http")]
-struct A2aHttpRequestHead {
-    authorization: Option<String>,
-    content_length: usize,
-}
-
-#[cfg(feature = "bridge-http")]
-fn read_a2a_http_request_head(
-    stream: &mut impl Read,
-    header_max_bytes: usize,
-    body_max_bytes: usize,
-) -> bm_sdk::Result<A2aHttpRequestHead> {
-    let mut buffer = Vec::new();
-    let mut byte = [0_u8; 1];
-    while !buffer.ends_with(b"\r\n\r\n") {
-        if buffer.len() == header_max_bytes {
-            return Err(bm_sdk::Error::config(
-                "a2a_http_read",
-                "A2A HTTP headers exceed pinned runtime adapter budget",
-            ));
-        }
-        stream
-            .read_exact(&mut byte)
-            .map_err(|err| bm_sdk::Error::config("a2a_http_read", err.to_string()))?;
-        buffer.push(byte[0]);
-    }
-    let header_text = std::str::from_utf8(&buffer)
-        .map_err(|err| bm_sdk::Error::config("a2a_http_header", err.to_string()))?;
-    let mut lines = header_text.split("\r\n");
-    let request_line = lines
-        .next()
-        .ok_or_else(|| bm_sdk::Error::config("a2a_http_header", "missing request line"))?;
-    let mut parts = request_line.split_whitespace();
-    if parts.next() != Some("POST")
-        || parts.next() != Some("/a2a/message")
-        || parts.next() != Some("HTTP/1.1")
-        || parts.next().is_some()
-    {
-        return Err(bm_sdk::Error::config(
-            "a2a_http_route",
-            "unsupported A2A HTTP route",
-        ));
-    }
-    let mut content_length = None;
-    let mut authorization = None;
-    for line in lines.filter(|line| !line.is_empty()) {
-        if line.starts_with([' ', '\t']) {
-            return Err(bm_sdk::Error::config(
-                "a2a_http_header",
-                "folded A2A HTTP headers are forbidden",
-            ));
-        }
-        let Some((name, value)) = line.split_once(':') else {
-            return Err(bm_sdk::Error::config(
-                "a2a_http_header",
-                "malformed A2A HTTP header",
-            ));
-        };
-        if name.is_empty()
-            || name.bytes().any(|byte| {
-                !byte.is_ascii_alphanumeric()
-                    && !matches!(
-                        byte,
-                        b'!' | b'#'
-                            ..=b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
-                    )
-            })
-        {
-            return Err(bm_sdk::Error::config(
-                "a2a_http_header",
-                "invalid A2A HTTP header name",
-            ));
-        }
-        if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err(bm_sdk::Error::config(
-                "a2a_http_header",
-                "A2A HTTP transfer-encoding is forbidden",
-            ));
-        }
-        if name.eq_ignore_ascii_case("content-length") {
-            if content_length.is_some() {
-                return Err(bm_sdk::Error::config(
-                    "a2a_http_header",
-                    "duplicate A2A HTTP content-length",
-                ));
-            }
-            let value = value.trim();
-            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(bm_sdk::Error::config(
-                    "a2a_http_header",
-                    "invalid A2A HTTP content-length",
-                ));
-            }
-            content_length = Some(value.parse::<usize>().map_err(|_| {
-                bm_sdk::Error::config("a2a_http_header", "invalid A2A HTTP content-length")
-            })?);
-        }
-        if name.eq_ignore_ascii_case("authorization") {
-            if authorization.is_some() {
-                return Err(bm_sdk::Error::config(
-                    "a2a_http_header",
-                    "duplicate A2A HTTP authorization",
-                ));
-            }
-            authorization = Some(value.trim().to_string());
-        }
-    }
-    let content_length = content_length.ok_or_else(|| {
-        bm_sdk::Error::config("a2a_http_header", "missing A2A HTTP content-length")
-    })?;
-    if content_length > body_max_bytes {
-        return Err(bm_sdk::Error::config(
+fn map_a2a_ingress_error(error: EntryHttpIngressError) -> bm_sdk::Error {
+    if error.kind() == EntryHttpIngressErrorKind::PayloadTooLarge {
+        return bm_sdk::Error::config(
             "a2a_http_read",
-            "A2A HTTP body exceeds pinned runtime adapter budget",
-        ));
+            "A2A HTTP payload exceeds pinned runtime adapter budget",
+        );
     }
-    Ok(A2aHttpRequestHead {
-        authorization,
-        content_length,
-    })
+    if error.kind() == EntryHttpIngressErrorKind::Io {
+        return bm_sdk::Error::config("a2a_http_read", error.to_string());
+    }
+    let stage = if error.message().contains("truncated HTTP body") {
+        "a2a_http_body"
+    } else if error.message() == "unsupported A2A HTTP route" {
+        "a2a_http_route"
+    } else {
+        "a2a_http_header"
+    };
+    bm_sdk::Error::config(stage, error.to_string())
 }
 
 #[cfg(feature = "bridge-http")]
-fn read_a2a_http_body(stream: &mut impl Read, content_length: usize) -> bm_sdk::Result<String> {
-    let mut body = vec![0_u8; content_length];
-    stream
-        .read_exact(&mut body)
-        .map_err(|err| bm_sdk::Error::config("a2a_http_body", err.to_string()))?;
-    String::from_utf8(body).map_err(|err| bm_sdk::Error::config("a2a_http_body", err.to_string()))
-}
-
-#[cfg(feature = "bridge-http")]
-fn write_a2a_http_auth_error(
-    stream: &mut impl Write,
+fn write_a2a_http_rejection(
+    stream: &mut EntryAcceptedTcpStream,
+    status_line: &str,
+    error_key: &str,
     reason: &str,
     budget_report_id: &str,
 ) -> bm_sdk::Result<()> {
-    let body = json!({"error": "unauthorized", "reason": reason}).to_string();
+    let body = json!({
+        "status": "rejected",
+        "error_key": error_key,
+        "reason": reason,
+    })
+    .to_string();
     write!(
         stream,
-        "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\nx-bm-runtime-budget-report-id: {budget_report_id}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nx-bm-runtime-budget-report-id: {budget_report_id}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )
     .and_then(|_| stream.flush())
-    .map_err(|err| bm_sdk::Error::config("a2a_http_write", err.to_string()))
+    .map_err(|err| bm_sdk::Error::config("a2a_http_write", err.to_string()))?;
+    stream
+        .shutdown(Shutdown::Write)
+        .and_then(|_| stream.discard_currently_buffered_input())
+        .map_err(|err| bm_sdk::Error::config("a2a_http_write", err.to_string()))
 }
 
 #[cfg(feature = "bridge-http")]
@@ -614,8 +560,10 @@ fn render_response(response: AdapterResponse<AdapterSdkReport>) -> bm_sdk::Resul
         AdapterResponse::Accepted {
             report, receipt, ..
         } => report.render_accepted_json(receipt.as_ref())?.to_string(),
-        AdapterResponse::Rejected { reason, .. } => {
-            json!({"status":"rejected","reason":reason}).to_string()
+        AdapterResponse::Rejected {
+            error_key, reason, ..
+        } => {
+            json!({"status":"rejected","error_key":error_key.as_str(),"reason":reason}).to_string()
         }
         AdapterResponse::Queued { queue, .. } => {
             json!({"status":"queued","queue":queue}).to_string()

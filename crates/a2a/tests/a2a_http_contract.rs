@@ -307,4 +307,24 @@ fn a2a_http_missing_bearer_is_rejected_before_waiting_for_body() {
         "{response}"
     );
     assert!(response.contains("missing_bearer_token"), "{response}");
+    assert!(
+        response.contains(r#""error_key":"unauthorized""#),
+        "{response}"
+    );
+}
+
+#[test]
+fn a2a_http_rejects_null_file_and_remote_origins_with_uniform_forbidden_schema() {
+    for origin in ["null", "file://", "https://evil.example"] {
+        let request = format!(
+            "POST /a2a/message HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\nAuthorization: {TEST_BEARER}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+        );
+        let (response, result) = send_request(runtime(), request);
+        result.expect("origin rejection returns HTTP 403 response");
+        assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{response}");
+        assert!(
+            response.contains(r#""error_key":"forbidden""#),
+            "{response}"
+        );
+    }
 }

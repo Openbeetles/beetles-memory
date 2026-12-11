@@ -226,12 +226,13 @@ struct BatchGuard<'a> {
 impl Drop for BatchGuard<'_> {
     fn drop(&mut self) {
         let mut state = self.private.state.lock().unwrap_or_else(|e| e.into_inner());
-        let batch = state.batch.take().expect("private engine owns batch");
-        if !self.committed {
-            batch.rollback(&mut state);
-        } else if batch.flash.is_some() {
-            for key in batch.before_blobs.keys() {
-                state.volatile_blobs.remove(key);
+        if let Some(batch) = state.batch.take() {
+            if !self.committed {
+                batch.rollback(&mut state);
+            } else if batch.flash.is_some() {
+                for key in batch.before_blobs.keys() {
+                    state.volatile_blobs.remove(key);
+                }
             }
         }
         *self.original = std::mem::take(&mut *state);
@@ -250,10 +251,14 @@ impl EmbeddedStoreEngine {
             self.capacity,
             self.admission_authority.clone(),
         ));
+        let mut private_state = private.state.lock().map_err(|_| {
+            Error::config_code("atomic_turn_batch", "store_transaction_lock_poisoned")
+        })?;
         let batch = TurnBatch::new(&original, self.flash.clone());
         let mut state = std::mem::take(&mut *original);
         state.batch = Some(Box::new(batch));
-        *private.state.lock().expect("new embedded engine mutex") = state;
+        *private_state = state;
+        drop(private_state);
         let mut guard = BatchGuard {
             original,
             private,
@@ -261,12 +266,12 @@ impl EmbeddedStoreEngine {
         };
         run(guard.private.clone())?;
         {
-            let state = guard
-                .private
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let batch = state.batch.as_ref().expect("private engine owns batch");
+            let state = guard.private.state.lock().map_err(|_| {
+                Error::config_code("atomic_turn_batch", "store_transaction_lock_poisoned")
+            })?;
+            let batch = state.batch.as_ref().ok_or_else(|| {
+                Error::config_code("atomic_turn_batch", "missing_turn_batch_state")
+            })?;
             if batch.rejected {
                 return Err(Error::config_code(
                     "atomic_turn_batch",

@@ -168,7 +168,7 @@ impl ProcessManager for SystemProcessManager {
         &self,
         config: &OllamaTransparentConfig,
     ) -> Result<ManagedProcessOwnershipReport> {
-        let mut children = self.children.lock().expect("system process children");
+        let mut children = crate::lock_recover(&self.children);
         self.recover_persisted_child(
             config,
             ManagedProcessKind::ManagedUpstream,
@@ -266,10 +266,7 @@ impl ProcessManager for SystemProcessManager {
             tracked.process.wait_after_terminate();
             return Err(error);
         }
-        self.children
-            .lock()
-            .expect("system process children")
-            .managed_upstream = Some(tracked);
+        crate::lock_recover(&self.children).managed_upstream = Some(tracked);
         Ok(ManagedProcessReport::started(
             ManagedProcessKind::ManagedUpstream,
             Some(pid),
@@ -337,10 +334,7 @@ impl ProcessManager for SystemProcessManager {
             tracked.process.wait_after_terminate();
             return Err(error);
         }
-        self.children
-            .lock()
-            .expect("system process children")
-            .transparent_front = Some(tracked);
+        crate::lock_recover(&self.children).transparent_front = Some(tracked);
         Ok(ManagedProcessReport::started(
             ManagedProcessKind::TransparentFront,
             Some(pid),
@@ -492,7 +486,7 @@ impl SystemProcessManager {
         config: &OllamaTransparentConfig,
         kind: ManagedProcessKind,
     ) -> Result<Option<u32>> {
-        let mut children = self.children.lock().expect("system process children");
+        let mut children = crate::lock_recover(&self.children);
         let child = match kind {
             ManagedProcessKind::ManagedUpstream => &mut children.managed_upstream,
             ManagedProcessKind::TransparentFront => &mut children.transparent_front,
@@ -552,7 +546,7 @@ impl SystemProcessManager {
         config: &OllamaTransparentConfig,
         kind: ManagedProcessKind,
     ) -> Result<Option<ExitedChildReport>> {
-        let mut children = self.children.lock().expect("system process children");
+        let mut children = crate::lock_recover(&self.children);
         let child = match kind {
             ManagedProcessKind::ManagedUpstream => &mut children.managed_upstream,
             ManagedProcessKind::TransparentFront => &mut children.transparent_front,
@@ -578,7 +572,7 @@ impl SystemProcessManager {
         bind: SocketAddr,
     ) -> Result<ProcessActionReport> {
         {
-            let mut children = self.children.lock().expect("system process children");
+            let mut children = crate::lock_recover(&self.children);
             let child = match kind {
                 ManagedProcessKind::ManagedUpstream => &mut children.managed_upstream,
                 ManagedProcessKind::TransparentFront => &mut children.transparent_front,
@@ -616,7 +610,7 @@ impl SystemProcessManager {
         config: &OllamaTransparentConfig,
         kind: ManagedProcessKind,
     ) -> Result<Option<u32>> {
-        let mut children = self.children.lock().expect("system process children");
+        let mut children = crate::lock_recover(&self.children);
         let child = match kind {
             ManagedProcessKind::ManagedUpstream => &mut children.managed_upstream,
             ManagedProcessKind::TransparentFront => &mut children.transparent_front,

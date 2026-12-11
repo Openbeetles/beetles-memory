@@ -129,6 +129,10 @@ impl EntryHttpIngressError {
         Self::new(EntryHttpIngressErrorKind::Forbidden, message)
     }
 
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new(EntryHttpIngressErrorKind::Unauthorized, message)
+    }
+
     fn payload_too_large(message: impl Into<String>) -> Self {
         Self::new(EntryHttpIngressErrorKind::PayloadTooLarge, message)
     }
@@ -196,6 +200,81 @@ impl fmt::Display for EntryHttpIngressError {
 
 impl std::error::Error for EntryHttpIngressError {}
 
+pub fn read_http_request_head<R: Read>(
+    stream: &mut R,
+    limits: EntryHttpIngressLimits,
+) -> Result<EntryHttpRequestHead, EntryHttpIngressError> {
+    read_head(stream, limits)
+}
+
+pub fn is_loopback_authority(authority: &str) -> bool {
+    if authority.is_empty()
+        || !authority.is_ascii()
+        || authority
+            .bytes()
+            .any(|byte| byte <= 0x20 || byte == 0x7f || matches!(byte, b'/' | b'?' | b'#' | b'@'))
+    {
+        return false;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some((host, suffix)) = rest.split_once(']') else {
+            return false;
+        };
+        if host != "::1" {
+            return false;
+        }
+        return if suffix.is_empty() {
+            true
+        } else {
+            suffix.strip_prefix(':').is_some_and(valid_authority_port)
+        };
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let host_is_loopback = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
+    host_is_loopback && port.is_none_or(valid_authority_port)
+}
+
+pub fn validate_loopback_origin(origin: Option<&str>, host: &str) -> bool {
+    let Some(origin) = origin else {
+        return true;
+    };
+    let clean_ascii = |s: &str| {
+        s.is_ascii()
+            && !s
+                .bytes()
+                .any(|byte| byte == 0x7f || (byte < 0x20 && byte != b'\t'))
+    };
+    if !clean_ascii(origin) || !clean_ascii(host) {
+        return false;
+    }
+    let host = host.trim_matches([' ', '\t']);
+    if !is_loopback_authority(host) {
+        return false;
+    }
+    let normalized = origin.trim_matches([' ', '\t']);
+    if normalized.eq_ignore_ascii_case("null") {
+        return false;
+    }
+    let Some((scheme, authority)) = normalized.split_once("://") else {
+        return false;
+    };
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && is_loopback_authority(authority)
+}
+
+pub fn ensure_loopback_origin(head: &EntryHttpRequestHead) -> Result<(), EntryHttpIngressError> {
+    if validate_loopback_origin(head.header("origin"), head.header("host").unwrap_or("")) {
+        Ok(())
+    } else {
+        Err(EntryHttpIngressError::forbidden(
+            "browser Origin must be a loopback origin targeting a loopback Host",
+        ))
+    }
+}
+
 /// Reads one HTTP/1.1 request in the only permitted ingress order:
 /// bounded head, adapter-selected authentication/capability, then bounded body.
 pub fn read_authorized_http_request<F>(
@@ -222,8 +301,8 @@ where
     })
 }
 
-fn read_head(
-    stream: &mut EntryAcceptedTcpStream,
+fn read_head<R: Read>(
+    stream: &mut R,
     limits: EntryHttpIngressLimits,
 ) -> Result<EntryHttpRequestHead, EntryHttpIngressError> {
     let mut bytes = Vec::new();
@@ -331,6 +410,13 @@ fn parse_content_length(value: &str) -> Result<usize, EntryHttpIngressError> {
         .map_err(|_| EntryHttpIngressError::invalid_request("invalid HTTP content-length"))
 }
 
+fn valid_authority_port(port: &str) -> bool {
+    !port.is_empty()
+        && !port.starts_with('0')
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port != 0)
+}
+
 fn is_http_token(value: &str) -> bool {
     !value.is_empty()
         && value.bytes().all(|byte| {
@@ -341,4 +427,73 @@ fn is_http_token(value: &str) -> bool {
                         ..=b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
                 )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn loopback_origin_policy_rejects_null_file_and_remote_origins() {
+        assert!(validate_loopback_origin(None, "localhost:8787"));
+        assert!(validate_loopback_origin(
+            Some("http://localhost:8787"),
+            "localhost:8787"
+        ));
+        assert!(validate_loopback_origin(
+            Some("HTTPS://127.0.0.1:443"),
+            "LOCALHOST"
+        ));
+        assert!(validate_loopback_origin(
+            Some("http://[::1]:8788"),
+            "[::1]:8787"
+        ));
+
+        for (origin, host) in [
+            ("null", "localhost"),
+            ("NULL", "127.0.0.1"),
+            ("file://", "localhost"),
+            ("file:///tmp/test.html", "localhost"),
+            ("https://evil.example", "localhost"),
+            ("http://localhost.evil:8787", "localhost:8787"),
+            ("http://user@localhost:8787", "localhost:8787"),
+            ("http://localhost:8787/path", "localhost:8787"),
+            ("http://localhost:0", "localhost:8787"),
+            ("http://127.0.0.1:08787", "127.0.0.1:8787"),
+            ("http:// localhost:8787", "localhost:8787"),
+            ("http://localhost:8787\n", "localhost:8787"),
+            ("http://::1:8787", "localhost:8787"),
+            ("http://[localhost]:8787", "localhost:8787"),
+            ("http://[127.0.0.1]:8787", "127.0.0.1:8787"),
+            ("http://localhost:8787", "example.test:8787"),
+        ] {
+            assert!(
+                !validate_loopback_origin(Some(origin), host),
+                "origin={origin} host={host} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn read_http_request_head_reads_generic_stream_and_enforces_host() {
+        let mut ok = Cursor::new(b"GET /memory/ws HTTP/1.1\r\nHost: localhost:8787\r\n\r\n");
+        let head = read_http_request_head(
+            &mut ok,
+            EntryHttpIngressLimits::new(1024, 0).expect("limits"),
+        )
+        .expect("head");
+        assert_eq!(head.method(), "GET");
+        assert_eq!(head.target(), "/memory/ws");
+        assert_eq!(head.header("host"), Some("localhost:8787"));
+
+        let mut no_host = Cursor::new(b"GET /memory/ws HTTP/1.1\r\n\r\n");
+        let err = read_http_request_head(
+            &mut no_host,
+            EntryHttpIngressLimits::new(1024, 0).expect("limits"),
+        )
+        .expect_err("missing Host must fail");
+        assert_eq!(err.kind(), EntryHttpIngressErrorKind::InvalidRequest);
+    }
 }

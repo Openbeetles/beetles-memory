@@ -329,6 +329,10 @@ fn streamable_http_origin_requires_exact_loopback_authority() {
     let body = r#"{"jsonrpc":"2.0","id":"origin","method":"ping"}"#;
 
     for origin in [
+        "null",
+        "NULL",
+        "file://",
+        "file:///tmp/index.html",
         "http://localhost.evil.example",
         "http://localhost@evil.example",
         "http://127.0.0.1.evil.example",
@@ -345,6 +349,8 @@ fn streamable_http_origin_requires_exact_loopback_authority() {
             response.starts_with("HTTP/1.1 403 Forbidden"),
             "origin {origin} was not rejected"
         );
+        assert!(response.contains(r#""id":null"#), "{response}");
+        assert!(response.contains("invalid MCP Origin"), "{response}");
     }
 
     for origin in [

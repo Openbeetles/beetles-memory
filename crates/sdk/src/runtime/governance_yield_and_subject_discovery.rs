@@ -211,17 +211,17 @@ impl MemoryRuntime {
         let cur_binding = self
             .governance_current_binding
             .lock()
-            .expect("governance current binding lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let tool_regs = self
             .agent_tool_registries
             .lock()
-            .expect("agent tool registries lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let wake_sinks = self
             .learning_wake_sinks
             .lock()
-            .expect("learning wake sinks lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         Ok(Arc::new(MemoryRuntime {
             config: MemoryRuntimeConfig {

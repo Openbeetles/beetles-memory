@@ -206,11 +206,23 @@ pub struct EntryRuntimeManager {
     state: Mutex<EntryRuntimeManagerState>,
 }
 
+fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct InFlightSlot {
+    lock: Arc<Mutex<()>>,
+    waiters: usize,
+}
+
 #[derive(Default)]
 struct EntryRuntimeManagerState {
     cached: HashMap<EntryRuntimeScope, Arc<EntryRuntime>>,
     active_evicted: HashMap<EntryRuntimeScope, Weak<EntryRuntime>>,
     lru: VecDeque<EntryRuntimeScope>,
+    in_flight: HashMap<EntryRuntimeScope, InFlightSlot>,
 }
 
 impl EntryRuntimeManager {
@@ -283,38 +295,79 @@ impl EntryRuntimeManager {
         }
         let max_runtimes = self.max_runtimes_for_report(&report);
         let mut close_after_unlock = Vec::new();
-        let mut state = self
-            .state
-            .lock()
-            .expect("entry runtime manager cache poisoned");
-        state.prune_dead_active_evicted();
-        state.evict_to_limit(max_runtimes, &mut close_after_unlock);
-        if let Some(runtime) = state.cached.get(&scope).cloned() {
-            state.touch(&scope);
-            drop(state);
-            close_entry_runtimes(close_after_unlock)?;
-            return Ok(Arc::clone(&runtime));
-        }
-        if let Some(runtime) = state.active_evicted.get(&scope).and_then(Weak::upgrade) {
-            drop(state);
-            close_entry_runtimes(close_after_unlock)?;
-            return Ok(runtime);
-        }
-        state.active_evicted.remove(&scope);
-
-        let runtime = match self.factory.runtime_for_scope(scope.clone()) {
-            Ok(runtime) => Arc::new(runtime),
-            Err(error) => {
+        let slot = {
+            let mut state = lock_recover(&self.state);
+            if let Some(runtime) =
+                state.lookup_existing(&scope, max_runtimes, &mut close_after_unlock)
+            {
                 drop(state);
                 close_entry_runtimes(close_after_unlock)?;
-                return Err(error);
+                return Ok(runtime);
             }
+            let entry = state
+                .in_flight
+                .entry(scope.clone())
+                .or_insert_with(|| InFlightSlot {
+                    lock: Arc::new(Mutex::new(())),
+                    waiters: 0,
+                });
+            entry.waiters += 1;
+            Arc::clone(&entry.lock)
         };
-        state.evict_to_limit(max_runtimes.saturating_sub(1), &mut close_after_unlock);
-        state.lru.push_back(scope.clone());
-        state.cached.insert(scope, Arc::clone(&runtime));
-        drop(state);
+        struct InFlightCleanup<'a> {
+            state: &'a Mutex<EntryRuntimeManagerState>,
+            scope: &'a EntryRuntimeScope,
+        }
+        impl Drop for InFlightCleanup<'_> {
+            fn drop(&mut self) {
+                let mut state = lock_recover(self.state);
+                if let Some(slot) = state.in_flight.get_mut(self.scope) {
+                    slot.waiters = slot.waiters.saturating_sub(1);
+                    if slot.waiters == 0 {
+                        state.in_flight.remove(self.scope);
+                    }
+                }
+            }
+        }
+        let _cleanup = InFlightCleanup {
+            state: &self.state,
+            scope: &scope,
+        };
         close_entry_runtimes(close_after_unlock)?;
+        let _slot_guard = lock_recover(&slot);
+
+        let mut close_after_unlock = Vec::new();
+        {
+            let mut state = lock_recover(&self.state);
+            if let Some(runtime) =
+                state.lookup_existing(&scope, max_runtimes, &mut close_after_unlock)
+            {
+                drop(state);
+                close_entry_runtimes(close_after_unlock)?;
+                return Ok(runtime);
+            }
+            state.active_evicted.remove(&scope);
+        }
+        close_entry_runtimes(close_after_unlock)?;
+
+        let runtime = Arc::new(self.factory.runtime_for_scope(scope.clone())?);
+        let mut close_after_unlock = Vec::new();
+        {
+            let mut state = lock_recover(&self.state);
+            state.evict_to_limit(max_runtimes.saturating_sub(1), &mut close_after_unlock);
+        }
+        if let Err(err) = close_entry_runtimes(close_after_unlock) {
+            let _ = close_entry_runtimes(vec![runtime]);
+            return Err(err);
+        }
+        let mut extra_close = Vec::new();
+        {
+            let mut state = lock_recover(&self.state);
+            state.evict_to_limit(max_runtimes.saturating_sub(1), &mut extra_close);
+            state.lru.push_back(scope.clone());
+            state.cached.insert(scope.clone(), Arc::clone(&runtime));
+        }
+        close_entry_runtimes(extra_close)?;
         Ok(runtime)
     }
 
@@ -332,6 +385,21 @@ fn effective_runtime_cache_limit(requested: Option<usize>, current_report_limit:
 }
 
 impl EntryRuntimeManagerState {
+    fn lookup_existing(
+        &mut self,
+        scope: &EntryRuntimeScope,
+        max_runtimes: usize,
+        close_after_unlock: &mut Vec<Arc<EntryRuntime>>,
+    ) -> Option<Arc<EntryRuntime>> {
+        self.prune_dead_active_evicted();
+        self.evict_to_limit(max_runtimes, close_after_unlock);
+        if let Some(runtime) = self.cached.get(scope).cloned() {
+            self.touch(scope);
+            return Some(runtime);
+        }
+        self.active_evicted.get(scope).and_then(Weak::upgrade)
+    }
+
     fn touch(&mut self, scope: &EntryRuntimeScope) {
         if let Some(index) = self.lru.iter().position(|candidate| candidate == scope) {
             self.lru.remove(index);
@@ -361,15 +429,24 @@ impl EntryRuntimeManagerState {
 }
 
 fn close_entry_runtimes(runtimes: Vec<Arc<EntryRuntime>>) -> Result<()> {
+    let mut first_error = None;
     for runtime in runtimes {
         if let Some(attachment) = runtime.learning_attachment.as_ref() {
-            attachment.detach()?;
+            if let Err(err) = attachment.detach() {
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
         }
-        runtime.runtime.close(MemoryCloseRequest {
+        if let Err(err) = runtime.runtime.close(MemoryCloseRequest {
             reason: "entry_runtime_manager_evicted".to_string(),
-        })?;
+        }) {
+            if first_error.is_none() {
+                first_error = Some(err);
+            }
+        }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 fn governor_control_runtime(
@@ -517,9 +594,7 @@ impl EntryRuntime {
             };
             let learning_identity =
                 MemoryLearningEngine::attach(Arc::clone(&runtime))?.attachment_identity()?;
-            let mut groups = learning_services
-                .lock()
-                .expect("entry learning service groups poisoned");
+            let mut groups = lock_recover(learning_services);
             if let Some(group) = groups.iter().find(|group| {
                 group.source_owner_id == config.identity.owner_id
                     && learning_identity.shares_store_and_registry_with(&group.identity)

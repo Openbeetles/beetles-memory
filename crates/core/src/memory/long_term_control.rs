@@ -2095,9 +2095,21 @@ pub(crate) trait LongTermMemoryControlStore: LongTermMemoryControlReadStore {
     fn pending_long_term_control_revision_intents(
         &self,
         _record_id: &str,
-    ) -> Vec<LongTermMemoryControlRevisionIntent> {
-        Vec::new()
+    ) -> Result<Vec<LongTermMemoryControlRevisionIntent>> {
+        Ok(Vec::new())
     }
+}
+
+fn lock_planning<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
+    mutex
+        .lock()
+        .map_err(|_| Error::config_code("long_term_control", "lock_poisoned"))
+}
+
+fn into_inner_planning<T>(mutex: Mutex<T>) -> Result<T> {
+    mutex
+        .into_inner()
+        .map_err(|_| Error::config_code("long_term_control", "lock_poisoned"))
 }
 
 struct PlanningLongTermMemoryStore<'a> {
@@ -2115,8 +2127,8 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
         }
     }
 
-    fn into_writes(self) -> Vec<LongTermMemoryOwnerWrite> {
-        self.writes.into_inner().expect("owner writes lock")
+    fn into_writes(self) -> Result<Vec<LongTermMemoryOwnerWrite>> {
+        into_inner_planning(self.writes)
     }
 }
 
@@ -2131,13 +2143,8 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
             match plan_long_term_memory_upsert(previous.as_ref(), draft, now_secs, None) {
                 LongTermMemoryEntryPlan::Created(entry)
                 | LongTermMemoryEntryPlan::Updated(entry) => {
-                    self.overlay
-                        .lock()
-                        .expect("owner overlay lock")
-                        .insert(record_id, Some(Box::new(entry.clone())));
-                    self.writes
-                        .lock()
-                        .expect("owner writes lock")
+                    lock_planning(&self.overlay)?.insert(record_id, Some(Box::new(entry.clone())));
+                    lock_planning(&self.writes)?
                         .push(LongTermMemoryOwnerWrite::Put(Box::new(entry)));
                     changed = changed.saturating_add(1);
                 }
@@ -2160,14 +2167,8 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
                 "exact owner creation requires an absent owner id",
             ));
         }
-        self.overlay
-            .lock()
-            .expect("owner overlay lock")
-            .insert(entry.id.clone(), Some(Box::new(entry.clone())));
-        self.writes
-            .lock()
-            .expect("owner writes lock")
-            .push(LongTermMemoryOwnerWrite::Put(Box::new(entry.clone())));
+        lock_planning(&self.overlay)?.insert(entry.id.clone(), Some(Box::new(entry.clone())));
+        lock_planning(&self.writes)?.push(LongTermMemoryOwnerWrite::Put(Box::new(entry.clone())));
         Ok(())
     }
 
@@ -2181,13 +2182,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
     }
 
     fn get(&self, id: &str) -> Result<Option<LongTermMemoryEntry>> {
-        if let Some(entry) = self
-            .overlay
-            .lock()
-            .expect("owner overlay lock")
-            .get(id)
-            .cloned()
-        {
+        if let Some(entry) = lock_planning(&self.overlay)?.get(id).cloned() {
             return Ok(entry.map(|value| *value));
         }
         self.inner.get(id)
@@ -2209,13 +2204,8 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
         if let LongTermMemoryEntryPlan::Updated(entry) | LongTermMemoryEntryPlan::Created(entry) =
             &plan
         {
-            self.overlay
-                .lock()
-                .expect("owner overlay lock")
-                .insert(id.to_string(), Some(Box::new(entry.clone())));
-            self.writes
-                .lock()
-                .expect("owner writes lock")
+            lock_planning(&self.overlay)?.insert(id.to_string(), Some(Box::new(entry.clone())));
+            lock_planning(&self.writes)?
                 .push(LongTermMemoryOwnerWrite::Put(Box::new(entry.clone())));
         }
         Ok(plan)
@@ -2228,7 +2218,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
             .into_iter()
             .map(|entry| (entry.id.clone(), Box::new(entry)))
             .collect_btree_map();
-        for (record_id, entry) in self.overlay.lock().expect("owner overlay lock").iter() {
+        for (record_id, entry) in lock_planning(&self.overlay)?.iter() {
             match entry {
                 Some(entry) => {
                     entries.insert(record_id.clone(), entry.clone());
@@ -2251,16 +2241,10 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
         if LongTermMemoryStore::get(self, id)?.is_none() {
             return Ok(false);
         }
-        self.overlay
-            .lock()
-            .expect("owner overlay lock")
-            .insert(id.to_string(), None);
-        self.writes
-            .lock()
-            .expect("owner writes lock")
-            .push(LongTermMemoryOwnerWrite::Delete {
-                record_id: id.to_string(),
-            });
+        lock_planning(&self.overlay)?.insert(id.to_string(), None);
+        lock_planning(&self.writes)?.push(LongTermMemoryOwnerWrite::Delete {
+            record_id: id.to_string(),
+        });
         Ok(true)
     }
 

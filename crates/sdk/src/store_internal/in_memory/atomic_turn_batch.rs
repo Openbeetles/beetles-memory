@@ -143,12 +143,10 @@ struct BatchGuard<'a> {
 impl Drop for BatchGuard<'_> {
     fn drop(&mut self) {
         let mut state = self.private.state.lock().unwrap_or_else(|e| e.into_inner());
-        let undo = state
-            .turn_undo
-            .take()
-            .expect("turn batch owns rollback state");
-        if !self.committed {
-            undo.rollback(&mut state);
+        if let Some(undo) = state.turn_undo.take() {
+            if !self.committed {
+                undo.rollback(&mut state);
+            }
         }
         *self.original = std::mem::take(&mut *state);
     }
@@ -165,10 +163,14 @@ impl InMemoryStoreEngine {
             self.capacity,
             self.admission_authority.clone(),
         ));
+        let mut private_state = private.state.lock().map_err(|_| {
+            Error::config_code("atomic_turn_batch", "store_transaction_lock_poisoned")
+        })?;
         let undo = Box::new(TurnUndo::new(&original));
         let mut state = std::mem::take(&mut *original);
         state.turn_undo = Some(undo);
-        *private.state.lock().expect("new private store mutex") = state;
+        *private_state = state;
+        drop(private_state);
         let mut guard = BatchGuard {
             original,
             private,

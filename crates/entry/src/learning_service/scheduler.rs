@@ -14,29 +14,24 @@ impl WakeState {
     }
 
     pub(super) fn notify(&self) {
-        let mut generation = self.generation.lock().expect("learning wake lock");
+        let mut generation = lock_recover(&self.generation);
         *generation = generation.wrapping_add(1);
         self.changed.notify_one();
     }
 
     fn wait_until(&self, observed: &mut u64, deadline: Option<Instant>) {
-        let generation = self.generation.lock().expect("learning wake lock");
+        let generation = lock_recover(&self.generation);
         let unchanged = |current: &mut u64| *current == *observed;
         let current = match deadline {
             Some(deadline) => {
-                self.changed
-                    .wait_timeout_while(
-                        generation,
-                        deadline.saturating_duration_since(Instant::now()),
-                        unchanged,
-                    )
-                    .expect("learning wake wait")
-                    .0
+                wait_timeout_recover(self.changed.wait_timeout_while(
+                    generation,
+                    deadline.saturating_duration_since(Instant::now()),
+                    unchanged,
+                ))
+                .0
             }
-            None => self
-                .changed
-                .wait_while(generation, unchanged)
-                .expect("learning wake wait"),
+            None => wait_recover(self.changed.wait_while(generation, unchanged)),
         };
         *observed = *current;
     }
@@ -59,13 +54,13 @@ impl AttachmentSchedule {
     }
 
     pub(super) fn invalidate(&self) {
-        *self.next.lock().expect("learning deadline lock") = None;
+        *lock_recover(&self.next) = None;
     }
 
     fn run_if_due(&self, fallback: Duration, run: impl FnOnce() -> MemoryLearningWake) -> Instant {
         let started = Instant::now();
         {
-            let mut next = self.next.lock().expect("learning deadline lock");
+            let mut next = lock_recover(&self.next);
             if let Some(deadline) = *next {
                 if deadline > started {
                     return deadline;
@@ -80,7 +75,7 @@ impl AttachmentSchedule {
             MemoryLearningWake::After(duration) => duration.min(fallback),
             MemoryLearningWake::OnNotification => fallback,
         };
-        let mut next = self.next.lock().expect("learning deadline lock");
+        let mut next = lock_recover(&self.next);
         // A notification received during the cycle still owns the next wake.
         if next.is_none() {
             return now;
@@ -98,36 +93,69 @@ impl MemoryLearningWakeSink for AttachmentSchedule {
     }
 }
 
-pub(super) fn service_loop(inner: Arc<ServiceInner>) {
-    let fallback = Duration::from_millis(inner.limits.reconciliation_interval_ms);
-    let mut generation = 0;
-    while !inner.stop.load(Ordering::Acquire) {
-        let attachments = inner
-            .attachments
-            .lock()
-            .expect("learning attachments lock")
-            .clone();
-        let mut next = None;
-        for attachment in attachments {
-            if inner.stop.load(Ordering::Acquire) {
-                break;
-            }
-            let deadline = attachment
-                .schedule
-                .run_if_due(fallback, || run_attachment_cycle(&inner, &attachment));
-            next = Some(next.map_or(deadline, |earlier: Instant| earlier.min(deadline)));
+struct WorkerDoneGuard<'a> {
+    inner: &'a ServiceInner,
+    normal_exit: bool,
+}
+
+impl Drop for WorkerDoneGuard<'_> {
+    fn drop(&mut self) {
+        let mut report = lock_recover(&self.inner.report);
+        report.state = "stopped".to_string();
+        report.reason = if self.normal_exit {
+            "shutdown_complete"
+        } else {
+            "worker_panicked"
         }
-        if !inner.stop.load(Ordering::Acquire) {
-            inner.wake.wait_until(&mut generation, next);
+        .to_string();
+        drop(report);
+        let _done = lock_recover(&self.inner.done_lock);
+        self.inner.done.store(true, Ordering::Release);
+        self.inner.done_signal.notify_all();
+    }
+}
+
+pub(super) fn service_loop(inner: Arc<ServiceInner>) {
+    service_loop_with(inner, run_attachment_cycle);
+}
+
+fn service_loop_with(
+    inner: Arc<ServiceInner>,
+    mut cycle_fn: impl FnMut(&Arc<ServiceInner>, &AttachedRuntime) -> MemoryLearningWake,
+) {
+    let fallback = Duration::from_millis(inner.limits.reconciliation_interval_ms);
+    let mut guard = WorkerDoneGuard {
+        inner: &inner,
+        normal_exit: false,
+    };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut generation = 0;
+        while !inner.stop.load(Ordering::Acquire) {
+            let attachments = lock_recover(&inner.attachments).clone();
+            let mut next = None;
+            for attachment in attachments {
+                if inner.stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let deadline = attachment
+                    .schedule
+                    .run_if_due(fallback, || cycle_fn(&inner, &attachment));
+                next = Some(next.map_or(deadline, |earlier: Instant| earlier.min(deadline)));
+            }
+            if !inner.stop.load(Ordering::Acquire) {
+                inner.wake.wait_until(&mut generation, next);
+            }
+        }
+    }));
+    match outcome {
+        Ok(()) => {
+            guard.normal_exit = true;
+        }
+        Err(payload) => {
+            drop(guard);
+            std::panic::resume_unwind(payload);
         }
     }
-    let mut report = inner.report.lock().expect("learning service report lock");
-    report.state = "stopped".to_string();
-    report.reason = "shutdown_complete".to_string();
-    drop(report);
-    let _done = inner.done_lock.lock().expect("learning service done lock");
-    inner.done.store(true, Ordering::Release);
-    inner.done_signal.notify_all();
 }
 
 fn run_attachment_cycle(
@@ -175,12 +203,9 @@ fn run_attachment_cycle(
             };
         }
     }
-    let mut service_report = inner.report.lock().expect("learning service report lock");
+    let mut service_report = lock_recover(&inner.report);
     service_report.cycles = service_report.cycles.saturating_add(1);
-    let mut attachment_report = attachment
-        .report
-        .lock()
-        .expect("learning attachment report lock");
+    let mut attachment_report = lock_recover(&attachment.report);
     attachment_report.reconciliation = match outcome.as_deref() {
         Ok(MemoryLearningCycleOutcome::ProceduralReconciliation(_)) => true,
         Ok(
@@ -332,5 +357,147 @@ mod tests {
             schedule.run_if_due(fallback, || panic!("idle queue was scanned")),
             next
         );
+    }
+
+    #[test]
+    fn worker_panic_marks_done_immediately_so_shutdown_does_not_wait_until_deadline() {
+        use super::super::{
+            EnvironmentGovernanceCredentialResolver, GovernanceBindingSource,
+            GovernanceProviderBinding, MemoryLearningService, MemoryLearningServiceReport,
+            MemoryLearningWorkerLimits, ServiceInner,
+        };
+        use bm_sdk::{
+            MemoryCapabilityPolicy, MemoryIdentity, MemoryPrivacyPolicy, MemoryScope,
+            MemoryStoreHandle, ProfileId, StoreBackendConfig,
+        };
+
+        struct EmptyBindingSource;
+        impl GovernanceBindingSource for EmptyBindingSource {
+            fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
+                Ok(None)
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        let profile = ProfileId::DesktopMacosStandaloneMemory;
+        #[cfg(target_os = "linux")]
+        let profile = ProfileId::LinuxDeviceStandaloneMemory;
+        #[cfg(target_os = "windows")]
+        let profile = ProfileId::DesktopWindowsEmbeddedSdk;
+
+        let store = MemoryStoreHandle::open(
+            StoreBackendConfig::in_memory(profile).expect("in-memory store"),
+        )
+        .expect("store handle");
+        let mut capability = MemoryCapabilityPolicy::strict_profile();
+        capability.maintenance_enabled = true;
+        let runtime = Arc::new(
+            MemoryRuntime::builder()
+                .identity(MemoryIdentity::new("panic-agent", "panic-owner").expect("identity"))
+                .scope(MemoryScope::new("console", "panic-chat").expect("scope"))
+                .store(store.clone())
+                .capability_policy(capability.clone())
+                .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+                .build()
+                .expect("runtime"),
+        );
+        let governor = runtime
+            .subject_registry()
+            .system_governor()
+            .expect("system governor");
+        let mut scoped_runtime = runtime.scoped_runtime().clone();
+        scoped_runtime.actor_subject_id = governor.subject_id.clone();
+        let governor_runtime = MemoryRuntime::builder()
+            .identity(runtime.identity().clone())
+            .scope(runtime.scope().clone())
+            .store(store)
+            .subject_registry(runtime.subject_registry().clone())
+            .subject_relationship_graph(runtime.subject_relationship_graph().clone())
+            .subject_id(runtime.subject_id().to_string())
+            .scoped_runtime(scoped_runtime)
+            .capability_policy(capability)
+            .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+            .build()
+            .expect("governor runtime");
+        let control_authorities = governor_runtime
+            .learning_service_control_authorities()
+            .expect("control authorities");
+        let engine = MemoryLearningEngine::attach(Arc::clone(&runtime)).expect("attach");
+        let identity = engine.attachment_identity().expect("identity");
+        let wake = Arc::new(WakeState::new());
+        let registration = Arc::new(AttachedRuntime {
+            engine,
+            report: Mutex::new(super::super::AttachmentProgress {
+                mounted_subject_id: identity.mounted_subject_id().to_string(),
+                state: "idle".to_string(),
+                last_job_id: None,
+                reason: "test_start".to_string(),
+                reconciliation: false,
+            }),
+            identity,
+            control_authorities,
+            host_handles: AtomicU64::new(1),
+            active: Arc::new(AtomicBool::new(true)),
+            schedule: AttachmentSchedule::attach(&runtime, &wake),
+        });
+        let inner = Arc::new(ServiceInner {
+            attachments: Mutex::new(vec![registration]),
+            binding_source: Arc::new(EmptyBindingSource),
+            credential_resolver: Arc::new(EnvironmentGovernanceCredentialResolver),
+            http_client_factory: None,
+            limits: MemoryLearningWorkerLimits::default(),
+            stop: Arc::new(AtomicBool::new(false)),
+            done: AtomicBool::new(false),
+            wake,
+            done_signal: Condvar::new(),
+            done_lock: Mutex::new(()),
+            handle: Mutex::new(None),
+            worker_sequence: AtomicU64::new(1),
+            service_handles: AtomicU64::new(1),
+            report: Mutex::new(MemoryLearningServiceReport {
+                state: "running".to_string(),
+                attachment_count: 1,
+                cycles: 0,
+                completed_jobs: 0,
+                retrying_jobs: 0,
+                blocked_jobs: 0,
+                cancelled_jobs: 0,
+                failed_jobs: 0,
+                reason: "test_start".to_string(),
+                binding_ready: false,
+            }),
+        });
+        let thread_inner = Arc::clone(&inner);
+        let cycle_started = Arc::new(std::sync::Barrier::new(2));
+        let worker_started = Arc::clone(&cycle_started);
+        let handle = std::thread::Builder::new()
+            .name("panic-test-worker".to_string())
+            .spawn(move || {
+                service_loop_with(thread_inner, move |_, _| {
+                    worker_started.wait();
+                    panic!("injected worker boom");
+                });
+            })
+            .expect("spawn test worker");
+        *lock_recover(&inner.handle) = Some(handle);
+        let service = MemoryLearningService {
+            inner: Arc::clone(&inner),
+        };
+
+        cycle_started.wait();
+        let started = Instant::now();
+        let err = service
+            .shutdown(started + Duration::from_secs(5))
+            .expect_err("panicked worker must surface error on shutdown");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "shutdown waited too long after worker panic: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            err.to_string().contains("learning worker panicked"),
+            "{err}"
+        );
+        assert_eq!(lock_recover(&inner.report).reason, "worker_panicked");
     }
 }

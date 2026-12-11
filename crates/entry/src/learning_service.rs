@@ -22,6 +22,24 @@ use crate::{
     EntryGovernanceModelProtocol,
 };
 
+fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn wait_recover<'a, T>(
+    result: std::sync::LockResult<std::sync::MutexGuard<'a, T>>,
+) -> std::sync::MutexGuard<'a, T> {
+    result.unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn wait_timeout_recover<'a, T>(
+    result: std::sync::LockResult<(std::sync::MutexGuard<'a, T>, std::sync::WaitTimeoutResult)>,
+) -> (std::sync::MutexGuard<'a, T>, std::sync::WaitTimeoutResult) {
+    result.unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 const DEFAULT_RESPONSE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,12 +294,15 @@ impl GovernanceCredentialResolver for EnvironmentGovernanceCredentialResolver {
         &self,
         request: &GovernanceCredentialRequest,
     ) -> bm_sdk::Result<ResolvedGovernanceCredential> {
-        let secret = std::env::var(&request.credential_reference).map_err(|_| {
-            bm_sdk::Error::config(
-                "governance_credential_missing",
-                "credential resolver could not acquire the requested secret",
-            )
-        })?;
+        let secret = std::env::var(&request.credential_reference)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                bm_sdk::Error::config(
+                    "governance_credential_missing",
+                    "credential resolver could not acquire the requested secret",
+                )
+            })?;
         let generation = std::env::var(format!("{}_GENERATION", request.credential_reference))
             .ok()
             .map(|value| {
@@ -557,7 +578,7 @@ impl MemoryLearningServiceBuilder {
             .name("beetle-memory-learning".to_string())
             .spawn(move || service_loop(thread_inner))
             .map_err(|error| bm_sdk::Error::io("memory_learning_service_start", error))?;
-        *inner.handle.lock().expect("learning service handle lock") = Some(handle);
+        *lock_recover(&inner.handle) = Some(handle);
         let service = MemoryLearningService {
             inner: Arc::clone(&inner),
         };
@@ -605,11 +626,7 @@ impl MemoryLearningService {
         let engine = MemoryLearningEngine::attach(Arc::clone(&runtime))?;
         let identity = engine.attachment_identity()?;
         validate_control_authorities(&identity, &control_authorities)?;
-        let mut attachments = self
-            .inner
-            .attachments
-            .lock()
-            .expect("learning attachments lock");
+        let mut attachments = lock_recover(&self.inner.attachments);
         if self.inner.stop.load(Ordering::Acquire) {
             return Err(bm_sdk::Error::conflict(
                 "memory_learning_service",
@@ -656,24 +673,14 @@ impl MemoryLearningService {
         });
         let handle = MemoryLearningAttachment::new(&self.inner, &registration);
         attachments.push(registration);
-        self.inner
-            .report
-            .lock()
-            .expect("learning service report lock")
-            .attachment_count = attachments.len();
+        lock_recover(&self.inner.report).attachment_count = attachments.len();
         drop(attachments);
         self.inner.wake.notify();
         Ok(handle)
     }
 
     pub fn wake(&self) {
-        for attachment in self
-            .inner
-            .attachments
-            .lock()
-            .expect("learning attachments lock")
-            .iter()
-        {
+        for attachment in lock_recover(&self.inner.attachments).iter() {
             attachment.schedule.invalidate();
         }
         self.inner.wake.notify();
@@ -697,12 +704,7 @@ impl MemoryLearningService {
             ));
         }
         let credential_ref_safe_id = credential_reference_safe_id(credential_reference);
-        let attachments = self
-            .inner
-            .attachments
-            .lock()
-            .expect("learning attachments lock")
-            .clone();
+        let attachments = lock_recover(&self.inner.attachments).clone();
         for attachment in attachments {
             attachment.engine.runtime().governance_credential_changed(
                 bm_sdk::MemoryGovernanceCredentialChangedRequest {
@@ -752,33 +754,20 @@ impl MemoryLearningService {
             ));
         }
         current.validate()?;
-        let attachments = self
-            .inner
-            .attachments
-            .lock()
-            .expect("learning attachments lock")
-            .clone();
+        let attachments = lock_recover(&self.inner.attachments).clone();
         for attachment in attachments {
             attachment
                 .engine
                 .runtime()
                 .install_governance_binding(current.install_request())?;
         }
-        self.inner
-            .report
-            .lock()
-            .expect("learning service report lock")
-            .binding_ready = true;
+        lock_recover(&self.inner.report).binding_ready = true;
         self.wake();
         Ok(())
     }
 
     pub fn provider_config_disabled(&self) {
-        self.inner
-            .report
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .binding_ready = false;
+        lock_recover(&self.inner.report).binding_ready = false;
         self.wake();
     }
 
@@ -820,12 +809,7 @@ impl MemoryLearningService {
             ));
         }
         current.validate()?;
-        let attachments = self
-            .inner
-            .attachments
-            .lock()
-            .expect("learning attachments lock")
-            .clone();
+        let attachments = lock_recover(&self.inner.attachments).clone();
         for attachment in attachments {
             let binding = attachment
                 .engine
@@ -855,11 +839,7 @@ impl MemoryLearningService {
         &self,
         request: MemoryLearningServiceStatusRequest,
     ) -> bm_sdk::Result<MemoryLearningServiceReport> {
-        let identity = self
-            .inner
-            .attachments
-            .lock()
-            .expect("learning attachments lock")
+        let identity = lock_recover(&self.inner.attachments)
             .first()
             .map(|attachment| attachment.identity.clone())
             .ok_or_else(|| {
@@ -878,27 +858,18 @@ impl MemoryLearningService {
     }
 
     fn safe_service_report(&self) -> MemoryLearningServiceReport {
-        let mut report = self
-            .inner
-            .report
-            .lock()
-            .expect("learning service report lock")
-            .clone();
+        let mut report = lock_recover(&self.inner.report).clone();
         report.reason = "operator_safe_aggregate".to_string();
         report
     }
 
     pub fn shutdown(&self, deadline: Instant) -> bm_sdk::Result<MemoryLearningServiceReport> {
         {
-            let _attachments = self
-                .inner
-                .attachments
-                .lock()
-                .expect("learning attachments lock");
+            let _attachments = lock_recover(&self.inner.attachments);
             self.inner.stop.store(true, Ordering::Release);
         }
         self.inner.wake.notify();
-        let mut guard = self.inner.done_lock.lock().expect("learning done lock");
+        let mut guard = lock_recover(&self.inner.done_lock);
         while !self.inner.done.load(Ordering::Acquire) {
             let now = Instant::now();
             if now >= deadline {
@@ -907,11 +878,11 @@ impl MemoryLearningService {
                     "shutdown deadline elapsed before the worker stopped",
                 ));
             }
-            let (next, timeout) = self
-                .inner
-                .done_signal
-                .wait_timeout(guard, deadline.saturating_duration_since(now))
-                .expect("learning done wait");
+            let (next, timeout) = wait_timeout_recover(
+                self.inner
+                    .done_signal
+                    .wait_timeout(guard, deadline.saturating_duration_since(now)),
+            );
             guard = next;
             if timeout.timed_out() && !self.inner.done.load(Ordering::Acquire) {
                 return Err(bm_sdk::Error::conflict(
@@ -921,13 +892,7 @@ impl MemoryLearningService {
             }
         }
         drop(guard);
-        if let Some(handle) = self
-            .inner
-            .handle
-            .lock()
-            .expect("learning service handle lock")
-            .take()
-        {
+        if let Some(handle) = lock_recover(&self.inner.handle).take() {
             handle.join().map_err(|_| {
                 bm_sdk::Error::config(
                     "memory_learning_service_shutdown",
@@ -943,11 +908,7 @@ impl Drop for MemoryLearningService {
     fn drop(&mut self) {
         if self.inner.service_handles.fetch_sub(1, Ordering::AcqRel) == 1 {
             {
-                let _attachments = self
-                    .inner
-                    .attachments
-                    .lock()
-                    .expect("learning attachments lock");
+                let _attachments = lock_recover(&self.inner.attachments);
                 self.inner.stop.store(true, Ordering::Release);
             }
             self.inner.wake.notify();
@@ -1027,11 +988,7 @@ impl MemoryLearningAttachment {
                 authority: request.authority,
             },
         )?;
-        let progress = registration
-            .report
-            .lock()
-            .expect("learning attachment report lock")
-            .clone();
+        let progress = lock_recover(&registration.report).clone();
         let mut report = MemoryLearningAttachmentReport {
             mounted_subject_id: progress.mounted_subject_id,
             state: progress.state,
@@ -1065,7 +1022,7 @@ impl MemoryLearningAttachment {
         let Some(inner) = self.inner.upgrade() else {
             return Ok(());
         };
-        let mut attachments = inner.attachments.lock().expect("learning attachments lock");
+        let mut attachments = lock_recover(&inner.attachments);
         if self.detached.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
@@ -1084,11 +1041,7 @@ impl MemoryLearningAttachment {
         }
         attachments[index].active.store(false, Ordering::Release);
         attachments.remove(index);
-        inner
-            .report
-            .lock()
-            .expect("learning service report lock")
-            .attachment_count = attachments.len();
+        lock_recover(&inner.report).attachment_count = attachments.len();
         drop(attachments);
         inner.wake.notify();
         Ok(())

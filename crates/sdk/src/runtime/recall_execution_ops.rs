@@ -316,7 +316,7 @@ impl MemoryRuntime {
         let conversation_id = self
             .last_conversation_id
             .lock()
-            .expect("last conversation id state poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .or_else(|| self.config.scope.conversation_id.clone())
             .unwrap_or_else(|| self.config.scope.chat_id.clone());

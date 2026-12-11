@@ -685,3 +685,132 @@ fn openai_responses_config_serializes_as_open_ai_responses_and_builds_safe_probe
         .expect("suffixed probe plan");
     assert_eq!(suffixed_probe.url, "https://api.openai.com/v1/responses");
 }
+
+#[test]
+fn non_loopback_http_is_rejected_on_save_without_writing_or_poisoning_disk_revisions() {
+    let path = temp_store("non-loopback-http-save");
+    let revision_root = append_suffix(&path, ".memory-governance-model");
+    let store = StoreBackendConfig::sqlite(&path, support::host_production_profile())
+        .expect("SQLite store")
+        .with_fsync(false);
+    let runtime = default_runtime(store.clone());
+
+    for enabled in [false, true] {
+        let mut bad = update(
+            EntryGovernanceModelProtocol::OpenAiCompatible,
+            "http://api.example.test/v1",
+        );
+        bad.enabled = enabled;
+        let error = runtime
+            .console_update_governance_model(bad)
+            .expect_err("non-loopback http must fail before persisting");
+        assert_eq!(error.stage(), "entry_governance_model");
+        assert!(!runtime.console_governance_model().configured);
+        assert!(
+            !revision_root.exists() || revision_files(&revision_root).is_empty(),
+            "rejected config must leave zero persisted revisions"
+        );
+    }
+
+    let valid = runtime
+        .console_update_governance_model(update(
+            EntryGovernanceModelProtocol::OpenAiCompatible,
+            "https://api.example.test/v1",
+        ))
+        .expect("valid https save");
+    assert_eq!(valid.config_revision, Some(1));
+
+    let mut remote_http = update(
+        EntryGovernanceModelProtocol::OpenAiCompatible,
+        "http://203.0.113.10:8080/v1",
+    );
+    remote_http.enabled = true;
+    runtime
+        .console_update_governance_model(remote_http)
+        .expect_err("remote http update must fail cleanly");
+    assert_eq!(revision_files(&revision_root).len(), 1);
+    assert_eq!(runtime.console_governance_model(), valid);
+
+    drop(runtime);
+    let _ = fs::remove_dir_all(&revision_root);
+    let _ = fs::remove_file(&path);
+}
+
+#[test]
+fn governance_model_view_reports_real_credential_env_readiness() {
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let env_name = format!(
+        "BM_GOVERNANCE_VIEW_TEST_KEY_{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    );
+    std::env::remove_var(&env_name);
+
+    let runtime = default_runtime(
+        StoreBackendConfig::in_memory(support::host_production_profile()).expect("memory store"),
+    );
+    let mut cfg = update(
+        EntryGovernanceModelProtocol::OpenAiCompatible,
+        "https://api.example.test/v1",
+    );
+    cfg.auth_mode = EntryGovernanceModelAuthMode::CredentialEnv {
+        credential_env: env_name.clone(),
+    };
+
+    let saved_missing = runtime
+        .console_update_governance_model(cfg.clone())
+        .expect("save missing env config");
+    assert!(!saved_missing.credential_configured);
+    assert_eq!(saved_missing.readiness, "missing_credential_env");
+
+    std::env::set_var(&env_name, "sk-test-token");
+    let after_set = runtime.console_governance_model();
+    assert!(after_set.credential_configured);
+    assert_eq!(after_set.readiness, "ready");
+
+    cfg.enabled = false;
+    let disabled = runtime
+        .console_update_governance_model(cfg)
+        .expect("disable config");
+    assert!(disabled.credential_configured);
+    assert_eq!(disabled.readiness, "disabled");
+
+    std::env::remove_var(&env_name);
+}
+
+#[test]
+fn externally_tampered_revision_file_fails_closed_on_subsequent_view_and_execution() {
+    let path = temp_store("tampered-revision");
+    let revision_root = append_suffix(&path, ".memory-governance-model");
+    let store = StoreBackendConfig::sqlite(&path, support::host_production_profile())
+        .expect("SQLite store")
+        .with_fsync(false);
+    let runtime = default_runtime(store);
+    let saved = runtime
+        .console_update_governance_model(update(
+            EntryGovernanceModelProtocol::OpenAiCompatible,
+            "https://api.example.test/v1",
+        ))
+        .expect("save initial config");
+    assert_eq!(saved.readiness, "missing_credential_env");
+
+    let revisions = revision_files(&revision_root);
+    assert_eq!(revisions.len(), 1);
+    fs::write(&revisions[0], b"{corrupted").expect("tamper revision file");
+
+    let tampered_view = runtime.console_governance_model();
+    assert!(!tampered_view.configured);
+    assert_eq!(tampered_view.readiness, "blocked_config_read");
+    runtime
+        .governance_model_execution_binding()
+        .expect_err("tampered revision must fail closed on execution");
+
+    drop(runtime);
+    let _ = fs::remove_dir_all(&revision_root);
+    let _ = fs::remove_file(&path);
+}

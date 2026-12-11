@@ -1,8 +1,11 @@
 use std::fs;
 use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -631,8 +634,15 @@ pub struct EntryConsoleDeviceUpdate {
     pub status: Option<String>,
 }
 
+fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub struct EntryConsoleState {
     inner: Mutex<EntryConsoleInner>,
+    smoke_running: AtomicBool,
 }
 
 #[derive(Clone, Debug)]
@@ -651,6 +661,7 @@ struct EntryConsoleInner {
 impl EntryConsoleState {
     pub fn new(config: &EntryRuntimeConfig, runtime_budget: &RuntimeBudgetReport) -> Self {
         Self {
+            smoke_running: AtomicBool::new(false),
             inner: Mutex::new(EntryConsoleInner {
                 runtime_shape: runtime_shape(config, runtime_budget),
                 storage_path: config.store.data_path().map(Path::to_path_buf),
@@ -680,7 +691,7 @@ impl EntryConsoleState {
         runtime_budget: &RuntimeBudgetReport,
         deferred_governance: DeferredGovernanceQueueReport,
     ) -> EntryConsoleOverview {
-        let inner = self.inner.lock().expect("console state lock");
+        let inner = lock_recover(&self.inner);
         let active_devices = inner
             .devices
             .iter()
@@ -790,15 +801,11 @@ impl EntryConsoleState {
     }
 
     pub fn transports(&self) -> Vec<EntryConsoleTransport> {
-        self.inner
-            .lock()
-            .expect("console state lock")
-            .transports
-            .clone()
+        lock_recover(&self.inner).transports.clone()
     }
 
     pub fn llm_gateway(&self) -> EntryConsoleLlmGateway {
-        let inner = self.inner.lock().expect("console state lock");
+        let inner = lock_recover(&self.inner);
         let gateway = inner
             .transports
             .iter()
@@ -879,11 +886,44 @@ impl EntryConsoleState {
         id: &str,
     ) -> Option<EntryConsoleLlmGatewaySmokeRunReport> {
         let spec = {
-            let inner = self.inner.lock().expect("console state lock");
+            let inner = lock_recover(&self.inner);
             llm_gateway_smoke_command(&inner, id)?
         };
+        if self
+            .smoke_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            let started_at_unix_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_secs())
+                .unwrap_or_default();
+            return Some(EntryConsoleLlmGatewaySmokeRunReport {
+                id: spec.id,
+                label: spec.label,
+                status: "blocked".to_string(),
+                command: spec.command,
+                exit_code: None,
+                stdout: String::new(),
+                stderr: "another smoke check is already running".to_string(),
+                duration_ms: 0,
+                timed_out: false,
+                started_at_unix_secs,
+                cwd: std::env::current_dir()
+                    .ok()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default(),
+            });
+        }
+        struct SmokeRunGuard<'a>(&'a AtomicBool);
+        impl Drop for SmokeRunGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _smoke_guard = SmokeRunGuard(&self.smoke_running);
         let report = run_console_smoke_command(spec);
-        let mut inner = self.inner.lock().expect("console state lock");
+        let mut inner = lock_recover(&self.inner);
         push_event(
             &mut inner,
             format!("LLM Gateway smoke {} {}", report.id, report.status),
@@ -897,7 +937,7 @@ impl EntryConsoleState {
         id: &str,
         update: EntryConsoleTransportUpdate,
     ) -> Option<EntryConsoleTransport> {
-        let mut inner = self.inner.lock().expect("console state lock");
+        let mut inner = lock_recover(&self.inner);
         let updated = {
             let transport = inner.transports.iter_mut().find(|item| item.id == id)?;
             if transport.editable {
@@ -920,18 +960,14 @@ impl EntryConsoleState {
     }
 
     pub fn devices(&self) -> Vec<EntryConsoleDevice> {
-        self.inner
-            .lock()
-            .expect("console state lock")
-            .devices
-            .clone()
+        lock_recover(&self.inner).devices.clone()
     }
 
     pub fn add_device(
         &self,
         request: EntryConsoleDeviceCreate,
     ) -> Result<EntryConsoleDeviceKeyReport, &'static str> {
-        let mut inner = self.inner.lock().expect("console state lock");
+        let mut inner = lock_recover(&self.inner);
         let label = request.label.trim();
         if label.is_empty() {
             return Err("device label is required");
@@ -974,7 +1010,7 @@ impl EntryConsoleState {
         device_id: &str,
         update: EntryConsoleDeviceUpdate,
     ) -> Option<EntryConsoleDevice> {
-        let mut inner = self.inner.lock().expect("console state lock");
+        let mut inner = lock_recover(&self.inner);
         let updated = {
             let device = inner
                 .devices
@@ -1008,7 +1044,7 @@ impl EntryConsoleState {
     }
 
     pub fn rotate_device_key(&self, device_id: &str) -> Option<EntryConsoleDeviceKeyReport> {
-        let mut inner = self.inner.lock().expect("console state lock");
+        let mut inner = lock_recover(&self.inner);
         let index = inner
             .devices
             .iter()
@@ -1028,15 +1064,11 @@ impl EntryConsoleState {
     }
 
     pub fn session(&self) -> EntryConsoleSession {
-        self.inner
-            .lock()
-            .expect("console state lock")
-            .session
-            .clone()
+        lock_recover(&self.inner).session.clone()
     }
 
     pub fn record_skill_mutation(&self, owner_id: &str, action: &str) {
-        let mut inner = self.inner.lock().expect("console state lock");
+        let mut inner = lock_recover(&self.inner);
         push_event(
             &mut inner,
             format!("Skill {} {}", owner_id, action),
@@ -1053,7 +1085,7 @@ impl EntryConsoleState {
         operation: AdapterOperation,
         response: &AdapterResponse<AdapterSdkReport>,
     ) {
-        let mut inner = self.inner.lock().expect("console state lock");
+        let mut inner = lock_recover(&self.inner);
         let AdapterResponse::Accepted { report, .. } = response else {
             return;
         };
@@ -1419,11 +1451,32 @@ fn run_console_smoke_command(
         .ok()
         .map(|path| path.display().to_string())
         .unwrap_or_default();
+    if spec.program == "bash" {
+        if let Some(script) = spec.args.first() {
+            if script.starts_with("scripts/") && !Path::new(script).is_file() {
+                return EntryConsoleLlmGatewaySmokeRunReport {
+                    id: spec.id,
+                    label: spec.label,
+                    status: "blocked".to_string(),
+                    command: spec.command,
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: format!("smoke script not found at {script}"),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    timed_out: false,
+                    started_at_unix_secs,
+                    cwd,
+                };
+            }
+        }
+    }
     let mut command = Command::new(&spec.program);
     command
         .args(&spec.args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
     for (key, value) in &spec.env {
         command.env(key, value);
     }
@@ -1447,8 +1500,14 @@ fn run_console_smoke_command(
     };
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let stdout_handle = thread::spawn(move || read_capped_output(stdout));
-    let stderr_handle = thread::spawn(move || read_capped_output(stderr));
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::sync_channel::<String>(1);
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::sync_channel::<String>(1);
+    let _stdout_handle = thread::spawn(move || {
+        let _ = stdout_tx.send(read_capped_output(stdout));
+    });
+    let _stderr_handle = thread::spawn(move || {
+        let _ = stderr_tx.send(read_capped_output(stderr));
+    });
     let mut timed_out = false;
     let status = loop {
         match child.try_wait() {
@@ -1458,13 +1517,14 @@ fn run_console_smoke_command(
             Ok(None) => {
                 if started.elapsed() >= spec.timeout {
                     timed_out = true;
-                    let _ = child.kill();
-                    break child.wait().ok();
+                    break terminate_child_tree(&mut child, true);
                 }
                 thread::sleep(Duration::from_millis(50));
             }
             Err(error) => {
-                let _ = child.kill();
+                let _ = terminate_child_tree(&mut child, false);
+                let _ = stdout_rx.recv_timeout(Duration::from_millis(200));
+                let _ = stderr_rx.recv_timeout(Duration::from_millis(200));
                 let mut report =
                     command_report(spec, started, started_at_unix_secs, cwd, None, timed_out);
                 report.status = "blocked".to_string();
@@ -1473,8 +1533,12 @@ fn run_console_smoke_command(
             }
         }
     };
-    let stdout = stdout_handle.join().unwrap_or_default();
-    let stderr = stderr_handle.join().unwrap_or_default();
+    let stdout = stdout_rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
+    let stderr = stderr_rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
     let mut report = command_report(
         spec,
         started,
@@ -1486,6 +1550,28 @@ fn run_console_smoke_command(
     report.stdout = stdout;
     report.stderr = stderr;
     report
+}
+
+fn terminate_child_tree(child: &mut Child, kill_process_group: bool) -> Option<ExitStatus> {
+    #[cfg(unix)]
+    if kill_process_group {
+        let pid = child.id();
+        if pid > 1 && i32::try_from(pid).is_ok() {
+            let kill_bin = if Path::new("/bin/kill").is_file() {
+                "/bin/kill"
+            } else {
+                "kill"
+            };
+            let pgid = format!("-{pid}");
+            let _ = Command::new(kill_bin)
+                .args(["-s", "KILL", "--", &pgid])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    let _ = child.kill();
+    child.wait().ok()
 }
 
 fn command_report(

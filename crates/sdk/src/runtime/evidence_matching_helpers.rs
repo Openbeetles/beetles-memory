@@ -417,7 +417,7 @@ impl MemoryRuntime {
         let execution_binding = self
             .governance_current_binding
             .lock()
-            .expect("governance current binding lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .unwrap_or(PostTurnGovernanceExecutionBindingV1::Unbound);
         let job = PostTurnGovernanceJob::pending(
@@ -491,7 +491,7 @@ impl MemoryRuntime {
         let mut current = self
             .governance_current_binding
             .lock()
-            .expect("governance current binding lock");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let installed = Some(PostTurnGovernanceExecutionBindingV1::Bound {
             binding_id: snapshot.binding_id.clone(),
             binding_revision: snapshot.binding_revision,
@@ -526,7 +526,7 @@ impl MemoryRuntime {
             PostTurnGovernanceExecutionBindingV1::Unbound => self
                 .governance_current_binding
                 .lock()
-                .expect("governance current binding lock")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         };
         let Some(PostTurnGovernanceExecutionBindingV1::Bound {
@@ -552,7 +552,7 @@ impl MemoryRuntime {
         let mut sinks = self
             .learning_wake_sinks
             .lock()
-            .expect("memory learning wake sink lock");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         sinks.retain(|registered| registered.strong_count() > 0);
         sinks.push(Arc::downgrade(&sink));
     }
@@ -562,7 +562,7 @@ impl MemoryRuntime {
             let mut sinks = self
                 .learning_wake_sinks
                 .lock()
-                .expect("memory learning wake sink lock");
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let live = sinks.iter().filter_map(Weak::upgrade).collect::<Vec<_>>();
             sinks.retain(|registered| registered.strong_count() > 0);
             live
@@ -580,7 +580,7 @@ impl MemoryRuntime {
         let conversation_id = self
             .last_conversation_id
             .lock()
-            .expect("last conversation id lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .or_else(|| self.config.scope.conversation_id.clone())
             .unwrap_or_else(|| self.config.scope.chat_id.clone());
@@ -1188,7 +1188,7 @@ impl MemoryRuntime {
         let conversation_id = self
             .last_conversation_id
             .lock()
-            .expect("last conversation id lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .or_else(|| self.config.scope.conversation_id.clone())
             .unwrap_or_else(|| self.config.scope.chat_id.clone());

@@ -135,7 +135,7 @@ struct TransitionLease<'a> {
 
 impl TransitionLease<'_> {
     fn set_state(&self, next: OllamaTransparentState) -> Result<()> {
-        let mut state = self.controller_state.lock().expect("controller state");
+        let mut state = crate::lock_recover(self.controller_state);
         if state.active_transition != Some(self.record) {
             return Err(OllamaTransparentError::preflight_rejected(format!(
                 "transition lease {} lost ownership",
@@ -151,7 +151,7 @@ impl TransitionLease<'_> {
         report: OllamaTransparentTransitionReport,
     ) -> Result<OllamaTransparentTransitionReport> {
         {
-            let mut state = self.controller_state.lock().expect("controller state");
+            let mut state = crate::lock_recover(self.controller_state);
             if state.active_transition != Some(self.record) {
                 return Err(OllamaTransparentError::preflight_rejected(format!(
                     "transition lease {} lost ownership before completion",
@@ -168,7 +168,7 @@ impl TransitionLease<'_> {
 
     fn commit_exclusive(mut self) -> Result<()> {
         {
-            let mut state = self.controller_state.lock().expect("controller state");
+            let mut state = crate::lock_recover(self.controller_state);
             if state.active_transition != Some(self.record) {
                 return Err(OllamaTransparentError::preflight_rejected(format!(
                     "transition lease {} lost ownership before operation completion",
@@ -187,10 +187,7 @@ impl Drop for TransitionLease<'_> {
         if self.committed {
             return;
         }
-        let mut state = self
-            .controller_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = crate::lock_recover(self.controller_state);
         if state.active_transition == Some(self.record) {
             state.state = self.from_state;
             state.active_transition = None;
@@ -242,7 +239,7 @@ where
     }
 
     fn begin_transition(&self, kind: TransitionKind) -> Result<TransitionLease<'_>> {
-        let mut state = self.state.lock().expect("controller state");
+        let mut state = crate::lock_recover(&self.state);
         if let Some(active) = state.active_transition {
             return Err(OllamaTransparentError::preflight_rejected(format!(
                 "transparent transition {:?} lease {} is already active",
@@ -254,21 +251,23 @@ where
             OllamaTransparentError::preflight_rejected("transition lease id exhausted")
         })?;
         let os_lease = OsTransitionLease::acquire(&self.config.transition_lease_path)?;
-        let lease = TransitionLease {
-            record: TransitionLeaseRecord { id: lease_id, kind },
-            from_state: state.state,
-            controller_state: &self.state,
-            committed: false,
-            _os_lease: os_lease,
-        };
+        let lease_record = TransitionLeaseRecord { id: lease_id, kind };
+        let from_state = state.state;
         state.next_lease_id = next_lease_id;
-        state.active_transition = Some(lease.record);
+        state.active_transition = Some(lease_record);
         state.state = match kind {
             TransitionKind::Enable => OllamaTransparentState::Enabling,
             TransitionKind::Disable => OllamaTransparentState::Disabling,
-            TransitionKind::OpenApp => state.state,
+            TransitionKind::OpenApp => from_state,
         };
-        Ok(lease)
+        drop(state);
+        Ok(TransitionLease {
+            record: lease_record,
+            from_state,
+            controller_state: &self.state,
+            committed: false,
+            _os_lease: os_lease,
+        })
     }
 }
 
@@ -287,10 +286,11 @@ where
     M: ProcessManager,
 {
     fn preflight(&self) -> Result<OllamaTransparentPreflightReport> {
+        let observed_lease_id = crate::lock_recover(&self.state).next_lease_id;
         let report = build_preflight_report(&self.config, &self.ports, &self.runner)?;
         if !report.accepted {
-            let mut state = self.state.lock().expect("controller state");
-            if state.active_transition.is_none() {
+            let mut state = crate::lock_recover(&self.state);
+            if state.active_transition.is_none() && state.next_lease_id == observed_lease_id {
                 state.state = OllamaTransparentState::PreflightFailed;
             }
         }
@@ -590,6 +590,7 @@ where
     }
 
     fn status(&self) -> Result<OllamaTransparentStatus> {
+        let observed_lease_id = crate::lock_recover(&self.state).next_lease_id;
         let public_port = self.ports.inspect(self.config.public_bind)?;
         let upstream_port = self.ports.inspect(self.config.upstream_bind)?;
         let managed_runner = self.runner.inspect(&self.config)?;
@@ -597,8 +598,8 @@ where
             .processes
             .inspect_managed_process_ownership(&self.config)?;
         let state = {
-            let mut state = self.state.lock().expect("controller state");
-            if state.active_transition.is_none() {
+            let mut state = crate::lock_recover(&self.state);
+            if state.active_transition.is_none() && state.next_lease_id == observed_lease_id {
                 state.state =
                     reconcile_observed_state(state.state, &public_port, &upstream_port, ownership);
             }

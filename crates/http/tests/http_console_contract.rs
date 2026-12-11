@@ -477,6 +477,19 @@ fn governance_model_console_routes_persist_safe_config_and_probe_exact_protocol(
     let initial_body: Value = serde_json::from_str(&initial.body).expect("initial json");
     assert_eq!(initial_body["governanceModel"]["configured"], false);
 
+    let env_name = format!(
+        "BM_HTTP_CONSOLE_TEST_KEY_{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    );
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    let _env_guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    std::env::remove_var(&env_name);
+
     let raw_secret = "sk-must-never-appear";
     let save = handle_http_in_process_request(
         &runtime,
@@ -489,7 +502,7 @@ fn governance_model_console_routes_persist_safe_config_and_probe_exact_protocol(
                 "model": "qwen3:8b",
                 "authMode": {
                     "kind": "credential_env",
-                    "credentialEnv": "BEETLE_MEMORY_LLM_API_KEY"
+                    "credentialEnv": env_name
                 },
                 "requestTimeoutMs": 30000,
                 "maxInputTokens": 8192,
@@ -503,7 +516,24 @@ fn governance_model_console_routes_persist_safe_config_and_probe_exact_protocol(
     assert!(!save.body.contains(raw_secret));
     let body: Value = serde_json::from_str(&save.body).expect("save json");
     assert_eq!(body["governanceModel"]["protocol"], "ollama_native");
-    assert_eq!(body["governanceModel"]["credentialConfigured"], true);
+    assert_eq!(body["governanceModel"]["credentialConfigured"], false);
+    assert_eq!(
+        body["governanceModel"]["readiness"],
+        "missing_credential_env"
+    );
+
+    std::env::set_var(&env_name, raw_secret);
+    let after_env = handle_http_in_process_request(
+        &runtime,
+        HttpRuntimeRequest::get("/console/governance-model"),
+    )
+    .expect("config after setting credential env");
+    let after_env_body: Value = serde_json::from_str(&after_env.body).expect("after env json");
+    assert_eq!(
+        after_env_body["governanceModel"]["credentialConfigured"],
+        true
+    );
+    assert_eq!(after_env_body["governanceModel"]["readiness"], "ready");
 
     let probe = MockGovernanceModelProbe::default();
     let tested = handle_http_in_process_request_with_console(
@@ -512,6 +542,7 @@ fn governance_model_console_routes_persist_safe_config_and_probe_exact_protocol(
         HttpConsoleServices::none().with_governance_model_probe(&probe),
     )
     .expect("test connection");
+    std::env::remove_var(&env_name);
     assert_eq!(tested.status_code, 200, "{}", tested.body);
     let tested_body: Value = serde_json::from_str(&tested.body).expect("test json");
     assert_eq!(tested_body["result"]["status"], "ready");

@@ -28,7 +28,10 @@ use bm_adapter::{
     TransportKind, TransportMode,
 };
 #[cfg(feature = "server-std")]
-use bm_entry::EntryAcceptedTcpStream;
+use bm_entry::{
+    read_http_request_head, validate_loopback_origin, EntryAcceptedTcpStream,
+    EntryHttpIngressErrorKind, EntryHttpIngressLimits,
+};
 #[cfg(any(feature = "server-std", feature = "client-compact"))]
 use bm_entry::{
     EntryAuthDecision, EntryLocalTransport, EntryOperationCapability, EntryRuntime,
@@ -331,7 +334,7 @@ pub fn serve_wss_accepted_stream(
     if !wss_origin_allowed(handshake.origin.as_deref(), &handshake.host) {
         return Err(bm_sdk::Error::config(
             "wss_handshake_origin",
-            "websocket Origin is not an exact local authority",
+            "websocket Origin must be a loopback origin targeting a loopback Host",
         ));
     }
     let auth = runtime.authenticate_accepted_tcp_stream(
@@ -398,83 +401,32 @@ fn read_websocket_handshake(
     stream: &mut impl Read,
     max_header_bytes: usize,
 ) -> bm_sdk::Result<WssHandshake> {
-    let mut buffer = Vec::new();
-    let mut byte = [0_u8; 1];
-    while !buffer.ends_with(b"\r\n\r\n") {
-        stream
-            .read_exact(&mut byte)
-            .map_err(|err| bm_sdk::Error::config("wss_handshake_read", err.to_string()))?;
-        if buffer.len() == max_header_bytes {
-            return Err(bm_sdk::Error::config(
-                "wss_handshake_read",
-                "websocket handshake exceeds budget",
-            ));
-        }
-        buffer.push(byte[0]);
-    }
-    let request = String::from_utf8(buffer)
-        .map_err(|err| bm_sdk::Error::config("wss_handshake_utf8", err.to_string()))?;
-    let mut lines = request.split("\r\n");
-    let request_line = lines
-        .next()
-        .ok_or_else(|| bm_sdk::Error::config("wss_handshake", "missing request line"))?;
-    let mut request_parts = request_line.split(' ');
-    if request_parts.next() != Some("GET")
-        || request_parts.next() != Some("/memory/ws")
-        || request_parts.next() != Some("HTTP/1.1")
-        || request_parts.next().is_some()
-    {
+    let limits = EntryHttpIngressLimits::new(max_header_bytes, usize::MAX)
+        .map_err(|err| bm_sdk::Error::config("wss_handshake", err.to_string()))?;
+    let head = read_http_request_head(stream, limits).map_err(|err| {
+        let stage = if matches!(
+            err.kind(),
+            EntryHttpIngressErrorKind::PayloadTooLarge | EntryHttpIngressErrorKind::Io
+        ) {
+            "wss_handshake_read"
+        } else {
+            "wss_handshake"
+        };
+        bm_sdk::Error::config(stage, err.to_string())
+    })?;
+    if head.method() != "GET" || head.target() != "/memory/ws" {
         return Err(bm_sdk::Error::config(
             "wss_handshake",
             "unsupported websocket request line",
         ));
     }
-    let mut headers = std::collections::BTreeMap::new();
-    for line in lines.filter(|line| !line.is_empty()) {
-        if line.starts_with([' ', '\t']) {
-            return Err(bm_sdk::Error::config(
-                "wss_handshake",
-                "folded websocket headers are forbidden",
-            ));
-        }
-        let (name, value) = line
-            .split_once(':')
-            .ok_or_else(|| bm_sdk::Error::config("wss_handshake", "malformed websocket header"))?;
-        if name.is_empty()
-            || name.bytes().any(|byte| {
-                !byte.is_ascii_alphanumeric()
-                    && !matches!(
-                        byte,
-                        b'!' | b'#'
-                            ..=b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
-                    )
-            })
-        {
-            return Err(bm_sdk::Error::config(
-                "wss_handshake",
-                "invalid websocket header name",
-            ));
-        }
-        let name = name.to_ascii_lowercase();
-        if headers.insert(name, value.trim().to_string()).is_some() {
-            return Err(bm_sdk::Error::config(
-                "wss_handshake",
-                "duplicate websocket header",
-            ));
-        }
-    }
-    if headers.contains_key("transfer-encoding") || headers.contains_key("content-length") {
+    if head.header("content-length").is_some() {
         return Err(bm_sdk::Error::config(
             "wss_handshake",
             "websocket upgrade request bodies are forbidden",
         ));
     }
-    if headers.get("host").is_none_or(|value| value.is_empty()) {
-        return Err(bm_sdk::Error::config(
-            "wss_handshake",
-            "missing websocket host",
-        ));
-    }
+    let headers = head.headers();
     if headers
         .get("upgrade")
         .is_none_or(|value| !value.eq_ignore_ascii_case("websocket"))
@@ -509,50 +461,7 @@ fn read_websocket_handshake(
 
 #[cfg(feature = "server-std")]
 fn wss_origin_allowed(origin: Option<&str>, host: &str) -> bool {
-    let Some(origin) = origin else {
-        return true;
-    };
-    if !is_local_authority(host) {
-        return false;
-    }
-    origin == format!("http://{host}") || origin == format!("https://{host}")
-}
-
-#[cfg(feature = "server-std")]
-fn is_local_authority(authority: &str) -> bool {
-    if authority.is_empty()
-        || authority
-            .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'?' | b'#' | b'@'))
-    {
-        return false;
-    }
-    let host = if let Some(rest) = authority.strip_prefix('[') {
-        let Some((host, suffix)) = rest.split_once(']') else {
-            return false;
-        };
-        if !suffix.is_empty() && !valid_authority_port(suffix.strip_prefix(':')) {
-            return false;
-        }
-        host
-    } else if let Some((host, port)) = authority.rsplit_once(':') {
-        if !valid_authority_port(Some(port)) {
-            return false;
-        }
-        host
-    } else {
-        authority
-    };
-    matches!(host, "localhost" | "127.0.0.1" | "::1")
-}
-
-#[cfg(feature = "server-std")]
-fn valid_authority_port(port: Option<&str>) -> bool {
-    port.is_some_and(|port| {
-        !port.is_empty()
-            && port.bytes().all(|byte| byte.is_ascii_digit())
-            && port.parse::<u16>().is_ok_and(|port| port != 0)
-    })
+    validate_loopback_origin(origin, host)
 }
 
 #[cfg(feature = "server-std")]
@@ -879,8 +788,10 @@ fn render_response(response: AdapterResponse<AdapterSdkReport>) -> bm_sdk::Resul
         AdapterResponse::Accepted {
             report, receipt, ..
         } => report.render_accepted_json(receipt.as_ref())?.to_string(),
-        AdapterResponse::Rejected { reason, .. } => {
-            json!({"status":"rejected","reason":reason}).to_string()
+        AdapterResponse::Rejected {
+            error_key, reason, ..
+        } => {
+            json!({"status":"rejected","error_key":error_key.as_str(),"reason":reason}).to_string()
         }
         AdapterResponse::Queued { queue, .. } => {
             json!({"status":"queued","queue":queue}).to_string()
@@ -947,6 +858,7 @@ mod tests {
     fn handshake_rejects_ambiguous_framing_and_duplicate_security_headers() {
         for request in [
             "GET /memory/ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "GET /memory/ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nContent-Length: 1\r\n\r\n",
             "GET /memory/ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
         ] {
             let mut stream = Cursor::new(request.as_bytes());
@@ -979,6 +891,8 @@ mod tests {
             "localhost:8787"
         ));
         for (origin, host) in [
+            ("null", "localhost:8787"),
+            ("file://", "localhost:8787"),
             ("http://localhost.evil:8787", "localhost:8787"),
             ("http://user@localhost:8787", "localhost:8787"),
             ("http://localhost:8787/path", "localhost:8787"),

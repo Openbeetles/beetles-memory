@@ -18,12 +18,12 @@ use bm_adapter::{
 };
 #[cfg(feature = "server-std")]
 use bm_entry::{
-    read_authorized_http_request, EntryAcceptedTcpStream, EntryAuthDecision,
-    EntryConsoleDeviceCreate, EntryConsoleDeviceUpdate, EntryConsoleRuntimeSkillEdit,
-    EntryConsoleSkillSetEnabled, EntryConsoleTransportUpdate, EntryHttpAuthorization,
-    EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryHttpRequestHead, EntryLocalTransport,
-    EntryOperationCapability, EntryRuntime, EntryRuntimeBudgetLease, EntryTransportContext,
-    GovernanceModelConnectionProbe,
+    ensure_loopback_origin, read_authorized_http_request, EntryAcceptedTcpStream,
+    EntryAuthDecision, EntryConsoleDeviceCreate, EntryConsoleDeviceUpdate,
+    EntryConsoleRuntimeSkillEdit, EntryConsoleSkillSetEnabled, EntryConsoleTransportUpdate,
+    EntryHttpAuthorization, EntryHttpIngressErrorKind, EntryHttpIngressLimits,
+    EntryHttpRequestHead, EntryLocalTransport, EntryOperationCapability, EntryRuntime,
+    EntryRuntimeBudgetLease, EntryTransportContext, GovernanceModelConnectionProbe,
 };
 #[cfg(feature = "server-std")]
 use bm_ollama_transparent::{
@@ -635,6 +635,18 @@ fn forbidden_capability_response(capability: EntryOperationCapability) -> HttpRu
 }
 
 #[cfg(feature = "server-std")]
+fn forbidden_origin_response(reason: &str) -> HttpRuntimeResponse {
+    json_response(
+        403,
+        json!({
+            "status": "rejected",
+            "error_key": AdapterErrorKey::Forbidden.as_str(),
+            "reason": reason,
+        }),
+    )
+}
+
+#[cfg(feature = "server-std")]
 pub fn serve_http_listener_once(
     runtime: &EntryRuntime,
     listener: &TcpListener,
@@ -716,6 +728,7 @@ pub fn serve_http_accepted_stream(
         )
         .map_err(|error| bm_sdk::Error::config("http_ingress", error.to_string()))?,
         |accepted, head| {
+            ensure_loopback_origin(head)?;
             let required = http_head_required_capability(head)?;
             let auth = runtime.authenticate_accepted_tcp_stream(
                 accepted,
@@ -736,13 +749,12 @@ pub fn serve_http_accepted_stream(
             return write_http_rejection_response(stream, response);
         }
         Err(error) if error.kind() == EntryHttpIngressErrorKind::Forbidden => {
-            let capability = error.required_capability().ok_or_else(|| {
-                bm_sdk::Error::config("http_auth", "missing ingress capability decision")
-            })?;
-            let response = bind_http_response_budget(
-                forbidden_capability_response(capability),
-                budget_report,
-            )?;
+            let body = if let Some(capability) = error.required_capability() {
+                forbidden_capability_response(capability)
+            } else {
+                forbidden_origin_response(error.message())
+            };
+            let response = bind_http_response_budget(body, budget_report)?;
             return write_http_rejection_response(stream, response);
         }
         Err(error) => return Err(map_http_ingress_error(error)),
@@ -979,7 +991,7 @@ fn handle_agent_tool_registry_request(
                     422,
                     json!({
                         "status": "rejected",
-                        "errorKey": "RuntimeRejected",
+                        "error_key": "RuntimeRejected",
                         "reason": "agent tool registry path id does not match payload registry_id",
                     }),
                 ));
@@ -1016,7 +1028,7 @@ fn handle_agent_tool_registry_request(
             405,
             json!({
                 "status": "rejected",
-                "errorKey": "UnsupportedOperation",
+                "error_key": "UnsupportedOperation",
                 "reason": "agent tool registry method is not allowed for route",
             }),
         )),
@@ -1271,7 +1283,7 @@ fn handle_console_request(
                     422,
                     json!({
                         "status": "rejected",
-                        "errorKey": "RuntimeRejected",
+                        "error_key": "RuntimeRejected",
                         "reason": reason,
                     }),
                 )),
@@ -1329,7 +1341,7 @@ fn handle_console_request(
             405,
             json!({
                 "status": "rejected",
-                "errorKey": "UnsupportedOperation",
+                "error_key": "UnsupportedOperation",
                 "reason": "console method is not allowed for route",
             }),
         )),
@@ -1471,7 +1483,7 @@ fn not_found(reason: &str) -> HttpRuntimeResponse {
         404,
         json!({
             "status": "rejected",
-            "errorKey": "NotFound",
+            "error_key": "NotFound",
             "reason": reason,
         }),
     )
@@ -1485,7 +1497,7 @@ pub fn console_error_to_http_response(error: bm_sdk::Error) -> HttpRuntimeRespon
                 422,
                 json!({
                     "status": "rejected",
-                    "errorKey": "InvalidGovernanceModelConfig",
+                    "error_key": "InvalidGovernanceModelConfig",
                     "reason": error.to_string(),
                 }),
             )
@@ -1494,35 +1506,46 @@ pub fn console_error_to_http_response(error: bm_sdk::Error) -> HttpRuntimeRespon
             422,
             json!({
                 "status": "rejected",
-                "errorKey": "RuntimeRejected",
+                "error_key": "RuntimeRejected",
             }),
         ),
         Some(bm_sdk::ErrorClass::NotFound) => json_response(
             404,
             json!({
                 "status": "rejected",
-                "errorKey": "RuntimeRejected",
+                "error_key": "RuntimeRejected",
             }),
         ),
         Some(bm_sdk::ErrorClass::Conflict) => json_response(
             409,
             json!({
                 "status": "rejected",
-                "errorKey": "RuntimeRejected",
+                "error_key": "RuntimeRejected",
             }),
         ),
-        _ if error.stage() == "entry_governance_model" => json_response(
-            422,
-            json!({
-                "status": "rejected",
-                "errorKey": "GovernanceModelNotReady",
-                "reason": error.to_string(),
-            }),
-        ),
+        _ if error.stage() == "entry_governance_model" => {
+            let msg = error.to_string();
+            let safe_reason = if msg.contains("is not configured") {
+                "memory governance model is not configured"
+            } else if msg.contains("is disabled") {
+                "memory governance model is disabled"
+            } else {
+                "memory governance model is not ready"
+            };
+            json_response(
+                422,
+                json!({
+                    "status": "rejected",
+                    "error_key": "GovernanceModelNotReady",
+                    "reason": safe_reason,
+                }),
+            )
+        }
         _ if matches!(
             error.stage(),
             "governance_model_probe"
                 | "governance_model_http"
+                | "governance_model_http_read"
                 | "governance_model_http_budget"
                 | "governance_model_response"
                 | "governance_model_credential"
@@ -1532,8 +1555,8 @@ pub fn console_error_to_http_response(error: bm_sdk::Error) -> HttpRuntimeRespon
                 502,
                 json!({
                     "status": "rejected",
-                    "errorKey": "GovernanceModelProbeFailed",
-                    "reason": error.to_string(),
+                    "error_key": "GovernanceModelProbeFailed",
+                    "reason": format!("governance model probe failed ({})", error.stage()),
                 }),
             )
         }
@@ -1541,7 +1564,7 @@ pub fn console_error_to_http_response(error: bm_sdk::Error) -> HttpRuntimeRespon
             500,
             json!({
                 "status": "rejected",
-                "errorKey": "RuntimeRejected",
+                "error_key": "RuntimeRejected",
             }),
         ),
     }
@@ -1561,7 +1584,7 @@ fn governance_model_config_error_response(
             422,
             json!({
                 "status": "rejected",
-                "errorKey": "InvalidGovernanceModelConfig",
+                "error_key": "InvalidGovernanceModelConfig",
                 "reason": error.to_string(),
             }),
         ));

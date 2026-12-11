@@ -851,7 +851,7 @@ impl MemoryRuntime {
     pub fn agent_tool_registries(&self) -> Vec<AgentToolRegistrySnapshot> {
         self.agent_tool_registries
             .lock()
-            .expect("agent tool registry state poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
