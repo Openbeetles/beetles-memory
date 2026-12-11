@@ -1300,6 +1300,12 @@ pub fn build_long_term_historical_recall_authority(
     }))
 }
 
+/// Unforgeable proof that a `LongTermMemoryVersionScopeManifest` passed root validation.
+#[derive(Clone, Copy, Debug)]
+pub struct VerifiedLongTermScopeManifest<'a> {
+    manifest: &'a LongTermMemoryVersionScopeManifest,
+}
+
 #[inline(never)]
 pub fn build_long_term_current_recall_authority(
     scope_manifest: &LongTermMemoryVersionScopeManifest,
@@ -1310,8 +1316,34 @@ pub fn build_long_term_current_recall_authority(
     control_revisions: &[LongTermMemoryControlRevision],
     max_retained_revisions_per_owner: usize,
 ) -> Result<LongTermCurrentRecallAuthority> {
-    validate_long_term_recall_scope_binding(
+    let verified_scope = validate_long_term_scope_manifest_root(
         scope_manifest,
+        &head.memory_space_id,
+        &head.factual_owner_id,
+    )?;
+    build_long_term_current_recall_authority_with_verified_scope(
+        verified_scope,
+        head,
+        owner_materials,
+        dependency_heads,
+        dependency_materials,
+        control_revisions,
+        max_retained_revisions_per_owner,
+    )
+}
+
+#[inline(never)]
+pub fn build_long_term_current_recall_authority_with_verified_scope(
+    scope_manifest: VerifiedLongTermScopeManifest<'_>,
+    head: &LongTermMemoryHeadManifest,
+    owner_materials: &[LongTermMemoryVersionMaterial],
+    dependency_heads: &[LongTermMemoryHeadManifest],
+    dependency_materials: &[LongTermMemoryVersionMaterial],
+    control_revisions: &[LongTermMemoryControlRevision],
+    max_retained_revisions_per_owner: usize,
+) -> Result<LongTermCurrentRecallAuthority> {
+    validate_long_term_recall_scope_binding_with_verified_scope(
+        scope_manifest.manifest,
         head,
         owner_materials,
         dependency_heads,
@@ -1418,21 +1450,17 @@ pub fn project_historical_long_term_recall_lifecycle_facts(
     )
 }
 
-fn validate_long_term_recall_scope_binding(
-    scope_manifest: &LongTermMemoryVersionScopeManifest,
-    head: &LongTermMemoryHeadManifest,
-    owner_materials: &[LongTermMemoryVersionMaterial],
-    dependency_heads: &[LongTermMemoryHeadManifest],
-    dependency_materials: &[LongTermMemoryVersionMaterial],
-    control_revisions: &[LongTermMemoryControlRevision],
-    max_retained_revisions_per_owner: usize,
-) -> Result<()> {
+pub fn validate_long_term_scope_manifest_root<'a>(
+    scope_manifest: &'a LongTermMemoryVersionScopeManifest,
+    memory_space_id: &str,
+    factual_owner_id: &str,
+) -> Result<VerifiedLongTermScopeManifest<'a>> {
     let canonical_scope_key =
-        long_term_version_scope_manifest_key(&head.memory_space_id, &head.factual_owner_id)?;
+        long_term_version_scope_manifest_key(memory_space_id, factual_owner_id)?;
     if scope_manifest.schema_version != LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION
         || scope_manifest.physical_key != canonical_scope_key
-        || scope_manifest.memory_space_id != head.memory_space_id
-        || scope_manifest.factual_owner_id != head.factual_owner_id
+        || scope_manifest.memory_space_id != memory_space_id
+        || scope_manifest.factual_owner_id != factual_owner_id
         || scope_manifest.manifest_revision == 0
         || scope_manifest.head_count != scope_manifest.head_bindings.len() as u64
         || scope_manifest.transition_count != scope_manifest.transition_bindings.len() as u64
@@ -1446,15 +1474,44 @@ fn validate_long_term_recall_scope_binding(
             .transition_bindings
             .windows(2)
             .any(|pair| pair[0] >= pair[1])
-        || scope_manifest
-            .head_bindings
-            .iter()
-            .filter(|binding| binding.owner_ref == head.owner_ref)
-            .count()
-            != 1
-        || !scope_manifest
-            .head_bindings
-            .contains(&LongTermMemoryVersionHeadBinding::from_head(head)?)
+    {
+        return Err(Error::config(
+            "long_term_current_recall_authority",
+            "scope root does not bind the exact owner head",
+        ));
+    }
+    Ok(VerifiedLongTermScopeManifest {
+        manifest: scope_manifest,
+    })
+}
+
+fn validate_long_term_recall_scope_binding_with_verified_scope(
+    scope_manifest: &LongTermMemoryVersionScopeManifest,
+    head: &LongTermMemoryHeadManifest,
+    owner_materials: &[LongTermMemoryVersionMaterial],
+    dependency_heads: &[LongTermMemoryHeadManifest],
+    dependency_materials: &[LongTermMemoryVersionMaterial],
+    control_revisions: &[LongTermMemoryControlRevision],
+    max_retained_revisions_per_owner: usize,
+) -> Result<()> {
+    let expected_head_binding = LongTermMemoryVersionHeadBinding::from_head(head)?;
+    let bound_head = scope_manifest
+        .head_bindings
+        .binary_search_by(|binding| binding.owner_ref.cmp(&head.owner_ref))
+        .ok()
+        .filter(|&index| {
+            !index
+                .checked_sub(1)
+                .is_some_and(|prev| scope_manifest.head_bindings[prev].owner_ref == head.owner_ref)
+                && !scope_manifest
+                    .head_bindings
+                    .get(index + 1)
+                    .is_some_and(|next| next.owner_ref == head.owner_ref)
+        })
+        .map(|index| &scope_manifest.head_bindings[index]);
+    if scope_manifest.memory_space_id != head.memory_space_id
+        || scope_manifest.factual_owner_id != head.factual_owner_id
+        || bound_head != Some(&expected_head_binding)
     {
         return Err(Error::config(
             "long_term_current_recall_authority",
@@ -1555,16 +1612,25 @@ fn validate_long_term_recall_scope_binding(
                     "cross-owner dependency head is missing",
                 )
             })?;
+        let dependency_expected_binding =
+            LongTermMemoryVersionHeadBinding::from_head(dependency_head)?;
         let exact_binding = scope_manifest
             .head_bindings
-            .iter()
-            .filter(|binding| binding.owner_ref == material.owner_ref)
-            .collect::<Vec<_>>();
+            .binary_search_by(|binding| binding.owner_ref.cmp(&material.owner_ref))
+            .ok()
+            .filter(|&index| {
+                !index.checked_sub(1).is_some_and(|prev| {
+                    scope_manifest.head_bindings[prev].owner_ref == material.owner_ref
+                }) && !scope_manifest
+                    .head_bindings
+                    .get(index + 1)
+                    .is_some_and(|next| next.owner_ref == material.owner_ref)
+            })
+            .map(|index| &scope_manifest.head_bindings[index]);
         if dependency_head.memory_space_id != head.memory_space_id
             || dependency_head.factual_owner_id != head.factual_owner_id
             || dependency_head.retained_revision_digests.len() > max_retained_revisions_per_owner
-            || exact_binding.len() != 1
-            || exact_binding[0] != &LongTermMemoryVersionHeadBinding::from_head(dependency_head)?
+            || exact_binding != Some(&dependency_expected_binding)
             || !dependency_head
                 .retained_revision_digests
                 .iter()

@@ -1405,29 +1405,14 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
         source_chat_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<LongTermMemoryEntry>> {
-        let mut entries = LongTermMemoryStore::list(self, usize::MAX)?;
-        let query = query.trim().to_lowercase();
-        if !query.is_empty() {
-            entries.retain(|entry| {
-                entry.topic.to_lowercase().contains(&query)
-                    || entry.content.to_lowercase().contains(&query)
-                    || entry
-                        .keywords
-                        .iter()
-                        .any(|keyword| keyword.to_lowercase().contains(&query))
-            });
-        }
-        entries.sort_by(|left, right| {
-            let left_scope = usize::from(left.source_chat_id.as_deref() == source_chat_id);
-            let right_scope = usize::from(right.source_chat_id.as_deref() == source_chat_id);
-            right_scope
-                .cmp(&left_scope)
-                .then_with(|| right.updated_at.cmp(&left.updated_at))
-        });
-        if limit > 0 {
-            entries.truncate(limit);
-        }
-        Ok(entries)
+        let entries = LongTermMemoryStore::list(self, usize::MAX)?;
+        Ok(bm_core::memory::filter_and_rank_long_term_entries(
+            entries,
+            query,
+            source_chat_id,
+            bm_core::util::current_unix_secs(),
+            (limit > 0).then_some(limit),
+        ))
     }
 
     fn get(&self, id: &str) -> Result<Option<LongTermMemoryEntry>> {

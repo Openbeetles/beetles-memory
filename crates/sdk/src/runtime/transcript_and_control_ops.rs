@@ -284,10 +284,17 @@ impl MemoryRuntime {
             }
         }
 
+        let long_term_join_cap = super::recall_capsule_helpers::facet_long_term_join_cap(
+            authority
+                .runtime_budget
+                .governed_state_budget
+                .max_validity_joins,
+        );
         self.materialize_facet_recall_closure(
             context,
             query_facets,
             max_facet_owner_docs,
+            long_term_join_cap,
             &authority.runtime_budget,
         )?;
         if purpose == RecallReadPurpose::SubjectProjection {
@@ -613,10 +620,21 @@ impl MemoryRuntime {
         runtime_budget: &RuntimeBudgetReport,
     ) -> Result<()> {
         let budget = runtime_budget.governed_state_budget;
-        let heads = context.cached_json_docs::<LongTermMemoryHeadManifest>(
-            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-        )?;
-        if heads.len() > budget.max_validity_joins {
+        let heads = context
+            .cached_json_docs::<LongTermMemoryHeadManifest>(
+                crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+            )?
+            .into_iter()
+            .filter(|head| {
+                !context.has_materialized_long_term_owner(&head.owner_ref)
+                    && !context.is_materialized_long_term_dependency_head(&head.owner_ref)
+            })
+            .collect::<Vec<_>>();
+        if context
+            .materialized_long_term_owner_count()
+            .saturating_add(heads.len())
+            > budget.max_validity_joins
+        {
             return Err(Error::config(
                 "governed_current_recall",
                 "cached long-term heads exceed the request-pinned validity join budget",
@@ -742,7 +760,17 @@ impl MemoryRuntime {
         .into_iter()
         .flat_map(|kind| QueryFacetParser::parse(QueryFacetInput::Kind(kind)).facets)
         .collect::<Vec<_>>();
-        self.materialize_facet_recall_closure(context, &facets, max_owner_docs, runtime_budget)
+        let long_term_join_cap =
+            super::recall_capsule_helpers::projection_subject_long_term_join_cap(
+                runtime_budget.governed_state_budget.max_validity_joins,
+            );
+        self.materialize_facet_recall_closure(
+            context,
+            &facets,
+            max_owner_docs,
+            long_term_join_cap,
+            runtime_budget,
+        )
     }
 
     pub(super) fn materialize_facet_recall_closure(
@@ -750,6 +778,7 @@ impl MemoryRuntime {
         context: &mut RecallImmutableReadContext<'_>,
         query_facets: &[QueryFacet],
         max_owner_docs: usize,
+        long_term_join_cap: usize,
         runtime_budget: &RuntimeBudgetReport,
     ) -> Result<()> {
         if query_facets.is_empty() {
@@ -761,6 +790,7 @@ impl MemoryRuntime {
             self.config.memory_space_id.as_str(),
             GovernedMemoryOwnerPlane::LongTerm,
             max_owner_docs,
+            long_term_join_cap,
             runtime_budget,
         )?;
         for scope_id in self.governed_evidence_facet_scope_ids() {
@@ -771,6 +801,7 @@ impl MemoryRuntime {
                     &scope_id,
                     GovernedMemoryOwnerPlane::EvidenceDocument,
                     max_owner_docs.saturating_sub(consumed_owner_count),
+                    long_term_join_cap,
                     runtime_budget,
                 )?);
         }
@@ -784,6 +815,7 @@ impl MemoryRuntime {
         facet_scope_id: &str,
         owner_plane: GovernedMemoryOwnerPlane,
         max_owner_docs: usize,
+        long_term_join_cap: usize,
         runtime_budget: &RuntimeBudgetReport,
     ) -> Result<usize> {
         let memory_space_id = self.config.memory_space_id.as_str();
@@ -794,9 +826,11 @@ impl MemoryRuntime {
         else {
             return Ok(0);
         };
-        if validate_memory_facet_manifest(memory_space_id, facet_scope_id, &manifest).is_err() {
+        let Ok(verified_manifest) =
+            verify_memory_facet_manifest(memory_space_id, facet_scope_id, &manifest)
+        else {
             return Ok(0);
-        }
+        };
         let posting_keys = query_facets
             .iter()
             .map(|facet| memory_facet_posting_key(memory_space_id, facet_scope_id, facet))
@@ -813,7 +847,7 @@ impl MemoryRuntime {
             .iter()
             .map(|posting| posting.posting_key.as_str())
             .collect::<BTreeSet<_>>();
-        let mut owner_refs = BTreeSet::new();
+        let mut owner_scores = BTreeMap::<GovernedMemoryOwnerRef, (u32, u32)>::new();
         let mut posting_chain_valid = true;
         for ((_, posting_key), value) in posting_reads {
             let Some(value) = value else { continue };
@@ -825,7 +859,7 @@ impl MemoryRuntime {
                 posting_chain_valid = false;
                 continue;
             };
-            if validate_memory_facet_posting(memory_space_id, facet_scope_id, &manifest, &posting)
+            if validate_memory_facet_posting_with_verified_manifest(verified_manifest, &posting)
                 .is_err()
             {
                 posting_chain_valid = false;
@@ -835,17 +869,44 @@ impl MemoryRuntime {
                 posting_chain_valid = false;
                 continue;
             }
-            owner_refs.extend(posting.owner_versions.into_iter().filter_map(|owner| {
-                (owner.owner_ref.owner_plane == owner_plane).then_some(owner.owner_ref)
-            }));
+            let posting_len = posting.owner_versions.len();
+            for owner in posting.owner_versions {
+                if owner.owner_ref.owner_plane == owner_plane {
+                    super::recall_capsule_helpers::record_facet_posting_owner_score(
+                        &mut owner_scores,
+                        owner.owner_ref,
+                        posting_len,
+                    );
+                }
+            }
         }
         if !posting_chain_valid {
             return Ok(0);
         }
-        if owner_refs.len() > max_owner_docs {
+        let raw_owner_count = owner_scores.len();
+        if raw_owner_count > max_owner_docs.max(1) {
             return Ok(0);
         }
-        let owner_keys = owner_refs
+        let ranked_owners = super::recall_capsule_helpers::rank_facet_owner_keys(owner_scores);
+        let selected_owners = if owner_plane == GovernedMemoryOwnerPlane::LongTerm {
+            let max_joins =
+                long_term_join_cap.min(runtime_budget.governed_state_budget.max_validity_joins);
+            let mut remaining_new_joins =
+                max_joins.saturating_sub(context.materialized_long_term_owner_count());
+            let mut selected = Vec::with_capacity(ranked_owners.len().min(max_joins));
+            for owner_ref in ranked_owners {
+                if context.has_materialized_long_term_owner(&owner_ref) {
+                    selected.push(owner_ref);
+                } else if remaining_new_joins > 0 {
+                    remaining_new_joins -= 1;
+                    selected.push(owner_ref);
+                }
+            }
+            selected
+        } else {
+            ranked_owners
+        };
+        let owner_keys = selected_owners
             .iter()
             .map(|owner_ref| {
                 scoped_memory_facet_owner_storage_key(memory_space_id, facet_scope_id, owner_ref)
@@ -856,10 +917,18 @@ impl MemoryRuntime {
             })
             .collect::<Result<Vec<_>>>()?;
         context.read_json_values(&owner_keys)?;
-        for owner_ref in &owner_refs {
+        for owner_ref in &selected_owners {
+            if owner_ref.owner_plane == GovernedMemoryOwnerPlane::LongTerm
+                && context.has_materialized_long_term_owner(owner_ref)
+            {
+                continue;
+            }
             self.materialize_recall_owner(context, owner_ref, runtime_budget)?;
         }
-        Ok(owner_refs.len())
+        if owner_plane == GovernedMemoryOwnerPlane::LongTerm {
+            context.extend_facet_ranked_long_term_owners(&selected_owners);
+        }
+        Ok(raw_owner_count)
     }
 
     pub(super) fn materialize_graph_recall_closure(
@@ -869,7 +938,7 @@ impl MemoryRuntime {
     ) -> Result<()> {
         let memory_space_id = self.config.memory_space_id.as_str();
         let subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
-        let selected_index_keys = context
+        let mut selected_index_keys = context
             .cached_json_docs::<MemoryFacetIndexDoc>(MEMORY_FACET_INDEX_NAMESPACE)?
             .into_iter()
             .map(|doc| {
@@ -880,6 +949,13 @@ impl MemoryRuntime {
                 )
             })
             .collect::<BTreeSet<_>>();
+        for owner_ref in context.materialized_long_term_owner_refs() {
+            selected_index_keys.insert(memory_graph_recall_index_key(
+                memory_space_id,
+                subject_id,
+                &governed_memory_recall_candidate_id(&owner_ref),
+            ));
+        }
         let manifest_key = memory_graph_scope_manifest_key(memory_space_id, subject_id);
         let Some(manifest) = context.read_json::<MemoryGraphScopeManifest>(
             MEMORY_GRAPH_MANIFEST_NAMESPACE,
@@ -895,57 +971,146 @@ impl MemoryRuntime {
                 validation.failures.join(","),
             ));
         }
-        let dependency_addresses = manifest
+        let selected_index_refs = manifest
             .recall_indexes
             .iter()
-            .map(|dependency| {
-                (
-                    MEMORY_GRAPH_INDEX_NAMESPACE.to_string(),
-                    dependency.storage_key.clone(),
-                )
+            .filter(|dependency| selected_index_keys.contains(&dependency.storage_key))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut revision_and_index_addresses = Vec::with_capacity(selected_index_refs.len() + 1);
+        revision_and_index_addresses.push((
+            MEMORY_GRAPH_REVISION_NAMESPACE.to_string(),
+            manifest.revision.storage_key.clone(),
+        ));
+        revision_and_index_addresses.extend(selected_index_refs.iter().map(|dependency| {
+            (
+                MEMORY_GRAPH_INDEX_NAMESPACE.to_string(),
+                dependency.storage_key.clone(),
+            )
+        }));
+        context.read_json_values(&revision_and_index_addresses)?;
+        if selected_index_refs.is_empty() {
+            return Ok(());
+        }
+        let mut loaded_index_pairs = selected_index_refs
+            .iter()
+            .filter_map(|dependency| {
+                context
+                    .read_json::<MemoryGraphRecallIndexDoc>(
+                        MEMORY_GRAPH_INDEX_NAMESPACE,
+                        &dependency.storage_key,
+                    )
+                    .map(|opt| opt.map(|index| (dependency, index)))
+                    .transpose()
             })
-            .chain(manifest.node_memberships.iter().map(|dependency| {
+            .collect::<Result<Vec<_>>>()?;
+        let full_closure = selected_index_refs.len() == manifest.recall_indexes.len();
+        let mut node_membership_keys = BTreeSet::new();
+        let mut edge_membership_keys = BTreeSet::new();
+        let mut backlink_membership_keys = BTreeSet::new();
+        if full_closure {
+            node_membership_keys.extend(
+                manifest
+                    .node_memberships
+                    .iter()
+                    .map(|dependency| dependency.storage_key.clone()),
+            );
+            edge_membership_keys.extend(
+                manifest
+                    .edge_memberships
+                    .iter()
+                    .map(|dependency| dependency.storage_key.clone()),
+            );
+            backlink_membership_keys.extend(
+                manifest
+                    .backlink_memberships
+                    .iter()
+                    .map(|dependency| dependency.storage_key.clone()),
+            );
+        } else {
+            for (_, index) in &loaded_index_pairs {
+                node_membership_keys.extend(
+                    index
+                        .node_memberships
+                        .iter()
+                        .map(|dependency| dependency.storage_key.clone()),
+                );
+                edge_membership_keys.extend(
+                    index
+                        .edge_memberships
+                        .iter()
+                        .map(|dependency| dependency.storage_key.clone()),
+                );
+                backlink_membership_keys.extend(
+                    index
+                        .backlink_memberships
+                        .iter()
+                        .map(|dependency| dependency.storage_key.clone()),
+                );
+            }
+        }
+        let membership_addresses = node_membership_keys
+            .iter()
+            .map(|key| {
                 (
                     MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE.to_string(),
-                    dependency.storage_key.clone(),
+                    key.clone(),
                 )
-            }))
-            .chain(manifest.edge_memberships.iter().map(|dependency| {
+            })
+            .chain(edge_membership_keys.iter().map(|key| {
                 (
                     MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE.to_string(),
-                    dependency.storage_key.clone(),
+                    key.clone(),
                 )
             }))
-            .chain(manifest.backlink_memberships.iter().map(|dependency| {
+            .chain(backlink_membership_keys.iter().map(|key| {
                 (
                     MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE.to_string(),
-                    dependency.storage_key.clone(),
+                    key.clone(),
                 )
             }))
-            .chain(std::iter::once((
-                MEMORY_GRAPH_REVISION_NAMESPACE.to_string(),
-                manifest.revision.storage_key.clone(),
-            )))
             .collect::<Vec<_>>();
-        context.read_json_values(&dependency_addresses)?;
-        let node_memberships = context.cached_json_docs::<MemoryGraphNodeMembership>(
-            MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
-        )?;
-        let edge_memberships = context.cached_json_docs::<MemoryGraphEdgeMembership>(
-            MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
-        )?;
-        let backlink_memberships = context.cached_json_docs::<MemoryGraphBacklinkMembership>(
-            MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
-        )?;
-        let selected_node_membership_keys = context
-            .cached_json_docs::<MemoryGraphRecallIndexDoc>(MEMORY_GRAPH_INDEX_NAMESPACE)?
-            .into_iter()
-            .filter(|index| selected_index_keys.contains(&index.index_key))
-            .flat_map(|index| {
+        context.read_json_values(&membership_addresses)?;
+        let node_memberships = node_membership_keys
+            .iter()
+            .filter_map(|key| {
+                context
+                    .read_json::<MemoryGraphNodeMembership>(
+                        MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
+                        key,
+                    )
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let edge_memberships = edge_membership_keys
+            .iter()
+            .filter_map(|key| {
+                context
+                    .read_json::<MemoryGraphEdgeMembership>(
+                        MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
+                        key,
+                    )
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let backlink_memberships = backlink_membership_keys
+            .iter()
+            .filter_map(|key| {
+                context
+                    .read_json::<MemoryGraphBacklinkMembership>(
+                        MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
+                        key,
+                    )
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let selected_node_membership_keys = loaded_index_pairs
+            .iter()
+            .flat_map(|(_, index)| {
                 index
                     .node_memberships
-                    .into_iter()
-                    .map(|dependency| dependency.storage_key)
+                    .iter()
+                    .map(|dependency| dependency.storage_key.clone())
             })
             .collect::<BTreeSet<_>>();
         context.read_json_values(
@@ -1025,8 +1190,9 @@ impl MemoryRuntime {
                 };
                 let Some(version) = facet_manifest
                     .owner_versions
-                    .iter()
-                    .find(|version| version.owner_ref == owner.owner_ref)
+                    .binary_search_by(|version| version.owner_ref.cmp(&owner.owner_ref))
+                    .ok()
+                    .map(|index| &facet_manifest.owner_versions[index])
                 else {
                     continue;
                 };
@@ -1043,16 +1209,88 @@ impl MemoryRuntime {
                 }
             }
         }
-        for membership in &node_memberships {
-            if !proven_owner_refs.contains(&membership.owner_ref) {
+        let max_joins = runtime_budget.governed_state_budget.max_validity_joins;
+        let node_membership_map = node_memberships
+            .iter()
+            .map(|membership| (membership.membership_key.as_str(), membership))
+            .collect::<BTreeMap<_, _>>();
+        let edge_membership_keys_loaded = edge_memberships
+            .iter()
+            .map(|membership| membership.membership_key.as_str())
+            .collect::<BTreeSet<_>>();
+        let backlink_membership_keys_loaded = backlink_memberships
+            .iter()
+            .map(|membership| membership.membership_key.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut rank_by_index_key = BTreeMap::new();
+        for (rank, owner_ref) in context.facet_ranked_long_term_owners().iter().enumerate() {
+            let key = memory_graph_recall_index_key(
+                memory_space_id,
+                subject_id,
+                &governed_memory_recall_candidate_id(owner_ref),
+            );
+            rank_by_index_key.entry(key).or_insert(rank);
+        }
+        loaded_index_pairs.sort_by(|(left_dep, _), (right_dep, _)| {
+            let left_rank = rank_by_index_key
+                .get(&left_dep.storage_key)
+                .copied()
+                .unwrap_or(usize::MAX);
+            let right_rank = rank_by_index_key
+                .get(&right_dep.storage_key)
+                .copied()
+                .unwrap_or(usize::MAX);
+            left_rank
+                .cmp(&right_rank)
+                .then_with(|| left_dep.storage_key.cmp(&right_dep.storage_key))
+        });
+        for (dependency, index) in &loaded_index_pairs {
+            let mut index_memberships = Vec::new();
+            let mut needed_new_long_term_owners = BTreeSet::new();
+            let mut all_nodes_proven = true;
+            for node_dep in &index.node_memberships {
+                let Some(membership) = node_membership_map.get(node_dep.storage_key.as_str())
+                else {
+                    all_nodes_proven = false;
+                    continue;
+                };
+                if !proven_owner_refs.contains(&membership.owner_ref)
+                    || !selected_node_membership_keys.contains(&membership.membership_key)
+                {
+                    all_nodes_proven = false;
+                    continue;
+                }
+                index_memberships.push(*membership);
+                if membership.owner_ref.owner_plane == GovernedMemoryOwnerPlane::LongTerm
+                    && !context.has_materialized_long_term_owner(&membership.owner_ref)
+                {
+                    needed_new_long_term_owners.insert(membership.owner_ref.clone());
+                }
+            }
+            let index_intact = all_nodes_proven
+                && index.index_key == dependency.storage_key
+                && index.dependency_digest == dependency.dependency_digest
+                && memory_graph_recall_index_digest(index) == index.dependency_digest
+                && index.edge_memberships.iter().all(|edge_dep| {
+                    edge_membership_keys_loaded.contains(edge_dep.storage_key.as_str())
+                })
+                && index.backlink_memberships.iter().all(|backlink_dep| {
+                    backlink_membership_keys_loaded.contains(backlink_dep.storage_key.as_str())
+                });
+            let remaining = max_joins.saturating_sub(context.materialized_long_term_owner_count());
+            if index_intact && needed_new_long_term_owners.len() > remaining {
+                context.defer_graph_index_key(dependency.storage_key.clone());
                 continue;
             }
-            if membership.owner_ref.owner_plane == GovernedMemoryOwnerPlane::EvidenceDocument
-                && !selected_node_membership_keys.contains(&membership.membership_key)
-            {
-                continue;
+            for membership in index_memberships {
+                if membership.owner_ref.owner_plane == GovernedMemoryOwnerPlane::LongTerm
+                    && (context.has_materialized_long_term_owner(&membership.owner_ref)
+                        || context.materialized_long_term_owner_count() >= max_joins)
+                {
+                    continue;
+                }
+                self.materialize_recall_owner(context, &membership.owner_ref, runtime_budget)?;
             }
-            self.materialize_recall_owner(context, &membership.owner_ref, runtime_budget)?;
         }
         Ok(())
     }

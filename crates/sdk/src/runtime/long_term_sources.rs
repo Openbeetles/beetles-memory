@@ -545,22 +545,13 @@ impl LongTermMemoryReadStore for LongTermInspectionSnapshot {
         source_chat_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<LongTermMemoryEntry>> {
-        let mut entries = self
-            .entries
-            .iter()
-            .filter(|entry| {
-                query.is_empty() || entry.content.contains(query) || entry.topic.contains(query)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        entries.compact_sort_by_key(|entry| {
-            (
-                std::cmp::Reverse(entry.source_chat_id.as_deref() == source_chat_id),
-                std::cmp::Reverse(entry.updated_at),
-            )
-        });
-        entries.truncate(limit);
-        Ok(entries)
+        Ok(bm_core::memory::filter_and_rank_long_term_entries(
+            self.entries.clone(),
+            query,
+            source_chat_id,
+            self.operation_time,
+            Some(limit),
+        ))
     }
 }
 

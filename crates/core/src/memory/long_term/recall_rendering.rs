@@ -679,6 +679,116 @@ pub(crate) fn score_long_term_memory_recall(
     score_long_term_memory_recall_breakdown(query, source_chat_id, now_secs, entry).total_score
 }
 
+/// Scores direct query relevance `(query_relevance, total_score)` for source-level recall.
+/// Note: callers are responsible for pre-filtering privacy, subject visibility, and lifecycle.
+pub fn score_long_term_memory_query_match(
+    query: &str,
+    source_chat_id: Option<&str>,
+    now_secs: u64,
+    entry: &LongTermMemoryEntry,
+) -> (u32, u32) {
+    let normalized_query = normalize_for_match(query);
+    if normalized_query.chars().count() == 1 {
+        let normalized_topic = normalize_for_match(&entry.topic);
+        let normalized_content = normalize_for_match(&entry.content);
+        let mut query_relevance = 0u32;
+        if normalized_topic == normalized_query {
+            query_relevance = query_relevance.saturating_add(14);
+        } else if normalized_topic.contains(&normalized_query) {
+            query_relevance = query_relevance.saturating_add(6);
+        }
+        if normalized_content.contains(&normalized_query) {
+            query_relevance = query_relevance.saturating_add(4);
+        }
+        if entry
+            .keywords
+            .iter()
+            .any(|keyword| normalize_for_match(keyword) == normalized_query)
+        {
+            query_relevance = query_relevance.saturating_add(3);
+        }
+        if query_relevance == 0 {
+            return (0, 0);
+        }
+        let total_score = query_relevance
+            .saturating_add(entry.confidence.recall_bonus())
+            .saturating_add(recall_recency_bonus(now_secs, entry_observed_at(entry)))
+            .saturating_add(recall_last_used_bonus(now_secs, entry.last_used_at))
+            .saturating_add(
+                source_chat_id
+                    .filter(|chat_id| entry.source_chat_id.as_deref() == Some(*chat_id))
+                    .map(|_| recall_chat_affinity_bonus(&entry.kind))
+                    .unwrap_or(0),
+            )
+            .saturating_add(long_term_governance_recall_score(entry, now_secs))
+            .saturating_sub(long_term_stale_recall_penalty(entry, now_secs));
+        return (query_relevance, total_score);
+    }
+
+    let breakdown = score_long_term_memory_recall_breakdown(query, source_chat_id, now_secs, entry);
+    let query_relevance = breakdown
+        .exact_match_score
+        .saturating_add(breakdown.lexical_score)
+        .saturating_add(breakdown.keyword_score)
+        .saturating_add(breakdown.entity_anchor_score)
+        .saturating_add(breakdown.temporal_anchor_score);
+    (query_relevance, breakdown.total_score)
+}
+
+/// Filters and ranks long-term memory entries by tokenized query relevance, falling back to
+/// same-chat affinity and recency when `query` is empty.
+/// Callers must pre-filter entries for privacy and subject visibility before calling.
+pub fn filter_and_rank_long_term_entries(
+    mut entries: Vec<LongTermMemoryEntry>,
+    query: &str,
+    source_chat_id: Option<&str>,
+    now_secs: u64,
+    limit: Option<usize>,
+) -> Vec<LongTermMemoryEntry> {
+    if entries.is_empty() || limit == Some(0) {
+        return Vec::new();
+    }
+    let same_chat = |entry: &LongTermMemoryEntry| {
+        source_chat_id.is_some_and(|chat_id| entry.source_chat_id.as_deref() == Some(chat_id))
+    };
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        entries.compact_sort_by(|left, right| {
+            let left_scope = usize::from(same_chat(left));
+            let right_scope = usize::from(same_chat(right));
+            right_scope
+                .cmp(&left_scope)
+                .then_with(|| right.updated_at.cmp(&left.updated_at))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+    } else {
+        let mut scored = entries
+            .into_iter()
+            .filter_map(|entry| {
+                let (query_relevance, total_score) =
+                    score_long_term_memory_query_match(trimmed, source_chat_id, now_secs, &entry);
+                (query_relevance > 0).then_some((entry, query_relevance, total_score))
+            })
+            .collect::<Vec<_>>();
+        scored.compact_sort_by(|left, right| {
+            let left_scope = usize::from(same_chat(&left.0));
+            let right_scope = usize::from(same_chat(&right.0));
+            right
+                .2
+                .cmp(&left.2)
+                .then_with(|| right.1.cmp(&left.1))
+                .then_with(|| right_scope.cmp(&left_scope))
+                .then_with(|| right.0.updated_at.cmp(&left.0.updated_at))
+                .then_with(|| left.0.id.cmp(&right.0.id))
+        });
+        entries = scored.into_iter().map(|(entry, _, _)| entry).collect();
+    }
+    if let Some(limit) = limit {
+        entries.truncate(limit);
+    }
+    entries
+}
+
 pub(crate) fn score_long_term_memory_recall_breakdown(
     query: &str,
     source_chat_id: Option<&str>,
@@ -723,7 +833,11 @@ pub(crate) fn score_long_term_memory_recall_breakdown(
         }
         for keyword in &entry.keywords {
             let normalized_keyword = normalize_for_match(keyword);
-            if normalized_keyword.contains(term.as_str()) || term.contains(&normalized_keyword) {
+            if !normalized_keyword.is_empty()
+                && (normalized_keyword.contains(term.as_str())
+                    || (normalized_keyword.chars().count() >= 2
+                        && term.contains(&normalized_keyword)))
+            {
                 keyword_score = keyword_score.saturating_add(3);
             }
         }

@@ -1268,3 +1268,138 @@ fn rendered_long_term_visual_lineage_excludes_budget_dropped_owner() {
     assert_eq!(block.visual_lineage[0].owner_id, first.id);
     assert_eq!(block.visual_lineage[0].owner_revision, first.owner_revision);
 }
+
+#[test]
+fn filter_and_rank_long_term_entries_handles_edge_cases_and_staleness() {
+    let mut punct_entry = test_entry(
+        "punct",
+        LongTermMemoryKind::Fact,
+        "symbols",
+        "unrelated coffee notes",
+        vec!["--", "??"],
+        Some("chat-a"),
+        1_000,
+        10,
+    );
+    punct_entry.keywords.push("c++".to_string());
+
+    let cjk_entry = test_entry(
+        "tea",
+        LongTermMemoryKind::Preference,
+        "饮品",
+        "下午喜欢喝乌龙茶",
+        vec!["茶"],
+        Some("chat-a"),
+        1_000,
+        20,
+    );
+    let fresh_entry = test_entry(
+        "fresh",
+        LongTermMemoryKind::Task,
+        "deploy checklist",
+        "deploy checklist for alpha release",
+        vec!["deploy"],
+        Some("chat-a"),
+        2_000_000_000,
+        2_000_000_000,
+    );
+    let mut stale_entry = test_entry(
+        "stale",
+        LongTermMemoryKind::Task,
+        "deploy checklist",
+        "deploy checklist for alpha release",
+        vec!["deploy", "alpha"],
+        Some("chat-a"),
+        100,
+        100,
+    );
+    stale_entry.freshness = LongTermMemoryFreshness::Volatile;
+    stale_entry.stale_hint = LongTermMemoryStaleHint::ReviewBeforeUse;
+
+    // Punctuation-only keyword must not match unrelated queries.
+    let ranked = filter_and_rank_long_term_entries(
+        vec![punct_entry.clone()],
+        "deployment alpha",
+        Some("chat-a"),
+        2_000_000_000,
+        None,
+    );
+    assert!(ranked.is_empty(), "expected no match, got {ranked:?}");
+
+    // Single-character CJK query must match rather than silently returning empty.
+    let cjk_hits = filter_and_rank_long_term_entries(
+        vec![punct_entry.clone(), cjk_entry.clone()],
+        "茶",
+        Some("chat-a"),
+        2_000_000_000,
+        Some(4),
+    );
+    assert_eq!(cjk_hits.len(), 1);
+    assert_eq!(cjk_hits[0].id, "tea");
+
+    // limit == Some(0) short-circuits cleanly.
+    assert!(filter_and_rank_long_term_entries(
+        vec![cjk_entry.clone()],
+        "茶",
+        Some("chat-a"),
+        2_000_000_000,
+        Some(0),
+    )
+    .is_empty());
+
+    // Fresh relevant entry must outrank stale entry even when stale has extra keyword overlap.
+    assert!(
+        score_long_term_memory_query_match(
+            "deploy alpha",
+            Some("chat-a"),
+            2_000_000_000,
+            &stale_entry
+        )
+        .0 > score_long_term_memory_query_match(
+            "deploy alpha",
+            Some("chat-a"),
+            2_000_000_000,
+            &fresh_entry
+        )
+        .0
+    );
+    let freshness_ranked = filter_and_rank_long_term_entries(
+        vec![stale_entry, fresh_entry],
+        "deploy alpha",
+        Some("chat-a"),
+        2_000_000_000,
+        None,
+    );
+    assert_eq!(freshness_ranked[0].id, "fresh");
+
+    // Empty query with source_chat_id == None sorts deterministically by recency then id.
+    let mut a = test_entry(
+        "b",
+        LongTermMemoryKind::Fact,
+        "t",
+        "c",
+        vec![],
+        None,
+        50,
+        50,
+    );
+    a.source_chat_id = None;
+    let b = test_entry(
+        "a",
+        LongTermMemoryKind::Fact,
+        "t",
+        "c",
+        vec![],
+        Some("chat-x"),
+        50,
+        50,
+    );
+    let empty_ranked = filter_and_rank_long_term_entries(vec![a, b], "", None, 100, None);
+    assert_eq!(
+        empty_ranked
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a", "b"]
+    );
+}

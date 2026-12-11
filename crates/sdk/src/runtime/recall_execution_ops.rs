@@ -1053,7 +1053,7 @@ impl MemoryRuntime {
             ));
         }
         let mut lanes = Vec::new();
-        let mut owner_refs = BTreeSet::<(String, GovernedMemoryOwnerRef)>::new();
+        let mut owner_scores = BTreeMap::<(String, GovernedMemoryOwnerRef), (u32, u32)>::new();
         let mut posting_key_lookup_count = 0_usize;
         let mut manifest_matched_posting_count = 0_usize;
         let mut posting_doc_read_count = 0_usize;
@@ -1098,17 +1098,22 @@ impl MemoryRuntime {
                 }
             };
             let Some(manifest) = manifest else { continue };
-            if let Err(error) =
-                validate_memory_facet_manifest(&self.config.memory_space_id, &scope_id, &manifest)
-            {
-                return passthrough(
-                    unavailable_memory_facet_index_report(
-                        source_candidate_ids,
-                        "memory_facet_manifest_contract_mismatch",
-                    ),
-                    vec![error.to_string()],
-                );
-            }
+            let verified_manifest = match verify_memory_facet_manifest(
+                &self.config.memory_space_id,
+                &scope_id,
+                &manifest,
+            ) {
+                Ok(verified) => verified,
+                Err(error) => {
+                    return passthrough(
+                        unavailable_memory_facet_index_report(
+                            source_candidate_ids,
+                            "memory_facet_manifest_contract_mismatch",
+                        ),
+                        vec![error.to_string()],
+                    );
+                }
+            };
             let posting_keys = match query_facets
                 .iter()
                 .map(|facet| {
@@ -1180,27 +1185,24 @@ impl MemoryRuntime {
             let mut postings = Vec::new();
             for posting_doc in posting_docs {
                 match serde_json::from_value::<MemoryFacetPostingDoc>(posting_doc.value) {
-                    Ok(posting) => match validate_memory_facet_posting(
-                        &self.config.memory_space_id,
-                        &scope_id,
-                        &manifest,
+                    Ok(posting) => match validate_memory_facet_posting_with_verified_manifest(
+                        verified_manifest,
                         &posting,
                     ) {
-                        Ok(()) if posting.posting_key == posting_doc.key => {
-                            owner_refs.extend(
-                                posting
-                                    .owner_versions
-                                    .iter()
-                                    .filter(|membership| {
-                                        membership.owner_ref.owner_plane == owner_plane
-                                    })
-                                    .map(|membership| {
-                                        (scope_id.clone(), membership.owner_ref.clone())
-                                    }),
-                            );
+                        Ok(_) if posting.posting_key == posting_doc.key => {
+                            let posting_len = posting.owner_versions.len();
+                            for membership in &posting.owner_versions {
+                                if membership.owner_ref.owner_plane == owner_plane {
+                                    super::recall_capsule_helpers::record_facet_posting_owner_score(
+                                        &mut owner_scores,
+                                        (scope_id.clone(), membership.owner_ref.clone()),
+                                        posting_len,
+                                    );
+                                }
+                            }
                             postings.push(posting);
                         }
-                        Ok(()) => {
+                        Ok(_) => {
                             manifest_integrity_verified = false;
                             failures.push("memory_facet_posting_key_mismatch".to_string());
                         }
@@ -1237,13 +1239,13 @@ impl MemoryRuntime {
         }
         let max_docs = runtime_budget.facet_recall_budget.max_facet_index_docs_read;
         let doc_limit = max_docs.max(1);
-        let doc_count = owner_refs.len();
-        let owner_key_lookup_count = doc_count;
+        let doc_count = owner_scores.len();
         if doc_count > manifest_owner_doc_count {
             manifest_integrity_verified = false;
             failures.push("memory_facet_manifest_owner_count_underflow".to_string());
         }
         if doc_count > doc_limit {
+            let owner_key_lookup_count = doc_count;
             return passthrough(
                 MemoryFacetRecallIndexReport {
                     owner: "bm-sdk::MemoryRuntime".to_string(),
@@ -1271,7 +1273,26 @@ impl MemoryRuntime {
                 vec!["memory_facet_governed_owner_read_budget_exceeded".to_string()],
             );
         }
-        let owner_refs = owner_refs.into_iter().collect::<Vec<_>>();
+        let max_long_term_joins = super::recall_capsule_helpers::facet_long_term_join_cap(
+            runtime_budget.governed_state_budget.max_validity_joins,
+        );
+        let mut long_term_kept = 0_usize;
+        let owner_refs = super::recall_capsule_helpers::rank_facet_owner_keys(owner_scores)
+            .into_iter()
+            .filter(|(_, owner_ref)| {
+                if owner_ref.owner_plane == GovernedMemoryOwnerPlane::LongTerm {
+                    if long_term_kept < max_long_term_joins {
+                        long_term_kept += 1;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+            })
+            .collect::<Vec<_>>();
+        let owner_key_lookup_count = owner_refs.len();
         if owner_refs.is_empty() {
             failures.push("memory_facet_governed_owner_read_empty".to_string());
             failures.sort();
@@ -1397,36 +1418,59 @@ impl MemoryRuntime {
         let mut exact_doc_count = 0_usize;
         let mut expanded_doc_count = 0_usize;
 
+        let verified_lanes = lanes
+            .iter()
+            .filter_map(|lane| {
+                let verified_manifest = verify_memory_facet_manifest(
+                    &self.config.memory_space_id,
+                    &lane.scope_id,
+                    &lane.manifest,
+                )
+                .ok()?;
+                let verified_postings = lane
+                    .postings
+                    .iter()
+                    .filter_map(|posting| {
+                        validate_memory_facet_posting_with_verified_manifest(
+                            verified_manifest,
+                            posting,
+                        )
+                        .ok()
+                        .map(|verified| (posting, verified))
+                    })
+                    .collect::<Vec<_>>();
+                Some((lane, verified_manifest, verified_postings))
+            })
+            .collect::<Vec<_>>();
+
         for doc in decoded_docs {
-            let Some(lane) = lanes.iter().find(|lane| {
-                lane.owner_plane == doc.owner_ref.owner_plane
-                    && doc.subject_ids.iter().any(|id| id == &lane.scope_id)
-            }) else {
+            let Some((lane, verified_manifest, verified_postings)) =
+                verified_lanes.iter().find(|(lane, _, _)| {
+                    lane.owner_plane == doc.owner_ref.owner_plane
+                        && doc.subject_ids.iter().any(|id| id == &lane.scope_id)
+                })
+            else {
                 manifest_integrity_verified = false;
                 failures.push("memory_facet_owner_lane_missing".to_string());
                 continue;
             };
-            let matching_postings = lane
-                .postings
+            let matching_postings = verified_postings
                 .iter()
-                .filter(|posting| {
+                .filter(|(posting, _)| {
                     posting
                         .owner_versions
-                        .iter()
-                        .any(|membership| membership.owner_ref == doc.owner_ref)
+                        .binary_search_by(|membership| membership.owner_ref.cmp(&doc.owner_ref))
+                        .is_ok()
                 })
+                .map(|(_, verified)| *verified)
                 .collect::<Vec<_>>();
             if matching_postings.is_empty()
-                || matching_postings.iter().any(|posting| {
-                    validate_memory_facet_read_chain(
-                        &self.config.memory_space_id,
-                        &lane.scope_id,
-                        &lane.manifest,
-                        posting,
-                        &doc,
-                    )
-                    .is_err()
-                })
+                || validate_memory_facet_owner_for_verified_postings(
+                    *verified_manifest,
+                    &matching_postings,
+                    &doc,
+                )
+                .is_err()
             {
                 manifest_integrity_verified = false;
                 failures.push("memory_facet_read_chain_contract_mismatch".to_string());

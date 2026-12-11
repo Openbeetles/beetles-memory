@@ -131,11 +131,29 @@ impl RecallReadView {
         &self,
         max_retained_revisions_per_owner: usize,
     ) -> Result<BTreeMap<GovernedMemoryOwnerRef, Box<LongTermCurrentRecallAuthority>>> {
+        let mut verified_roots = BTreeMap::new();
         self.long_term_owner_closures
             .iter()
             .map(|(owner_ref, closure)| {
-                let authority = build_long_term_current_recall_authority(
-                    &closure.scope_manifest,
+                let root_key = (
+                    Arc::as_ptr(&closure.scope_manifest) as usize,
+                    closure.head.memory_space_id.as_str(),
+                    closure.head.factual_owner_id.as_str(),
+                );
+                let verified_scope = match verified_roots.get(&root_key).copied() {
+                    Some(verified) => verified,
+                    None => {
+                        let verified = validate_long_term_scope_manifest_root(
+                            &closure.scope_manifest,
+                            &closure.head.memory_space_id,
+                            &closure.head.factual_owner_id,
+                        )?;
+                        verified_roots.insert(root_key, verified);
+                        verified
+                    }
+                };
+                let authority = build_long_term_current_recall_authority_with_verified_scope(
+                    verified_scope,
                     &closure.head,
                     &closure.owner_materials,
                     &closure.dependency_heads,
@@ -214,33 +232,44 @@ impl RecallReadView {
             .and_then(Option::as_deref)
     }
 
+    fn current_long_term_entry_from_closure(
+        &self,
+        closure: &MaterializedLongTermOwnerClosure,
+    ) -> Result<Option<LongTermMemoryEntry>> {
+        if closure.head.terminal_transition_ref.is_some() {
+            return Ok(None);
+        }
+        let materials = closure
+            .owner_materials
+            .iter()
+            .chain(&closure.dependency_materials)
+            .cloned()
+            .collect::<Vec<_>>();
+        let transitions = closure
+            .control_revisions
+            .iter()
+            .map(|revision| revision.transition.clone())
+            .collect::<Vec<_>>();
+        let entry = select_long_term_version_current(
+            &closure.head,
+            &materials,
+            &transitions,
+            closure.owner_materials.len().max(1),
+        )?
+        .material
+        .to_current_projection()
+        .and_then(|entry| {
+            crate::runtime::governed_indexes::project_long_term_evidence(self, &entry, &[])
+        })?;
+        Ok(Some(entry))
+    }
+
     pub(super) fn current_long_term_entries(&self) -> Result<Vec<LongTermMemoryEntry>> {
         self.long_term_owner_closures
             .values()
-            .filter(|closure| closure.head.terminal_transition_ref.is_none())
-            .map(|closure| {
-                let materials = closure
-                    .owner_materials
-                    .iter()
-                    .chain(&closure.dependency_materials)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let transitions = closure
-                    .control_revisions
-                    .iter()
-                    .map(|revision| revision.transition.clone())
-                    .collect::<Vec<_>>();
-                select_long_term_version_current(
-                    &closure.head,
-                    &materials,
-                    &transitions,
-                    closure.owner_materials.len().max(1),
-                )?
-                .material
-                .to_current_projection()
-                .and_then(|entry| {
-                    crate::runtime::governed_indexes::project_long_term_evidence(self, &entry, &[])
-                })
+            .filter_map(|closure| {
+                self.current_long_term_entry_from_closure(closure)
+                    .transpose()
             })
             .collect()
     }
@@ -518,34 +547,27 @@ impl LongTermMemoryReadStore for RecallReadView {
         source_chat_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<LongTermMemoryEntry>> {
-        let mut entries = LongTermMemoryReadStore::list(self, usize::MAX)?;
-        let query = query.trim().to_lowercase();
-        if !query.is_empty() {
-            entries.retain(|entry| {
-                entry.topic.to_lowercase().contains(&query)
-                    || entry.content.to_lowercase().contains(&query)
-                    || entry
-                        .keywords
-                        .iter()
-                        .any(|keyword| keyword.to_lowercase().contains(&query))
-            });
-        }
-        entries.compact_sort_by(|left, right| {
-            let left_scope = usize::from(left.source_chat_id.as_deref() == source_chat_id);
-            let right_scope = usize::from(right.source_chat_id.as_deref() == source_chat_id);
-            right_scope
-                .cmp(&left_scope)
-                .then_with(|| right.updated_at.cmp(&left.updated_at))
-        });
-        entries.truncate(limit);
-        Ok(entries)
+        let entries = LongTermMemoryReadStore::list(self, usize::MAX)?;
+        Ok(bm_core::memory::filter_and_rank_long_term_entries(
+            entries,
+            query,
+            source_chat_id,
+            bm_core::util::current_unix_secs(),
+            Some(limit),
+        ))
     }
 
     fn get(&self, id: &str) -> Result<Option<LongTermMemoryEntry>> {
+        let owner_ref = GovernedMemoryOwnerRef::new(
+            bm_core::memory::GovernedMemoryOwnerPlane::LongTerm,
+            id.to_string(),
+        );
+        let Some(closure) = self.long_term_owner_closures.get(&owner_ref) else {
+            return Ok(None);
+        };
         Ok(self
-            .current_long_term_entries()?
-            .into_iter()
-            .find(|entry| entry.id == id))
+            .current_long_term_entry_from_closure(closure)?
+            .filter(|entry| entry.id == id))
     }
 
     fn query(&self, query: &LongTermMemoryQuery) -> Result<Vec<LongTermMemoryEntry>> {

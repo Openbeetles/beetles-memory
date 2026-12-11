@@ -2158,8 +2158,7 @@ use self::graph_read_chain::memory_graph_edge_membership_digest;
 use self::graph_read_chain::memory_graph_manifest_digest;
 #[allow(unused_imports)]
 use self::graph_read_chain::memory_graph_node_membership_digest;
-#[allow(unused_imports)]
-use self::graph_read_chain::memory_graph_recall_index_digest;
+pub use self::graph_read_chain::memory_graph_recall_index_digest;
 #[allow(unused_imports)]
 use self::graph_read_chain::memory_graph_revision_digest;
 #[allow(unused_imports)]

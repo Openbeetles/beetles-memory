@@ -2,6 +2,49 @@
 use super::*;
 use std::fmt::Write as _;
 
+pub(super) fn record_facet_posting_owner_score<K: Ord>(
+    scores: &mut BTreeMap<K, (u32, u32)>,
+    key: K,
+    posting_len: usize,
+) {
+    let weight = (10_000_usize / posting_len.max(1)).max(1) as u32;
+    let entry = scores.entry(key).or_insert((0, 0));
+    entry.0 = entry.0.saturating_add(1);
+    entry.1 = entry.1.saturating_add(weight);
+}
+
+pub(super) fn facet_long_term_join_cap(max_validity_joins: usize) -> usize {
+    if max_validity_joins <= 3 {
+        return max_validity_joins;
+    }
+    let graph_reserved = (max_validity_joins / 8).max(2);
+    let projection_reserved = (max_validity_joins / 8).max(1);
+    let total_reserved = graph_reserved
+        .saturating_add(projection_reserved)
+        .min(max_validity_joins - 1);
+    max_validity_joins.saturating_sub(total_reserved)
+}
+
+pub(super) fn projection_subject_long_term_join_cap(max_validity_joins: usize) -> usize {
+    if max_validity_joins <= 2 {
+        return max_validity_joins;
+    }
+    let graph_reserved = (max_validity_joins / 8).max(2).min(max_validity_joins - 1);
+    max_validity_joins.saturating_sub(graph_reserved)
+}
+
+pub(super) fn rank_facet_owner_keys<K: Ord>(scores: BTreeMap<K, (u32, u32)>) -> Vec<K> {
+    let mut ranked = scores.into_iter().collect::<Vec<_>>();
+    ranked.sort_by(|(left_key, left_score), (right_key, right_score)| {
+        right_score
+            .0
+            .cmp(&left_score.0)
+            .then_with(|| right_score.1.cmp(&left_score.1))
+            .then_with(|| left_key.cmp(right_key))
+    });
+    ranked.into_iter().map(|(key, _)| key).collect()
+}
+
 pub(super) fn project_persistent_graph_to_owner_candidates(
     closure: &LoadedMemoryGraphClosure,
 ) -> Option<TemporalMemoryGraphBuildReport> {

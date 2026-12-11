@@ -99,6 +99,7 @@ impl MemoryRuntime {
                     owner_states: long_term_owner_states,
                     temporal_operation: request.temporal_operation,
                     operation_time: authority.operation_time,
+                    visible_cache: std::sync::OnceLock::new(),
                 };
 
                 let (recent, transcript_blocked_reason) = match session_store
@@ -1095,6 +1096,9 @@ impl MemoryRuntime {
                     mounted_subject_id,
                     candidate_id,
                 );
+                if read_view.is_graph_index_budget_deferred(&key) {
+                    return None;
+                }
                 manifest_index_refs.get(key.as_str()).copied().cloned()
             })
             .collect::<Vec<_>>();

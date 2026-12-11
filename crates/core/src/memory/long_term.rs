@@ -1993,6 +1993,8 @@ pub(crate) use self::recall_rendering::entry_observed_at;
 #[allow(unused_imports)]
 use self::recall_rendering::evidence_state_for_entry;
 #[allow(unused_imports)]
+pub use self::recall_rendering::filter_and_rank_long_term_entries;
+#[allow(unused_imports)]
 use self::recall_rendering::find_nearby_long_term_memory_slot_candidates;
 #[allow(unused_imports)]
 pub(crate) use self::recall_rendering::govern_long_term_memory_entries;
@@ -2072,6 +2074,8 @@ pub(crate) use self::recall_rendering::render_long_term_memory_block_with_now;
 use self::recall_rendering::render_long_term_memory_line;
 #[allow(unused_imports)]
 use self::recall_rendering::reorder_recall_candidates_for_query;
+#[allow(unused_imports)]
+pub use self::recall_rendering::score_long_term_memory_query_match;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use self::recall_rendering::score_long_term_memory_recall;

@@ -391,43 +391,43 @@ fn governed_state_full_resource_budget_matrix_is_exact_for_all_profiles() {
         ),
         (
             ProfileId::LinuxDeviceStandaloneMemory,
-            (46, 16, 8, 256, 8, 23, 46, 16, 4, 8, 8),
+            (187, 16, 8, 256, 8, 23, 46, 16, 4, 8, 8),
         ),
         (
             ProfileId::LinuxDeviceEmbeddedSdk,
-            (16, 16, 8, 128, 8, 8, 16, 16, 4, 8, 8),
+            (64, 16, 8, 128, 8, 8, 16, 16, 4, 8, 8),
         ),
         (
             ProfileId::DesktopMacosStandaloneMemory,
-            (78, 16, 16, 512, 16, 39, 78, 32, 8, 16, 8),
+            (312, 16, 16, 512, 16, 39, 78, 32, 8, 16, 8),
         ),
         (
             ProfileId::DesktopMacosEmbeddedSdk,
-            (16, 16, 8, 128, 8, 8, 16, 8, 2, 4, 8),
+            (64, 16, 8, 128, 8, 8, 16, 8, 2, 4, 8),
         ),
         (
             ProfileId::DesktopMacosDevFull,
-            (312, 16, 32, 2048, 32, 156, 312, 64, 16, 32, 8),
+            (1250, 16, 32, 2048, 32, 156, 312, 64, 16, 32, 8),
         ),
         (
             ProfileId::DesktopLinuxEmbeddedSdk,
-            (16, 16, 8, 128, 8, 8, 16, 8, 2, 4, 8),
+            (64, 16, 8, 128, 8, 8, 16, 8, 2, 4, 8),
         ),
         (
             ProfileId::DesktopWindowsEmbeddedSdk,
-            (16, 16, 8, 128, 8, 8, 16, 8, 2, 4, 8),
+            (64, 16, 8, 128, 8, 8, 16, 8, 2, 4, 8),
         ),
         (
             ProfileId::DesktopWindowsDevFull,
-            (312, 16, 32, 2048, 32, 156, 312, 64, 16, 32, 8),
+            (1250, 16, 32, 2048, 32, 156, 312, 64, 16, 32, 8),
         ),
         (
             ProfileId::ServerLinuxMemoryGateway,
-            (156, 16, 32, 1024, 32, 78, 156, 32, 8, 16, 8),
+            (625, 16, 32, 1024, 32, 78, 156, 32, 8, 16, 8),
         ),
         (
             ProfileId::ServerLinuxDevFull,
-            (312, 16, 32, 2048, 32, 156, 312, 64, 16, 32, 8),
+            (1250, 16, 32, 2048, 32, 156, 312, 64, 16, 32, 8),
         ),
     ] {
         let budget =

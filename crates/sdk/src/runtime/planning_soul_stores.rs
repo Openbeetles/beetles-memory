@@ -748,6 +748,29 @@ pub(super) struct MaterializedGovernedLongTermMemoryReadView<'a> {
     pub(super) owner_states: &'a BTreeMap<GovernedMemoryOwnerRef, MaterializedLongTermRecallState>,
     pub(super) temporal_operation: crate::MemoryRecallTemporalOperation,
     pub(super) operation_time: u64,
+    pub(super) visible_cache:
+        std::sync::OnceLock<(Vec<LongTermMemoryEntry>, BTreeMap<String, usize>)>,
+}
+
+impl MaterializedGovernedLongTermMemoryReadView<'_> {
+    fn visible_entries_cache(
+        &self,
+    ) -> Result<&(Vec<LongTermMemoryEntry>, BTreeMap<String, usize>)> {
+        if let Some(cached) = self.visible_cache.get() {
+            return Ok(cached);
+        }
+        let entries = self.runtime.materialized_visible_long_term_entries(
+            self.inner,
+            self.owner_states,
+            self.temporal_operation,
+        )?;
+        let mut by_id = BTreeMap::new();
+        for (idx, entry) in entries.iter().enumerate() {
+            by_id.entry(entry.id.clone()).or_insert(idx);
+        }
+        let _ = self.visible_cache.set((entries, by_id));
+        Ok(self.visible_cache.get().expect("visible cache initialized"))
+    }
 }
 
 impl LongTermMemoryReadStore for MaterializedGovernedLongTermMemoryReadView<'_> {
@@ -757,83 +780,40 @@ impl LongTermMemoryReadStore for MaterializedGovernedLongTermMemoryReadView<'_> 
         source_chat_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<LongTermMemoryEntry>> {
-        let mut visible = self.runtime.materialized_visible_long_term_entries(
-            self.inner,
-            self.owner_states,
-            self.temporal_operation,
-        )?;
-        let query = query.trim().to_lowercase();
-        if !query.is_empty() {
-            visible.retain(|entry| {
-                entry.topic.to_lowercase().contains(&query)
-                    || entry.content.to_lowercase().contains(&query)
-                    || entry
-                        .keywords
-                        .iter()
-                        .any(|keyword| keyword.to_lowercase().contains(&query))
-            });
-        }
-        visible.sort_by(|left, right| {
-            let left_scope = usize::from(left.source_chat_id.as_deref() == source_chat_id);
-            let right_scope = usize::from(right.source_chat_id.as_deref() == source_chat_id);
-            right_scope
-                .cmp(&left_scope)
-                .then_with(|| right.updated_at.cmp(&left.updated_at))
-        });
-        visible.truncate(limit.min(MAX_LONG_TERM_MEMORY_ITEMS));
-        Ok(visible)
+        let visible = self.visible_entries_cache()?.0.clone();
+        Ok(bm_core::memory::filter_and_rank_long_term_entries(
+            visible,
+            query,
+            source_chat_id,
+            self.operation_time,
+            Some(limit.min(MAX_LONG_TERM_MEMORY_ITEMS)),
+        ))
     }
 
     fn get(&self, id: &str) -> Result<Option<LongTermMemoryEntry>> {
-        Ok(self
-            .runtime
-            .materialized_visible_long_term_entries(
-                self.inner,
-                self.owner_states,
-                self.temporal_operation,
-            )?
-            .into_iter()
-            .find(|entry| entry.id == id))
+        let (entries, by_id) = self.visible_entries_cache()?;
+        Ok(by_id.get(id).map(|&idx| entries[idx].clone()))
     }
 
     fn query(&self, query: &LongTermMemoryQuery) -> Result<Vec<LongTermMemoryEntry>> {
-        let visible = self.runtime.materialized_visible_long_term_entries(
-            self.inner,
-            self.owner_states,
-            self.temporal_operation,
-        )?;
+        let visible = self.visible_entries_cache()?.0.clone();
         Ok(query.filter_sort_entries(visible, self.operation_time))
     }
 
     fn query_all(&self, query: &LongTermMemoryQuery) -> Result<Vec<LongTermMemoryEntry>> {
-        let visible = self.runtime.materialized_visible_long_term_entries(
-            self.inner,
-            self.owner_states,
-            self.temporal_operation,
-        )?;
+        let visible = self.visible_entries_cache()?.0.clone();
         Ok(query.filter_sort_all_entries(visible, self.operation_time))
     }
 
     fn list(&self, limit: usize) -> Result<Vec<LongTermMemoryEntry>> {
-        let mut visible = self.runtime.materialized_visible_long_term_entries(
-            self.inner,
-            self.owner_states,
-            self.temporal_operation,
-        )?;
+        let mut visible = self.visible_entries_cache()?.0.clone();
         visible.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
         visible.truncate(limit.min(MAX_LONG_TERM_MEMORY_ITEMS));
         Ok(visible)
     }
 
     fn count(&self) -> Result<usize> {
-        Ok(self
-            .runtime
-            .materialized_visible_long_term_entries(
-                self.inner,
-                self.owner_states,
-                self.temporal_operation,
-            )?
-            .len())
+        Ok(self.visible_entries_cache()?.0.len())
     }
 }
 

@@ -1182,6 +1182,22 @@ pub fn memory_facet_posting_key(
     Ok(format!("facet-posting:{}", stable_hash(&key)))
 }
 
+/// Unforgeable proof that a `MemoryFacetIndexManifest` passed scope and document validation.
+#[derive(Clone, Copy, Debug)]
+pub struct VerifiedMemoryFacetManifest<'a> {
+    manifest: &'a MemoryFacetIndexManifest,
+    memory_space_id: &'a str,
+    subject_id: &'a str,
+}
+
+/// Unforgeable proof that a `MemoryFacetPostingDoc` was verified against a verified manifest.
+#[derive(Clone, Copy, Debug)]
+pub struct VerifiedMemoryFacetPosting<'a> {
+    posting: &'a MemoryFacetPostingDoc,
+    memory_space_id: &'a str,
+    subject_id: &'a str,
+}
+
 pub fn validate_memory_facet_read_chain(
     memory_space_id: &str,
     subject_id: &str,
@@ -1189,19 +1205,51 @@ pub fn validate_memory_facet_read_chain(
     posting: &MemoryFacetPostingDoc,
     owner: &MemoryFacetIndexDoc,
 ) -> Result<(), MemoryFacetValidationError> {
-    let (memory_space_id, subject_id) = validate_memory_facet_scope(memory_space_id, subject_id)?;
-    validate_memory_facet_posting(memory_space_id, subject_id, manifest, posting)?;
+    let verified_manifest = verify_memory_facet_manifest(memory_space_id, subject_id, manifest)?;
+    let verified_posting =
+        validate_memory_facet_posting_with_verified_manifest(verified_manifest, posting)?;
+    validate_memory_facet_owner_for_verified_postings(verified_manifest, &[verified_posting], owner)
+}
+
+pub fn validate_memory_facet_owner_for_verified_postings(
+    verified_manifest: VerifiedMemoryFacetManifest<'_>,
+    postings: &[VerifiedMemoryFacetPosting<'_>],
+    owner: &MemoryFacetIndexDoc,
+) -> Result<(), MemoryFacetValidationError> {
+    let manifest = verified_manifest.manifest;
+    let memory_space_id = verified_manifest.memory_space_id;
+    let subject_id = verified_manifest.subject_id;
+    if postings.is_empty() {
+        return Err(MemoryFacetValidationError::PostingOwnerMembershipMissing);
+    }
+    for verified_posting in postings {
+        if verified_posting.memory_space_id != memory_space_id
+            || verified_posting.subject_id != subject_id
+            || verified_posting.posting.memory_space_id != memory_space_id
+            || verified_posting.posting.subject_id != subject_id
+        {
+            return Err(MemoryFacetValidationError::PostingScopeMismatch);
+        }
+    }
 
     let manifest_owner = manifest
         .owner_versions
-        .iter()
-        .find(|membership| membership.owner_ref == owner.owner_ref)
+        .binary_search_by(|membership| membership.owner_ref.cmp(&owner.owner_ref))
+        .ok()
+        .map(|index| &manifest.owner_versions[index])
         .ok_or(MemoryFacetValidationError::ManifestOwnerMembershipMissing)?;
-    let posting_owner = posting
-        .owner_versions
-        .iter()
-        .find(|membership| membership.owner_ref == owner.owner_ref)
-        .ok_or(MemoryFacetValidationError::PostingOwnerMembershipMissing)?;
+
+    let mut posting_owners = Vec::with_capacity(postings.len());
+    for verified_posting in postings {
+        let posting = verified_posting.posting;
+        let posting_owner = posting
+            .owner_versions
+            .binary_search_by(|membership| membership.owner_ref.cmp(&owner.owner_ref))
+            .ok()
+            .map(|index| &posting.owner_versions[index])
+            .ok_or(MemoryFacetValidationError::PostingOwnerMembershipMissing)?;
+        posting_owners.push((posting.posting_key.as_str(), posting_owner));
+    }
 
     if owner.schema_version != MEMORY_FACET_SCHEMA_VERSION {
         return Err(MemoryFacetValidationError::OwnerSchemaVersionMismatch);
@@ -1215,24 +1263,45 @@ pub fn validate_memory_facet_read_chain(
         return Err(MemoryFacetValidationError::OwnerScopeMismatch);
     }
     if owner.owner_revision != manifest_owner.owner_revision
-        || owner.owner_revision != posting_owner.owner_revision
         || owner.facet_index_revision != manifest_owner.facet_index_revision
-        || owner.facet_index_revision != posting_owner.facet_index_revision
     {
         return Err(MemoryFacetValidationError::OwnerVersionMismatch);
+    }
+    for (_, posting_owner) in &posting_owners {
+        if owner.owner_revision != posting_owner.owner_revision
+            || owner.facet_index_revision != posting_owner.facet_index_revision
+        {
+            return Err(MemoryFacetValidationError::OwnerVersionMismatch);
+        }
     }
     if owner.status != MemoryFacetStatus::Active {
         return Err(MemoryFacetValidationError::OwnerStatusMismatch);
     }
-    if !owner
-        .posting_keys_for_subject(subject_id)?
-        .iter()
-        .any(|key| key == &posting.posting_key)
-    {
-        return Err(MemoryFacetValidationError::OwnerPostingMembershipMismatch);
+    let owner_posting_keys = owner.posting_keys_for_subject(subject_id)?;
+    for (posting_key, _) in posting_owners {
+        if owner_posting_keys
+            .binary_search_by(|key| key.as_str().cmp(posting_key))
+            .is_err()
+        {
+            return Err(MemoryFacetValidationError::OwnerPostingMembershipMismatch);
+        }
     }
 
     Ok(())
+}
+
+pub fn verify_memory_facet_manifest<'a>(
+    memory_space_id: &'a str,
+    subject_id: &'a str,
+    manifest: &'a MemoryFacetIndexManifest,
+) -> Result<VerifiedMemoryFacetManifest<'a>, MemoryFacetValidationError> {
+    let (memory_space_id, subject_id) = validate_memory_facet_scope(memory_space_id, subject_id)?;
+    validate_memory_facet_manifest_doc(manifest, memory_space_id, subject_id)?;
+    Ok(VerifiedMemoryFacetManifest {
+        manifest,
+        memory_space_id,
+        subject_id,
+    })
 }
 
 pub fn validate_memory_facet_manifest(
@@ -1240,24 +1309,28 @@ pub fn validate_memory_facet_manifest(
     subject_id: &str,
     manifest: &MemoryFacetIndexManifest,
 ) -> Result<(), MemoryFacetValidationError> {
-    let (memory_space_id, subject_id) = validate_memory_facet_scope(memory_space_id, subject_id)?;
-    validate_memory_facet_manifest_doc(manifest, memory_space_id, subject_id)
+    verify_memory_facet_manifest(memory_space_id, subject_id, manifest).map(|_| ())
 }
 
-pub fn validate_memory_facet_posting(
-    memory_space_id: &str,
-    subject_id: &str,
-    manifest: &MemoryFacetIndexManifest,
-    posting: &MemoryFacetPostingDoc,
-) -> Result<(), MemoryFacetValidationError> {
-    let (memory_space_id, subject_id) = validate_memory_facet_scope(memory_space_id, subject_id)?;
-    validate_memory_facet_manifest_doc(manifest, memory_space_id, subject_id)?;
+pub fn validate_memory_facet_posting_with_verified_manifest<'a>(
+    verified_manifest: VerifiedMemoryFacetManifest<'a>,
+    posting: &'a MemoryFacetPostingDoc,
+) -> Result<VerifiedMemoryFacetPosting<'a>, MemoryFacetValidationError> {
+    let manifest = verified_manifest.manifest;
+    let memory_space_id = verified_manifest.memory_space_id;
+    let subject_id = verified_manifest.subject_id;
     validate_memory_facet_posting_doc(posting, memory_space_id, subject_id)?;
 
     let manifest_posting = manifest
         .posting_revisions
-        .iter()
-        .find(|membership| membership.posting_key == posting.posting_key)
+        .binary_search_by(|membership| {
+            membership
+                .posting_key
+                .as_str()
+                .cmp(posting.posting_key.as_str())
+        })
+        .ok()
+        .map(|index| &manifest.posting_revisions[index])
         .ok_or(MemoryFacetValidationError::ManifestPostingMembershipMissing)?;
     if manifest_posting.revision != posting.revision {
         return Err(MemoryFacetValidationError::PostingRevisionMismatch);
@@ -1266,8 +1339,9 @@ pub fn validate_memory_facet_posting(
     for posting_owner in &posting.owner_versions {
         let manifest_owner = manifest
             .owner_versions
-            .iter()
-            .find(|membership| membership.owner_ref == posting_owner.owner_ref)
+            .binary_search_by(|membership| membership.owner_ref.cmp(&posting_owner.owner_ref))
+            .ok()
+            .map(|index| &manifest.owner_versions[index])
             .ok_or(MemoryFacetValidationError::ManifestOwnerMembershipMissing)?;
         if manifest_owner.owner_revision != posting_owner.owner_revision
             || manifest_owner.facet_index_revision != posting_owner.facet_index_revision
@@ -1276,7 +1350,21 @@ pub fn validate_memory_facet_posting(
         }
     }
 
-    Ok(())
+    Ok(VerifiedMemoryFacetPosting {
+        posting,
+        memory_space_id,
+        subject_id,
+    })
+}
+
+pub fn validate_memory_facet_posting(
+    memory_space_id: &str,
+    subject_id: &str,
+    manifest: &MemoryFacetIndexManifest,
+    posting: &MemoryFacetPostingDoc,
+) -> Result<(), MemoryFacetValidationError> {
+    let verified_manifest = verify_memory_facet_manifest(memory_space_id, subject_id, manifest)?;
+    validate_memory_facet_posting_with_verified_manifest(verified_manifest, posting).map(|_| ())
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]

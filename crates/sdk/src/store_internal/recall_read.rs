@@ -32,11 +32,13 @@ use bm_core::agent::{ActiveWorkRecord, ActiveWorkStore};
 use bm_core::budget::RuntimeBudgetReport;
 
 use bm_core::memory::{
-    build_long_term_current_recall_authority, build_long_term_historical_recall_authority,
-    long_term_version_head_key, long_term_version_material_key,
-    long_term_version_scope_manifest_key, scoped_governed_evidence_document_key,
-    scoped_long_term_control_storage_key, select_long_term_version_as_of,
-    select_long_term_version_current, validate_governed_evidence_document, ContinuityCapsule,
+    build_long_term_current_recall_authority,
+    build_long_term_current_recall_authority_with_verified_scope,
+    build_long_term_historical_recall_authority, long_term_version_head_key,
+    long_term_version_material_key, long_term_version_scope_manifest_key,
+    scoped_governed_evidence_document_key, scoped_long_term_control_storage_key,
+    select_long_term_version_as_of, select_long_term_version_current,
+    validate_governed_evidence_document, validate_long_term_scope_manifest_root, ContinuityCapsule,
     ContinuityCapsuleDraft, ContinuityCapsuleScopeKind, ContinuityCapsuleStore,
     ContinuityCapsuleWriteOutcome, ConversationCatalogCandidatePage, ConversationKey,
     ConversationTranscriptStore, DerivedMemoryRef, GovernedEvidenceDocument,
@@ -164,6 +166,8 @@ pub(crate) struct RecallImmutableReadContext<'a> {
     blob_cache: BTreeMap<(String, String), Option<Vec<u8>>>,
     json_observations: BTreeMap<(String, String), Option<serde_json::Value>>,
     blob_observations: BTreeMap<(String, String), Option<Vec<u8>>>,
+    long_term_scope_roots:
+        BTreeMap<(String, String), Option<Arc<LongTermMemoryVersionScopeManifest>>>,
     long_term_owner_closures: BTreeMap<GovernedMemoryOwnerRef, MaterializedLongTermOwnerClosure>,
     runtime_skill_scope_closures:
         BTreeMap<(String, RuntimeSkillOwningScope), MaterializedRuntimeSkillScopeClosure>,
@@ -173,6 +177,8 @@ pub(crate) struct RecallImmutableReadContext<'a> {
     >,
     runtime_skill_premise_evidence: BTreeMap<GovernedOwnerRevisionRef, bool>,
     runtime_skill_task_evidence: BTreeMap<(PremiseTypedSource, String), (String, String, String)>,
+    facet_ranked_long_term_owners: Vec<GovernedMemoryOwnerRef>,
+    budget_deferred_graph_index_keys: BTreeSet<String>,
 }
 
 struct RecallSubjectSoulSession<'context, 'session> {
@@ -252,11 +258,14 @@ impl<'a> RecallImmutableReadContext<'a> {
             blob_cache: BTreeMap::new(),
             json_observations: BTreeMap::new(),
             blob_observations: BTreeMap::new(),
+            long_term_scope_roots: BTreeMap::new(),
             long_term_owner_closures: BTreeMap::new(),
             runtime_skill_scope_closures: BTreeMap::new(),
             agent_tool_experience_scope_closures: BTreeMap::new(),
             runtime_skill_premise_evidence: BTreeMap::new(),
             runtime_skill_task_evidence: BTreeMap::new(),
+            facet_ranked_long_term_owners: Vec::new(),
+            budget_deferred_graph_index_keys: BTreeSet::new(),
         }
     }
 
@@ -348,7 +357,10 @@ impl<'a> RecallImmutableReadContext<'a> {
         self.blob_cache.clear();
         self.json_observations.clear();
         self.blob_observations.clear();
+        self.long_term_scope_roots.clear();
         self.long_term_owner_closures.clear();
+        self.facet_ranked_long_term_owners.clear();
+        self.budget_deferred_graph_index_keys.clear();
         Ok(())
     }
 
@@ -478,6 +490,49 @@ impl<'a> RecallImmutableReadContext<'a> {
             relationship_id,
             &certificate,
         )
+    }
+
+    pub(crate) fn materialized_long_term_owner_count(&self) -> usize {
+        self.long_term_owner_closures.len()
+    }
+
+    pub(crate) fn has_materialized_long_term_owner(
+        &self,
+        owner_ref: &GovernedMemoryOwnerRef,
+    ) -> bool {
+        self.long_term_owner_closures.contains_key(owner_ref)
+    }
+
+    pub(crate) fn is_materialized_long_term_dependency_head(
+        &self,
+        owner_ref: &GovernedMemoryOwnerRef,
+    ) -> bool {
+        self.long_term_owner_closures.values().any(|closure| {
+            closure
+                .dependency_heads
+                .iter()
+                .any(|head| &head.owner_ref == owner_ref)
+        })
+    }
+
+    pub(crate) fn materialized_long_term_owner_refs(&self) -> Vec<GovernedMemoryOwnerRef> {
+        self.long_term_owner_closures.keys().cloned().collect()
+    }
+
+    pub(crate) fn extend_facet_ranked_long_term_owners(
+        &mut self,
+        owners: &[GovernedMemoryOwnerRef],
+    ) {
+        self.facet_ranked_long_term_owners
+            .extend(owners.iter().cloned());
+    }
+
+    pub(crate) fn facet_ranked_long_term_owners(&self) -> &[GovernedMemoryOwnerRef] {
+        &self.facet_ranked_long_term_owners
+    }
+
+    pub(crate) fn defer_graph_index_key(&mut self, index_key: String) {
+        self.budget_deferred_graph_index_keys.insert(index_key);
     }
 
     pub(super) fn ensure_long_term_owner_join_budget(
@@ -725,7 +780,6 @@ impl<'a> RecallImmutableReadContext<'a> {
             return Ok(Some(closure.clone()));
         }
         let root_key = long_term_version_scope_manifest_key(memory_space_id, factual_owner_id)?;
-        let catalog_root_pinned = self.catalog_scope_root.is_some();
         let root = if let Some((pinned_space, pinned_owner, pinned_root)) =
             self.catalog_scope_root.as_ref()
         {
@@ -736,24 +790,36 @@ impl<'a> RecallImmutableReadContext<'a> {
                 ));
             }
             pinned_root.clone()
+        } else if let Some(cached_root) = self
+            .long_term_scope_roots
+            .get(&(memory_space_id.to_string(), factual_owner_id.to_string()))
+        {
+            cached_root.clone()
         } else {
-            self.read_json::<LongTermMemoryVersionScopeManifest>(
-                crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
-                &root_key,
-            )?
-            .map(Arc::new)
+            let loaded = self
+                .read_json::<LongTermMemoryVersionScopeManifest>(
+                    crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+                    &root_key,
+                )?
+                .map(|root| -> Result<Arc<LongTermMemoryVersionScopeManifest>> {
+                    validate_long_term_scope_root_shape(
+                        &root,
+                        &root_key,
+                        memory_space_id,
+                        factual_owner_id,
+                    )?;
+                    Ok(Arc::new(root))
+                })
+                .transpose()?;
+            self.long_term_scope_roots.insert(
+                (memory_space_id.to_string(), factual_owner_id.to_string()),
+                loaded.clone(),
+            );
+            loaded
         };
         let Some(root) = root else {
             return Ok(None);
         };
-        if !catalog_root_pinned {
-            validate_long_term_scope_root_shape(
-                &root,
-                &root_key,
-                memory_space_id,
-                factual_owner_id,
-            )?;
-        }
         let Some(head_binding) = root
             .head_bindings
             .binary_search_by(|binding| binding.owner_ref.cmp(owner_ref))
@@ -1718,6 +1784,9 @@ impl RecallImmutableReadContext<'_> {
                 &mut self.runtime_skill_premise_evidence,
             ),
             runtime_skill_task_evidence: std::mem::take(&mut self.runtime_skill_task_evidence),
+            budget_deferred_graph_index_keys: std::mem::take(
+                &mut self.budget_deferred_graph_index_keys,
+            ),
         }
     }
 
@@ -1788,6 +1857,13 @@ pub(crate) struct RecallReadView {
     >,
     runtime_skill_premise_evidence: BTreeMap<GovernedOwnerRevisionRef, bool>,
     runtime_skill_task_evidence: BTreeMap<(PremiseTypedSource, String), (String, String, String)>,
+    budget_deferred_graph_index_keys: BTreeSet<String>,
+}
+
+impl RecallReadView {
+    pub(crate) fn is_graph_index_budget_deferred(&self, index_key: &str) -> bool {
+        self.budget_deferred_graph_index_keys.contains(index_key)
+    }
 }
 
 #[derive(Clone)]

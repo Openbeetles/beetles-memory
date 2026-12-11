@@ -194,7 +194,7 @@ pub(super) fn memory_graph_backlink_membership_digest(
     memory_graph_serialized_digest(&value)
 }
 
-pub(super) fn memory_graph_recall_index_digest(index: &MemoryGraphRecallIndexDoc) -> String {
+pub fn memory_graph_recall_index_digest(index: &MemoryGraphRecallIndexDoc) -> String {
     let mut value = index.clone();
     value.dependency_digest.clear();
     memory_graph_serialized_digest(&value)

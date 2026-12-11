@@ -517,7 +517,11 @@ pub(super) const fn profile_budget(spec: ProfileBudgetSpec) -> ProfileBudgetCeil
             max_loss_ledger_entries: max_usize(spec.source_chars / 256, 4),
         },
         governed_state_budget: GovernedStateRuntimeBudget {
-            max_validity_joins: max_usize(spec.records / 256, 2),
+            max_validity_joins: if spec.memory_floor_bytes <= 4 * MB {
+                max_usize(spec.records / 256, 2)
+            } else {
+                max_usize(spec.records / 64, 8)
+            },
             max_lineage_depth: if spec.records >= 4096 { 16 } else { 4 },
             max_retained_long_term_revisions_per_owner: spec.retained_long_term_revisions_per_owner,
             max_retained_runtime_skill_owners_per_scope: spec

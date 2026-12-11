@@ -5,15 +5,17 @@ use bm_core::memory::{
     governed_long_term_owner_evidence_bindings, governed_memory_recall_candidate_id,
     memory_facet_manifest_key, memory_facet_posting_key, perception_episode_safe_evidence_ref,
     scoped_memory_facet_owner_storage_key, score_recall_delivery_texts,
-    validate_memory_facet_manifest, validate_memory_facet_posting,
-    validate_memory_facet_read_chain, CanonicalEntityKey, CanonicalEntityKind, CanonicalEntityRef,
-    CanonicalEvidenceRef, CanonicalRecallEvidenceFamilyGroup, FacetReportAudience,
-    GovernedEvidenceBinding, GovernedEvidenceDocument, GovernedEvidenceDocumentChunk,
-    GovernedEvidenceDocumentSourceKind, GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef,
-    HumanFacetSuggestion, LongTermMemoryConfidence, LongTermMemoryEntry, LongTermMemoryFreshness,
-    LongTermMemoryKind, LongTermMemorySourceScope, LongTermMemorySourceType,
-    MemoryEvidenceAuthority, MemoryFacetIndexDoc, MemoryFacetIndexManifest, MemoryFacetNamespace,
-    MemoryFacetOwnerVersion, MemoryFacetPostingDoc, MemoryFacetPostingRevision, MemoryFacetStatus,
+    validate_memory_facet_manifest, validate_memory_facet_owner_for_verified_postings,
+    validate_memory_facet_posting, validate_memory_facet_posting_with_verified_manifest,
+    validate_memory_facet_read_chain, verify_memory_facet_manifest, CanonicalEntityKey,
+    CanonicalEntityKind, CanonicalEntityRef, CanonicalEvidenceRef,
+    CanonicalRecallEvidenceFamilyGroup, FacetReportAudience, GovernedEvidenceBinding,
+    GovernedEvidenceDocument, GovernedEvidenceDocumentChunk, GovernedEvidenceDocumentSourceKind,
+    GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef, HumanFacetSuggestion,
+    LongTermMemoryConfidence, LongTermMemoryEntry, LongTermMemoryFreshness, LongTermMemoryKind,
+    LongTermMemorySourceScope, LongTermMemorySourceType, MemoryEvidenceAuthority,
+    MemoryFacetIndexDoc, MemoryFacetIndexManifest, MemoryFacetNamespace, MemoryFacetOwnerVersion,
+    MemoryFacetPostingDoc, MemoryFacetPostingRevision, MemoryFacetStatus,
     MemoryFacetValidationError, MemoryPrivacyClass, QueryFacetInput, QueryFacetParser,
     RecallDeliveryCandidate, RecallDeliveryOrderingPolicy, RecallDeliverySelectionDropReason,
     RecallDeliveryText, StructuredFacetParser, TemporalAnchor, TemporalAnchorKind,
@@ -1176,6 +1178,35 @@ fn facet_read_chain_rejects_missing_membership_and_scope_mismatch() {
     posting.subject_id = "subject:other".to_string();
     assert_eq!(
         validate_memory_facet_read_chain("space:main", "subject:user", &manifest, &posting, &owner,),
+        Err(MemoryFacetValidationError::PostingScopeMismatch)
+    );
+
+    let verified_manifest =
+        verify_memory_facet_manifest("space:main", "subject:user", &manifest).expect("manifest");
+    assert_eq!(
+        validate_memory_facet_owner_for_verified_postings(verified_manifest, &[], &owner),
+        Err(MemoryFacetValidationError::PostingOwnerMembershipMissing)
+    );
+    let (other_manifest, other_posting, _) = fixture_facet_read_chain();
+    let other_verified_manifest =
+        verify_memory_facet_manifest("space:main", "subject:user", &other_manifest)
+            .expect("other manifest");
+    let verified_posting = validate_memory_facet_posting_with_verified_manifest(
+        other_verified_manifest,
+        &other_posting,
+    )
+    .expect("verified posting");
+    let mut alt_manifest = manifest.clone();
+    alt_manifest.subject_id = "subject:other".to_string();
+    let alt_verified_manifest =
+        verify_memory_facet_manifest("space:main", "subject:other", &alt_manifest)
+            .expect("alt manifest");
+    assert_eq!(
+        validate_memory_facet_owner_for_verified_postings(
+            alt_verified_manifest,
+            &[verified_posting],
+            &owner,
+        ),
         Err(MemoryFacetValidationError::PostingScopeMismatch)
     );
 }
