@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(feature = "nonproduction-replay-harness")]
-use crate::runtime::runtime_builder_ops::recall_immutable_session_observer_tests::ObservedStoreEngine;
+use crate::runtime::recall_immutable_session_tests::recall_immutable_session_observer_tests::ObservedStoreEngine;
 
 #[cfg(feature = "nonproduction-replay-harness")]
 #[test]

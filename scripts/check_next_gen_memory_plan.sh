@@ -170,23 +170,23 @@ rg -Fq "FacetIndexRebuildReport" dev-docs/specs/memory/governed-memory-facet-ind
 rg -Fq "HumanFacetSuggestion" dev-docs/specs/memory/governed-memory-facet-index-plan.md
 rg -Fq "MemoryFacetIndexDoc" crates/core/src/memory/memory_facet.rs crates/core/tests/memory_facet_contract.rs
 rg -Fq "StructuredFacetParser" crates/core/src/memory/memory_facet.rs crates/core/tests/memory_facet_contract.rs
-rg -Fq "MemoryFacetRecallIndexReport" crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
-rg -Fq "MemoryLongTermAffectedFacetDoc" crates/core/src/memory/long_term_control.rs crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
-rg -Fq "affected_facet_docs" crates/core/src/memory/long_term_control.rs crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/sdk/tests/long_term_memory_control_contract.rs
+rg -Fq "MemoryFacetRecallIndexReport" crates/sdk/src/ops crates/sdk/src/runtime.rs
+rg -Fq "MemoryLongTermAffectedFacetDoc" crates/core/src/memory/long_term_control.rs crates/sdk/src/ops crates/sdk/src/runtime.rs
+rg -Fq "affected_facet_docs" crates/core/src/memory/long_term_control.rs crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/tests/long_term_memory_control_contract.rs
 rg -Fq "facet_inspector" crates/entry/src/console.rs crates/entry/src/runtime.rs crates/entry/tests/workbench_contract.rs
 rg -Fq "obsidian-style-facet-audit-markdown" crates/entry/src/runtime.rs crates/entry/tests/workbench_contract.rs crates/http/tests/http_console_contract.rs
 rg -Fq "direct_mutation_allowed" crates/entry/src/console.rs crates/entry/src/runtime.rs crates/entry/tests/workbench_contract.rs
 rg -Fq "FacetRecallRuntimeBudget" crates/core/src/budget.rs crates/sdk/src/lib.rs crates/sdk/tests/runtime_budget_contract.rs
 rg -Fq "max_facet_index_docs_read" crates/core/src/budget.rs crates/sdk/src/runtime.rs crates/sdk/tests/runtime_budget_contract.rs
-rg -Fq "FacetRankFusionReport" crates/core/src/memory/memory_facet.rs crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
-rg -Fq "FacetCoverageSelectionReport" crates/core/src/memory/memory_facet.rs crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
+rg -Fq "FacetRankFusionReport" crates/core/src/memory/memory_facet.rs crates/sdk/src/ops crates/sdk/src/runtime.rs
+rg -Fq "FacetCoverageSelectionReport" crates/core/src/memory/memory_facet.rs crates/sdk/src/ops crates/sdk/src/runtime.rs
 rg -Fq "GraphFacetPropagationContext" crates/core/src/memory/next_gen_contract.rs crates/core/src/memory/mod.rs crates/sdk/src/runtime.rs
 rg -Fq "facet_exact_score" crates/core/src/memory/next_gen_contract.rs crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "facet_diversity_score" crates/core/src/memory/next_gen_contract.rs crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "facet_temporal_score" crates/core/src/memory/next_gen_contract.rs crates/sdk/tests/eval_recall_contract.rs
-rg -Fq "rank_fusion_report" crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs
-rg -Fq "coverage_selection_report" crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs
-rg -Fq "MemoryEvalRecallAblationReport" crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs
+rg -Fq "rank_fusion_report" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs
+rg -Fq "coverage_selection_report" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs
+rg -Fq "MemoryEvalRecallAblationReport" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "sdk_eval_recall_off_run_v1" crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs crates/replay/src/bench.rs crates/replay/tests/memory_benchmark_wall.rs dev-docs/specs/memory/governed-memory-facet-index-plan.md
 rg -Fq "memory_facet_indexes" crates/sdk/src/store_internal/platform.rs crates/store-contract-tests/tests/mutation_batch_contract.rs
 rg -Fq "facet_index_remap_required" dev-docs/specs/memory/governed-memory-facet-index-plan.md
@@ -222,8 +222,8 @@ rg -Fq "candidate pool split" dev-docs/specs/memory/temporal-memory-graph-plan.m
 rg -Fq "memory-owned hybrid source retrieval" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "query-aware graph expansion" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "graph_anchor_candidates" dev-docs/specs/memory/temporal-memory-graph-plan.md
-rg -Fq "source_candidate_ids" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
-rg -Fq "graph_anchor_candidate_ids" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
+rg -Fq "source_candidate_ids" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs
+rg -Fq "graph_anchor_candidate_ids" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs
 rg -Fq "fallback_recall_candidates_are_query_scored_before_recency" crates/core/src/memory/long_term.rs
 rg -Fq "external runner temporal graph anchor binding" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/gates/replay-sandbox-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "memory_graph_index_source_anchor_missing" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/gates/replay-sandbox-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
@@ -256,15 +256,15 @@ rg -Fq "w4_external_noisy_wall_passes_only_when_improvement_has_stage_and_index_
 rg -Fq "bm-w4-external-noisy-wall" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/replay/src/bin/bm-w4-external-noisy-wall.rs scripts/check_w4_external_noisy_wall_operator.sh
 rg -Fq "check_w4_external_noisy_wall_operator" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/gates/replay-sandbox-plan.md scripts/check_w4_external_noisy_wall_operator.sh
 rg -Fq -- "--merge-suite" dev-docs/specs/memory/temporal-memory-graph-plan.md
-rg -Fq "MemoryGraphRecallIndexReport" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
+rg -Fq "MemoryGraphRecallIndexReport" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/sdk/src/ops crates/sdk/src/runtime.rs
 rg -Fq "large_persistent_graph_index_report_explains_anchor_and_expansion_coverage" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "persistent_graph_recall_fails_closed_when_loaded_graph_exceeds_profile_budget" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "read_json_docs_by_keys" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/store_internal/platform.rs crates/sdk/src/runtime.rs
 rg -Fq "memory_graph_nodes_loaded_budget_exceeded" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "memory_graph_edges_loaded_budget_exceeded" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/runtime.rs
 rg -Fq "memory_graph_backlinks_loaded_budget_exceeded" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/runtime.rs
-rg -Fq "filtered_node_count" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs
-rg -Fq "unmatched_source_anchor_ids" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs
+rg -Fq "filtered_node_count" dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs
+rg -Fq "unmatched_source_anchor_ids" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/sdk/tests/eval_recall_contract.rs
 rg -Fq "memory_graph_indexes" dev-docs/specs/memory/temporal-memory-graph-plan.md crates/sdk/src/runtime.rs crates/sdk/src/store_internal/platform.rs
 rg -Fq "RuntimeBudgetReport.graph_expansion_budget" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/storage/runtime-budget-refactor-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md
 rg -Fq "GraphRecallExpansionBudget" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/archive/roadmaps/next-gen-soul-memory-roadmap.md crates/core/src/memory/next_gen_contract.rs crates/sdk/src/lib.rs
@@ -281,8 +281,8 @@ require_in_all "MEMORY_FACET_POSTING_NAMESPACE" crates/core/src/memory/memory_fa
 require_in_all "QueryFacet" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/memory_facet.rs crates/sdk/src/runtime.rs
 require_in_all "RecallDeliveryOrderingPolicy" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/recall_delivery.rs crates/sdk/src/runtime.rs
 require_in_all "scoped_memory_graph_storage_key" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/temporal-memory-graph-plan.md crates/core/src/memory/next_gen_contract.rs
-require_in_all "MemoryProjectionDeliveryDigestManifest" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/inhabited-subject-projection-refactor-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
-require_in_all "shared_fact_surface_allowed" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/inhabited-subject-projection-refactor-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/replay/src/bench.rs
+require_in_all "MemoryProjectionDeliveryDigestManifest" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/inhabited-subject-projection-refactor-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs
+require_in_all "shared_fact_surface_allowed" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/inhabited-subject-projection-refactor-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/replay/src/bench.rs
 require_in_file ".read_json_docs_by_keys(" crates/sdk/src/runtime.rs
 require_in_all "GovernedOpaque" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/runtime.rs
 require_in_all "selected_hit_final_rendered_miss" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/replay/src/bench.rs
@@ -293,28 +293,28 @@ require_in_all "p7_sdk_build_inputs_sha256_v2" dev-docs/specs/memory/governed-me
 require_in_all "P7_SDK_BUILD_FINGERPRINT_CONTRACT" crates/replay/build.rs crates/replay/src/bench.rs
 require_in_file "P7_FROZEN_RUNNER_IDENTITY" crates/replay/src/bench.rs
 require_in_file "frozen_runner_identity_contract_is_structurally_valid" crates/replay/src/bench.rs
-require_in_all "QueryFacetInput" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/memory_facet.rs crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/adapter/src/payload.rs
-require_in_all "structured_query_facets" crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/adapter/src/payload.rs crates/adapter/tests/contract.rs
+require_in_all "QueryFacetInput" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/memory_facet.rs crates/sdk/src/ops crates/sdk/src/runtime.rs crates/adapter/src/payload.rs
+require_in_all "structured_query_facets" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/adapter/src/payload.rs crates/adapter/tests/contract.rs
 require_in_all "MemoryFacetIndexManifest" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/long-term-memory-control-surface-plan.md crates/core/src/memory/memory_facet.rs crates/sdk/src/runtime.rs
 require_in_all "same_scope_archive_restore_roundtrips_across_all_store_backends" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/tests/archive_restore_contract.rs
 require_in_all "immutable_session_open_pins_generation_before_first_known_key_read_sqlite" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/store-contract-tests/tests/p8_immutable_read_contract.rs
 require_in_all "long_term_owner_closure_reads_retained_materials_and_control_in_one_session" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/store_internal/recall_read.rs
 require_in_all "runtime_skill_scope_materialization_is_manifest_first_exact_and_scope_bound" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/store_internal/recall_read.rs
 require_in_all "production_p8_read_has_one_session_zero_scan_zero_live_fallback" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/store-contract-tests/tests/governed_recall_immutable_session_contract.rs
-require_in_all "manifest_integrity_verified" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/replay/src/bench.rs
-require_in_all "candidate_receipts" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/replay/src/bench.rs
-require_in_all "exact_render_match" crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/replay/src/bench.rs
+require_in_all "manifest_integrity_verified" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/replay/src/bench.rs
+require_in_all "candidate_receipts" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/replay/src/bench.rs
+require_in_all "exact_render_match" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/replay/src/bench.rs
 require_in_all "AdapterProjectionReport" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/adapter/src/contract.rs crates/adapter/src/dispatch.rs
 require_in_file "project_command_returns_only_the_adapter_projection_contract" crates/adapter/tests/contract.rs
 require_in_all "ui_api" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/specs/memory/inhabited-subject-projection-refactor-plan.md crates/adapter/src/contract.rs
 require_in_all "AdapterSdkReport::Project" crates/adapter/src/dispatch.rs crates/http/src/lib.rs crates/mcp/src/lib.rs
 require_in_all "evidence_family_rotation_off" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/replay/src/bench.rs
-require_in_all "baseline_selected_candidate_ids" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/replay/src/bench.rs
-require_in_all "off_run_selected_candidate_ids" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/replay/src/bench.rs
-require_in_all "baseline_rendered_candidate_ids" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/replay/src/bench.rs
-require_in_all "off_run_rendered_candidate_ids" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/replay/src/bench.rs
-require_in_all "delivery_contribution_proven" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/replay/src/bench.rs
-require_in_all "delivery_affected_candidate_count" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/replay/src/bench.rs
+require_in_all "baseline_selected_candidate_ids" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/replay/src/bench.rs
+require_in_all "off_run_selected_candidate_ids" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/replay/src/bench.rs
+require_in_all "baseline_rendered_candidate_ids" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/replay/src/bench.rs
+require_in_all "off_run_rendered_candidate_ids" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/replay/src/bench.rs
+require_in_all "delivery_contribution_proven" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/replay/src/bench.rs
+require_in_all "delivery_affected_candidate_count" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs crates/replay/src/bench.rs
 require_in_all "delivery_affected_candidate_occurrences" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/replay/src/bench.rs crates/replay/tests/memory_benchmark_wall.rs
 require_in_all "used && fact" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md
 require_in_file "unused_graph_metadata_is_not_counted_as_used_graph_proof" crates/replay/src/bench.rs
@@ -344,9 +344,9 @@ require_in_all "StoreJsonPrecondition" dev-docs/specs/memory/temporal-memory-gra
 require_in_all "commit_governed_memory_transaction_with_preconditions" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/storage/memory-write-transaction-plan.md crates/sdk/src/store_internal/platform.rs
 require_in_all "commit_governed_memory_transaction_with_runtime_budget" dev-docs/specs/storage/memory-write-transaction-plan.md crates/sdk/src/store_internal/platform.rs crates/sdk/src/runtime.rs
 require_in_all "commit_governed_memory_transaction_authorized" dev-docs/specs/storage/memory-write-transaction-plan.md crates/sdk/src/store_internal/platform.rs
-require_in_all "manifest_contract_verified" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
-require_in_all "selected_dependency_chain_verified" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
-require_in_all "full_scope_closure_verified" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
+require_in_all "manifest_contract_verified" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs
+require_in_all "selected_dependency_chain_verified" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs
+require_in_all "full_scope_closure_verified" dev-docs/specs/memory/temporal-memory-graph-plan.md dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs
 require_in_all "graph_selected_dependency_chain_verified_questions" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/replay/src/bench.rs
 require_in_all "graph_read_path_mutation_delta" dev-docs/specs/memory/governed-memory-facet-index-plan.md dev-docs/gates/replay-sandbox-plan.md crates/replay/src/bench.rs
 require_in_file "graph_v2_persistent_keys_and_dependency_digests_use_explicit_sha256_contract" crates/core/tests/memory_graph_v2_contract.rs
@@ -354,7 +354,7 @@ require_in_all "conditional_batch_exact_precondition_serializes_competing_writer
 require_in_all "stale_owner_facet_plan_is_rejected_without_partial_delta" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/runtime.rs
 require_in_all "shared_posting_conflict_requires_complete_replan_before_both_owners_exist" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/runtime.rs
 require_in_all "stale_governance_policy_plan_is_rejected_without_overwrite" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/runtime.rs
-require_in_all "MemoryEvalRecallCandidateEvidenceBinding" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops.rs crates/sdk/src/runtime.rs
+require_in_all "MemoryEvalRecallCandidateEvidenceBinding" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/sdk/src/ops crates/sdk/src/runtime.rs
 require_in_all "scoped_long_term_memory_storage_key" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/long_term.rs crates/sdk/src/runtime.rs
 require_in_all "scoped_memory_facet_owner_storage_key" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/core/src/memory/memory_facet.rs crates/sdk/src/runtime.rs
 require_in_all "scoped_control_events_expose_logical_ids_not_physical_storage_keys" dev-docs/specs/memory/governed-memory-facet-index-plan.md crates/store-contract-tests/tests/long_term_memory_control_store_contract.rs

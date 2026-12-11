@@ -8,6 +8,80 @@ pub(crate) fn validate_perception_transaction_post_image(
     before: &BackendTransactionState,
     after: &BackendTransactionState,
 ) -> Result<()> {
+    let episode_deltas = collect_perception_episode_deltas(batch, before)?;
+    validate_perception_source_state_mutations(batch, before, after, &episode_deltas)?;
+    let mut mutations = collect_perception_graph_mutations(batch)?;
+    validate_visual_lineage_mutations(batch, before, after, &mutations)?;
+    if mutations.is_empty() {
+        return Ok(());
+    }
+    if !mutations
+        .episode_puts
+        .is_disjoint(&mutations.episode_deletes)
+    {
+        return Err(invalid(
+            "episode cannot be inserted and deleted in one transaction",
+        ));
+    }
+    if mutations.episode_puts != mutations.historical_puts
+        || mutations.episode_deletes != mutations.historical_deletes
+    {
+        return Err(invalid(
+            "episode and historical authorization mutations differ",
+        ));
+    }
+    validate_episode_puts(batch, before, after, &mut mutations)?;
+    validate_dependents_root_updates(before, after, &mut mutations)?;
+    validate_episode_deletes(batch, before, after, &mut mutations)?;
+    if !mutations.media_puts.is_empty()
+        || !mutations.media_deletes.is_empty()
+        || !mutations.tombstone_puts.is_empty()
+        || !mutations.root_puts.is_empty()
+        || !mutations.root_deletes.is_empty()
+    {
+        return Err(invalid("orphan perception media or tombstone mutation"));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct PerceptionGraphMutations<'a> {
+    episode_puts: BTreeSet<&'a str>,
+    episode_deletes: BTreeSet<&'a str>,
+    tombstone_puts: BTreeSet<&'a str>,
+    root_puts: BTreeSet<&'a str>,
+    root_deletes: BTreeSet<&'a str>,
+    historical_puts: BTreeSet<&'a str>,
+    historical_deletes: BTreeSet<&'a str>,
+    media_puts: BTreeSet<&'a str>,
+    media_deletes: BTreeSet<&'a str>,
+}
+
+impl PerceptionGraphMutations<'_> {
+    fn is_empty(&self) -> bool {
+        self.episode_puts.is_empty()
+            && self.episode_deletes.is_empty()
+            && self.tombstone_puts.is_empty()
+            && self.root_puts.is_empty()
+            && self.root_deletes.is_empty()
+            && self.historical_puts.is_empty()
+            && self.historical_deletes.is_empty()
+            && self.media_puts.is_empty()
+            && self.media_deletes.is_empty()
+    }
+
+    fn is_source_root_closed(&self, episode_key: &str) -> bool {
+        self.root_puts.contains(episode_key)
+            || (self.root_deletes.contains(episode_key)
+                && self.episode_deletes.contains(episode_key)
+                && self.tombstone_puts.contains(episode_key))
+    }
+}
+
+fn collect_perception_episode_deltas(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+) -> Result<BTreeMap<String, i128>> {
     let mut episode_deltas = BTreeMap::<String, i128>::new();
     for mutation in &batch.mutations {
         let (episode, delta) = match mutation {
@@ -46,6 +120,77 @@ pub(crate) fn validate_perception_transaction_post_image(
         )?;
         *episode_deltas.entry(key).or_default() += delta;
     }
+    Ok(episode_deltas)
+}
+
+fn collect_perception_graph_mutations<'a>(
+    batch: &'a StoreMutationBatch,
+) -> Result<PerceptionGraphMutations<'a>> {
+    let mut mutations = PerceptionGraphMutations::default();
+    for mutation in &batch.mutations {
+        match mutation {
+            StoreMutation::PutJson { namespace, key, .. }
+                if namespace == PERCEPTION_EPISODE_NAMESPACE =>
+            {
+                mutations.episode_puts.insert(key.as_str());
+            }
+            StoreMutation::DeleteJson { namespace, key, .. }
+                if namespace == PERCEPTION_EPISODE_NAMESPACE =>
+            {
+                mutations.episode_deletes.insert(key.as_str());
+            }
+            StoreMutation::PutJson { namespace, key, .. }
+                if namespace == PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE =>
+            {
+                mutations.tombstone_puts.insert(key.as_str());
+            }
+            StoreMutation::DeleteJson { namespace, .. }
+                if namespace == PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE =>
+            {
+                return Err(invalid("episode tombstone cannot be deleted"));
+            }
+            StoreMutation::PutJson { namespace, key, .. }
+                if namespace == PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE =>
+            {
+                mutations.root_puts.insert(key.as_str());
+            }
+            StoreMutation::DeleteJson { namespace, key, .. }
+                if namespace == PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE =>
+            {
+                mutations.root_deletes.insert(key.as_str());
+            }
+            StoreMutation::PutJson { namespace, key, .. }
+                if namespace == PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE =>
+            {
+                mutations.historical_puts.insert(key.as_str());
+            }
+            StoreMutation::DeleteJson { namespace, key, .. }
+                if namespace == PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE =>
+            {
+                mutations.historical_deletes.insert(key.as_str());
+            }
+            StoreMutation::PutBlob { namespace, key, .. }
+                if namespace == PERCEPTION_MEDIA_NAMESPACE =>
+            {
+                mutations.media_puts.insert(key.as_str());
+            }
+            StoreMutation::DeleteBlob { namespace, key, .. }
+                if namespace == PERCEPTION_MEDIA_NAMESPACE =>
+            {
+                mutations.media_deletes.insert(key.as_str());
+            }
+            _ => {}
+        }
+    }
+    Ok(mutations)
+}
+
+fn validate_perception_source_state_mutations(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    episode_deltas: &BTreeMap<String, i128>,
+) -> Result<()> {
     let mut count_puts = BTreeSet::new();
     for mutation in &batch.mutations {
         match mutation {
@@ -58,103 +203,19 @@ pub(crate) fn validate_perception_transaction_post_image(
             StoreMutation::PutJson { namespace, key, .. }
                 if namespace == PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE =>
             {
-                if !count_puts.insert(key.clone()) {
-                    return Err(invalid("source episode count is mutated twice"));
-                }
-                let delta = episode_deltas
-                    .get(key)
-                    .ok_or_else(|| invalid("source episode count changed without episodes"))?;
-                let value = after
-                    .json
-                    .get(&(
-                        PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(),
-                        key.clone(),
-                    ))
-                    .ok_or_else(|| invalid("episode count post-image is absent"))?;
-                let count: PerceptionSourceEpisodeCountV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
-                        .map_err(|error| invalid(error.to_string()))?;
-                count.validate_contract()?;
-                let old =
-                    before
-                        .json
-                        .get(&(
-                            PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(),
-                            key.clone(),
-                        ))
-                        .map(|value| {
-                            bm_core::compact_runtime::json::from_value::<
-                                PerceptionSourceEpisodeCountV1,
-                            >(value.clone())
-                        })
-                        .transpose()
-                        .map_err(|error| invalid(error.to_string()))?;
-                if count.key()? != *key
-                    || count.memory_space_id != batch.scope.memory_space_id
-                    || count.subject_id != batch.scope.subject_id
-                    || count.revision != old.as_ref().map_or(1, |old| old.revision + 1)
-                    || i128::from(count.active_count)
-                        != old.as_ref().map_or(0, |old| i128::from(old.active_count)) + delta
-                {
-                    return Err(invalid("source episode count does not match exact delta"));
-                }
+                validate_source_episode_count_put(
+                    batch,
+                    before,
+                    after,
+                    key,
+                    episode_deltas,
+                    &mut count_puts,
+                )?;
             }
             StoreMutation::PutJson { namespace, key, .. }
                 if namespace == PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE =>
             {
-                let value = after
-                    .json
-                    .get(&(
-                        PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE.into(),
-                        key.clone(),
-                    ))
-                    .ok_or_else(|| invalid("source ban post-image is absent"))?;
-                let ban: PerceptionSourceRetentionBanV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
-                        .map_err(|error| invalid(error.to_string()))?;
-                ban.validate_contract()?;
-                let old =
-                    before
-                        .json
-                        .get(&(
-                            PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE.into(),
-                            key.clone(),
-                        ))
-                        .map(|value| {
-                            bm_core::compact_runtime::json::from_value::<
-                                PerceptionSourceRetentionBanV1,
-                            >(value.clone())
-                        })
-                        .transpose()
-                        .map_err(|error| invalid(error.to_string()))?;
-                let remaining =
-                    after
-                        .json
-                        .get(&(
-                            PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(),
-                            key.clone(),
-                        ))
-                        .map(|value| {
-                            bm_core::compact_runtime::json::from_value::<
-                                PerceptionSourceEpisodeCountV1,
-                            >(value.clone())
-                        })
-                        .transpose()
-                        .map_err(|error| invalid(error.to_string()))?;
-                if ban.key()? != *key
-                    || ban.memory_space_id != batch.scope.memory_space_id
-                    || ban.subject_id != batch.scope.subject_id
-                    || remaining
-                        .as_ref()
-                        .is_some_and(|count| count.active_count != 0)
-                    || ban.policy_revision != old.as_ref().map_or(1, |old| old.policy_revision + 1)
-                    || old.as_ref().is_some_and(|old| {
-                        ban.retention_ceiling > old.retention_ceiling
-                            || ban.updated_at_unix_secs < old.updated_at_unix_secs
-                    })
-                {
-                    return Err(invalid("source ban lacks closed zero-episode post-image"));
-                }
+                validate_source_retention_ban_put(batch, before, after, key)?;
             }
             StoreMutation::DeleteJson { namespace, .. }
                 if namespace == PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE =>
@@ -164,107 +225,7 @@ pub(crate) fn validate_perception_transaction_post_image(
             StoreMutation::PutJson { namespace, key, .. }
                 if namespace == PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE =>
             {
-                let value = after
-                    .json
-                    .get(&(
-                        PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE.into(),
-                        key.clone(),
-                    ))
-                    .ok_or_else(|| invalid("source authorization post-image is absent"))?;
-                let authorization: PerceptionSourceAuthorizationV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
-                        .map_err(|error| invalid(error.to_string()))?;
-                authorization.validate_contract()?;
-                let old_authorization =
-                    before
-                        .json
-                        .get(&(
-                            PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE.into(),
-                            key.clone(),
-                        ))
-                        .map(|value| {
-                            bm_core::compact_runtime::json::from_value::<
-                                PerceptionSourceAuthorizationV1,
-                            >(value.clone())
-                        })
-                        .transpose()
-                        .map_err(|error| invalid(error.to_string()))?;
-                let is_restrictive_same_source = old_authorization.as_ref().is_some_and(|old| {
-                    authorization.tuple() == old.tuple()
-                        && authorization.retention_ceiling <= old.retention_ceiling
-                        && !authorization.retention_ceiling.permits_durable_semantic()
-                });
-                let policy_bound = if is_restrictive_same_source {
-                    old_authorization.as_ref().is_some_and(|old| {
-                        authorization.policy_manifest_revision == old.policy_manifest_revision
-                            && authorization.policy_manifest_digest == old.policy_manifest_digest
-                    })
-                } else {
-                    (
-                        authorization.policy_manifest_revision,
-                        authorization.policy_manifest_digest.clone(),
-                    ) == policy_snapshot_from_state(after, &authorization.memory_space_id)?
-                };
-                if authorization.key()? != *key
-                    || authorization.memory_space_id != batch.scope.memory_space_id
-                    || authorization.subject_id != batch.scope.subject_id
-                    || !policy_bound
-                {
-                    return Err(invalid("source authorization scope or policy mismatch"));
-                }
-                if authorization.retention_ceiling.permits_durable_semantic()
-                    && broad_visual_retention_blocked_by_policy(
-                        after,
-                        &authorization.memory_space_id,
-                        &authorization.subject_id,
-                        authorization.updated_at_unix_secs,
-                    )?
-                {
-                    return Err(invalid("broad memory prohibition denies source retention"));
-                }
-                if let Some(value) = after.json.get(&(
-                    PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE.into(),
-                    key.clone(),
-                )) {
-                    let ban: PerceptionSourceRetentionBanV1 =
-                        bm_core::compact_runtime::json::from_value(value.clone())
-                            .map_err(|error| invalid(error.to_string()))?;
-                    ban.validate_contract()?;
-                    if ban.key()? != *key || authorization.retention_ceiling > ban.retention_ceiling
-                    {
-                        return Err(invalid("source authorization exceeds durable ban"));
-                    }
-                }
-                if let Some(value) = before.json.get(&(
-                    PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE.into(),
-                    key.clone(),
-                )) {
-                    let old: PerceptionSourceAuthorizationV1 =
-                        bm_core::compact_runtime::json::from_value(value.clone())
-                            .map_err(|error| invalid(error.to_string()))?;
-                    old.validate_contract()?;
-                    if old.key()? != *key
-                        || authorization.tuple() < old.tuple()
-                        || authorization.authorization_generation <= old.authorization_generation
-                    {
-                        return Err(invalid("source authorization cannot move backward"));
-                    }
-                }
-                if let Some(fence_value) = after
-                    .json
-                    .get(&(PERCEPTION_SOURCE_FENCE_NAMESPACE.into(), key.clone()))
-                {
-                    let fence: PerceptionSourceFenceV1 =
-                        bm_core::compact_runtime::json::from_value(fence_value.clone())
-                            .map_err(|error| invalid(error.to_string()))?;
-                    fence.validate_contract()?;
-                    if fence.key()? != *key
-                        || (authorization.tuple() <= fence.revoked_tuple()
-                            && authorization.retention_ceiling.permits_durable_semantic())
-                    {
-                        return Err(invalid("source authorization is already withdrawn"));
-                    }
-                }
+                validate_source_authorization_put(batch, before, after, key)?;
             }
             StoreMutation::DeleteJson { namespace, .. }
                 if namespace == PERCEPTION_SOURCE_FENCE_NAMESPACE =>
@@ -274,38 +235,7 @@ pub(crate) fn validate_perception_transaction_post_image(
             StoreMutation::PutJson { namespace, key, .. }
                 if namespace == PERCEPTION_SOURCE_FENCE_NAMESPACE =>
             {
-                let value = after
-                    .json
-                    .get(&(PERCEPTION_SOURCE_FENCE_NAMESPACE.into(), key.clone()))
-                    .ok_or_else(|| invalid("source fence post-image is absent"))?;
-                let fence: PerceptionSourceFenceV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
-                        .map_err(|error| invalid(error.to_string()))?;
-                fence.validate_contract()?;
-                if fence.key()? != *key
-                    || fence.memory_space_id != batch.scope.memory_space_id
-                    || fence.subject_id != batch.scope.subject_id
-                {
-                    return Err(invalid("source fence owner or scope mismatch"));
-                }
-                if let Some(old_value) = before
-                    .json
-                    .get(&(PERCEPTION_SOURCE_FENCE_NAMESPACE.into(), key.clone()))
-                {
-                    let old: PerceptionSourceFenceV1 =
-                        bm_core::compact_runtime::json::from_value(old_value.clone())
-                            .map_err(|error| invalid(error.to_string()))?;
-                    old.validate_contract()?;
-                    if old.key()? != *key
-                        || fence.revoked_tuple() < old.revoked_tuple()
-                        || fence.permission_tuple() < old.permission_tuple()
-                        || (fence.revoked_tuple() == old.revoked_tuple()
-                            && fence.permission_tuple() == old.permission_tuple())
-                        || fence.updated_at_unix_secs < old.updated_at_unix_secs
-                    {
-                        return Err(invalid("source fence cannot move backward or be rewritten"));
-                    }
-                }
+                validate_source_fence_put(batch, before, after, key)?;
             }
             StoreMutation::DeleteJson { namespace, .. }
                 if namespace == PERCEPTION_TURN_TAINT_NAMESPACE =>
@@ -315,41 +245,7 @@ pub(crate) fn validate_perception_transaction_post_image(
             StoreMutation::PutJson { namespace, key, .. }
                 if namespace == PERCEPTION_TURN_TAINT_NAMESPACE =>
             {
-                let value = after
-                    .json
-                    .get(&(PERCEPTION_TURN_TAINT_NAMESPACE.into(), key.clone()))
-                    .ok_or_else(|| invalid("perception turn taint post-image is absent"))?;
-                let taint: PerceptionTurnTaintV1 =
-                    bm_core::compact_runtime::json::from_value(value.clone())
-                        .map_err(|error| invalid(error.to_string()))?;
-                taint.validate_contract()?;
-                if taint.key()? != *key
-                    || taint.memory_space_id != batch.scope.memory_space_id
-                    || taint.subject_id != batch.scope.subject_id
-                {
-                    return Err(invalid("perception turn taint scope mismatch"));
-                }
-                if let Some(old_value) = before
-                    .json
-                    .get(&(PERCEPTION_TURN_TAINT_NAMESPACE.into(), key.clone()))
-                {
-                    let old: PerceptionTurnTaintV1 =
-                        bm_core::compact_runtime::json::from_value(old_value.clone())
-                            .map_err(|error| invalid(error.to_string()))?;
-                    old.validate_contract()?;
-                    if old.first_seen_at_unix_secs != taint.first_seen_at_unix_secs
-                        || old.updated_at_unix_secs > taint.updated_at_unix_secs
-                        || old.retention_ceiling < taint.retention_ceiling
-                        || !old
-                            .source_commitments
-                            .iter()
-                            .all(|source| taint.source_commitments.contains(source))
-                    {
-                        return Err(invalid(
-                            "perception turn taint cannot loosen or lose sources",
-                        ));
-                    }
-                }
+                validate_turn_taint_put(batch, before, after, key)?;
             }
             _ => {}
         }
@@ -357,70 +253,289 @@ pub(crate) fn validate_perception_transaction_post_image(
     if count_puts != episode_deltas.keys().cloned().collect() {
         return Err(invalid("episode transaction lacks identity count CAS"));
     }
-    let mut episode_puts = BTreeSet::new();
-    let mut episode_deletes = BTreeSet::new();
-    let mut tombstone_puts = BTreeSet::new();
-    let mut root_puts = BTreeSet::new();
-    let mut root_deletes = BTreeSet::new();
-    let mut historical_puts = BTreeSet::new();
-    let mut historical_deletes = BTreeSet::new();
-    let mut media_puts = BTreeSet::new();
-    let mut media_deletes = BTreeSet::new();
-    for mutation in &batch.mutations {
-        match mutation {
-            StoreMutation::PutJson { namespace, key, .. }
-                if namespace == PERCEPTION_EPISODE_NAMESPACE =>
-            {
-                episode_puts.insert(key.as_str());
-            }
-            StoreMutation::DeleteJson { namespace, key, .. }
-                if namespace == PERCEPTION_EPISODE_NAMESPACE =>
-            {
-                episode_deletes.insert(key.as_str());
-            }
-            StoreMutation::PutJson { namespace, key, .. }
-                if namespace == PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE =>
-            {
-                tombstone_puts.insert(key.as_str());
-            }
-            StoreMutation::DeleteJson { namespace, .. }
-                if namespace == PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE =>
-            {
-                return Err(invalid("episode tombstone cannot be deleted"));
-            }
-            StoreMutation::PutJson { namespace, key, .. }
-                if namespace == PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE =>
-            {
-                root_puts.insert(key.as_str());
-            }
-            StoreMutation::DeleteJson { namespace, key, .. }
-                if namespace == PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE =>
-            {
-                root_deletes.insert(key.as_str());
-            }
-            StoreMutation::PutJson { namespace, key, .. }
-                if namespace == PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE =>
-            {
-                historical_puts.insert(key.as_str());
-            }
-            StoreMutation::DeleteJson { namespace, key, .. }
-                if namespace == PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE =>
-            {
-                historical_deletes.insert(key.as_str());
-            }
-            StoreMutation::PutBlob { namespace, key, .. }
-                if namespace == PERCEPTION_MEDIA_NAMESPACE =>
-            {
-                media_puts.insert(key.as_str());
-            }
-            StoreMutation::DeleteBlob { namespace, key, .. }
-                if namespace == PERCEPTION_MEDIA_NAMESPACE =>
-            {
-                media_deletes.insert(key.as_str());
-            }
-            _ => {}
+    Ok(())
+}
+
+fn validate_source_episode_count_put(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    key: &str,
+    episode_deltas: &BTreeMap<String, i128>,
+    count_puts: &mut BTreeSet<String>,
+) -> Result<()> {
+    if !count_puts.insert(key.to_string()) {
+        return Err(invalid("source episode count is mutated twice"));
+    }
+    let delta = episode_deltas
+        .get(key)
+        .ok_or_else(|| invalid("source episode count changed without episodes"))?;
+    let value = after
+        .json
+        .get(&(PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(), key.into()))
+        .ok_or_else(|| invalid("episode count post-image is absent"))?;
+    let count: PerceptionSourceEpisodeCountV1 =
+        bm_core::compact_runtime::json::from_value(value.clone())
+            .map_err(|error| invalid(error.to_string()))?;
+    count.validate_contract()?;
+    let old = before
+        .json
+        .get(&(PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(), key.into()))
+        .map(|value| {
+            bm_core::compact_runtime::json::from_value::<PerceptionSourceEpisodeCountV1>(
+                value.clone(),
+            )
+        })
+        .transpose()
+        .map_err(|error| invalid(error.to_string()))?;
+    if count.key()? != key
+        || count.memory_space_id != batch.scope.memory_space_id
+        || count.subject_id != batch.scope.subject_id
+        || count.revision != old.as_ref().map_or(1, |old| old.revision + 1)
+        || i128::from(count.active_count)
+            != old.as_ref().map_or(0, |old| i128::from(old.active_count)) + delta
+    {
+        return Err(invalid("source episode count does not match exact delta"));
+    }
+    Ok(())
+}
+
+fn validate_source_retention_ban_put(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    key: &str,
+) -> Result<()> {
+    let value = after
+        .json
+        .get(&(PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE.into(), key.into()))
+        .ok_or_else(|| invalid("source ban post-image is absent"))?;
+    let ban: PerceptionSourceRetentionBanV1 =
+        bm_core::compact_runtime::json::from_value(value.clone())
+            .map_err(|error| invalid(error.to_string()))?;
+    ban.validate_contract()?;
+    let old = before
+        .json
+        .get(&(PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE.into(), key.into()))
+        .map(|value| {
+            bm_core::compact_runtime::json::from_value::<PerceptionSourceRetentionBanV1>(
+                value.clone(),
+            )
+        })
+        .transpose()
+        .map_err(|error| invalid(error.to_string()))?;
+    let remaining = after
+        .json
+        .get(&(PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(), key.into()))
+        .map(|value| {
+            bm_core::compact_runtime::json::from_value::<PerceptionSourceEpisodeCountV1>(
+                value.clone(),
+            )
+        })
+        .transpose()
+        .map_err(|error| invalid(error.to_string()))?;
+    if ban.key()? != key
+        || ban.memory_space_id != batch.scope.memory_space_id
+        || ban.subject_id != batch.scope.subject_id
+        || remaining
+            .as_ref()
+            .is_some_and(|count| count.active_count != 0)
+        || ban.policy_revision != old.as_ref().map_or(1, |old| old.policy_revision + 1)
+        || old.as_ref().is_some_and(|old| {
+            ban.retention_ceiling > old.retention_ceiling
+                || ban.updated_at_unix_secs < old.updated_at_unix_secs
+        })
+    {
+        return Err(invalid("source ban lacks closed zero-episode post-image"));
+    }
+    Ok(())
+}
+
+fn validate_source_authorization_put(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    key: &str,
+) -> Result<()> {
+    let value = after
+        .json
+        .get(&(PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE.into(), key.into()))
+        .ok_or_else(|| invalid("source authorization post-image is absent"))?;
+    let authorization: PerceptionSourceAuthorizationV1 =
+        bm_core::compact_runtime::json::from_value(value.clone())
+            .map_err(|error| invalid(error.to_string()))?;
+    authorization.validate_contract()?;
+    let old_authorization = before
+        .json
+        .get(&(PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE.into(), key.into()))
+        .map(|value| {
+            bm_core::compact_runtime::json::from_value::<PerceptionSourceAuthorizationV1>(
+                value.clone(),
+            )
+        })
+        .transpose()
+        .map_err(|error| invalid(error.to_string()))?;
+    let is_restrictive_same_source = old_authorization.as_ref().is_some_and(|old| {
+        authorization.tuple() == old.tuple()
+            && authorization.retention_ceiling <= old.retention_ceiling
+            && !authorization.retention_ceiling.permits_durable_semantic()
+    });
+    let policy_bound = if is_restrictive_same_source {
+        old_authorization.as_ref().is_some_and(|old| {
+            authorization.policy_manifest_revision == old.policy_manifest_revision
+                && authorization.policy_manifest_digest == old.policy_manifest_digest
+        })
+    } else {
+        (
+            authorization.policy_manifest_revision,
+            authorization.policy_manifest_digest.clone(),
+        ) == policy_snapshot_from_state(after, &authorization.memory_space_id)?
+    };
+    if authorization.key()? != key
+        || authorization.memory_space_id != batch.scope.memory_space_id
+        || authorization.subject_id != batch.scope.subject_id
+        || !policy_bound
+    {
+        return Err(invalid("source authorization scope or policy mismatch"));
+    }
+    if authorization.retention_ceiling.permits_durable_semantic()
+        && broad_visual_retention_blocked_by_policy(
+            after,
+            &authorization.memory_space_id,
+            &authorization.subject_id,
+            authorization.updated_at_unix_secs,
+        )?
+    {
+        return Err(invalid("broad memory prohibition denies source retention"));
+    }
+    if let Some(value) = after
+        .json
+        .get(&(PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE.into(), key.into()))
+    {
+        let ban: PerceptionSourceRetentionBanV1 =
+            bm_core::compact_runtime::json::from_value(value.clone())
+                .map_err(|error| invalid(error.to_string()))?;
+        ban.validate_contract()?;
+        if ban.key()? != key || authorization.retention_ceiling > ban.retention_ceiling {
+            return Err(invalid("source authorization exceeds durable ban"));
         }
     }
+    if let Some(old) = old_authorization {
+        old.validate_contract()?;
+        if old.key()? != key
+            || authorization.tuple() < old.tuple()
+            || authorization.authorization_generation <= old.authorization_generation
+        {
+            return Err(invalid("source authorization cannot move backward"));
+        }
+    }
+    if let Some(fence_value) = after
+        .json
+        .get(&(PERCEPTION_SOURCE_FENCE_NAMESPACE.into(), key.into()))
+    {
+        let fence: PerceptionSourceFenceV1 =
+            bm_core::compact_runtime::json::from_value(fence_value.clone())
+                .map_err(|error| invalid(error.to_string()))?;
+        fence.validate_contract()?;
+        if fence.key()? != key
+            || (authorization.tuple() <= fence.revoked_tuple()
+                && authorization.retention_ceiling.permits_durable_semantic())
+        {
+            return Err(invalid("source authorization is already withdrawn"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_source_fence_put(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    key: &str,
+) -> Result<()> {
+    let value = after
+        .json
+        .get(&(PERCEPTION_SOURCE_FENCE_NAMESPACE.into(), key.into()))
+        .ok_or_else(|| invalid("source fence post-image is absent"))?;
+    let fence: PerceptionSourceFenceV1 = bm_core::compact_runtime::json::from_value(value.clone())
+        .map_err(|error| invalid(error.to_string()))?;
+    fence.validate_contract()?;
+    if fence.key()? != key
+        || fence.memory_space_id != batch.scope.memory_space_id
+        || fence.subject_id != batch.scope.subject_id
+    {
+        return Err(invalid("source fence owner or scope mismatch"));
+    }
+    if let Some(old_value) = before
+        .json
+        .get(&(PERCEPTION_SOURCE_FENCE_NAMESPACE.into(), key.into()))
+    {
+        let old: PerceptionSourceFenceV1 =
+            bm_core::compact_runtime::json::from_value(old_value.clone())
+                .map_err(|error| invalid(error.to_string()))?;
+        old.validate_contract()?;
+        if old.key()? != key
+            || fence.revoked_tuple() < old.revoked_tuple()
+            || fence.permission_tuple() < old.permission_tuple()
+            || (fence.revoked_tuple() == old.revoked_tuple()
+                && fence.permission_tuple() == old.permission_tuple())
+            || fence.updated_at_unix_secs < old.updated_at_unix_secs
+        {
+            return Err(invalid("source fence cannot move backward or be rewritten"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_turn_taint_put(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    key: &str,
+) -> Result<()> {
+    let value = after
+        .json
+        .get(&(PERCEPTION_TURN_TAINT_NAMESPACE.into(), key.into()))
+        .ok_or_else(|| invalid("perception turn taint post-image is absent"))?;
+    let taint: PerceptionTurnTaintV1 = bm_core::compact_runtime::json::from_value(value.clone())
+        .map_err(|error| invalid(error.to_string()))?;
+    taint.validate_contract()?;
+    if taint.key()? != key
+        || taint.memory_space_id != batch.scope.memory_space_id
+        || taint.subject_id != batch.scope.subject_id
+    {
+        return Err(invalid("perception turn taint scope mismatch"));
+    }
+    if let Some(old_value) = before
+        .json
+        .get(&(PERCEPTION_TURN_TAINT_NAMESPACE.into(), key.into()))
+    {
+        let old: PerceptionTurnTaintV1 =
+            bm_core::compact_runtime::json::from_value(old_value.clone())
+                .map_err(|error| invalid(error.to_string()))?;
+        old.validate_contract()?;
+        if old.first_seen_at_unix_secs != taint.first_seen_at_unix_secs
+            || old.updated_at_unix_secs > taint.updated_at_unix_secs
+            || old.retention_ceiling < taint.retention_ceiling
+            || !old
+                .source_commitments
+                .iter()
+                .all(|source| taint.source_commitments.contains(source))
+        {
+            return Err(invalid(
+                "perception turn taint cannot loosen or lose sources",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_visual_lineage_mutations(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    mutations: &PerceptionGraphMutations<'_>,
+) -> Result<()> {
     for mutation in &batch.mutations {
         let (namespace, key) = match mutation {
             StoreMutation::PutJson { namespace, key, .. }
@@ -455,22 +570,18 @@ pub(crate) fn validate_perception_transaction_post_image(
                     .as_ref()
                     .map(|material| &material.governed_content.perception_sources)
             {
-                let refs = old
+                for source in old
                     .into_iter()
                     .chain(new)
-                    .flat_map(|material| material.governed_content.perception_sources);
-                for source in refs {
+                    .flat_map(|material| material.governed_content.perception_sources)
+                {
                     let episode_key = perception_episode_storage_key(
                         &source.memory_space_id,
                         &source.subject_id,
                         &source.source,
                         &source.episode_id,
                     )?;
-                    let source_root_closed = root_puts.contains(episode_key.as_str())
-                        || (root_deletes.contains(episode_key.as_str())
-                            && episode_deletes.contains(episode_key.as_str())
-                            && tombstone_puts.contains(episode_key.as_str()));
-                    if !source_root_closed {
+                    if !mutations.is_source_root_closed(&episode_key) {
                         return Err(invalid(
                             "long-term visual lineage changed without its dependents root",
                         ));
@@ -517,7 +628,9 @@ pub(crate) fn validate_perception_transaction_post_image(
                         &source.source,
                         &source.episode_id,
                     )?;
-                    if !previously_attested && !episode_puts.contains(episode_key.as_str()) {
+                    if !previously_attested
+                        && !mutations.episode_puts.contains(episode_key.as_str())
+                    {
                         return Err(invalid("fresh host visual claim lacks same-batch episode"));
                     }
                 }
@@ -540,11 +653,11 @@ pub(crate) fn validate_perception_transaction_post_image(
                 }
             }
         }
-        let refs = old
+        for use_ref in old
             .into_iter()
             .chain(new)
-            .flat_map(|record| record.perception_source_uses);
-        for use_ref in refs {
+            .flat_map(|record| record.perception_source_uses)
+        {
             let source = &use_ref.source;
             let episode_key = perception_episode_storage_key(
                 &source.memory_space_id,
@@ -552,40 +665,98 @@ pub(crate) fn validate_perception_transaction_post_image(
                 &source.source,
                 &source.episode_id,
             )?;
-            let source_root_closed = root_puts.contains(episode_key.as_str())
-                || (root_deletes.contains(episode_key.as_str())
-                    && episode_deletes.contains(episode_key.as_str())
-                    && tombstone_puts.contains(episode_key.as_str()));
-            if !source_root_closed {
+            if !mutations.is_source_root_closed(&episode_key) {
                 return Err(invalid(
                     "Transcript visual lineage changed without its dependents root",
                 ));
             }
         }
     }
-    if episode_puts.is_empty()
-        && episode_deletes.is_empty()
-        && tombstone_puts.is_empty()
-        && root_puts.is_empty()
-        && root_deletes.is_empty()
-        && historical_puts.is_empty()
-        && historical_deletes.is_empty()
-        && media_puts.is_empty()
-        && media_deletes.is_empty()
-    {
-        return Ok(());
+    Ok(())
+}
+
+fn build_expected_perception_dependents_edges(
+    after: &BackendTransactionState,
+    episode: &PerceptionEpisodeEvidenceV1,
+    require_user_attachment_owner: bool,
+) -> Result<Vec<PerceptionSourceDependentEdgeV1>> {
+    let source_ref = episode.source_ref()?;
+    let mut expected_edges = episode
+        .media
+        .iter()
+        .map(|media| PerceptionSourceDependentEdgeV1 {
+            kind: PerceptionSourceDependentKindV1::MediaEvidence,
+            memory_space_id: episode.memory_space_id.clone(),
+            subject_id: episode.subject_id.clone(),
+            relationship_id: episode.relationship_id.clone(),
+            owner_key: media.key.clone(),
+            owner_revision: None,
+            content_digest: media.sha256.clone(),
+        })
+        .collect::<Vec<_>>();
+    let mut user_attachment_verified = !require_user_attachment_owner
+        || !matches!(
+            episode.origin_ref,
+            PerceptionSourceRef::UserAttachment { .. }
+        );
+    for ((namespace, owner_key), value) in &after.json {
+        if namespace != "conversation_transcript" {
+            continue;
+        }
+        let record: TranscriptTurnRecord =
+            bm_core::compact_runtime::json::from_value(value.clone())
+                .map_err(|error| invalid(error.to_string()))?;
+        if !record
+            .perception_source_uses
+            .iter()
+            .any(|usage| usage.source == source_ref)
+        {
+            continue;
+        }
+        if require_user_attachment_owner {
+            if let PerceptionSourceRef::UserAttachment { message_id, .. } = &episode.origin_ref {
+                user_attachment_verified |= record.input_messages.iter().any(|message| {
+                    message.message_id == *message_id
+                        && message.role == "user"
+                        && message.authority
+                            == bm_core::memory::MemoryEvidenceAuthority::UserAsserted
+                });
+            }
+        }
+        let digest = format!(
+            "sha256:{:x}",
+            Sha256::digest(
+                bm_core::compact_runtime::json::to_vec(&record)
+                    .map_err(|error| invalid(error.to_string()))?
+            )
+        );
+        expected_edges.push(PerceptionSourceDependentEdgeV1 {
+            kind: PerceptionSourceDependentKindV1::TranscriptTurn,
+            memory_space_id: record.key.memory_space_id.clone(),
+            subject_id: record.subject.clone(),
+            relationship_id: episode.relationship_id.clone(),
+            owner_key: owner_key.clone(),
+            owner_revision: Some(record.sequence),
+            content_digest: digest,
+        });
     }
-    if !episode_puts.is_disjoint(&episode_deletes) {
+    if !user_attachment_verified {
         return Err(invalid(
-            "episode cannot be inserted and deleted in one transaction",
+            "user-shared episode has no exact user message owner",
         ));
     }
-    if episode_puts != historical_puts || episode_deletes != historical_deletes {
-        return Err(invalid(
-            "episode and historical authorization mutations differ",
-        ));
-    }
-    for key in episode_puts {
+    append_live_long_term_edges(after, &source_ref, &mut expected_edges)?;
+    expected_edges.extend(live_soul_edges_for_source(&after.json, &source_ref)?);
+    Ok(expected_edges)
+}
+
+fn validate_episode_puts(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    mutations: &mut PerceptionGraphMutations<'_>,
+) -> Result<()> {
+    for &key in &mutations.episode_puts {
         if before
             .json
             .contains_key(&(PERCEPTION_EPISODE_NAMESPACE.into(), key.into()))
@@ -693,7 +864,7 @@ pub(crate) fn validate_perception_transaction_post_image(
             }
         }
         if let Some(media) = &episode.media {
-            if !media_puts.remove(media.key.as_str()) {
+            if !mutations.media_puts.remove(media.key.as_str()) {
                 return Err(invalid("episode media blob is not in the same transaction"));
             }
             let bytes = after
@@ -706,7 +877,7 @@ pub(crate) fn validate_perception_transaction_post_image(
                 return Err(invalid("episode media bytes differ from owner digest"));
             }
         }
-        if !root_puts.remove(key) {
+        if !mutations.root_puts.remove(key) {
             return Err(invalid("episode insert lacks a dependents root"));
         }
         let root_value = after
@@ -717,70 +888,8 @@ pub(crate) fn validate_perception_transaction_post_image(
             bm_core::compact_runtime::json::from_value(root_value.clone())
                 .map_err(|error| invalid(error.to_string()))?;
         root.validate_contract()?;
-        let mut expected_edges = episode
-            .media
-            .iter()
-            .map(|media| PerceptionSourceDependentEdgeV1 {
-                kind: PerceptionSourceDependentKindV1::MediaEvidence,
-                memory_space_id: episode.memory_space_id.clone(),
-                subject_id: episode.subject_id.clone(),
-                relationship_id: episode.relationship_id.clone(),
-                owner_key: media.key.clone(),
-                owner_revision: None,
-                content_digest: media.sha256.clone(),
-            })
-            .collect::<Vec<_>>();
         let source_ref = episode.source_ref()?;
-        let mut user_attachment_verified = !matches!(
-            episode.origin_ref,
-            PerceptionSourceRef::UserAttachment { .. }
-        );
-        for ((namespace, owner_key), value) in &after.json {
-            if namespace != "conversation_transcript" {
-                continue;
-            }
-            let record: TranscriptTurnRecord =
-                bm_core::compact_runtime::json::from_value(value.clone())
-                    .map_err(|error| invalid(error.to_string()))?;
-            if !record
-                .perception_source_uses
-                .iter()
-                .any(|usage| usage.source == source_ref)
-            {
-                continue;
-            }
-            if let PerceptionSourceRef::UserAttachment { message_id, .. } = &episode.origin_ref {
-                user_attachment_verified |= record.input_messages.iter().any(|message| {
-                    message.message_id == *message_id
-                        && message.role == "user"
-                        && message.authority
-                            == bm_core::memory::MemoryEvidenceAuthority::UserAsserted
-                });
-            }
-            let digest = format!(
-                "sha256:{:x}",
-                Sha256::digest(
-                    bm_core::compact_runtime::json::to_vec(&record)
-                        .map_err(|error| invalid(error.to_string()))?
-                )
-            );
-            expected_edges.push(PerceptionSourceDependentEdgeV1 {
-                kind: PerceptionSourceDependentKindV1::TranscriptTurn,
-                memory_space_id: record.key.memory_space_id.clone(),
-                subject_id: record.subject.clone(),
-                relationship_id: episode.relationship_id.clone(),
-                owner_key: owner_key.clone(),
-                owner_revision: Some(record.sequence),
-                content_digest: digest,
-            });
-        }
-        if !user_attachment_verified {
-            return Err(invalid(
-                "user-shared episode has no exact user message owner",
-            ));
-        }
-        append_live_long_term_edges(after, &source_ref, &mut expected_edges)?;
-        expected_edges.extend(live_soul_edges_for_source(&after.json, &source_ref)?);
+        let expected_edges = build_expected_perception_dependents_edges(after, &episode, true)?;
         let expected_root = PerceptionSourceDependentsRootV1::new(source_ref, expected_edges)?;
         if root != expected_root {
             return Err(invalid(
@@ -788,7 +897,15 @@ pub(crate) fn validate_perception_transaction_post_image(
             ));
         }
     }
-    for key in std::mem::take(&mut root_puts) {
+    Ok(())
+}
+
+fn validate_dependents_root_updates(
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    mutations: &mut PerceptionGraphMutations<'_>,
+) -> Result<()> {
+    for key in std::mem::take(&mut mutations.root_puts) {
         let before_episode = before
             .json
             .get(&(PERCEPTION_EPISODE_NAMESPACE.into(), key.into()))
@@ -827,57 +944,23 @@ pub(crate) fn validate_perception_transaction_post_image(
                 .map_err(|error| invalid(error.to_string()))?;
         new.validate_contract()?;
         let source_ref = episode.source_ref()?;
-        let mut expected_edges = episode
-            .media
-            .iter()
-            .map(|media| PerceptionSourceDependentEdgeV1 {
-                kind: PerceptionSourceDependentKindV1::MediaEvidence,
-                memory_space_id: episode.memory_space_id.clone(),
-                subject_id: episode.subject_id.clone(),
-                relationship_id: episode.relationship_id.clone(),
-                owner_key: media.key.clone(),
-                owner_revision: None,
-                content_digest: media.sha256.clone(),
-            })
-            .collect::<Vec<_>>();
-        for ((namespace, owner_key), value) in &after.json {
-            if namespace != "conversation_transcript" {
-                continue;
-            }
-            let record: TranscriptTurnRecord =
-                bm_core::compact_runtime::json::from_value(value.clone())
-                    .map_err(|error| invalid(error.to_string()))?;
-            if record
-                .perception_source_uses
-                .iter()
-                .any(|usage| usage.source == source_ref)
-            {
-                expected_edges.push(PerceptionSourceDependentEdgeV1 {
-                    kind: PerceptionSourceDependentKindV1::TranscriptTurn,
-                    memory_space_id: record.key.memory_space_id.clone(),
-                    subject_id: record.subject.clone(),
-                    relationship_id: episode.relationship_id.clone(),
-                    owner_key: owner_key.clone(),
-                    owner_revision: Some(record.sequence),
-                    content_digest: format!(
-                        "sha256:{:x}",
-                        Sha256::digest(
-                            bm_core::compact_runtime::json::to_vec(&record)
-                                .map_err(|error| invalid(error.to_string()))?
-                        )
-                    ),
-                });
-            }
-        }
-        append_live_long_term_edges(after, &source_ref, &mut expected_edges)?;
-        expected_edges.extend(live_soul_edges_for_source(&after.json, &source_ref)?);
+        let expected_edges = build_expected_perception_dependents_edges(after, &episode, false)?;
         if new != PerceptionSourceDependentsRootV1::new(source_ref, expected_edges)? {
             return Err(invalid(
                 "dependents update does not match exact live owners",
             ));
         }
     }
-    for key in episode_deletes {
+    Ok(())
+}
+
+fn validate_episode_deletes(
+    batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
+    after: &BackendTransactionState,
+    mutations: &mut PerceptionGraphMutations<'_>,
+) -> Result<()> {
+    for &key in &mutations.episode_deletes {
         let value = before
             .json
             .get(&(PERCEPTION_EPISODE_NAMESPACE.into(), key.into()))
@@ -911,10 +994,10 @@ pub(crate) fn validate_perception_transaction_post_image(
         {
             return Err(invalid("episode delete lacks advanced source fence"));
         }
-        if !tombstone_puts.remove(key) {
+        if !mutations.tombstone_puts.remove(key) {
             return Err(invalid("episode delete lacks a durable tombstone"));
         }
-        if !root_deletes.remove(key) {
+        if !mutations.root_deletes.remove(key) {
             return Err(invalid("episode delete lacks dependents root deletion"));
         }
         let historical_value = before
@@ -1000,7 +1083,7 @@ pub(crate) fn validate_perception_transaction_post_image(
             return Err(invalid("episode delete leaves a live derived dependent"));
         }
         if let Some(media) = &episode.media {
-            if !media_deletes.remove(media.key.as_str()) {
+            if !mutations.media_deletes.remove(media.key.as_str()) {
                 return Err(invalid("episode media is not deleted atomically"));
             }
             if after
@@ -1010,14 +1093,6 @@ pub(crate) fn validate_perception_transaction_post_image(
                 return Err(invalid("episode media remains after deletion"));
             }
         }
-    }
-    if !media_puts.is_empty()
-        || !media_deletes.is_empty()
-        || !tombstone_puts.is_empty()
-        || !root_puts.is_empty()
-        || !root_deletes.is_empty()
-    {
-        return Err(invalid("orphan perception media or tombstone mutation"));
     }
     Ok(())
 }

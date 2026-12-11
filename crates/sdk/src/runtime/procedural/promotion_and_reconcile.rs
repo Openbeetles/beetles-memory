@@ -656,8 +656,9 @@ impl MemoryRuntime {
     ) -> Result<ProceduralFeedbackApplicationPlan> {
         let runtime_budget = self.runtime_budget();
         let limits = &runtime_budget.governed_state_budget;
+        let identity = &job.feedback_source()?.identity;
         let owning_scope = AgentToolExperienceOwningScopeV1::Subject {
-            mounted_subject_id: job.feedback_source()?.identity.mounted_subject_id.clone(),
+            mounted_subject_id: identity.mounted_subject_id.clone(),
         };
         let store = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
@@ -665,32 +666,115 @@ impl MemoryRuntime {
                 "procedural feedback planning requires StorePlatform",
             )
         })?;
-        let manifest_key = agent_tool_experience_scope_manifest_key(
-            &job.feedback_source()?.identity.memory_space_id,
-            &owning_scope,
-        )?;
-        let mut manifest = store
-            .read_json_docs_by_keys(
-                AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
-                &[manifest_key],
-            )?
-            .pop()
-            .map(|doc| {
-                bm_core::compact_runtime::json::from_value::<AgentToolExperienceScopeManifestV1>(
-                    doc.value,
-                )
-                .map_err(|error| Error::config("procedural_feedback_planning", error.to_string()))
-            })
-            .transpose()?;
-        use bm_core::memory::{
-            ProceduralEvidenceRejection, ProceduralFeedbackMethodDispositionV1,
-            ProceduralMethodDispositionPhaseV1, ToolExecutionContributionV1, ToolExecutionCountsV1,
-        };
-        use bm_core::skills::{AgentToolExperienceBodyV1 as Body, AgentToolMethodSourceRefV2};
         let registries = self.agent_tool_registries();
+        let mut collected = self.collect_agent_tool_feedback_updates(
+            store,
+            &registries,
+            job,
+            &owning_scope,
+            source_record,
+            evidence,
+        )?;
+        let (mut mutations, mut preconditions, owner_bindings) = self
+            .plan_agent_tool_experience_updates(
+                store,
+                &registries,
+                limits,
+                job,
+                &owning_scope,
+                &mut collected,
+                now_secs,
+            )?;
+        let (accepted_count, partially_accepted_count, rejected_count) =
+            tally_feedback_group_outcomes(
+                evidence,
+                &collected.group_has_accepted_item,
+                &mut collected.method_dispositions,
+                job.feedback_source()?.submitted_count,
+            )?;
+        let owner_bindings = self.plan_runtime_skill_feedback_updates(
+            store,
+            limits,
+            job,
+            source_record,
+            evidence,
+            owner_bindings,
+            &mut mutations,
+            &mut preconditions,
+            now_secs,
+        )?;
+        self.collect_task_learning_feedback_preconditions(evidence, &mut preconditions)?;
+        let changed_count = u32::try_from(owner_bindings.len()).map_err(|_| {
+            Error::config(
+                "procedural_feedback_planning",
+                "changed owner count overflow",
+            )
+        })?;
+        // Selection freshness and the typed owner planner can depend on the
+        // same source. Preserve one exact CAS per address; divergent snapshots
+        // are evidence conflicts, never last-writer-wins conditions.
+        let mut normalized_preconditions = Vec::new();
+        merge_json_preconditions(&mut normalized_preconditions, preconditions)
+            .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict))?;
+        Ok(ProceduralFeedbackApplicationPlan {
+            mutations,
+            preconditions: normalized_preconditions,
+            owner_bindings,
+            accepted_count,
+            partially_accepted_count,
+            method_dispositions: collected.method_dispositions,
+            deferred_count: 0,
+            rejected_count,
+            changed_count,
+            rejection_cause: None,
+        })
+    }
+
+    fn collect_task_learning_feedback_preconditions(
+        &self,
+        evidence: &PostTurnLearningEvidenceV3,
+        preconditions: &mut Vec<StoreJsonPrecondition>,
+    ) -> Result<()> {
+        for feedback in &evidence.task_learning_feedback {
+            let current = self
+                .config
+                .platform
+                .task_learning_store()
+                .get(&feedback.learning_id)?
+                .ok_or_else(|| {
+                    feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict)
+                })?;
+            if !current
+                .permits_usage_feedback(&self.config.scope.channel, &self.config.scope.chat_id)
+                || current.canonical_content_digest()? != feedback.learning_digest
+            {
+                return Err(feedback_error(
+                    crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
+                ));
+            }
+            preconditions.push(StoreJsonPrecondition::Exact {
+                namespace: "task_learning".to_owned(),
+                key: current.learning_id.clone(),
+                value: bm_core::compact_runtime::json::to_value(&current).map_err(|_| {
+                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
+                })?,
+            });
+        }
+        Ok(())
+    }
+
+    fn collect_agent_tool_feedback_updates(
+        &self,
+        store: &StorePlatform,
+        registries: &[AgentToolRegistrySnapshot],
+        job: &ProceduralFeedbackJobV2,
+        owning_scope: &AgentToolExperienceOwningScopeV1,
+        source_record: &bm_core::memory::TranscriptTurnRecord,
+        evidence: &PostTurnLearningEvidenceV3,
+    ) -> Result<CollectedToolFeedbackInputs> {
         self.validate_feedback_sources(evidence)?;
         let current_contributions = evidence.execution_contributions_for_job(job)?;
-        let mut contributions = current_contributions
+        let contributions = current_contributions
             .iter()
             .map(|value| (value.contribution_id.clone(), value.clone()))
             .collect_btree_map();
@@ -705,7 +789,7 @@ impl MemoryRuntime {
                 )?;
                 let key = bm_core::skills::agent_tool_experience_material_key(
                     &reference.memory_space_id,
-                    &owning_scope,
+                    owning_scope,
                     &reference.owner_revision.owner_ref,
                     reference.owner_revision.owner_revision,
                 )?;
@@ -727,219 +811,245 @@ impl MemoryRuntime {
                 adopted_materials.insert(material.owner_ref.owner_id.clone(), material.clone());
                 Ok(material)
             })?;
-        let mut task_contributions = current_tasks
+        let task_contributions = current_tasks
             .iter()
             .map(|task| (task.contribution_id.clone(), task.clone()))
             .collect_btree_map();
-        let mut updates = BTreeMap::<String, ProceduralExperienceUpdate>::new();
-        let mut method_dispositions = Vec::new();
-        let mut group_has_accepted_item = vec![false; evidence.agent_tool_feedback.len()];
+        let mut collected = CollectedToolFeedbackInputs {
+            contributions,
+            task_contributions,
+            updates: BTreeMap::new(),
+            method_dispositions: Vec::new(),
+            group_has_accepted_item: vec![false; evidence.agent_tool_feedback.len()],
+            source_preconditions,
+        };
         for (group_index, feedback) in evidence.agent_tool_feedback.iter().enumerate() {
-            let registry = registries
-                .iter()
-                .find(|registry| registry.registry_ref() == feedback.registry_ref)
-                .ok_or_else(|| {
-                    feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict)
-                })?;
-            if !self
-                .procedural_applicability_for_conversation(
-                    &job.feedback_source()?.identity.conversation_id,
-                )?
-                .permits_registry_scope(&registry.scope)
-            {
-                return Err(feedback_error(
-                    crate::ProceduralLearningErrorKeyV1::ScopeMismatch,
-                ));
-            }
-            for rejected in &feedback.rejected_methods {
-                method_dispositions.push(ProceduralFeedbackMethodDispositionV1 {
+            self.collect_single_agent_tool_feedback_group(
+                registries,
+                job,
+                owning_scope,
+                &current_contributions,
+                group_index,
+                feedback,
+                &mut collected,
+            )?;
+        }
+        attach_adopted_method_tasks(&current_tasks, &adopted_materials, &mut collected.updates)?;
+        Ok(collected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_single_agent_tool_feedback_group(
+        &self,
+        registries: &[AgentToolRegistrySnapshot],
+        job: &ProceduralFeedbackJobV2,
+        owning_scope: &AgentToolExperienceOwningScopeV1,
+        current_contributions: &[bm_core::memory::ToolExecutionContributionV1],
+        group_index: usize,
+        feedback: &bm_core::memory::AdmittedAgentToolEvidenceV1,
+        collected: &mut CollectedToolFeedbackInputs,
+    ) -> Result<()> {
+        use bm_core::memory::{
+            ProceduralFeedbackMethodDispositionV1, ProceduralMethodDispositionPhaseV1,
+            ToolExecutionCountsV1,
+        };
+        use bm_core::skills::{AgentToolExperienceBodyV1 as Body, AgentToolMethodSourceRefV2};
+
+        let registry = registries
+            .iter()
+            .find(|registry| registry.registry_ref() == feedback.registry_ref)
+            .ok_or_else(|| feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict))?;
+        if !self
+            .procedural_applicability_for_conversation(
+                &job.feedback_source()?.identity.conversation_id,
+            )?
+            .permits_registry_scope(&registry.scope)
+        {
+            return Err(feedback_error(
+                crate::ProceduralLearningErrorKeyV1::ScopeMismatch,
+            ));
+        }
+        for rejected in &feedback.rejected_methods {
+            collected
+                .method_dispositions
+                .push(ProceduralFeedbackMethodDispositionV1 {
                     feedback_group_ordinal: group_index as u32,
                     method_ordinal: rejected.input_index,
                     phase: ProceduralMethodDispositionPhaseV1::Intake,
                     rejection: rejected.rejection,
                 });
-            }
-            let facts = current_contributions
+        }
+        let facts = current_contributions
+            .iter()
+            .filter(|value| {
+                value.tool.registry_ref == feedback.registry_ref
+                    && value.tool.tool_id == feedback.tool_id
+                    && value.tool.schema_fingerprint == feedback.schema_fingerprint
+                    && feedback.execution_facts.contains(&value.fact)
+            })
+            .collect::<Vec<_>>();
+        let mut bodies = Vec::new();
+        if !facts.is_empty() {
+            let mut refs = facts
                 .iter()
-                .filter(|value| {
-                    value.tool.registry_ref == feedback.registry_ref
-                        && value.tool.tool_id == feedback.tool_id
-                        && value.tool.schema_fingerprint == feedback.schema_fingerprint
-                        && feedback.execution_facts.contains(&value.fact)
+                .map(|value| {
+                    value.reference().map_err(|_| {
+                        feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict)
+                    })
                 })
-                .collect::<Vec<_>>();
-            let mut bodies = Vec::new();
-            if !facts.is_empty() {
-                let mut refs = facts
-                    .iter()
-                    .map(|value| {
-                        value.reference().map_err(|_| {
-                            feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict)
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                refs.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
-                bodies.push((
-                    Body::Execution {
-                        counts: ToolExecutionCountsV1::default(),
-                        contributions: refs,
-                    },
-                    None,
-                ));
-                group_has_accepted_item[group_index] = true;
-            }
-            let admitted_ordinals = (0..feedback.submitted_method_count).filter(|index| {
-                !feedback
-                    .rejected_methods
-                    .iter()
-                    .any(|item| item.input_index == *index)
-            });
-            for (ordinal, method) in admitted_ordinals.zip(&feedback.method_evidence) {
-                let mut refs = facts
-                    .iter()
-                    .filter(|value| method.execution_refs.contains(&value.fact.observation_id))
-                    .map(|value| {
-                        value.reference().map_err(|_| {
-                            feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict)
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                refs.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
-                let mut body = Body::Method {
-                    usage_contributions: Vec::new(),
-                    task_signature: method.task_signature.clone(),
-                    procedure: method.body.clone(),
-                    constraints: Vec::new(),
-                    sources: Vec::new(),
-                };
-                let method_digest = body.method_content_digest()?.ok_or_else(|| {
-                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                })?;
-                if let Body::Method { sources, .. } = &mut body {
-                    sources.push(AgentToolMethodSourceRefV2::ProducerDeclaration {
-                        source_job_id: job.job_id.clone(),
-                        method_id: method.method_id.clone(),
-                        method_digest,
-                        execution_refs: refs,
-                    });
-                }
-                bodies.push((body, Some(ordinal)));
-            }
-            for (body, ordinal) in bodies {
-                let owner_id = canonical_agent_tool_experience_owner_id(
-                    &job.feedback_source()?.identity.memory_space_id,
-                    &owning_scope,
-                    &registry.registry_id,
-                    &registry.scope,
-                    &feedback.tool_id,
-                    &feedback.schema_fingerprint,
-                    &body.focus(),
-                )?;
-                let update =
-                    updates
-                        .entry(owner_id)
-                        .or_insert_with(|| ProceduralExperienceUpdate {
-                            tool: bm_core::memory::ProceduralProducerToolV1 {
-                                registry_ref: feedback.registry_ref.clone(),
-                                tool_id: feedback.tool_id.clone(),
-                                schema_fingerprint: feedback.schema_fingerprint.clone(),
-                            },
-                            body: body.clone(),
-                            method_inputs: Vec::new(),
-                        });
-                if let Some(ordinal) = ordinal {
-                    update.method_inputs.push((group_index as u32, ordinal));
-                }
-                match (&mut update.body, body) {
-                    (
-                        Body::Execution {
-                            contributions: existing,
-                            ..
-                        },
-                        Body::Execution {
-                            contributions: added,
-                            ..
-                        },
-                    ) => {
-                        existing.extend(added);
-                        existing.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
-                        existing.dedup();
-                    }
-                    (
-                        Body::Method {
-                            procedure, sources, ..
-                        },
-                        Body::Method {
-                            procedure: added_procedure,
-                            sources: added,
-                            ..
-                        },
-                    ) => {
-                        // Contradictory declarations inside a single input cannot
-                        // choose a winning method by array order.
-                        if *procedure != added_procedure {
-                            return Err(feedback_error(
-                                crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
-                            ));
-                        }
-                        sources.extend(added);
-                        AgentToolMethodSourceRefV2::canonicalize(sources)?;
-                    }
-                    _ => {
-                        return Err(feedback_error(
-                            crate::ProceduralLearningErrorKeyV1::RepairRequired,
-                        ))
-                    }
-                }
-            }
+                .collect::<Result<Vec<_>>>()?;
+            refs.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+            bodies.push((
+                Body::Execution {
+                    counts: ToolExecutionCountsV1::default(),
+                    contributions: refs,
+                },
+                None,
+            ));
+            collected.group_has_accepted_item[group_index] = true;
         }
-        for task in &current_tasks {
-            let reference = &task.adoption.method;
-            let material = adopted_materials
-                .get(&reference.owner_revision.owner_ref.owner_id)
-                .ok_or_else(|| {
-                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                })?;
-            let update = updates
-                .entry(material.owner_ref.owner_id.clone())
-                .or_insert_with(|| {
-                    let mut body = material.body.clone();
-                    if let Body::Method {
-                        usage_contributions,
-                        ..
-                    } = &mut body
-                    {
-                        usage_contributions.clear();
-                    }
-                    ProceduralExperienceUpdate {
-                        tool: bm_core::memory::ProceduralProducerToolV1 {
-                            registry_ref: reference.registry_ref.clone(),
-                            tool_id: reference.tool_id.clone(),
-                            schema_fingerprint: reference.schema_fingerprint.clone(),
-                        },
-                        body,
-                        method_inputs: Vec::new(),
-                    }
-                });
-            if update.body.method_content_digest()? != Some(task.method_content_digest.clone()) {
-                return Err(feedback_error(
-                    crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
-                ));
-            }
-            let Body::Method {
-                usage_contributions,
-                ..
-            } = &mut update.body
-            else {
-                return Err(feedback_error(
-                    crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
-                ));
+        let admitted_ordinals = (0..feedback.submitted_method_count).filter(|index| {
+            !feedback
+                .rejected_methods
+                .iter()
+                .any(|item| item.input_index == *index)
+        });
+        for (ordinal, method) in admitted_ordinals.zip(&feedback.method_evidence) {
+            let mut refs = facts
+                .iter()
+                .filter(|value| method.execution_refs.contains(&value.fact.observation_id))
+                .map(|value| {
+                    value.reference().map_err(|_| {
+                        feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict)
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            refs.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+            let mut body = Body::Method {
+                usage_contributions: Vec::new(),
+                task_signature: method.task_signature.clone(),
+                procedure: method.body.clone(),
+                constraints: Vec::new(),
+                sources: Vec::new(),
             };
-            usage_contributions.push(task.reference()?);
+            let method_digest = body.method_content_digest()?.ok_or_else(|| {
+                feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
+            })?;
+            if let Body::Method { sources, .. } = &mut body {
+                sources.push(AgentToolMethodSourceRefV2::ProducerDeclaration {
+                    source_job_id: job.job_id.clone(),
+                    method_id: method.method_id.clone(),
+                    method_digest,
+                    execution_refs: refs,
+                });
+            }
+            bodies.push((body, Some(ordinal)));
         }
+        for (body, ordinal) in bodies {
+            let owner_id = canonical_agent_tool_experience_owner_id(
+                &job.feedback_source()?.identity.memory_space_id,
+                owning_scope,
+                &registry.registry_id,
+                &registry.scope,
+                &feedback.tool_id,
+                &feedback.schema_fingerprint,
+                &body.focus(),
+            )?;
+            let update =
+                collected
+                    .updates
+                    .entry(owner_id)
+                    .or_insert_with(|| ProceduralExperienceUpdate {
+                        tool: bm_core::memory::ProceduralProducerToolV1 {
+                            registry_ref: feedback.registry_ref.clone(),
+                            tool_id: feedback.tool_id.clone(),
+                            schema_fingerprint: feedback.schema_fingerprint.clone(),
+                        },
+                        body: body.clone(),
+                        method_inputs: Vec::new(),
+                    });
+            if let Some(ordinal) = ordinal {
+                update.method_inputs.push((group_index as u32, ordinal));
+            }
+            match (&mut update.body, body) {
+                (
+                    Body::Execution {
+                        contributions: existing,
+                        ..
+                    },
+                    Body::Execution {
+                        contributions: added,
+                        ..
+                    },
+                ) => {
+                    existing.extend(added);
+                    existing.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+                    existing.dedup();
+                }
+                (
+                    Body::Method {
+                        procedure, sources, ..
+                    },
+                    Body::Method {
+                        procedure: added_procedure,
+                        sources: added,
+                        ..
+                    },
+                ) => {
+                    // Contradictory declarations inside a single input cannot
+                    // choose a winning method by array order.
+                    if *procedure != added_procedure {
+                        return Err(feedback_error(
+                            crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
+                        ));
+                    }
+                    sources.extend(added);
+                    AgentToolMethodSourceRefV2::canonicalize(sources)?;
+                }
+                _ => {
+                    return Err(feedback_error(
+                        crate::ProceduralLearningErrorKeyV1::RepairRequired,
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_agent_tool_experience_updates(
+        &self,
+        store: &StorePlatform,
+        registries: &[AgentToolRegistrySnapshot],
+        limits: &bm_core::budget::GovernedStateRuntimeBudget,
+        job: &ProceduralFeedbackJobV2,
+        owning_scope: &AgentToolExperienceOwningScopeV1,
+        collected: &mut CollectedToolFeedbackInputs,
+        now_secs: u64,
+    ) -> Result<(
+        Vec<StoreMutation>,
+        Vec<StoreJsonPrecondition>,
+        Vec<bm_core::memory::ProceduralAppliedOwnerBindingV1>,
+    )> {
+        let memory_space_id = &job.feedback_source()?.identity.memory_space_id;
+        let manifest_key = agent_tool_experience_scope_manifest_key(memory_space_id, owning_scope)?;
+        let mut manifest = store
+            .read_json_docs_by_keys(
+                AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
+                &[manifest_key],
+            )?
+            .pop()
+            .map(|doc| {
+                bm_core::compact_runtime::json::from_value::<AgentToolExperienceScopeManifestV1>(
+                    doc.value,
+                )
+                .map_err(|error| Error::config("procedural_feedback_planning", error.to_string()))
+            })
+            .transpose()?;
+        let updates = std::mem::take(&mut collected.updates);
         let mut plans = Vec::new();
         for (owner_id, mut update) in updates {
-            let tool = &update.tool;
+            let tool = update.tool.clone();
             let registry = registries
                 .iter()
                 .find(|registry| registry.registry_ref() == tool.registry_ref)
@@ -950,124 +1060,19 @@ impl MemoryRuntime {
                 GovernedMemoryOwnerPlane::AgentToolExperience,
                 owner_id,
             );
-            let head_key = agent_tool_experience_head_key(
-                &job.feedback_source()?.identity.memory_space_id,
-                &owning_scope,
+            let (previous_head, previous_material) = read_agent_tool_experience_head_and_material(
+                store,
+                memory_space_id,
+                owning_scope,
                 &owner_ref,
             )?;
-            let previous_head = store
-                .read_json_docs_by_keys(AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE, &[head_key])?
-                .pop()
-                .map(|doc| {
-                    bm_core::compact_runtime::json::from_value::<AgentToolExperienceOwnerHeadV3>(
-                        doc.value,
-                    )
-                    .map_err(|_| {
-                        feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                    })
-                })
-                .transpose()?;
-            if previous_head.as_ref().is_some_and(|head| {
-                head.state == bm_core::skills::AgentToolExperienceHeadStateV3::Tombstoned
-            }) {
-                return Err(feedback_error(
-                    crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
-                ));
-            }
-            let previous_material = previous_head
-                .as_ref()
-                .map(|head| {
-                    let revision = head.retained_revisions.last().ok_or_else(|| {
-                        feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                    })?;
-                    let doc = store
-                        .read_json_docs_by_keys(
-                            AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
-                            std::slice::from_ref(&revision.material_key),
-                        )?
-                        .pop()
-                        .ok_or_else(|| {
-                            feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                        })?;
-                    let material: AgentToolExperienceRevisionMaterialV4 =
-                        bm_core::compact_runtime::json::from_value(doc.value).map_err(|_| {
-                            feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                        })?;
-                    AgentToolExperienceHeadBindingV1::from_head_and_material(head, &material)?;
-                    Ok::<_, Error>(material)
-                })
-                .transpose()?;
-            if let Some(previous) = &previous_material {
-                let authorized =
-                    self.authorized_retained_tool_material(previous, &mut source_preconditions)?;
-                let authorized_body = authorized.body.as_ref().map(|(body, _)| body);
-                let method_content_conflict = update.body.method_content_digest()?
-                    != previous.body.method_content_digest()?;
-                match (&mut update.body, &previous.body) {
-                    (Body::Execution { contributions, .. }, Body::Execution { .. }) => {
-                        if let Some(Body::Execution {
-                            contributions: retained,
-                            ..
-                        }) = authorized_body
-                        {
-                            contributions.extend(retained.clone());
-                        }
-                        contributions
-                            .compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
-                        contributions.dedup();
-                    }
-                    (
-                        Body::Method {
-                            sources,
-                            usage_contributions,
-                            ..
-                        },
-                        Body::Method { .. },
-                    ) => {
-                        if method_content_conflict {
-                            for (group, ordinal) in &update.method_inputs {
-                                method_dispositions.push(ProceduralFeedbackMethodDispositionV1 {
-                                    feedback_group_ordinal: *group,
-                                    method_ordinal: *ordinal,
-                                    phase: ProceduralMethodDispositionPhaseV1::Application,
-                                    rejection:
-                                        ProceduralEvidenceRejection::MethodOwnerContentConflict,
-                                });
-                            }
-                            let head = previous_head.as_ref().ok_or_else(|| {
-                                feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                            })?;
-                            source_preconditions.push(StoreJsonPrecondition::Exact {
-                                namespace: AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE.to_owned(),
-                                key: head.physical_key.clone(),
-                                value: bm_core::compact_runtime::json::to_value(head).map_err(
-                                    |_| {
-                                        feedback_error(
-                                            crate::ProceduralLearningErrorKeyV1::RepairRequired,
-                                        )
-                                    },
-                                )?,
-                            });
-                            continue;
-                        }
-                        if let Some(Body::Method {
-                            sources: retained, ..
-                        }) = authorized_body
-                        {
-                            sources.extend(retained.clone());
-                        }
-                        usage_contributions.extend(authorized.retained_tasks);
-                        AgentToolMethodSourceRefV2::canonicalize(sources)?;
-                        usage_contributions
-                            .compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
-                        usage_contributions.dedup();
-                    }
-                    _ => {
-                        return Err(feedback_error(
-                            crate::ProceduralLearningErrorKeyV1::RepairRequired,
-                        ))
-                    }
-                }
+            if self.merge_retained_tool_experience_update(
+                &mut update,
+                previous_head.as_ref(),
+                previous_material.as_ref(),
+                collected,
+            )? {
+                continue;
             }
             if update.body.contribution_count()
                 > limits.max_agent_tool_experience_evidence_refs_per_owner
@@ -1076,150 +1081,16 @@ impl MemoryRuntime {
                     crate::ProceduralLearningErrorKeyV1::BudgetExceeded,
                 ));
             }
-            let mut task_execution_refs = Vec::new();
-            let mut exact_tasks = Vec::new();
-            for reference in update.body.method_usage_contributions() {
-                if !task_contributions.contains_key(&reference.contribution_id) {
-                    let document = store.read_json_docs_by_keys(
-                        crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
-                        std::slice::from_ref(&reference.source_job_id),
-                    )?.pop().ok_or_else(|| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
-                    let ledger: bm_core::memory::ProceduralFeedbackApplicationLedgerV3 =
-                        bm_core::compact_runtime::json::from_value(document.value.clone())
-                            .map_err(|_| {
-                                feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                            })?;
-                    ledger.validate()?;
-                    if ledger.job_id != reference.source_job_id
-                        || ledger.identity.memory_space_id
-                            != job.feedback_source()?.identity.memory_space_id
-                        || ledger.identity.mounted_subject_id
-                            != job.feedback_source()?.identity.mounted_subject_id
-                    {
-                        return Err(feedback_error(
-                            crate::ProceduralLearningErrorKeyV1::RepairRequired,
-                        ));
-                    }
-                    for task in ledger.method_task_contributions {
-                        if task_contributions
-                            .insert(task.contribution_id.clone(), task.clone())
-                            .is_some_and(|old| old != task)
-                        {
-                            return Err(feedback_error(
-                                crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
-                            ));
-                        }
-                    }
-                    for fact in ledger.execution_contributions {
-                        if contributions
-                            .insert(fact.contribution_id.clone(), fact.clone())
-                            .is_some_and(|old| old != fact)
-                        {
-                            return Err(feedback_error(
-                                crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
-                            ));
-                        }
-                    }
-                    source_preconditions.push(StoreJsonPrecondition::Exact {
-                        namespace: document.namespace,
-                        key: document.key,
-                        value: document.value,
-                    });
-                }
-                let task = task_contributions
-                    .get(&reference.contribution_id)
-                    .ok_or_else(|| {
-                        feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                    })?;
-                if task.reference()? != *reference {
-                    return Err(feedback_error(
-                        crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
-                    ));
-                }
-                task_execution_refs.extend(task.execution_refs.clone());
-                exact_tasks.push(task.clone());
-            }
-            let mut refs = match &update.body {
-                Body::Execution { contributions, .. } => contributions.iter().collect::<Vec<_>>(),
-                Body::Method { sources, .. } => sources
-                    .iter()
-                    .flat_map(|source| source.execution_refs())
-                    .collect(),
-            };
-            refs.extend(task_execution_refs.iter());
-            // Follow only this owner's retained contribution roots. Unrelated
-            // subjects/tools must not consume this operation's read budget.
-            for reference in refs {
-                if contributions.contains_key(&reference.contribution_id) {
-                    continue;
-                }
-                let document = store.read_json_docs_by_keys(
-                    crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
-                    std::slice::from_ref(&reference.source_job_id))?.pop().ok_or_else(||
-                        feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
-                let ledger: bm_core::memory::ProceduralFeedbackApplicationLedgerV3 =
-                    bm_core::compact_runtime::json::from_value(document.value.clone()).map_err(
-                        |_| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired),
-                    )?;
-                ledger.validate()?;
-                if ledger.job_id != reference.source_job_id
-                    || ledger.identity.memory_space_id
-                        != job.feedback_source()?.identity.memory_space_id
-                    || ledger.identity.mounted_subject_id
-                        != job.feedback_source()?.identity.mounted_subject_id
-                {
-                    return Err(feedback_error(
-                        crate::ProceduralLearningErrorKeyV1::RepairRequired,
-                    ));
-                }
-                for contribution in ledger.execution_contributions {
-                    if let Some(previous) = contributions
-                        .insert(contribution.contribution_id.clone(), contribution.clone())
-                    {
-                        if previous != contribution {
-                            return Err(feedback_error(
-                                crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
-                            ));
-                        }
-                    }
-                }
-                source_preconditions.push(StoreJsonPrecondition::Exact {
-                    namespace: document.namespace,
-                    key: document.key,
-                    value: document.value,
-                });
-            }
-            let exact_fact = |reference: &bm_core::memory::ProceduralContributionRefV1| -> Result<&ToolExecutionContributionV1> {
-                let fact = contributions.get(&reference.contribution_id).ok_or_else(||
-                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
-                if fact.reference().ok().as_ref() != Some(reference)
-                    || fact.source.memory_space_id != job.feedback_source()?.identity.memory_space_id
-                    || fact.source.mounted_subject_id != job.feedback_source()?.identity.mounted_subject_id
-                    || fact.tool.registry_ref != tool.registry_ref || fact.tool.tool_id != tool.tool_id
-                    || fact.tool.schema_fingerprint != tool.schema_fingerprint {
-                    return Err(feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired));
-                }
-                Ok(fact)
-            };
-            let mut references = match &update.body {
-                Body::Execution { contributions, .. } => contributions.iter().collect::<Vec<_>>(),
-                Body::Method { sources, .. } => sources
-                    .iter()
-                    .flat_map(|source| source.execution_refs())
-                    .collect(),
-            };
-            references.extend(task_execution_refs.iter());
-            let exact_contributions = references
-                .into_iter()
-                .map(|reference| exact_fact(reference).cloned())
-                .collect::<Result<Vec<_>>>()?;
+            let (exact_contributions, exact_tasks) = resolve_agent_tool_update_contributions(
+                store,
+                job,
+                &tool,
+                &update.body,
+                collected,
+            )?;
             let (body, status) = bm_core::memory::reduce_agent_tool_experience_contributions(
                 &job.work.subject_scope(),
-                &bm_core::memory::ProceduralProducerToolV1 {
-                    registry_ref: tool.registry_ref.clone(),
-                    tool_id: tool.tool_id.clone(),
-                    schema_fingerprint: tool.schema_fingerprint.clone(),
-                },
+                &tool,
                 &update.body,
                 &exact_contributions,
                 &exact_tasks,
@@ -1229,7 +1100,7 @@ impl MemoryRuntime {
             .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
             update.body = body;
             for (group, _) in &update.method_inputs {
-                group_has_accepted_item[*group as usize] = true;
+                collected.group_has_accepted_item[*group as usize] = true;
             }
             let revision = previous_head
                 .as_ref()
@@ -1250,7 +1121,7 @@ impl MemoryRuntime {
                 .map(AgentToolExperienceRetainedRevisionDigestV3::from_material)
                 .transpose()?;
             let material = AgentToolExperienceRevisionMaterialV4::build(
-                &job.feedback_source()?.identity.memory_space_id,
+                memory_space_id,
                 owning_scope.clone(),
                 &registry.registry_id,
                 registry.scope.clone(),
@@ -1274,7 +1145,7 @@ impl MemoryRuntime {
                 &material,
             )?);
             let head = AgentToolExperienceOwnerHeadV3::build(
-                &job.feedback_source()?.identity.memory_space_id,
+                memory_space_id,
                 owning_scope.clone(),
                 material.owner_ref.clone(),
                 revision,
@@ -1292,7 +1163,7 @@ impl MemoryRuntime {
                 manifest
                     .as_ref()
                     .map_or(1, |manifest| manifest.revision.saturating_add(1)),
-                &job.feedback_source()?.identity.memory_space_id,
+                memory_space_id,
                 owning_scope.clone(),
                 bindings,
                 limits.max_agent_tool_experience_owners_per_subject,
@@ -1310,83 +1181,124 @@ impl MemoryRuntime {
             )?);
             manifest = Some(next_manifest);
         }
-        let (mut mutations, mut preconditions, owner_revisions) =
-            combine_agent_tool_experience_plans(
-                &plans,
-                limits.max_agent_tool_experience_owners_per_subject,
-            )?;
-        preconditions.extend(source_preconditions);
-        method_dispositions
-            .compact_sort_by_key(|item| (item.feedback_group_ordinal, item.method_ordinal));
-        let mut accepted_count = u32::try_from(
-            evidence
-                .runtime_skill_feedback
-                .len()
-                .saturating_add(evidence.agent_skill_feedback.len())
-                .saturating_add(evidence.task_learning_feedback.len())
-                .saturating_add(evidence.method_adoptions.len())
-                .saturating_add(evidence.method_task_evaluations.len()),
-        )
-        .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict))?;
-        let mut partially_accepted_count = 0_u32;
-        let deferred_count = 0_u32;
-        let mut rejected_count = 0_u32;
-        for (group, accepted) in group_has_accepted_item.iter().enumerate() {
-            let rejected = method_dispositions
-                .iter()
-                .any(|item| item.feedback_group_ordinal == group as u32);
-            match (*accepted, rejected) {
-                (true, true) => partially_accepted_count += 1,
-                (true, false) => accepted_count += 1,
-                (false, _) => rejected_count += 1,
+        let (mutations, mut preconditions, owner_revisions) = combine_agent_tool_experience_plans(
+            &plans,
+            limits.max_agent_tool_experience_owners_per_subject,
+        )?;
+        preconditions.extend(std::mem::take(&mut collected.source_preconditions));
+        let owner_bindings = build_agent_tool_owner_bindings(owner_revisions, &mutations)?;
+        Ok((mutations, preconditions, owner_bindings))
+    }
+
+    fn merge_retained_tool_experience_update(
+        &self,
+        update: &mut ProceduralExperienceUpdate,
+        previous_head: Option<&AgentToolExperienceOwnerHeadV3>,
+        previous_material: Option<&AgentToolExperienceRevisionMaterialV4>,
+        collected: &mut CollectedToolFeedbackInputs,
+    ) -> Result<bool> {
+        use bm_core::memory::{
+            ProceduralEvidenceRejection, ProceduralFeedbackMethodDispositionV1,
+            ProceduralMethodDispositionPhaseV1,
+        };
+        use bm_core::skills::{AgentToolExperienceBodyV1 as Body, AgentToolMethodSourceRefV2};
+
+        let Some(previous) = previous_material else {
+            return Ok(false);
+        };
+        let authorized =
+            self.authorized_retained_tool_material(previous, &mut collected.source_preconditions)?;
+        let authorized_body = authorized.body.as_ref().map(|(body, _)| body);
+        let method_content_conflict =
+            update.body.method_content_digest()? != previous.body.method_content_digest()?;
+        match (&mut update.body, &previous.body) {
+            (Body::Execution { contributions, .. }, Body::Execution { .. }) => {
+                if let Some(Body::Execution {
+                    contributions: retained,
+                    ..
+                }) = authorized_body
+                {
+                    contributions.extend(retained.clone());
+                }
+                contributions.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+                contributions.dedup();
             }
-        }
-        if accepted_count
-            .checked_add(partially_accepted_count)
-            .and_then(|value| value.checked_add(rejected_count))
-            != Some(job.feedback_source()?.submitted_count)
-        {
-            return Err(feedback_error(
-                crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
-            ));
-        }
-        let mut owner_bindings = owner_revisions
-            .into_iter()
-            .map(|revision| {
-                let content_digest = mutations
-                    .iter()
-                    .find_map(|mutation| match mutation {
-                        StoreMutation::PutJson {
-                            namespace, value, ..
-                        } if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
-                            bm_core::compact_runtime::json::from_value::<
-                                AgentToolExperienceRevisionMaterialV4,
-                            >(value.clone())
-                            .ok()
-                            .filter(|material| {
-                                material.owner_ref == revision.owner_ref
-                                    && material.owner_revision == revision.owner_revision
-                            })
-                            .map(|material| material.content_digest)
-                        }
-                        _ => None,
-                    })
-                    .ok_or_else(|| {
+            (
+                Body::Method {
+                    sources,
+                    usage_contributions,
+                    ..
+                },
+                Body::Method { .. },
+            ) => {
+                if method_content_conflict {
+                    for (group, ordinal) in &update.method_inputs {
+                        collected
+                            .method_dispositions
+                            .push(ProceduralFeedbackMethodDispositionV1 {
+                                feedback_group_ordinal: *group,
+                                method_ordinal: *ordinal,
+                                phase: ProceduralMethodDispositionPhaseV1::Application,
+                                rejection: ProceduralEvidenceRejection::MethodOwnerContentConflict,
+                            });
+                    }
+                    let head = previous_head.ok_or_else(|| {
                         feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                     })?;
-                Ok(
-                    bm_core::memory::ProceduralAppliedOwnerBindingV1::AgentToolExperience {
-                        owner_revision: revision,
-                        content_digest,
-                    },
-                )
-            })
-            .collect::<Result<Vec<_>>>()?;
+                    collected
+                        .source_preconditions
+                        .push(StoreJsonPrecondition::Exact {
+                            namespace: AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE.to_owned(),
+                            key: head.physical_key.clone(),
+                            value: bm_core::compact_runtime::json::to_value(head).map_err(
+                                |_| {
+                                    feedback_error(
+                                        crate::ProceduralLearningErrorKeyV1::RepairRequired,
+                                    )
+                                },
+                            )?,
+                        });
+                    return Ok(true);
+                }
+                if let Some(Body::Method {
+                    sources: retained, ..
+                }) = authorized_body
+                {
+                    sources.extend(retained.clone());
+                }
+                usage_contributions.extend(authorized.retained_tasks);
+                AgentToolMethodSourceRefV2::canonicalize(sources)?;
+                usage_contributions
+                    .compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+                usage_contributions.dedup();
+            }
+            _ => {
+                return Err(feedback_error(
+                    crate::ProceduralLearningErrorKeyV1::RepairRequired,
+                ))
+            }
+        }
+        Ok(false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_runtime_skill_feedback_updates(
+        &self,
+        store: &StorePlatform,
+        limits: &bm_core::budget::GovernedStateRuntimeBudget,
+        job: &ProceduralFeedbackJobV2,
+        source_record: &bm_core::memory::TranscriptTurnRecord,
+        evidence: &PostTurnLearningEvidenceV3,
+        mut owner_bindings: Vec<bm_core::memory::ProceduralAppliedOwnerBindingV1>,
+        mutations: &mut Vec<StoreMutation>,
+        preconditions: &mut Vec<StoreJsonPrecondition>,
+        now_secs: u64,
+    ) -> Result<Vec<bm_core::memory::ProceduralAppliedOwnerBindingV1>> {
         let mut runtime_records = self.plan_runtime_promotions_from_accepted_experiences(
             job,
             source_record,
-            &mutations,
-            &mut preconditions,
+            mutations,
+            preconditions,
             now_secs,
         )?;
         for record in &runtime_records {
@@ -1442,14 +1354,8 @@ impl MemoryRuntime {
                 .cloned()
                 .collect::<Vec<_>>();
             for reference in &current.lifecycle.usage_outcome.contributions {
-                let document = store.read_json_docs_by_keys(crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
-                    std::slice::from_ref(&reference.source_job_id))?.pop()
-                    .ok_or_else(|| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
-                let ledger: bm_core::memory::ProceduralFeedbackApplicationLedgerV3 =
-                    bm_core::compact_runtime::json::from_value(document.value.clone()).map_err(
-                        |_| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired),
-                    )?;
-                ledger.validate()?;
+                let (ledger, doc) =
+                    load_validated_feedback_ledger(store, &reference.source_job_id)?;
                 let contribution = ledger
                     .runtime_skill_contributions
                     .iter()
@@ -1464,9 +1370,9 @@ impl MemoryRuntime {
                 }
                 usage.push(contribution.clone());
                 preconditions.push(StoreJsonPrecondition::Exact {
-                    namespace: document.namespace,
-                    key: document.key,
-                    value: document.value,
+                    namespace: doc.namespace,
+                    key: doc.key,
+                    value: doc.value,
                 });
             }
             let next = current.apply_usage_contributions(
@@ -1496,54 +1402,347 @@ impl MemoryRuntime {
             mutations.extend(plan.mutations);
             preconditions.extend(plan.preconditions);
         }
-        for feedback in &evidence.task_learning_feedback {
-            let current = self
-                .config
-                .platform
-                .task_learning_store()
-                .get(&feedback.learning_id)?
+        Ok(owner_bindings)
+    }
+}
+
+fn read_agent_tool_experience_head_and_material(
+    store: &StorePlatform,
+    memory_space_id: &str,
+    owning_scope: &AgentToolExperienceOwningScopeV1,
+    owner_ref: &GovernedMemoryOwnerRef,
+) -> Result<(
+    Option<AgentToolExperienceOwnerHeadV3>,
+    Option<AgentToolExperienceRevisionMaterialV4>,
+)> {
+    let head_key = agent_tool_experience_head_key(memory_space_id, owning_scope, owner_ref)?;
+    let previous_head = store
+        .read_json_docs_by_keys(AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE, &[head_key])?
+        .pop()
+        .map(|doc| {
+            bm_core::compact_runtime::json::from_value::<AgentToolExperienceOwnerHeadV3>(doc.value)
+                .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))
+        })
+        .transpose()?;
+    if previous_head.as_ref().is_some_and(|head| {
+        head.state == bm_core::skills::AgentToolExperienceHeadStateV3::Tombstoned
+    }) {
+        return Err(feedback_error(
+            crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
+        ));
+    }
+    let previous_material = previous_head
+        .as_ref()
+        .map(|head| {
+            let revision = head.retained_revisions.last().ok_or_else(|| {
+                feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
+            })?;
+            let doc = store
+                .read_json_docs_by_keys(
+                    AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
+                    std::slice::from_ref(&revision.material_key),
+                )?
+                .pop()
                 .ok_or_else(|| {
-                    feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict)
+                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                 })?;
-            if !current
-                .permits_usage_feedback(&self.config.scope.channel, &self.config.scope.chat_id)
-                || current.canonical_content_digest()? != feedback.learning_digest
+            let material: AgentToolExperienceRevisionMaterialV4 =
+                bm_core::compact_runtime::json::from_value(doc.value).map_err(|_| {
+                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
+                })?;
+            AgentToolExperienceHeadBindingV1::from_head_and_material(head, &material)?;
+            Ok::<_, Error>(material)
+        })
+        .transpose()?;
+    Ok((previous_head, previous_material))
+}
+
+fn build_agent_tool_owner_bindings(
+    owner_revisions: Vec<bm_core::memory::GovernedOwnerRevisionRef>,
+    mutations: &[StoreMutation],
+) -> Result<Vec<bm_core::memory::ProceduralAppliedOwnerBindingV1>> {
+    owner_revisions
+        .into_iter()
+        .map(|revision| {
+            let content_digest = mutations
+                .iter()
+                .find_map(|mutation| match mutation {
+                    StoreMutation::PutJson {
+                        namespace, value, ..
+                    } if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
+                        bm_core::compact_runtime::json::from_value::<
+                            AgentToolExperienceRevisionMaterialV4,
+                        >(value.clone())
+                        .ok()
+                        .filter(|material| {
+                            material.owner_ref == revision.owner_ref
+                                && material.owner_revision == revision.owner_revision
+                        })
+                        .map(|material| material.content_digest)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
+                })?;
+            Ok(
+                bm_core::memory::ProceduralAppliedOwnerBindingV1::AgentToolExperience {
+                    owner_revision: revision,
+                    content_digest,
+                },
+            )
+        })
+        .collect()
+}
+
+fn load_validated_feedback_ledger(
+    store: &StorePlatform,
+    source_job_id: &str,
+) -> Result<(
+    bm_core::memory::ProceduralFeedbackApplicationLedgerV3,
+    crate::StoreSnapshotJsonDoc,
+)> {
+    let document = store
+        .read_json_docs_by_keys(
+            crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
+            std::slice::from_ref(&source_job_id.to_string()),
+        )?
+        .pop()
+        .ok_or_else(|| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
+    let ledger: bm_core::memory::ProceduralFeedbackApplicationLedgerV3 =
+        bm_core::compact_runtime::json::from_value(document.value.clone())
+            .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
+    ledger.validate()?;
+    Ok((ledger, document))
+}
+
+fn merge_scoped_feedback_ledger(
+    store: &StorePlatform,
+    job: &ProceduralFeedbackJobV2,
+    source_job_id: &str,
+    collected: &mut CollectedToolFeedbackInputs,
+    include_tasks: bool,
+) -> Result<()> {
+    let identity = &job.feedback_source()?.identity;
+    let (ledger, document) = load_validated_feedback_ledger(store, source_job_id)?;
+    if ledger.job_id != source_job_id
+        || ledger.identity.memory_space_id != identity.memory_space_id
+        || ledger.identity.mounted_subject_id != identity.mounted_subject_id
+    {
+        return Err(feedback_error(
+            crate::ProceduralLearningErrorKeyV1::RepairRequired,
+        ));
+    }
+    if include_tasks {
+        for task in ledger.method_task_contributions {
+            if collected
+                .task_contributions
+                .insert(task.contribution_id.clone(), task.clone())
+                .is_some_and(|old| old != task)
             {
                 return Err(feedback_error(
                     crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
                 ));
             }
-            preconditions.push(StoreJsonPrecondition::Exact {
-                namespace: "task_learning".to_owned(),
-                key: current.learning_id.clone(),
-                value: bm_core::compact_runtime::json::to_value(&current).map_err(|_| {
-                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                })?,
-            });
         }
-        let changed_count = u32::try_from(owner_bindings.len()).map_err(|_| {
-            Error::config(
-                "procedural_feedback_planning",
-                "changed owner count overflow",
-            )
-        })?;
-        // Selection freshness and the typed owner planner can depend on the
-        // same source. Preserve one exact CAS per address; divergent snapshots
-        // are evidence conflicts, never last-writer-wins conditions.
-        let mut normalized_preconditions = Vec::new();
-        merge_json_preconditions(&mut normalized_preconditions, preconditions)
-            .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict))?;
-        Ok(ProceduralFeedbackApplicationPlan {
-            mutations,
-            preconditions: normalized_preconditions,
-            owner_bindings,
-            accepted_count,
-            partially_accepted_count,
-            method_dispositions,
-            deferred_count,
-            rejected_count,
-            changed_count,
-            rejection_cause: None,
-        })
     }
+    for fact in ledger.execution_contributions {
+        if collected
+            .contributions
+            .insert(fact.contribution_id.clone(), fact.clone())
+            .is_some_and(|old| old != fact)
+        {
+            return Err(feedback_error(
+                crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
+            ));
+        }
+    }
+    collected
+        .source_preconditions
+        .push(StoreJsonPrecondition::Exact {
+            namespace: document.namespace,
+            key: document.key,
+            value: document.value,
+        });
+    Ok(())
+}
+
+fn resolve_agent_tool_update_contributions(
+    store: &StorePlatform,
+    job: &ProceduralFeedbackJobV2,
+    tool: &bm_core::memory::ProceduralProducerToolV1,
+    body: &bm_core::skills::AgentToolExperienceBodyV1,
+    collected: &mut CollectedToolFeedbackInputs,
+) -> Result<(
+    Vec<bm_core::memory::ToolExecutionContributionV1>,
+    Vec<bm_core::memory::MethodTaskContributionV1>,
+)> {
+    use bm_core::skills::AgentToolExperienceBodyV1 as Body;
+
+    let mut task_execution_refs = Vec::new();
+    let mut exact_tasks = Vec::new();
+    for reference in body.method_usage_contributions() {
+        if !collected
+            .task_contributions
+            .contains_key(&reference.contribution_id)
+        {
+            merge_scoped_feedback_ledger(store, job, &reference.source_job_id, collected, true)?;
+        }
+        let task = collected
+            .task_contributions
+            .get(&reference.contribution_id)
+            .ok_or_else(|| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
+        if task.reference()? != *reference {
+            return Err(feedback_error(
+                crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
+            ));
+        }
+        task_execution_refs.extend(task.execution_refs.clone());
+        exact_tasks.push(task.clone());
+    }
+    let mut refs = match body {
+        Body::Execution { contributions, .. } => contributions.iter().collect::<Vec<_>>(),
+        Body::Method { sources, .. } => sources
+            .iter()
+            .flat_map(|source| source.execution_refs())
+            .collect(),
+    };
+    refs.extend(task_execution_refs.iter());
+    // Follow only this owner's retained contribution roots. Unrelated
+    // subjects/tools must not consume this operation's read budget.
+    for reference in &refs {
+        if !collected
+            .contributions
+            .contains_key(&reference.contribution_id)
+        {
+            merge_scoped_feedback_ledger(store, job, &reference.source_job_id, collected, false)?;
+        }
+    }
+    let identity = &job.feedback_source()?.identity;
+    let exact_contributions = refs
+        .into_iter()
+        .map(|reference| {
+            let fact = collected
+                .contributions
+                .get(&reference.contribution_id)
+                .ok_or_else(|| {
+                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
+                })?;
+            if fact.reference().ok().as_ref() != Some(reference)
+                || fact.source.memory_space_id != identity.memory_space_id
+                || fact.source.mounted_subject_id != identity.mounted_subject_id
+                || fact.tool.registry_ref != tool.registry_ref
+                || fact.tool.tool_id != tool.tool_id
+                || fact.tool.schema_fingerprint != tool.schema_fingerprint
+            {
+                return Err(feedback_error(
+                    crate::ProceduralLearningErrorKeyV1::RepairRequired,
+                ));
+            }
+            Ok(fact.clone())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((exact_contributions, exact_tasks))
+}
+
+fn attach_adopted_method_tasks(
+    current_tasks: &[bm_core::memory::MethodTaskContributionV1],
+    adopted_materials: &BTreeMap<String, AgentToolExperienceRevisionMaterialV4>,
+    updates: &mut BTreeMap<String, ProceduralExperienceUpdate>,
+) -> Result<()> {
+    use bm_core::skills::AgentToolExperienceBodyV1 as Body;
+    for task in current_tasks {
+        let reference = &task.adoption.method;
+        let material = adopted_materials
+            .get(&reference.owner_revision.owner_ref.owner_id)
+            .ok_or_else(|| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
+        let update = updates
+            .entry(material.owner_ref.owner_id.clone())
+            .or_insert_with(|| {
+                let mut body = material.body.clone();
+                if let Body::Method {
+                    usage_contributions,
+                    ..
+                } = &mut body
+                {
+                    usage_contributions.clear();
+                }
+                ProceduralExperienceUpdate {
+                    tool: bm_core::memory::ProceduralProducerToolV1 {
+                        registry_ref: reference.registry_ref.clone(),
+                        tool_id: reference.tool_id.clone(),
+                        schema_fingerprint: reference.schema_fingerprint.clone(),
+                    },
+                    body,
+                    method_inputs: Vec::new(),
+                }
+            });
+        if update.body.method_content_digest()? != Some(task.method_content_digest.clone()) {
+            return Err(feedback_error(
+                crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
+            ));
+        }
+        let Body::Method {
+            usage_contributions,
+            ..
+        } = &mut update.body
+        else {
+            return Err(feedback_error(
+                crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
+            ));
+        };
+        usage_contributions.push(task.reference()?);
+    }
+    Ok(())
+}
+
+struct CollectedToolFeedbackInputs {
+    contributions: BTreeMap<String, bm_core::memory::ToolExecutionContributionV1>,
+    task_contributions: BTreeMap<String, bm_core::memory::MethodTaskContributionV1>,
+    updates: BTreeMap<String, ProceduralExperienceUpdate>,
+    method_dispositions: Vec<bm_core::memory::ProceduralFeedbackMethodDispositionV1>,
+    group_has_accepted_item: Vec<bool>,
+    source_preconditions: Vec<StoreJsonPrecondition>,
+}
+
+fn tally_feedback_group_outcomes(
+    evidence: &PostTurnLearningEvidenceV3,
+    group_has_accepted_item: &[bool],
+    method_dispositions: &mut Vec<bm_core::memory::ProceduralFeedbackMethodDispositionV1>,
+    submitted_count: u32,
+) -> Result<(u32, u32, u32)> {
+    method_dispositions
+        .compact_sort_by_key(|item| (item.feedback_group_ordinal, item.method_ordinal));
+    let mut accepted_count = u32::try_from(
+        evidence
+            .runtime_skill_feedback
+            .len()
+            .saturating_add(evidence.agent_skill_feedback.len())
+            .saturating_add(evidence.task_learning_feedback.len())
+            .saturating_add(evidence.method_adoptions.len())
+            .saturating_add(evidence.method_task_evaluations.len()),
+    )
+    .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict))?;
+    let mut partially_accepted_count = 0_u32;
+    let mut rejected_count = 0_u32;
+    for (group, accepted) in group_has_accepted_item.iter().enumerate() {
+        let rejected = method_dispositions
+            .iter()
+            .any(|item| item.feedback_group_ordinal == group as u32);
+        match (*accepted, rejected) {
+            (true, true) => partially_accepted_count += 1,
+            (true, false) => accepted_count += 1,
+            (false, _) => rejected_count += 1,
+        }
+    }
+    if accepted_count
+        .checked_add(partially_accepted_count)
+        .and_then(|value| value.checked_add(rejected_count))
+        != Some(submitted_count)
+    {
+        return Err(feedback_error(
+            crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
+        ));
+    }
+    Ok((accepted_count, partially_accepted_count, rejected_count))
 }

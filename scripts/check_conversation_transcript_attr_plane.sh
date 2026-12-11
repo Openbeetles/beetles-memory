@@ -63,11 +63,11 @@ require_fixed "list_transcript_attrs" crates/core/src/memory/transcript.rs crate
 require_fixed "inspect_repair_records" crates/core/src/memory/transcript.rs crates/sdk/src/store_internal/platform.rs
 require_fixed "MissingAttrTargetTurn" crates/core/src/memory/transcript.rs docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
 require_fixed "MissingAttrTargetMessage" crates/core/src/memory/transcript.rs docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
-require_fixed "MemoryTranscriptAttrWriteRequest" crates/sdk/src/ops.rs crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
-require_fixed "MemoryTranscriptAttrWriteReport" crates/sdk/src/ops.rs crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "redactions_preview" crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
-require_fixed "profile_budget_applied" crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md
-require_fixed "audit_event_id" crates/sdk/src/ops.rs crates/sdk/src/runtime.rs crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
+require_fixed "MemoryTranscriptAttrWriteRequest" crates/sdk/src/ops crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
+require_fixed "MemoryTranscriptAttrWriteReport" crates/sdk/src/ops crates/sdk/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "redactions_preview" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
+require_fixed "profile_budget_applied" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "audit_event_id" crates/sdk/src/ops crates/sdk/src/runtime.rs crates/cli/src/lib.rs crates/http/src/lib.rs crates/wss/src/lib.rs crates/mcp/src/lib.rs crates/a2a/src/lib.rs docs/en/api.md docs/zh-CN/api.md docs/en/cli-usage.md docs/zh-CN/cli-usage.md
 require_fixed "record_transcript_attrs" crates/sdk/src/runtime.rs crates/sdk/tests/conversation_transcript_runtime_contract.rs docs/en/api.md docs/zh-CN/api.md docs/en/operator-guide.md docs/zh-CN/operator-guide.md
 require_fixed "max_attrs_per_turn" crates/core/src/budget.rs crates/sdk/src/runtime.rs
 require_fixed "max_attrs_per_message" crates/core/src/budget.rs crates/sdk/src/runtime.rs crates/sdk/tests/runtime_budget_contract.rs
@@ -108,7 +108,7 @@ for crate in bm-adapter bm-cli bm-http bm-wss bm-mcp bm-a2a; do
 done
 
 if rg -n 'TaskRecord|TaskDelegationLifecycleEvent|PolicyDecision|HumanGate|CapabilityCall|ArtifactRecord|FileWorkspace' \
-  crates/core/src/memory/transcript.rs crates/sdk/src/runtime.rs crates/sdk/src/ops.rs | rg -v 'TranscriptAttr|DerivedMemory|MemoryLongTermTarget'; then
+  crates/core/src/memory/transcript.rs crates/sdk/src/runtime.rs crates/sdk/src/ops.rs crates/sdk/src/ops | rg -v 'TranscriptAttr|DerivedMemory|MemoryLongTermTarget'; then
   echo "core/store/sdk appear to put host business owner records into transcript attr implementation" >&2
   exit 1
 fi

@@ -1509,15 +1509,20 @@ mod persisted_revision_tests {
     }
 }
 
+#[derive(Default)]
+pub(super) struct PlanningLongTermState {
+    pub(super) source_preconditions: Vec<StoreJsonPrecondition>,
+    pub(super) factual_authorities: BTreeMap<String, Vec<TranscriptEvidenceRef>>,
+    pub(super) changes: BTreeMap<String, PlanningLongTermVersionIntent>,
+    pub(super) read_set: BTreeMap<String, Option<Box<LongTermMemoryEntry>>>,
+    pub(super) complete_snapshot_read: bool,
+    pub(super) governed_evidence_refs:
+        BTreeMap<String, Vec<bm_core::memory::GovernedOwnerRevisionRef>>,
+}
+
 pub(super) struct PlanningLongTermMemoryStore<'a> {
     pub(super) base: &'a dyn LongTermMemoryReadStore,
     pub(super) actor_subject_id: Option<String>,
     pub(super) sources: LongTermSourceContext<'a>,
-    pub(super) source_preconditions: Mutex<Vec<StoreJsonPrecondition>>,
-    pub(super) factual_authorities: Mutex<BTreeMap<String, Vec<TranscriptEvidenceRef>>>,
-    pub(super) changes: Mutex<BTreeMap<String, PlanningLongTermVersionIntent>>,
-    pub(super) read_set: Mutex<BTreeMap<String, Option<Box<LongTermMemoryEntry>>>>,
-    pub(super) complete_snapshot_read: Mutex<bool>,
-    pub(super) governed_evidence_refs:
-        Mutex<BTreeMap<String, Vec<bm_core::memory::GovernedOwnerRevisionRef>>>,
+    pub(super) state: Mutex<PlanningLongTermState>,
 }

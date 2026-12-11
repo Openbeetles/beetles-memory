@@ -844,15 +844,179 @@ impl MemoryRuntime {
         })?;
         let runtime_budget = self.runtime_budget();
         let budget = runtime_budget.evidence_document_budget;
+        let prepared = self.prepare_evidence_document_batch(&mut mutations, &budget)?;
+        let loaded = self.load_and_validate_evidence_document_scope(
+            store,
+            &runtime_budget,
+            &prepared,
+            &mutations,
+        )?;
+        let planned_batch =
+            self.plan_evidence_document_mutations(&prepared, &loaded, mutations, now_secs)?;
+        let changed = planned_batch
+            .summary
+            .created
+            .saturating_add(planned_batch.summary.updated)
+            .saturating_add(planned_batch.summary.deleted);
+        if changed == 0 {
+            return self.commit_unchanged_evidence_documents_noop(
+                lifecycle,
+                prepared.target_subject_id,
+                planned_batch.summary,
+                mutation_operation,
+            );
+        }
+        let mut owner_mutations = planned_batch.owner_mutations;
+        let next_manifest = GovernedEvidenceSourceClaimManifest::build(
+            &self.config.memory_space_id,
+            &prepared.target_subject_id,
+            planned_batch.next_bindings.into_values(),
+            store.capacity().kv_max_entries,
+        )?;
+        owner_mutations.push(StoreMutation::PutJson {
+            namespace: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+            key: next_manifest.physical_key.clone(),
+            value: serde_json::to_value(&next_manifest).map_err(|error| {
+                Error::config("evidence_document_write_manifest", error.to_string())
+            })?,
+            event_kind: MemoryStoreEventKind::MemoryWrite,
+            plane: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+            record_key: next_manifest.physical_key,
+        });
+        let facet_plan = self.plan_governed_owner_facet_index_changes(
+            planned_batch.facet_changes,
+            &prepared.target_subject_id,
+        )?;
+        let graph_plan = self.plan_evidence_document_graph_changes(
+            &planned_batch.owner_changes,
+            loaded.existing_manifest.as_ref(),
+            &prepared.target_subject_id,
+        )?;
+        let mut planned = MemoryStoreMutationPlan {
+            mutations: owner_mutations,
+            preconditions: planned_batch.preconditions,
+            blob_preconditions: Vec::new(),
+        };
+        planned.mutations.extend(facet_plan.mutations);
+        merge_json_preconditions(&mut planned.preconditions, facet_plan.preconditions)?;
+        planned.mutations.extend(graph_plan.mutations);
+        merge_json_preconditions(&mut planned.preconditions, graph_plan.preconditions)?;
+        let (lifecycle_report, transaction) = self
+            .commit_memory_write_transaction_with_graph_repair_authority_and_scope(
+                MemoryWriteTransactionCommit {
+                    lifecycle,
+                    operation: "write.governed_evidence_documents",
+                    lifecycle_kind: RuntimeLifecycleEventKind::RuntimeLifecycle,
+                    lifecycle_effect: RuntimeLifecycleEffect::RunMaintenance,
+                    changed: true,
+                    summary: "write.governed_evidence_documents".to_string(),
+                    extra_payload: &[("changed_count", changed.to_string())],
+                    plan: planned,
+                    changed_count: changed,
+                },
+                None,
+                Some(
+                    self.memory_write_transaction_scope()
+                        .with_subject(prepared.target_subject_id),
+                ),
+                mutation_operation,
+                None,
+            )?;
+        Ok(MemoryWriteReport {
+            accepted: true,
+            changed,
+            operation: "write.governed_evidence_documents",
+            reason: format!(
+                "submitted={}, created={}, updated={}, unchanged={}, deleted={}",
+                planned_batch.summary.submitted,
+                planned_batch.summary.created,
+                planned_batch.summary.updated,
+                planned_batch.summary.unchanged,
+                planned_batch.summary.deleted
+            ),
+            lifecycle_report,
+            transaction: Some(transaction),
+            semantic_governance: None,
+            shared_fact_governance: None,
+            evidence_documents: Some(planned_batch.summary),
+        })
+    }
+
+    fn commit_unchanged_evidence_documents_noop(
+        &self,
+        lifecycle: RuntimeLifecycleReport,
+        target_subject_id: String,
+        summary: MemoryEvidenceDocumentWriteSummary,
+        mutation_operation: Option<MemoryMutationExecutionContext>,
+    ) -> Result<MemoryWriteReport> {
+        if mutation_operation.is_some() {
+            let (lifecycle_report, transaction) = self
+                .commit_memory_write_transaction_with_graph_repair_authority_and_scope(
+                    MemoryWriteTransactionCommit {
+                        lifecycle,
+                        operation: "write.governed_evidence_documents",
+                        lifecycle_kind: RuntimeLifecycleEventKind::RuntimeLifecycle,
+                        lifecycle_effect: RuntimeLifecycleEffect::Noop,
+                        changed: false,
+                        summary: "write.governed_evidence_documents".to_string(),
+                        extra_payload: &[("changed_count", "0".to_string())],
+                        plan: MemoryStoreMutationPlan::default(),
+                        changed_count: 0,
+                    },
+                    None,
+                    Some(
+                        self.memory_write_transaction_scope()
+                            .with_subject(target_subject_id),
+                    ),
+                    mutation_operation,
+                    None,
+                )?;
+            return Ok(MemoryWriteReport {
+                accepted: true,
+                changed: 0,
+                operation: "write.governed_evidence_documents",
+                reason: "governed_evidence_documents_unchanged".to_string(),
+                lifecycle_report,
+                transaction: Some(transaction),
+                semantic_governance: None,
+                shared_fact_governance: None,
+                evidence_documents: Some(summary),
+            });
+        }
+        let lifecycle_report = self.finish_lifecycle_success_with_payload(
+            lifecycle,
+            RuntimeLifecycleEventKind::RuntimeLifecycle,
+            RuntimeLifecycleEffect::Noop,
+            false,
+            "write.governed_evidence_documents",
+            &[("changed_count", "0".to_string())],
+        )?;
+        Ok(MemoryWriteReport {
+            accepted: true,
+            changed: 0,
+            operation: "write.governed_evidence_documents",
+            reason: "governed_evidence_documents_unchanged".to_string(),
+            lifecycle_report,
+            transaction: None,
+            semantic_governance: None,
+            shared_fact_governance: None,
+            evidence_documents: Some(summary),
+        })
+    }
+
+    fn prepare_evidence_document_batch(
+        &self,
+        mutations: &mut [MemoryEvidenceDocumentMutation],
+        budget: &bm_core::budget::EvidenceDocumentRuntimeBudget,
+    ) -> Result<PreparedEvidenceDocumentBatch> {
         if mutations.is_empty() || mutations.len() > budget.max_documents_per_transaction {
             return Err(Error::config(
                 "evidence_document_write_budget",
                 "evidence_document_transaction_document_budget_exceeded",
             ));
         }
-
         let mut batch_scope: Option<EvidenceDocumentScope> = None;
-        for mutation in &mutations {
+        for mutation in mutations.iter() {
             let mutation_scope = match mutation {
                 MemoryEvidenceDocumentMutation::Upsert { draft } => draft.scope,
                 MemoryEvidenceDocumentMutation::Delete { scope, .. } => *scope,
@@ -891,11 +1055,10 @@ impl MemoryRuntime {
                 governor_id.to_string()
             }
         };
-
         let mut seen_document_ids = BTreeSet::new();
         let mut document_ids = Vec::with_capacity(mutations.len());
         let mut total_input_bytes = 0_usize;
-        for mutation in &mut mutations {
+        for mutation in mutations {
             let document_id = match mutation {
                 MemoryEvidenceDocumentMutation::Upsert { draft } => {
                     let caller_subject_matches = match batch_scope {
@@ -969,7 +1132,6 @@ impl MemoryRuntime {
                 "evidence_document_transaction_byte_budget_exceeded",
             ));
         }
-
         let physical_keys = document_ids
             .iter()
             .map(|document_id| {
@@ -980,17 +1142,33 @@ impl MemoryRuntime {
             &self.config.memory_space_id,
             &target_subject_id,
         )?;
+        Ok(PreparedEvidenceDocumentBatch {
+            target_subject_id,
+            document_ids,
+            physical_keys,
+            manifest_key,
+        })
+    }
+
+    fn load_and_validate_evidence_document_scope(
+        &self,
+        store: &StorePlatform,
+        runtime_budget: &bm_core::budget::RuntimeBudgetReport,
+        prepared: &PreparedEvidenceDocumentBatch,
+        mutations: &[MemoryEvidenceDocumentMutation],
+    ) -> Result<LoadedEvidenceDocumentScope> {
         let exact_scope = store.read_governed_evidence_exact(
-            &runtime_budget,
+            runtime_budget,
             StoreGovernedEvidenceExactReadRequest {
                 memory_space_id: self.config.memory_space_id.clone(),
-                mounted_subject_id: target_subject_id.clone(),
-                owner_keys: physical_keys.clone(),
+                mounted_subject_id: prepared.target_subject_id.clone(),
+                owner_keys: prepared.physical_keys.clone(),
                 include_all_manifest_bindings: false,
                 allow_missing_manifest_for_empty_scope: true,
             },
         )?;
-        let missing_owner_keys = physical_keys
+        let missing_owner_keys = prepared
+            .physical_keys
             .iter()
             .filter(|key| {
                 exact_scope
@@ -1001,8 +1179,8 @@ impl MemoryRuntime {
             .cloned()
             .collect::<Vec<_>>();
         if !missing_owner_keys.is_empty() {
-            let existing_other = store
-                .read_governed_evidence_owners_by_keys(&runtime_budget, &missing_owner_keys)?;
+            let existing_other =
+                store.read_governed_evidence_owners_by_keys(runtime_budget, &missing_owner_keys)?;
             if !existing_other.is_empty() {
                 return Err(Error::config(
                     "evidence_document_write_scope",
@@ -1017,7 +1195,7 @@ impl MemoryRuntime {
                 serde_json::to_value(manifest)
                     .map(|value| crate::StoreSnapshotJsonDoc {
                         namespace: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
-                        key: manifest_key.clone(),
+                        key: prepared.manifest_key.clone(),
                         value,
                     })
                     .map_err(|error| {
@@ -1070,7 +1248,7 @@ impl MemoryRuntime {
             existing_source_ref_key_by_id.insert(document_id.clone(), source_ref.physical_key);
         }
         let mut incoming_source_claim_owner_by_key = BTreeMap::new();
-        for mutation in &mutations {
+        for mutation in mutations {
             if let MemoryEvidenceDocumentMutation::Upsert { draft } = mutation {
                 let source_ref_key = scoped_governed_evidence_source_ref_key(
                     &draft.memory_space_id,
@@ -1083,22 +1261,21 @@ impl MemoryRuntime {
                     GovernedMemoryOwnerPlane::EvidenceDocument,
                     draft.document_id.clone(),
                 );
-                if let Some(existing_owner_ref) = incoming_source_claim_owner_by_key
-                    .insert(source_ref_key.clone(), owner_ref.clone())
+                if incoming_source_claim_owner_by_key
+                    .insert(source_ref_key, owner_ref.clone())
+                    .is_some_and(|existing| existing != owner_ref)
                 {
-                    if existing_owner_ref != owner_ref {
-                        return Err(Error::config(
-                            "evidence_document_write_identity",
-                            "evidence_document_batch_source_identity_duplicate",
-                        ));
-                    }
+                    return Err(Error::config(
+                        "evidence_document_write_identity",
+                        "evidence_document_batch_source_identity_duplicate",
+                    ));
                 }
             }
         }
         if let Some(manifest) = existing_manifest.as_ref() {
             manifest.validate_exact(
                 &self.config.memory_space_id,
-                &target_subject_id,
+                &prepared.target_subject_id,
                 manifest.owner_claim_bindings.clone(),
                 store.capacity().kv_max_entries,
             )?;
@@ -1135,7 +1312,11 @@ impl MemoryRuntime {
                 "evidence owner or source claim exists without scope manifest",
             ));
         }
-        for (document_id, physical_key) in document_ids.iter().zip(physical_keys.iter()) {
+        for (document_id, physical_key) in prepared
+            .document_ids
+            .iter()
+            .zip(prepared.physical_keys.iter())
+        {
             let Some(document) = existing_by_id.get(document_id) else {
                 continue;
             };
@@ -1158,21 +1339,26 @@ impl MemoryRuntime {
                 }
             }
         }
+        Ok(LoadedEvidenceDocumentScope {
+            existing_manifest,
+            manifest_raw,
+            raw_by_key,
+            raw_source_ref_by_key,
+            existing_by_id,
+            source_refs_by_key,
+            existing_source_ref_key_by_id,
+        })
+    }
 
-        let mut owner_mutations = Vec::new();
-        let mut preconditions = Vec::new();
-        preconditions.push(json_precondition(
-            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
-            &manifest_key,
-            manifest_raw.as_ref().map(|raw| raw.value.clone()),
-        ));
-        let claim_key_occupied = |claim_key: &str| {
-            source_refs_by_key.contains_key(claim_key)
-                || existing_manifest
-                    .as_ref()
-                    .is_some_and(|manifest| manifest.claim_keys.iter().any(|key| key == claim_key))
-        };
-        let mut next_bindings = existing_manifest
+    fn plan_evidence_document_mutations(
+        &self,
+        prepared: &PreparedEvidenceDocumentBatch,
+        loaded: &LoadedEvidenceDocumentScope,
+        mutations: Vec<MemoryEvidenceDocumentMutation>,
+        now_secs: u64,
+    ) -> Result<PlannedEvidenceDocumentMutations> {
+        let next_bindings = loaded
+            .existing_manifest
             .as_ref()
             .map(|manifest| {
                 manifest
@@ -1183,13 +1369,23 @@ impl MemoryRuntime {
                     .collect::<BTreeMap<_, _>>()
             })
             .unwrap_or_default();
-        let mut facet_changes = BTreeMap::new();
-        let mut owner_changes = BTreeMap::new();
-        let mut summary = MemoryEvidenceDocumentWriteSummary {
+        let summary = MemoryEvidenceDocumentWriteSummary {
             submitted: mutations.len(),
             ..MemoryEvidenceDocumentWriteSummary::default()
         };
-        for (mutation, physical_key) in mutations.into_iter().zip(physical_keys) {
+        let mut planned = PlannedEvidenceDocumentMutations {
+            owner_mutations: Vec::new(),
+            preconditions: vec![json_precondition(
+                GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+                &prepared.manifest_key,
+                loaded.manifest_raw.as_ref().map(|raw| raw.value.clone()),
+            )],
+            next_bindings,
+            facet_changes: BTreeMap::new(),
+            owner_changes: BTreeMap::new(),
+            summary,
+        };
+        for (mutation, physical_key) in mutations.into_iter().zip(&prepared.physical_keys) {
             let document_id = match &mutation {
                 MemoryEvidenceDocumentMutation::Upsert { draft } => draft.document_id.clone(),
                 MemoryEvidenceDocumentMutation::Delete { document_id, .. } => document_id.clone(),
@@ -1198,341 +1394,309 @@ impl MemoryRuntime {
                 GovernedMemoryOwnerPlane::EvidenceDocument,
                 document_id.clone(),
             );
-            summary.owner_refs.push(owner_ref.clone());
+            planned.summary.owner_refs.push(owner_ref.clone());
             match mutation {
                 MemoryEvidenceDocumentMutation::Upsert { draft } => {
-                    match plan_governed_evidence_document_upsert(
-                        existing_by_id.get(&document_id),
+                    plan_evidence_document_upsert_mutation(
+                        prepared,
+                        loaded,
+                        &mut planned,
+                        owner_ref,
+                        physical_key,
+                        &document_id,
                         &draft,
                         now_secs,
-                    ) {
-                        GovernedEvidenceDocumentPlan::Created(document) => {
-                            let new_source_ref =
-                                governed_evidence_source_ref_from_document(&document)?;
-                            if claim_key_occupied(&new_source_ref.physical_key) {
-                                return Err(Error::config(
-                                    "evidence_document_write_identity",
-                                    "evidence_document_source_identity_claim_occupied",
-                                ));
-                            }
-                            summary.created = summary.created.saturating_add(1);
-                            preconditions.push(StoreJsonPrecondition::Absent {
-                                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-                                key: physical_key.clone(),
-                            });
-                            preconditions.push(StoreJsonPrecondition::Absent {
-                                namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                                key: new_source_ref.physical_key.clone(),
-                            });
-                            owner_mutations.push(evidence_document_put_mutation(&document)?);
-                            owner_mutations.push(evidence_source_ref_put_mutation(&document)?);
-                            let binding = GovernedEvidenceOwnerClaimBinding::from_document_claim(
-                                &document,
-                                &new_source_ref,
-                            )?;
-                            next_bindings.insert(document.physical_key.clone(), binding);
-                            let facet = build_governed_evidence_document_facet_index_doc(
-                                &document,
-                                vec![target_subject_id.clone()],
-                                1,
-                            )
-                            .map_err(|error| {
-                                Error::config("evidence_document_facet_plan", error.to_string())
-                            })?;
-                            facet_changes.insert(owner_ref.clone(), Some(Box::new(facet)));
-                            owner_changes.insert(owner_ref, Some(Box::new(document)));
-                        }
-                        GovernedEvidenceDocumentPlan::Updated(document) => {
-                            let old_source_ref_key = existing_source_ref_key_by_id
-                                .get(&document_id)
-                                .cloned()
-                                .ok_or_else(|| {
-                                    Error::config(
-                                        "evidence_document_write",
-                                        "evidence_source_ref_update_precondition_missing",
-                                    )
-                                })?;
-                            let new_source_ref =
-                                governed_evidence_source_ref_from_document(&document)?;
-                            if new_source_ref.physical_key != old_source_ref_key
-                                && claim_key_occupied(&new_source_ref.physical_key)
-                            {
-                                return Err(Error::config(
-                                    "evidence_document_write_identity",
-                                    "evidence_document_source_identity_claim_occupied",
-                                ));
-                            }
-                            summary.updated = summary.updated.saturating_add(1);
-                            let observed =
-                                raw_by_key.get(&physical_key).cloned().ok_or_else(|| {
-                                    Error::config(
-                                        "evidence_document_write",
-                                        "evidence_document_update_precondition_missing",
-                                    )
-                                })?;
-                            preconditions.push(StoreJsonPrecondition::Exact {
-                                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-                                key: physical_key.clone(),
-                                value: observed,
-                            });
-                            let observed_source_ref = raw_source_ref_by_key
-                                .get(&old_source_ref_key)
-                                .cloned()
-                                .ok_or_else(|| {
-                                    Error::config(
-                                        "evidence_document_write",
-                                        "evidence_source_ref_update_precondition_missing",
-                                    )
-                                })?;
-                            preconditions.push(StoreJsonPrecondition::Exact {
-                                namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                                key: old_source_ref_key.clone(),
-                                value: observed_source_ref,
-                            });
-                            if new_source_ref.physical_key != old_source_ref_key {
-                                preconditions.push(StoreJsonPrecondition::Absent {
-                                    namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                                    key: new_source_ref.physical_key.clone(),
-                                });
-                                owner_mutations.push(StoreMutation::DeleteJson {
-                                    namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                                    key: old_source_ref_key.clone(),
-                                    event_kind: MemoryStoreEventKind::MemoryDelete,
-                                    plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                                    record_key: owner_ref.owner_id.clone(),
-                                });
-                            }
-                            owner_mutations.push(evidence_document_put_mutation(&document)?);
-                            owner_mutations.push(evidence_source_ref_put_mutation(&document)?);
-                            let binding = GovernedEvidenceOwnerClaimBinding::from_document_claim(
-                                &document,
-                                &new_source_ref,
-                            )?;
-                            next_bindings.insert(document.physical_key.clone(), binding);
-                            let facet = build_governed_evidence_document_facet_index_doc(
-                                &document,
-                                vec![target_subject_id.clone()],
-                                1,
-                            )
-                            .map_err(|error| {
-                                Error::config("evidence_document_facet_plan", error.to_string())
-                            })?;
-                            facet_changes.insert(owner_ref.clone(), Some(Box::new(facet)));
-                            owner_changes.insert(owner_ref, Some(Box::new(document)));
-                        }
-                        GovernedEvidenceDocumentPlan::Noop => {
-                            summary.unchanged = summary.unchanged.saturating_add(1);
-                        }
-                        GovernedEvidenceDocumentPlan::Rejected(rejection) => {
-                            return Err(Error::config(
-                                "evidence_document_write_governance",
-                                format!("{rejection:?}"),
-                            ));
-                        }
-                    }
+                    )?;
                 }
                 MemoryEvidenceDocumentMutation::Delete {
                     expected_owner_revision,
                     ..
-                } => match plan_governed_evidence_document_delete(
-                    existing_by_id.get(&document_id),
-                    expected_owner_revision,
-                ) {
-                    GovernedEvidenceDocumentDeletePlan::Deleted => {
-                        let old_source_ref_key = existing_source_ref_key_by_id
-                            .get(&document_id)
-                            .cloned()
-                            .ok_or_else(|| {
-                                Error::config(
-                                    "evidence_document_write",
-                                    "evidence_source_ref_delete_precondition_missing",
-                                )
-                            })?;
-                        summary.deleted = summary.deleted.saturating_add(1);
-                        let observed = raw_by_key.get(&physical_key).cloned().ok_or_else(|| {
-                            Error::config(
-                                "evidence_document_write",
-                                "evidence_document_delete_precondition_missing",
-                            )
-                        })?;
-                        preconditions.push(StoreJsonPrecondition::Exact {
-                            namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-                            key: physical_key.clone(),
-                            value: observed,
-                        });
-                        let observed_source_ref = raw_source_ref_by_key
-                            .get(&old_source_ref_key)
-                            .cloned()
-                            .ok_or_else(|| {
-                                Error::config(
-                                    "evidence_document_write",
-                                    "evidence_source_ref_delete_precondition_missing",
-                                )
-                            })?;
-                        preconditions.push(StoreJsonPrecondition::Exact {
-                            namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                            key: old_source_ref_key.clone(),
-                            value: observed_source_ref,
-                        });
-                        owner_mutations.push(StoreMutation::DeleteJson {
-                            namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-                            key: physical_key.clone(),
-                            event_kind: MemoryStoreEventKind::MemoryDelete,
-                            plane: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-                            record_key: document_id,
-                        });
-                        owner_mutations.push(StoreMutation::DeleteJson {
-                            namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                            key: old_source_ref_key.clone(),
-                            event_kind: MemoryStoreEventKind::MemoryDelete,
-                            plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                            record_key: owner_ref.owner_id.clone(),
-                        });
-                        next_bindings.remove(&physical_key);
-                        facet_changes.insert(owner_ref.clone(), None);
-                        owner_changes.insert(owner_ref, None);
-                    }
-                    GovernedEvidenceDocumentDeletePlan::Rejected(rejection) => {
-                        return Err(Error::config(
-                            "evidence_document_write_governance",
-                            format!("{rejection:?}"),
-                        ));
-                    }
-                },
+                } => {
+                    plan_evidence_document_delete_mutation(
+                        loaded,
+                        &mut planned,
+                        owner_ref,
+                        physical_key,
+                        document_id,
+                        expected_owner_revision,
+                    )?;
+                }
             }
         }
+        Ok(planned)
+    }
+}
 
-        let changed = summary
-            .created
-            .saturating_add(summary.updated)
-            .saturating_add(summary.deleted);
-        if changed == 0 {
-            if mutation_operation.is_some() {
-                let (lifecycle_report, transaction) = self
-                    .commit_memory_write_transaction_with_graph_repair_authority_and_scope(
-                        MemoryWriteTransactionCommit {
-                            lifecycle,
-                            operation: "write.governed_evidence_documents",
-                            lifecycle_kind: RuntimeLifecycleEventKind::RuntimeLifecycle,
-                            lifecycle_effect: RuntimeLifecycleEffect::Noop,
-                            changed: false,
-                            summary: "write.governed_evidence_documents".to_string(),
-                            extra_payload: &[("changed_count", "0".to_string())],
-                            plan: MemoryStoreMutationPlan::default(),
-                            changed_count: 0,
-                        },
-                        None,
-                        Some(
-                            self.memory_write_transaction_scope()
-                                .with_subject(target_subject_id.clone()),
-                        ),
-                        mutation_operation,
-                        None,
-                    )?;
-                return Ok(MemoryWriteReport {
-                    accepted: true,
-                    changed: 0,
-                    operation: "write.governed_evidence_documents",
-                    reason: "governed_evidence_documents_unchanged".to_string(),
-                    lifecycle_report,
-                    transaction: Some(transaction),
-                    semantic_governance: None,
-                    shared_fact_governance: None,
-                    evidence_documents: Some(summary),
+fn evidence_claim_key_occupied(loaded: &LoadedEvidenceDocumentScope, claim_key: &str) -> bool {
+    loaded.source_refs_by_key.contains_key(claim_key)
+        || loaded
+            .existing_manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.claim_keys.iter().any(|key| key == claim_key))
+}
+
+fn record_upserted_evidence_document(
+    planned: &mut PlannedEvidenceDocumentMutations,
+    target_subject_id: &str,
+    owner_ref: GovernedMemoryOwnerRef,
+    document: GovernedEvidenceDocument,
+    source_ref: &GovernedEvidenceSourceRef,
+) -> Result<()> {
+    planned
+        .owner_mutations
+        .push(evidence_document_put_mutation(&document)?);
+    planned
+        .owner_mutations
+        .push(evidence_source_ref_put_mutation(&document)?);
+    let binding = GovernedEvidenceOwnerClaimBinding::from_document_claim(&document, source_ref)?;
+    planned
+        .next_bindings
+        .insert(document.physical_key.clone(), binding);
+    let facet = build_governed_evidence_document_facet_index_doc(
+        &document,
+        vec![target_subject_id.to_string()],
+        1,
+    )
+    .map_err(|error| Error::config("evidence_document_facet_plan", error.to_string()))?;
+    planned
+        .facet_changes
+        .insert(owner_ref.clone(), Some(Box::new(facet)));
+    planned
+        .owner_changes
+        .insert(owner_ref, Some(Box::new(document)));
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_evidence_document_upsert_mutation(
+    prepared: &PreparedEvidenceDocumentBatch,
+    loaded: &LoadedEvidenceDocumentScope,
+    planned: &mut PlannedEvidenceDocumentMutations,
+    owner_ref: GovernedMemoryOwnerRef,
+    physical_key: &str,
+    document_id: &str,
+    draft: &bm_core::memory::GovernedEvidenceDocumentDraft,
+    now_secs: u64,
+) -> Result<()> {
+    match plan_governed_evidence_document_upsert(
+        loaded.existing_by_id.get(document_id),
+        draft,
+        now_secs,
+    ) {
+        GovernedEvidenceDocumentPlan::Created(document) => {
+            let new_source_ref = governed_evidence_source_ref_from_document(&document)?;
+            if evidence_claim_key_occupied(loaded, &new_source_ref.physical_key) {
+                return Err(Error::config(
+                    "evidence_document_write_identity",
+                    "evidence_document_source_identity_claim_occupied",
+                ));
+            }
+            planned.summary.created = planned.summary.created.saturating_add(1);
+            planned.preconditions.push(StoreJsonPrecondition::Absent {
+                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                key: physical_key.to_string(),
+            });
+            planned.preconditions.push(StoreJsonPrecondition::Absent {
+                namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                key: new_source_ref.physical_key.clone(),
+            });
+            record_upserted_evidence_document(
+                planned,
+                &prepared.target_subject_id,
+                owner_ref,
+                document,
+                &new_source_ref,
+            )?;
+        }
+        GovernedEvidenceDocumentPlan::Updated(document) => {
+            let old_source_ref_key = loaded
+                .existing_source_ref_key_by_id
+                .get(document_id)
+                .cloned()
+                .ok_or_else(|| {
+                    Error::config(
+                        "evidence_document_write",
+                        "evidence_source_ref_update_precondition_missing",
+                    )
+                })?;
+            let new_source_ref = governed_evidence_source_ref_from_document(&document)?;
+            if new_source_ref.physical_key != old_source_ref_key
+                && evidence_claim_key_occupied(loaded, &new_source_ref.physical_key)
+            {
+                return Err(Error::config(
+                    "evidence_document_write_identity",
+                    "evidence_document_source_identity_claim_occupied",
+                ));
+            }
+            planned.summary.updated = planned.summary.updated.saturating_add(1);
+            let observed = loaded
+                .raw_by_key
+                .get(physical_key)
+                .cloned()
+                .ok_or_else(|| {
+                    Error::config(
+                        "evidence_document_write",
+                        "evidence_document_update_precondition_missing",
+                    )
+                })?;
+            planned.preconditions.push(StoreJsonPrecondition::Exact {
+                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                key: physical_key.to_string(),
+                value: observed,
+            });
+            let observed_source_ref = loaded
+                .raw_source_ref_by_key
+                .get(&old_source_ref_key)
+                .cloned()
+                .ok_or_else(|| {
+                    Error::config(
+                        "evidence_document_write",
+                        "evidence_source_ref_update_precondition_missing",
+                    )
+                })?;
+            planned.preconditions.push(StoreJsonPrecondition::Exact {
+                namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                key: old_source_ref_key.clone(),
+                value: observed_source_ref,
+            });
+            if new_source_ref.physical_key != old_source_ref_key {
+                planned.preconditions.push(StoreJsonPrecondition::Absent {
+                    namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                    key: new_source_ref.physical_key.clone(),
+                });
+                planned.owner_mutations.push(StoreMutation::DeleteJson {
+                    namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                    key: old_source_ref_key,
+                    event_kind: MemoryStoreEventKind::MemoryDelete,
+                    plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                    record_key: owner_ref.owner_id.clone(),
                 });
             }
-            let lifecycle_report = self.finish_lifecycle_success_with_payload(
-                lifecycle,
-                RuntimeLifecycleEventKind::RuntimeLifecycle,
-                RuntimeLifecycleEffect::Noop,
-                false,
-                "write.governed_evidence_documents",
-                &[("changed_count", "0".to_string())],
+            record_upserted_evidence_document(
+                planned,
+                &prepared.target_subject_id,
+                owner_ref,
+                document,
+                &new_source_ref,
             )?;
-            return Ok(MemoryWriteReport {
-                accepted: true,
-                changed: 0,
-                operation: "write.governed_evidence_documents",
-                reason: "governed_evidence_documents_unchanged".to_string(),
-                lifecycle_report,
-                transaction: None,
-                semantic_governance: None,
-                shared_fact_governance: None,
-                evidence_documents: Some(summary),
-            });
         }
-
-        let next_manifest = GovernedEvidenceSourceClaimManifest::build(
-            &self.config.memory_space_id,
-            &target_subject_id,
-            next_bindings.into_values(),
-            store.capacity().kv_max_entries,
-        )?;
-        owner_mutations.push(StoreMutation::PutJson {
-            namespace: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
-            key: next_manifest.physical_key.clone(),
-            value: serde_json::to_value(&next_manifest).map_err(|error| {
-                Error::config("evidence_document_write_manifest", error.to_string())
-            })?,
-            event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
-            record_key: next_manifest.physical_key,
-        });
-
-        let facet_plan =
-            self.plan_governed_owner_facet_index_changes(facet_changes, &target_subject_id)?;
-        let graph_plan = self.plan_evidence_document_graph_changes(
-            &owner_changes,
-            existing_manifest.as_ref(),
-            &target_subject_id,
-        )?;
-        let mut planned = MemoryStoreMutationPlan {
-            mutations: owner_mutations,
-            preconditions,
-            blob_preconditions: Vec::new(),
-        };
-        planned.mutations.extend(facet_plan.mutations);
-        merge_json_preconditions(&mut planned.preconditions, facet_plan.preconditions)?;
-        planned.mutations.extend(graph_plan.mutations);
-        merge_json_preconditions(&mut planned.preconditions, graph_plan.preconditions)?;
-        let (lifecycle_report, transaction) = self
-            .commit_memory_write_transaction_with_graph_repair_authority_and_scope(
-                MemoryWriteTransactionCommit {
-                    lifecycle,
-                    operation: "write.governed_evidence_documents",
-                    lifecycle_kind: RuntimeLifecycleEventKind::RuntimeLifecycle,
-                    lifecycle_effect: RuntimeLifecycleEffect::RunMaintenance,
-                    changed: true,
-                    summary: "write.governed_evidence_documents".to_string(),
-                    extra_payload: &[("changed_count", changed.to_string())],
-                    plan: planned,
-                    changed_count: changed,
-                },
-                None,
-                Some(
-                    self.memory_write_transaction_scope()
-                        .with_subject(target_subject_id),
-                ),
-                mutation_operation,
-                None,
-            )?;
-        Ok(MemoryWriteReport {
-            accepted: true,
-            changed,
-            operation: "write.governed_evidence_documents",
-            reason: format!(
-                "submitted={}, created={}, updated={}, unchanged={}, deleted={}",
-                summary.submitted,
-                summary.created,
-                summary.updated,
-                summary.unchanged,
-                summary.deleted
-            ),
-            lifecycle_report,
-            transaction: Some(transaction),
-            semantic_governance: None,
-            shared_fact_governance: None,
-            evidence_documents: Some(summary),
-        })
+        GovernedEvidenceDocumentPlan::Noop => {
+            planned.summary.unchanged = planned.summary.unchanged.saturating_add(1);
+        }
+        GovernedEvidenceDocumentPlan::Rejected(rejection) => {
+            return Err(Error::config(
+                "evidence_document_write_governance",
+                format!("{rejection:?}"),
+            ));
+        }
     }
+    Ok(())
+}
+
+fn plan_evidence_document_delete_mutation(
+    loaded: &LoadedEvidenceDocumentScope,
+    planned: &mut PlannedEvidenceDocumentMutations,
+    owner_ref: GovernedMemoryOwnerRef,
+    physical_key: &str,
+    document_id: String,
+    expected_owner_revision: u64,
+) -> Result<()> {
+    match plan_governed_evidence_document_delete(
+        loaded.existing_by_id.get(&document_id),
+        expected_owner_revision,
+    ) {
+        GovernedEvidenceDocumentDeletePlan::Deleted => {
+            let old_source_ref_key = loaded
+                .existing_source_ref_key_by_id
+                .get(&document_id)
+                .cloned()
+                .ok_or_else(|| {
+                    Error::config(
+                        "evidence_document_write",
+                        "evidence_source_ref_delete_precondition_missing",
+                    )
+                })?;
+            planned.summary.deleted = planned.summary.deleted.saturating_add(1);
+            let observed = loaded
+                .raw_by_key
+                .get(physical_key)
+                .cloned()
+                .ok_or_else(|| {
+                    Error::config(
+                        "evidence_document_write",
+                        "evidence_document_delete_precondition_missing",
+                    )
+                })?;
+            planned.preconditions.push(StoreJsonPrecondition::Exact {
+                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                key: physical_key.to_string(),
+                value: observed,
+            });
+            let observed_source_ref = loaded
+                .raw_source_ref_by_key
+                .get(&old_source_ref_key)
+                .cloned()
+                .ok_or_else(|| {
+                    Error::config(
+                        "evidence_document_write",
+                        "evidence_source_ref_delete_precondition_missing",
+                    )
+                })?;
+            planned.preconditions.push(StoreJsonPrecondition::Exact {
+                namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                key: old_source_ref_key.clone(),
+                value: observed_source_ref,
+            });
+            planned.owner_mutations.push(StoreMutation::DeleteJson {
+                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                key: physical_key.to_string(),
+                event_kind: MemoryStoreEventKind::MemoryDelete,
+                plane: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
+                record_key: document_id,
+            });
+            planned.owner_mutations.push(StoreMutation::DeleteJson {
+                namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                key: old_source_ref_key,
+                event_kind: MemoryStoreEventKind::MemoryDelete,
+                plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
+                record_key: owner_ref.owner_id.clone(),
+            });
+            planned.next_bindings.remove(physical_key);
+            planned.facet_changes.insert(owner_ref.clone(), None);
+            planned.owner_changes.insert(owner_ref, None);
+        }
+        GovernedEvidenceDocumentDeletePlan::Rejected(rejection) => {
+            return Err(Error::config(
+                "evidence_document_write_governance",
+                format!("{rejection:?}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct PreparedEvidenceDocumentBatch {
+    target_subject_id: String,
+    document_ids: Vec<String>,
+    physical_keys: Vec<String>,
+    manifest_key: String,
+}
+
+struct LoadedEvidenceDocumentScope {
+    existing_manifest: Option<GovernedEvidenceSourceClaimManifest>,
+    manifest_raw: Option<crate::StoreSnapshotJsonDoc>,
+    raw_by_key: BTreeMap<String, serde_json::Value>,
+    raw_source_ref_by_key: BTreeMap<String, serde_json::Value>,
+    existing_by_id: BTreeMap<String, GovernedEvidenceDocument>,
+    source_refs_by_key: BTreeMap<String, GovernedEvidenceSourceRef>,
+    existing_source_ref_key_by_id: BTreeMap<String, String>,
+}
+
+struct PlannedEvidenceDocumentMutations {
+    owner_mutations: Vec<StoreMutation>,
+    preconditions: Vec<StoreJsonPrecondition>,
+    next_bindings: BTreeMap<String, GovernedEvidenceOwnerClaimBinding>,
+    facet_changes: BTreeMap<GovernedMemoryOwnerRef, Option<Box<MemoryFacetIndexDoc>>>,
+    owner_changes: BTreeMap<GovernedMemoryOwnerRef, Option<Box<GovernedEvidenceDocument>>>,
+    summary: MemoryEvidenceDocumentWriteSummary,
 }

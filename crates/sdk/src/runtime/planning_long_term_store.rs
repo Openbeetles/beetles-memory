@@ -1,4 +1,5 @@
 #![allow(unused_imports)]
+use super::continuity_and_hygiene_helpers::PlanningLongTermState;
 use super::*;
 use std::fmt::Write as _;
 
@@ -13,13 +14,16 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
             base,
             actor_subject_id: Some(actor_subject_id),
             sources,
-            source_preconditions: Mutex::new(Vec::new()),
-            factual_authorities: Mutex::new(BTreeMap::new()),
-            changes: Mutex::new(BTreeMap::new()),
-            read_set: Mutex::new(BTreeMap::new()),
-            complete_snapshot_read: Mutex::new(false),
-            governed_evidence_refs: Mutex::new(BTreeMap::new()),
+            state: Mutex::new(PlanningLongTermState::default()),
         })
+    }
+
+    fn lock_state(
+        &self,
+        stage: &'static str,
+        detail: &'static str,
+    ) -> Result<std::sync::MutexGuard<'_, PlanningLongTermState>> {
+        self.state.lock().map_err(|_| Error::config(stage, detail))
     }
 
     pub(super) fn actor_subject_id(&self) -> Result<&str> {
@@ -42,16 +46,11 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
             }
         }
         let actor_subject_id = self.actor_subject_id()?.to_string();
+        let mut state = self.lock_state("long_term_version_plan", "planning store poisoned")?;
         for entry in entries {
             let id = entry.id.clone();
-            let prior = self.planning_prior(&id)?;
-            let next = match self
-                .changes
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get(&id)
-                .cloned()
-            {
+            let prior = Self::planning_prior_locked(self.base, &mut state, &id)?;
+            let next = match state.changes.get(&id).cloned() {
                 Some(PlanningLongTermVersionIntent::Create { .. }) => {
                     PlanningLongTermVersionIntent::Create {
                         after: Box::new(entry.clone()),
@@ -91,36 +90,26 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                     },
                 },
             };
-            self.changes
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .insert(id, next);
+            state.changes.insert(id, next);
         }
         Ok(())
     }
 
-    pub(super) fn planning_prior(&self, id: &str) -> Result<Option<LongTermMemoryEntry>> {
-        if let Some(prior) = self
-            .read_set
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(id)
-            .cloned()
-        {
+    fn planning_prior_locked(
+        base: &dyn LongTermMemoryReadStore,
+        state: &mut PlanningLongTermState,
+        id: &str,
+    ) -> Result<Option<LongTermMemoryEntry>> {
+        if let Some(prior) = state.read_set.get(id).cloned() {
             return Ok(prior.map(|entry| *entry));
         }
-        let prior = if *self
-            .complete_snapshot_read
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-        {
+        let prior = if state.complete_snapshot_read {
             None
         } else {
-            self.base.get(id)?
+            base.get(id)?
         };
-        self.read_set
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        state
+            .read_set
             .insert(id.to_string(), prior.clone().map(Box::new));
         Ok(prior)
     }
@@ -136,6 +125,8 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
         &self,
         drafts: &[LongTermMemoryDraft],
     ) -> Result<()> {
+        let mut state =
+            self.lock_state("long_term_governed_evidence", "planning store poisoned")?;
         for draft in drafts {
             if draft.governed_evidence_refs.is_empty() {
                 continue;
@@ -143,12 +134,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
             let normalized = self.sources.admit_governed_evidence_refs(
                 &draft.governed_evidence_refs,
                 &draft.subject_visibility,
-                &mut *self.source_preconditions.lock().map_err(|_| {
-                    Error::config(
-                        "long_term_governed_evidence",
-                        "source preconditions poisoned",
-                    )
-                })?,
+                &mut state.source_preconditions,
             )?;
             let Some(id) = draft.stable_id() else {
                 return Err(Error::config(
@@ -156,12 +142,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                     "draft has no canonical stable id",
                 ));
             };
-            self.governed_evidence_refs
-                .lock()
-                .map_err(|_| {
-                    Error::config("long_term_governed_evidence", "evidence refs poisoned")
-                })?
-                .insert(id, normalized);
+            state.governed_evidence_refs.insert(id, normalized);
         }
         Ok(())
     }
@@ -175,301 +156,42 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
         store_platform: &StorePlatform,
         max_retained_revisions_per_owner: usize,
     ) -> Result<MemoryStoreMutationPlan> {
-        let changes = self
-            .changes
+        let state = self
+            .state
             .into_inner()
             .map_err(|_| Error::config("long_term_control_plan", "planning store poisoned"))?;
+        let PlanningLongTermState {
+            source_preconditions,
+            factual_authorities: authorities,
+            changes,
+            read_set,
+            complete_snapshot_read,
+            governed_evidence_refs: mut staged_evidence_refs,
+        } = state;
         if changes.is_empty() {
             return Ok(MemoryStoreMutationPlan::default());
         }
-        let read_set = self
-            .read_set
-            .into_inner()
-            .map_err(|_| Error::config("long_term_control_plan", "read set poisoned"))?;
-        let complete_snapshot_read = self
-            .complete_snapshot_read
-            .into_inner()
-            .map_err(|_| Error::config("long_term_control_plan", "snapshot marker poisoned"))?;
-        let scope_key = long_term_version_scope_manifest_key(memory_space_id, factual_owner_id)?;
-        let scope_docs = store_platform.read_json_docs_by_keys(
-            crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
-            std::slice::from_ref(&scope_key),
-        )?;
-        let previous_scope_value = scope_docs.first().map(|doc| doc.value.clone());
-        let previous_scope = previous_scope_value
-            .clone()
-            .map(serde_json::from_value::<LongTermMemoryVersionScopeManifest>)
-            .transpose()
-            .map_err(|error| Error::config("long_term_version_plan", error.to_string()))?;
-
-        let head_keys = previous_scope
-            .as_ref()
-            .map(|scope| {
-                scope
-                    .head_bindings
-                    .iter()
-                    .map(|binding| binding.head_physical_key.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let head_docs = store_platform.read_json_docs_by_keys(
-            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-            &head_keys,
-        )?;
-        let head_values = head_docs
-            .iter()
-            .map(|doc| (doc.key.clone(), doc.value.clone()))
-            .collect::<BTreeMap<_, _>>();
-        let mut heads = head_docs
-            .into_iter()
-            .map(|doc| {
-                serde_json::from_value::<LongTermMemoryHeadManifest>(doc.value)
-                    .map_err(|error| Error::config("long_term_version_plan", error.to_string()))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if heads.len() != head_keys.len() {
-            return Err(Error::config(
-                "long_term_version_plan",
-                "scope manifest head closure is incomplete",
-            ));
-        }
-        let material_keys = heads
-            .iter()
-            .flat_map(|head| {
-                head.retained_revision_digests.iter().map(|retained| {
-                    long_term_version_material_key(
-                        memory_space_id,
-                        factual_owner_id,
-                        &head.owner_ref,
-                        retained.owner_revision,
-                    )
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let material_docs = store_platform.read_json_docs_by_keys(
-            crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-            &material_keys,
-        )?;
-        let material_values = material_docs
-            .iter()
-            .map(|doc| (doc.key.clone(), doc.value.clone()))
-            .collect::<BTreeMap<_, _>>();
-        let mut materials = material_docs
-            .into_iter()
-            .map(|doc| {
-                serde_json::from_value::<LongTermMemoryVersionMaterial>(doc.value)
-                    .map_err(|error| Error::config("long_term_version_plan", error.to_string()))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if materials.len() != material_keys.len() {
-            return Err(Error::config(
-                "long_term_version_plan",
-                "scope manifest material closure is incomplete",
-            ));
-        }
-        let control_revision_keys = previous_scope
-            .as_ref()
-            .map(|scope| {
-                scope
-                    .transition_bindings
-                    .iter()
-                    .map(|binding| binding.control_revision_physical_key.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let control_revision_docs = store_platform
-            .read_json_docs_by_keys(LONG_TERM_CONTROL_REVISION_NAMESPACE, &control_revision_keys)?;
-        if control_revision_docs.len() != control_revision_keys.len() {
-            return Err(Error::config(
-                "long_term_version_plan",
-                "scope manifest transition closure is incomplete",
-            ));
-        }
-        let control_revision_values = control_revision_docs
-            .iter()
-            .map(|doc| (doc.key.clone(), doc.value.clone()))
-            .collect::<BTreeMap<_, _>>();
-        let mut control_revisions = control_revision_docs
-            .into_iter()
-            .map(|doc| {
-                serde_json::from_value::<bm_core::memory::LongTermMemoryControlRevision>(doc.value)
-                    .map_err(|error| Error::config("long_term_version_plan", error.to_string()))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut transitions = control_revisions
-            .iter()
-            .map(|revision| revision.transition.clone())
-            .collect::<Vec<_>>();
-        let mut transition_bindings = previous_scope
-            .as_ref()
-            .map(|scope| scope.transition_bindings.clone())
-            .unwrap_or_default();
-        if let Some(scope) = &previous_scope {
-            let validation = scope.validate_exact(
-                &heads,
-                &materials,
-                &transitions,
-                &transition_bindings,
-                max_retained_revisions_per_owner,
-            );
-            if !validation.accepted
-                || control_revisions
-                    .iter()
-                    .any(|revision| revision.validate_contract().is_err())
-                || transition_bindings.iter().any(|binding| {
-                    control_revisions
-                        .iter()
-                        .find(|revision| revision.transition.predecessor == binding.predecessor)
-                        .is_none_or(|revision| {
-                            revision.content_digest != binding.control_revision_content_digest
-                                || scoped_long_term_control_storage_key(
-                                    memory_space_id,
-                                    LONG_TERM_CONTROL_REVISION_NAMESPACE,
-                                    &revision.revision_id,
-                                )
-                                .ok()
-                                .as_deref()
-                                    != Some(binding.control_revision_physical_key.as_str())
-                        })
-                })
-            {
-                return Err(Error::config(
-                    "long_term_version_plan",
-                    "existing typed long-term root closure is invalid",
-                ));
-            }
-        } else if !heads.is_empty()
-            || !materials.is_empty()
-            || !control_revisions.is_empty()
-            || !transition_bindings.is_empty()
-        {
-            return Err(Error::config(
-                "long_term_version_plan",
-                "typed long-term documents exist without their scope root",
-            ));
-        }
-
-        let next_scope_revision = previous_scope
-            .as_ref()
-            .map(|scope| {
-                checked_next_persisted_revision(scope.manifest_revision, "long_term_scope_manifest")
-            })
-            .transpose()?
-            .unwrap_or(1);
+        let env = PlanningLongTermEnv {
+            memory_space_id,
+            factual_owner_id,
+            max_retained_revisions_per_owner,
+        };
+        let mut closure = load_long_term_root_closure(store_platform, &env)?;
         let mut plan = MemoryStoreMutationPlan {
-            preconditions: self.source_preconditions.into_inner().map_err(|_| {
-                Error::config("long_term_source_authority", "source read set poisoned")
-            })?,
+            preconditions: source_preconditions,
             ..Default::default()
         };
-        for (key, value) in &head_values {
-            plan.preconditions.push(json_precondition(
-                crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                key,
-                Some(value.clone()),
-            ));
-        }
-        for (key, value) in &material_values {
-            plan.preconditions.push(json_precondition(
-                crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                key,
-                Some(value.clone()),
-            ));
-        }
-        for (key, value) in &control_revision_values {
-            plan.preconditions.push(json_precondition(
-                LONG_TERM_CONTROL_REVISION_NAMESPACE,
-                key,
-                Some(value.clone()),
-            ));
-        }
-        let authorities = self
-            .factual_authorities
-            .into_inner()
-            .map_err(|_| Error::config("long_term_source_authority", "authority set poisoned"))?;
-        let mut staged_evidence_refs = self
-            .governed_evidence_refs
-            .into_inner()
-            .map_err(|_| Error::config("long_term_governed_evidence", "evidence refs poisoned"))?;
+        closure.seed_preconditions(&mut plan);
         for (id, mut value) in changes {
-            let transition = match &mut value {
-                PlanningLongTermVersionIntent::Advance { transition, .. }
-                | PlanningLongTermVersionIntent::Terminal { transition, .. } => Some(transition),
-                PlanningLongTermVersionIntent::Create { .. } => None,
-            };
-            if let Some(transition) = transition {
-                if let bm_core::memory::LongTermTransitionBasis::SourceGoverned {
-                    authoritative_sources,
-                } = &mut transition.basis
-                {
-                    *authoritative_sources = match authorities.get(&id) {
-                        Some(sources) => sources.clone(),
-                        None => self.sources.authority(&[], &mut plan.preconditions)?.0,
-                    };
-                }
-            }
-            match &mut value {
-                PlanningLongTermVersionIntent::Create { after } => {
-                    self.sources.bind(after, None, &mut plan.preconditions)?
-                }
-                PlanningLongTermVersionIntent::Advance { before, after, .. } => {
-                    self.sources
-                        .bind(after, Some(before), &mut plan.preconditions)?
-                }
-                PlanningLongTermVersionIntent::Terminal { .. } => {}
-            }
-            if let Some(entry) = value.current_projection() {
-                for source in &entry.transcript_sources {
-                    let subject = source.subject_id.as_deref().ok_or_else(|| {
-                        Error::config("long_term_source_authority", "bound source has no subject")
-                    })?;
-                    let plane = if entry.kind == LongTermMemoryKind::Fact
-                        || entry.source_scope == LongTermMemorySourceScope::World
-                    {
-                        DerivedMemoryPlane::SharedFact
-                    } else {
-                        DerivedMemoryPlane::LongTerm
-                    };
-                    let key_prefix = if plane == DerivedMemoryPlane::SharedFact {
-                        "shared_fact"
-                    } else {
-                        "long_term"
-                    };
-                    plan.mutations.push(candidate_derived_memory_ref_mutation(
-                        plane,
-                        &format!("{key_prefix}:{}", entry.id),
-                        subject,
-                        source.clone(),
-                        entry.updated_at,
-                    )?);
-                }
-            }
-            if let PlanningLongTermVersionIntent::Advance {
-                before,
-                after,
-                transition,
-            } = &mut value
-            {
-                after.control_barrier_scope_revision = if matches!(
-                    transition.operation,
-                    bm_core::memory::LongTermControlOperation::Correct
-                        | bm_core::memory::LongTermControlOperation::Supersede
-                ) {
-                    Some(next_scope_revision)
-                } else {
-                    before.control_barrier_scope_revision
-                };
-            }
-            let prior = if let Some(prior) = read_set.get(&id) {
-                prior.as_deref().cloned()
-            } else if complete_snapshot_read {
-                None
-            } else {
-                return Err(Error::config(
-                    "memory_write_transaction_read_set_incomplete",
-                    format!("owner {id} was mutated without a planning read"),
-                ));
-            };
+            prepare_long_term_intent_context(
+                &self.sources,
+                &authorities,
+                closure.next_scope_revision,
+                &id,
+                &mut value,
+                &mut plan,
+            )?;
+            let prior = resolve_planning_prior(&read_set, complete_snapshot_read, &id)?;
             match value {
                 PlanningLongTermVersionIntent::Create { after: entry } => {
                     if prior.is_some() {
@@ -480,66 +202,14 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                     }
                     let governed_evidence_refs =
                         staged_evidence_refs.remove(&entry.id).unwrap_or_default();
-                    let bound_creation = bm_core::memory::bind_long_term_version_creation(
-                        bm_core::memory::LongTermMemoryVersionCreateIntent {
-                            memory_space_id: memory_space_id.to_string(),
-                            factual_owner_id: factual_owner_id.to_string(),
-                            requested_at: entry.updated_at,
-                            projection: *entry,
-                            governed_evidence_refs,
-                        },
-                        bm_core::memory::LongTermVersionRetentionLease::try_new(
-                            max_retained_revisions_per_owner,
-                        )?,
-                    )?;
-                    let material = bound_creation.material;
-                    let material_key = long_term_version_material_key(
-                        memory_space_id,
-                        factual_owner_id,
-                        &material.owner_ref,
-                        material.owner_revision,
-                    )?;
-                    let head = bound_creation.head;
-                    let head_key = long_term_version_head_key(
-                        memory_space_id,
-                        factual_owner_id,
-                        &head.owner_ref,
-                    )?;
-                    if heads
-                        .iter()
-                        .any(|existing| existing.owner_ref == head.owner_ref)
-                    {
-                        return Err(Error::config(
-                            "long_term_version_plan",
-                            "new owner already has a typed head",
-                        ));
-                    }
-                    plan.preconditions.push(json_precondition(
-                        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                        &material_key,
-                        None,
-                    ));
-                    plan.preconditions.push(json_precondition(
-                        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                        &head_key,
-                        None,
-                    ));
-                    plan.mutations.push(planned_json_put(
-                        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                        material_key,
-                        id.clone(),
-                        &material,
-                        MemoryStoreEventKind::MemoryWrite,
-                    )?);
-                    plan.mutations.push(planned_json_put(
-                        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                        head_key,
+                    plan_long_term_create_intent(
+                        &mut closure,
+                        &mut plan,
+                        &env,
                         id,
-                        &head,
-                        MemoryStoreEventKind::MemoryWrite,
-                    )?);
-                    materials.push(material);
-                    heads.push(head);
+                        *entry,
+                        governed_evidence_refs,
+                    )?;
                 }
                 PlanningLongTermVersionIntent::Advance {
                     before,
@@ -552,403 +222,32 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                             "advance intent does not match the exact planning read",
                         ));
                     }
-                    let mut refs_already_admitted = false;
-                    if transition.operation == bm_core::memory::LongTermControlOperation::Refresh {
-                        if let Some(staged_refs) = staged_evidence_refs.remove(&after.id) {
-                            transition.governed_evidence_refs = staged_refs;
-                            refs_already_admitted = true;
-                        }
-                    }
-                    if !refs_already_admitted && !transition.governed_evidence_refs.is_empty() {
-                        transition.governed_evidence_refs =
-                            self.sources.admit_governed_evidence_refs(
-                                &transition.governed_evidence_refs,
-                                &after.subject_visibility,
-                                &mut plan.preconditions,
-                            )?;
-                    }
+                    admit_advance_transition_refs(
+                        &self.sources,
+                        &after,
+                        &mut transition,
+                        &mut staged_evidence_refs,
+                        &mut plan.preconditions,
+                    )?;
                     if before.id != after.id {
-                        if transition.operation
-                            != bm_core::memory::LongTermControlOperation::Supersede
-                            || after.owner_revision != 1
-                        {
-                            return Err(Error::config(
-                                "long_term_version_plan",
-                                "cross-owner advance must be a new revision-one supersede owner",
-                            ));
-                        }
-                        let predecessor_ref = GovernedMemoryOwnerRef::new(
-                            GovernedMemoryOwnerPlane::LongTerm,
-                            before.id.clone(),
-                        );
-                        let successor_ref = GovernedMemoryOwnerRef::new(
-                            GovernedMemoryOwnerPlane::LongTerm,
-                            after.id.clone(),
-                        );
-                        if heads.iter().any(|head| head.owner_ref == successor_ref) {
-                            return Err(Error::config(
-                                "long_term_version_plan",
-                                "supersede successor already has a typed head",
-                            ));
-                        }
-                        let predecessor_head_index = heads
-                            .iter()
-                            .position(|head| head.owner_ref == predecessor_ref)
-                            .ok_or_else(|| {
-                                Error::config(
-                                    "long_term_version_plan",
-                                    "supersede predecessor is missing its typed head",
-                                )
-                            })?;
-                        let predecessor_head = heads[predecessor_head_index].clone();
-                        if predecessor_head.terminal_transition_ref.is_some() {
-                            return Err(Error::config(
-                                "long_term_version_plan",
-                                "terminal owner cannot be superseded again",
-                            ));
-                        }
-                        let predecessor = materials
-                            .iter()
-                            .find(|material| {
-                                material.owner_ref == predecessor_ref
-                                    && material.owner_revision == predecessor_head.current_revision
-                            })
-                            .cloned()
-                            .ok_or_else(|| {
-                                Error::config(
-                                    "long_term_version_plan",
-                                    "supersede predecessor material is missing",
-                                )
-                            })?;
-                        if predecessor.to_current_projection()? != *before {
-                            return Err(Error::config(
-                                "long_term_version_plan",
-                                "supersede planning read differs from current material",
-                            ));
-                        }
-                        let bound = transition.bind_version(
-                            memory_space_id,
-                            factual_owner_id,
+                        plan_long_term_supersede_intent(
+                            &mut closure,
+                            &mut plan,
+                            &env,
                             &before,
-                            Some(&after),
-                            &predecessor_head,
-                            &materials,
-                            &transitions,
-                            max_retained_revisions_per_owner,
+                            &after,
+                            &transition,
                         )?;
-                        if bound.retention
-                            != bm_core::memory::BoundLongTermVersionRetention::StartSuccessorOwner
-                        {
-                            return Err(Error::config(
-                                "long_term_version_plan",
-                                "supersede binder returned a non-supersede retention disposition",
-                            ));
-                        }
-                        let successor = bound.successor_material.clone().ok_or_else(|| {
-                            Error::config(
-                                "long_term_version_plan",
-                                "supersede binder omitted the successor material",
-                            )
-                        })?;
-                        let revision = bound.control_revision.clone();
-                        let revision_key = scoped_long_term_control_storage_key(
-                            memory_space_id,
-                            LONG_TERM_CONTROL_REVISION_NAMESPACE,
-                            &revision.revision_id,
+                    } else {
+                        plan_long_term_same_owner_advance_intent(
+                            &mut closure,
+                            &mut plan,
+                            &env,
+                            &before,
+                            &after,
+                            &transition,
                         )?;
-                        let binding = bm_core::memory::LongTermMemoryVersionTransitionBinding::new(
-                            revision.transition.predecessor.clone(),
-                            revision_key.clone(),
-                            revision.content_digest.clone(),
-                        )?;
-                        let successor_material_key = long_term_version_material_key(
-                            memory_space_id,
-                            factual_owner_id,
-                            &successor_ref,
-                            successor.owner_revision,
-                        )?;
-                        let predecessor_head_key = long_term_version_head_key(
-                            memory_space_id,
-                            factual_owner_id,
-                            &predecessor_ref,
-                        )?;
-                        let successor_head_key = long_term_version_head_key(
-                            memory_space_id,
-                            factual_owner_id,
-                            &successor_ref,
-                        )?;
-                        plan.preconditions.push(json_precondition(
-                            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                            &predecessor_head_key,
-                            head_values.get(&predecessor_head_key).cloned(),
-                        ));
-                        plan.preconditions.push(json_precondition(
-                            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                            &successor_head_key,
-                            None,
-                        ));
-                        plan.preconditions.push(json_precondition(
-                            crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                            &successor_material_key,
-                            None,
-                        ));
-                        plan.preconditions.push(json_precondition(
-                            LONG_TERM_CONTROL_REVISION_NAMESPACE,
-                            &revision_key,
-                            None,
-                        ));
-                        let mut terminal_head = predecessor_head;
-                        terminal_head.terminal_transition_ref =
-                            Some(predecessor.owner_revision_ref());
-                        terminal_head.manifest_revision = checked_next_persisted_revision(
-                            terminal_head.manifest_revision,
-                            "long_term_head_manifest",
-                        )?;
-                        let successor_head = LongTermMemoryHeadManifest {
-                            schema_version:
-                                bm_core::memory::LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
-                            memory_space_id: memory_space_id.to_string(),
-                            factual_owner_id: factual_owner_id.to_string(),
-                            owner_ref: successor_ref,
-                            current_revision: successor.owner_revision,
-                            retained_revision_digests: vec![LongTermMemoryRetainedRevisionDigest {
-                                owner_revision: successor.owner_revision,
-                                content_digest: successor.content_digest.clone(),
-                            }],
-                            terminal_transition_ref: None,
-                            manifest_revision: 1,
-                        };
-                        plan.mutations.push(planned_json_put(
-                            crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                            successor_material_key,
-                            after.id.clone(),
-                            &successor,
-                            MemoryStoreEventKind::MemoryWrite,
-                        )?);
-                        plan.mutations.push(planned_json_put(
-                            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                            predecessor_head_key,
-                            before.id.clone(),
-                            &terminal_head,
-                            MemoryStoreEventKind::MemoryWrite,
-                        )?);
-                        plan.mutations.push(planned_json_put(
-                            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                            successor_head_key,
-                            after.id.clone(),
-                            &successor_head,
-                            MemoryStoreEventKind::MemoryWrite,
-                        )?);
-                        plan.mutations.push(planned_json_put(
-                            LONG_TERM_CONTROL_REVISION_NAMESPACE,
-                            revision_key,
-                            revision.revision_id.clone(),
-                            &revision,
-                            MemoryStoreEventKind::MemoryControl,
-                        )?);
-                        let supersede_tombstone = bound.tombstone.clone();
-                        if let Some(tombstone) = supersede_tombstone.as_ref() {
-                            let tombstone_key = scoped_long_term_control_storage_key(
-                                memory_space_id,
-                                LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-                                &tombstone.record_id,
-                            )?;
-                            plan.preconditions.push(json_precondition(
-                                LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-                                &tombstone_key,
-                                None,
-                            ));
-                            plan.mutations.push(planned_json_put(
-                                LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-                                tombstone_key,
-                                tombstone.record_id.clone(),
-                                tombstone,
-                                MemoryStoreEventKind::MemoryDelete,
-                            )?);
-                        }
-                        heads[predecessor_head_index] = terminal_head;
-                        heads.push(successor_head);
-                        materials.push(successor);
-                        transitions.push(revision.transition.clone());
-                        transition_bindings.push(binding);
-                        control_revisions.push(revision.clone());
-                        let audit = bound.audit;
-                        let audit_key = scoped_long_term_control_storage_key(
-                            memory_space_id,
-                            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                            &audit.event_id,
-                        )?;
-                        plan.preconditions.push(json_precondition(
-                            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                            &audit_key,
-                            None,
-                        ));
-                        plan.mutations.push(planned_json_put(
-                            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                            audit_key,
-                            audit.event_id.clone(),
-                            &audit,
-                            MemoryStoreEventKind::MemoryControl,
-                        )?);
-                        continue;
                     }
-                    let owner_ref = GovernedMemoryOwnerRef::new(
-                        GovernedMemoryOwnerPlane::LongTerm,
-                        before.id.clone(),
-                    );
-                    let head_index = heads
-                        .iter()
-                        .position(|head| head.owner_ref == owner_ref)
-                        .ok_or_else(|| {
-                            Error::config(
-                                "long_term_version_plan",
-                                "advance owner is missing its typed head",
-                            )
-                        })?;
-                    let previous_head = heads[head_index].clone();
-                    if previous_head.terminal_transition_ref.is_some() {
-                        return Err(Error::config(
-                            "long_term_version_plan",
-                            "terminal owner cannot advance",
-                        ));
-                    }
-                    let predecessor_index = materials
-                        .iter()
-                        .position(|material| {
-                            material.owner_ref == owner_ref
-                                && material.owner_revision == previous_head.current_revision
-                        })
-                        .ok_or_else(|| {
-                            Error::config(
-                                "long_term_version_plan",
-                                "advance owner is missing its current material",
-                            )
-                        })?;
-                    let predecessor = materials[predecessor_index].clone();
-                    if predecessor.to_current_projection()? != *before {
-                        return Err(Error::config(
-                            "long_term_version_plan",
-                            "planning read differs from the typed current material",
-                        ));
-                    }
-                    let bound = transition.bind_version(
-                        memory_space_id,
-                        factual_owner_id,
-                        &before,
-                        Some(&after),
-                        &previous_head,
-                        &materials,
-                        &transitions,
-                        max_retained_revisions_per_owner,
-                    )?;
-                    if bound.retention
-                        != bm_core::memory::BoundLongTermVersionRetention::AppendSuccessor
-                    {
-                        return Err(Error::config(
-                            "long_term_version_plan",
-                            "advance binder returned a non-append retention disposition",
-                        ));
-                    }
-                    let successor = bound.successor_material.clone().ok_or_else(|| {
-                        Error::config(
-                            "long_term_version_plan",
-                            "advance binder omitted the successor material",
-                        )
-                    })?;
-                    let revision = bound.control_revision.clone();
-                    let revision_key = scoped_long_term_control_storage_key(
-                        memory_space_id,
-                        LONG_TERM_CONTROL_REVISION_NAMESPACE,
-                        &revision.revision_id,
-                    )?;
-                    let binding = bm_core::memory::LongTermMemoryVersionTransitionBinding::new(
-                        revision.transition.predecessor.clone(),
-                        revision_key.clone(),
-                        revision.content_digest.clone(),
-                    )?;
-                    let successor_key = long_term_version_material_key(
-                        memory_space_id,
-                        factual_owner_id,
-                        &successor.owner_ref,
-                        successor.owner_revision,
-                    )?;
-                    let head_key = long_term_version_head_key(
-                        memory_space_id,
-                        factual_owner_id,
-                        &previous_head.owner_ref,
-                    )?;
-                    plan.preconditions.push(json_precondition(
-                        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                        &head_key,
-                        head_values.get(&head_key).cloned(),
-                    ));
-                    plan.preconditions.push(json_precondition(
-                        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                        &successor_key,
-                        None,
-                    ));
-                    plan.preconditions.push(json_precondition(
-                        LONG_TERM_CONTROL_REVISION_NAMESPACE,
-                        &revision_key,
-                        None,
-                    ));
-                    plan.mutations.push(planned_json_put(
-                        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                        successor_key,
-                        after.id.clone(),
-                        &successor,
-                        MemoryStoreEventKind::MemoryWrite,
-                    )?);
-                    plan.mutations.push(planned_json_put(
-                        LONG_TERM_CONTROL_REVISION_NAMESPACE,
-                        revision_key.clone(),
-                        revision.revision_id.clone(),
-                        &revision,
-                        MemoryStoreEventKind::MemoryControl,
-                    )?);
-
-                    let mut next_head = previous_head.clone();
-                    next_head.current_revision = successor.owner_revision;
-                    next_head.manifest_revision = checked_next_persisted_revision(
-                        next_head.manifest_revision,
-                        "long_term_head_manifest",
-                    )?;
-                    next_head.retained_revision_digests.push(
-                        LongTermMemoryRetainedRevisionDigest {
-                            owner_revision: successor.owner_revision,
-                            content_digest: successor.content_digest.clone(),
-                        },
-                    );
-                    materials.push(successor);
-                    transitions.push(revision.transition.clone());
-                    transition_bindings.push(binding);
-                    control_revisions.push(revision.clone());
-                    heads[head_index] = next_head.clone();
-                    plan.mutations.push(planned_json_put(
-                        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                        head_key,
-                        after.id.clone(),
-                        &next_head,
-                        MemoryStoreEventKind::MemoryWrite,
-                    )?);
-                    let audit = bound.audit;
-                    let audit_key = scoped_long_term_control_storage_key(
-                        memory_space_id,
-                        LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                        &audit.event_id,
-                    )?;
-                    plan.preconditions.push(json_precondition(
-                        LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                        &audit_key,
-                        None,
-                    ));
-                    plan.mutations.push(planned_json_put(
-                        LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                        audit_key,
-                        audit.event_id.clone(),
-                        &audit,
-                        MemoryStoreEventKind::MemoryControl,
-                    )?);
                 }
                 PlanningLongTermVersionIntent::Terminal { before, transition } => {
                     if prior.as_ref() != Some(before.as_ref()) {
@@ -957,264 +256,1053 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                             "terminal intent does not match the exact planning read",
                         ));
                     }
-                    let owner_ref = GovernedMemoryOwnerRef::new(
-                        GovernedMemoryOwnerPlane::LongTerm,
-                        before.id.clone(),
-                    );
-                    let head_index = heads
-                        .iter()
-                        .position(|head| head.owner_ref == owner_ref)
-                        .ok_or_else(|| {
-                            Error::config(
-                                "long_term_version_plan",
-                                "terminal owner is missing its typed head",
-                            )
-                        })?;
-                    let previous_head = heads[head_index].clone();
-                    let predecessor = materials
-                        .iter()
-                        .find(|material| {
-                            material.owner_ref == owner_ref
-                                && material.owner_revision == previous_head.current_revision
-                        })
-                        .cloned()
-                        .ok_or_else(|| {
-                            Error::config(
-                                "long_term_version_plan",
-                                "terminal owner is missing its current material",
-                            )
-                        })?;
-                    if predecessor.to_current_projection()? != *before {
-                        return Err(Error::config(
-                            "long_term_version_plan",
-                            "terminal planning read differs from current material",
-                        ));
-                    }
-                    let bound = transition.bind_version(
-                        memory_space_id,
-                        factual_owner_id,
+                    plan_long_term_terminal_intent(
+                        &mut closure,
+                        &mut plan,
+                        &env,
                         &before,
-                        None,
-                        &previous_head,
-                        &materials,
-                        &transitions,
-                        max_retained_revisions_per_owner,
+                        &transition,
                     )?;
-                    let revision = bound.control_revision.clone();
-                    if !matches!(
-                        bound.retention,
-                        bm_core::memory::BoundLongTermVersionRetention::RetainOperatorOnly
-                            | bm_core::memory::BoundLongTermVersionRetention::PurgeOwner
-                    ) {
-                        return Err(Error::config(
-                            "long_term_version_plan",
-                            "terminal binder returned a non-terminal retention disposition",
-                        ));
-                    }
-                    let revision_key = scoped_long_term_control_storage_key(
-                        memory_space_id,
-                        LONG_TERM_CONTROL_REVISION_NAMESPACE,
-                        &revision.revision_id,
-                    )?;
-                    plan.preconditions.push(json_precondition(
-                        LONG_TERM_CONTROL_REVISION_NAMESPACE,
-                        &revision_key,
-                        None,
-                    ));
-                    plan.mutations.push(planned_json_put(
-                        LONG_TERM_CONTROL_REVISION_NAMESPACE,
-                        revision_key.clone(),
-                        revision.revision_id.clone(),
-                        &revision,
-                        MemoryStoreEventKind::MemoryControl,
-                    )?);
-                    let binding = bm_core::memory::LongTermMemoryVersionTransitionBinding::new(
-                        revision.transition.predecessor.clone(),
-                        revision_key.clone(),
-                        revision.content_digest.clone(),
-                    )?;
-
-                    if bound.retention
-                        == bm_core::memory::BoundLongTermVersionRetention::RetainOperatorOnly
-                    {
-                        let head_key = long_term_version_head_key(
-                            memory_space_id,
-                            factual_owner_id,
-                            &owner_ref,
-                        )?;
-                        plan.preconditions.push(json_precondition(
-                            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                            &head_key,
-                            head_values.get(&head_key).cloned(),
-                        ));
-                        let mut terminal_head = previous_head;
-                        terminal_head.terminal_transition_ref =
-                            Some(predecessor.owner_revision_ref());
-                        terminal_head.manifest_revision = checked_next_persisted_revision(
-                            terminal_head.manifest_revision,
-                            "long_term_head_manifest",
-                        )?;
-                        plan.mutations.push(planned_json_put(
-                            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                            head_key,
-                            before.id.clone(),
-                            &terminal_head,
-                            MemoryStoreEventKind::MemoryWrite,
-                        )?);
-                        heads[head_index] = terminal_head;
-                        transitions.push(revision.transition.clone());
-                        transition_bindings.push(binding);
-                        control_revisions.push(revision);
-                        let audit = bound.audit;
-                        let audit_key = scoped_long_term_control_storage_key(
-                            memory_space_id,
-                            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                            &audit.event_id,
-                        )?;
-                        plan.preconditions.push(json_precondition(
-                            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                            &audit_key,
-                            None,
-                        ));
-                        plan.mutations.push(planned_json_put(
-                            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                            audit_key,
-                            audit.event_id.clone(),
-                            &audit,
-                            MemoryStoreEventKind::MemoryControl,
-                        )?);
-                        continue;
-                    }
-
-                    let owner_materials = materials
-                        .iter()
-                        .filter(|material| material.owner_ref == owner_ref)
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    for material in &owner_materials {
-                        let material_key = long_term_version_material_key(
-                            memory_space_id,
-                            factual_owner_id,
-                            &material.owner_ref,
-                            material.owner_revision,
-                        )?;
-                        let material_value =
-                            material_values.get(&material_key).cloned().ok_or_else(|| {
-                                Error::config(
-                                    "long_term_version_plan",
-                                    "terminal material precondition is missing",
-                                )
-                            })?;
-                        plan.preconditions.push(json_precondition(
-                            crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                            &material_key,
-                            Some(material_value),
-                        ));
-                        plan.mutations.push(StoreMutation::DeleteJson {
-                            namespace: crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE
-                                .to_string(),
-                            key: material_key,
-                            event_kind: MemoryStoreEventKind::MemoryDelete,
-                            plane: crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE
-                                .to_string(),
-                            record_key: before.id.clone(),
-                        });
-                    }
-                    let head_key =
-                        long_term_version_head_key(memory_space_id, factual_owner_id, &owner_ref)?;
-                    plan.preconditions.push(json_precondition(
-                        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-                        &head_key,
-                        head_values.get(&head_key).cloned(),
-                    ));
-                    plan.mutations.push(StoreMutation::DeleteJson {
-                        namespace: crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE
-                            .to_string(),
-                        key: head_key,
-                        event_kind: MemoryStoreEventKind::MemoryDelete,
-                        plane: crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
-                        record_key: before.id.clone(),
-                    });
-                    heads.remove(head_index);
-                    materials.retain(|material| material.owner_ref != owner_ref);
-                    transitions.retain(|item| item.predecessor.owner_ref != owner_ref);
-                    transition_bindings.retain(|item| item.predecessor.owner_ref != owner_ref);
-
-                    let tombstone = bound.tombstone.ok_or_else(|| {
-                        Error::config(
-                            "long_term_version_plan",
-                            "purge binder omitted the typed tombstone",
-                        )
-                    })?;
-                    let tombstone_key = scoped_long_term_control_storage_key(
-                        memory_space_id,
-                        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-                        &tombstone.record_id,
-                    )?;
-                    plan.preconditions.push(json_precondition(
-                        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-                        &tombstone_key,
-                        None,
-                    ));
-                    plan.mutations.push(planned_json_put(
-                        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-                        tombstone_key,
-                        tombstone.record_id.clone(),
-                        &tombstone,
-                        MemoryStoreEventKind::MemoryDelete,
-                    )?);
-                    let audit = bound.audit;
-                    let audit_key = scoped_long_term_control_storage_key(
-                        memory_space_id,
-                        LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                        &audit.event_id,
-                    )?;
-                    plan.preconditions.push(json_precondition(
-                        LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                        &audit_key,
-                        None,
-                    ));
-                    plan.mutations.push(planned_json_put(
-                        LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-                        audit_key,
-                        audit.event_id.clone(),
-                        &audit,
-                        MemoryStoreEventKind::MemoryControl,
-                    )?);
                 }
             }
         }
-        let next_scope = LongTermMemoryVersionScopeManifest::build(
-            memory_space_id,
-            factual_owner_id,
-            next_scope_revision,
-            &heads,
-            &materials,
-            &transitions,
-            &transition_bindings,
-            max_retained_revisions_per_owner,
-        )?;
-        plan.preconditions.push(json_precondition(
-            crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
-            &scope_key,
-            previous_scope_value,
+        finalize_long_term_root_closure(store_platform, closure, &env, plan)
+    }
+}
+
+struct PlanningLongTermEnv<'a> {
+    memory_space_id: &'a str,
+    factual_owner_id: &'a str,
+    max_retained_revisions_per_owner: usize,
+}
+
+struct LongTermRootClosure {
+    scope_key: String,
+    previous_scope_value: Option<serde_json::Value>,
+    next_scope_revision: u64,
+    head_values: BTreeMap<String, serde_json::Value>,
+    heads: Vec<LongTermMemoryHeadManifest>,
+    material_values: BTreeMap<String, serde_json::Value>,
+    materials: Vec<LongTermMemoryVersionMaterial>,
+    control_revision_values: BTreeMap<String, serde_json::Value>,
+    transitions: Vec<bm_core::memory::GovernedOwnerTransition>,
+    transition_bindings: Vec<bm_core::memory::LongTermMemoryVersionTransitionBinding>,
+}
+
+impl LongTermRootClosure {
+    fn seed_preconditions(&self, plan: &mut MemoryStoreMutationPlan) {
+        for (key, value) in &self.head_values {
+            plan.preconditions.push(json_precondition(
+                crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+                key,
+                Some(value.clone()),
+            ));
+        }
+        for (key, value) in &self.material_values {
+            plan.preconditions.push(json_precondition(
+                crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+                key,
+                Some(value.clone()),
+            ));
+        }
+        for (key, value) in &self.control_revision_values {
+            plan.preconditions.push(json_precondition(
+                LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                key,
+                Some(value.clone()),
+            ));
+        }
+    }
+}
+
+fn load_long_term_root_closure(
+    store_platform: &StorePlatform,
+    env: &PlanningLongTermEnv<'_>,
+) -> Result<LongTermRootClosure> {
+    let scope_key =
+        long_term_version_scope_manifest_key(env.memory_space_id, env.factual_owner_id)?;
+    let scope_docs = store_platform.read_json_docs_by_keys(
+        crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+        std::slice::from_ref(&scope_key),
+    )?;
+    let previous_scope_value = scope_docs.first().map(|doc| doc.value.clone());
+    let previous_scope = previous_scope_value
+        .clone()
+        .map(serde_json::from_value::<LongTermMemoryVersionScopeManifest>)
+        .transpose()
+        .map_err(|error| Error::config("long_term_version_plan", error.to_string()))?;
+
+    let head_keys = previous_scope
+        .as_ref()
+        .map(|scope| {
+            scope
+                .head_bindings
+                .iter()
+                .map(|binding| binding.head_physical_key.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let head_docs = store_platform.read_json_docs_by_keys(
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        &head_keys,
+    )?;
+    let head_values = head_docs
+        .iter()
+        .map(|doc| (doc.key.clone(), doc.value.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let heads = head_docs
+        .into_iter()
+        .map(|doc| {
+            serde_json::from_value::<LongTermMemoryHeadManifest>(doc.value)
+                .map_err(|error| Error::config("long_term_version_plan", error.to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if heads.len() != head_keys.len() {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "scope manifest head closure is incomplete",
         ));
+    }
+
+    let material_keys = heads
+        .iter()
+        .flat_map(|head| {
+            head.retained_revision_digests.iter().map(|retained| {
+                long_term_version_material_key(
+                    env.memory_space_id,
+                    env.factual_owner_id,
+                    &head.owner_ref,
+                    retained.owner_revision,
+                )
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let material_docs = store_platform.read_json_docs_by_keys(
+        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        &material_keys,
+    )?;
+    let material_values = material_docs
+        .iter()
+        .map(|doc| (doc.key.clone(), doc.value.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let materials = material_docs
+        .into_iter()
+        .map(|doc| {
+            serde_json::from_value::<LongTermMemoryVersionMaterial>(doc.value)
+                .map_err(|error| Error::config("long_term_version_plan", error.to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if materials.len() != material_keys.len() {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "scope manifest material closure is incomplete",
+        ));
+    }
+
+    let control_revision_keys = previous_scope
+        .as_ref()
+        .map(|scope| {
+            scope
+                .transition_bindings
+                .iter()
+                .map(|binding| binding.control_revision_physical_key.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let control_revision_docs = store_platform
+        .read_json_docs_by_keys(LONG_TERM_CONTROL_REVISION_NAMESPACE, &control_revision_keys)?;
+    if control_revision_docs.len() != control_revision_keys.len() {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "scope manifest transition closure is incomplete",
+        ));
+    }
+    let control_revision_values = control_revision_docs
+        .iter()
+        .map(|doc| (doc.key.clone(), doc.value.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let control_revisions = control_revision_docs
+        .into_iter()
+        .map(|doc| {
+            serde_json::from_value::<bm_core::memory::LongTermMemoryControlRevision>(doc.value)
+                .map_err(|error| Error::config("long_term_version_plan", error.to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let transitions = control_revisions
+        .iter()
+        .map(|revision| revision.transition.clone())
+        .collect::<Vec<_>>();
+    let transition_bindings = previous_scope
+        .as_ref()
+        .map(|scope| scope.transition_bindings.clone())
+        .unwrap_or_default();
+    validate_loaded_long_term_closure(
+        env.memory_space_id,
+        previous_scope.as_ref(),
+        &heads,
+        &materials,
+        &transitions,
+        &transition_bindings,
+        &control_revisions,
+        env.max_retained_revisions_per_owner,
+    )?;
+    let next_scope_revision = previous_scope
+        .as_ref()
+        .map(|scope| {
+            checked_next_persisted_revision(scope.manifest_revision, "long_term_scope_manifest")
+        })
+        .transpose()?
+        .unwrap_or(1);
+    Ok(LongTermRootClosure {
+        scope_key,
+        previous_scope_value,
+        next_scope_revision,
+        head_values,
+        heads,
+        material_values,
+        materials,
+        control_revision_values,
+        transitions,
+        transition_bindings,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_loaded_long_term_closure(
+    memory_space_id: &str,
+    previous_scope: Option<&LongTermMemoryVersionScopeManifest>,
+    heads: &[LongTermMemoryHeadManifest],
+    materials: &[LongTermMemoryVersionMaterial],
+    transitions: &[bm_core::memory::GovernedOwnerTransition],
+    transition_bindings: &[bm_core::memory::LongTermMemoryVersionTransitionBinding],
+    control_revisions: &[bm_core::memory::LongTermMemoryControlRevision],
+    max_retained_revisions_per_owner: usize,
+) -> Result<()> {
+    let Some(scope) = previous_scope else {
+        if !heads.is_empty()
+            || !materials.is_empty()
+            || !control_revisions.is_empty()
+            || !transition_bindings.is_empty()
+        {
+            return Err(Error::config(
+                "long_term_version_plan",
+                "typed long-term documents exist without their scope root",
+            ));
+        }
+        return Ok(());
+    };
+    let validation = scope.validate_exact(
+        heads,
+        materials,
+        transitions,
+        transition_bindings,
+        max_retained_revisions_per_owner,
+    );
+    if !validation.accepted
+        || control_revisions
+            .iter()
+            .any(|revision| revision.validate_contract().is_err())
+        || transition_bindings.iter().any(|binding| {
+            control_revisions
+                .iter()
+                .find(|revision| revision.transition.predecessor == binding.predecessor)
+                .is_none_or(|revision| {
+                    revision.content_digest != binding.control_revision_content_digest
+                        || scoped_long_term_control_storage_key(
+                            memory_space_id,
+                            LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                            &revision.revision_id,
+                        )
+                        .ok()
+                        .as_deref()
+                            != Some(binding.control_revision_physical_key.as_str())
+                })
+        })
+    {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "existing typed long-term root closure is invalid",
+        ));
+    }
+    Ok(())
+}
+
+fn prepare_long_term_intent_context(
+    sources: &LongTermSourceContext<'_>,
+    authorities: &BTreeMap<String, Vec<TranscriptEvidenceRef>>,
+    next_scope_revision: u64,
+    id: &str,
+    value: &mut PlanningLongTermVersionIntent,
+    plan: &mut MemoryStoreMutationPlan,
+) -> Result<()> {
+    let transition = match value {
+        PlanningLongTermVersionIntent::Advance { transition, .. }
+        | PlanningLongTermVersionIntent::Terminal { transition, .. } => Some(transition),
+        PlanningLongTermVersionIntent::Create { .. } => None,
+    };
+    if let Some(transition) = transition {
+        if let bm_core::memory::LongTermTransitionBasis::SourceGoverned {
+            authoritative_sources,
+        } = &mut transition.basis
+        {
+            *authoritative_sources = match authorities.get(id) {
+                Some(items) => items.clone(),
+                None => sources.authority(&[], &mut plan.preconditions)?.0,
+            };
+        }
+    }
+    match value {
+        PlanningLongTermVersionIntent::Create { after } => {
+            sources.bind(after, None, &mut plan.preconditions)?;
+        }
+        PlanningLongTermVersionIntent::Advance { before, after, .. } => {
+            sources.bind(after, Some(before), &mut plan.preconditions)?;
+        }
+        PlanningLongTermVersionIntent::Terminal { .. } => {}
+    }
+    if let Some(entry) = value.current_projection() {
+        for source in &entry.transcript_sources {
+            let subject = source.subject_id.as_deref().ok_or_else(|| {
+                Error::config("long_term_source_authority", "bound source has no subject")
+            })?;
+            let plane = if entry.kind == LongTermMemoryKind::Fact
+                || entry.source_scope == LongTermMemorySourceScope::World
+            {
+                DerivedMemoryPlane::SharedFact
+            } else {
+                DerivedMemoryPlane::LongTerm
+            };
+            let key_prefix = if plane == DerivedMemoryPlane::SharedFact {
+                "shared_fact"
+            } else {
+                "long_term"
+            };
+            plan.mutations.push(candidate_derived_memory_ref_mutation(
+                plane,
+                &format!("{key_prefix}:{}", entry.id),
+                subject,
+                source.clone(),
+                entry.updated_at,
+            )?);
+        }
+    }
+    if let PlanningLongTermVersionIntent::Advance {
+        before,
+        after,
+        transition,
+    } = value
+    {
+        after.control_barrier_scope_revision = if matches!(
+            transition.operation,
+            bm_core::memory::LongTermControlOperation::Correct
+                | bm_core::memory::LongTermControlOperation::Supersede
+        ) {
+            Some(next_scope_revision)
+        } else {
+            before.control_barrier_scope_revision
+        };
+    }
+    Ok(())
+}
+
+fn resolve_planning_prior(
+    read_set: &BTreeMap<String, Option<Box<LongTermMemoryEntry>>>,
+    complete_snapshot_read: bool,
+    id: &str,
+) -> Result<Option<LongTermMemoryEntry>> {
+    if let Some(prior) = read_set.get(id) {
+        Ok(prior.as_deref().cloned())
+    } else if complete_snapshot_read {
+        Ok(None)
+    } else {
+        Err(Error::config(
+            "memory_write_transaction_read_set_incomplete",
+            format!("owner {id} was mutated without a planning read"),
+        ))
+    }
+}
+
+fn admit_advance_transition_refs(
+    sources: &LongTermSourceContext<'_>,
+    after: &LongTermMemoryEntry,
+    transition: &mut PlanningLongTermTransitionIntent,
+    staged_evidence_refs: &mut BTreeMap<String, Vec<bm_core::memory::GovernedOwnerRevisionRef>>,
+    preconditions: &mut Vec<StoreJsonPrecondition>,
+) -> Result<()> {
+    let mut refs_already_admitted = false;
+    if transition.operation == bm_core::memory::LongTermControlOperation::Refresh {
+        if let Some(staged_refs) = staged_evidence_refs.remove(&after.id) {
+            transition.governed_evidence_refs = staged_refs;
+            refs_already_admitted = true;
+        }
+    }
+    if !refs_already_admitted && !transition.governed_evidence_refs.is_empty() {
+        transition.governed_evidence_refs = sources.admit_governed_evidence_refs(
+            &transition.governed_evidence_refs,
+            &after.subject_visibility,
+            preconditions,
+        )?;
+    }
+    Ok(())
+}
+
+fn push_long_term_control_audit(
+    plan: &mut MemoryStoreMutationPlan,
+    memory_space_id: &str,
+    audit: &LongTermMemoryControlAuditEvent,
+) -> Result<()> {
+    let audit_key = scoped_long_term_control_storage_key(
+        memory_space_id,
+        LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+        &audit.event_id,
+    )?;
+    plan.preconditions.push(json_precondition(
+        LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+        &audit_key,
+        None,
+    ));
+    plan.mutations.push(planned_json_put(
+        LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+        audit_key,
+        audit.event_id.clone(),
+        audit,
+        MemoryStoreEventKind::MemoryControl,
+    )?);
+    Ok(())
+}
+
+fn push_long_term_control_tombstone(
+    plan: &mut MemoryStoreMutationPlan,
+    memory_space_id: &str,
+    tombstone: &bm_core::memory::LongTermMemoryTombstone,
+) -> Result<()> {
+    let tombstone_key = scoped_long_term_control_storage_key(
+        memory_space_id,
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        &tombstone.record_id,
+    )?;
+    plan.preconditions.push(json_precondition(
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        &tombstone_key,
+        None,
+    ));
+    plan.mutations.push(planned_json_put(
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+        tombstone_key,
+        tombstone.record_id.clone(),
+        tombstone,
+        MemoryStoreEventKind::MemoryDelete,
+    )?);
+    Ok(())
+}
+
+fn plan_long_term_create_intent(
+    closure: &mut LongTermRootClosure,
+    plan: &mut MemoryStoreMutationPlan,
+    env: &PlanningLongTermEnv<'_>,
+    id: String,
+    entry: LongTermMemoryEntry,
+    governed_evidence_refs: Vec<bm_core::memory::GovernedOwnerRevisionRef>,
+) -> Result<()> {
+    let bound_creation = bm_core::memory::bind_long_term_version_creation(
+        bm_core::memory::LongTermMemoryVersionCreateIntent {
+            memory_space_id: env.memory_space_id.to_string(),
+            factual_owner_id: env.factual_owner_id.to_string(),
+            requested_at: entry.updated_at,
+            projection: entry,
+            governed_evidence_refs,
+        },
+        bm_core::memory::LongTermVersionRetentionLease::try_new(
+            env.max_retained_revisions_per_owner,
+        )?,
+    )?;
+    let material = bound_creation.material;
+    let material_key = long_term_version_material_key(
+        env.memory_space_id,
+        env.factual_owner_id,
+        &material.owner_ref,
+        material.owner_revision,
+    )?;
+    let head = bound_creation.head;
+    let head_key =
+        long_term_version_head_key(env.memory_space_id, env.factual_owner_id, &head.owner_ref)?;
+    if closure
+        .heads
+        .iter()
+        .any(|existing| existing.owner_ref == head.owner_ref)
+    {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "new owner already has a typed head",
+        ));
+    }
+    plan.preconditions.push(json_precondition(
+        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        &material_key,
+        None,
+    ));
+    plan.preconditions.push(json_precondition(
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        &head_key,
+        None,
+    ));
+    plan.mutations.push(planned_json_put(
+        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        material_key,
+        id.clone(),
+        &material,
+        MemoryStoreEventKind::MemoryWrite,
+    )?);
+    plan.mutations.push(planned_json_put(
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        head_key,
+        id,
+        &head,
+        MemoryStoreEventKind::MemoryWrite,
+    )?);
+    closure.materials.push(material);
+    closure.heads.push(head);
+    Ok(())
+}
+
+fn plan_long_term_supersede_intent(
+    closure: &mut LongTermRootClosure,
+    plan: &mut MemoryStoreMutationPlan,
+    env: &PlanningLongTermEnv<'_>,
+    before: &LongTermMemoryEntry,
+    after: &LongTermMemoryEntry,
+    transition: &PlanningLongTermTransitionIntent,
+) -> Result<()> {
+    if transition.operation != bm_core::memory::LongTermControlOperation::Supersede
+        || after.owner_revision != 1
+    {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "cross-owner advance must be a new revision-one supersede owner",
+        ));
+    }
+    let predecessor_ref =
+        GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, before.id.clone());
+    let successor_ref =
+        GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, after.id.clone());
+    if closure
+        .heads
+        .iter()
+        .any(|head| head.owner_ref == successor_ref)
+    {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "supersede successor already has a typed head",
+        ));
+    }
+    let predecessor_head_index = closure
+        .heads
+        .iter()
+        .position(|head| head.owner_ref == predecessor_ref)
+        .ok_or_else(|| {
+            Error::config(
+                "long_term_version_plan",
+                "supersede predecessor is missing its typed head",
+            )
+        })?;
+    let predecessor_head = closure.heads[predecessor_head_index].clone();
+    if predecessor_head.terminal_transition_ref.is_some() {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "terminal owner cannot be superseded again",
+        ));
+    }
+    let predecessor = closure
+        .materials
+        .iter()
+        .find(|material| {
+            material.owner_ref == predecessor_ref
+                && material.owner_revision == predecessor_head.current_revision
+        })
+        .cloned()
+        .ok_or_else(|| {
+            Error::config(
+                "long_term_version_plan",
+                "supersede predecessor material is missing",
+            )
+        })?;
+    if predecessor.to_current_projection()? != *before {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "supersede planning read differs from current material",
+        ));
+    }
+    let bound = transition.bind_version(
+        env.memory_space_id,
+        env.factual_owner_id,
+        before,
+        Some(after),
+        &predecessor_head,
+        &closure.materials,
+        &closure.transitions,
+        env.max_retained_revisions_per_owner,
+    )?;
+    if bound.retention != bm_core::memory::BoundLongTermVersionRetention::StartSuccessorOwner {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "supersede binder returned a non-supersede retention disposition",
+        ));
+    }
+    let successor = bound.successor_material.clone().ok_or_else(|| {
+        Error::config(
+            "long_term_version_plan",
+            "supersede binder omitted the successor material",
+        )
+    })?;
+    let revision = bound.control_revision.clone();
+    let revision_key = scoped_long_term_control_storage_key(
+        env.memory_space_id,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        &revision.revision_id,
+    )?;
+    let binding = bm_core::memory::LongTermMemoryVersionTransitionBinding::new(
+        revision.transition.predecessor.clone(),
+        revision_key.clone(),
+        revision.content_digest.clone(),
+    )?;
+    let successor_material_key = long_term_version_material_key(
+        env.memory_space_id,
+        env.factual_owner_id,
+        &successor_ref,
+        successor.owner_revision,
+    )?;
+    let predecessor_head_key =
+        long_term_version_head_key(env.memory_space_id, env.factual_owner_id, &predecessor_ref)?;
+    let successor_head_key =
+        long_term_version_head_key(env.memory_space_id, env.factual_owner_id, &successor_ref)?;
+    plan.preconditions.push(json_precondition(
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        &predecessor_head_key,
+        closure.head_values.get(&predecessor_head_key).cloned(),
+    ));
+    plan.preconditions.push(json_precondition(
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        &successor_head_key,
+        None,
+    ));
+    plan.preconditions.push(json_precondition(
+        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        &successor_material_key,
+        None,
+    ));
+    plan.preconditions.push(json_precondition(
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        &revision_key,
+        None,
+    ));
+    let mut terminal_head = predecessor_head;
+    terminal_head.terminal_transition_ref = Some(predecessor.owner_revision_ref());
+    terminal_head.manifest_revision = checked_next_persisted_revision(
+        terminal_head.manifest_revision,
+        "long_term_head_manifest",
+    )?;
+    let successor_head = LongTermMemoryHeadManifest {
+        schema_version: bm_core::memory::LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+        memory_space_id: env.memory_space_id.to_string(),
+        factual_owner_id: env.factual_owner_id.to_string(),
+        owner_ref: successor_ref,
+        current_revision: successor.owner_revision,
+        retained_revision_digests: vec![LongTermMemoryRetainedRevisionDigest {
+            owner_revision: successor.owner_revision,
+            content_digest: successor.content_digest.clone(),
+        }],
+        terminal_transition_ref: None,
+        manifest_revision: 1,
+    };
+    plan.mutations.push(planned_json_put(
+        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        successor_material_key,
+        after.id.clone(),
+        &successor,
+        MemoryStoreEventKind::MemoryWrite,
+    )?);
+    plan.mutations.push(planned_json_put(
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        predecessor_head_key,
+        before.id.clone(),
+        &terminal_head,
+        MemoryStoreEventKind::MemoryWrite,
+    )?);
+    plan.mutations.push(planned_json_put(
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        successor_head_key,
+        after.id.clone(),
+        &successor_head,
+        MemoryStoreEventKind::MemoryWrite,
+    )?);
+    plan.mutations.push(planned_json_put(
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        revision_key,
+        revision.revision_id.clone(),
+        &revision,
+        MemoryStoreEventKind::MemoryControl,
+    )?);
+    if let Some(tombstone) = bound.tombstone.as_ref() {
+        push_long_term_control_tombstone(plan, env.memory_space_id, tombstone)?;
+    }
+    closure.heads[predecessor_head_index] = terminal_head;
+    closure.heads.push(successor_head);
+    closure.materials.push(successor);
+    closure.transitions.push(revision.transition);
+    closure.transition_bindings.push(binding);
+    push_long_term_control_audit(plan, env.memory_space_id, &bound.audit)
+}
+
+fn plan_long_term_same_owner_advance_intent(
+    closure: &mut LongTermRootClosure,
+    plan: &mut MemoryStoreMutationPlan,
+    env: &PlanningLongTermEnv<'_>,
+    before: &LongTermMemoryEntry,
+    after: &LongTermMemoryEntry,
+    transition: &PlanningLongTermTransitionIntent,
+) -> Result<()> {
+    let owner_ref =
+        GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, before.id.clone());
+    let head_index = closure
+        .heads
+        .iter()
+        .position(|head| head.owner_ref == owner_ref)
+        .ok_or_else(|| {
+            Error::config(
+                "long_term_version_plan",
+                "advance owner is missing its typed head",
+            )
+        })?;
+    let previous_head = closure.heads[head_index].clone();
+    if previous_head.terminal_transition_ref.is_some() {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "terminal owner cannot advance",
+        ));
+    }
+    let predecessor = closure
+        .materials
+        .iter()
+        .find(|material| {
+            material.owner_ref == owner_ref
+                && material.owner_revision == previous_head.current_revision
+        })
+        .ok_or_else(|| {
+            Error::config(
+                "long_term_version_plan",
+                "advance owner is missing its current material",
+            )
+        })?;
+    if predecessor.to_current_projection()? != *before {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "planning read differs from the typed current material",
+        ));
+    }
+    let bound = transition.bind_version(
+        env.memory_space_id,
+        env.factual_owner_id,
+        before,
+        Some(after),
+        &previous_head,
+        &closure.materials,
+        &closure.transitions,
+        env.max_retained_revisions_per_owner,
+    )?;
+    if bound.retention != bm_core::memory::BoundLongTermVersionRetention::AppendSuccessor {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "advance binder returned a non-append retention disposition",
+        ));
+    }
+    let successor = bound.successor_material.clone().ok_or_else(|| {
+        Error::config(
+            "long_term_version_plan",
+            "advance binder omitted the successor material",
+        )
+    })?;
+    let revision = bound.control_revision.clone();
+    let revision_key = scoped_long_term_control_storage_key(
+        env.memory_space_id,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        &revision.revision_id,
+    )?;
+    let binding = bm_core::memory::LongTermMemoryVersionTransitionBinding::new(
+        revision.transition.predecessor.clone(),
+        revision_key.clone(),
+        revision.content_digest.clone(),
+    )?;
+    let successor_key = long_term_version_material_key(
+        env.memory_space_id,
+        env.factual_owner_id,
+        &successor.owner_ref,
+        successor.owner_revision,
+    )?;
+    let head_key = long_term_version_head_key(
+        env.memory_space_id,
+        env.factual_owner_id,
+        &previous_head.owner_ref,
+    )?;
+    plan.preconditions.push(json_precondition(
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        &head_key,
+        closure.head_values.get(&head_key).cloned(),
+    ));
+    plan.preconditions.push(json_precondition(
+        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        &successor_key,
+        None,
+    ));
+    plan.preconditions.push(json_precondition(
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        &revision_key,
+        None,
+    ));
+    plan.mutations.push(planned_json_put(
+        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+        successor_key,
+        after.id.clone(),
+        &successor,
+        MemoryStoreEventKind::MemoryWrite,
+    )?);
+    plan.mutations.push(planned_json_put(
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        revision_key,
+        revision.revision_id.clone(),
+        &revision,
+        MemoryStoreEventKind::MemoryControl,
+    )?);
+
+    let mut next_head = previous_head;
+    next_head.current_revision = successor.owner_revision;
+    next_head.manifest_revision =
+        checked_next_persisted_revision(next_head.manifest_revision, "long_term_head_manifest")?;
+    next_head
+        .retained_revision_digests
+        .push(LongTermMemoryRetainedRevisionDigest {
+            owner_revision: successor.owner_revision,
+            content_digest: successor.content_digest.clone(),
+        });
+    closure.materials.push(successor);
+    closure.transitions.push(revision.transition);
+    closure.transition_bindings.push(binding);
+    closure.heads[head_index] = next_head.clone();
+    plan.mutations.push(planned_json_put(
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        head_key,
+        after.id.clone(),
+        &next_head,
+        MemoryStoreEventKind::MemoryWrite,
+    )?);
+    push_long_term_control_audit(plan, env.memory_space_id, &bound.audit)
+}
+
+fn plan_long_term_terminal_intent(
+    closure: &mut LongTermRootClosure,
+    plan: &mut MemoryStoreMutationPlan,
+    env: &PlanningLongTermEnv<'_>,
+    before: &LongTermMemoryEntry,
+    transition: &PlanningLongTermTransitionIntent,
+) -> Result<()> {
+    let owner_ref =
+        GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, before.id.clone());
+    let head_index = closure
+        .heads
+        .iter()
+        .position(|head| head.owner_ref == owner_ref)
+        .ok_or_else(|| {
+            Error::config(
+                "long_term_version_plan",
+                "terminal owner is missing its typed head",
+            )
+        })?;
+    let previous_head = closure.heads[head_index].clone();
+    let predecessor = closure
+        .materials
+        .iter()
+        .find(|material| {
+            material.owner_ref == owner_ref
+                && material.owner_revision == previous_head.current_revision
+        })
+        .cloned()
+        .ok_or_else(|| {
+            Error::config(
+                "long_term_version_plan",
+                "terminal owner is missing its current material",
+            )
+        })?;
+    if predecessor.to_current_projection()? != *before {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "terminal planning read differs from current material",
+        ));
+    }
+    let bound = transition.bind_version(
+        env.memory_space_id,
+        env.factual_owner_id,
+        before,
+        None,
+        &previous_head,
+        &closure.materials,
+        &closure.transitions,
+        env.max_retained_revisions_per_owner,
+    )?;
+    let revision = bound.control_revision.clone();
+    if !matches!(
+        bound.retention,
+        bm_core::memory::BoundLongTermVersionRetention::RetainOperatorOnly
+            | bm_core::memory::BoundLongTermVersionRetention::PurgeOwner
+    ) {
+        return Err(Error::config(
+            "long_term_version_plan",
+            "terminal binder returned a non-terminal retention disposition",
+        ));
+    }
+    let revision_key = scoped_long_term_control_storage_key(
+        env.memory_space_id,
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        &revision.revision_id,
+    )?;
+    plan.preconditions.push(json_precondition(
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        &revision_key,
+        None,
+    ));
+    plan.mutations.push(planned_json_put(
+        LONG_TERM_CONTROL_REVISION_NAMESPACE,
+        revision_key.clone(),
+        revision.revision_id.clone(),
+        &revision,
+        MemoryStoreEventKind::MemoryControl,
+    )?);
+    let binding = bm_core::memory::LongTermMemoryVersionTransitionBinding::new(
+        revision.transition.predecessor.clone(),
+        revision_key,
+        revision.content_digest.clone(),
+    )?;
+    let head_key =
+        long_term_version_head_key(env.memory_space_id, env.factual_owner_id, &owner_ref)?;
+    plan.preconditions.push(json_precondition(
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        &head_key,
+        closure.head_values.get(&head_key).cloned(),
+    ));
+    if bound.retention == bm_core::memory::BoundLongTermVersionRetention::RetainOperatorOnly {
+        let mut terminal_head = previous_head;
+        terminal_head.terminal_transition_ref = Some(predecessor.owner_revision_ref());
+        terminal_head.manifest_revision = checked_next_persisted_revision(
+            terminal_head.manifest_revision,
+            "long_term_head_manifest",
+        )?;
         plan.mutations.push(planned_json_put(
-            crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
-            scope_key,
-            format!("{memory_space_id}:{factual_owner_id}"),
-            &next_scope,
+            crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+            head_key,
+            before.id.clone(),
+            &terminal_head,
             MemoryStoreEventKind::MemoryWrite,
         )?);
-        let (perception_root_mutations, perception_root_preconditions) =
-            store_platform.plan_perception_long_term_root_edges(&plan.mutations)?;
-        plan.mutations.extend(perception_root_mutations);
-        plan.preconditions.extend(perception_root_preconditions);
-        let mut normalized_preconditions = Vec::new();
-        merge_json_preconditions(&mut normalized_preconditions, plan.preconditions)?;
-        plan.preconditions = normalized_preconditions;
-        Ok(plan)
+        closure.heads[head_index] = terminal_head;
+        closure.transitions.push(revision.transition);
+        closure.transition_bindings.push(binding);
+        return push_long_term_control_audit(plan, env.memory_space_id, &bound.audit);
     }
+    for material in closure
+        .materials
+        .iter()
+        .filter(|material| material.owner_ref == owner_ref)
+    {
+        let material_key = long_term_version_material_key(
+            env.memory_space_id,
+            env.factual_owner_id,
+            &material.owner_ref,
+            material.owner_revision,
+        )?;
+        let material_value = closure
+            .material_values
+            .get(&material_key)
+            .cloned()
+            .ok_or_else(|| {
+                Error::config(
+                    "long_term_version_plan",
+                    "terminal material precondition is missing",
+                )
+            })?;
+        plan.preconditions.push(json_precondition(
+            crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+            &material_key,
+            Some(material_value),
+        ));
+        plan.mutations.push(StoreMutation::DeleteJson {
+            namespace: crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
+            key: material_key,
+            event_kind: MemoryStoreEventKind::MemoryDelete,
+            plane: crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
+            record_key: before.id.clone(),
+        });
+    }
+    plan.mutations.push(StoreMutation::DeleteJson {
+        namespace: crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
+        key: head_key,
+        event_kind: MemoryStoreEventKind::MemoryDelete,
+        plane: crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
+        record_key: before.id.clone(),
+    });
+    closure.heads.remove(head_index);
+    closure
+        .materials
+        .retain(|material| material.owner_ref != owner_ref);
+    closure
+        .transitions
+        .retain(|item| item.predecessor.owner_ref != owner_ref);
+    closure
+        .transition_bindings
+        .retain(|item| item.predecessor.owner_ref != owner_ref);
+    let tombstone = bound.tombstone.ok_or_else(|| {
+        Error::config(
+            "long_term_version_plan",
+            "purge binder omitted the typed tombstone",
+        )
+    })?;
+    push_long_term_control_tombstone(plan, env.memory_space_id, &tombstone)?;
+    push_long_term_control_audit(plan, env.memory_space_id, &bound.audit)
+}
+
+fn finalize_long_term_root_closure(
+    store_platform: &StorePlatform,
+    closure: LongTermRootClosure,
+    env: &PlanningLongTermEnv<'_>,
+    mut plan: MemoryStoreMutationPlan,
+) -> Result<MemoryStoreMutationPlan> {
+    let next_scope = LongTermMemoryVersionScopeManifest::build(
+        env.memory_space_id,
+        env.factual_owner_id,
+        closure.next_scope_revision,
+        &closure.heads,
+        &closure.materials,
+        &closure.transitions,
+        &closure.transition_bindings,
+        env.max_retained_revisions_per_owner,
+    )?;
+    plan.preconditions.push(json_precondition(
+        crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+        &closure.scope_key,
+        closure.previous_scope_value,
+    ));
+    plan.mutations.push(planned_json_put(
+        crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+        closure.scope_key,
+        format!("{}:{}", env.memory_space_id, env.factual_owner_id),
+        &next_scope,
+        MemoryStoreEventKind::MemoryWrite,
+    )?);
+    let (perception_root_mutations, perception_root_preconditions) =
+        store_platform.plan_perception_long_term_root_edges(&plan.mutations)?;
+    plan.mutations.extend(perception_root_mutations);
+    plan.preconditions.extend(perception_root_preconditions);
+    let mut normalized_preconditions = Vec::new();
+    merge_json_preconditions(&mut normalized_preconditions, plan.preconditions)?;
+    plan.preconditions = normalized_preconditions;
+    Ok(plan)
 }
 
 impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
@@ -1230,17 +1318,12 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
                     .map(|reference| reference.source_ref.clone())
             }))
             .collect::<Vec<_>>();
-        let (sources, revision) = self.sources.authority(
-            &citations,
-            &mut *self.source_preconditions.lock().map_err(|_| {
-                Error::config("long_term_source_authority", "source read set poisoned")
-            })?,
-        )?;
+        let mut state = self.lock_state("long_term_source_authority", "planning store poisoned")?;
+        let (sources, revision) = self
+            .sources
+            .authority(&citations, &mut state.source_preconditions)?;
         if let Some(id) = draft.stable_id() {
-            self.factual_authorities
-                .lock()
-                .map_err(|_| Error::config("long_term_source_authority", "authority set poisoned"))?
-                .insert(id, sources);
+            state.factual_authorities.insert(id, sources);
         }
         Ok(revision)
     }
@@ -1249,16 +1332,11 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
         &self,
         entry: &LongTermMemoryEntry,
     ) -> Result<Option<u64>> {
-        let (sources, revision) = self.sources.authority(
-            &[],
-            &mut *self.source_preconditions.lock().map_err(|_| {
-                Error::config("long_term_source_authority", "source read set poisoned")
-            })?,
-        )?;
-        self.factual_authorities
-            .lock()
-            .map_err(|_| Error::config("long_term_source_authority", "authority set poisoned"))?
-            .insert(entry.id.clone(), sources);
+        let mut state = self.lock_state("long_term_source_authority", "planning store poisoned")?;
+        let (sources, revision) = self
+            .sources
+            .authority(&[], &mut state.source_preconditions)?;
+        state.factual_authorities.insert(entry.id.clone(), sources);
         Ok(revision)
     }
 
@@ -1354,18 +1432,16 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
 
     fn get(&self, id: &str) -> Result<Option<LongTermMemoryEntry>> {
         if let Some(value) = self
+            .lock_state("long_term_read", "planning store poisoned")?
             .changes
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
             .get(id)
             .cloned()
         {
             return Ok(value.current_projection().cloned());
         }
         let value = self.base.get(id)?;
-        self.read_set
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        self.lock_state("long_term_read", "planning store poisoned")?
+            .read_set
             .entry(id.to_string())
             .or_insert_with(|| value.clone().map(Box::new));
         Ok(value)
@@ -1373,31 +1449,19 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
 
     fn list(&self, limit: usize) -> Result<Vec<LongTermMemoryEntry>> {
         let base_entries = self.base.list(usize::MAX)?;
-        {
-            let mut read_set = self
-                .read_set
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            for entry in &base_entries {
-                read_set
-                    .entry(entry.id.clone())
-                    .or_insert_with(|| Some(Box::new(entry.clone())));
-            }
-        }
-        *self
-            .complete_snapshot_read
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = true;
         let mut map = base_entries
-            .into_iter()
-            .map(|entry| (entry.id.clone(), Box::new(entry)))
-            .collect::<BTreeMap<_, _>>();
-        for (id, value) in self
-            .changes
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
             .iter()
-        {
+            .map(|entry| (entry.id.clone(), Box::new(entry.clone())))
+            .collect::<BTreeMap<_, _>>();
+        let mut state = self.lock_state("long_term_read", "planning store poisoned")?;
+        for entry in &base_entries {
+            state
+                .read_set
+                .entry(entry.id.clone())
+                .or_insert_with(|| Some(Box::new(entry.clone())));
+        }
+        state.complete_snapshot_read = true;
+        for (id, value) in &state.changes {
             match value.current_projection() {
                 Some(entry) => {
                     map.insert(id.clone(), Box::new(entry.clone()));
@@ -1407,6 +1471,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
                 }
             }
         }
+        drop(state);
         let mut entries = map.into_values().map(|entry| *entry).collect::<Vec<_>>();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
         if limit > 0 {
@@ -1430,22 +1495,14 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
         {
             return Ok(false);
         }
-        let existing_change = self
-            .changes
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(id)
-            .cloned();
-        let mut changes = self
-            .changes
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut changes = self.lock_state("long_term_version_plan", "planning store poisoned")?;
+        let existing_change = changes.changes.get(id).cloned();
         match existing_change {
             Some(PlanningLongTermVersionIntent::Create { .. }) => {
-                changes.remove(id);
+                changes.changes.remove(id);
             }
             Some(PlanningLongTermVersionIntent::Advance { before, .. }) => {
-                changes.insert(
+                changes.changes.insert(
                     id.to_string(),
                     PlanningLongTermVersionIntent::Terminal {
                         transition: Box::new(PlanningLongTermTransitionIntent::delete(
@@ -1459,7 +1516,7 @@ impl LongTermMemoryStore for PlanningLongTermMemoryStore<'_> {
             }
             Some(PlanningLongTermVersionIntent::Terminal { .. }) => {}
             None => {
-                changes.insert(
+                changes.changes.insert(
                     id.to_string(),
                     PlanningLongTermVersionIntent::Terminal {
                         transition: Box::new(PlanningLongTermTransitionIntent::delete(
@@ -1648,12 +1705,11 @@ pub(super) fn plan_owner_writes(
             mounted_relationship_id,
             admitted_turn: None,
         },
-        source_preconditions: Mutex::new(Vec::new()),
-        factual_authorities: Mutex::new(BTreeMap::new()),
-        changes: Mutex::new(changes),
-        read_set: Mutex::new(read_set),
-        complete_snapshot_read: Mutex::new(false),
-        governed_evidence_refs: Mutex::new(BTreeMap::new()),
+        state: Mutex::new(PlanningLongTermState {
+            changes,
+            read_set,
+            ..Default::default()
+        }),
     };
     let mut plan = planning_store.into_plan(
         memory_space_id,

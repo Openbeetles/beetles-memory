@@ -469,548 +469,25 @@ impl PromptMemoryContext {
 
     #[inline(never)]
     pub fn classified_projection_sources(&self) -> Vec<PromptProjectionSource> {
-        let mut report = Vec::new();
-        push_projection_source(
-            &mut report,
-            "summary",
-            "summary_text",
-            &self.summary_text,
-            &[
-                ProjectionSourceAuthority::UserProvidedEvidence,
-                ProjectionSourceAuthority::AssistantObservedUtterance,
-            ],
-            &[PromptProjectionSurfaceRole::PublicGrounding],
-            false,
-            true,
-            false,
-            true,
-            false,
-            false,
-            Vec::new(),
-            "session summary grounds the current conversation without becoming subject identity",
-        );
-        push_projection_source(
-            &mut report,
-            "message_summary",
-            "message_summary_text",
-            &self.message_summary_text,
-            &[
-                ProjectionSourceAuthority::UserProvidedEvidence,
-                ProjectionSourceAuthority::AssistantObservedUtterance,
-            ],
-            &[PromptProjectionSurfaceRole::PublicGrounding],
-            false,
-            true,
-            false,
-            true,
-            false,
-            false,
-            Vec::new(),
-            "message summary is compact conversation grounding, not a durable fact slot",
-        );
-        push_projection_source(
-            &mut report,
-            "personality_governance_gate",
-            "personality_governance_gate_text",
-            &self.personality_governance_gate_text,
-            &[
-                ProjectionSourceAuthority::RuntimeConstraint,
-                ProjectionSourceAuthority::RelationshipGovernance,
-            ],
-            &[PromptProjectionSurfaceRole::InternalGovernance],
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            Vec::new(),
-            "personality governance constrains expression without becoming identity evidence",
-        );
-        push_projection_source(
-            &mut report,
-            "long_term_memory",
-            "long_term_memory_text",
-            &self.long_term_memory_text,
-            &[ProjectionSourceAuthority::UserProvidedEvidence],
-            &[PromptProjectionSurfaceRole::PublicGrounding],
-            false,
-            true,
-            true,
-            true,
-            false,
-            false,
-            Vec::new(),
-            "governed shared factual memory may ground public answers",
-        );
-        push_projection_source(
-            &mut report,
-            "continuity_capsule",
-            "continuity_capsule_text",
-            &self.continuity_capsule_text,
-            &[
-                ProjectionSourceAuthority::CanonicalSubject,
-                ProjectionSourceAuthority::AssistantObservedUtterance,
-            ],
-            &[
-                PromptProjectionSurfaceRole::PublicGrounding,
-                PromptProjectionSurfaceRole::SubjectCompiler,
-            ],
-            false,
-            true,
-            true,
-            true,
-            true,
-            false,
-            Vec::new(),
-            "continuity capsule grounds current subject continuity",
-        );
-        push_projection_source(
-            &mut report,
-            "archive_evidence",
-            "archive_evidence_text",
-            &self.archive_evidence_text,
-            &[ProjectionSourceAuthority::UserProvidedEvidence],
-            &[PromptProjectionSurfaceRole::PublicGrounding],
-            false,
-            true,
-            true,
-            true,
-            false,
-            false,
-            Vec::new(),
-            "governed archive evidence is public grounding; backend trace is not projected",
-        );
-        push_projection_source(
-            &mut report,
-            "runtime_skill",
-            "runtime_skill_text",
-            &self.runtime_skill_text,
-            &[ProjectionSourceAuthority::ProceduralEvidence],
-            &[PromptProjectionSurfaceRole::ProceduralEvidence],
-            false,
-            false,
-            false,
-            true,
-            false,
-            false,
-            self.runtime_skill_recall_report.selected_ids.clone(),
-            "runtime skill is procedural evidence only, not personality evidence",
-        );
-        push_projection_source(
-            &mut report,
-            "work_continuity",
-            "work_continuity_text",
-            &self.work_continuity_text,
-            &[ProjectionSourceAuthority::RuntimeConstraint],
-            &[PromptProjectionSurfaceRole::PublicGrounding],
-            false,
-            true,
-            true,
-            true,
-            false,
-            false,
-            Vec::new(),
-            "active work continuity grounds the current task",
-        );
-        push_projection_source(
-            &mut report,
-            "execution_state",
-            "execution_state_text",
-            &self.execution_state_text,
-            &[ProjectionSourceAuthority::RuntimeConstraint],
-            &[PromptProjectionSurfaceRole::PublicGrounding],
-            false,
-            true,
-            true,
-            true,
-            false,
-            false,
-            Vec::new(),
-            "execution state is operational fact, not private soul material",
-        );
-        push_projection_source(
-            &mut report,
-            "task_workspace",
-            "task_workspace_text",
-            &self.task_workspace_text,
-            &[ProjectionSourceAuthority::ProgramEvidence],
-            &[PromptProjectionSurfaceRole::PublicGrounding],
-            false,
-            true,
-            true,
-            true,
-            false,
-            false,
-            Vec::new(),
-            "task workspace grounds current work context",
-        );
-        push_projection_source(
-            &mut report,
-            "task_recall",
-            "task_recall_text",
-            &self.task_recall_text,
-            &[ProjectionSourceAuthority::ProgramEvidence],
-            &[PromptProjectionSurfaceRole::PublicGrounding],
-            false,
-            true,
-            true,
-            true,
-            false,
-            false,
-            self.task_recall_report
-                .as_ref()
-                .map(|report| report.selected_ids.clone())
-                .unwrap_or_default(),
-            "task recall is task evidence only",
-        );
-        push_projection_source(
-            &mut report,
-            "world_snapshot",
-            "world_snapshot_text",
-            &self.world_snapshot_text,
-            &[
-                ProjectionSourceAuthority::WorldContext,
-                ProjectionSourceAuthority::CanonicalSubject,
-            ],
-            &[
-                PromptProjectionSurfaceRole::PublicGrounding,
-                PromptProjectionSurfaceRole::SubjectCompiler,
-            ],
-            false,
-            true,
-            true,
-            true,
-            true,
-            false,
-            Vec::new(),
-            "world snapshot is external grounding for subject situation",
-        );
-        push_projection_source(
-            &mut report,
-            "world_sense",
-            "world_sense_text",
-            &self.world_sense_text,
-            &[ProjectionSourceAuthority::WorldContext],
-            &[PromptProjectionSurfaceRole::SubjectCompiler],
-            false,
-            false,
-            false,
-            false,
-            true,
-            false,
-            Vec::new(),
-            "world sense informs subject interpretation without becoming public fact",
-        );
-        push_projection_source(
-            &mut report,
-            "self_state",
-            "self_state_text",
-            &self.self_state_text,
-            &[
-                ProjectionSourceAuthority::PrivateInternal,
-                ProjectionSourceAuthority::CanonicalSubject,
-            ],
-            &[
-                PromptProjectionSurfaceRole::SoulPrivateRuntime,
-                PromptProjectionSurfaceRole::SubjectCompiler,
-            ],
-            true,
-            false,
-            false,
-            false,
-            true,
-            true,
-            Vec::new(),
-            "self state is subject compiler input and private runtime context",
-        );
-        push_projection_source(
-            &mut report,
-            "self_authored_core",
-            "self_authored_core_text",
-            &self.self_authored_core_text,
-            &[
-                ProjectionSourceAuthority::CanonicalSubject,
-                ProjectionSourceAuthority::PrivateInternal,
-            ],
-            &[
-                PromptProjectionSurfaceRole::SubjectCompiler,
-                PromptProjectionSurfaceRole::InternalGovernance,
-            ],
-            false,
-            false,
-            false,
-            false,
-            true,
-            true,
-            Vec::new(),
-            "self-authored core governs subject continuity",
-        );
-        push_projection_source(
-            &mut report,
-            "relationship_portfolio",
-            "relationship_portfolio_text",
-            &self.relationship_portfolio_text,
-            &[ProjectionSourceAuthority::RelationshipGovernance],
-            &[PromptProjectionSurfaceRole::SubjectCompiler],
-            false,
-            false,
-            false,
-            false,
-            true,
-            false,
-            Vec::new(),
-            "relationship portfolio informs relationship position",
-        );
-        push_projection_source(
-            &mut report,
-            "relationship_constitution",
-            "relationship_constitution_text",
-            &self.relationship_constitution_text,
-            &[
-                ProjectionSourceAuthority::RelationshipGovernance,
-                ProjectionSourceAuthority::PrivateInternal,
-            ],
-            &[
-                PromptProjectionSurfaceRole::SubjectCompiler,
-                PromptProjectionSurfaceRole::InternalGovernance,
-            ],
-            false,
-            false,
-            false,
-            false,
-            true,
-            false,
-            Vec::new(),
-            "relationship constitution governs boundary and expression",
-        );
-        push_projection_source(
-            &mut report,
-            "persona_priority",
-            "persona_priority_text",
-            &self.persona_priority_text,
-            &[
-                ProjectionSourceAuthority::RelationshipGovernance,
-                ProjectionSourceAuthority::RuntimeConstraint,
-            ],
-            &[
-                PromptProjectionSurfaceRole::ReplyStrategy,
-                PromptProjectionSurfaceRole::InternalGovernance,
-            ],
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            Vec::new(),
-            "persona priority is current reply strategy, not a free-form identity source",
-        );
-        push_projection_source(
-            &mut report,
-            "self_model",
-            "self_model_text",
-            &self.self_model_text,
-            &[
-                ProjectionSourceAuthority::PrivateInternal,
-                ProjectionSourceAuthority::CanonicalSubject,
-            ],
-            &[
-                PromptProjectionSurfaceRole::SoulPrivateRuntime,
-                PromptProjectionSurfaceRole::SubjectCompiler,
-            ],
-            true,
-            false,
-            false,
-            false,
-            true,
-            true,
-            Vec::new(),
-            "self model is private subject self-reading input",
-        );
-        push_projection_source(
-            &mut report,
-            "autonomy_strategy",
-            "autonomy_strategy_text",
-            &self.autonomy_strategy_text,
-            &[
-                ProjectionSourceAuthority::PrivateInternal,
-                ProjectionSourceAuthority::RuntimeConstraint,
-            ],
-            &[
-                PromptProjectionSurfaceRole::ReplyStrategy,
-                PromptProjectionSurfaceRole::InternalGovernance,
-            ],
-            false,
-            false,
-            false,
-            false,
-            false,
-            false,
-            Vec::new(),
-            "autonomy strategy may guide initiative but is not a system fact",
-        );
-        push_projection_source(
-            &mut report,
-            "inner_life",
-            "inner_life_text",
-            &self.inner_life_text,
-            &[
-                ProjectionSourceAuthority::PrivateInternal,
-                ProjectionSourceAuthority::CanonicalSubject,
-            ],
-            &[
-                PromptProjectionSurfaceRole::SoulPrivateRuntime,
-                PromptProjectionSurfaceRole::SubjectCompiler,
-            ],
-            true,
-            false,
-            false,
-            false,
-            true,
-            true,
-            Vec::new(),
-            "inner life can feed self-reading and private runtime context only",
-        );
-        push_projection_source(
-            &mut report,
-            "self_continuity",
-            "self_continuity_text",
-            &self.self_continuity_text,
-            &[
-                ProjectionSourceAuthority::PrivateInternal,
-                ProjectionSourceAuthority::CanonicalSubject,
-            ],
-            &[
-                PromptProjectionSurfaceRole::SoulPrivateRuntime,
-                PromptProjectionSurfaceRole::SubjectCompiler,
-            ],
-            true,
-            false,
-            false,
-            false,
-            true,
-            true,
-            Vec::new(),
-            "self continuity supports subject continuity without default disclosure",
-        );
-        push_projection_source(
-            &mut report,
-            "recent_turn_observation",
-            "recent_turn_observation_text",
-            &self.recent_turn_observation_text,
-            &[
-                ProjectionSourceAuthority::AssistantObservedUtterance,
-                ProjectionSourceAuthority::ProgramEvidence,
-            ],
-            &[PromptProjectionSurfaceRole::PublicGrounding],
-            false,
-            true,
-            false,
-            true,
-            false,
-            false,
-            Vec::new(),
-            "recent turn observation grounds the current task without becoming durable identity",
-        );
-        push_projection_source(
-            &mut report,
-            "subject_working_continuity",
-            "subject_working_continuity_text",
-            &self.subject_working_continuity_text,
-            &[
-                ProjectionSourceAuthority::AssistantObservedUtterance,
-                ProjectionSourceAuthority::PrivateInternal,
-            ],
-            &[PromptProjectionSurfaceRole::PublicGrounding],
-            false,
-            true,
-            false,
-            false,
-            false,
-            false,
-            Vec::new(),
-            "cross-session working continuity is relationship-gated runtime context and excluded from public/audit surfaces",
-        );
-        push_projection_source(
-            &mut report,
-            "private_workspace",
-            "private_workspace_text",
-            &self.private_workspace_text,
-            &[ProjectionSourceAuthority::PrivateInternal],
-            &[
-                PromptProjectionSurfaceRole::SoulPrivateRuntime,
-                PromptProjectionSurfaceRole::InternalGovernance,
-            ],
-            true,
-            false,
-            false,
-            false,
-            false,
-            false,
-            Vec::new(),
-            "private workspace is protected runtime context only",
-        );
-        push_projection_source(
-            &mut report,
-            "private_garden",
-            "private_garden_text",
-            &self.private_garden_text,
-            &[ProjectionSourceAuthority::PrivateInternal],
-            &[PromptProjectionSurfaceRole::SoulPrivateRuntime],
-            true,
-            false,
-            false,
-            false,
-            false,
-            false,
-            Vec::new(),
-            "private garden is protected soul-private runtime context only",
-        );
-        push_projection_source(
-            &mut report,
-            "mental_privacy",
-            "mental_privacy_text",
-            &self.mental_privacy_text,
-            &[
-                ProjectionSourceAuthority::PrivateInternal,
-                ProjectionSourceAuthority::RelationshipGovernance,
-            ],
-            &[
-                PromptProjectionSurfaceRole::SoulPrivateRuntime,
-                PromptProjectionSurfaceRole::InternalGovernance,
-            ],
-            true,
-            false,
-            false,
-            false,
-            false,
-            false,
-            Vec::new(),
-            "mental privacy is a runtime disclosure protocol, not final public disclosure",
-        );
-        push_projection_source(
-            &mut report,
-            "mental_privacy_adjudication",
-            "mental_privacy_adjudication_text",
-            &self.mental_privacy_adjudication_text,
-            &[
-                ProjectionSourceAuthority::PrivateInternal,
-                ProjectionSourceAuthority::RelationshipGovernance,
-            ],
-            &[
-                PromptProjectionSurfaceRole::SoulPrivateRuntime,
-                PromptProjectionSurfaceRole::InternalGovernance,
-            ],
-            true,
-            false,
-            false,
-            false,
-            false,
-            false,
-            Vec::new(),
-            "mental privacy adjudication is in-runtime disclosure guidance, not a final LLM judge",
-        );
+        let mut report = Vec::with_capacity(TEXT_PROJECTION_SOURCE_SPECS.len() + 5);
+        for spec in TEXT_PROJECTION_SOURCE_SPECS {
+            push_projection_source(
+                &mut report,
+                spec.source_id,
+                spec.field_name,
+                self.text_field(spec.field),
+                spec.authorities,
+                spec.surface_roles,
+                spec.flags[0],
+                spec.flags[1],
+                spec.flags[2],
+                spec.flags[3],
+                spec.flags[4],
+                spec.flags[5],
+                self.projection_evidence_refs(spec.evidence_refs),
+                spec.reason,
+            );
+        }
         for (id, loaded, private_runtime) in [
             (
                 "outer_voice",
@@ -1188,6 +665,172 @@ fn push_projection_source(
         reason: reason.to_string(),
     });
 }
+
+#[derive(Clone, Copy)]
+enum PromptTextField {
+    Summary,
+    MessageSummary,
+    PersonalityGovernanceGate,
+    LongTermMemory,
+    ContinuityCapsule,
+    ArchiveEvidence,
+    RuntimeSkill,
+    WorkContinuity,
+    ExecutionState,
+    TaskWorkspace,
+    TaskRecall,
+    WorldSnapshot,
+    WorldSense,
+    SelfState,
+    SelfAuthoredCore,
+    RelationshipPortfolio,
+    RelationshipConstitution,
+    PersonaPriority,
+    SelfModel,
+    AutonomyStrategy,
+    InnerLife,
+    SelfContinuity,
+    RecentTurnObservation,
+    SubjectWorkingContinuity,
+    PrivateWorkspace,
+    PrivateGarden,
+    MentalPrivacy,
+    MentalPrivacyAdjudication,
+}
+
+#[derive(Clone, Copy)]
+enum ProjectionEvidenceRefsSource {
+    None,
+    RuntimeSkillRecall,
+    TaskRecall,
+}
+
+struct TextProjectionSourceSpec {
+    source_id: &'static str,
+    field_name: &'static str,
+    field: PromptTextField,
+    authorities: &'static [ProjectionSourceAuthority],
+    surface_roles: &'static [PromptProjectionSurfaceRole],
+    flags: [bool; 6],
+    evidence_refs: ProjectionEvidenceRefsSource,
+    reason: &'static str,
+}
+
+impl PromptMemoryContext {
+    fn text_field(&self, field: PromptTextField) -> &Option<String> {
+        match field {
+            PromptTextField::Summary => &self.summary_text,
+            PromptTextField::MessageSummary => &self.message_summary_text,
+            PromptTextField::PersonalityGovernanceGate => &self.personality_governance_gate_text,
+            PromptTextField::LongTermMemory => &self.long_term_memory_text,
+            PromptTextField::ContinuityCapsule => &self.continuity_capsule_text,
+            PromptTextField::ArchiveEvidence => &self.archive_evidence_text,
+            PromptTextField::RuntimeSkill => &self.runtime_skill_text,
+            PromptTextField::WorkContinuity => &self.work_continuity_text,
+            PromptTextField::ExecutionState => &self.execution_state_text,
+            PromptTextField::TaskWorkspace => &self.task_workspace_text,
+            PromptTextField::TaskRecall => &self.task_recall_text,
+            PromptTextField::WorldSnapshot => &self.world_snapshot_text,
+            PromptTextField::WorldSense => &self.world_sense_text,
+            PromptTextField::SelfState => &self.self_state_text,
+            PromptTextField::SelfAuthoredCore => &self.self_authored_core_text,
+            PromptTextField::RelationshipPortfolio => &self.relationship_portfolio_text,
+            PromptTextField::RelationshipConstitution => &self.relationship_constitution_text,
+            PromptTextField::PersonaPriority => &self.persona_priority_text,
+            PromptTextField::SelfModel => &self.self_model_text,
+            PromptTextField::AutonomyStrategy => &self.autonomy_strategy_text,
+            PromptTextField::InnerLife => &self.inner_life_text,
+            PromptTextField::SelfContinuity => &self.self_continuity_text,
+            PromptTextField::RecentTurnObservation => &self.recent_turn_observation_text,
+            PromptTextField::SubjectWorkingContinuity => &self.subject_working_continuity_text,
+            PromptTextField::PrivateWorkspace => &self.private_workspace_text,
+            PromptTextField::PrivateGarden => &self.private_garden_text,
+            PromptTextField::MentalPrivacy => &self.mental_privacy_text,
+            PromptTextField::MentalPrivacyAdjudication => &self.mental_privacy_adjudication_text,
+        }
+    }
+
+    fn projection_evidence_refs(&self, source: ProjectionEvidenceRefsSource) -> Vec<String> {
+        match source {
+            ProjectionEvidenceRefsSource::None => Vec::new(),
+            ProjectionEvidenceRefsSource::RuntimeSkillRecall => {
+                self.runtime_skill_recall_report.selected_ids.clone()
+            }
+            ProjectionEvidenceRefsSource::TaskRecall => self
+                .task_recall_report
+                .as_ref()
+                .map(|report| report.selected_ids.clone())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+const fn text_spec(
+    source_id: &'static str,
+    field_name: &'static str,
+    field: PromptTextField,
+    authorities: &'static [ProjectionSourceAuthority],
+    surface_roles: &'static [PromptProjectionSurfaceRole],
+    flags: [bool; 6],
+    evidence_refs: ProjectionEvidenceRefsSource,
+    reason: &'static str,
+) -> TextProjectionSourceSpec {
+    TextProjectionSourceSpec {
+        source_id,
+        field_name,
+        field,
+        authorities,
+        surface_roles,
+        flags,
+        evidence_refs,
+        reason,
+    }
+}
+
+use ProjectionEvidenceRefsSource::{
+    None as EvNone, RuntimeSkillRecall as EvSkill, TaskRecall as EvTask,
+};
+use ProjectionSourceAuthority::{
+    AssistantObservedUtterance as AuthAsst, CanonicalSubject as AuthSubj,
+    PrivateInternal as AuthPriv, ProceduralEvidence as AuthProc, ProgramEvidence as AuthProg,
+    RelationshipGovernance as AuthRel, RuntimeConstraint as AuthCtrl,
+    UserProvidedEvidence as AuthUser, WorldContext as AuthWorld,
+};
+use PromptProjectionSurfaceRole::{
+    InternalGovernance as RoleGov, ProceduralEvidence as RoleProc, PublicGrounding as RolePub,
+    ReplyStrategy as RoleReply, SoulPrivateRuntime as RoleSoul, SubjectCompiler as RoleSubj,
+};
+
+const TEXT_PROJECTION_SOURCE_SPECS: &[TextProjectionSourceSpec] = &[
+    text_spec("summary", "summary_text", PromptTextField::Summary, &[AuthUser, AuthAsst], &[RolePub], [false, true, false, true, false, false], EvNone, "session summary grounds the current conversation without becoming subject identity"),
+    text_spec("message_summary", "message_summary_text", PromptTextField::MessageSummary, &[AuthUser, AuthAsst], &[RolePub], [false, true, false, true, false, false], EvNone, "message summary is compact conversation grounding, not a durable fact slot"),
+    text_spec("personality_governance_gate", "personality_governance_gate_text", PromptTextField::PersonalityGovernanceGate, &[AuthCtrl, AuthRel], &[RoleGov], [false, false, false, false, false, false], EvNone, "personality governance constrains expression without becoming identity evidence"),
+    text_spec("long_term_memory", "long_term_memory_text", PromptTextField::LongTermMemory, &[AuthUser], &[RolePub], [false, true, true, true, false, false], EvNone, "governed shared factual memory may ground public answers"),
+    text_spec("continuity_capsule", "continuity_capsule_text", PromptTextField::ContinuityCapsule, &[AuthSubj, AuthAsst], &[RolePub, RoleSubj], [false, true, true, true, true, false], EvNone, "continuity capsule grounds current subject continuity"),
+    text_spec("archive_evidence", "archive_evidence_text", PromptTextField::ArchiveEvidence, &[AuthUser], &[RolePub], [false, true, true, true, false, false], EvNone, "governed archive evidence is public grounding; backend trace is not projected"),
+    text_spec("runtime_skill", "runtime_skill_text", PromptTextField::RuntimeSkill, &[AuthProc], &[RoleProc], [false, false, false, true, false, false], EvSkill, "runtime skill is procedural evidence only, not personality evidence"),
+    text_spec("work_continuity", "work_continuity_text", PromptTextField::WorkContinuity, &[AuthCtrl], &[RolePub], [false, true, true, true, false, false], EvNone, "active work continuity grounds the current task"),
+    text_spec("execution_state", "execution_state_text", PromptTextField::ExecutionState, &[AuthCtrl], &[RolePub], [false, true, true, true, false, false], EvNone, "execution state is operational fact, not private soul material"),
+    text_spec("task_workspace", "task_workspace_text", PromptTextField::TaskWorkspace, &[AuthProg], &[RolePub], [false, true, true, true, false, false], EvNone, "task workspace grounds current work context"),
+    text_spec("task_recall", "task_recall_text", PromptTextField::TaskRecall, &[AuthProg], &[RolePub], [false, true, true, true, false, false], EvTask, "task recall is task evidence only"),
+    text_spec("world_snapshot", "world_snapshot_text", PromptTextField::WorldSnapshot, &[AuthWorld, AuthSubj], &[RolePub, RoleSubj], [false, true, true, true, true, false], EvNone, "world snapshot is external grounding for subject situation"),
+    text_spec("world_sense", "world_sense_text", PromptTextField::WorldSense, &[AuthWorld], &[RoleSubj], [false, false, false, false, true, false], EvNone, "world sense informs subject interpretation without becoming public fact"),
+    text_spec("self_state", "self_state_text", PromptTextField::SelfState, &[AuthPriv, AuthSubj], &[RoleSoul, RoleSubj], [true, false, false, false, true, true], EvNone, "self state is subject compiler input and private runtime context"),
+    text_spec("self_authored_core", "self_authored_core_text", PromptTextField::SelfAuthoredCore, &[AuthSubj, AuthPriv], &[RoleSubj, RoleGov], [false, false, false, false, true, true], EvNone, "self-authored core governs subject continuity"),
+    text_spec("relationship_portfolio", "relationship_portfolio_text", PromptTextField::RelationshipPortfolio, &[AuthRel], &[RoleSubj], [false, false, false, false, true, false], EvNone, "relationship portfolio informs relationship position"),
+    text_spec("relationship_constitution", "relationship_constitution_text", PromptTextField::RelationshipConstitution, &[AuthRel, AuthPriv], &[RoleSubj, RoleGov], [false, false, false, false, true, false], EvNone, "relationship constitution governs boundary and expression"),
+    text_spec("persona_priority", "persona_priority_text", PromptTextField::PersonaPriority, &[AuthRel, AuthCtrl], &[RoleReply, RoleGov], [false, false, false, false, false, false], EvNone, "persona priority is current reply strategy, not a free-form identity source"),
+    text_spec("self_model", "self_model_text", PromptTextField::SelfModel, &[AuthPriv, AuthSubj], &[RoleSoul, RoleSubj], [true, false, false, false, true, true], EvNone, "self model is private subject self-reading input"),
+    text_spec("autonomy_strategy", "autonomy_strategy_text", PromptTextField::AutonomyStrategy, &[AuthPriv, AuthCtrl], &[RoleReply, RoleGov], [false, false, false, false, false, false], EvNone, "autonomy strategy may guide initiative but is not a system fact"),
+    text_spec("inner_life", "inner_life_text", PromptTextField::InnerLife, &[AuthPriv, AuthSubj], &[RoleSoul, RoleSubj], [true, false, false, false, true, true], EvNone, "inner life can feed self-reading and private runtime context only"),
+    text_spec("self_continuity", "self_continuity_text", PromptTextField::SelfContinuity, &[AuthPriv, AuthSubj], &[RoleSoul, RoleSubj], [true, false, false, false, true, true], EvNone, "self continuity supports subject continuity without default disclosure"),
+    text_spec("recent_turn_observation", "recent_turn_observation_text", PromptTextField::RecentTurnObservation, &[AuthAsst, AuthProg], &[RolePub], [false, true, false, true, false, false], EvNone, "recent turn observation grounds the current task without becoming durable identity"),
+    text_spec("subject_working_continuity", "subject_working_continuity_text", PromptTextField::SubjectWorkingContinuity, &[AuthAsst, AuthPriv], &[RolePub], [false, true, false, false, false, false], EvNone, "cross-session working continuity is relationship-gated runtime context and excluded from public/audit surfaces"),
+    text_spec("private_workspace", "private_workspace_text", PromptTextField::PrivateWorkspace, &[AuthPriv], &[RoleSoul, RoleGov], [true, false, false, false, false, false], EvNone, "private workspace is protected runtime context only"),
+    text_spec("private_garden", "private_garden_text", PromptTextField::PrivateGarden, &[AuthPriv], &[RoleSoul], [true, false, false, false, false, false], EvNone, "private garden is protected soul-private runtime context only"),
+    text_spec("mental_privacy", "mental_privacy_text", PromptTextField::MentalPrivacy, &[AuthPriv, AuthRel], &[RoleSoul, RoleGov], [true, false, false, false, false, false], EvNone, "mental privacy is a runtime disclosure protocol, not final public disclosure"),
+    text_spec("mental_privacy_adjudication", "mental_privacy_adjudication_text", PromptTextField::MentalPrivacyAdjudication, &[AuthPriv, AuthRel], &[RoleSoul, RoleGov], [true, false, false, false, false, false], EvNone, "mental privacy adjudication is in-runtime disclosure guidance, not a final LLM judge"),
+];
 
 fn cap_prompt_text(value: &mut Option<String>, max_len: usize) {
     let Some(text) = value.as_mut() else {

@@ -1014,6 +1014,155 @@ impl MemoryRuntime {
                 )
             });
         }
+        self.validate_projection_request_and_binding(&request, external_snippets)?;
+        let lifecycle = self.start_lifecycle(
+            RuntimeLifecycleOperation::Project,
+            RuntimeLifecycleTrigger::SdkCall,
+            self.mode_input_for_request(request.mode_input, request.pressure),
+        );
+        let runtime_budget = self.runtime_budget();
+        let mut loaded = self.load_projection_recall_and_context(
+            &request,
+            &lifecycle,
+            &runtime_budget,
+            subject_soul_selector.as_ref(),
+            brief_spec,
+        )?;
+        let render_max_chars =
+            runtime_budget.projection_render_chars_for_request(request.system_max_len, None);
+        let assembled = self.assemble_runtime_projection_and_attachments(
+            &request,
+            &lifecycle,
+            &runtime_budget,
+            &mut loaded,
+            perception_host,
+            brief_spec,
+            external_snippets,
+            render_max_chars,
+        )?;
+        let system_memory_block = assembled.runtime_projection.rendered_block.clone();
+        if system_memory_block.is_empty() {
+            return Err(Error::config(
+                "memory_projection",
+                "required subject, privacy, and work boundaries exceed the render budget",
+            ));
+        }
+        let delivery_digest_manifest = build_projection_delivery_digest_manifest(
+            &assembled.runtime_projection,
+            &loaded.recall_delivery_report,
+            &loaded.procedural_projection_items,
+            &system_memory_block,
+            render_max_chars,
+        );
+        if !delivery_digest_manifest.exact_render_match
+            || !delivery_digest_manifest.integrity_failures.is_empty()
+        {
+            return Err(Error::config(
+                "memory_projection",
+                "provider projection failed its canonical delivery digest contract",
+            ));
+        }
+        let selection_receipt = self.build_turn_selection_receipt(
+            &request,
+            loaded.authority.operation_time,
+            loaded.subject_soul.as_ref(),
+            &loaded.context,
+            &loaded.procedural_projection_items,
+            &assembled,
+            &system_memory_block,
+            delivery_digest_manifest.system_memory_block_sha256.as_str(),
+            render_max_chars,
+        )?;
+        let audit_bundle = self.build_projection_safe_audit_views(
+            &request,
+            &lifecycle,
+            &runtime_budget,
+            &loaded,
+            &assembled.runtime_projection,
+            &assembled.inhabited_subject_projection,
+            assembled.agent_skill_audit,
+            assembled.agent_tool_selection.audit,
+            &system_memory_block,
+            &delivery_digest_manifest,
+            render_max_chars,
+        );
+        self.audit("project", true, "projection_completed");
+        let lifecycle_report = self.finish_lifecycle_success_with_payload(
+            lifecycle,
+            RuntimeLifecycleEventKind::RuntimeLifecycle,
+            RuntimeLifecycleEffect::RefreshProjection,
+            false,
+            "projection_completed",
+            &audit_bundle.telemetry_payload,
+        )?;
+        let prompt_carry = self.finalize_projection_carry_and_visual_replay(
+            &request,
+            &loaded.long_term_recall_closure,
+            loaded.subject_soul.as_ref(),
+            loaded.checkpoint.as_ref(),
+            &loaded.recall_delivery_report,
+            &assembled.runtime_projection,
+            loaded.context,
+            render_max_chars,
+        )?;
+        let visual_delivery = self.prepare_visual_for_project(&request.binding, perception_host)?;
+        if let (Some(host), Some(packet)) = (perception_host, visual_delivery.as_ref()) {
+            if packet.parts.iter().any(|part| {
+                part.source_key.host_id != host.host_id()
+                    || part.source_key.device_id.as_deref() != host.device_id()
+            }) {
+                return Err(Error::config(
+                    "visual_project_host",
+                    "visual media packet is outside the executing host device",
+                ));
+            }
+        }
+        if loaded.checkpoint.is_some()
+            && self.projection_compaction(&loaded.checkpoint_key, request.temporal_operation)?
+                != loaded.checkpoint
+        {
+            return Err(crate::store_internal::compaction::conflict());
+        }
+        let provider_payload = ProviderProjectionPayload {
+            system_memory_block,
+            recent_messages: prompt_carry.recent_messages,
+            agent_tool_hints: assembled.runtime_projection.agent_tool_hints.clone(),
+            visual_delivery,
+        };
+        let (governed_public_report, governed_operator_report) = build_governed_safe_reports(
+            &loaded.authority,
+            &loaded.immutable_session,
+            &loaded.long_term_recall_closure,
+            &loaded.procedural_projection_items,
+            &loaded.recall_delivery_report,
+        )?;
+        let report = MemoryProjectionReport {
+            selection_receipt,
+            temporal_operation: request.temporal_operation,
+            ui_api_chars: audit_bundle.projection_surfaces.ui_api.chars().count(),
+            ui_api_projection: audit_bundle.projection_surfaces.ui_api,
+            operator_projection: audit_bundle.projection_surfaces.operator_raw,
+            shared_fact_projection: audit_bundle.projection_surfaces.shared_fact_surface,
+            agent_tool_hints: assembled.runtime_projection.agent_tool_hints,
+            audit: audit_bundle.safe_audit,
+            gateway_audit: audit_bundle.gateway_audit,
+            procedural_delivery_reports: assembled.procedural_delivery_reports,
+            recall_delivery: audit_bundle.recall_delivery,
+            lifecycle_report,
+            governed_public_report,
+            governed_operator_report,
+        };
+        Ok(MemoryProjectionOutput {
+            provider_payload,
+            report,
+        })
+    }
+
+    fn validate_projection_request_and_binding(
+        &self,
+        request: &MemoryProjectionRequest,
+        external_snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+    ) -> Result<()> {
         self.ensure_visible("project", self.capabilities.projection)?;
         if !external_snippets.is_empty() {
             if request.temporal_operation != crate::MemoryRecallTemporalOperation::Current {
@@ -1051,15 +1200,20 @@ impl MemoryRuntime {
                 ));
             }
         }
-        let lifecycle = self.start_lifecycle(
-            RuntimeLifecycleOperation::Project,
-            RuntimeLifecycleTrigger::SdkCall,
-            self.mode_input_for_request(request.mode_input, request.pressure),
-        );
-        let runtime_budget = self.runtime_budget();
+        Ok(())
+    }
+
+    fn load_projection_recall_and_context(
+        &self,
+        request: &MemoryProjectionRequest,
+        lifecycle: &RuntimeLifecycleReport,
+        runtime_budget: &bm_core::budget::RuntimeBudgetReport,
+        subject_soul_selector: Option<&SubjectSoulReadSelectorV1>,
+        brief_spec: Option<(usize, usize, bool)>,
+    ) -> Result<LoadedProjectionRecallContext> {
         let effective_soul_selector = effective_subject_soul_projection_selector(
             request.temporal_operation,
-            subject_soul_selector.as_ref(),
+            subject_soul_selector,
         )?;
         let default_recall_limit = runtime_budget
             .recall_delivery_budget
@@ -1072,10 +1226,10 @@ impl MemoryRuntime {
             ..RecallFeatureFlags::default()
         };
         let authority = self.build_recall_operation_authority_snapshot(
-            &lifecycle,
+            lifecycle,
             request.temporal_operation,
             project_recall_limit,
-            &runtime_budget,
+            runtime_budget,
         )?;
         let recall_closure = self.recall_closure_with_feature_flags(
             MemoryRecallRequest {
@@ -1096,7 +1250,7 @@ impl MemoryRuntime {
             report: recall_report,
             agent_tool_audit,
             long_term: long_term_recall_closure,
-            procedural: mut procedural_projection_items,
+            procedural: procedural_projection_items,
             authority,
             immutable_session,
             runtime_skill_materializer_dispatch,
@@ -1139,7 +1293,6 @@ impl MemoryRuntime {
         let graph_maintenance_required = recall_report.graph_index_report.maintenance_required;
         let graph_read_path_mutation_delta =
             recall_report.graph_index_report.read_path_mutation_delta;
-        let mut recall_delivery_report = recall_report.delivery_report;
         let user_local_time = crate::local_time::resolve(
             self.config.user_local_time_provider.as_ref(),
             authority.operation_time,
@@ -1157,9 +1310,9 @@ impl MemoryRuntime {
         let checkpoint = self.projection_compaction(&checkpoint_key, request.temporal_operation)?;
         let context = self.load_projection_context(ProjectionContextInput {
             checkpoint: checkpoint.as_ref(),
-            request: &request,
-            lifecycle: &lifecycle,
-            runtime_budget: &runtime_budget,
+            request,
+            lifecycle,
+            runtime_budget,
             operation_time: authority.operation_time,
             user_local_time: user_local_time.as_ref(),
             host_environment: host_environment.as_ref(),
@@ -1178,8 +1331,41 @@ impl MemoryRuntime {
                 "relationship boundaries could not be rendered as complete subject constraints",
             ));
         }
-        let render_max_chars =
-            runtime_budget.projection_render_chars_for_request(request.system_max_len, None);
+        Ok(LoadedProjectionRecallContext {
+            agent_tool_selection_bindings,
+            agent_tool_hints: recall_report.agent_tool_hints,
+            tool_experience_status: Some(recall_report.tool_experience_status),
+            agent_tool_audit: Some(agent_tool_audit),
+            agent_skill_hits: recall_report.agent_skill_hits,
+            recall_delivery_report: recall_report.delivery_report,
+            recall_procedural_hit_count,
+            graph_used,
+            graph_maintenance_required,
+            graph_read_path_mutation_delta,
+            long_term_recall_closure,
+            procedural_projection_items,
+            authority,
+            immutable_session,
+            subject_soul,
+            user_local_time,
+            checkpoint_key,
+            checkpoint,
+            context,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble_runtime_projection_and_attachments(
+        &self,
+        request: &MemoryProjectionRequest,
+        lifecycle: &RuntimeLifecycleReport,
+        runtime_budget: &bm_core::budget::RuntimeBudgetReport,
+        loaded: &mut LoadedProjectionRecallContext,
+        perception_host: Option<&crate::PerceptionHostHandle>,
+        brief_spec: Option<(usize, usize, bool)>,
+        external_snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+        render_max_chars: usize,
+    ) -> Result<AssembledRuntimeProjection> {
         let runtime_awareness = render_runtime_awareness_block(
             self.config.profile,
             request.pressure,
@@ -1191,10 +1377,10 @@ impl MemoryRuntime {
         let perception_capabilities = self.current_perception_capabilities(perception_host)?;
         let inhabited_subject_projection =
             compile_inhabited_subject_projection(InhabitedSubjectProjectionInput {
-                context: &context,
+                context: &loaded.context,
                 perception_capabilities: &perception_capabilities,
                 mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.as_str(),
-                now_secs: authority.operation_time,
+                now_secs: loaded.authority.operation_time,
                 platform: runtime_awareness_profile_label(self.config.profile),
                 // A mounted subject id is not a device identity. No trusted device
                 // identity is available on this projection path.
@@ -1207,29 +1393,36 @@ impl MemoryRuntime {
                 foreground_disclosure_allowed: false,
                 user_query: request.user_query.as_str(),
             });
-        let agent_skill_hits = recall_report.agent_skill_hits;
+        let agent_skill_hits = std::mem::take(&mut loaded.agent_skill_hits);
         let agent_skill_projection_budget = render_max_chars.saturating_div(6).clamp(320, 1600);
         let (agent_skill_hints, mut agent_skill_audit) = build_projected_agent_skill_hints(
             &self.config.agent_skill_registry,
             &agent_skill_hits,
             agent_skill_projection_budget,
         );
+        let agent_tool_audit = loaded
+            .agent_tool_audit
+            .take()
+            .ok_or_else(|| Error::config("memory_projection", "agent tool audit consumed twice"))?;
+        let tool_experience_status = loaded.tool_experience_status.take().ok_or_else(|| {
+            Error::config("memory_projection", "tool experience status consumed twice")
+        })?;
         let mut agent_tool_selection = AgentToolSelectionReport {
-            selection_bindings: agent_tool_selection_bindings,
-            tool_hints: recall_report.agent_tool_hints,
-            tool_experience_status: recall_report.tool_experience_status,
+            selection_bindings: std::mem::take(&mut loaded.agent_tool_selection_bindings),
+            tool_hints: std::mem::take(&mut loaded.agent_tool_hints),
+            tool_experience_status,
             audit: agent_tool_audit,
         };
         let mut runtime_projection = build_llm_runtime_projection_envelope(
-            projection_id(self, &request),
-            &context,
+            projection_id(self, request),
+            &loaded.context,
             &runtime_awareness,
-            user_local_time.as_ref(),
+            loaded.user_local_time.as_ref(),
             &inhabited_subject_projection,
             render_max_chars,
         );
         super::conversation_compaction::protect_summary(
-            checkpoint.as_ref(),
+            loaded.checkpoint.as_ref(),
             &mut runtime_projection,
         );
         let required_subject_boundaries = [
@@ -1261,13 +1454,13 @@ impl MemoryRuntime {
         let include_proc = brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
         attach_recall_evidence_capsules_to_runtime_projection(
             &mut runtime_projection,
-            &mut recall_delivery_report,
+            &mut loaded.recall_delivery_report,
             render_max_chars,
         );
         if include_proc {
             attach_runtime_skill_projection_materials(
                 &mut runtime_projection,
-                &mut procedural_projection_items,
+                &mut loaded.procedural_projection_items,
                 render_max_chars,
             )?;
             attach_agent_skill_hints_to_runtime_projection(
@@ -1283,7 +1476,7 @@ impl MemoryRuntime {
                 render_max_chars,
             );
         } else {
-            procedural_projection_items.clear();
+            loaded.procedural_projection_items.clear();
             agent_skill_audit.selected.clear();
             agent_tool_selection.audit.selected.clear();
         }
@@ -1293,169 +1486,178 @@ impl MemoryRuntime {
             render_max_chars,
         )?;
         let procedural_delivery_reports =
-            public_safe_runtime_skill_delivery_views(&procedural_projection_items)?;
-        let system_memory_block = runtime_projection.rendered_block.clone();
-        if system_memory_block.is_empty() {
-            return Err(Error::config(
-                "memory_projection",
-                "required subject, privacy, and work boundaries exceed the render budget",
-            ));
-        }
-        let hit_count = prompt_context_hit_count(&context)
-            .saturating_add(recall_delivery_report.rendered_capsules.len())
-            .saturating_add(recall_procedural_hit_count)
+            public_safe_runtime_skill_delivery_views(&loaded.procedural_projection_items)?;
+        Ok(AssembledRuntimeProjection {
+            inhabited_subject_projection,
+            agent_skill_audit,
+            agent_tool_selection,
+            runtime_projection,
+            procedural_delivery_reports,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_turn_selection_receipt(
+        &self,
+        request: &MemoryProjectionRequest,
+        operation_time: u64,
+        subject_soul: Option<&SubjectSoulVerifiedStoreRead>,
+        context: &crate::PromptMemoryContext,
+        procedural_projection_items: &[MaterializedRuntimeSkillProjection],
+        assembled: &AssembledRuntimeProjection,
+        system_memory_block: &str,
+        system_memory_block_sha256: &str,
+        render_max_chars: usize,
+    ) -> Result<Option<bm_core::memory::MemoryTurnProjectionReceiptV2>> {
+        let bm_core::memory::ProceduralProjectionBindingV1::Turn { turn_id } = &request.binding
+        else {
+            return Ok(None);
+        };
+        use bm_core::memory::{
+            MemoryTurnProjectionReceiptV2, ProceduralProjectionIdentityV1, RuntimeSkillSelectionV1,
+            StandardAgentSkillSelectionV1,
+        };
+        let mut receipt = MemoryTurnProjectionReceiptV2 {
+            soul_source_admission: subject_soul
+                .map(SubjectSoulVerifiedStoreRead::turn_source_admission)
+                .transpose()
+                .map_err(|error| {
+                    Error::config("turn_projection_soul_admission", error.to_string())
+                })?
+                .flatten(),
+            schema_version: bm_core::memory::PROCEDURAL_SELECTION_RECEIPT_SCHEMA_VERSION,
+            receipt_ref: String::new(),
+            signing_key_id: String::new(),
+            issued_at: operation_time,
+            expires_at: operation_time.checked_add(24 * 60 * 60).ok_or_else(|| {
+                Error::config("procedural_projection_binding", "receipt expiry overflow")
+            })?,
+            identity: ProceduralProjectionIdentityV1 {
+                projection_id: assembled.runtime_projection.projection_id.clone(),
+                memory_space_id: self.config.memory_space_id.clone(),
+                mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
+                channel: self.config.scope.channel.clone(),
+                chat_id: self.config.scope.chat_id.clone(),
+                conversation_id: self.config.scope.conversation_id_or_chat_id().to_string(),
+                turn_id: turn_id.clone(),
+            },
+            applicability: self.procedural_applicability_for_conversation(
+                self.config.scope.conversation_id_or_chat_id(),
+            )?,
+            standard_agent_skills: assembled
+                .runtime_projection
+                .agent_skill_hints
+                .iter()
+                .map(|hint| StandardAgentSkillSelectionV1 {
+                    package_id: hint.package_id.clone(),
+                    package_fingerprint: hint.fingerprint.clone(),
+                    package_binding: hint.package_binding().to_string(),
+                    scope: hint.scope.clone(),
+                    trust: hint.trust,
+                })
+                .collect(),
+            runtime_skills: procedural_projection_items
+                .iter()
+                .filter(|item| {
+                    item.report.rendered
+                        && item
+                            .plan
+                            .owner_binding()
+                            .privacy_class
+                            .projection_content_allowed()
+                })
+                .map(|item| RuntimeSkillSelectionV1 {
+                    locator: item.plan.locator(),
+                    content_digest: item.plan.owner_binding().content_digest.clone(),
+                })
+                .collect(),
+            task_learnings: delivered_task_learning_selections(
+                context.task_recall_text.as_deref().unwrap_or_default(),
+                &context.task_recall_bindings,
+                &assembled.runtime_projection,
+                system_memory_block,
+                render_max_chars,
+            ),
+            agent_tool_experiences: assembled
+                .agent_tool_selection
+                .selection_bindings
+                .iter()
+                .filter(|binding| {
+                    assembled
+                        .runtime_projection
+                        .agent_tool_hints
+                        .iter()
+                        .any(|hint| hint.experience_id == binding.experience_owner_id)
+                })
+                .cloned()
+                .collect(),
+            selection_digest: String::new(),
+            delivery_digest: format!("sha256:{system_memory_block_sha256}"),
+            authority_tag: String::new(),
+        };
+        canonicalize_procedural_selections(&mut receipt)?;
+        self.config
+            .procedural_selection_signer
+            .get()
+            .ok_or_else(|| {
+                Error::config(
+                    crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE,
+                    "selection signing authority awaits writable storage",
+                )
+            })?
+            .sign(&mut receipt)?;
+        Ok(Some(receipt))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_projection_safe_audit_views(
+        &self,
+        request: &MemoryProjectionRequest,
+        lifecycle: &RuntimeLifecycleReport,
+        runtime_budget: &bm_core::budget::RuntimeBudgetReport,
+        loaded: &LoadedProjectionRecallContext,
+        runtime_projection: &LLMRuntimeProjectionEnvelope,
+        inhabited_subject_projection: &InhabitedSubjectProjection,
+        agent_skill_audit: AgentSkillProjectionAudit,
+        agent_tool_audit: AgentToolProjectionAudit,
+        system_memory_block: &str,
+        delivery_digest_manifest: &MemoryProjectionDeliveryDigestManifest,
+        render_max_chars: usize,
+    ) -> ProjectionSafeAuditBundle {
+        let hit_count = prompt_context_hit_count(&loaded.context)
+            .saturating_add(loaded.recall_delivery_report.rendered_capsules.len())
+            .saturating_add(loaded.recall_procedural_hit_count)
             .saturating_add(runtime_projection.agent_skill_hints.len())
             .saturating_add(runtime_projection.agent_tool_hints.len());
         let system_memory_chars = system_memory_block.chars().count();
         let projection_audit = build_projection_audit(ProjectionAuditInput {
             runtime: self,
-            context: &context,
-            lifecycle: &lifecycle,
+            context: &loaded.context,
+            lifecycle,
             render_budget_chars: render_max_chars,
             system_memory_chars,
             injected: !system_memory_block.trim().is_empty(),
-            runtime_projection: &runtime_projection,
-            recall_delivery_report: &recall_delivery_report,
+            runtime_projection,
+            recall_delivery_report: &loaded.recall_delivery_report,
             agent_skill_audit,
-            agent_tool_audit: agent_tool_selection.audit,
+            agent_tool_audit,
         });
         let subject_projection = build_subject_projection_report(
             &projection_audit,
-            &request,
-            &system_memory_block,
-            &runtime_projection,
-            Some(&inhabited_subject_projection),
+            request,
+            system_memory_block,
+            runtime_projection,
+            Some(inhabited_subject_projection),
         );
         let projection_faithfulness = build_projection_faithfulness_check(
             &subject_projection,
-            &runtime_projection,
-            &system_memory_block,
+            runtime_projection,
+            system_memory_block,
         );
-        let delivery_digest_manifest = build_projection_delivery_digest_manifest(
-            &runtime_projection,
-            &recall_delivery_report,
-            &procedural_projection_items,
-            &system_memory_block,
-            render_max_chars,
-        );
-        if !delivery_digest_manifest.exact_render_match
-            || !delivery_digest_manifest.integrity_failures.is_empty()
-        {
-            return Err(Error::config(
-                "memory_projection",
-                "provider projection failed its canonical delivery digest contract",
-            ));
-        }
-        let selection_receipt = match &request.binding {
-            bm_core::memory::ProceduralProjectionBindingV1::Preview => None,
-            bm_core::memory::ProceduralProjectionBindingV1::Turn { turn_id } => {
-                use bm_core::memory::{
-                    MemoryTurnProjectionReceiptV2, ProceduralProjectionIdentityV1,
-                    RuntimeSkillSelectionV1, StandardAgentSkillSelectionV1,
-                };
-                let mut receipt = MemoryTurnProjectionReceiptV2 {
-                    soul_source_admission: subject_soul
-                        .as_ref()
-                        .map(SubjectSoulVerifiedStoreRead::turn_source_admission)
-                        .transpose()
-                        .map_err(|error| {
-                            Error::config("turn_projection_soul_admission", error.to_string())
-                        })?
-                        .flatten(),
-                    schema_version: bm_core::memory::PROCEDURAL_SELECTION_RECEIPT_SCHEMA_VERSION,
-                    receipt_ref: String::new(),
-                    signing_key_id: String::new(),
-                    issued_at: authority.operation_time,
-                    expires_at: authority
-                        .operation_time
-                        .checked_add(24 * 60 * 60)
-                        .ok_or_else(|| {
-                            Error::config(
-                                "procedural_projection_binding",
-                                "receipt expiry overflow",
-                            )
-                        })?,
-                    identity: ProceduralProjectionIdentityV1 {
-                        projection_id: runtime_projection.projection_id.clone(),
-                        memory_space_id: self.config.memory_space_id.clone(),
-                        mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
-                        channel: self.config.scope.channel.clone(),
-                        chat_id: self.config.scope.chat_id.clone(),
-                        conversation_id: self.config.scope.conversation_id_or_chat_id().to_string(),
-                        turn_id: turn_id.clone(),
-                    },
-                    applicability: self.procedural_applicability_for_conversation(
-                        self.config.scope.conversation_id_or_chat_id(),
-                    )?,
-                    standard_agent_skills: runtime_projection
-                        .agent_skill_hints
-                        .iter()
-                        .map(|hint| StandardAgentSkillSelectionV1 {
-                            package_id: hint.package_id.clone(),
-                            package_fingerprint: hint.fingerprint.clone(),
-                            package_binding: hint.package_binding().to_string(),
-                            scope: hint.scope.clone(),
-                            trust: hint.trust,
-                        })
-                        .collect(),
-                    runtime_skills: procedural_projection_items
-                        .iter()
-                        .filter(|item| {
-                            item.report.rendered
-                                && item
-                                    .plan
-                                    .owner_binding()
-                                    .privacy_class
-                                    .projection_content_allowed()
-                        })
-                        .map(|item| RuntimeSkillSelectionV1 {
-                            locator: item.plan.locator(),
-                            content_digest: item.plan.owner_binding().content_digest.clone(),
-                        })
-                        .collect(),
-                    task_learnings: delivered_task_learning_selections(
-                        context.task_recall_text.as_deref().unwrap_or_default(),
-                        &context.task_recall_bindings,
-                        &runtime_projection,
-                        &system_memory_block,
-                        render_max_chars,
-                    ),
-                    agent_tool_experiences: agent_tool_selection
-                        .selection_bindings
-                        .iter()
-                        .filter(|binding| {
-                            runtime_projection
-                                .agent_tool_hints
-                                .iter()
-                                .any(|hint| hint.experience_id == binding.experience_owner_id)
-                        })
-                        .cloned()
-                        .collect(),
-                    selection_digest: String::new(),
-                    delivery_digest: format!(
-                        "sha256:{}",
-                        delivery_digest_manifest.system_memory_block_sha256
-                    ),
-                    authority_tag: String::new(),
-                };
-                canonicalize_procedural_selections(&mut receipt)?;
-                self.config
-                    .procedural_selection_signer
-                    .get()
-                    .ok_or_else(|| {
-                        Error::config(
-                            crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE,
-                            "selection signing authority awaits writable storage",
-                        )
-                    })?
-                    .sign(&mut receipt)?;
-                Some(receipt)
-            }
-        };
-        let projection_surfaces = build_projection_surface_set(&runtime_projection);
+        let projection_surfaces = build_projection_surface_set(runtime_projection);
         let private_disclosure_integrity = build_private_disclosure_integrity_report(
             &projection_audit,
-            &runtime_projection,
+            runtime_projection,
             &projection_surfaces,
         );
         let telemetry_payload = [
@@ -1477,7 +1679,6 @@ impl MemoryRuntime {
                 (!system_memory_block.trim().is_empty()).to_string(),
             ),
         ];
-        self.audit("project", true, "projection_completed");
         let safe_audit = MemoryProjectionSafeAuditReport {
             projection_id: projection_audit.projection_id.clone(),
             source_budget_chars: projection_audit.source_budget_chars,
@@ -1499,9 +1700,9 @@ impl MemoryRuntime {
             unsupported_claim_count: projection_faithfulness.unsupported_claims.len(),
             disclosure_integrity_passed: private_disclosure_integrity.passed,
             raw_private_violation_count: private_disclosure_integrity.raw_private_violation_count,
-            graph_used,
-            graph_maintenance_required,
-            graph_read_path_mutation_delta,
+            graph_used: loaded.graph_used,
+            graph_maintenance_required: loaded.graph_maintenance_required,
+            graph_read_path_mutation_delta: loaded.graph_read_path_mutation_delta,
             delivery_digest_verified: delivery_digest_manifest.exact_render_match
                 && delivery_digest_manifest.integrity_failures.is_empty(),
             delivery_digest_candidate_count: delivery_digest_manifest
@@ -1524,22 +1725,35 @@ impl MemoryRuntime {
             redacted_source_count: private_disclosure_integrity.redacted_source_ids.len(),
         };
         let recall_delivery = MemoryRecallDeliverySafeView {
-            selected_count: recall_delivery_report.selected_candidate_ids.len(),
-            rendered_count: recall_delivery_report.rendered_capsules.len(),
-            redacted_candidate_count: recall_delivery_report.redacted_candidate_count,
-            rendered_chars: recall_delivery_report.rendered_chars,
-            render_growth: recall_delivery_report.render_growth,
-            integrity_failures: recall_delivery_report.integrity_failures.clone(),
-            delivery_drop_reasons: recall_delivery_report.delivery_drop_reasons.clone(),
+            selected_count: loaded.recall_delivery_report.selected_candidate_ids.len(),
+            rendered_count: loaded.recall_delivery_report.rendered_capsules.len(),
+            redacted_candidate_count: loaded.recall_delivery_report.redacted_candidate_count,
+            rendered_chars: loaded.recall_delivery_report.rendered_chars,
+            render_growth: loaded.recall_delivery_report.render_growth,
+            integrity_failures: loaded.recall_delivery_report.integrity_failures.clone(),
+            delivery_drop_reasons: loaded.recall_delivery_report.delivery_drop_reasons.clone(),
         };
-        let lifecycle_report = self.finish_lifecycle_success_with_payload(
-            lifecycle,
-            RuntimeLifecycleEventKind::RuntimeLifecycle,
-            RuntimeLifecycleEffect::RefreshProjection,
-            false,
-            "projection_completed",
-            &telemetry_payload,
-        )?;
+        ProjectionSafeAuditBundle {
+            telemetry_payload,
+            projection_surfaces,
+            safe_audit,
+            gateway_audit,
+            recall_delivery,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finalize_projection_carry_and_visual_replay(
+        &self,
+        request: &MemoryProjectionRequest,
+        long_term_recall_closure: &MaterializedLongTermRecallClosure,
+        subject_soul: Option<&SubjectSoulVerifiedStoreRead>,
+        checkpoint: Option<&crate::store_internal::compaction::StoredCheckpoint>,
+        recall_delivery_report: &MemoryRecallDeliveryReport,
+        runtime_projection: &LLMRuntimeProjectionEnvelope,
+        context: crate::PromptMemoryContext,
+        render_max_chars: usize,
+    ) -> Result<bm_core::memory::PromptRuntimeCarry> {
         let mut prompt_carry = context.into_runtime_carry();
         let (ephemeral_messages, ephemeral_source_keys) = self.ephemeral_visual_context()?;
         prompt_carry
@@ -1589,7 +1803,6 @@ impl MemoryRuntime {
                 }
             }
             let subject_visual_sources = subject_soul
-                .as_ref()
                 .and_then(|read| read.selected_material.as_ref())
                 .map(|material| {
                     material
@@ -1606,8 +1819,8 @@ impl MemoryRuntime {
                 .unwrap_or_default();
             let mut transcript_lineage = prompt_carry.recent_message_lineage.clone();
             super::conversation_compaction::append_visible_sources(
-                checkpoint.as_ref(),
-                &runtime_projection,
+                checkpoint,
+                runtime_projection,
                 render_max_chars,
                 &mut transcript_lineage,
             )?;
@@ -1623,60 +1836,48 @@ impl MemoryRuntime {
                 &subject_visual_sources,
             )?;
         }
-        let visual_delivery = self.prepare_visual_for_project(&request.binding, perception_host)?;
-        if let (Some(host), Some(packet)) = (perception_host, visual_delivery.as_ref()) {
-            if packet.parts.iter().any(|part| {
-                part.source_key.host_id != host.host_id()
-                    || part.source_key.device_id.as_deref() != host.device_id()
-            }) {
-                return Err(Error::config(
-                    "visual_project_host",
-                    "visual media packet is outside the executing host device",
-                ));
-            }
-        }
-        if checkpoint.is_some()
-            && self.projection_compaction(&checkpoint_key, request.temporal_operation)?
-                != checkpoint
-        {
-            return Err(crate::store_internal::compaction::conflict());
-        }
-        let provider_payload = ProviderProjectionPayload {
-            system_memory_block,
-            recent_messages: prompt_carry.recent_messages,
-            agent_tool_hints: runtime_projection.agent_tool_hints.clone(),
-            visual_delivery,
-        };
-        let (governed_public_report, governed_operator_report) = build_governed_safe_reports(
-            &authority,
-            &immutable_session,
-            &long_term_recall_closure,
-            &procedural_projection_items,
-            &recall_delivery_report,
-        )?;
-        let report = MemoryProjectionReport {
-            selection_receipt,
-            temporal_operation: request.temporal_operation,
-            ui_api_chars: projection_surfaces.ui_api.chars().count(),
-            ui_api_projection: projection_surfaces.ui_api,
-            operator_projection: projection_surfaces.operator_raw,
-            shared_fact_projection: projection_surfaces.shared_fact_surface,
-            agent_tool_hints: runtime_projection.agent_tool_hints,
-            audit: safe_audit,
-            gateway_audit,
-            procedural_delivery_reports,
-            recall_delivery,
-            lifecycle_report,
-            governed_public_report,
-            governed_operator_report,
-        };
-        Ok(MemoryProjectionOutput {
-            provider_payload,
-            report,
-        })
+        Ok(prompt_carry)
     }
 
     pub fn project_safe(&self, request: MemoryProjectionRequest) -> Result<MemoryProjectionReport> {
         self.project(request).map(|output| output.into_parts().1)
     }
+}
+
+struct LoadedProjectionRecallContext {
+    agent_tool_selection_bindings: Vec<bm_core::memory::AgentToolExperienceSelectionV1>,
+    agent_tool_hints: Vec<bm_core::skills::AgentToolHint>,
+    tool_experience_status: Option<bm_core::skills::AgentToolExperienceStatusReport>,
+    agent_tool_audit: Option<AgentToolProjectionAudit>,
+    agent_skill_hits: Vec<bm_core::skills::AgentSkillRecallHit>,
+    recall_delivery_report: MemoryRecallDeliveryReport,
+    recall_procedural_hit_count: usize,
+    graph_used: bool,
+    graph_maintenance_required: bool,
+    graph_read_path_mutation_delta: usize,
+    long_term_recall_closure: MaterializedLongTermRecallClosure,
+    procedural_projection_items: Vec<MaterializedRuntimeSkillProjection>,
+    authority: RecallOperationAuthoritySnapshot,
+    immutable_session: RecallImmutableSessionBinding,
+    subject_soul: Option<SubjectSoulVerifiedStoreRead>,
+    user_local_time: Option<crate::UserLocalTimeContext>,
+    checkpoint_key: ConversationKey,
+    checkpoint: Option<crate::store_internal::compaction::StoredCheckpoint>,
+    context: crate::PromptMemoryContext,
+}
+
+struct AssembledRuntimeProjection {
+    inhabited_subject_projection: InhabitedSubjectProjection,
+    agent_skill_audit: AgentSkillProjectionAudit,
+    agent_tool_selection: AgentToolSelectionReport,
+    runtime_projection: LLMRuntimeProjectionEnvelope,
+    procedural_delivery_reports: Vec<ProceduralMemoryDeliveryView>,
+}
+
+struct ProjectionSafeAuditBundle {
+    telemetry_payload: [(&'static str, String); 8],
+    projection_surfaces: MemoryProjectionSurfaceSet,
+    safe_audit: MemoryProjectionSafeAuditReport,
+    gateway_audit: MemoryProjectionGatewayAuditView,
+    recall_delivery: MemoryRecallDeliverySafeView,
 }

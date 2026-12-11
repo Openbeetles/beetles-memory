@@ -1447,133 +1447,133 @@ mod runtime_core_ops;
 use self::runtime_core_ops::effective_subject_soul_projection_selector;
 #[allow(unused_imports)]
 use self::runtime_core_ops::render_governed_subject_soul_summary;
-mod archive_and_export_ops;
 #[cfg(feature = "sqlite-store")]
 mod archive_stream;
+mod recall_closure_and_graph_ops;
 #[cfg(feature = "sqlite-store")]
 pub use archive_stream::MemorySpaceArchiveStreamReport;
 mod conversation_catalog;
-mod evidence_matching_helpers;
 mod formatting_helpers;
 mod governance_worker_ops;
 mod governed_knowledge_ops;
+mod post_turn_governance_ops;
 mod projection_audit_helpers;
 mod projection_execution_ops;
 mod recall_execution_ops;
-mod recall_ranking_helpers;
 mod soul_lifecycle_ops;
 mod transcript_and_control_ops;
-mod transcript_index_helpers;
+mod transcript_and_space_archive_ops;
 mod turn_and_write_ops;
+mod turn_maintenance_and_soul_ops;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::bind_control_audit_transaction_id;
+use self::transcript_and_space_archive_ops::bind_control_audit_transaction_id;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::build_llm_runtime_projection_envelope;
+use self::transcript_and_space_archive_ops::build_llm_runtime_projection_envelope;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::canonical_turn_delta_from_transcript;
+use self::transcript_and_space_archive_ops::canonical_turn_delta_from_transcript;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::long_term_governance_policy_blocks_future_write;
+use self::transcript_and_space_archive_ops::long_term_governance_policy_blocks_future_write;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::memory_governance_policy_report_from_core;
+use self::transcript_and_space_archive_ops::memory_governance_policy_report_from_core;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::memory_long_term_affected_facet_doc;
+use self::transcript_and_space_archive_ops::memory_long_term_affected_facet_doc;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::memory_long_term_mutation_report_from_core;
+use self::transcript_and_space_archive_ops::memory_long_term_mutation_report_from_core;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::reconcile_bound_long_term_control_report;
+use self::transcript_and_space_archive_ops::reconcile_bound_long_term_control_report;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::runtime_inferred_long_term_source_scope;
+use self::transcript_and_space_archive_ops::runtime_inferred_long_term_source_scope;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::runtime_long_term_policy_matches_draft;
+use self::transcript_and_space_archive_ops::runtime_long_term_policy_matches_draft;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::semantic_report_from_atomic_refresh;
+use self::transcript_and_space_archive_ops::semantic_report_from_atomic_refresh;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::GovernanceDisclosureHttpClient;
+use self::transcript_and_space_archive_ops::GovernanceDisclosureHttpClient;
 #[allow(unused_imports)]
-use self::transcript_index_helpers::RuntimeLongTermDraftAdmissionPolicy;
-mod builder_and_inspector;
+use self::transcript_and_space_archive_ops::RuntimeLongTermDraftAdmissionPolicy;
+mod projection_render_and_audit;
 #[allow(unused_imports)]
-use self::builder_and_inspector::attach_agent_skill_hints_to_runtime_projection;
+use self::projection_render_and_audit::attach_agent_skill_hints_to_runtime_projection;
 #[allow(unused_imports)]
-use self::builder_and_inspector::attach_agent_tool_hints_to_runtime_projection;
+use self::projection_render_and_audit::attach_agent_tool_hints_to_runtime_projection;
 #[allow(unused_imports)]
-use self::builder_and_inspector::attach_external_grounded_snippets_to_runtime_projection;
+use self::projection_render_and_audit::attach_external_grounded_snippets_to_runtime_projection;
 #[allow(unused_imports)]
-use self::builder_and_inspector::attach_recall_evidence_capsules_to_runtime_projection;
+use self::projection_render_and_audit::attach_recall_evidence_capsules_to_runtime_projection;
 #[allow(unused_imports)]
-use self::builder_and_inspector::attach_runtime_skill_projection_materials;
+use self::projection_render_and_audit::attach_runtime_skill_projection_materials;
 #[allow(unused_imports)]
-use self::builder_and_inspector::build_private_disclosure_integrity_report;
+use self::projection_render_and_audit::build_private_disclosure_integrity_report;
 #[allow(unused_imports)]
-use self::builder_and_inspector::build_projection_audit;
+use self::projection_render_and_audit::build_projection_audit;
 #[allow(unused_imports)]
-use self::builder_and_inspector::build_projection_delivery_digest_manifest;
+use self::projection_render_and_audit::build_projection_delivery_digest_manifest;
 #[allow(unused_imports)]
-use self::builder_and_inspector::build_projection_faithfulness_check;
+use self::projection_render_and_audit::build_projection_faithfulness_check;
 #[allow(unused_imports)]
-use self::builder_and_inspector::build_projection_surface_set;
+use self::projection_render_and_audit::build_projection_surface_set;
 #[allow(unused_imports)]
-use self::builder_and_inspector::build_subject_projection_report;
+use self::projection_render_and_audit::build_subject_projection_report;
 #[allow(unused_imports)]
-use self::builder_and_inspector::forbidden_private_marker_count;
+use self::projection_render_and_audit::forbidden_private_marker_count;
 #[allow(unused_imports)]
-use self::builder_and_inspector::governed_evidence_document_excerpt;
+use self::projection_render_and_audit::governed_evidence_document_excerpt;
 #[allow(unused_imports)]
-use self::builder_and_inspector::private_disclosure_surface_report;
+use self::projection_render_and_audit::private_disclosure_surface_report;
 #[allow(unused_imports)]
-use self::builder_and_inspector::projection_delivery_content_sha256;
+use self::projection_render_and_audit::projection_delivery_content_sha256;
 #[allow(unused_imports)]
-use self::builder_and_inspector::projection_faithfulness_claims;
+use self::projection_render_and_audit::projection_faithfulness_claims;
 #[allow(unused_imports)]
-use self::builder_and_inspector::projection_visible_source_span;
+use self::projection_render_and_audit::projection_visible_source_span;
 #[allow(unused_imports)]
-use self::builder_and_inspector::render_bounded_llm_runtime_projection_envelope;
+use self::projection_render_and_audit::render_bounded_llm_runtime_projection_envelope;
 #[allow(unused_imports)]
-use self::builder_and_inspector::render_bounded_llm_runtime_projection_envelope_with_spans;
+use self::projection_render_and_audit::render_bounded_llm_runtime_projection_envelope_with_spans;
 #[allow(unused_imports)]
-use self::builder_and_inspector::render_llm_runtime_projection_envelope;
+use self::projection_render_and_audit::render_llm_runtime_projection_envelope;
 #[allow(unused_imports)]
-use self::builder_and_inspector::render_llm_runtime_projection_envelope_with_spans;
+use self::projection_render_and_audit::render_llm_runtime_projection_envelope_with_spans;
 #[allow(unused_imports)]
-use self::builder_and_inspector::render_runtime_skill_provider_content;
+use self::projection_render_and_audit::render_runtime_skill_provider_content;
 #[allow(unused_imports)]
-use self::builder_and_inspector::render_runtime_source_block;
+use self::projection_render_and_audit::render_runtime_source_block;
 #[allow(unused_imports)]
-use self::builder_and_inspector::render_runtime_source_blocks;
+use self::projection_render_and_audit::render_runtime_source_blocks;
 #[allow(unused_imports)]
-use self::builder_and_inspector::render_subject_expression;
+use self::projection_render_and_audit::render_subject_expression;
 #[allow(unused_imports)]
-use self::builder_and_inspector::render_subject_line;
+use self::projection_render_and_audit::render_subject_line;
 #[allow(unused_imports)]
-use self::builder_and_inspector::runtime_disclosure_protocol_report;
+use self::projection_render_and_audit::runtime_disclosure_protocol_report;
 #[allow(unused_imports)]
-use self::builder_and_inspector::runtime_projection_source_blocks;
+use self::projection_render_and_audit::runtime_projection_source_blocks;
 #[allow(unused_imports)]
-use self::builder_and_inspector::runtime_skill_projection_block_matches;
+use self::projection_render_and_audit::runtime_skill_projection_block_matches;
 #[allow(unused_imports)]
-use self::builder_and_inspector::soul_life_projection_report;
+use self::projection_render_and_audit::soul_life_projection_report;
 #[allow(unused_imports)]
-use self::builder_and_inspector::upsert_recall_capsule_projection_block;
+use self::projection_render_and_audit::upsert_recall_capsule_projection_block;
 #[allow(unused_imports)]
-use self::builder_and_inspector::work_integrity_report;
+use self::projection_render_and_audit::work_integrity_report;
 #[allow(unused_imports)]
-use self::builder_and_inspector::FacetRecallCandidate;
+use self::projection_render_and_audit::FacetRecallCandidate;
 #[allow(unused_imports)]
-use self::builder_and_inspector::GovernedRecallOwnerMaterial;
+use self::projection_render_and_audit::GovernedRecallOwnerMaterial;
 #[allow(unused_imports)]
-use self::builder_and_inspector::LoadedMemoryGraphClosure;
+use self::projection_render_and_audit::LoadedMemoryGraphClosure;
 #[allow(unused_imports)]
-use self::builder_and_inspector::ProjectionAuditInput;
+use self::projection_render_and_audit::ProjectionAuditInput;
 #[allow(unused_imports)]
-use self::builder_and_inspector::RecallFeatureFlags;
+use self::projection_render_and_audit::RecallFeatureFlags;
 #[allow(unused_imports)]
-use self::builder_and_inspector::RecallReadPurpose;
+use self::projection_render_and_audit::RecallReadPurpose;
 #[allow(unused_imports)]
-use self::builder_and_inspector::RuntimeFacetRecallReport;
+use self::projection_render_and_audit::RuntimeFacetRecallReport;
 #[allow(unused_imports)]
-use self::builder_and_inspector::RuntimeProjectionVisibleSpan;
+use self::projection_render_and_audit::RuntimeProjectionVisibleSpan;
 #[allow(unused_imports)]
-use self::builder_and_inspector::RuntimeRecallGraphReport;
+use self::projection_render_and_audit::RuntimeRecallGraphReport;
 mod recall_capsule_helpers;
 #[allow(unused_imports)]
 use self::recall_capsule_helpers::append_recall_report_graph_anchor_evidence;
@@ -1966,5 +1966,6 @@ use self::operator_surface_helpers::stable_hash_hex;
 use self::operator_surface_helpers::transcript_evidence_refs_from_display_citations;
 #[allow(unused_imports)]
 pub use self::operator_surface_helpers::MemoryRuntimeBuilder;
-mod runtime_builder_ops;
+#[cfg(all(test, feature = "nonproduction-replay-harness"))]
+mod recall_immutable_session_tests;
 mod runtime_unit_tests;

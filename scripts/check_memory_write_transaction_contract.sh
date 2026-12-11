@@ -195,7 +195,7 @@ for required in \
   "owner_projection_preserves_edge_only_evidence_between_same_owner_anchors"; do
   if ! rg -n "${required}" \
     crates/sdk/src/runtime.rs \
-    crates/sdk/src/ops.rs \
+    crates/sdk/src/ops \
     crates/sdk/src/store_internal/platform.rs \
     crates/sdk/tests/governed_evidence_document_runtime_contract.rs \
     crates/sdk/tests/memory_graph_v2_contract.rs \
@@ -215,7 +215,7 @@ for required in \
   "append_graph_owner_cascade_mutations" \
   "MemoryGraphRecallIndexReport" \
   "graph_index_report"; do
-  if ! rg -n "${required}" crates/sdk/src/store_internal/platform.rs crates/sdk/src/runtime.rs crates/sdk/src/ops.rs crates/sdk/tests/eval_recall_contract.rs >/dev/null; then
+  if ! rg -n "${required}" crates/sdk/src/store_internal/platform.rs crates/sdk/src/runtime.rs crates/sdk/src/ops crates/sdk/tests/eval_recall_contract.rs >/dev/null; then
     echo "check_memory_write_transaction_contract: missing W4 graph index transaction/report marker ${required}" >&2
     exit 1
   fi
