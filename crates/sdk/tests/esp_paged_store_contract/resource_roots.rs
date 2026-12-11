@@ -10,7 +10,7 @@ pub extern "C" fn esp_sdk_probe(index: u32) -> *const () {
         4 => MemoryRuntime::project as *const (),
         5 => MemoryRuntime::project_brief as *const (),
         6 => MemoryRuntime::project_safe as *const (),
-        7 => MemoryRuntime::project_with_subject_soul_selector as *const (),
+        7 => MemoryRuntime::project_with_options as *const (),
         8 => MemoryRuntime::commit_transcript as *const (),
         9 => MemoryRuntime::finalize_turn as *const (),
         10 => MemoryRuntime::finalize_turn_batch as *const (),

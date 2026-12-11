@@ -22,13 +22,13 @@ impl MemoryRuntime {
         &self,
         request: MemoryBriefProjectionRequest,
     ) -> Result<MemoryProjectionOutput> {
-        self.project_brief_with_external_snippets(request, &[])
+        self.project_brief_with_options(request, crate::MemoryProjectionOptions::default())
     }
 
-    pub fn project_brief_with_external_snippets(
+    pub fn project_brief_with_options(
         &self,
         request: MemoryBriefProjectionRequest,
-        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+        options: crate::MemoryProjectionOptions<'_>,
     ) -> Result<MemoryProjectionOutput> {
         let brief_spec = (
             request.max_episodic_pulses as usize,
@@ -51,10 +51,10 @@ impl MemoryRuntime {
                     Vec::new()
                 },
             },
-            None,
-            None,
+            options.subject_soul_selector,
+            options.perception_host,
             Some(brief_spec),
-            snippets,
+            options.external_grounded_snippets,
         )
     }
 
@@ -247,6 +247,7 @@ impl MemoryRuntime {
         let store = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config("finalize_turn_batch", "transactional store is required")
         })?;
+        let _ = self.resolve_current_governance_binding()?;
         // One logical timestamp for the batch. Never call a host clock while
         // the physical writer is held. Store admission checks its own expiry.
         let clock: Arc<dyn MemoryClock> = Arc::new(TurnBatchClock(self.config.clock.now_secs()));
@@ -325,12 +326,7 @@ impl MemoryRuntime {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone(),
             ),
-            governance_current_binding: Mutex::new(
-                self.governance_current_binding
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone(),
-            ),
+            governance_current_binding: Arc::clone(&self.governance_current_binding),
             learning_wake_sinks: Mutex::new(vec![Arc::downgrade(&sink)]),
             last_idle_cycle_disposition: AtomicU8::new(
                 self.last_idle_cycle_disposition

@@ -78,7 +78,8 @@ pub use network_front::{
 pub use response::{EntryResponse, EntryResponseStatus};
 pub use runtime::{
     entry_capability_view, EntryRuntime, EntryRuntimeBaseConfig, EntryRuntimeBudgetLease,
-    EntryRuntimeConfig, EntryRuntimeFactory, EntryRuntimeManager, EntryRuntimeScope,
+    EntryRuntimeBuilder, EntryRuntimeConfig, EntryRuntimeFactory, EntryRuntimeManager,
+    EntryRuntimeScope,
 };
 pub use source::EntryTransportContext;
 

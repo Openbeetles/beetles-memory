@@ -155,6 +155,7 @@ mod capability_snapshot;
 mod governed_report;
 mod host_environment;
 mod learning;
+mod learning_wake;
 #[cfg(feature = "local-knowledge-sync")]
 pub mod local_knowledge_sync;
 mod local_time;
@@ -497,11 +498,12 @@ pub use capability_snapshot::{
     PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA,
 };
 pub use learning::{
-    AuthorizedGovernanceEnvelope, CooperativeYieldReason, GovernanceEgressAuthority,
-    GovernanceExecutionOperation, GovernanceExecutionPort, GovernanceExecutionPortFailure,
-    ImmutableGovernanceExecutionBinding, MemoryLearningAttachmentIdentity,
-    MemoryLearningAttachmentStatusAuthority, MemoryLearningCycleOutcome, MemoryLearningCycleReport,
-    MemoryLearningCycleRequest, MemoryLearningEngine, MemoryLearningServiceControlAuthorities,
+    AuthorizedGovernanceEnvelope, CooperativeYieldReason, GovernanceCommitAuthority,
+    GovernanceEgressAuthority, GovernanceExecutionOperation, GovernanceExecutionPort,
+    GovernanceExecutionPortFailure, ImmutableGovernanceExecutionBinding,
+    MemoryLearningAttachmentIdentity, MemoryLearningAttachmentStatusAuthority,
+    MemoryLearningCycleOutcome, MemoryLearningCycleReport, MemoryLearningCycleRequest,
+    MemoryLearningEngine, MemoryLearningServiceControlAuthorities,
     MemoryLearningServiceControlAuthority, MemoryLearningServiceControlOperation,
     MemoryLearningServiceStatusAuthority, MemoryLearningStateReport, MemoryLearningWake,
     MemoryLearningWakeSink, MemoryLearningYieldReport, MemoryMethodTrialCandidate,
@@ -549,20 +551,20 @@ pub use ops::{
     MemoryLongTermPolicyListRequest, MemoryLongTermPolicyRequest, MemoryLongTermPolicyView,
     MemoryMaintenanceReport, MemoryMaintenanceRequest, MemoryMutationExecution,
     MemoryProceduralLearningIntentReport, MemoryProjectionAuditReport,
-    MemoryProjectionGatewayAuditView, MemoryProjectionOutput, MemoryProjectionPrivateGateAudit,
-    MemoryProjectionReport, MemoryProjectionRequest, MemoryProjectionSafeAuditReport,
-    MemoryProjectionSectionAudit, MemoryProjectionSourceAudit, MemoryRecallDeliveryReport,
-    MemoryRecallDeliverySafeView, MemoryRecallRenderDecision, MemoryRecallRenderDropReason,
-    MemoryRecallReport, MemoryRecallRequest, MemoryRecallSelectionDecision,
-    MemoryRecallSelectionDropReason, MemoryRecallTemporalOperation, MemoryRecoverReport,
-    MemoryRecoverRequest, MemoryRenderedEvidenceCapsule, MemoryReplayReport, MemoryReplayRequest,
-    MemoryRetentionCompactionReport, MemoryRetentionCompactionRequest, MemorySpaceArchive,
-    MemorySpaceExportReport, MemorySpaceExportRequest, MemorySpaceImportConflict,
-    MemorySpaceImportReport, MemorySpaceImportRequest, MemorySpacePrivateMaterialPolicy,
-    MemorySpaceProjectionScope, MemoryTranscriptActivityReport, MemoryTranscriptActivityRequest,
-    MemoryTranscriptAttrWriteReport, MemoryTranscriptAttrWriteRequest,
-    MemoryTranscriptCommitReport, MemoryTranscriptCommitRequest, MemoryTranscriptExportReport,
-    MemoryTranscriptExportRequest, MemoryTranscriptLifecycleReport,
+    MemoryProjectionGatewayAuditView, MemoryProjectionOptions, MemoryProjectionOutput,
+    MemoryProjectionPrivateGateAudit, MemoryProjectionReport, MemoryProjectionRequest,
+    MemoryProjectionSafeAuditReport, MemoryProjectionSectionAudit, MemoryProjectionSourceAudit,
+    MemoryRecallDeliveryReport, MemoryRecallDeliverySafeView, MemoryRecallRenderDecision,
+    MemoryRecallRenderDropReason, MemoryRecallReport, MemoryRecallRequest,
+    MemoryRecallSelectionDecision, MemoryRecallSelectionDropReason, MemoryRecallTemporalOperation,
+    MemoryRecoverReport, MemoryRecoverRequest, MemoryRenderedEvidenceCapsule, MemoryReplayReport,
+    MemoryReplayRequest, MemoryRetentionCompactionReport, MemoryRetentionCompactionRequest,
+    MemorySpaceArchive, MemorySpaceExportReport, MemorySpaceExportRequest,
+    MemorySpaceImportConflict, MemorySpaceImportReport, MemorySpaceImportRequest,
+    MemorySpacePrivateMaterialPolicy, MemorySpaceProjectionScope, MemoryTranscriptActivityReport,
+    MemoryTranscriptActivityRequest, MemoryTranscriptAttrWriteReport,
+    MemoryTranscriptAttrWriteRequest, MemoryTranscriptCommitReport, MemoryTranscriptCommitRequest,
+    MemoryTranscriptExportReport, MemoryTranscriptExportRequest, MemoryTranscriptLifecycleReport,
     MemoryTranscriptLifecycleRequest, MemoryTranscriptRepairReport, MemoryTranscriptRepairRequest,
     MemoryTranscriptReplayReport, MemoryTranscriptReplayRequest, MemoryTranscriptSearchReport,
     MemoryTranscriptSearchRequest, MemoryTranscriptSearchScope, MemoryTranscriptTimelineReport,

@@ -45,13 +45,14 @@ impl MemoryRuntime {
         self.shared_runtime_budget();
         let mut schedule = SemanticJobSchedule::default();
         let mut after = None;
+        let prefix = self.governance_job_prefix();
         loop {
             // A job may consume the entire admitted output budget. Finish its
             // bounded read before looking up any immutable binding.
             let Some((key, bytes)) = self
                 .config
                 .store
-                .list_after(NS_GOV_JOB, "", after.as_deref(), 1)?
+                .list_after(NS_GOV_JOB, &prefix, after.as_deref(), 1)?
                 .pop()
             else {
                 break;
@@ -72,7 +73,7 @@ impl MemoryRuntime {
                 &row.scope_index_key,
                 PostTurnGovernanceJobRefV2 {
                     job_schema_version: row.schema_version,
-                    job_key: key,
+                    job_key: row.job_id.clone(),
                     job_id: row.job_id,
                     state_revision: row.state_revision,
                     status: row.status,

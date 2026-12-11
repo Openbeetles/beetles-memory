@@ -111,7 +111,7 @@
   }
 
   async function runSmokeCheck(check: ConsoleApiLlmGatewaySmokeCheck) {
-    if (!backendConnected || runningSmokeId !== null) return;
+    if (!backendConnected || check.status === "blocked" || runningSmokeId !== null) return;
     runningSmokeId = check.id;
     try {
       const report = await runLlmGatewaySmokeCheck(check.id);
@@ -121,16 +121,11 @@
         ...smokeReports,
         [check.id]: {
           id: check.id,
-          label: check.label,
           status: "blocked",
-          command: check.command,
-          exitCode: null,
-          stdout: "",
-          stderr: error instanceof Error ? error.message : String(error),
+          endpoint: check.endpoint,
+          httpStatus: null,
           durationMs: 0,
-          timedOut: false,
-          startedAtUnixSecs: Math.floor(Date.now() / 1000),
-          cwd: "",
+          reason: error instanceof Error ? error.message : String(error),
         },
       };
     } finally {
@@ -138,8 +133,9 @@
     }
   }
 
-  function smokeOutput(report: ConsoleApiLlmGatewaySmokeRunReport): string {
-    return [report.stdout.trim(), report.stderr.trim()].filter(Boolean).join("\n");
+  function smokeReason(reason: string): string {
+    const labels: Record<string, string> = t.llmGatewayPanel.smokeReasons;
+    return Object.hasOwn(labels, reason) ? labels[reason] : reason;
   }
 
   function transparentStateToStatus(state: ConsoleApiOllamaTransparentState, connected: boolean): StatusKind {
@@ -420,7 +416,7 @@
                   aria-label={`${t.llmGatewayPanel.run} ${check.label}`}
                   class="gateway-run-btn"
                   type="button"
-                  disabled={!backendConnected || runningSmokeId !== null}
+                  disabled={!backendConnected || check.status === "blocked" || runningSmokeId !== null}
                   onclick={() => void runSmokeCheck(check)}
                 >
                   {#if runningSmokeId === check.id}<LoaderCircle size={13} class="spin-icon" />{t.llmGatewayPanel.running}{:else}<Play size={13} />{t.llmGatewayPanel.run}{/if}
@@ -430,31 +426,28 @@
                   class="input-action-btn"
                   type="button"
                   disabled={copyingCommand !== null}
-                  onclick={() => void copyCommand(`smoke:${check.id}`, check.command)}
+                  onclick={() => void copyCommand(`smoke:${check.id}`, check.endpoint)}
                 >
                   {#if copyingCommand === `smoke:${check.id}`}<LoaderCircle class="spin-icon" size={14} />{:else if copiedCommand === `smoke:${check.id}`}<Check size={14} />{:else}<Copy size={14} />{/if}
                 </button>
               </div>
               <input
                 class="input-readonly"
-                aria-label={`${check.label} ${t.llmGatewayPanel.command}`}
+                aria-label={`${check.label} ${t.llmGatewayPanel.target}`}
                 readonly
-                value={check.command}
+                value={check.endpoint}
               />
               {#if report}
                 <div class={`gateway-smoke-result ${report.status}`}>
                   <div class="gateway-smoke-result-meta">
                     <span class={`badge ${report.status}`}>{statusLabel(t, report.status)}</span>
-                    <span>{t.llmGatewayPanel.exitCode}: {report.exitCode ?? "—"}</span>
+                    {#if report.httpStatus !== null}<span>HTTP {report.httpStatus}</span>{/if}
                     <span>{report.durationMs}ms</span>
-                    {#if report.timedOut}<span>{t.llmGatewayPanel.timedOut}</span>{/if}
                   </div>
-                  {#if smokeOutput(report)}
-                    <pre>{smokeOutput(report)}</pre>
-                  {:else}
-                    <small>{t.llmGatewayPanel.noOutput}</small>
-                  {/if}
+                  <small>{smokeReason(report.reason)}</small>
                 </div>
+              {:else if check.status === "blocked"}
+                <small>{smokeReason("runner_unavailable")}</small>
               {/if}
             </article>
           {/each}

@@ -5405,13 +5405,15 @@ fn assert_governed_derived_projection(
         );
     }
     let historical = runtime
-        .project_with_subject_soul_selector(
+        .project_with_options(
             request,
-            Some(SubjectSoulReadSelectorV1::Exact {
-                generation: 1,
-                revision: 1,
-                material_digest: founding_digest.into(),
-            }),
+            bm_sdk::MemoryProjectionOptions::new().subject_soul_selector(Some(
+                SubjectSoulReadSelectorV1::Exact {
+                    generation: 1,
+                    revision: 1,
+                    material_digest: founding_digest.into(),
+                },
+            )),
         )
         .expect("exact founding projection");
     assert!(historical

@@ -490,7 +490,7 @@ fn run_idle_self_runtime_tick_enforces_short_circuits_and_executes_with_new_mate
     let daemon_rt = MemoryRuntime::builder()
         .identity(MemoryIdentity::new("idle-agent", "idle-owner").unwrap())
         .scope(MemoryScope::new("daemon", "idle-contract").unwrap())
-        .store(store)
+        .store(store.clone())
         .clock(Arc::new(MutableClock(Arc::clone(&now))))
         .capability_policy(MemoryCapabilityPolicy::strict_profile())
         .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
@@ -536,6 +536,52 @@ fn run_idle_self_runtime_tick_enforces_short_circuits_and_executes_with_new_mate
             mode_input: RuntimeLifecycleModeInput::default(),
         })
         .unwrap();
+
+    let mut private = MemoryPrivacyPolicy::standard_private_boundary();
+    private.governance_model_disclosure_allowed = false;
+    let private_runtime = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("idle-agent", "idle-owner").unwrap())
+        .scope(MemoryScope::new("local", "idle-contract").unwrap())
+        .store(store)
+        .clock(Arc::new(MutableClock(Arc::clone(&now))))
+        .capability_policy(MemoryCapabilityPolicy::strict_profile())
+        .privacy_policy(private)
+        .build()
+        .unwrap();
+    let denied = private_runtime
+        .run_idle_self_runtime_tick(
+            &mut support::StaticHttpClient,
+            &PanicLlmClient,
+            MemoryIdleSelfRuntimeRequest::default(),
+        )
+        .unwrap();
+    assert_eq!(denied.reason, "governance_model_disclosure_denied");
+    assert!(!denied.soul_mutated && !denied.non_soul_mutated);
+
+    struct RevokedBeforeCommit;
+    impl bm_sdk::GovernanceCommitAuthority for RevokedBeforeCommit {
+        fn commit(&self, _: &mut dyn FnMut() -> bm_sdk::Result<()>) -> bm_sdk::Result<()> {
+            Err(bm_sdk::Error::conflict(
+                "fixture_provider_revoked",
+                "revoked",
+            ))
+        }
+    }
+    let revoked = runtime.run_idle_self_runtime_tick_with_authority(
+        &mut support::StaticHttpClient,
+        &scripted,
+        MemoryIdleSelfRuntimeRequest::default(),
+        Some(&RevokedBeforeCommit),
+    );
+    assert!(matches!(revoked, Err(error) if error.stage() == "fixture_provider_revoked"));
+    assert!(saw_idle_world_update.swap(false, Ordering::SeqCst));
+    assert_eq!(
+        runtime
+            .read_autonomy_cadence()
+            .unwrap()
+            .last_autonomy_run_at,
+        Some(1_800_007_600)
+    );
 
     let executed = runtime
         .run_idle_self_runtime_tick(

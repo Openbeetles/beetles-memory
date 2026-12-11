@@ -666,7 +666,7 @@ fn governance_model_probe_error_never_leaks_resolved_credential() {
     .expect("save probe fixture config");
     assert_eq!(save.status_code, 200, "{}", save.body);
 
-    let probe = ReqwestGovernanceModelConnectionProbe;
+    let probe = ReqwestGovernanceModelConnectionProbe::new();
     let error = handle_http_in_process_request_with_console(
         &runtime,
         HttpRuntimeRequest::post_json("/console/governance-model/test-connection", "{}"),
@@ -1093,40 +1093,27 @@ fn console_http_routes_are_served_outside_memory_operation_routes() {
             && rule["command"]
                 .as_str()
                 .is_some_and(|command| command.contains("--target continue"))));
-    assert!(llm_gateway["llmGateway"]["smokeChecks"]
+    let smoke_checks = llm_gateway["llmGateway"]["smokeChecks"]
         .as_array()
-        .expect("smoke checks")
-        .iter()
-        .any(|check| check["id"] == "provider-capabilities"
-            && check["command"]
-                .as_str()
-                .is_some_and(|command| command.contains("/v1/bm/provider-capabilities"))));
+        .expect("smoke checks");
+    assert_eq!(smoke_checks.len(), 1);
+    assert_eq!(smoke_checks[0]["id"], "provider-capabilities");
+    assert_eq!(
+        smoke_checks[0]["endpoint"],
+        "http://127.0.0.1:8787/v1/bm/provider-capabilities"
+    );
 
-    let smoke_run = handle_http_in_process_request(
-        &runtime,
-        HttpRuntimeRequest::post_json(
-            "/console/llm-gateway/smoke-checks/provider-capabilities/run",
-            "{}",
-        ),
-    )
-    .expect("smoke run");
-    assert_eq!(smoke_run.status_code, 200);
-    let smoke_run: Value = serde_json::from_str(&smoke_run.body).expect("smoke run json");
-    assert_eq!(smoke_run["status"], "accepted");
-    assert_eq!(smoke_run["result"]["id"], "provider-capabilities");
-    assert!(smoke_run["result"]["command"]
-        .as_str()
-        .is_some_and(|command| command.contains("/v1/bm/provider-capabilities")));
-
-    let unknown_smoke = handle_http_in_process_request(
-        &runtime,
-        HttpRuntimeRequest::post_json(
-            "/console/llm-gateway/smoke-checks/not-a-smoke-check/run",
-            "{}",
-        ),
-    )
-    .expect("unknown smoke");
-    assert_eq!(unknown_smoke.status_code, 404);
+    for id in ["release-integrations", "ollama-native", "not-a-smoke-check"] {
+        let response = handle_http_in_process_request(
+            &runtime,
+            HttpRuntimeRequest::post_json(
+                &format!("/console/llm-gateway/smoke-checks/{id}/run"),
+                "{}",
+            ),
+        )
+        .expect("unavailable smoke check");
+        assert_eq!(response.status_code, 404);
+    }
 }
 
 #[test]
@@ -1502,4 +1489,33 @@ fn console_http_skill_routes_edit_runtime_skills_without_store_shortcut() {
     .expect("detail after retire");
     assert_eq!(detail_after_retire.status_code, 200);
     assert!(detail_after_retire.body.contains("\"status\":\"retired\""));
+}
+
+#[test]
+fn console_transport_patch_distinguishes_invalid_endpoint_from_unknown_transport() {
+    let runtime = runtime();
+
+    let bad_endpoint = handle_http_in_process_request(
+        &runtime,
+        HttpRuntimeRequest::patch_json(
+            "/console/transports/llm-gateway",
+            r#"{"enabled":true,"endpoint":"http://127.0.0.1:8080/bad;cmd"}"#,
+        ),
+    )
+    .expect("invalid endpoint response");
+    assert_eq!(bad_endpoint.status_code, 400, "{}", bad_endpoint.body);
+
+    let unknown_transport = handle_http_in_process_request(
+        &runtime,
+        HttpRuntimeRequest::patch_json(
+            "/console/transports/unknown-transport-id",
+            r#"{"enabled":true,"endpoint":"http://127.0.0.1:8080"}"#,
+        ),
+    )
+    .expect("unknown transport response");
+    assert_eq!(
+        unknown_transport.status_code, 404,
+        "{}",
+        unknown_transport.body
+    );
 }

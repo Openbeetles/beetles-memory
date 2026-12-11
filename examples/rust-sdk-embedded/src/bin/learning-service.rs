@@ -29,6 +29,13 @@ impl GovernanceBindingSource for UnconfiguredProvider {
     fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
         Ok(None)
     }
+
+    fn with_current_binding(
+        &self,
+        operation: &mut dyn FnMut(Option<GovernanceProviderBinding>) -> bm_sdk::Result<()>,
+    ) -> bm_sdk::Result<()> {
+        operation(self.current_binding()?)
+    }
 }
 impl GovernanceCredentialResolver for UnconfiguredProvider {
     fn resolve(

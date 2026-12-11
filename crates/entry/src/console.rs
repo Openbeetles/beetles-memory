@@ -1,13 +1,8 @@
 use std::fs;
-use std::io::Read;
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use bm_adapter::{AdapterOperation, AdapterResponse, AdapterSdkReport};
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -496,23 +491,18 @@ pub struct EntryConsoleLlmGatewaySmokeCheck {
     pub id: String,
     pub label: String,
     pub status: String,
-    pub command: String,
+    pub endpoint: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EntryConsoleLlmGatewaySmokeRunReport {
     pub id: String,
-    pub label: String,
     pub status: String,
-    pub command: String,
-    pub exit_code: Option<i32>,
-    pub stdout: String,
-    pub stderr: String,
+    pub endpoint: String,
+    pub http_status: Option<u16>,
     pub duration_ms: u64,
-    pub timed_out: bool,
-    pub started_at_unix_secs: u64,
-    pub cwd: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -860,26 +850,7 @@ impl EntryConsoleState {
                 ),
             ],
             rule_exports: rule_exports(&openai_base_url, &mcp_streamable_http_url),
-            smoke_checks: vec![
-                smoke_check(
-                    "provider-capabilities",
-                    "Provider capabilities",
-                    &gateway_status,
-                    format!("curl -fsS {provider_capabilities_url}"),
-                ),
-                smoke_check(
-                    "release-integrations",
-                    "Release integration gate",
-                    "ready",
-                    "bash scripts/check_llm_gateway_release_integrations.sh".to_string(),
-                ),
-                smoke_check(
-                    "ollama-native",
-                    "Ollama native live smoke",
-                    "draft",
-                    "BM_LLM_GATEWAY_OLLAMA_SMOKE=1 bash scripts/check_llm_gateway_release_integrations.sh".to_string(),
-                ),
-            ],
+            smoke_checks: vec![local_provider_capabilities_check()],
         }
     }
 
@@ -887,44 +858,44 @@ impl EntryConsoleState {
         &self,
         id: &str,
     ) -> Option<EntryConsoleLlmGatewaySmokeRunReport> {
-        let spec = {
-            let inner = lock_recover(&self.inner);
-            llm_gateway_smoke_command(&inner, id)?
-        };
-        if self
+        if id != LOCAL_GATEWAY_CHECK_ID {
+            return None;
+        }
+        let started = Instant::now();
+        let report = if self
             .smoke_running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            let started_at_unix_secs = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|value| value.as_secs())
-                .unwrap_or_default();
-            return Some(EntryConsoleLlmGatewaySmokeRunReport {
-                id: spec.id,
-                label: spec.label,
-                status: "blocked".to_string(),
-                command: spec.command,
-                exit_code: None,
-                stdout: String::new(),
-                stderr: "another smoke check is already running".to_string(),
-                duration_ms: 0,
-                timed_out: false,
-                started_at_unix_secs,
-                cwd: std::env::current_dir()
-                    .ok()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_default(),
-            });
-        }
-        struct SmokeRunGuard<'a>(&'a AtomicBool);
-        impl Drop for SmokeRunGuard<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::Release);
+            ("check_in_progress", None)
+        } else {
+            struct SmokeRunGuard<'a>(&'a AtomicBool);
+            impl Drop for SmokeRunGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
             }
-        }
-        let _smoke_guard = SmokeRunGuard(&self.smoke_running);
-        let report = run_console_smoke_command(spec);
+            let _smoke_guard = SmokeRunGuard(&self.smoke_running);
+            #[cfg(feature = "governance-model-client-reqwest")]
+            let outcome = probe_provider_capabilities(LOCAL_GATEWAY_CHECK_URL);
+            #[cfg(not(feature = "governance-model-client-reqwest"))]
+            let outcome = ("runner_unavailable", None);
+            outcome
+        };
+        let (reason, http_status) = report;
+        let report = EntryConsoleLlmGatewaySmokeRunReport {
+            id: id.to_string(),
+            status: match reason {
+                "available" => "ready",
+                "timed_out" | "auth_required" => "limited",
+                _ => "blocked",
+            }
+            .to_string(),
+            endpoint: LOCAL_GATEWAY_CHECK_URL.to_string(),
+            http_status,
+            duration_ms: started.elapsed().as_millis() as u64,
+            reason: reason.to_string(),
+        };
         let mut inner = lock_recover(&self.inner);
         push_event(
             &mut inner,
@@ -943,11 +914,11 @@ impl EntryConsoleState {
         let updated = {
             let transport = inner.transports.iter_mut().find(|item| item.id == id)?;
             if transport.editable {
+                if let Some(endpoint) = update.endpoint {
+                    transport.endpoint = validate_console_transport_endpoint(id, &endpoint)?;
+                }
                 if let Some(enabled) = update.enabled {
                     transport.enabled = enabled;
-                }
-                if let Some(endpoint) = update.endpoint {
-                    transport.endpoint = endpoint.trim().to_string();
                 }
             }
             transport.status = if transport.enabled { "ready" } else { "draft" }.to_string();
@@ -1297,6 +1268,78 @@ fn transports(config: &EntryTransportConfig) -> Vec<EntryConsoleTransport> {
     ]
 }
 
+fn is_shell_safe_url_path(path: &str) -> bool {
+    path.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric()
+            || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~' | b':' | b'@')
+    })
+}
+
+fn validate_console_transport_endpoint(id: &str, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if id == "mcp" && trimmed == "stdio" {
+        return Some("stdio".to_string());
+    }
+    if id == "wss" {
+        if trimmed.starts_with('/') {
+            let parsed = crate::endpoint_url::ParsedEndpointUrl::parse(&format!(
+                "http://127.0.0.1{trimmed}"
+            ))
+            .ok()?;
+            if !is_shell_safe_url_path(parsed.path()) {
+                return None;
+            }
+            return Some(parsed.path().to_string());
+        }
+        for (ws_prefix, http_prefix) in [("ws://", "http://"), ("wss://", "https://")] {
+            if let Some(rest) = trimmed.strip_prefix(ws_prefix) {
+                let parsed =
+                    crate::endpoint_url::ParsedEndpointUrl::parse(&format!("{http_prefix}{rest}"))
+                        .ok()?;
+                if !is_shell_safe_url_path(parsed.path()) {
+                    return None;
+                }
+                let suffix = &parsed.as_str()[http_prefix.len()..];
+                let suffix = if !trimmed.ends_with('/') && parsed.path() == "/" {
+                    suffix.trim_end_matches('/')
+                } else {
+                    suffix
+                };
+                return Some(format!("{ws_prefix}{suffix}"));
+            }
+        }
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let parsed = crate::endpoint_url::ParsedEndpointUrl::parse(trimmed).ok()?;
+        if !is_shell_safe_url_path(parsed.path()) {
+            return None;
+        }
+        let canonical = if !trimmed.ends_with('/') && parsed.path() == "/" {
+            parsed.as_str().trim_end_matches('/')
+        } else {
+            parsed.as_str()
+        };
+        return Some(canonical.to_string());
+    }
+    if matches!(id, "http" | "llm-gateway" | "wss")
+        && !trimmed.contains('/')
+        && !trimmed.contains("://")
+        && trimmed
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| port.parse::<u16>().is_ok_and(|p| p > 0))
+    {
+        let parsed =
+            crate::endpoint_url::ParsedEndpointUrl::parse(&format!("http://{trimmed}")).ok()?;
+        if parsed.path() == "/" {
+            return Some(trimmed.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
 fn http_base_url(endpoint: &str, fallback: &str) -> String {
     let trimmed = endpoint.trim().trim_end_matches('/');
     let endpoint = if trimmed.is_empty() {
@@ -1393,277 +1436,80 @@ fn rule_exports(openai_base_url: &str, mcp_url: &str) -> Vec<EntryConsoleLlmGate
     .collect()
 }
 
-fn smoke_check(
-    id: &str,
-    label: &str,
-    status: &str,
-    command: String,
-) -> EntryConsoleLlmGatewaySmokeCheck {
+const LOCAL_GATEWAY_CHECK_ID: &str = "provider-capabilities";
+const LOCAL_GATEWAY_CHECK_URL: &str = "http://127.0.0.1:8787/v1/bm/provider-capabilities";
+
+fn local_provider_capabilities_check() -> EntryConsoleLlmGatewaySmokeCheck {
     EntryConsoleLlmGatewaySmokeCheck {
-        id: id.to_string(),
-        label: label.to_string(),
-        status: status.to_string(),
-        command,
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct EntryConsoleSmokeCommand {
-    id: String,
-    label: String,
-    command: String,
-    program: String,
-    args: Vec<String>,
-    env: Vec<(String, String)>,
-    timeout: Duration,
-}
-
-fn llm_gateway_smoke_command(
-    inner: &EntryConsoleInner,
-    id: &str,
-) -> Option<EntryConsoleSmokeCommand> {
-    let gateway = inner
-        .transports
-        .iter()
-        .find(|item| item.id == "llm-gateway")
-        .cloned()
-        .unwrap_or_else(|| transport("llm-gateway", false, "http://127.0.0.1:8787"));
-    let base_url = http_base_url(&gateway.endpoint, "127.0.0.1:8787");
-    let openai_base_url = join_url(&base_url, "v1");
-    let provider_capabilities_url = join_url(&openai_base_url, "bm/provider-capabilities");
-    match id {
-        "provider-capabilities" => Some(EntryConsoleSmokeCommand {
-            id: id.to_string(),
-            label: "Provider capabilities".to_string(),
-            command: format!("curl -fsS {provider_capabilities_url}"),
-            program: "curl".to_string(),
-            args: vec!["-fsS".to_string(), provider_capabilities_url],
-            env: Vec::new(),
-            timeout: Duration::from_secs(10),
-        }),
-        "release-integrations" => Some(EntryConsoleSmokeCommand {
-            id: id.to_string(),
-            label: "Release integration gate".to_string(),
-            command: "bash scripts/check_llm_gateway_release_integrations.sh".to_string(),
-            program: "bash".to_string(),
-            args: vec!["scripts/check_llm_gateway_release_integrations.sh".to_string()],
-            env: Vec::new(),
-            timeout: Duration::from_secs(120),
-        }),
-        "ollama-native" => Some(EntryConsoleSmokeCommand {
-            id: id.to_string(),
-            label: "Ollama native live smoke".to_string(),
-            command: "BM_LLM_GATEWAY_OLLAMA_SMOKE=1 bash scripts/check_llm_gateway_release_integrations.sh"
-                .to_string(),
-            program: "bash".to_string(),
-            args: vec!["scripts/check_llm_gateway_release_integrations.sh".to_string()],
-            env: vec![("BM_LLM_GATEWAY_OLLAMA_SMOKE".to_string(), "1".to_string())],
-            timeout: Duration::from_secs(120),
-        }),
-        _ => None,
-    }
-}
-
-const CONSOLE_SMOKE_OUTPUT_LIMIT: usize = 24 * 1024;
-
-fn run_console_smoke_command(
-    spec: EntryConsoleSmokeCommand,
-) -> EntryConsoleLlmGatewaySmokeRunReport {
-    let started_at_unix_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|value| value.as_secs())
-        .unwrap_or_default();
-    let started = Instant::now();
-    let cwd = std::env::current_dir()
-        .ok()
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
-    if spec.program == "bash" {
-        if let Some(script) = spec.args.first() {
-            if script.starts_with("scripts/") && !Path::new(script).is_file() {
-                return EntryConsoleLlmGatewaySmokeRunReport {
-                    id: spec.id,
-                    label: spec.label,
-                    status: "blocked".to_string(),
-                    command: spec.command,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: format!("smoke script not found at {script}"),
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    timed_out: false,
-                    started_at_unix_secs,
-                    cwd,
-                };
-            }
+        id: LOCAL_GATEWAY_CHECK_ID.to_string(),
+        label: "Local Gateway provider capabilities".to_string(),
+        status: if cfg!(feature = "governance-model-client-reqwest") {
+            "draft"
+        } else {
+            "blocked"
         }
+        .to_string(),
+        endpoint: LOCAL_GATEWAY_CHECK_URL.to_string(),
     }
-    let mut command = Command::new(&spec.program);
-    command
-        .args(&spec.args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    command.process_group(0);
-    for (key, value) in &spec.env {
-        command.env(key, value);
-    }
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            return EntryConsoleLlmGatewaySmokeRunReport {
-                id: spec.id,
-                label: spec.label,
-                status: "blocked".to_string(),
-                command: spec.command,
-                exit_code: None,
-                stdout: String::new(),
-                stderr: error.to_string(),
-                duration_ms: started.elapsed().as_millis() as u64,
-                timed_out: false,
-                started_at_unix_secs,
-                cwd,
-            };
-        }
+}
+
+#[cfg(feature = "governance-model-client-reqwest")]
+fn probe_provider_capabilities(endpoint: &str) -> (&'static str, Option<u16>) {
+    use std::io::Read as _;
+
+    const TIMEOUT_MS: u64 = 3_000;
+    const RESPONSE_LIMIT: u64 = 24 * 1024;
+
+    let Ok(builder) = crate::governance_model_client::direct_http_client_builder(TIMEOUT_MS) else {
+        return ("runner_unavailable", None);
     };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (stdout_tx, stdout_rx) = std::sync::mpsc::sync_channel::<String>(1);
-    let (stderr_tx, stderr_rx) = std::sync::mpsc::sync_channel::<String>(1);
-    let _stdout_handle = thread::spawn(move || {
-        let _ = stdout_tx.send(read_capped_output(stdout));
-    });
-    let _stderr_handle = thread::spawn(move || {
-        let _ = stderr_tx.send(read_capped_output(stderr));
-    });
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(done)) => {
-                break Some(done);
-            }
-            Ok(None) => {
-                if started.elapsed() >= spec.timeout {
-                    timed_out = true;
-                    break terminate_child_tree(&mut child, true);
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => {
-                let _ = terminate_child_tree(&mut child, false);
-                let _ = stdout_rx.recv_timeout(Duration::from_millis(200));
-                let _ = stderr_rx.recv_timeout(Duration::from_millis(200));
-                let mut report =
-                    command_report(spec, started, started_at_unix_secs, cwd, None, timed_out);
-                report.status = "blocked".to_string();
-                report.stderr = error.to_string();
-                return report;
-            }
-        }
+    let Ok(client) = builder.build() else {
+        return ("runner_unavailable", None);
     };
-    let stdout = stdout_rx
-        .recv_timeout(Duration::from_millis(500))
-        .unwrap_or_default();
-    let stderr = stderr_rx
-        .recv_timeout(Duration::from_millis(500))
-        .unwrap_or_default();
-    let mut report = command_report(
-        spec,
-        started,
-        started_at_unix_secs,
-        cwd,
-        status.as_ref().and_then(|value| value.code()),
-        timed_out,
-    );
-    report.stdout = stdout;
-    report.stderr = stderr;
-    report
-}
-
-fn terminate_child_tree(child: &mut Child, kill_process_group: bool) -> Option<ExitStatus> {
-    #[cfg(unix)]
-    if kill_process_group {
-        let pid = child.id();
-        if pid > 1 && i32::try_from(pid).is_ok() {
-            let kill_bin = if Path::new("/bin/kill").is_file() {
-                "/bin/kill"
-            } else {
-                "kill"
-            };
-            let pgid = format!("-{pid}");
-            let _ = Command::new(kill_bin)
-                .args(["-s", "KILL", "--", &pgid])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
+    let response = match client.get(endpoint).send() {
+        Ok(response) => response,
+        Err(error) if error.is_timeout() => return ("timed_out", None),
+        Err(_) => return ("request_failed", None),
+    };
+    let status = response.status();
+    let http_status = Some(status.as_u16());
+    if matches!(status.as_u16(), 401 | 403) {
+        return ("auth_required", http_status);
     }
-    let _ = child.kill();
-    child.wait().ok()
-}
+    if !status.is_success() {
+        return ("unexpected_http_status", http_status);
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > RESPONSE_LIMIT)
+    {
+        return ("response_budget_exceeded", http_status);
+    }
+    let mut body = Vec::new();
+    if response
+        .take(RESPONSE_LIMIT + 1)
+        .read_to_end(&mut body)
+        .is_err()
+    {
+        return ("response_read_failed", http_status);
+    }
+    if body.len() as u64 > RESPONSE_LIMIT {
+        return ("response_budget_exceeded", http_status);
+    }
 
-fn command_report(
-    spec: EntryConsoleSmokeCommand,
-    started: Instant,
-    started_at_unix_secs: u64,
-    cwd: String,
-    exit_code: Option<i32>,
-    timed_out: bool,
-) -> EntryConsoleLlmGatewaySmokeRunReport {
-    let status = if timed_out {
-        "limited"
-    } else if exit_code == Some(0) {
-        "ready"
+    let valid = serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|report| {
+        report
+            .get("provider_name")
+            .is_some_and(serde_json::Value::is_string)
+            && report
+                .get("models")
+                .is_some_and(serde_json::Value::is_array)
+    });
+    if valid {
+        ("available", http_status)
     } else {
-        "blocked"
-    };
-    EntryConsoleLlmGatewaySmokeRunReport {
-        id: spec.id,
-        label: spec.label,
-        status: status.to_string(),
-        command: spec.command,
-        exit_code,
-        stdout: String::new(),
-        stderr: String::new(),
-        duration_ms: started.elapsed().as_millis() as u64,
-        timed_out,
-        started_at_unix_secs,
-        cwd,
+        ("invalid_response", http_status)
     }
-}
-
-fn read_capped_output<R: Read + Send + 'static>(reader: Option<R>) -> String {
-    let Some(mut reader) = reader else {
-        return String::new();
-    };
-    let mut out = Vec::new();
-    let mut truncated = false;
-    let mut buffer = [0u8; 4096];
-    loop {
-        match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => {
-                if out.len() < CONSOLE_SMOKE_OUTPUT_LIMIT {
-                    let remaining = CONSOLE_SMOKE_OUTPUT_LIMIT - out.len();
-                    let take = remaining.min(read);
-                    out.extend_from_slice(&buffer[..take]);
-                    truncated |= take < read;
-                } else {
-                    truncated = true;
-                }
-            }
-            Err(error) => {
-                if out.len() < CONSOLE_SMOKE_OUTPUT_LIMIT {
-                    out.extend_from_slice(error.to_string().as_bytes());
-                }
-                break;
-            }
-        }
-    }
-    let mut text = String::from_utf8_lossy(&out).to_string();
-    if truncated {
-        text.push_str("\n[output truncated]");
-    }
-    text
 }
 
 fn transport(id: &str, enabled: bool, endpoint: &str) -> EntryConsoleTransport {
@@ -1813,5 +1659,63 @@ fn percentage(value: usize, total: usize) -> Option<f32> {
         None
     } else {
         Some((value as f32 / total as f32) * 100.0)
+    }
+}
+
+#[cfg(all(test, feature = "governance-model-client-std"))]
+mod gateway_probe_tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    use super::probe_provider_capabilities;
+
+    #[test]
+    fn local_probe_reports_only_bounded_gateway_capability_status() {
+        for (body, expected) in [
+            (
+                r#"{"provider_name":"fixture","models":[]}"#.to_string(),
+                "available",
+            ),
+            ("{}".to_string(), "invalid_response"),
+            (" ".repeat(24 * 1024 + 1), "response_budget_exceeded"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("fixture listener");
+            let endpoint = format!(
+                "http://{}/v1/bm/provider-capabilities",
+                listener.local_addr().expect("fixture address")
+            );
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("probe request");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .expect("fixture read timeout");
+                let mut request = BufReader::new(&stream);
+                let mut line = String::new();
+                request.read_line(&mut line).expect("request line");
+                assert_eq!(line, "GET /v1/bm/provider-capabilities HTTP/1.1\r\n");
+                loop {
+                    line.clear();
+                    if request.read_line(&mut line).expect("request header") == 0 || line == "\r\n"
+                    {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .expect("response header");
+                if body.len() <= 24 * 1024 {
+                    stream.write_all(body.as_bytes()).expect("response body");
+                }
+            });
+            assert_eq!(
+                probe_provider_capabilities(&endpoint),
+                (expected, Some(200))
+            );
+            server.join().expect("probe fixture finished");
+        }
     }
 }

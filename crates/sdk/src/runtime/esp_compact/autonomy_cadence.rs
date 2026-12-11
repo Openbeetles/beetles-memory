@@ -71,20 +71,31 @@ impl MemoryRuntime {
         let disposition = AutonomyIdleDisposition::from_u8(
             self.last_idle_cycle_disposition.load(Ordering::Relaxed),
         );
-        Ok(compile_autonomy_cadence_readout(
-            strategy.as_ref(),
-            continuity.as_ref(),
-            disposition,
-        ))
+        let mut readout =
+            compile_autonomy_cadence_readout(strategy.as_ref(), continuity.as_ref(), disposition);
+        readout.idle_enabled = false;
+        readout.idle_interval_secs = None;
+        readout.next_eligible_idle_at = None;
+        Ok(readout)
     }
 
     /// Runs a single synchronous, budget-gated autonomous `IdleTick` check on ESP compact runtime.
     #[inline(never)]
     pub fn run_idle_self_runtime_tick(
         &self,
+        http: &mut dyn LlmHttpClient,
+        llm: &(dyn CoreLlmClient + Send + Sync),
+        request: MemoryIdleSelfRuntimeRequest,
+    ) -> Result<MemoryIdleSelfRuntimeReport> {
+        self.run_idle_self_runtime_tick_with_authority(http, llm, request, None)
+    }
+
+    pub fn run_idle_self_runtime_tick_with_authority(
+        &self,
         _http: &mut dyn LlmHttpClient,
         _llm: &(dyn CoreLlmClient + Send + Sync),
         request: MemoryIdleSelfRuntimeRequest,
+        _authority: Option<&dyn crate::GovernanceCommitAuthority>,
     ) -> Result<MemoryIdleSelfRuntimeReport> {
         self.shared_runtime_budget();
         if !(self.capabilities.maintenance.profile_allowed
@@ -95,6 +106,17 @@ impl MemoryRuntime {
                 AutonomyIdleDisposition::SkippedDisabled,
                 None,
                 "maintenance_capability_disabled",
+            ));
+        }
+        if !self
+            .config
+            .privacy_policy
+            .governance_model_disclosure_allowed
+        {
+            return Ok(self.idle_report(
+                AutonomyIdleDisposition::SkippedDisabled,
+                None,
+                "governance_model_disclosure_denied",
             ));
         }
         let now_secs = self.config.clock.now_secs();
@@ -132,35 +154,23 @@ impl MemoryRuntime {
                 "subject_soul_not_active",
             ));
         }
-        let Some(strategy) = st
+        if st
             .root
             .autonomy_strategy
             .as_deref()
             .filter(|s| s.idle_enabled && s.idle_interval_secs > 0)
-        else {
+            .is_none()
+        {
             return Ok(self.idle_report(
                 AutonomyIdleDisposition::SkippedDisabled,
                 None,
                 "autonomy_idle_disabled",
             ));
-        };
-        let inward = self.load_soul_inward()?;
-        let last_run = inward
-            .self_continuity
-            .as_deref()
-            .map(|c| c.last_autonomy_run_at)
-            .unwrap_or(0);
-        if last_run > 0 && now_secs < last_run.saturating_add(strategy.idle_interval_secs) {
-            return Ok(self.idle_report(
-                AutonomyIdleDisposition::SkippedCooldown,
-                Some(last_run.saturating_add(strategy.idle_interval_secs)),
-                "autonomy_idle_cooldown",
-            ));
         }
         Ok(self.idle_report(
-            AutonomyIdleDisposition::SkippedNoMaterial,
-            Some(now_secs.saturating_add(strategy.idle_interval_secs)),
-            "no_new_idle_material",
+            AutonomyIdleDisposition::SkippedDisabled,
+            None,
+            "idle_self_runtime_unsupported_on_esp",
         ))
     }
 }

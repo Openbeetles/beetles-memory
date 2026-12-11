@@ -448,10 +448,49 @@ impl MemoryRuntime {
         &self,
         now_secs: u64,
     ) -> Result<crate::learning::LearningQueueDiscovery<Box<ProceduralFeedbackJobV2>>> {
+        self.discover_procedural_feedback_in_scope(
+            Some(&self.procedural_producer_scope()),
+            now_secs,
+        )
+    }
+
+    pub(crate) fn discover_subject_procedural_feedback_step(
+        &self,
+        after_scope_key: &mut String,
+        max_scopes: usize,
+        now_secs: u64,
+        discovery: &mut crate::learning::LearningQueueDiscovery<Box<ProceduralFeedbackJobV2>>,
+    ) -> Result<bool> {
+        if !self.procedural_subject_active() {
+            return Ok(false);
+        }
+        let store = self.config.store_platform.as_ref().ok_or_else(|| {
+            Error::config(
+                "procedural_feedback_discover",
+                "durable procedural discovery requires StorePlatform",
+            )
+        })?;
+        crate::store_internal::procedural_feedback::discover_subject_procedural_feedback_step(
+            store,
+            &bm_core::memory::ProceduralSubjectScopeV1 {
+                memory_space_id: self.config.memory_space_id.clone(),
+                mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
+            },
+            after_scope_key,
+            max_scopes,
+            now_secs,
+            discovery,
+        )
+    }
+
+    fn discover_procedural_feedback_in_scope(
+        &self,
+        exact_scope: Option<&bm_core::memory::ProceduralProducerScopeV1>,
+        now_secs: u64,
+    ) -> Result<crate::learning::LearningQueueDiscovery<Box<ProceduralFeedbackJobV2>>> {
         if !self.procedural_subject_active() {
             return Ok(Default::default());
         }
-        let scope_key = self.procedural_producer_scope().scope_index_key()?;
         let store = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
                 "procedural_feedback_discover",
@@ -460,12 +499,50 @@ impl MemoryRuntime {
         })?;
         discover_procedural_feedback_jobs(
             store,
-            &scope_key,
+            exact_scope,
             &bm_core::memory::ProceduralSubjectScopeV1 {
                 memory_space_id: self.config.memory_space_id.clone(),
                 mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
             },
             now_secs,
+        )
+    }
+
+    pub(crate) fn runtime_for_subject_procedural_job_or_unverified_scope(
+        self: &Arc<Self>,
+        job: &ProceduralFeedbackJobV2,
+    ) -> Result<Arc<Self>> {
+        let bm_core::memory::ProceduralLearningWorkV1::Feedback { source } = &job.work else {
+            return Ok(Arc::clone(self));
+        };
+        let identity = &source.identity;
+        if identity.memory_space_id != self.config.memory_space_id
+            || identity.mounted_subject_id != self.config.scoped_runtime.mounted_subject_id
+        {
+            return Err(Error::config(
+                "procedural_feedback_scope",
+                "procedural feedback job subject differs from the mounted runtime",
+            ));
+        }
+        let store = self.config.store_platform.as_ref().ok_or_else(|| {
+            Error::config(
+                "procedural_feedback_scope",
+                "procedural feedback scope requires StorePlatform",
+            )
+        })?;
+        let relationship =
+            crate::store_internal::procedural_feedback::procedural_feedback_mounted_relationship(
+                store, job,
+            )
+            .ok()
+            .flatten();
+        self.runtime_for_subject_learning_scope(
+            &identity.memory_space_id,
+            &identity.mounted_subject_id,
+            &identity.channel_id,
+            &identity.chat_id,
+            &identity.conversation_id,
+            relationship.as_deref(),
         )
     }
 

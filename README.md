@@ -20,7 +20,7 @@ The project is not a vector database, a generic RAG framework, a chat-history du
 | Model gateway and transparent local-model control | `bm-llm-gateway`, `bm-ollama-transparent` |
 | Adapters | `bm-cli`, `bm-http`, `bm-wss`, `bm-mcp`, `bm-a2a` |
 
-Current release focus is `0.16.0` (Store v26; see the [0.16.0 source release notes](docs/en/release-notes-0.16.0.md)), building on the earlier [0.15.0 macOS SDK source notes](docs/en/release-notes-0.15.0.md) and [0.14.0 notes](docs/en/release-notes-0.14.0.md). The current Store rejects older schema generations without changing their data; no automatic migration is provided. Release identity is determined by a verified Git tag, not a working-tree version number; crates.io packages, binaries, and deployment each require separate release evidence. The repository includes smoke-test examples under `examples/` and platform capability fixtures under `fixtures/platform/capabilities/`.
+Current source contract builds on `0.16.0` ([0.16.0 source release notes](docs/en/release-notes-0.16.0.md)) and upgrades current working-tree persistence to **Store v27** (`STORE_SCHEMA_VERSION = 27`), building on the earlier [0.15.0 macOS SDK source notes](docs/en/release-notes-0.15.0.md) and [0.14.0 notes](docs/en/release-notes-0.14.0.md). The current Store rejects older schema generations (including Store v26 and earlier) without changing their data; no automatic migration is provided. Release identity is determined by a verified Git tag, not a working-tree version number; crates.io packages, binaries, and deployment each require separate release evidence. The repository includes smoke-test examples under `examples/` and platform capability fixtures under `fixtures/platform/capabilities/`.
 
 ## Capabilities
 

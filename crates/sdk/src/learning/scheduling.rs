@@ -37,6 +37,7 @@ pub(crate) struct SemanticLearningDiscovery {
     pub(crate) blocked: Option<(Box<PostTurnGovernanceJob>, &'static str)>,
     pub(crate) next_due_at: Option<u64>,
     pub(crate) has_more_due: bool,
+    pub(crate) scan_pending: bool,
 }
 
 fn earliest(first: Option<u64>, second: Option<u64>) -> Option<u64> {
@@ -54,6 +55,60 @@ impl MemoryLearningWake {
 }
 
 impl MemoryLearningEngine {
+    #[cfg(not(feature = "target-esp"))]
+    pub(super) fn probe_semantic_lane(runtime: &MemoryRuntime) -> Result<()> {
+        runtime.discover_semantic_governance_job(runtime.governance_now_secs(), false)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "target-esp")]
+    pub(super) fn probe_semantic_lane(runtime: &MemoryRuntime) -> Result<()> {
+        runtime.discover_semantic_governance_job(false, runtime.governance_now_secs(), false)?;
+        Ok(())
+    }
+
+    #[cfg(not(feature = "target-esp"))]
+    pub(super) fn discover_learning_lanes(
+        &self,
+        now_secs: u64,
+        execution_available: bool,
+    ) -> Result<(
+        SemanticLearningDiscovery,
+        LearningQueueDiscovery<Box<ProceduralFeedbackJobV2>>,
+    )> {
+        if let Some(scan) = &self.subject_scan {
+            return self.runtime.discover_subject_learning_lanes(
+                scan,
+                now_secs,
+                execution_available,
+            );
+        }
+        Ok((
+            self.runtime
+                .discover_semantic_governance_job(now_secs, execution_available)?,
+            self.discover_procedural_lane(now_secs)?,
+        ))
+    }
+
+    #[cfg(feature = "target-esp")]
+    pub(super) fn discover_learning_lanes(
+        &self,
+        now_secs: u64,
+        execution_available: bool,
+    ) -> Result<(
+        SemanticLearningDiscovery,
+        LearningQueueDiscovery<Box<ProceduralFeedbackJobV2>>,
+    )> {
+        Ok((
+            self.runtime.discover_semantic_governance_job(
+                self.subject_wide,
+                now_secs,
+                execution_available,
+            )?,
+            self.discover_procedural_lane(now_secs)?,
+        ))
+    }
+
     #[inline(never)]
     pub fn run_due_cycle(
         &self,
@@ -72,26 +127,28 @@ impl MemoryLearningEngine {
     ) -> Result<(Box<MemoryLearningCycleOutcome>, MemoryLearningWake)> {
         request.validate()?;
         let now = self.runtime.governance_now_secs();
-        let semantic = self.runtime.discover_semantic_governance_job(
-            self.subject_wide,
-            now,
-            port.execution_available(),
-        )?;
-        let procedural = self.discover_procedural_lane(now)?;
+        let (semantic, procedural) =
+            self.discover_learning_lanes(now, port.execution_available())?;
         let next_at = earliest(semantic.next_due_at, procedural.next_due_at);
-        let more_due = semantic.has_more_due
+        let more_due = semantic.scan_pending
+            || semantic.has_more_due
             || procedural.has_more_due
             || (semantic.due.is_some() && procedural.due.is_some());
         let outcome = match (semantic.due, procedural.due) {
             (None, None) => {
                 let outcome = match semantic.blocked {
                     Some((job, reason)) => boxed_blocked_outcome(job, reason),
+                    None if semantic.scan_pending => {
+                        boxed_idle_outcome("subject_governance_scan_pending")
+                    }
                     None => boxed_idle_outcome("no_due_learning_job"),
                 };
-                return Ok((
-                    outcome,
-                    MemoryLearningWake::at(next_at, self.runtime.governance_now_secs()),
-                ));
+                let wake = if semantic.scan_pending {
+                    MemoryLearningWake::Immediately
+                } else {
+                    MemoryLearningWake::at(next_at, self.runtime.governance_now_secs())
+                };
+                return Ok((outcome, wake));
             }
             // Alternate only when both queues actually compete for this cycle.
             (Some(job), Some(_)) if self.next_lane.fetch_xor(1, Ordering::Relaxed) != 0 => {
@@ -142,7 +199,10 @@ impl MemoryLearningEngine {
         port: &mut dyn GovernanceExecutionPort,
     ) -> Result<Box<MemoryLearningCycleOutcome>> {
         let scoped = if self.subject_wide {
-            self.with_runtime(self.runtime.runtime_for_subject_governance_job(&job)?)
+            self.with_runtime(
+                self.runtime
+                    .runtime_for_subject_governance_job_or_unverified_scope(&job)?,
+            )
         } else {
             self.clone()
         };

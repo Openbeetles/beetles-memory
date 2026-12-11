@@ -163,6 +163,46 @@ fn entry_runtime_dispatches_adapter_command_through_sdk_runtime() {
 }
 
 #[test]
+fn stopping_learning_preserves_entry_write_and_recall() {
+    let runtime = EntryRuntime::open(config()).expect("entry runtime");
+    runtime
+        .shutdown_memory_learning_service(
+            std::time::Instant::now() + std::time::Duration::from_secs(2),
+        )
+        .expect("stop learning service");
+
+    let written = runtime
+        .handle(
+            context(AdapterOperation::Write, "write-after-learning-stop"),
+            write_command("stopped_learning", "chat-1", "STOPPED_LEARNING"),
+        )
+        .expect("committed write must return its response");
+    assert!(matches!(
+        written.adapter,
+        AdapterResponse::Accepted { report: AdapterSdkReport::Write(report), .. }
+            if report.changed == 1
+    ));
+
+    let recalled = runtime
+        .handle(
+            context(AdapterOperation::Recall, "recall-after-learning-stop"),
+            AdapterCommand::Recall(MemoryRecallRequest {
+                temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+                structured_query_facets: Vec::new(),
+                query: "entry runtime".to_string(),
+                limit: 4,
+                tool_registry_refs: Vec::new(),
+            }),
+        )
+        .expect("recall must return its response");
+    assert!(matches!(
+        recalled.adapter,
+        AdapterResponse::Accepted { report: AdapterSdkReport::Recall(report), .. }
+            if report.delivery_report.selected_candidate_ids.len() == 1
+    ));
+}
+
+#[test]
 fn entry_runtime_response_preserves_the_dispatch_budget_lease() {
     let runtime = EntryRuntime::open(config()).expect("entry runtime");
     let lease = runtime.acquire_budget_lease().expect("budget lease");
@@ -325,8 +365,11 @@ fn entry_runtime_manager_reuses_scoped_runtime_idempotency_cache() {
 #[test]
 fn entry_runtime_manager_bounds_cache_without_splitting_active_scope() {
     let config = config();
-    let manager = EntryRuntimeManager::open_with_requested_max_runtimes(config.base_config(), 1)
-        .expect("manager");
+    let manager = EntryRuntimeManager::from_factory(
+        bm_entry::EntryRuntimeFactory::open(config.base_config()).expect("factory"),
+        Some(1),
+    )
+    .expect("manager");
     assert_eq!(manager.max_runtimes(), 1);
     let scope_a = config.runtime_scope();
     let scope_b = EntryRuntimeScope {
@@ -376,8 +419,8 @@ fn entry_runtime_manager_bounds_cache_without_splitting_active_scope() {
 #[test]
 fn entry_runtime_manager_rejects_zero_cache_limit() {
     let config = config();
-    let error = match EntryRuntimeManager::open_with_requested_max_runtimes(config.base_config(), 0)
-    {
+    let factory = bm_entry::EntryRuntimeFactory::open(config.base_config()).expect("factory");
+    let error = match EntryRuntimeManager::from_factory(factory, Some(0)) {
         Ok(_) => panic!("zero cache limit should fail"),
         Err(error) => error,
     };
@@ -388,9 +431,11 @@ fn entry_runtime_manager_rejects_zero_cache_limit() {
 #[test]
 fn entry_runtime_manager_uses_the_store_authority_report_and_clamps_requests() {
     let config = config();
-    let manager =
-        EntryRuntimeManager::open_with_requested_max_runtimes(config.base_config(), usize::MAX)
-            .expect("manager");
+    let manager = EntryRuntimeManager::from_factory(
+        bm_entry::EntryRuntimeFactory::open(config.base_config()).expect("factory"),
+        Some(usize::MAX),
+    )
+    .expect("manager");
     let budget = manager.runtime_budget();
 
     assert_eq!(

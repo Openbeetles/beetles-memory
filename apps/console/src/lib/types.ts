@@ -67,20 +67,15 @@ export type ConsoleApiLlmGatewaySmokeCheck = {
   id: string;
   label: string;
   status: StatusKind;
-  command: string;
+  endpoint: string;
 };
 export type ConsoleApiLlmGatewaySmokeRunReport = {
   id: string;
-  label: string;
   status: StatusKind;
-  command: string;
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
+  endpoint: string;
+  httpStatus: number | null;
   durationMs: number;
-  timedOut: boolean;
-  startedAtUnixSecs: number;
-  cwd: string;
+  reason: string;
 };
 export type ConsoleApiLlmGateway = {
   enabled: boolean;

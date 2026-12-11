@@ -18,6 +18,7 @@ impl StorePlatform {
             let scoped = Self {
                 engine,
                 transaction_mutex: Arc::new(Mutex::new(())),
+                learning_wake_registry: Arc::default(),
                 ..self.clone()
             };
             result = Some(plan(scoped)?);

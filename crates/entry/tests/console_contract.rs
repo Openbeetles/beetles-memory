@@ -295,19 +295,59 @@ fn console_llm_gateway_surface_reports_protocols_rules_and_smoke_checks() {
         .iter()
         .find(|check| check.id == "provider-capabilities")
         .expect("provider check");
-    assert!(provider_check
-        .command
-        .contains("/v1/bm/provider-capabilities"));
-    let run_report = runtime
-        .console_run_llm_gateway_smoke_check("provider-capabilities")
-        .expect("provider check run report");
-    assert_eq!(run_report.id, "provider-capabilities");
-    assert_eq!(run_report.command, provider_check.command);
-    assert!(matches!(
-        run_report.status.as_str(),
-        "ready" | "blocked" | "limited"
-    ));
-    assert!(runtime
-        .console_run_llm_gateway_smoke_check("not-a-smoke-check")
-        .is_none());
+    assert_eq!(provider_check.endpoint, gateway.provider_capabilities_url);
+    assert_eq!(gateway.smoke_checks.len(), 1);
+
+    runtime
+        .console_update_transport(
+            "llm-gateway",
+            EntryConsoleTransportUpdate {
+                enabled: None,
+                endpoint: Some("https://gateway.example.test".to_string()),
+            },
+        )
+        .expect("update advertised gateway address");
+    let updated = runtime.console_llm_gateway();
+    assert_ne!(updated.provider_capabilities_url, provider_check.endpoint);
+    assert_eq!(&updated.smoke_checks, &gateway.smoke_checks);
+
+    for bad_endpoint in [
+        "",
+        "not a url",
+        "javascript:alert(1)",
+        "https://gateway.example.test; rm -rf /",
+        "https://gateway.example.test/$(id)",
+        "http://127.0.0.1:8787/v1&whoami",
+    ] {
+        assert!(
+            runtime
+                .console_update_transport(
+                    "llm-gateway",
+                    EntryConsoleTransportUpdate {
+                        enabled: None,
+                        endpoint: Some(bad_endpoint.to_string()),
+                    },
+                )
+                .is_none(),
+            "malformed or shell-unsafe endpoint must be rejected: {bad_endpoint}"
+        );
+    }
+    assert_eq!(
+        runtime.console_llm_gateway().endpoint,
+        "https://gateway.example.test"
+    );
+
+    if !cfg!(feature = "governance-model-client-reqwest") {
+        let unavailable = runtime
+            .console_run_llm_gateway_smoke_check("provider-capabilities")
+            .expect("structured unavailable report");
+        assert_eq!(unavailable.status, "blocked");
+        assert_eq!(unavailable.reason, "runner_unavailable");
+        assert_eq!(unavailable.endpoint, provider_check.endpoint);
+        assert_eq!(unavailable.http_status, None);
+    }
+
+    for id in ["release-integrations", "ollama-native", "not-a-smoke-check"] {
+        assert!(runtime.console_run_llm_gateway_smoke_check(id).is_none());
+    }
 }

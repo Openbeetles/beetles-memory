@@ -1978,7 +1978,10 @@ fn capability_projection_keeps_remote_camera_installed_but_not_callable_here() {
         tool_registry_refs: Vec::new(),
     };
     let desktop_projection = runtime
-        .project_for_perception_host(request(), &desktop)
+        .project_with_options(
+            request(),
+            bm_sdk::MemoryProjectionOptions::new().perception_host(&desktop),
+        )
         .unwrap();
     let text = desktop_projection.provider_payload().system_memory_block();
     assert!(text.contains("I can request a visual look through device host-a/desktop-a"));

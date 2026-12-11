@@ -18,6 +18,7 @@ pub(super) mod recall_immutable_session_observer_tests {
         StoreSnapshotJsonDoc, StoreSnapshotReplaceReport, StoreTransactionAdmission,
         StoreTransactionReport, StoreTransactionRequest,
     };
+    use bm_core::memory::validate_memory_facet_posting;
 
     #[test]
     fn esp_runtime_skill_premises_reject_deep_typed_evidence_participation() {

@@ -165,7 +165,7 @@ pub fn compile_autonomy_cadence_readout(
             AutonomyCadenceReadoutV1 {
                 schema_version: AUTONOMY_CADENCE_READOUT_SCHEMA_VERSION,
                 availability: AutonomyCadenceAvailability::Ready,
-                idle_enabled: strategy.idle_enabled,
+                idle_enabled: idle_interval_secs.is_some(),
                 idle_interval_secs,
                 last_autonomy_run_at,
                 last_user_turn_at,

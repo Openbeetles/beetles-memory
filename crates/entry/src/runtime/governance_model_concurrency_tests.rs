@@ -228,8 +228,11 @@ fn entry_runtime_manager_concurrent_scopes_reuse_cached_and_avoid_duplicate_open
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = sqlite_config_for_concurrent_governance_updates(&dir.join("memory.sqlite3"));
     let manager = Arc::new(
-        EntryRuntimeManager::open_with_requested_max_runtimes(cfg.base_config(), 4)
-            .expect("open runtime manager"),
+        EntryRuntimeManager::from_factory(
+            EntryRuntimeFactory::open(cfg.base_config()).expect("open runtime factory"),
+            Some(4),
+        )
+        .expect("open runtime manager"),
     );
     let barrier = Arc::new(Barrier::new(6));
     let scopes = [

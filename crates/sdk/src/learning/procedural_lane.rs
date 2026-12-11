@@ -22,12 +22,18 @@ impl MemoryLearningEngine {
         let lease_until = now_secs
             .checked_add(request.lease_duration_secs)
             .ok_or_else(|| Error::config("memory_learning_cycle", "lease deadline overflow"))?;
-        let claimed = match self.runtime.claim_due_procedural_feedback_job(
+        let runtime = if self.subject_wide {
+            self.runtime
+                .runtime_for_subject_procedural_job_or_unverified_scope(&job)?
+        } else {
+            Arc::clone(&self.runtime)
+        };
+        let claimed = match runtime.claim_due_procedural_feedback_job(
             &job.job_id,
             &request.lease_owner,
             lease_until,
         ) {
-            Ok(job) => job,
+            Ok(claimed) => claimed,
             Err(Error::Conflict { .. }) => {
                 return Ok(Box::new(MemoryLearningCycleOutcome::Idle {
                     reason: "procedural_claim_lost".to_string(),
@@ -39,9 +45,7 @@ impl MemoryLearningEngine {
             claimed.work,
             bm_core::memory::ProceduralLearningWorkV1::Reconcile { .. }
         ) {
-            match self
-                .runtime
-                .run_claimed_procedural_reconciliation_job(&claimed, &request.lease_owner)
+            match runtime.run_claimed_procedural_reconciliation_job(&claimed, &request.lease_owner)
             {
                 Ok(page) => {
                     return Ok(Box::new(
@@ -58,8 +62,7 @@ impl MemoryLearningEngine {
                 Err(error) => Err(error),
             }
         } else {
-            self.runtime
-                .run_claimed_procedural_feedback_job(&claimed, &request.lease_owner)
+            runtime.run_claimed_procedural_feedback_job(&claimed, &request.lease_owner)
         };
         match result {
             Ok(ProceduralFeedbackCompletionOutcome::Committed { job, receipt }) => {
@@ -84,7 +87,7 @@ impl MemoryLearningEngine {
                 let (error_class, repair_required) = classify_procedural_error(&error);
                 if repair_required || error_class == ProceduralFeedbackErrorClassV1::AuthorityDenied
                 {
-                    let failed = self.runtime.terminate_claimed_procedural_feedback_job(
+                    let failed = runtime.terminate_claimed_procedural_feedback_job(
                         &claimed,
                         &request.lease_owner,
                         error_class,
@@ -101,7 +104,7 @@ impl MemoryLearningEngine {
                         },
                     )));
                 }
-                let retrying = self.runtime.retry_claimed_procedural_feedback_job(
+                let retrying = runtime.retry_claimed_procedural_feedback_job(
                     &claimed,
                     &request.lease_owner,
                     error_class,

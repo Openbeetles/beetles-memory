@@ -48,8 +48,25 @@ impl StorePlatform {
         self.engine.delete_json_value(namespace, key).map(|_| ())
     }
 
-    pub(crate) fn list_json_keys(&self, namespace: &str) -> Result<Vec<String>> {
-        self.engine.list_json_keys(namespace)
+    pub(crate) fn governance_scope_keys_page(
+        &self,
+        memory_space_id: &str,
+        mounted_subject_id: &str,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let prefix = bm_core::memory::PostTurnGovernanceIdentityV2::subject_scope_prefix(
+            memory_space_id,
+            mounted_subject_id,
+        );
+        self.engine
+            .open_immutable_read_session(self.capacity)?
+            .json_keys_with_prefix(
+                bm_core::memory::POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+                &prefix,
+                after,
+                limit,
+            )
     }
 
     #[cfg(feature = "nonproduction-replay-harness")]
@@ -291,6 +308,8 @@ impl StorePlatform {
             capacity,
             engine,
             transaction_mutex: Arc::new(Mutex::new(())),
+            learning_wake_registry: Arc::default(),
+            governance_current_binding: Arc::default(),
             schema_manifest,
             open_report: report,
             read_only_cursor_seed: None,
@@ -1311,24 +1330,6 @@ impl StorePlatform {
             .and_then(|operation| operation.procedural_mutation_authority.as_ref())
         {
             request = request.authorize_procedural_mutation(authority.clone());
-        }
-        if batch.mutations.iter().any(|mutation| {
-            matches!(mutation,
-                StoreMutation::PutJson { namespace, .. } | StoreMutation::DeleteJson { namespace, .. }
-                    if matches!(namespace.as_str(),
-                        crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
-                            | crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE
-                            | crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE))
-        }) {
-            request = request.include_governed_json_prefix_reads(
-                [
-                    crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
-                    crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
-                    crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
-                ]
-                .into_iter()
-                .map(|namespace| (namespace.to_string(), String::new())),
-            );
         }
         if batch_withdraws_transcript_sources(&batch) {
             request = request.include_governed_json_prefix_reads(

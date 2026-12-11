@@ -163,12 +163,13 @@ impl DesktopConsoleState {
         request: DesktopConsoleRequest,
     ) -> Result<DesktopConsoleResponse> {
         let is_console = request.path.starts_with("/console/");
+        let probe = ReqwestGovernanceModelConnectionProbe::new();
         let response = match handle_http_in_process_request_with_console(
             &self.runtime,
             request.into_http_runtime_request(),
             HttpConsoleServices::with_ollama_transparent(&self.ollama_transparent)
                 .with_memory_event_store_paths(&self.memory_event_store_paths)
-                .with_governance_model_probe(&ReqwestGovernanceModelConnectionProbe),
+                .with_governance_model_probe(&probe),
         ) {
             Ok(response) => response,
             Err(error) if is_console => bm_http::console_error_to_http_response(error),

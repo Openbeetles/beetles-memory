@@ -933,67 +933,38 @@ impl MemoryRuntime {
     }
 
     pub fn project(&self, request: MemoryProjectionRequest) -> Result<MemoryProjectionOutput> {
-        self.project_with_subject_soul_selector(request, None)
+        self.project_with_options(request, crate::MemoryProjectionOptions::default())
     }
 
-    /// Projects visual tool availability for the exact registered host device
-    /// executing this turn. Other devices remain present in the subject's
-    /// awareness but are not callable through this host without a separate
-    /// cross-device authorization path.
-    pub fn project_for_perception_host(
+    /// Projects governed memory with composable optional inputs: registered perception host,
+    /// exact Subject Soul selector (`None` selects Current only for a Current temporal operation;
+    /// historical requests without an exact Soul selector omit Soul material fail closed),
+    /// and read-only caller-supplied external RAG snippets.
+    pub fn project_with_options(
         &self,
         request: MemoryProjectionRequest,
-        host: &crate::PerceptionHostHandle,
+        options: crate::MemoryProjectionOptions<'_>,
     ) -> Result<MemoryProjectionOutput> {
-        self.project_with_perception_host_context(request, None, Some(host))
+        self.project_with_perception_host_and_brief(
+            request,
+            options.subject_soul_selector,
+            options.perception_host,
+            None,
+            options.external_grounded_snippets,
+        )
     }
 
-    /// Projects with an optional exact Subject Soul generation/revision root.
-    /// `None` selects Current only for a Current temporal operation; historical
-    /// requests without an exact Soul selector omit Soul material fail closed.
-    pub fn project_with_subject_soul_selector(
+    pub fn project_safe_with_options(
         &self,
         request: MemoryProjectionRequest,
-        subject_soul_selector: Option<SubjectSoulReadSelectorV1>,
-    ) -> Result<MemoryProjectionOutput> {
-        self.project_with_perception_host_context(request, subject_soul_selector, None)
-    }
-
-    /// Projects governed memory plus caller-supplied read-only external RAG snippets.
-    pub fn project_with_external_snippets(
-        &self,
-        request: MemoryProjectionRequest,
-        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
-    ) -> Result<MemoryProjectionOutput> {
-        self.project_with_perception_host_and_brief(request, None, None, None, snippets)
-    }
-
-    pub fn project_safe_with_external_snippets(
-        &self,
-        request: MemoryProjectionRequest,
-        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+        options: crate::MemoryProjectionOptions<'_>,
     ) -> Result<MemoryProjectionReport> {
-        self.project_with_external_snippets(request, snippets)
+        self.project_with_options(request, options)
             .map(|output| output.into_parts().1)
     }
 }
 
 impl MemoryRuntime {
-    pub(super) fn project_with_perception_host_context(
-        &self,
-        request: MemoryProjectionRequest,
-        subject_soul_selector: Option<SubjectSoulReadSelectorV1>,
-        perception_host: Option<&crate::PerceptionHostHandle>,
-    ) -> Result<MemoryProjectionOutput> {
-        self.project_with_perception_host_and_brief(
-            request,
-            subject_soul_selector,
-            perception_host,
-            None,
-            &[],
-        )
-    }
-
     pub(super) fn project_with_perception_host_and_brief(
         &self,
         request: MemoryProjectionRequest,
@@ -1837,7 +1808,7 @@ impl MemoryRuntime {
     }
 
     pub fn project_safe(&self, request: MemoryProjectionRequest) -> Result<MemoryProjectionReport> {
-        self.project(request).map(|output| output.into_parts().1)
+        self.project_safe_with_options(request, crate::MemoryProjectionOptions::default())
     }
 }
 

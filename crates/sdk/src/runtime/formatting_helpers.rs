@@ -9,10 +9,20 @@ impl MemoryRuntime {
         llm: Option<&(dyn CoreLlmClient + Send + Sync + '_)>,
         request: MemoryGovernanceJobRunRequest,
     ) -> Result<MemoryGovernanceJobRunReport> {
+        self.run_claimed_governance_with_authority(http, llm, request, None)
+    }
+
+    pub(crate) fn run_claimed_governance_with_authority(
+        &self,
+        http: &mut (dyn LlmHttpClient + '_),
+        llm: Option<&(dyn CoreLlmClient + Send + Sync + '_)>,
+        request: MemoryGovernanceJobRunRequest,
+        authority: Option<&dyn crate::GovernanceCommitAuthority>,
+    ) -> Result<MemoryGovernanceJobRunReport> {
         if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
             let lease = self.acquire_runtime_budget_lease()?;
             return self.execute_with_runtime_budget_lease(&lease, || {
-                self.run_claimed_governance(http, llm, request)
+                self.run_claimed_governance_with_authority(http, llm, request, authority)
             });
         }
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
@@ -174,37 +184,39 @@ impl MemoryRuntime {
             } else {
                 None
             };
-            let job = if let Some(soul_plan) = soul_plan {
-                complete_governance_job_with_subject_soul_plan(
-                    store_platform,
-                    completion_scope,
-                    &self.runtime_budget(),
-                    &leased.job_id,
-                    &request.lease_owner,
-                    request.lease_epoch,
-                    decision_summary,
-                    soul_plan,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    planned_at,
-                )?
-                .job
-            } else {
-                complete_governance_job_with_memory_plan(
-                    store_platform,
-                    completion_scope,
-                    &self.runtime_budget(),
-                    &leased.job_id,
-                    &request.lease_owner,
-                    request.lease_epoch,
-                    decision_summary,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    planned_at,
-                )?
-            };
+            let job = crate::learning::commit_under_governance_authority(authority, || {
+                if let Some(soul_plan) = soul_plan {
+                    Ok(complete_governance_job_with_subject_soul_plan(
+                        store_platform,
+                        completion_scope,
+                        &self.runtime_budget(),
+                        &leased.job_id,
+                        &request.lease_owner,
+                        request.lease_epoch,
+                        decision_summary,
+                        soul_plan,
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        planned_at,
+                    )?
+                    .job)
+                } else {
+                    complete_governance_job_with_memory_plan(
+                        store_platform,
+                        completion_scope,
+                        &self.runtime_budget(),
+                        &leased.job_id,
+                        &request.lease_owner,
+                        request.lease_epoch,
+                        decision_summary,
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        planned_at,
+                    )
+                }
+            })?;
             return Ok(MemoryGovernanceJobRunReport {
                 job,
                 private_garden_self_work: PostTurnPrivateGardenReport::skipped(
@@ -343,38 +355,40 @@ impl MemoryRuntime {
         let semantic_governance = semantic_report_from_atomic_refresh(long_term_refresh.as_ref());
         let decision_summary =
             PostTurnGovernanceDecisionSummaryV1::from_semantic_report(&semantic_governance)?;
-        let completed = if let Some(soul_plan) = soul_plan {
-            let completed = complete_governance_job_with_subject_soul_plan(
-                store_platform,
-                completion_scope,
-                &self.runtime_budget(),
-                &leased.job_id,
-                &request.lease_owner,
-                request.lease_epoch,
-                decision_summary.clone(),
-                soul_plan,
-                mutation_plan.mutations,
-                mutation_plan.preconditions,
-                mutation_plan.blob_preconditions,
-                planned_at,
-            )?;
-            let _durable_soul_result = completed.soul;
-            completed.job
-        } else {
-            complete_governance_job_with_memory_plan(
-                store_platform,
-                completion_scope,
-                &self.runtime_budget(),
-                &leased.job_id,
-                &request.lease_owner,
-                request.lease_epoch,
-                decision_summary,
-                mutation_plan.mutations,
-                mutation_plan.preconditions,
-                mutation_plan.blob_preconditions,
-                planned_at,
-            )?
-        };
+        let completed = crate::learning::commit_under_governance_authority(authority, || {
+            if let Some(soul_plan) = soul_plan {
+                let completed = complete_governance_job_with_subject_soul_plan(
+                    store_platform,
+                    completion_scope,
+                    &self.runtime_budget(),
+                    &leased.job_id,
+                    &request.lease_owner,
+                    request.lease_epoch,
+                    decision_summary.clone(),
+                    soul_plan,
+                    mutation_plan.mutations,
+                    mutation_plan.preconditions,
+                    mutation_plan.blob_preconditions,
+                    planned_at,
+                )?;
+                let _durable_soul_result = completed.soul;
+                Ok(completed.job)
+            } else {
+                complete_governance_job_with_memory_plan(
+                    store_platform,
+                    completion_scope,
+                    &self.runtime_budget(),
+                    &leased.job_id,
+                    &request.lease_owner,
+                    request.lease_epoch,
+                    decision_summary,
+                    mutation_plan.mutations,
+                    mutation_plan.preconditions,
+                    mutation_plan.blob_preconditions,
+                    planned_at,
+                )
+            }
+        })?;
         Ok(MemoryGovernanceJobRunReport {
             job: completed,
             private_garden_self_work,
@@ -619,33 +633,15 @@ impl MemoryRuntime {
             ));
         }
         self.ensure_governance_transcript_claimable(store_platform, &current)
+            .map(drop)
     }
 
     pub(super) fn ensure_governance_transcript_claimable(
         &self,
         store_platform: &StorePlatform,
         job: &PostTurnGovernanceJob,
-    ) -> Result<()> {
-        let key = ConversationKey::new(
-            &job.identity.memory_space_id,
-            &job.identity.channel_id,
-            &job.identity.conversation_id,
-        )?;
-        let record = self
-            .config
-            .platform
-            .conversation_transcript_store()
-            .get_turn(
-                &key,
-                &job.identity.mounted_subject_id,
-                &job.identity.turn_id,
-            )?
-            .ok_or_else(|| {
-                Error::config(
-                    "post_turn_governance_claim",
-                    "canonical transcript authority is missing",
-                )
-            })?;
+    ) -> Result<TranscriptTurnRecord> {
+        let record = self.load_governance_transcript(job)?;
         if matches!(
             record.lifecycle_state,
             TranscriptLifecycleState::Masked | TranscriptLifecycleState::RawDeleted
@@ -674,8 +670,17 @@ impl MemoryRuntime {
                 "canonical transcript no longer permits governance",
             ));
         }
-        if record.sequence != job.transcript_sequence
-            || post_turn_governance_transcript_digest(&record)? != job.transcript_digest
+        Self::verify_governance_transcript_commitment(job, &record)?;
+        Ok(record)
+    }
+
+    pub(super) fn verify_governance_transcript_commitment(
+        job: &PostTurnGovernanceJob,
+        record: &TranscriptTurnRecord,
+    ) -> Result<()> {
+        if record.session_chat_id != job.identity.chat_id
+            || record.sequence != job.transcript_sequence
+            || post_turn_governance_transcript_digest(record)? != job.transcript_digest
         {
             return Err(Error::conflict(
                 "post_turn_governance_claim",

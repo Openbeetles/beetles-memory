@@ -104,8 +104,11 @@ fn external_snippets_render_in_prompt_sanitize_private_markers_and_strip_non_pro
         tool_registry_refs: Vec::new(),
     };
     let output = runtime
-        .project_with_external_snippets(request, &[dirty.clone()])
-        .expect("project_with_external_snippets succeeds");
+        .project_with_options(
+            request,
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&[dirty.clone()]),
+        )
+        .expect("project_with_options succeeds");
     let prompt = output.provider_payload().system_memory_block();
     assert!(prompt.contains("外部退货手册条款ext_alpha_clause"));
     assert!(prompt.contains("[redacted-external-marker]"));
@@ -134,7 +137,7 @@ fn external_snippets_render_in_prompt_sanitize_private_markers_and_strip_non_pro
     }
 
     let brief_out = runtime
-        .project_brief_with_external_snippets(
+        .project_brief_with_options(
             MemoryBriefProjectionRequest {
                 binding: ProceduralProjectionBindingV1::Preview,
                 temporal_operation: MemoryRecallTemporalOperation::Current,
@@ -148,9 +151,9 @@ fn external_snippets_render_in_prompt_sanitize_private_markers_and_strip_non_pro
                 max_factual_items: 4,
                 include_procedural_hints: false,
             },
-            &[dirty],
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&[dirty]),
         )
-        .expect("project_brief_with_external_snippets succeeds");
+        .expect("project_brief_with_options succeeds");
     assert!(brief_out
         .provider_payload()
         .system_memory_block()
@@ -271,7 +274,10 @@ fn external_snippets_have_lowest_budget_priority_below_governed_customer_memory(
         tool_registry_refs: Vec::new(),
     };
     let governed_only = cs
-        .project_with_external_snippets(base_req.clone(), &[])
+        .project_with_options(
+            base_req.clone(),
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&[]),
+        )
         .expect("governed-only projection");
     let governed_block = governed_only.provider_payload().system_memory_block();
     assert!(governed_block.contains("vip_promised_90d_exception"));
@@ -300,7 +306,10 @@ fn external_snippets_have_lowest_budget_priority_below_governed_customer_memory(
         ..base_req
     };
     let tight_out = cs
-        .project_with_external_snippets(tight_req, &[low_ext, high_ext])
+        .project_with_options(
+            tight_req,
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&[low_ext, high_ext]),
+        )
         .expect("tight budget projection keeps higher-priority memory");
     let tight_block = tight_out.provider_payload().system_memory_block();
     assert!(tight_block.chars().count() <= tight_budget);
@@ -338,7 +347,10 @@ fn external_snippets_reject_invalid_counts_duplicates_and_oversized_payloads() {
     };
 
     let empty_res = runtime
-        .project_with_external_snippets(req.clone(), &[])
+        .project_with_options(
+            req.clone(),
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&[]),
+        )
         .expect("empty snippets pass");
     assert!(!empty_res
         .provider_payload()
@@ -349,7 +361,10 @@ fn external_snippets_reject_invalid_counts_duplicates_and_oversized_payloads() {
         .map(|idx| snippet(&format!("s-{idx}"), "rag", "valid body", None))
         .collect();
     assert!(runtime
-        .project_with_external_snippets(req.clone(), &too_many)
+        .project_with_options(
+            req.clone(),
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&too_many),
+        )
         .is_err());
 
     let dup = vec![
@@ -357,29 +372,44 @@ fn external_snippets_reject_invalid_counts_duplicates_and_oversized_payloads() {
         snippet("dup-id", "rag", "body two", None),
     ];
     assert!(runtime
-        .project_with_external_snippets(req.clone(), &dup)
+        .project_with_options(
+            req.clone(),
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&dup),
+        )
         .is_err());
 
     let empty_content = vec![snippet("s-empty", "rag", "   ", None)];
     assert!(runtime
-        .project_with_external_snippets(req.clone(), &empty_content)
+        .project_with_options(
+            req.clone(),
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&empty_content),
+        )
         .is_err());
 
     let bad_score = vec![snippet("s-score", "rag", "body", Some(10_001))];
     assert!(runtime
-        .project_with_external_snippets(req.clone(), &bad_score)
+        .project_with_options(
+            req.clone(),
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&bad_score),
+        )
         .is_err());
 
     let huge_single = vec![snippet("s-huge", "rag", &"a".repeat(4097), None)];
     assert!(runtime
-        .project_with_external_snippets(req.clone(), &huge_single)
+        .project_with_options(
+            req.clone(),
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&huge_single),
+        )
         .is_err());
 
     let huge_total: Vec<_> = (0..5)
         .map(|idx| snippet(&format!("t-{idx}"), "rag", &"b".repeat(3500), None))
         .collect();
     assert!(runtime
-        .project_with_external_snippets(req.clone(), &huge_total)
+        .project_with_options(
+            req.clone(),
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&huge_total),
+        )
         .is_err());
 
     // 1. HistoricalAsOf rejects non-empty external_snippets.
@@ -387,9 +417,10 @@ fn external_snippets_reject_invalid_counts_duplicates_and_oversized_payloads() {
     historical_req.temporal_operation = MemoryRecallTemporalOperation::HistoricalAsOf {
         as_of_time: 1_799_999_000,
     };
-    let hist_err = match runtime.project_with_external_snippets(
+    let hist_snippets = [snippet("s-hist", "rag", "historical conflict body", None)];
+    let hist_err = match runtime.project_with_options(
         historical_req,
-        &[snippet("s-hist", "rag", "historical conflict body", None)],
+        bm_sdk::MemoryProjectionOptions::new().external_snippets(&hist_snippets),
     ) {
         Ok(_) => panic!("HistoricalAsOf must reject live external RAG snippets"),
         Err(err) => err,
@@ -408,8 +439,12 @@ fn external_snippets_reject_invalid_counts_duplicates_and_oversized_payloads() {
     cross_field.title = Some("private_raw".to_string());
     cross_field.locator = None;
 
+    let cross_snippets = [cross_field];
     let out = runtime
-        .project_with_external_snippets(req, &[cross_field])
+        .project_with_options(
+            req,
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&cross_snippets),
+        )
         .expect("cross-field and markdown external snippet projection");
     assert!(out.report().audit().disclosure_integrity_passed);
     assert_eq!(out.report().audit().raw_private_violation_count, 0);

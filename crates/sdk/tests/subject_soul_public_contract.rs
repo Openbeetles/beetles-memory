@@ -783,11 +783,11 @@ fn destructive_reseed_and_delete_purge_raw_generations_and_leave_safe_terminated
         SubjectSoulReadOutcomeV1::TerminatedGeneration { .. }
     ));
     let terminated_projection = runtime
-        .project_with_subject_soul_selector(
+        .project_with_options(
             projection_request(MemoryRecallTemporalOperation::HistoricalAsOf {
                 as_of_time: 1_700_000_200,
             }),
-            Some(founding_selector),
+            bm_sdk::MemoryProjectionOptions::new().subject_soul_selector(Some(founding_selector)),
         )
         .expect("terminated exact projection is safe no-material")
         .provider_payload()
@@ -899,15 +899,17 @@ fn runtime_project_consumes_verified_current_soul_and_never_applies_it_to_histor
         panic!("founding Soul must be verified")
     };
     let exact = runtime
-        .project_with_subject_soul_selector(
+        .project_with_options(
             projection_request(MemoryRecallTemporalOperation::HistoricalAsOf {
                 as_of_time: 1_700_000_100,
             }),
-            Some(SubjectSoulReadSelectorV1::Exact {
-                generation: view.generation,
-                revision: view.revision.expect("founding revision"),
-                material_digest: view.material_digest.expect("founding digest"),
-            }),
+            bm_sdk::MemoryProjectionOptions::new().subject_soul_selector(Some(
+                SubjectSoulReadSelectorV1::Exact {
+                    generation: view.generation,
+                    revision: view.revision.expect("founding revision"),
+                    material_digest: view.material_digest.expect("founding digest"),
+                },
+            )),
         )
         .expect("exact historical Soul projection")
         .provider_payload()
@@ -1001,11 +1003,11 @@ fn active_soul_relationship_source_commits_and_projects_through_one_verified_dou
         "archived Soul must project neither relationship source, Soul body, nor evidence: {archived_projection}"
     );
     let archived_exact_projection = runtime
-        .project_with_subject_soul_selector(
+        .project_with_options(
             projection_request(MemoryRecallTemporalOperation::HistoricalAsOf {
                 as_of_time: 1_700_000_200,
             }),
-            Some(founding_selector),
+            bm_sdk::MemoryProjectionOptions::new().subject_soul_selector(Some(founding_selector)),
         )
         .expect("archived current root safely suppresses exact historical runtime projection")
         .provider_payload()

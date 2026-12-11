@@ -124,6 +124,7 @@ mod http_client_tests {
             ResolvedGovernanceCredential::secret("ref-anthropic", 3, "sk-ant-synthetic")
                 .expect("credential");
         let mut client = CredentialInjectingHttpClient {
+            provider_authority: None,
             inner: &mut inner,
             expected_origin: origin("https://api.anthropic.com/v1"),
             protocol: PostTurnGovernanceProviderProtocolV1::AnthropicMessages,
@@ -208,6 +209,7 @@ mod http_client_tests {
             let credential =
                 ResolvedGovernanceCredential::secret("ref-bearer", 2, secret).expect("credential");
             let mut client = CredentialInjectingHttpClient {
+                provider_authority: None,
                 inner: &mut inner,
                 expected_origin: origin("https://example.com/v1"),
                 protocol,
@@ -258,6 +260,7 @@ mod http_client_tests {
         };
         let (stop, attachment_active) = active_flags();
         let mut client = CredentialInjectingHttpClient {
+            provider_authority: None,
             inner: &mut inner,
             expected_origin: origin("http://127.0.0.1:8080/v1"),
             protocol: PostTurnGovernanceProviderProtocolV1::AnthropicMessages,
@@ -283,6 +286,8 @@ mod http_client_tests {
     #[test]
     fn configured_governance_llm_client_with_injected_credential_emits_exact_protocol_headers() {
         let anthropic_binding = ImmutableGovernanceExecutionBinding {
+            source_owner_id: "fixture-owner".into(),
+            source_config_id: "fixture-config".into(),
             binding_id: "binding-anthropic".to_string(),
             binding_revision: 1,
             protocol: PostTurnGovernanceProviderProtocolV1::AnthropicMessages,
@@ -306,6 +311,7 @@ mod http_client_tests {
         };
         let (stop, attachment_active) = active_flags();
         let mut authorized_http = CredentialInjectingHttpClient {
+            provider_authority: None,
             inner: &mut inner,
             expected_origin: origin(&anthropic_binding.endpoint),
             protocol: anthropic_binding.protocol,
@@ -347,6 +353,8 @@ mod http_client_tests {
         assert!(header_values(&inner.calls[0].1, "authorization").is_empty());
 
         let openai_binding = ImmutableGovernanceExecutionBinding {
+            source_owner_id: "fixture-owner".into(),
+            source_config_id: "fixture-config".into(),
             binding_id: "binding-openai".to_string(),
             binding_revision: 1,
             protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
@@ -370,6 +378,7 @@ mod http_client_tests {
         };
         let (stop, attachment_active) = active_flags();
         let mut authorized_http = CredentialInjectingHttpClient {
+            provider_authority: None,
             inner: &mut inner,
             expected_origin: origin(&openai_binding.endpoint),
             protocol: openai_binding.protocol,
@@ -448,6 +457,7 @@ mod http_client_tests {
         };
         let (stop, attachment_active) = active_flags();
         let mut pinned = CredentialInjectingHttpClient {
+            provider_authority: None,
             inner: &mut inner,
             expected_origin: origin("https://api.example.com/v1"),
             protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
@@ -474,7 +484,25 @@ mod http_client_tests {
                 br#"{"choices":[{"message":{"content":"probe-ok"},"finish_reason":"stop"}]}"#
                     .to_vec(),
         });
+        struct NoBindingSource;
+        impl super::super::GovernanceBindingSource for NoBindingSource {
+            fn current_binding(
+                &self,
+            ) -> bm_sdk::Result<Option<super::super::GovernanceProviderBinding>> {
+                Ok(None)
+            }
+
+            fn with_current_binding(
+                &self,
+                operation: &mut dyn FnMut(
+                    Option<super::super::GovernanceProviderBinding>,
+                ) -> bm_sdk::Result<()>,
+            ) -> bm_sdk::Result<()> {
+                operation(None)
+            }
+        }
         let port = OfficialLearningExecutionPort {
+            binding_source: Arc::new(NoBindingSource),
             credential_resolver: Arc::new(UnusedCredentialResolver),
             http_client_factory: Some(factory.clone()),
             stop,
@@ -552,6 +580,7 @@ mod http_client_tests {
         };
         let (stop, attachment_active) = active_flags();
         let mut bounded = CredentialInjectingHttpClient {
+            provider_authority: None,
             inner: &mut inner,
             expected_origin: origin("https://api.example.com/v1"),
             protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
@@ -651,6 +680,8 @@ mod http_client_tests {
     fn openai_responses_protocol_builds_responses_payload_and_parses_native_or_incomplete_replies()
     {
         let binding = ImmutableGovernanceExecutionBinding {
+            source_owner_id: "fixture-owner".into(),
+            source_config_id: "fixture-config".into(),
             binding_id: "binding-responses".to_string(),
             binding_revision: 1,
             protocol: PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
@@ -688,6 +719,7 @@ mod http_client_tests {
         };
         let (stop, attachment_active) = active_flags();
         let mut authorized_http = CredentialInjectingHttpClient {
+            provider_authority: None,
             inner: &mut inner,
             expected_origin: origin(&binding.endpoint),
             protocol: binding.protocol,
@@ -741,6 +773,7 @@ mod http_client_tests {
         };
         let (stop, attachment_active) = active_flags();
         let mut incomplete_http = CredentialInjectingHttpClient {
+            provider_authority: None,
             inner: &mut incomplete_inner,
             expected_origin: origin(&binding.endpoint),
             protocol: binding.protocol,
@@ -771,6 +804,7 @@ mod http_client_tests {
         };
         let (stop, attachment_active) = active_flags();
         let mut malformed_http = CredentialInjectingHttpClient {
+            provider_authority: None,
             inner: &mut reasoning_only,
             expected_origin: origin(&binding.endpoint),
             protocol: binding.protocol,
@@ -849,6 +883,8 @@ mod http_client_tests {
         );
 
         let binding = ImmutableGovernanceExecutionBinding {
+            source_owner_id: "fixture-owner".into(),
+            source_config_id: "fixture-config".into(),
             binding_id: "binding-responses-dedup".to_string(),
             binding_revision: 1,
             protocol: PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
@@ -875,6 +911,7 @@ mod http_client_tests {
         };
         let (stop, attachment_active) = active_flags();
         let mut failed_http = CredentialInjectingHttpClient {
+            provider_authority: None,
             inner: &mut failed_inner,
             expected_origin: origin(&binding.endpoint),
             protocol: binding.protocol,
@@ -953,36 +990,851 @@ mod http_client_tests {
 
     #[cfg(feature = "nonproduction-replay-harness")]
     #[test]
-    fn entry_runtime_open_with_governance_http_client_factory_wires_factory() {
-        use bm_sdk::{MemoryCapabilityPolicy, MemoryPrivacyPolicy, ProfileId, StoreBackendConfig};
+    fn entry_runtime_builder_composes_http_factory_and_host_environment_provider() {
+        use bm_sdk::{
+            HostEnvironmentProvider, HostEnvironmentSnapshot, MemoryCapabilityPolicy,
+            MemoryPrivacyPolicy, ProfileId, StoreBackendConfig,
+        };
+        struct DummyEnv;
+        impl HostEnvironmentProvider for DummyEnv {
+            fn current_environment(
+                &self,
+                _unix_secs: u64,
+            ) -> bm_sdk::Result<Option<HostEnvironmentSnapshot>> {
+                Ok(Some(HostEnvironmentSnapshot {
+                    network_online: Some(true),
+                    ..Default::default()
+                }))
+            }
+        }
         let mut capability = MemoryCapabilityPolicy::strict_profile();
         capability.maintenance_enabled = true;
-        let entry = crate::EntryRuntime::open_with_governance_http_client_factory(
-            crate::EntryRuntimeConfig {
-                identity: crate::EntryIdentity {
-                    agent_id: "entry-proxy-test".to_string(),
-                    owner_id: "owner-default".to_string(),
-                },
-                scope: crate::EntryScope {
-                    conversation_id: None,
-                    channel: "local".to_string(),
-                    chat_id: "chat-1".to_string(),
-                },
-                store: StoreBackendConfig::in_memory(
-                    ProfileId::native_dev_full().expect("profile"),
-                )
-                .expect("store config"),
-                transports: crate::EntryTransportConfig::all_disabled(),
-                auth: crate::EntryAuthConfig::disabled_for_local(),
-                idempotency: crate::EntryIdempotencyConfig { max_keys: 16 },
-                privacy: MemoryPrivacyPolicy::standard_private_boundary(),
-                capability,
+        let env_provider: Arc<dyn HostEnvironmentProvider> = Arc::new(DummyEnv);
+        let entry = crate::EntryRuntime::builder(crate::EntryRuntimeConfig {
+            identity: crate::EntryIdentity {
+                agent_id: "entry-proxy-test".to_string(),
+                owner_id: "owner-default".to_string(),
             },
-            Arc::new(FixedHttpClientFactory {
-                response_body: b"{}".to_vec(),
-            }),
+            scope: crate::EntryScope {
+                conversation_id: None,
+                channel: "local".to_string(),
+                chat_id: "chat-1".to_string(),
+            },
+            store: StoreBackendConfig::in_memory(ProfileId::native_dev_full().expect("profile"))
+                .expect("store config"),
+            transports: crate::EntryTransportConfig::all_disabled(),
+            auth: crate::EntryAuthConfig::disabled_for_local(),
+            idempotency: crate::EntryIdempotencyConfig { max_keys: 16 },
+            privacy: MemoryPrivacyPolicy::standard_private_boundary(),
+            capability,
+        })
+        .space_knowledge_write_allowed(true)
+        .host_environment_provider(Arc::clone(&env_provider))
+        .governance_http_client_factory(Arc::new(FixedHttpClientFactory {
+            response_body: b"{}".to_vec(),
+        }))
+        .open()
+        .expect("entry runtime builder composes options");
+        assert!(Arc::ptr_eq(
+            &entry.runtime().config().host_environment_provider,
+            &env_provider
+        ));
+    }
+}
+
+mod service_options_tests {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use bm_sdk::{
+        default_agent_subject_id, primary_human_subject_id, system_governor_subject_id,
+        AutonomyCadenceAvailability, CanonicalTurnDelta, ConversationScope, IngressKind,
+        LlmHttpClient, MemoryCapabilityPolicy, MemoryClock, MemoryIdentity,
+        MemoryLearningCycleRequest, MemoryLearningEngine, MemoryPrivacyPolicy,
+        MemoryProjectionRequest, MemoryRecallTemporalOperation, MemoryRuntime, MemoryScope,
+        MemoryStoreHandle, MemoryTurnDeliveryStatus, MemoryTurnFinalizeRequest, MemoryTurnProtocol,
+        MemoryTurnSource, NoopMemoryAuditSink, PostTurnLearningInputV3, PressureLevel,
+        ProceduralProjectionBindingV1, ProfileId, ResponseBody, RuntimeLifecycleModeInput,
+        StoreBackendConfig, SubjectDescriptor, SubjectRegistry, SubjectRelationshipGraph,
+        SubjectScopedRuntime, SubjectSoulFoundingCharterSeedV1, SubjectSoulProvisionIntentV1,
+        TranscriptAssistantMessage, TranscriptInputMessage,
+    };
+
+    use super::super::{
+        EnvironmentGovernanceCredentialResolver, GovernanceBindingSource,
+        GovernanceProviderBinding, MemoryLearningService, MemoryLearningServiceBuilder,
+        MemoryLearningServiceStatusRequest,
+    };
+    use crate::{EntryGovernanceModelProtocol, GovernanceLlmHttpClientFactory};
+
+    struct TestClock(Arc<AtomicU64>);
+
+    impl MemoryClock for TestClock {
+        fn now_secs(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    struct FixedBindingSource;
+
+    impl GovernanceBindingSource for FixedBindingSource {
+        fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
+            Ok(Some(GovernanceProviderBinding {
+                source_owner_id: "test-host".to_string(),
+                source_config_id: "scripted-ollama".to_string(),
+                source_revision: 1,
+                protocol: EntryGovernanceModelProtocol::OllamaNative,
+                endpoint: "http://127.0.0.1:11434/api".to_string(),
+                model_id: "synthetic".to_string(),
+                credential_reference: None,
+                request_timeout_ms: 10_000,
+                max_input_tokens: 8_192,
+                max_output_tokens: 2_048,
+                provider_permission_generation: 1,
+            }))
+        }
+
+        fn with_current_binding(
+            &self,
+            operation: &mut dyn FnMut(Option<GovernanceProviderBinding>) -> bm_sdk::Result<()>,
+        ) -> bm_sdk::Result<()> {
+            operation(self.current_binding()?)
+        }
+    }
+
+    struct ScriptedOllamaHttp {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl LlmHttpClient for ScriptedOllamaHttp {
+        fn do_post(
+            &mut self,
+            _url: &str,
+            _headers: &[(&str, &str)],
+            body: &[u8],
+        ) -> bm_sdk::Result<(u16, ResponseBody)> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let request = std::str::from_utf8(body).unwrap_or_default();
+            let content = if request.contains("persona interpretation") {
+                r#"{"decision":"no_change"}"#
+            } else if request.contains("private garden") {
+                "null"
+            } else if request.contains("private autonomy strategy") {
+                r#"{"current_mode":"steady","active_priorities":"watch host","write_policy":"compact","next_focus":"environment","cadence_reason":"hourly check","self_model_tendency":"retain","private_docs_tendency":"retain","private_garden_tendency":"retain","idle_enabled":true,"idle_interval_secs":900}"#
+            } else if request.contains("private world-sense") {
+                r#"{"current_scene":"quiet host","body_state":"nominal","social_field":"owner idle","world_changes":"none","external_focus":"none"}"#
+            } else if request.contains("inward autonomy runtime") {
+                "{}"
+            } else {
+                "[]"
+            };
+            let payload = serde_json::json!({
+                "message": { "role": "assistant", "content": content },
+                "done_reason": "stop"
+            });
+            Ok((
+                200,
+                ResponseBody::Heap(serde_json::to_vec(&payload).expect("serialize response")),
+            ))
+        }
+
+        fn do_post_streaming(
+            &mut self,
+            _url: &str,
+            _headers: &[(&str, &str)],
+            _body: &[u8],
+            _max_response_bytes: Option<usize>,
+            _on_chunk: &mut dyn FnMut(&[u8]) -> bm_sdk::Result<()>,
+        ) -> bm_sdk::Result<u16> {
+            unreachable!("streaming should not run in scripted unit test")
+        }
+    }
+
+    struct ScriptedOllamaFactory {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl ScriptedOllamaFactory {
+        fn new() -> Self {
+            Self {
+                calls: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+    }
+
+    impl GovernanceLlmHttpClientFactory for ScriptedOllamaFactory {
+        fn build_for_endpoint(
+            &self,
+            _endpoint: &str,
+            _request_timeout_ms: u64,
+            _response_max_bytes: usize,
+        ) -> bm_sdk::Result<Box<dyn LlmHttpClient>> {
+            Ok(Box::new(ScriptedOllamaHttp {
+                calls: Arc::clone(&self.calls),
+            }))
+        }
+    }
+
+    fn test_profile() -> ProfileId {
+        #[cfg(target_os = "macos")]
+        {
+            ProfileId::DesktopMacosStandaloneMemory
+        }
+        #[cfg(target_os = "linux")]
+        {
+            ProfileId::LinuxDeviceStandaloneMemory
+        }
+        #[cfg(target_os = "windows")]
+        {
+            ProfileId::DesktopWindowsEmbeddedSdk
+        }
+    }
+
+    fn build_runtime_pair(
+        store: MemoryStoreHandle,
+        registry: SubjectRegistry,
+        clock: Arc<AtomicU64>,
+        agent_id: &str,
+        owner_id: &str,
+        channel: &str,
+        chat_id: &str,
+    ) -> (Arc<MemoryRuntime>, Arc<MemoryRuntime>) {
+        let mounted_subject_id = default_agent_subject_id(agent_id);
+        let graph = SubjectRelationshipGraph::single_agent_default_for_subject(
+            &registry,
+            &mounted_subject_id,
         )
-        .expect("entry runtime with explicit http factory");
-        let _ = entry.runtime();
+        .expect("relationship graph");
+        let mut cap = MemoryCapabilityPolicy::strict_profile();
+        cap.maintenance_enabled = true;
+        let build = |actor: String| {
+            Arc::new(
+                MemoryRuntime::builder()
+                    .identity(MemoryIdentity::new(agent_id, owner_id).expect("identity"))
+                    .scope(MemoryScope::new(channel, chat_id).expect("scope"))
+                    .store(store.clone())
+                    .subject_registry(registry.clone())
+                    .subject_relationship_graph(graph.clone())
+                    .subject_id(mounted_subject_id.clone())
+                    .scoped_runtime(SubjectScopedRuntime {
+                        memory_space_id: registry.memory_space_id.clone(),
+                        mounted_subject_id: mounted_subject_id.clone(),
+                        actor_subject_id: actor,
+                        agent_id: agent_id.to_string(),
+                        relationship_scope: None,
+                        projection_policy: "subject_aware_default".to_string(),
+                        write_policy: "subject_candidate_then_space_governance".to_string(),
+                    })
+                    .clock(Arc::new(TestClock(Arc::clone(&clock))))
+                    .capability_policy(cap.clone())
+                    .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+                    .audit_sink(Arc::new(NoopMemoryAuditSink))
+                    .build()
+                    .expect("runtime"),
+            )
+        };
+        let runtime = build(mounted_subject_id.clone());
+        let governor = build(system_governor_subject_id(owner_id));
+        (runtime, governor)
+    }
+
+    fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if pred() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        pred()
+    }
+
+    #[test]
+    fn builder_subject_wide_rejects_overlapping_attachments_and_clears_disabled_binding() {
+        let _sig_sw: fn(MemoryLearningServiceBuilder, bool) -> MemoryLearningServiceBuilder =
+            MemoryLearningServiceBuilder::subject_wide;
+
+        struct DisabledBindingSource;
+        impl GovernanceBindingSource for DisabledBindingSource {
+            fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
+                Ok(None)
+            }
+            fn with_current_binding(
+                &self,
+                operation: &mut dyn FnMut(Option<GovernanceProviderBinding>) -> bm_sdk::Result<()>,
+            ) -> bm_sdk::Result<()> {
+                operation(None)
+            }
+        }
+
+        let store =
+            MemoryStoreHandle::open(StoreBackendConfig::in_memory(test_profile()).expect("cfg"))
+                .expect("store");
+        let clock = Arc::new(AtomicU64::new(1_800_000_000));
+        let mut registry =
+            SubjectRegistry::single_agent_default("owner-opt", "agent-a").expect("reg");
+        registry
+            .upsert_subject(SubjectDescriptor::agent_persona(
+                default_agent_subject_id("agent-b"),
+                "Agent B",
+            ))
+            .expect("agent-b");
+        let (rt_a_cli, gov_a_cli) = build_runtime_pair(
+            store.clone(),
+            registry.clone(),
+            Arc::clone(&clock),
+            "agent-a",
+            "owner-opt",
+            "cli",
+            "chat-a-cli",
+        );
+        let (rt_a_web, gov_a_web) = build_runtime_pair(
+            store.clone(),
+            registry.clone(),
+            Arc::clone(&clock),
+            "agent-a",
+            "owner-opt",
+            "web",
+            "chat-a-web",
+        );
+        let (rt_b, gov_b) = build_runtime_pair(
+            store,
+            registry,
+            clock,
+            "agent-b",
+            "owner-opt",
+            "cli",
+            "chat-b",
+        );
+
+        let preinstalled = FixedBindingSource
+            .current_binding()
+            .expect("fixed")
+            .expect("some")
+            .install_request();
+        rt_b.install_governance_binding(preinstalled)
+            .expect("preinstall stale binding");
+
+        let (service, _att_a) = MemoryLearningService::builder(Arc::clone(&rt_a_cli))
+            .control_authorities(
+                gov_a_cli
+                    .learning_service_control_authorities()
+                    .expect("auth-a"),
+            )
+            .binding_source(Arc::new(DisabledBindingSource))
+            .credential_resolver(Arc::new(EnvironmentGovernanceCredentialResolver))
+            .http_client_factory(Arc::new(ScriptedOllamaFactory::new()))
+            .subject_wide(true)
+            .start()
+            .expect("start service");
+
+        let _dup = service
+            .attach_runtime(
+                Arc::clone(&rt_a_cli),
+                gov_a_cli
+                    .learning_service_control_authorities()
+                    .expect("auth-a"),
+            )
+            .expect("exact duplicate re-attach increments handle count");
+
+        let overlap = service
+            .attach_runtime(
+                rt_a_web,
+                gov_a_web
+                    .learning_service_control_authorities()
+                    .expect("auth-a-web"),
+            )
+            .err()
+            .expect("overlapping channel on same subject must fail when subject_wide is active");
+        assert_eq!(overlap.stage(), "memory_learning_service");
+
+        let _att_b = service
+            .attach_runtime(
+                Arc::clone(&rt_b),
+                gov_b
+                    .learning_service_control_authorities()
+                    .expect("auth-b"),
+            )
+            .expect("attach distinct subject agent-b");
+        let status_auth = gov_a_cli
+            .learning_service_status_authority()
+            .expect("status auth");
+        let rep = service
+            .status(MemoryLearningServiceStatusRequest {
+                authority: status_auth,
+            })
+            .expect("status");
+        assert!(!rep.binding_ready);
+        finalize_user_turn(&rt_b, "turn-after-disabled-attach", "cli", "chat-b");
+        let job_id = bm_sdk::PostTurnGovernanceIdentityV2::new(
+            rt_b.memory_space_id(),
+            rt_b.subject_id(),
+            "cli",
+            "chat-b",
+            "chat-b",
+            "turn-after-disabled-attach",
+        )
+        .expect("job id")
+        .job_id();
+        let job = rt_b
+            .governance_job_status(bm_sdk::MemoryGovernanceJobStatusRequest { job_id })
+            .expect("job status")
+            .job;
+        assert_eq!(
+            job.execution_binding,
+            bm_sdk::PostTurnGovernanceExecutionBindingV1::Unbound,
+            "attaching to a disabled service must clear stale runtime governance bindings"
+        );
+
+        service
+            .shutdown(Instant::now() + Duration::from_secs(2))
+            .expect("shutdown");
+    }
+
+    fn finalize_user_turn(runtime: &MemoryRuntime, turn_id: &str, channel: &str, chat_id: &str) {
+        let proj = runtime
+            .project(MemoryProjectionRequest {
+                binding: ProceduralProjectionBindingV1::Turn {
+                    turn_id: turn_id.to_string(),
+                },
+                temporal_operation: MemoryRecallTemporalOperation::Current,
+                user_query: "Please remember my workspace endpoint preferences.".to_string(),
+                system_max_len: 4096,
+                recent_messages_limit: 8,
+                pressure: PressureLevel::Normal,
+                mode_input: RuntimeLifecycleModeInput::default(),
+                structured_query_facets: Vec::new(),
+                tool_registry_refs: Vec::new(),
+            })
+            .expect("project turn");
+        let mut learning = PostTurnLearningInputV3::empty();
+        learning.selection_receipt =
+            Some(proj.report().selection_receipt().expect("receipt").clone());
+        runtime
+            .finalize_turn(MemoryTurnFinalizeRequest {
+                turn: CanonicalTurnDelta {
+                    turn_id: turn_id.to_string(),
+                    conversation: ConversationScope {
+                        channel: channel.to_string(),
+                        chat_id: chat_id.to_string(),
+                        conversation_id: Some(chat_id.to_string()),
+                    },
+                    subject: runtime.subject_id().to_string(),
+                    delivery_status: MemoryTurnDeliveryStatus::Delivered,
+                    source: MemoryTurnSource {
+                        ingress: IngressKind::User,
+                        channel: channel.to_string(),
+                        provider: None,
+                        protocol: MemoryTurnProtocol::Native,
+                        endpoint: None,
+                        model_alias: None,
+                        model_resolved: None,
+                        request_id: None,
+                        client_conversation_hint: None,
+                    },
+                    actor: None,
+                    input_messages: vec![TranscriptInputMessage::user(
+                        "Please remember my workspace endpoint preferences.",
+                    )],
+                    assistant_messages: vec![TranscriptAssistantMessage::complete(
+                        TranscriptInputMessage::assistant("Noted your endpoint preferences."),
+                    )],
+                    tool_observations: Vec::new(),
+                    external_content_used: false,
+                    candidate_ids: Vec::new(),
+                },
+                learning,
+                pressure: PressureLevel::Normal,
+                mode_input: RuntimeLifecycleModeInput::default(),
+            })
+            .expect("finalize turn");
+    }
+
+    #[test]
+    fn subject_wide_discovers_and_completes_cross_channel_turns_while_default_stays_scoped() {
+        let store =
+            MemoryStoreHandle::open(StoreBackendConfig::in_memory(test_profile()).expect("cfg"))
+                .expect("store");
+        let clock = Arc::new(AtomicU64::new(1_800_000_000));
+        let mut registry =
+            SubjectRegistry::single_agent_default("owner-sw", "agent-a").expect("reg");
+        registry
+            .upsert_subject(SubjectDescriptor::agent_persona(
+                default_agent_subject_id("agent-b"),
+                "Agent B",
+            ))
+            .expect("agent-b");
+
+        let (rt_a_cli, gov_a_cli) = build_runtime_pair(
+            store.clone(),
+            registry.clone(),
+            Arc::clone(&clock),
+            "agent-a",
+            "owner-sw",
+            "cli",
+            "chat-cli",
+        );
+        let (rt_a_web, _gov_a_web) = build_runtime_pair(
+            store.clone(),
+            registry.clone(),
+            Arc::clone(&clock),
+            "agent-a",
+            "owner-sw",
+            "web",
+            "chat-web",
+        );
+        finalize_user_turn(&rt_a_web, "sw-turn-a", "web", "chat-web");
+        clock.store(1_800_000_600, Ordering::SeqCst);
+
+        // 1. Default subject_wide(false): rt_a_cli stays isolated from rt_a_web's turn.
+        let factory_off = Arc::new(ScriptedOllamaFactory::new());
+        let (svc_off, _att_off) = MemoryLearningService::builder(Arc::clone(&rt_a_cli))
+            .control_authorities(
+                gov_a_cli
+                    .learning_service_control_authorities()
+                    .expect("auth"),
+            )
+            .binding_source(Arc::new(FixedBindingSource))
+            .credential_resolver(Arc::new(EnvironmentGovernanceCredentialResolver))
+            .http_client_factory(factory_off.clone())
+            .start()
+            .expect("start scoped service");
+        let status_auth = gov_a_cli
+            .learning_service_status_authority()
+            .expect("status auth");
+        svc_off.wake();
+        assert!(wait_until(Duration::from_secs(2), || {
+            svc_off
+                .status(MemoryLearningServiceStatusRequest {
+                    authority: status_auth.clone(),
+                })
+                .expect("status")
+                .cycles
+                >= 2
+        }));
+        let rep_off = svc_off
+            .status(MemoryLearningServiceStatusRequest {
+                authority: status_auth.clone(),
+            })
+            .expect("status");
+        assert_eq!(rep_off.completed_jobs, 0);
+        assert_eq!(factory_off.calls.load(Ordering::SeqCst), 0);
+        svc_off
+            .shutdown(Instant::now() + Duration::from_secs(2))
+            .expect("shutdown off");
+
+        // 2. Builder subject_wide(true): discovers and completes rt_a_web's cross-channel turn.
+        let factory_on = Arc::new(ScriptedOllamaFactory::new());
+        let (svc_on, _att_on) = MemoryLearningService::builder(Arc::clone(&rt_a_cli))
+            .control_authorities(
+                gov_a_cli
+                    .learning_service_control_authorities()
+                    .expect("auth"),
+            )
+            .binding_source(Arc::new(FixedBindingSource))
+            .credential_resolver(Arc::new(EnvironmentGovernanceCredentialResolver))
+            .http_client_factory(factory_on.clone())
+            .subject_wide(true)
+            .start()
+            .expect("start subject_wide service");
+        svc_on.wake();
+        assert!(wait_until(Duration::from_secs(3), || {
+            svc_on
+                .status(MemoryLearningServiceStatusRequest {
+                    authority: status_auth.clone(),
+                })
+                .expect("status")
+                .completed_jobs
+                >= 1
+        }));
+        assert!(factory_on.calls.load(Ordering::SeqCst) >= 1);
+        svc_on
+            .shutdown(Instant::now() + Duration::from_secs(2))
+            .expect("shutdown on");
+
+        // 3. Shared subject_wide(true) service attaches a second subject and rejects overlapping channel mounts.
+        let (rt_b_cli, gov_b_cli) = build_runtime_pair(
+            store.clone(),
+            registry.clone(),
+            Arc::clone(&clock),
+            "agent-b",
+            "owner-sw",
+            "cli",
+            "chat-b-cli",
+        );
+        let (rt_b_web, gov_b_web) = build_runtime_pair(
+            store,
+            registry,
+            Arc::clone(&clock),
+            "agent-b",
+            "owner-sw",
+            "web",
+            "chat-b-web",
+        );
+        clock.store(1_800_001_200, Ordering::SeqCst);
+
+        let factory_b = Arc::new(ScriptedOllamaFactory::new());
+        let (svc_b, _att_a_b) = MemoryLearningService::builder(rt_a_cli)
+            .control_authorities(
+                gov_a_cli
+                    .learning_service_control_authorities()
+                    .expect("auth"),
+            )
+            .binding_source(Arc::new(FixedBindingSource))
+            .credential_resolver(Arc::new(EnvironmentGovernanceCredentialResolver))
+            .http_client_factory(factory_b.clone())
+            .worker_limits(super::super::MemoryLearningWorkerLimits {
+                reconciliation_interval_ms: 60_000,
+                ..Default::default()
+            })
+            .subject_wide(true)
+            .start()
+            .expect("start subject_wide service");
+        let attachment_status = rt_b_cli.learning_attachment_status_authority().unwrap();
+        let att_b = svc_b
+            .attach_runtime(
+                rt_b_cli,
+                gov_b_cli
+                    .learning_service_control_authorities()
+                    .expect("auth-b"),
+            )
+            .expect("attach agent-b");
+        assert!(wait_until(Duration::from_secs(2), || {
+            att_b
+                .status(super::super::MemoryLearningAttachmentStatusRequest {
+                    authority: attachment_status.clone(),
+                })
+                .is_ok_and(|status| status.reason == "no_due_learning_job")
+        }));
+        let overlapping = svc_b.attach_runtime(
+            Arc::clone(&rt_b_web),
+            gov_b_web.learning_service_control_authorities().unwrap(),
+        );
+        assert!(matches!(overlapping, Err(error) if error.stage() == "memory_learning_service"));
+        finalize_user_turn(&rt_b_web, "sw-turn-b", "web", "chat-b-web");
+        assert!(wait_until(Duration::from_secs(3), || {
+            svc_b
+                .status(MemoryLearningServiceStatusRequest {
+                    authority: status_auth.clone(),
+                })
+                .expect("status")
+                .completed_jobs
+                >= 1
+        }));
+        assert!(factory_b.calls.load(Ordering::SeqCst) >= 1);
+        svc_b
+            .shutdown(Instant::now() + Duration::from_secs(2))
+            .expect("shutdown svc_b");
+    }
+
+    fn seed_subject_for_idle_tick(
+        runtime: &Arc<MemoryRuntime>,
+        agent_id: &str,
+        owner_id: &str,
+        chat_id: &str,
+    ) {
+        use bm_sdk::{
+            AuthorizedGovernanceEnvelope, GovernanceEgressAuthority, GovernanceExecutionOperation,
+            GovernanceExecutionPort, GovernanceExecutionPortFailure,
+            ImmutableGovernanceExecutionBinding, MemoryGovernanceBindingInstallRequest,
+            PostTurnGovernanceProviderProtocolV1,
+        };
+        struct DirectScriptedPort(Arc<AtomicUsize>);
+        impl GovernanceExecutionPort for DirectScriptedPort {
+            fn execution_available(&self) -> bool {
+                true
+            }
+            fn execute(
+                &mut self,
+                _: &AuthorizedGovernanceEnvelope,
+                binding: &ImmutableGovernanceExecutionBinding,
+                egress: &GovernanceEgressAuthority,
+                operation: &mut dyn GovernanceExecutionOperation,
+            ) -> std::result::Result<(), GovernanceExecutionPortFailure> {
+                egress
+                    .revalidate_before_egress()
+                    .map_err(GovernanceExecutionPortFailure::Other)?;
+                let mut http = ScriptedOllamaHttp {
+                    calls: Arc::clone(&self.0),
+                };
+                let llm = crate::ConfiguredGovernanceLlmClient::new(
+                    crate::EntryGovernanceModelExecutionBinding {
+                        binding_id: binding.binding_id.clone(),
+                        protocol: EntryGovernanceModelProtocol::OllamaNative,
+                        endpoint: binding.endpoint.clone(),
+                        model: binding.model_id.clone(),
+                        auth_mode: crate::EntryGovernanceModelAuthMode::LocalUnauthenticated,
+                        request_timeout_ms: binding.request_timeout_ms,
+                        max_input_tokens: binding.max_input_tokens as usize,
+                        max_output_tokens: binding.max_output_tokens as usize,
+                        config_revision: binding.binding_revision,
+                    },
+                );
+                operation
+                    .run(&mut http, &llm)
+                    .map_err(GovernanceExecutionPortFailure::Other)
+            }
+        }
+
+        runtime
+            .provision_subject_soul(SubjectSoulProvisionIntentV1::Founding {
+                operation_id: format!("founding-{agent_id}"),
+                human_actor_subject_id: primary_human_subject_id(owner_id),
+                charter: Box::new(
+                    SubjectSoulFoundingCharterSeedV1 {
+                        identity_anchor: Some(format!("assistant {agent_id}")),
+                        character_tendencies: vec!["direct".to_string()],
+                        priority_constitution: vec!["truthfulness".to_string()],
+                        non_negotiables: vec!["protect private material".to_string()],
+                        default_response_mode: Some("direct".to_string()),
+                        ..SubjectSoulFoundingCharterSeedV1::default()
+                    }
+                    .canonicalize()
+                    .expect("canonicalize charter"),
+                ),
+                source_asserted_at: Some(1_799_999_900),
+            })
+            .expect("provision founding soul");
+        runtime
+            .install_governance_binding(MemoryGovernanceBindingInstallRequest {
+                source_owner_id: "test-host".to_string(),
+                source_config_id: "scripted-ollama".to_string(),
+                source_revision: 1,
+                protocol: PostTurnGovernanceProviderProtocolV1::OllamaNative,
+                endpoint: "http://127.0.0.1:11434/api".to_string(),
+                model_id: "synthetic".to_string(),
+                credential_reference: None,
+                request_timeout_ms: 10_000,
+                max_input_tokens: 8_192,
+                max_output_tokens: 2_048,
+                provider_permission_generation: 1,
+            })
+            .expect("install binding");
+        finalize_user_turn(runtime, &format!("seed-{agent_id}"), "cli", chat_id);
+        let mut port = DirectScriptedPort(Arc::new(AtomicUsize::new(0)));
+        let _ = MemoryLearningEngine::attach(Arc::clone(runtime))
+            .expect("attach seed")
+            .run_due_cycle(
+                MemoryLearningCycleRequest {
+                    lease_owner: format!("seed-{agent_id}"),
+                    lease_duration_secs: 60,
+                },
+                &mut port,
+            )
+            .expect("seed run_due_cycle");
+        let cadence = runtime.read_autonomy_cadence().expect("seeded cadence");
+        assert_eq!(cadence.availability, AutonomyCadenceAvailability::Ready);
+        assert!(cadence.idle_enabled);
+        assert_eq!(cadence.next_eligible_idle_at, Some(1_800_000_900));
+    }
+
+    #[test]
+    fn idle_autonomy_tick_passes_canonical_binding_id_to_credential_resolver() {
+        use super::super::{
+            GovernanceCredentialRequest, GovernanceCredentialResolver, ResolvedGovernanceCredential,
+        };
+        use std::sync::Mutex;
+
+        struct AuthenticatedRemoteBindingSource;
+        impl GovernanceBindingSource for AuthenticatedRemoteBindingSource {
+            fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
+                Ok(Some(GovernanceProviderBinding {
+                    source_owner_id: "test-host".to_string(),
+                    source_config_id: "remote-openai".to_string(),
+                    source_revision: 1,
+                    protocol: EntryGovernanceModelProtocol::OllamaNative,
+                    endpoint: "https://governance.example.test/api".to_string(),
+                    model_id: "synthetic".to_string(),
+                    credential_reference: Some("BM_TEST_IDLE_TOKEN".to_string()),
+                    request_timeout_ms: 10_000,
+                    max_input_tokens: 8_192,
+                    max_output_tokens: 2_048,
+                    provider_permission_generation: 1,
+                }))
+            }
+            fn with_current_binding(
+                &self,
+                operation: &mut dyn FnMut(Option<GovernanceProviderBinding>) -> bm_sdk::Result<()>,
+            ) -> bm_sdk::Result<()> {
+                operation(self.current_binding()?)
+            }
+        }
+
+        struct RecordingResolver(Arc<Mutex<Vec<GovernanceCredentialRequest>>>);
+        impl GovernanceCredentialResolver for RecordingResolver {
+            fn resolve(
+                &self,
+                request: &GovernanceCredentialRequest,
+            ) -> bm_sdk::Result<ResolvedGovernanceCredential> {
+                self.0.lock().expect("lock").push(request.clone());
+                Ok(ResolvedGovernanceCredential::bearer(
+                    request.credential_reference_safe_id.clone(),
+                    1,
+                    "secret-token",
+                )?)
+            }
+        }
+
+        let store =
+            MemoryStoreHandle::open(StoreBackendConfig::in_memory(test_profile()).expect("cfg"))
+                .expect("store");
+        let clock = Arc::new(AtomicU64::new(1_800_000_000));
+        let registry = SubjectRegistry::single_agent_default("owner-idle", "agent-a").expect("reg");
+        let (rt_a, gov_a) = build_runtime_pair(
+            store,
+            registry,
+            Arc::clone(&clock),
+            "agent-a",
+            "owner-idle",
+            "cli",
+            "chat-a",
+        );
+        seed_subject_for_idle_tick(&rt_a, "agent-a", "owner-idle", "chat-a");
+        clock.store(1_800_007_600, Ordering::SeqCst);
+
+        let expected_binding_id = AuthenticatedRemoteBindingSource
+            .current_binding()
+            .expect("binding")
+            .expect("some")
+            .canonical_binding_id()
+            .expect("canonical binding id");
+        assert_ne!(expected_binding_id, "remote-openai");
+
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let (svc, att_a) = MemoryLearningService::builder(Arc::clone(&rt_a))
+            .control_authorities(
+                gov_a
+                    .learning_service_control_authorities()
+                    .expect("auth-a"),
+            )
+            .binding_source(Arc::new(AuthenticatedRemoteBindingSource))
+            .credential_resolver(Arc::new(RecordingResolver(Arc::clone(&recorded))))
+            .http_client_factory(Arc::new(ScriptedOllamaFactory::new()))
+            .idle_autonomy_tick_enabled(true)
+            .start()
+            .expect("start service");
+        let att_status = rt_a
+            .learning_attachment_status_authority()
+            .expect("att auth");
+        assert!(
+            att_a
+                .status(super::super::MemoryLearningAttachmentStatusRequest {
+                    authority: att_status,
+                })
+                .expect("att report")
+                .idle_autonomy_tick_enabled
+        );
+        svc.wake();
+        assert!(wait_until(Duration::from_secs(3), || {
+            !recorded.lock().expect("lock").is_empty()
+        }));
+        let seen = recorded.lock().expect("lock").clone();
+        assert!(seen
+            .iter()
+            .all(|req| req.binding_id == expected_binding_id
+                && req.purpose == "idle_self_runtime_tick"));
+        svc.shutdown(Instant::now() + Duration::from_secs(2))
+            .expect("shutdown");
     }
 }

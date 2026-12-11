@@ -190,6 +190,11 @@ impl MemoryLearningAttachmentIdentity {
     pub fn mounted_subject_id(&self) -> &str {
         &self.mounted_subject_id
     }
+
+    pub fn shares_subject_with(&self, other: &Self) -> bool {
+        self.shares_store_and_registry_with(other)
+            && self.mounted_subject_id == other.mounted_subject_id
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,6 +296,8 @@ impl MemoryLearningAttachmentStatusAuthority {
 pub struct ImmutableGovernanceExecutionBinding {
     pub binding_id: String,
     pub binding_revision: u64,
+    pub source_owner_id: String,
+    pub source_config_id: String,
     pub protocol: crate::PostTurnGovernanceProviderProtocolV1,
     pub endpoint: String,
     pub model_id: String,
@@ -337,6 +344,8 @@ impl ImmutableGovernanceExecutionBinding {
         Self {
             binding_id: snapshot.binding_id,
             binding_revision: snapshot.binding_revision,
+            source_owner_id: snapshot.source_owner_id,
+            source_config_id: snapshot.source_config_id,
             protocol: snapshot.protocol,
             endpoint: snapshot.endpoint,
             model_id: snapshot.model_id,
@@ -435,7 +444,48 @@ pub trait GovernanceExecutionOperation {
         &mut self,
         http: &mut dyn LlmHttpClient,
         llm: &(dyn LlmClient + Send + Sync),
+    ) -> Result<()> {
+        self.run_with_commit_authority(http, llm, None)
+    }
+
+    fn run_with_commit_authority(
+        &mut self,
+        http: &mut dyn LlmHttpClient,
+        llm: &(dyn LlmClient + Send + Sync),
+        authority: Option<&dyn GovernanceCommitAuthority>,
     ) -> Result<()>;
+}
+
+/// Serializes the final memory commit with changes to the host's provider authorization.
+/// The callback runs synchronously once while the authorization remains current.
+pub trait GovernanceCommitAuthority {
+    fn commit(&self, operation: &mut dyn FnMut() -> Result<()>) -> Result<()>;
+}
+
+pub(crate) fn commit_under_governance_authority<T>(
+    authority: Option<&dyn GovernanceCommitAuthority>,
+    commit: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let Some(authority) = authority else {
+        return commit();
+    };
+    let mut commit = Some(commit);
+    let mut output = None;
+    let authorization_result = authority.commit(&mut || {
+        let commit = commit.take().ok_or_else(|| {
+            Error::conflict("memory_learning_execution", "commit was already attempted")
+        })?;
+        output = Some(commit()?);
+        Ok(())
+    });
+    if let Some(output) = output {
+        return Ok(output);
+    }
+    authorization_result?;
+    Err(Error::conflict(
+        "memory_learning_execution",
+        "commit was not attempted",
+    ))
 }
 
 pub trait GovernanceExecutionPort {
@@ -471,6 +521,7 @@ pub struct MemoryLearningYieldReport {
 
 pub enum GovernanceExecutionPortFailure {
     CapabilityUnavailable,
+    ProviderAuthorizationRevoked,
     Yielded {
         reason: CooperativeYieldReason,
         retry_after_secs: u64,
@@ -556,29 +607,38 @@ pub struct MemoryLearningEngine {
     runtime: Arc<MemoryRuntime>,
     next_lane: Arc<AtomicU8>,
     subject_wide: bool,
+    #[cfg(not(feature = "target-esp"))]
+    subject_scan: Option<Arc<crate::semantic_discovery::SubjectGovernanceScanState>>,
 }
 
 impl MemoryLearningEngine {
     pub fn attach(runtime: Arc<MemoryRuntime>) -> Result<Self> {
-        runtime.discover_semantic_governance_job(false, runtime.governance_now_secs(), false)?;
-        Self::probe_procedural_lane(&runtime)?;
-        Ok(Self {
-            runtime,
-            next_lane: Arc::new(AtomicU8::new(0)),
-            subject_wide: false,
-        })
+        Self::attach_for_scope(runtime, false)
     }
 
     /// Attaches a subject-wide learning engine that fairly discovers and runs due
     /// semantic governance jobs across all conversations of the mounted subject.
     pub fn attach_subject_wide(runtime: Arc<MemoryRuntime>) -> Result<Self> {
-        runtime.discover_semantic_governance_job(true, runtime.governance_now_secs(), false)?;
-        Self::probe_procedural_lane(&runtime)?;
-        Ok(Self {
+        Self::attach_for_scope(runtime, true)
+    }
+
+    fn attach_for_scope(runtime: Arc<MemoryRuntime>, subject_wide: bool) -> Result<Self> {
+        let engine = Self {
             runtime,
             next_lane: Arc::new(AtomicU8::new(0)),
-            subject_wide: true,
-        })
+            subject_wide,
+            #[cfg(not(feature = "target-esp"))]
+            subject_scan: subject_wide.then(Arc::default),
+        };
+        #[cfg(not(feature = "target-esp"))]
+        if let Some(scan) = &engine.subject_scan {
+            engine
+                .runtime
+                .register_subject_learning_wake_sink(scan.clone())?;
+        }
+        Self::probe_semantic_lane(&engine.runtime)?;
+        Self::probe_procedural_lane(&engine.runtime)?;
+        Ok(engine)
     }
 
     fn with_runtime(&self, runtime: Arc<MemoryRuntime>) -> Self {
@@ -586,6 +646,8 @@ impl MemoryLearningEngine {
             runtime,
             next_lane: Arc::clone(&self.next_lane),
             subject_wide: self.subject_wide,
+            #[cfg(not(feature = "target-esp"))]
+            subject_scan: self.subject_scan.clone(),
         }
     }
 
@@ -605,7 +667,13 @@ impl MemoryLearningEngine {
         now_secs: u64,
     ) -> Result<ClaimSemanticOutcome> {
         if job.status == PostTurnGovernanceJobStatusV2::BlockedCapability {
-            job = self.call_resume_gov_job(job.job_id.clone())?;
+            job = match self.call_resume_gov_job(job.job_id.clone()) {
+                Ok(resumed) => resumed,
+                Err(Error::Conflict { .. }) => {
+                    return Ok(ClaimSemanticOutcome::Idle("governance_claim_lost"));
+                }
+                Err(error) => return Err(error),
+            };
         }
         let binding = match self.runtime.governance_binding_snapshot_for_job(&job) {
             Ok(snapshot) => Box::new(ImmutableGovernanceExecutionBinding::from_snapshot(snapshot)),
@@ -652,16 +720,35 @@ impl MemoryLearningEngine {
         ) {
             Ok(authority) => authority,
             Err(_) => {
-                let blocked = self.call_block_gov_job(
+                if let Ok(current) = self.runtime.governance_job_status_boxed(&job.job_id) {
+                    if current.status == PostTurnGovernanceJobStatusV2::Cancelled {
+                        return Ok(ClaimSemanticOutcome::Idle(
+                            "governance_source_authority_revoked",
+                        ));
+                    }
+                }
+                let reason =
+                    crate::PostTurnGovernanceExecutionBlockReasonV1::DisclosureAuthorityUnavailable;
+                let auth = crate::PostTurnGovernanceExecutionBlockAuthorityV1::exact_binding_block(
+                    &job.execution_binding,
+                    None,
+                    reason,
+                    None,
+                    None,
+                    now_secs.max(1),
+                )?;
+                return match self.call_block_gov_job(
                     job.job_id,
                     MemoryGovernanceBlockKind::Policy,
-                    "governance_disclosure_authority_unavailable",
-                    None,
-                )?;
-                return Ok(ClaimSemanticOutcome::Blocked(
-                    blocked,
-                    "governance_disclosure_authority_unavailable",
-                ));
+                    reason.as_str(),
+                    Some(auth),
+                ) {
+                    Ok(blocked) => Ok(ClaimSemanticOutcome::Blocked(blocked, reason.as_str())),
+                    Err(Error::Conflict { .. }) => {
+                        Ok(ClaimSemanticOutcome::Idle("governance_claim_lost"))
+                    }
+                    Err(error) => Err(error),
+                };
             }
         };
         let lease_until = now_secs
@@ -824,22 +911,34 @@ impl MemoryLearningEngine {
                     "governance_source_authority_revoked",
                 ));
             }
-            let blocked = self.runtime.block_claimed_governance_job_boxed(
-                MemoryGovernanceClaimedJobBlockRequest {
-                    job_id: claimed.job_id,
-                    lease_owner: request.lease_owner.clone(),
-                    lease_epoch: claimed.lease_epoch,
-                    kind: MemoryGovernanceBlockKind::Policy,
-                    reason: "governance_egress_authority_revoked".to_string(),
-                    execution_block_authority: None,
-                },
+            let reason =
+                crate::PostTurnGovernanceExecutionBlockReasonV1::DisclosureAuthorizationRevoked;
+            let blocked = self.block_claimed_execution_boxed(
+                claimed,
+                request,
+                MemoryGovernanceBlockKind::Policy,
+                reason,
+                None,
+                None,
+                None,
             )?;
-            return Ok(boxed_blocked_outcome(
-                blocked,
-                "governance_egress_authority_revoked",
-            ));
+            return Ok(boxed_blocked_outcome(blocked, reason.as_str()));
         }
         let error = match failure {
+            GovernanceExecutionPortFailure::ProviderAuthorizationRevoked => {
+                let reason =
+                    crate::PostTurnGovernanceExecutionBlockReasonV1::ProviderAuthorizationRevoked;
+                let blocked = self.block_claimed_execution_boxed(
+                    claimed,
+                    request,
+                    MemoryGovernanceBlockKind::Policy,
+                    reason,
+                    None,
+                    None,
+                    None,
+                )?;
+                return Ok(boxed_blocked_outcome(blocked, reason.as_str()));
+            }
             GovernanceExecutionPortFailure::Yielded {
                 reason,
                 retry_after_secs,
@@ -1156,10 +1255,11 @@ struct RuntimeGovernanceExecutionOperation {
 }
 
 impl GovernanceExecutionOperation for RuntimeGovernanceExecutionOperation {
-    fn run(
+    fn run_with_commit_authority(
         &mut self,
         http: &mut dyn LlmHttpClient,
         llm: &(dyn LlmClient + Send + Sync),
+        authority: Option<&dyn GovernanceCommitAuthority>,
     ) -> Result<()> {
         let request = self.request.take().ok_or_else(|| {
             Error::conflict(
@@ -1167,9 +1267,12 @@ impl GovernanceExecutionOperation for RuntimeGovernanceExecutionOperation {
                 "one governance operation cannot execute twice",
             )
         })?;
-        let report = self
-            .runtime
-            .run_claimed_governance(http, Some(llm), request)?;
+        let report = self.runtime.run_claimed_governance_with_authority(
+            http,
+            Some(llm),
+            request,
+            authority,
+        )?;
         self.report = Some(report);
         Ok(())
     }

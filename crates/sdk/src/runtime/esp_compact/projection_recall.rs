@@ -48,7 +48,6 @@ use crate::ops::{
     MemoryRecallSelectionDecision, MemoryRecallTemporalOperation, MemoryRenderedEvidenceCapsule,
     ProceduralMemoryDeliveryView, ProviderProjectionPayload, MEMORY_RECALL_DELIVERY_SCHEMA_VERSION,
 };
-use crate::perception::PerceptionHostHandle;
 
 use super::long_term_skill_ops::{NS_LTM, NS_LTM_TOMB, NS_RSKILL};
 use super::MemoryRuntime;
@@ -607,13 +606,45 @@ impl MemoryRuntime {
     }
 
     pub fn project(&self, request: MemoryProjectionRequest) -> Result<MemoryProjectionOutput> {
-        self.project_internal(request, None, None)
+        self.project_with_options(request, crate::MemoryProjectionOptions::default())
+    }
+
+    pub fn project_with_options(
+        &self,
+        request: MemoryProjectionRequest,
+        options: crate::MemoryProjectionOptions<'_>,
+    ) -> Result<MemoryProjectionOutput> {
+        if !options.external_grounded_snippets.is_empty() {
+            self.ensure_visible("project", self.capabilities.projection)?;
+            return Err(Error::config_code(
+                "external_grounded_snippets",
+                "unsupported_plane_on_esp",
+            ));
+        }
+        let _ = options.perception_host;
+        self.project_internal(request, options.subject_soul_selector, None)
     }
 
     pub fn project_brief(
         &self,
         request: MemoryBriefProjectionRequest,
     ) -> Result<MemoryProjectionOutput> {
+        self.project_brief_with_options(request, crate::MemoryProjectionOptions::default())
+    }
+
+    pub fn project_brief_with_options(
+        &self,
+        request: MemoryBriefProjectionRequest,
+        options: crate::MemoryProjectionOptions<'_>,
+    ) -> Result<MemoryProjectionOutput> {
+        if !options.external_grounded_snippets.is_empty() {
+            self.ensure_visible("project", self.capabilities.projection)?;
+            return Err(Error::config_code(
+                "external_grounded_snippets",
+                "unsupported_plane_on_esp",
+            ));
+        }
+        let _ = options.perception_host;
         let brief = (
             request.max_episodic_pulses as usize,
             request.max_factual_items as usize,
@@ -635,68 +666,31 @@ impl MemoryRuntime {
                     Vec::new()
                 },
             },
-            None,
+            options.subject_soul_selector,
             Some(brief),
         )
     }
 
-    pub fn project_for_perception_host(
-        &self,
-        _handle: &PerceptionHostHandle,
-        request: MemoryProjectionRequest,
-    ) -> Result<MemoryProjectionOutput> {
-        self.project_internal(request, None, None)
-    }
-
-    pub fn project_with_subject_soul_selector(
-        &self,
-        request: MemoryProjectionRequest,
-        soul_selector: Option<SubjectSoulReadSelectorV1>,
-    ) -> Result<MemoryProjectionOutput> {
-        self.project_internal(request, soul_selector, None)
-    }
-
     pub fn project_safe(&self, request: MemoryProjectionRequest) -> Result<MemoryProjectionReport> {
-        Ok(self.project_internal_boxed(&request, None, None)?.report)
+        self.project_safe_with_options(request, crate::MemoryProjectionOptions::default())
     }
 
-    pub fn project_with_external_snippets(
+    pub fn project_safe_with_options(
         &self,
         request: MemoryProjectionRequest,
-        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
-    ) -> Result<MemoryProjectionOutput> {
-        self.ensure_visible("project", self.capabilities.projection)?;
-        if snippets.is_empty() {
-            return self.project(request);
-        }
-        Err(Error::config_code(
-            "external_grounded_snippets",
-            "unsupported_plane_on_esp",
-        ))
-    }
-
-    pub fn project_safe_with_external_snippets(
-        &self,
-        request: MemoryProjectionRequest,
-        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
+        options: crate::MemoryProjectionOptions<'_>,
     ) -> Result<MemoryProjectionReport> {
-        self.project_with_external_snippets(request, snippets)
-            .map(|output| output.report)
-    }
-
-    pub fn project_brief_with_external_snippets(
-        &self,
-        request: MemoryBriefProjectionRequest,
-        snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
-    ) -> Result<MemoryProjectionOutput> {
-        self.ensure_visible("project", self.capabilities.projection)?;
-        if snippets.is_empty() {
-            return self.project_brief(request);
+        if !options.external_grounded_snippets.is_empty() {
+            self.ensure_visible("project", self.capabilities.projection)?;
+            return Err(Error::config_code(
+                "external_grounded_snippets",
+                "unsupported_plane_on_esp",
+            ));
         }
-        Err(Error::config_code(
-            "external_grounded_snippets",
-            "unsupported_plane_on_esp",
-        ))
+        let _ = options.perception_host;
+        Ok(self
+            .project_internal_boxed(&request, options.subject_soul_selector.as_ref(), None)?
+            .report)
     }
 
     #[inline(never)]

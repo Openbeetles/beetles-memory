@@ -1,6 +1,6 @@
 use super::*;
 
-use bm_core::memory::relationship_scope;
+use bm_core::memory::RelationshipScope;
 
 use crate::store_internal::post_turn_governance::yield_claimed_governance_job as store_yield_claimed_job;
 use crate::{MemoryGovernanceClaimedJobYieldReport, MemoryGovernanceClaimedJobYieldRequest};
@@ -97,122 +97,319 @@ impl MemoryRuntime {
 
     pub(crate) fn discover_semantic_governance_job(
         &self,
-        subject_wide: bool,
         now_secs: u64,
         execution_available: bool,
     ) -> Result<crate::learning::SemanticLearningDiscovery> {
-        use crate::semantic_discovery::{
-            configuration_block, ConfigurationProbe, SemanticJobSchedule,
-        };
-        use bm_core::memory::POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE;
+        let store = self.governance_discovery_store()?;
+        let identity = PostTurnGovernanceIdentityV2::new(
+            &self.config.memory_space_id,
+            &self.config.subject_id,
+            &self.config.scope.channel,
+            &self.config.scope.chat_id,
+            "runtime-scope-job-query",
+            "runtime-scope-job-query",
+        )?;
+        let mut schedule = crate::semantic_discovery::SemanticJobSchedule::default();
+        self.observe_governance_scope(
+            store,
+            &identity.scope_id(),
+            &mut schedule,
+            now_secs,
+            execution_available,
+        )?;
+        schedule.resolve(|id| read_scheduling_job(store, id))
+    }
 
+    pub(crate) fn discover_subject_learning_lanes(
+        &self,
+        state: &crate::semantic_discovery::SubjectGovernanceScanState,
+        now_secs: u64,
+        execution_available: bool,
+    ) -> Result<(
+        crate::learning::SemanticLearningDiscovery,
+        crate::learning::LearningQueueDiscovery<Box<bm_core::memory::ProceduralFeedbackJobV2>>,
+    )> {
+        use crate::semantic_discovery::SubjectGovernanceScan;
+
+        const SCOPES_PER_CYCLE: usize = 8;
+        let store = self.governance_discovery_store()?;
+        let mut continuation = state
+            .continuation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut scan = continuation
+            .take()
+            .filter(|scan| scan.execution_available == execution_available)
+            .unwrap_or_else(|| SubjectGovernanceScan {
+                after: String::new(),
+                semantic_done: false,
+                procedural_after: String::new(),
+                started_at: now_secs,
+                execution_available,
+                wake_generation: state.generation(),
+                schedule: Default::default(),
+                procedural: Default::default(),
+            });
+        let mut budget = SCOPES_PER_CYCLE;
+        if !scan.semantic_done {
+            let mut keys = store.governance_scope_keys_page(
+                &self.config.memory_space_id,
+                &self.config.subject_id,
+                &scan.after,
+                budget + 1,
+            )?;
+            let has_next_page = keys.len() > budget;
+            keys.truncate(budget);
+            for key in &keys {
+                self.observe_governance_scope(
+                    store,
+                    key,
+                    &mut scan.schedule,
+                    scan.started_at,
+                    execution_available,
+                )?;
+            }
+            budget = budget.saturating_sub(keys.len());
+            if has_next_page {
+                scan.after = keys.pop().ok_or_else(|| {
+                    Error::config("post_turn_governance_job_discovery", "missing scope cursor")
+                })?;
+                scan.schedule.release_cached_jobs();
+                *continuation = Some(scan);
+                return Ok((
+                    crate::learning::SemanticLearningDiscovery {
+                        scan_pending: true,
+                        ..Default::default()
+                    },
+                    Default::default(),
+                ));
+            }
+            scan.semantic_done = true;
+            scan.schedule.release_cached_jobs();
+        }
+        if self.discover_subject_procedural_feedback_step(
+            &mut scan.procedural_after,
+            budget,
+            scan.started_at,
+            &mut scan.procedural,
+        )? {
+            *continuation = Some(scan);
+            return Ok((
+                crate::learning::SemanticLearningDiscovery {
+                    scan_pending: true,
+                    ..Default::default()
+                },
+                Default::default(),
+            ));
+        }
+
+        // A notification during the sweep can refer to an already visited scope.
+        // Finish the current arbitration and immediately run a fresh sweep.
+        let resolved = scan.schedule.resolve(|id| read_scheduling_job(store, id));
+        let changed = state.generation() != scan.wake_generation;
+        let mut discovery = match resolved {
+            Ok(discovery) => discovery,
+            Err(Error::Conflict { .. }) => {
+                return Ok((
+                    crate::learning::SemanticLearningDiscovery {
+                        scan_pending: true,
+                        ..Default::default()
+                    },
+                    Default::default(),
+                ));
+            }
+            Err(error) => return Err(error),
+        };
+        discovery.scan_pending = changed;
+        Ok((discovery, scan.procedural))
+    }
+
+    fn governance_discovery_store(&self) -> Result<&crate::store_internal::StorePlatform> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
+        self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
                 "post_turn_governance_job_discovery",
                 "governance discovery requires StorePlatform",
             )
-        })?;
-        let read = |id: &str| -> Result<Box<PostTurnGovernanceJob>> {
-            read_governance_job(store, id)?
-                .map(Box::new)
-                .ok_or_else(|| {
-                    Error::conflict(
-                        "post_turn_governance_job_discovery",
-                        "scheduling reference points to a missing governance job",
-                    )
-                })
-        };
-        let mut schedule = SemanticJobSchedule::default();
-        let mut observe = |key: &str| -> Result<()> {
-            let Some(mut index) = read_governance_scope_index(store, key)? else {
-                return Ok(());
-            };
-            if index.memory_space_id != self.config.memory_space_id
-                || index.mounted_subject_id != self.config.subject_id
-            {
-                return Ok(());
-            }
-            // Inspect readily schedulable refs before any job whose external
-            // configuration must be resolved from the authoritative document.
-            index.active_jobs.sort_unstable_by_key(|reference| {
-                reference.status == PostTurnGovernanceJobStatusV2::BlockedConfiguration
-            });
-            for reference in index.active_jobs {
-                schedule.observe(
-                    &index.scope_index_key,
-                    reference,
-                    now_secs,
-                    execution_available,
-                    |reference| {
-                        let job = read(&reference.job_id)?;
-                        let reason = configuration_block(
-                            job.execution_block_authority
-                                .as_ref()
-                                .map(|authority| authority.typed_block_reason),
-                            || Ok(self.find_governance_binding_snapshot(&job)?.is_some()),
-                        )?;
-                        Ok(ConfigurationProbe {
-                            reason,
-                            loaded: Some(job),
-                        })
-                    },
-                )?;
-            }
-            Ok(())
-        };
-        if subject_wide {
-            for key in store.list_json_keys(POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE)? {
-                observe(&key)?;
-            }
-        } else {
-            let identity = PostTurnGovernanceIdentityV2::new(
-                &self.config.memory_space_id,
-                &self.config.subject_id,
-                &self.config.scope.channel,
-                &self.config.scope.chat_id,
-                "runtime-scope-job-query",
-                "runtime-scope-job-query",
-            )?;
-            observe(&identity.scope_id())?;
-        }
-        schedule.resolve(read)
+        })
     }
 
+    fn observe_governance_scope(
+        &self,
+        store: &crate::store_internal::StorePlatform,
+        key: &str,
+        schedule: &mut crate::semantic_discovery::SemanticJobSchedule,
+        now_secs: u64,
+        execution_available: bool,
+    ) -> Result<()> {
+        use crate::semantic_discovery::{configuration_block, ConfigurationProbe};
+
+        let Some(mut index) = read_governance_scope_index(store, key)? else {
+            return Ok(());
+        };
+        if index.memory_space_id != self.config.memory_space_id
+            || index.mounted_subject_id != self.config.subject_id
+        {
+            return Err(Error::config(
+                "post_turn_governance_job_discovery",
+                "scope index differs from the mounted subject",
+            ));
+        }
+        // Inspect readily schedulable refs before any job whose external
+        // configuration must be resolved from the authoritative document.
+        index.active_jobs.sort_unstable_by_key(|reference| {
+            reference.status == PostTurnGovernanceJobStatusV2::BlockedConfiguration
+        });
+        for reference in index.active_jobs {
+            schedule.observe(
+                &index.scope_index_key,
+                reference,
+                now_secs,
+                execution_available,
+                |reference| {
+                    let job = read_scheduling_job(store, &reference.job_id)?;
+                    let reason = configuration_block(
+                        job.execution_block_authority
+                            .as_ref()
+                            .map(|authority| authority.typed_block_reason),
+                        || Ok(self.find_governance_binding_snapshot(&job)?.is_some()),
+                    )?;
+                    Ok(ConfigurationProbe {
+                        reason,
+                        loaded: Some(job),
+                    })
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(crate) fn runtime_for_subject_governance_job(
         self: &Arc<Self>,
         job: &PostTurnGovernanceJob,
     ) -> Result<Arc<Self>> {
-        if job.identity.memory_space_id != self.config.memory_space_id
-            || job.identity.mounted_subject_id != self.config.subject_id
-        {
+        let identity = &job.identity;
+        self.require_subject_learning_scope(
+            &identity.memory_space_id,
+            &identity.mounted_subject_id,
+        )?;
+        let source = self.load_governance_transcript(job)?;
+        Self::verify_governance_transcript_commitment(job, &source)?;
+        self.rebind_subject_learning_scope(
+            &identity.channel_id,
+            &identity.chat_id,
+            &identity.conversation_id,
+            source.mounted_relationship_id.as_deref(),
+        )
+    }
+
+    pub(crate) fn runtime_for_subject_governance_job_or_unverified_scope(
+        self: &Arc<Self>,
+        job: &PostTurnGovernanceJob,
+    ) -> Result<Arc<Self>> {
+        let identity = &job.identity;
+        self.require_subject_learning_scope(
+            &identity.memory_space_id,
+            &identity.mounted_subject_id,
+        )?;
+        let mounted_relationship_id = self
+            .load_governance_transcript(job)
+            .and_then(|source| {
+                Self::verify_governance_transcript_commitment(job, &source)?;
+                Ok(source.mounted_relationship_id)
+            })
+            .ok()
+            .flatten();
+        self.rebind_subject_learning_scope(
+            &identity.channel_id,
+            &identity.chat_id,
+            &identity.conversation_id,
+            mounted_relationship_id.as_deref(),
+        )
+    }
+
+    pub(crate) fn runtime_for_subject_learning_scope(
+        self: &Arc<Self>,
+        memory_space_id: &str,
+        mounted_subject_id: &str,
+        channel_id: &str,
+        chat_id: &str,
+        conversation_id: &str,
+        mounted_relationship_id: Option<&str>,
+    ) -> Result<Arc<Self>> {
+        self.require_subject_learning_scope(memory_space_id, mounted_subject_id)?;
+        self.rebind_subject_learning_scope(
+            channel_id,
+            chat_id,
+            conversation_id,
+            mounted_relationship_id,
+        )
+    }
+
+    fn require_subject_learning_scope(
+        &self,
+        memory_space_id: &str,
+        subject_id: &str,
+    ) -> Result<()> {
+        if memory_space_id != self.config.memory_space_id || subject_id != self.config.subject_id {
             return Err(Error::config(
                 "post_turn_governance_scope",
                 "governance job subject differs from mounted runtime",
             ));
         }
-        if job.identity.channel_id == self.config.scope.channel
-            && job.identity.chat_id == self.config.scope.chat_id
+        Ok(())
+    }
+
+    fn rebind_subject_learning_scope(
+        self: &Arc<Self>,
+        channel_id: &str,
+        chat_id: &str,
+        conversation_id: &str,
+        mounted_relationship_id: Option<&str>,
+    ) -> Result<Arc<Self>> {
+        let current = &self.config.scope;
+        let current_relationship_id = self
+            .config
+            .scoped_runtime
+            .relationship_scope
+            .as_ref()
+            .map(|scope| scope.relationship_id.as_str());
+        if channel_id == current.channel
+            && chat_id == current.chat_id
+            && conversation_id == current.conversation_id_or_chat_id()
+            && mounted_relationship_id == current_relationship_id
         {
             return Ok(Arc::clone(self));
         }
         let next_scope = MemoryScope {
-            channel: job.identity.channel_id.clone(),
-            chat_id: job.identity.chat_id.clone(),
-            conversation_id: Some(job.identity.conversation_id.clone()),
+            channel: channel_id.to_owned(),
+            chat_id: chat_id.to_owned(),
+            conversation_id: Some(conversation_id.to_owned()),
         };
+        // The source relationship belongs to the verified turn. Its speaker
+        // attribution is evidence and does not confer the worker's privileges.
         let mut next_scoped_rt = self.config.scoped_runtime.clone();
-        next_scoped_rt.relationship_scope = Some(relationship_scope(
-            &self.config.subject_id,
-            &next_scope.channel,
-            &next_scope.chat_id,
-            Some(job.identity.conversation_id.clone()),
-        ));
-        let cur_binding = self
-            .governance_current_binding
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        next_scoped_rt.relationship_scope =
+            mounted_relationship_id.map(|relationship_id| RelationshipScope {
+                relationship_id: relationship_id.to_owned(),
+                channel: channel_id.to_owned(),
+                conversation_id: Some(conversation_id.to_owned()),
+            });
+        let mut event_scope = self.memory_write_transaction_scope();
+        event_scope.channel.clone_from(&next_scope.channel);
+        event_scope.chat_id.clone_from(&next_scope.chat_id);
+        event_scope
+            .conversation_id
+            .clone_from(&next_scope.conversation_id);
+        let store = self
+            .config
+            .store_platform
+            .clone()
+            .ok_or_else(|| {
+                Error::config("post_turn_governance_scope", "StorePlatform is unavailable")
+            })?
+            .with_runtime_event_scope(event_scope);
         let tool_regs = self
             .agent_tool_registries
             .lock()
@@ -227,14 +424,16 @@ impl MemoryRuntime {
             config: MemoryRuntimeConfig {
                 scoped_runtime: next_scoped_rt,
                 scope: next_scope,
+                platform: store.clone().into_arc(),
+                store_platform: Some(store),
                 ..self.config.clone()
             },
             capabilities: self.capabilities.clone(),
             runtime_skill_materializer_resolver: self.runtime_skill_materializer_resolver.clone(),
             lifecycle: RuntimeLifecycleEngine,
             agent_tool_registries: Mutex::new(tool_regs),
-            last_conversation_id: Mutex::new(Some(job.identity.conversation_id.clone())),
-            governance_current_binding: Mutex::new(cur_binding),
+            last_conversation_id: Mutex::new(Some(conversation_id.to_owned())),
+            governance_current_binding: Arc::clone(&self.governance_current_binding),
             learning_wake_sinks: Mutex::new(wake_sinks),
             last_idle_cycle_disposition: AtomicU8::new(
                 self.last_idle_cycle_disposition.load(Ordering::Relaxed),
@@ -242,4 +441,134 @@ impl MemoryRuntime {
             perception: Default::default(),
         }))
     }
+}
+
+fn read_scheduling_job(
+    store: &crate::store_internal::StorePlatform,
+    id: &str,
+) -> Result<Box<PostTurnGovernanceJob>> {
+    read_governance_job(store, id)?
+        .map(Box::new)
+        .ok_or_else(|| {
+            Error::conflict(
+                "post_turn_governance_job_discovery",
+                "scheduling reference points to a missing governance job",
+            )
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn cross_scope_governance_keeps_committed_relationship_and_worker_principal() {
+    use bm_core::memory::{CanonicalTurnDelta, ConversationScope};
+
+    let profile = match std::env::consts::OS {
+        "macos" => ProfileId::DesktopMacosEmbeddedSdk,
+        "windows" => ProfileId::DesktopWindowsEmbeddedSdk,
+        "linux" => ProfileId::DesktopLinuxEmbeddedSdk,
+        os => panic!("unsupported test host {os}"),
+    };
+    let store = crate::MemoryStoreHandle::open_in_memory(
+        crate::StoreBackendConfig::in_memory(profile).unwrap(),
+    )
+    .unwrap();
+    let identity = MemoryIdentity::new("agent-scope", "owner-scope").unwrap();
+    let worker = Arc::new(
+        MemoryRuntime::builder()
+            .identity(identity.clone())
+            .scope(MemoryScope::new("cli", "worker-chat").unwrap())
+            .store(store.clone())
+            .build()
+            .unwrap(),
+    );
+    let source_actor = bm_core::memory::primary_human_subject_id("owner-scope");
+    let mut source_scope = worker.scoped_runtime().clone();
+    source_scope.actor_subject_id = source_actor.clone();
+    source_scope.relationship_scope = Some(RelationshipScope {
+        relationship_id: "explicit-source-relation".to_owned(),
+        channel: "web".to_owned(),
+        conversation_id: Some("source-chat".to_owned()),
+    });
+    let producer = MemoryRuntime::builder()
+        .identity(identity)
+        .scope(MemoryScope::new("web", "source-chat").unwrap())
+        .scoped_runtime(source_scope)
+        .store(store)
+        .build()
+        .unwrap();
+    let source = CanonicalTurnDelta {
+        turn_id: "source-turn".to_owned(),
+        conversation: ConversationScope {
+            channel: "web".to_owned(),
+            chat_id: "source-chat".to_owned(),
+            conversation_id: Some("source-chat".to_owned()),
+        },
+        subject: producer.subject_id().to_owned(),
+        delivery_status: crate::MemoryTurnDeliveryStatus::Delivered,
+        source: crate::MemoryTurnSource {
+            ingress: crate::IngressKind::User,
+            channel: "web".to_owned(),
+            provider: None,
+            protocol: crate::MemoryTurnProtocol::Native,
+            endpoint: None,
+            model_alias: None,
+            model_resolved: None,
+            request_id: None,
+            client_conversation_hint: None,
+        },
+        actor: Some(bm_core::memory::ActorAttribution {
+            speaker_id: source_actor.clone(),
+            actor_subject_id: Some(source_actor.clone()),
+            ..bm_core::memory::ActorAttribution::for_subject(producer.subject_id())
+        }),
+        input_messages: vec![crate::TranscriptInputMessage::user(
+            "Keep this fact for the web conversation",
+        )],
+        assistant_messages: vec![crate::TranscriptAssistantMessage::complete(
+            crate::TranscriptInputMessage::assistant("The fact is recorded"),
+        )],
+        tool_observations: Vec::new(),
+        external_content_used: false,
+        candidate_ids: Vec::new(),
+    };
+    producer
+        .finalize_turn(crate::MemoryTurnFinalizeRequest {
+            turn: source,
+            learning: crate::PostTurnLearningInputV3::empty(),
+            pressure: crate::PressureLevel::Normal,
+            mode_input: crate::RuntimeLifecycleModeInput::default(),
+        })
+        .unwrap();
+    let job_identity = PostTurnGovernanceIdentityV2::new(
+        producer.memory_space_id(),
+        producer.subject_id(),
+        "web",
+        "source-chat",
+        "source-chat",
+        "source-turn",
+    )
+    .unwrap();
+    let mut job = read_scheduling_job(
+        worker.governance_discovery_store().unwrap(),
+        &job_identity.job_id(),
+    )
+    .unwrap();
+    let rebound = worker.runtime_for_subject_governance_job(&job).unwrap();
+    assert_eq!(
+        rebound.active_continuity_relationship_id(),
+        Some("explicit-source-relation")
+    );
+    assert_eq!(rebound.scope().chat_id, "source-chat");
+    let rebound_store = rebound.config.store_platform.as_ref().unwrap();
+    let event_scope = rebound_store.config().event_scope();
+    assert_eq!(event_scope.channel, "web");
+    assert_eq!(event_scope.chat_id, "source-chat");
+    assert_eq!(event_scope.conversation_id.as_deref(), Some("source-chat"));
+    assert_eq!(
+        rebound.scoped_runtime().actor_subject_id,
+        worker.scoped_runtime().actor_subject_id
+    );
+    assert_ne!(rebound.scoped_runtime().actor_subject_id, source_actor);
+    job.transcript_digest = format!("sha256:{}", "f".repeat(64));
+    assert!(worker.runtime_for_subject_governance_job(&job).is_err());
 }

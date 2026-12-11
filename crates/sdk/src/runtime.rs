@@ -510,6 +510,9 @@ pub struct MemoryRuntimeConfig {
     pub clock: Arc<dyn MemoryClock>,
     pub user_local_time_provider: Arc<dyn crate::UserLocalTimeProvider>,
     pub host_environment_provider: Arc<dyn crate::HostEnvironmentProvider>,
+    pub(crate) governance_binding_resolver: Option<
+        Arc<dyn Fn() -> Result<Option<crate::MemoryGovernanceBindingInstallRequest>> + Send + Sync>,
+    >,
     pub capability_policy: MemoryCapabilityPolicy,
     pub privacy_policy: MemoryPrivacyPolicy,
     pub space_knowledge_write_allowed: bool,
@@ -528,7 +531,7 @@ pub struct MemoryRuntime {
     lifecycle: RuntimeLifecycleEngine,
     agent_tool_registries: Mutex<Vec<AgentToolRegistrySnapshot>>,
     last_conversation_id: Mutex<Option<String>>,
-    governance_current_binding: Mutex<Option<PostTurnGovernanceExecutionBindingV1>>,
+    governance_current_binding: Arc<Mutex<Option<PostTurnGovernanceExecutionBindingV1>>>,
     learning_wake_sinks: Mutex<Vec<Weak<dyn crate::MemoryLearningWakeSink>>>,
     pub(crate) last_idle_cycle_disposition: AtomicU8,
     pub(crate) perception: Arc<Mutex<crate::perception::RuntimePerceptionState>>,

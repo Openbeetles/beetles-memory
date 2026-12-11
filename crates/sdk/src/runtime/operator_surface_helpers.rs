@@ -628,6 +628,9 @@ pub struct MemoryRuntimeBuilder {
     pub(super) clock: Option<Arc<dyn MemoryClock>>,
     pub(super) user_local_time_provider: Option<Arc<dyn crate::UserLocalTimeProvider>>,
     pub(super) host_environment_provider: Option<Arc<dyn crate::HostEnvironmentProvider>>,
+    pub(super) governance_binding_resolver: Option<
+        Arc<dyn Fn() -> Result<Option<crate::MemoryGovernanceBindingInstallRequest>> + Send + Sync>,
+    >,
     pub(super) capability_policy: MemoryCapabilityPolicy,
     pub(super) privacy_policy: MemoryPrivacyPolicy,
     pub(super) space_knowledge_write_allowed: bool,
@@ -654,6 +657,7 @@ impl Default for MemoryRuntimeBuilder {
             clock: Some(Arc::new(SystemMemoryClock)),
             user_local_time_provider: None,
             host_environment_provider: None,
+            governance_binding_resolver: None,
             capability_policy: MemoryCapabilityPolicy::strict_profile(),
             privacy_policy: MemoryPrivacyPolicy::standard_private_boundary(),
             space_knowledge_write_allowed: false,
@@ -755,6 +759,16 @@ impl MemoryRuntimeBuilder {
     /// documents owned by the active `system_governor`.
     pub fn space_knowledge_write_allowed(mut self, allowed: bool) -> Self {
         self.space_knowledge_write_allowed = allowed;
+        self
+    }
+
+    pub fn governance_binding_resolver(
+        mut self,
+        resolver: Arc<
+            dyn Fn() -> Result<Option<crate::MemoryGovernanceBindingInstallRequest>> + Send + Sync,
+        >,
+    ) -> Self {
+        self.governance_binding_resolver = Some(resolver);
         self
     }
 
@@ -1047,6 +1061,7 @@ impl MemoryRuntimeBuilder {
             host_environment_provider: self
                 .host_environment_provider
                 .unwrap_or_else(crate::host_environment::default_provider),
+            governance_binding_resolver: self.governance_binding_resolver,
             capability_policy: self.capability_policy,
             privacy_policy: self.privacy_policy,
             space_knowledge_write_allowed: self.space_knowledge_write_allowed,
@@ -1057,6 +1072,10 @@ impl MemoryRuntimeBuilder {
             procedural_applicability_context: self.procedural_applicability_context,
             runtime_skill_premise_observations: self.runtime_skill_premise_observations,
         };
+        let governance_current_binding = config
+            .store_platform
+            .as_ref()
+            .map_or_else(Arc::default, |s| Arc::clone(&s.governance_current_binding));
         let runtime = MemoryRuntime {
             config,
             capabilities,
@@ -1064,7 +1083,7 @@ impl MemoryRuntimeBuilder {
             lifecycle: RuntimeLifecycleEngine,
             agent_tool_registries: Mutex::new(self.agent_tool_registries),
             last_conversation_id: Mutex::new(None),
-            governance_current_binding: Mutex::new(None),
+            governance_current_binding,
             learning_wake_sinks: Mutex::new(Vec::new()),
             last_idle_cycle_disposition: AtomicU8::new(0),
             perception: Default::default(),

@@ -214,6 +214,7 @@ fn validate_governance_proxy_url(raw: &str) -> bm_sdk::Result<String> {
             "proxy URL must not contain a non-root path",
         ));
     }
+    parsed.exact_origin()?;
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
@@ -261,8 +262,34 @@ impl GovernanceLlmHttpClientFactory for ReqwestGovernanceLlmHttpClientFactory {
 }
 
 #[cfg(feature = "governance-model-client-reqwest")]
-#[derive(Default)]
-pub struct ReqwestGovernanceModelConnectionProbe;
+#[derive(Clone)]
+pub struct ReqwestGovernanceModelConnectionProbe {
+    factory: std::sync::Arc<dyn GovernanceLlmHttpClientFactory>,
+}
+
+#[cfg(feature = "governance-model-client-reqwest")]
+impl Default for ReqwestGovernanceModelConnectionProbe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "governance-model-client-reqwest")]
+impl ReqwestGovernanceModelConnectionProbe {
+    pub fn new() -> Self {
+        Self {
+            factory: std::sync::Arc::new(ReqwestGovernanceLlmHttpClientFactory::new()),
+        }
+    }
+
+    pub fn with_proxy_url(proxy_url: impl AsRef<str>) -> bm_sdk::Result<Self> {
+        Ok(Self {
+            factory: std::sync::Arc::new(ReqwestGovernanceLlmHttpClientFactory::with_proxy_url(
+                proxy_url,
+            )?),
+        })
+    }
+}
 
 #[cfg(feature = "governance-model-client-reqwest")]
 impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
@@ -270,10 +297,8 @@ impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
         &self,
         plan: &EntryGovernanceModelProbePlan,
     ) -> bm_sdk::Result<GovernanceModelConnectionReport> {
-        HttpClientGovernanceModelConnectionProbe::new(std::sync::Arc::new(
-            ReqwestGovernanceLlmHttpClientFactory::new(),
-        ))
-        .probe(plan)
+        HttpClientGovernanceModelConnectionProbe::new(std::sync::Arc::clone(&self.factory))
+            .probe(plan)
     }
 }
 
@@ -298,6 +323,18 @@ fn ensure_rustls_crypto_provider() -> bm_sdk::Result<()> {
         }
         Ok(())
     }
+}
+
+#[cfg(feature = "governance-model-client-reqwest")]
+pub(crate) fn direct_http_client_builder(
+    request_timeout_ms: u64,
+) -> bm_sdk::Result<reqwest::blocking::ClientBuilder> {
+    ensure_rustls_crypto_provider()?;
+    Ok(reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_millis(request_timeout_ms))
+        .redirect(reqwest::redirect::Policy::none())
+        .tls_backend_rustls()
+        .no_proxy())
 }
 
 #[cfg(feature = "governance-model-client-reqwest")]
@@ -332,9 +369,10 @@ impl ReqwestGovernanceLlmHttpClient {
         request_timeout_ms: u64,
         response_max_bytes: usize,
     ) -> bm_sdk::Result<Self> {
+        let proxy_url = validate_governance_proxy_url(proxy_url)?;
         Self::for_endpoint_with_optional_proxy(
             endpoint,
-            Some(proxy_url),
+            Some(&proxy_url),
             request_timeout_ms,
             response_max_bytes,
         )
@@ -352,7 +390,7 @@ impl ReqwestGovernanceLlmHttpClient {
             request_timeout_ms,
             response_max_bytes,
             Some(expected_origin),
-            proxy_url,
+            proxy_url.filter(|_| !endpoint.is_loopback()),
         )
     }
 
@@ -368,19 +406,12 @@ impl ReqwestGovernanceLlmHttpClient {
                 "response byte budget must be greater than zero",
             ));
         }
-        ensure_rustls_crypto_provider()?;
-        let mut builder = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_millis(request_timeout_ms))
-            .redirect(reqwest::redirect::Policy::none())
-            .tls_backend_rustls();
+        let mut builder = direct_http_client_builder(request_timeout_ms)?;
         if let Some(proxy_url) = proxy_url {
-            let validated = validate_governance_proxy_url(proxy_url)?;
-            let proxy = reqwest::Proxy::all(&validated).map_err(|error| {
+            let proxy = reqwest::Proxy::all(proxy_url).map_err(|error| {
                 bm_sdk::Error::config("governance_model_http", error.to_string())
             })?;
             builder = builder.proxy(proxy);
-        } else {
-            builder = builder.no_proxy();
         }
         let client = builder
             .build()
@@ -777,4 +808,68 @@ fn extract_anthropic_text(value: &serde_json::Value) -> Option<&str> {
         .find(|block| block.get("type").and_then(serde_json::Value::as_str) == Some("text"))
         .and_then(|block| block.get("text"))
         .and_then(serde_json::Value::as_str)
+}
+
+#[cfg(all(test, feature = "governance-model-client-std"))]
+mod proxy_tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    use super::{GovernanceLlmHttpClientFactory, ReqwestGovernanceLlmHttpClientFactory};
+
+    #[test]
+    fn proxy_requires_https_off_loopback_and_bypasses_local_models() {
+        assert!(ReqwestGovernanceLlmHttpClientFactory::with_proxy_url(
+            "http://proxy.example.test:8443"
+        )
+        .is_err());
+        assert!(ReqwestGovernanceLlmHttpClientFactory::with_proxy_url(
+            "https://proxy.example.test:8443"
+        )
+        .is_ok());
+
+        let proxy = TcpListener::bind("127.0.0.1:0").expect("fixture proxy listener");
+        let proxy_url = format!("http://{}", proxy.local_addr().expect("proxy address"));
+        let target = TcpListener::bind("127.0.0.1:0").expect("fixture model listener");
+        let endpoint = format!(
+            "http://{}/api/chat",
+            target.local_addr().expect("model address")
+        );
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = target.accept().expect("direct request");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("fixture read timeout");
+            let mut request = BufReader::new(&stream);
+            let mut line = String::new();
+            request.read_line(&mut line).expect("request line");
+            assert_eq!(line, "POST /api/chat HTTP/1.1\r\n");
+            loop {
+                line.clear();
+                if request.read_line(&mut line).expect("request header") == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("fixture response");
+        });
+        let factory = ReqwestGovernanceLlmHttpClientFactory::with_proxy_url(proxy_url)
+            .expect("local proxy config");
+        let mut client = factory
+            .build_for_endpoint(&endpoint, 2_000, 1_024)
+            .expect("http client");
+        let (status, _) = client.do_post(&endpoint, &[], b"").expect("direct result");
+        assert_eq!(status, 204);
+        server.join().expect("model fixture finished");
+
+        proxy
+            .set_nonblocking(true)
+            .expect("nonblocking proxy fixture");
+        assert_eq!(
+            proxy.accept().expect_err("no proxy connection").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 }

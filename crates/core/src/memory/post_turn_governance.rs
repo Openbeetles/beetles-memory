@@ -334,8 +334,8 @@ pub fn build_deferred_governance_queue_report(
     report
 }
 
-pub const POST_TURN_GOVERNANCE_JOB_SCHEMA_VERSION: u32 = 5;
-pub const POST_TURN_GOVERNANCE_SCOPE_INDEX_SCHEMA_VERSION: u32 = 4;
+pub const POST_TURN_GOVERNANCE_JOB_SCHEMA_VERSION: u32 = 6;
+pub const POST_TURN_GOVERNANCE_SCOPE_INDEX_SCHEMA_VERSION: u32 = 5;
 pub const POST_TURN_GOVERNANCE_PRIVACY_AUTHORITY_SCHEMA_VERSION: u32 = 1;
 pub const POST_TURN_GOVERNANCE_JOB_NAMESPACE: &str = "post_turn_governance_jobs";
 pub const POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE: &str = "post_turn_governance_scope_indexes";
@@ -414,13 +414,23 @@ impl PostTurnGovernanceIdentityV2 {
         self.job_id()
     }
 
+    pub fn subject_scope_prefix(memory_space_id: &str, mounted_subject_id: &str) -> String {
+        format!(
+            "ptgsi3:{}:",
+            governance_digest(&[
+                b"post_turn_governance_subject_scope_prefix_v3",
+                memory_space_id.as_bytes(),
+                mounted_subject_id.as_bytes(),
+            ])
+        )
+    }
+
     pub fn scope_id(&self) -> String {
         format!(
-            "ptgsi2:{}",
+            "{}{}",
+            Self::subject_scope_prefix(&self.memory_space_id, &self.mounted_subject_id),
             governance_digest(&[
-                b"post_turn_governance_runtime_scope_index_v2",
-                self.memory_space_id.as_bytes(),
-                self.mounted_subject_id.as_bytes(),
+                b"post_turn_governance_runtime_scope_index_v3",
                 self.channel_id.as_bytes(),
                 self.chat_id.as_bytes(),
             ])
@@ -885,6 +895,9 @@ pub enum PostTurnGovernanceExecutionBlockReasonV1 {
     CredentialLocked,
     CredentialRejected,
     ProviderPermissionDenied,
+    ProviderAuthorizationRevoked,
+    DisclosureAuthorizationRevoked,
+    DisclosureAuthorityUnavailable,
 }
 
 impl PostTurnGovernanceExecutionBlockReasonV1 {
@@ -895,6 +908,9 @@ impl PostTurnGovernanceExecutionBlockReasonV1 {
             Self::CredentialLocked => "governance_credential_locked",
             Self::CredentialRejected => "governance_credential_rejected",
             Self::ProviderPermissionDenied => "governance_provider_permission_denied",
+            Self::ProviderAuthorizationRevoked => "governance_provider_authorization_revoked",
+            Self::DisclosureAuthorizationRevoked => "governance_egress_authority_revoked",
+            Self::DisclosureAuthorityUnavailable => "governance_disclosure_authority_unavailable",
         }
     }
 
@@ -904,7 +920,10 @@ impl PostTurnGovernanceExecutionBlockReasonV1 {
             | Self::CredentialMissing
             | Self::CredentialLocked
             | Self::CredentialRejected => PostTurnGovernanceJobStatusV2::BlockedConfiguration,
-            Self::ProviderPermissionDenied => PostTurnGovernanceJobStatusV2::BlockedPolicy,
+            Self::ProviderPermissionDenied
+            | Self::ProviderAuthorizationRevoked
+            | Self::DisclosureAuthorizationRevoked
+            | Self::DisclosureAuthorityUnavailable => PostTurnGovernanceJobStatusV2::BlockedPolicy,
         }
     }
 
@@ -994,14 +1013,28 @@ impl PostTurnGovernanceExecutionBlockAuthorityV1 {
             ));
         }
         match self.typed_block_reason {
-            PostTurnGovernanceExecutionBlockReasonV1::BindingUnavailable => {
+            PostTurnGovernanceExecutionBlockReasonV1::ProviderAuthorizationRevoked
+            | PostTurnGovernanceExecutionBlockReasonV1::DisclosureAuthorizationRevoked => {
+                if self.binding_id.is_none()
+                    || self.credential_ref_safe_id.is_some()
+                    || self.credential_generation.is_some()
+                    || self.provider_permission_generation.is_some()
+                {
+                    return Err(Error::invalid_input(
+                        "post_turn_governance_execution_block_authority",
+                        "authorization revocation requires only the exact binding",
+                    ));
+                }
+            }
+            PostTurnGovernanceExecutionBlockReasonV1::BindingUnavailable
+            | PostTurnGovernanceExecutionBlockReasonV1::DisclosureAuthorityUnavailable => {
                 if self.credential_ref_safe_id.is_some()
                     || self.credential_generation.is_some()
                     || self.provider_permission_generation.is_some()
                 {
                     return Err(Error::invalid_input(
                         "post_turn_governance_execution_block_authority",
-                        "unbound authority must not invent binding or generation state",
+                        "unbound or disclosure-unavailable authority must not invent credential or permission generation state",
                     ));
                 }
             }
@@ -1857,6 +1890,29 @@ pub struct PostTurnMemoryGovernanceReport<MaintenanceReport, LifecycleReport> {
     pub private_garden_self_work: PostTurnPrivateGardenReport,
     pub semantic_governance: PostTurnSemanticGovernanceReport,
     pub lifecycle_report: LifecycleReport,
+}
+
+#[cfg(test)]
+#[test]
+fn governance_scope_keys_bind_exact_scope_below_subject_prefix() {
+    let identity = |space, subject, channel, chat, turn| {
+        PostTurnGovernanceIdentityV2::new(space, subject, channel, chat, "conversation", turn)
+            .unwrap()
+    };
+    let source = identity("space-a", "subject-a", "cli", "chat", "first");
+    let next_turn = identity("space-a", "subject-a", "cli", "chat", "second");
+    let sibling = identity("space-a", "subject-a", "web", "chat", "first");
+    let other_subject = identity("space-a", "subject-b", "cli", "chat", "first");
+    let other_space = identity("space-b", "subject-a", "cli", "chat", "first");
+    let prefix = PostTurnGovernanceIdentityV2::subject_scope_prefix("space-a", "subject-a");
+
+    assert_eq!(source.scope_id(), next_turn.scope_id());
+    assert_ne!(source.job_id(), next_turn.job_id());
+    assert_ne!(source.scope_id(), sibling.scope_id());
+    assert!(source.scope_id().starts_with(&prefix));
+    assert!(sibling.scope_id().starts_with(&prefix));
+    assert!(!other_subject.scope_id().starts_with(&prefix));
+    assert!(!other_space.scope_id().starts_with(&prefix));
 }
 
 #[cfg(test)]

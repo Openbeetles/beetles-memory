@@ -44,8 +44,19 @@ pub fn probe_openai_provider_capabilities(
     )?;
     let response = upstream.models(provider)?;
     let models = match response {
-        OpenAiUpstreamResponse::Json { body, .. } => model_capabilities_from_body(provider, &body),
-        OpenAiUpstreamResponse::Sse { .. } => Vec::new(),
+        OpenAiUpstreamResponse::Json { status_code, body } => {
+            if !(200..300).contains(&status_code) {
+                return Err(crate::GatewayError::upstream_unavailable(format!(
+                    "upstream models endpoint returned HTTP {status_code}"
+                )));
+            }
+            model_capabilities_from_body(provider, &body)
+        }
+        OpenAiUpstreamResponse::Sse { status_code, .. } => {
+            return Err(crate::GatewayError::upstream_unavailable(format!(
+                "upstream models endpoint returned unexpected SSE stream with HTTP {status_code}"
+            )));
+        }
     };
     Ok(GatewayProviderCapabilityReport {
         provider_name: selected_name,

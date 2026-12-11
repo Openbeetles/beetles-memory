@@ -1029,6 +1029,62 @@ mod lifecycle_tests {
         )
         .expect("head");
         let terminal = active.tombstone().expect("terminal");
+        let manifest = AgentToolExperienceScopeManifestV1::build(
+            2,
+            &terminal.memory_space_id,
+            terminal.owning_scope.clone(),
+            vec![AgentToolExperienceHeadBindingV1::from_head(&terminal).expect("binding")],
+            1,
+        )
+        .expect("terminal manifest");
+        let mut image = BackendTransactionState::default();
+        image.json.insert(
+            (
+                AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE.to_string(),
+                terminal.physical_key.clone(),
+            ),
+            encode(&terminal, "experience_test").expect("head value"),
+        );
+        image.json.insert(
+            (
+                AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE.to_string(),
+                manifest.physical_key.clone(),
+            ),
+            encode(&manifest, "experience_test").expect("manifest value"),
+        );
+        let budget = AgentToolExperienceStoreBudget {
+            max_owners_per_subject: 1,
+            max_revisions_per_owner: 1,
+            max_evidence_refs_per_owner: 1,
+        };
+        validate_agent_tool_experience_store_image(&image, budget, "experience_test")
+            .expect("terminal closure has no raw revisions");
+        super::super::transaction::expand_owner_transaction_dependencies(
+            &super::super::transaction::StoreTransactionRequest::new(
+                "observe-terminal",
+                Vec::new(),
+                Vec::new(),
+                None,
+            ),
+            crate::StoreCapacityBudget::embedded_sdk(),
+            &mut image,
+            |namespace, key, _| {
+                if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
+                    && key == material.physical_key
+                {
+                    return encode(&material, "experience_test").map(Some);
+                }
+                Ok(None)
+            },
+        )
+        .expect("materialize exact retained addresses");
+        assert!(
+            validate_agent_tool_experience_store_image(&image, budget, "experience_test")
+                .expect_err("terminal closure must reject residual raw material")
+                .to_string()
+                .contains("tombstoned experience retains raw material")
+        );
+
         let batch_for = |head: &AgentToolExperienceOwnerHeadV3| StoreMutationBatch {
             transaction_id: "lifecycle".to_string(),
             operation: "lifecycle".to_string(),

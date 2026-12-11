@@ -883,10 +883,6 @@ impl MemoryRuntime {
         if !posting_chain_valid {
             return Ok(0);
         }
-        let raw_owner_count = owner_scores.len();
-        if raw_owner_count > max_owner_docs.max(1) {
-            return Ok(0);
-        }
         let ranked_owners = super::recall_capsule_helpers::rank_facet_owner_keys(owner_scores);
         let selected_owners = if owner_plane == GovernedMemoryOwnerPlane::LongTerm {
             let max_joins =
@@ -906,6 +902,9 @@ impl MemoryRuntime {
         } else {
             ranked_owners
         };
+        if selected_owners.len() > max_owner_docs {
+            return Ok(0);
+        }
         let owner_keys = selected_owners
             .iter()
             .map(|owner_ref| {
@@ -928,7 +927,7 @@ impl MemoryRuntime {
         if owner_plane == GovernedMemoryOwnerPlane::LongTerm {
             context.extend_facet_ranked_long_term_owners(&selected_owners);
         }
-        Ok(raw_owner_count)
+        Ok(selected_owners.len())
     }
 
     pub(super) fn materialize_graph_recall_closure(

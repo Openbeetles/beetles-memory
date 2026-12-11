@@ -116,3 +116,210 @@ fn procedural_discovery_finds_the_next_retry_and_expired_lease() {
     assert!(abandoned_lease.has_more_due);
     assert!(abandoned_lease.next_due_at.is_none());
 }
+
+#[test]
+fn subject_learning_executes_cross_channel_feedback_in_its_source_scope() {
+    use crate::{
+        AuthorizedGovernanceEnvelope, GovernanceEgressAuthority, GovernanceExecutionOperation,
+        GovernanceExecutionPort, GovernanceExecutionPortFailure,
+        ImmutableGovernanceExecutionBinding, MemoryLearningCycleOutcome,
+        MemoryLearningCycleRequest, MemoryLearningEngine,
+    };
+
+    struct LocalOnly;
+    impl GovernanceExecutionPort for LocalOnly {
+        fn execution_available(&self) -> bool {
+            false
+        }
+
+        fn execute(
+            &mut self,
+            _: &AuthorizedGovernanceEnvelope,
+            _: &ImmutableGovernanceExecutionBinding,
+            _: &GovernanceEgressAuthority,
+            _: &mut dyn GovernanceExecutionOperation,
+        ) -> std::result::Result<(), GovernanceExecutionPortFailure> {
+            panic!("procedural feedback must not invoke a model")
+        }
+    }
+
+    let store = platform();
+    let agent = default_agent_subject_id("pfi2-agent");
+    let governor_id = system_governor_subject_id("pfi2-owner");
+    let worker = Arc::new(runtime(&store, &agent));
+    let producer = runtime_in_channel_and_chat(&store, &agent, None, "web", "web-chat");
+    let governor = runtime_in_channel_and_chat(&store, &governor_id, None, "web", "web-chat");
+    let binding = grant(&governor);
+    let capability = governor
+        .procedural_submission_capability(&binding.binding.revision_ref().unwrap())
+        .unwrap();
+    let job_id = producer
+        .finalize_turn_with_procedural_evidence(
+            &capability,
+            request(&producer, "cross-channel-feedback"),
+        )
+        .unwrap()
+        .procedural_learning
+        .job_id
+        .unwrap();
+
+    let cycle = |engine: &MemoryLearningEngine| {
+        *engine
+            .run_due_cycle(
+                MemoryLearningCycleRequest {
+                    lease_owner: "subject-feedback-worker".into(),
+                    lease_duration_secs: 60,
+                },
+                &mut LocalOnly,
+            )
+            .unwrap()
+            .outcome
+    };
+    let exact = MemoryLearningEngine::attach(Arc::clone(&worker)).unwrap();
+    assert!(matches!(
+        cycle(&exact),
+        MemoryLearningCycleOutcome::Idle { .. }
+    ));
+    let wide = MemoryLearningEngine::attach_subject_wide(worker).unwrap();
+    let outcome = cycle(&wide);
+    let MemoryLearningCycleOutcome::ProceduralCompleted(report) = outcome else {
+        panic!("subject-wide worker did not complete the source job: {outcome:?}");
+    };
+    assert_eq!(report.job.job_id, job_id);
+    assert_eq!(report.job.status, ProceduralFeedbackJobStatusV1::Succeeded);
+    assert_eq!(
+        report.job.feedback_source().unwrap().identity.channel_id,
+        "web"
+    );
+    assert_eq!(
+        report.job.feedback_source().unwrap().identity.chat_id,
+        "web-chat"
+    );
+    assert!(!report.replayed);
+    assert!(matches!(
+        cycle(&wide),
+        MemoryLearningCycleOutcome::Idle { .. } | MemoryLearningCycleOutcome::Blocked(_)
+    ));
+}
+
+#[test]
+fn subject_procedural_discovery_paginates_producer_scopes_within_cycle_budget() {
+    use crate::{
+        AuthorizedGovernanceEnvelope, GovernanceEgressAuthority, GovernanceExecutionOperation,
+        GovernanceExecutionPort, GovernanceExecutionPortFailure,
+        ImmutableGovernanceExecutionBinding, MemoryLearningCycleOutcome,
+        MemoryLearningCycleRequest, MemoryLearningEngine, MemoryLearningWake,
+    };
+
+    struct LocalOnly;
+    impl GovernanceExecutionPort for LocalOnly {
+        fn execution_available(&self) -> bool {
+            false
+        }
+        fn execute(
+            &mut self,
+            _: &AuthorizedGovernanceEnvelope,
+            _: &ImmutableGovernanceExecutionBinding,
+            _: &GovernanceEgressAuthority,
+            _: &mut dyn GovernanceExecutionOperation,
+        ) -> std::result::Result<(), GovernanceExecutionPortFailure> {
+            panic!("procedural feedback must not invoke a model")
+        }
+    }
+
+    let store = platform();
+    let agent = default_agent_subject_id("pfi2-agent");
+    let governor_id = system_governor_subject_id("pfi2-owner");
+    let worker = Arc::new(runtime(&store, &agent));
+
+    let mut keyed_scopes = Vec::new();
+    for idx in 0..9 {
+        let chat = format!("web-chat-{idx}");
+        let producer = runtime_in_channel_and_chat(&store, &agent, None, "web", &chat);
+        let governor = runtime_in_channel_and_chat(&store, &governor_id, None, "web", &chat);
+        let binding = governor
+            .control_procedural_producer(crate::MemoryProceduralProducerControlRequest {
+                operation_id: format!("register-pfi2-witness-{idx}"),
+                expected_revision: None,
+                state: ProceduralProducerStateV1::Active,
+                spec: ProceduralProducerSpecV1 {
+                    binding_id: format!("witness-{idx}"),
+                    scope: governor.procedural_producer_scope(),
+                    principal: ProceduralProducerPrincipalV1::LocalCapability {
+                        capability_id: "executor-a".into(),
+                    },
+                    source_authority: ProceduralProducerSourceAuthorityV1::RuntimeObservation,
+                    claims: ProceduralProducerClaimsV1 {
+                        execution_facts: true,
+                        method_declarations: true,
+                        usage_feedback: false,
+                        method_learning_materials: false,
+                        method_adoptions: false,
+                        method_task_evaluations: false,
+                        source_classifications: vec![
+                            ProceduralSourceSensitivity::NonPrivate,
+                            ProceduralSourceSensitivity::Private,
+                            ProceduralSourceSensitivity::Unknown,
+                        ],
+                    },
+                    tools: vec![ProceduralProducerToolV1 {
+                        registry_ref: registry().registry_ref(),
+                        tool_id: "extract".into(),
+                        schema_fingerprint: "schema-a".into(),
+                    }],
+                    method_evaluators: Vec::new(),
+                    source_config_ref: "host-executor-a".into(),
+                },
+            })
+            .unwrap();
+        let key = producer
+            .procedural_producer_scope()
+            .scope_index_key()
+            .unwrap();
+        keyed_scopes.push((key, chat, producer, governor, binding));
+    }
+    keyed_scopes.sort_by(|a, b| a.0.cmp(&b.0));
+    let (_, last_chat, last_producer, last_governor, last_binding) = keyed_scopes.pop().unwrap();
+    let capability = last_governor
+        .procedural_submission_capability(&last_binding.binding.revision_ref().unwrap())
+        .unwrap();
+    let job_id = last_producer
+        .finalize_turn_with_procedural_evidence(
+            &capability,
+            request(&last_producer, "paged-procedural-feedback"),
+        )
+        .unwrap()
+        .procedural_learning
+        .job_id
+        .unwrap();
+
+    let wide = MemoryLearningEngine::attach_subject_wide(worker).unwrap();
+    let req = || MemoryLearningCycleRequest {
+        lease_owner: "paged-proc-worker".into(),
+        lease_duration_secs: 60,
+    };
+    let page1 = wide.run_due_cycle(req(), &mut LocalOnly).unwrap();
+    assert!(
+        matches!(
+            *page1.outcome,
+            MemoryLearningCycleOutcome::Idle { ref reason }
+                if reason == "subject_governance_scan_pending"
+        ),
+        "expected page 1 scan pending, got {:?}",
+        page1.outcome
+    );
+    assert_eq!(page1.next_wake, MemoryLearningWake::Immediately);
+
+    let page2 = wide.run_due_cycle(req(), &mut LocalOnly).unwrap();
+    let MemoryLearningCycleOutcome::ProceduralCompleted(done) = *page2.outcome else {
+        panic!(
+            "expected ProceduralCompleted on page 2, got {:?}",
+            page2.outcome
+        );
+    };
+    assert_eq!(done.job.job_id, job_id);
+    assert_eq!(
+        done.job.feedback_source().unwrap().identity.chat_id,
+        last_chat
+    );
+}

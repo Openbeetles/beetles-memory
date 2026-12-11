@@ -29,6 +29,42 @@ pub struct MemoryBriefProjectionRequest {
     pub tool_registry_refs: Vec<AgentToolRegistryRef>,
 }
 
+/// Composable optional inputs for `project_with_options`, `project_brief_with_options`,
+/// and `project_safe_with_options`.
+#[derive(Clone, Debug, Default)]
+pub struct MemoryProjectionOptions<'a> {
+    pub perception_host: Option<&'a crate::PerceptionHostHandle>,
+    pub subject_soul_selector: Option<bm_core::memory::SubjectSoulReadSelectorV1>,
+    pub external_grounded_snippets: &'a [bm_core::memory::ExternalGroundedSnippetV1],
+}
+
+impl<'a> MemoryProjectionOptions<'a> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn perception_host(mut self, host: &'a crate::PerceptionHostHandle) -> Self {
+        self.perception_host = Some(host);
+        self
+    }
+
+    pub fn subject_soul_selector(
+        mut self,
+        selector: Option<bm_core::memory::SubjectSoulReadSelectorV1>,
+    ) -> Self {
+        self.subject_soul_selector = selector;
+        self
+    }
+
+    pub fn external_snippets(
+        mut self,
+        snippets: &'a [bm_core::memory::ExternalGroundedSnippetV1],
+    ) -> Self {
+        self.external_grounded_snippets = snippets;
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LLMRuntimeProjectionEnvelope {
     /// Trusted per-operation presentation clock; never persisted as memory truth.

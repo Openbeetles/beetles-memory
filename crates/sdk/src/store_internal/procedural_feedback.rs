@@ -1312,14 +1312,14 @@ pub(crate) fn procedural_dependency_node(
                     &head.owning_scope,
                 )?,
             ));
-            if head.state == bm_core::skills::AgentToolExperienceHeadStateV3::Active {
-                addresses.extend(head.retained_revisions.into_iter().map(|revision| {
-                    (
-                        AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.into(),
-                        revision.material_key,
-                    )
-                }));
-            }
+            // Active heads must resolve their history. Terminal heads must
+            // resolve the same addresses as absent before the post-image passes.
+            addresses.extend(head.retained_revisions.into_iter().map(|revision| {
+                (
+                    AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.into(),
+                    revision.material_key,
+                )
+            }));
         }
         AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
             let material: AgentToolExperienceRevisionMaterialV4 = decode(value.clone(), stage)?;
@@ -1509,6 +1509,22 @@ pub(crate) fn semantic_learning_transcript_precondition(
     TranscriptLearningSource::semantic(job)?.read_precondition(platform)
 }
 
+pub(crate) fn procedural_feedback_mounted_relationship(
+    platform: &StorePlatform,
+    job: &ProceduralFeedbackJobV2,
+) -> Result<Option<String>> {
+    let source = TranscriptLearningSource::procedural(job)?;
+    let document = source.read_document(platform)?;
+    let record = source.validate_record(&document.value)?;
+    if record.session_chat_id != job.feedback_source()?.identity.chat_id {
+        return Err(Error::conflict(
+            "post_turn_learning_source_fence",
+            "canonical source chat differs from the procedural learning intent",
+        ));
+    }
+    Ok(record.mounted_relationship_id)
+}
+
 impl<'a> TranscriptLearningSource<'a> {
     fn procedural(job: &'a ProceduralFeedbackJobV2) -> Result<Self> {
         Ok(Self {
@@ -1544,7 +1560,10 @@ impl<'a> TranscriptLearningSource<'a> {
         super::platform::transcript_turn_storage_key(&self.key, self.subject_id, self.turn_id)
     }
 
-    fn validate_record(&self, value: &serde_json::Value) -> Result<()> {
+    fn validate_record(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<bm_core::memory::TranscriptTurnRecord> {
         let stage = "post_turn_learning_source_fence";
         let record: bm_core::memory::TranscriptTurnRecord = decode(value.clone(), stage)?;
         if record.key != self.key
@@ -1569,12 +1588,12 @@ impl<'a> TranscriptLearningSource<'a> {
                 "canonical source no longer authorizes the exact learning intent",
             ));
         }
-        Ok(())
+        Ok(record)
     }
 
-    fn read_precondition(&self, platform: &StorePlatform) -> Result<StoreJsonPrecondition> {
+    fn read_document(&self, platform: &StorePlatform) -> Result<super::StoreSnapshotJsonDoc> {
         let key = self.storage_key();
-        let document = platform
+        platform
             .read_json_docs_by_keys("conversation_transcript", std::slice::from_ref(&key))?
             .into_iter()
             .next()
@@ -1583,11 +1602,15 @@ impl<'a> TranscriptLearningSource<'a> {
                     "post_turn_learning_source_fence",
                     "canonical learning source is missing",
                 )
-            })?;
+            })
+    }
+
+    fn read_precondition(&self, platform: &StorePlatform) -> Result<StoreJsonPrecondition> {
+        let document = self.read_document(platform)?;
         self.validate_record(&document.value)?;
         Ok(StoreJsonPrecondition::Exact {
             namespace: "conversation_transcript".to_string(),
-            key,
+            key: document.key,
             value: document.value,
         })
     }
@@ -1610,7 +1633,7 @@ impl<'a> TranscriptLearningSource<'a> {
                     "learning completion requires exact source CAS",
                 )
             })?;
-        self.validate_record(value)
+        self.validate_record(value).map(|_| ())
     }
 }
 
@@ -1618,7 +1641,9 @@ impl<'a> TranscriptLearningSource<'a> {
 mod method_application_state_tests;
 
 mod source_withdrawal;
-pub(crate) use self::discovery::discover_procedural_feedback_jobs;
+pub(crate) use self::discovery::{
+    discover_procedural_feedback_jobs, discover_subject_procedural_feedback_step,
+};
 #[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::claim_procedural_feedback_job;
 #[allow(unused_imports)]

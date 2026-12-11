@@ -4,7 +4,7 @@ SDK API 是主要入口。宿主项目应通过 `bm-sdk` 进入，或通过 `bm-
 
 ## 0.16.0 SDK 连续体、批量提交、协作让权与嵌入式存储合同
 
-`bm-sdk` 0.16.0 将持久化升级至 Store v26（拒绝读取旧代次数据，无自动迁移），新增可注入 `EmbeddedStorageIo`（`StoreBackendConfig::with_embedded_storage_io`）与追加式 `wal.log`、跨会话受关系门禁约束的 `SubjectWorkingContinuityV1`、平级 `MemoryRuntime::finalize_turn_batch` 与 `MemoryRuntime::project_brief` 入口，以及后台治理协作让权（`GovernanceExecutionPortFailure::Yielded`、`MemoryLearningCycleOutcome::Yielded` 与 `MemoryLearningEngine::attach_subject_wide`）。同时完整保留 0.15.2 的有界重试 owner、`PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`。详见[0.16.0 源码说明](release-notes-0.16.0.md)、[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
+`bm-sdk` 0.16.0 当前源码将持久化升级至 **Store v27**（`STORE_SCHEMA_VERSION = 27`，拒绝读取 Store v26 及更早旧代次数据，无自动迁移），提供 `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` 与 `MemoryProjectionOptions` 统一投影选项、`EntryRuntime::builder` 构造器、可注入 `EmbeddedStorageIo`（`StoreBackendConfig::with_embedded_storage_io`）与追加式 `wal.log`、跨会话受关系门禁约束的 `SubjectWorkingContinuityV1`、平级 `MemoryRuntime::finalize_turn_batch` 与 `MemoryRuntime::project_brief` 入口，以及后台治理协作让权（`GovernanceExecutionPortFailure::Yielded`、`MemoryLearningCycleOutcome::Yielded` 与 `MemoryLearningEngine::attach_subject_wide`）。同时完整保留 0.15.2 的有界重试 owner、`PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`。历史 tag 发布说明见[0.16.0 源码说明](release-notes-0.16.0.md)、[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
 
 ## 0.14.0 macOS SDK 视觉感知
 
@@ -14,7 +14,7 @@ SDK API 是主要入口。宿主项目应通过 `bm-sdk` 进入，或通过 `bm-
 | --- | --- | --- |
 | 能力与来源 | `register_perception_host`、`register_visual_tool_snapshot`、`authorize_visual_source`；`PerceptionCapabilitySnapshot`、`VisualToolRegistrySnapshot`、`VisualSourceAuthorization` | 宿主／设备／来源代次和三态能力明确区分；采集、权限、工具注册与同意归宿主。 |
 | 输入 | `submit_visual_input`；`PerceptionInputEnvelope<VisualInput>`、`VisualInput::{Image, FrameStream, Video}`、`VisualTurnPosition`、`VisualCaptureContext` | 相机画面是宿主观察；`HumanUserSharedMedia` 通过 `UserVisualAttachmentBinding` 绑定真实用户消息及附件。提交前用 `CanonicalTurnDelta::planned_input_message_id` 获取规范消息 ID。 |
-| 本轮交付 | `project_for_perception_host`、`provider_payload().visual_delivery()`、`append_visual_delivery`、`attest_visual_delivery`、`record_visual_provider_response` | 首次与同轮追加包保留来源和顺序。宿主为最终请求字节、媒体、线协议位置与转换作证；SDK 准备交付包本身不等于已发送。 |
+| 本轮交付 | `project_with_options`（`MemoryProjectionOptions::new().perception_host(&host)`）、`provider_payload().visual_delivery()`、`append_visual_delivery`、`attest_visual_delivery`、`record_visual_provider_response` | 首次与同轮追加包保留来源和顺序。宿主为最终请求字节、媒体、线协议位置与转换作证。SDK 准备交付包本身不等于已发送。 |
 | 学习来源 | `prepare_turn_visual_external_uses`、`submit_turn_external_content_manifest`；`TranscriptExternalContentManifestV1`、`TranscriptExternalContentUseV1` | 宿主提交视觉回放、其他外部内容及工具结果的完整类型化清单；Beetle 核对已知回执与 owner。宿主作证不能独立证明不存在未列出的内容。 |
 | 记忆决定 | `authorize_visual_inference`、`infer_visual_for_memory`；`BeetleVisualInferenceClient`、`VisualInferenceAuthorization`、`PerceptionRetentionCeiling` | 受治理视觉推理须单独授权接收方；Beetle 判断观察是否值得形成语义记忆，保存上限约束结果。宿主不能提交最终事实或分类。 |
 | 撤权与管理 | `revoke_visual_source`、`revoke_all_current_visual_sources`、`clear_perception_session`、`list_visual_memory`、`read_visual_memory_media`、`forget_visual_memory`、`forbid_visual_source_memory` | 撤权使当前视觉与回放失效；宿主验证记忆管理用户身份，并停止在自己的 Provider 上下文重放已撤内容。 |
@@ -171,7 +171,7 @@ Producer 收窄／撤权及受治理来源撤回，会立即阻断受影响的 c
 | 受治理披露 | `MemoryRuntime::disclose_subject_soul_governed` | 只消费 Store-verified Soul/relationship closure，并按 MentalPrivacy 与 Relationship Source 的有效 disclosure ceiling 返回受治理摘要、改写或拒绝；宿主不能传入自称安全的摘要。 |
 | 生命周期 | `MemoryRuntime::archive_subject_soul_self_governed` / `restore_subject_soul_self_governed` / `mutate_subject_soul` | self-governed archive/restore 的 capability 由 SDK 内部注入，不向 caller 暴露；maintenance archive/restore 使用 typed `SystemGovernor`；reset/reseed/delete 必须同时绑定 `SystemGovernor` 与同空间 active `HumanUser` confirmation、exact generation/head/manifest。 |
 | 关系来源 | `MemoryRuntime::control_relationship_source` / `read_relationship_source` | 公共 contribution 只接受 exact relationship member `HumanUser`；Agent self-boundary 与 SystemGovernor floor 由 SDK 内部 capability owner 执行。Relationship Source Constitution 的 source root 与 manifest root 使用独立双 root / 四 CAS，Soul lifecycle 不能代替关系治理。 |
-| 受治理投影 | `MemoryRuntime::project_with_subject_soul_selector` | current projection 读取 verified current Soul；historical projection 必须显式提供 exact Soul selector，不能把当前 Soul 错套到历史 memory projection。 |
+| 受治理投影 | `MemoryRuntime::project_with_options`（`MemoryProjectionOptions::new().subject_soul_selector(...)`） | current projection 读取 verified current Soul，historical projection 必须显式提供 exact Soul selector，不能把当前 Soul 错套到历史 memory projection。 |
 
 Founding charter 是可选、可部分提供的主体宪章，不是 raw 人物画像。它只承载 identity anchor、character tendencies、priority/non-negotiable constitution、默认回应/主动性/关系姿态，以及边界、求真、自保、修复和变更原则。Display name、用户称呼、外貌背景、任务角色、工具习惯和宿主 presentation 仍由宿主相应 owner 管理，不能借建档晋升为 Soul。
 

@@ -1292,6 +1292,13 @@ fn handle_console_request(
         (HttpMethod::Patch, path) if path.starts_with("/console/transports/") => {
             let id = trim_suffix_path(path, "/console/transports/");
             let payload: EntryConsoleTransportUpdate = parse_console_json(&request.body)?;
+            if !runtime
+                .console_transports()
+                .iter()
+                .any(|item| item.id == id)
+            {
+                return Ok(not_found("console transport not found"));
+            }
             match runtime.console_update_transport(id, payload) {
                 Some(transport) => Ok(json_response(
                     200,
@@ -1300,7 +1307,14 @@ fn handle_console_request(
                         "transport": transport,
                     }),
                 )),
-                None => Ok(not_found("console transport not found")),
+                None => Ok(json_response(
+                    400,
+                    json!({
+                        "status": "rejected",
+                        "error_key": "InvalidInput",
+                        "reason": "invalid console transport endpoint",
+                    }),
+                )),
             }
         }
         (HttpMethod::Patch, path) if path.starts_with("/console/devices/") => {

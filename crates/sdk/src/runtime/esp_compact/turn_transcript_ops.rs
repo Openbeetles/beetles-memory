@@ -405,7 +405,7 @@ impl MemoryRuntime {
     ) -> Result<MemoryTurnFinalizeReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("finalize_turn", self.capabilities.write)?;
-        let _guard = self.config.store.transcript_guard()?;
+        let guard = self.config.store.transcript_guard()?;
         let evidence = self.verify_and_build_learning_evidence(&request.turn, &request.learning)?;
         let mut committed =
             self.commit_turn_core(&request.turn, Vec::new(), Some(evidence), true)?;
@@ -435,6 +435,7 @@ impl MemoryRuntime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(committed.key.conversation_id.clone());
         }
+        drop(guard);
         self.notify_wake_sinks();
         Ok(self.assemble_finalize_report(committed, consolidation, request.mode_input))
     }
@@ -578,6 +579,18 @@ impl MemoryRuntime {
             .map(Some)
     }
 
+    pub(super) fn esp_privacy_policy_digest(&self) -> String {
+        let priv_bytes = format!(
+            "{}:{}:{}",
+            self.config.privacy_policy.prompt_projection_allowed,
+            self.config.privacy_policy.private_plane_projection_allowed,
+            self.config
+                .privacy_policy
+                .governance_model_disclosure_allowed
+        );
+        format!("sha256:{:x}", Sha256::digest(priv_bytes.as_bytes()))
+    }
+
     #[inline(never)]
     fn build_gov_job_authority_digests(
         &self,
@@ -596,17 +609,9 @@ impl MemoryRuntime {
             "sha256:{:x}",
             Sha256::digest(self.config.subject_id.as_bytes())
         );
-        let priv_bytes = format!(
-            "{}:{}:{}",
-            self.config.privacy_policy.prompt_projection_allowed,
-            self.config.privacy_policy.private_plane_projection_allowed,
-            self.config
-                .privacy_policy
-                .governance_model_disclosure_allowed
-        );
         let priv_auth = PostTurnGovernancePrivacyAuthorityV1 {
             policy_schema_version: POST_TURN_GOVERNANCE_PRIVACY_AUTHORITY_SCHEMA_VERSION,
-            exact_policy_digest: format!("sha256:{:x}", Sha256::digest(priv_bytes.as_bytes())),
+            exact_policy_digest: self.esp_privacy_policy_digest(),
         };
         (exec_binding, rb_digest, priv_auth)
     }
@@ -638,7 +643,11 @@ impl MemoryRuntime {
             now,
         )?;
         let jid = job.job_id.clone();
-        let rec = CompactEspStore::put_json_serialized(NS_GOV_JOB, &jid, &*job)?;
+        let rec = CompactEspStore::put_json_serialized(
+            NS_GOV_JOB,
+            &self.governance_job_key(&jid),
+            &*job,
+        )?;
         Ok((rec, jid))
     }
 

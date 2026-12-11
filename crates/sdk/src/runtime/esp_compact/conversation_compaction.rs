@@ -510,7 +510,7 @@ impl MemoryRuntime {
         source: Box<GovernanceSource>,
         now: u64,
     ) -> Result<Option<CompactMutation>> {
-        let job_key = source.identity.job_id();
+        let job_key = self.governance_job_key(&source.identity.job_id());
         if let Some(job) = self
             .config
             .store

@@ -16,11 +16,11 @@ use bm_core::memory::{
     MemorySemanticJudgmentSource, MemorySubjectVisibilityPolicy, MemorySystemKind, OuterVoice,
     PostReplyMemoryMaintenanceOutcome, PostTurnGovernanceAttemptAuthorityV3,
     PostTurnGovernanceBindingSnapshotV1, PostTurnGovernanceDecisionSummaryV1,
-    PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceJob, PostTurnGovernanceJobStatusV2,
-    PostTurnGovernanceMethodApplicationV1, PostTurnGovernanceReceiptV4,
-    PostTurnPrivateGardenReport, PostTurnSemanticGovernanceReport, SelfRuntimeJobPayload,
-    SelfRuntimeTrigger, SessionSummaryRefreshOutcome, SoulPulseL1InlinePatchV1,
-    TranscriptTurnRecord,
+    PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceIdentityV2, PostTurnGovernanceJob,
+    PostTurnGovernanceJobStatusV2, PostTurnGovernanceMethodApplicationV1,
+    PostTurnGovernanceReceiptV4, PostTurnPrivateGardenReport, PostTurnSemanticGovernanceReport,
+    SelfRuntimeJobPayload, SelfRuntimeTrigger, SessionSummaryRefreshOutcome,
+    SoulPulseL1InlinePatchV1, TranscriptTurnRecord,
 };
 use bm_core::platform::MemoryOperatorSurfaceSummary;
 use bm_core::runtime::{
@@ -129,19 +129,37 @@ fn parse_consolidated_esp_pulse(raw: &str) -> Result<Box<EspConsolidatedPostTurn
 }
 
 impl MemoryRuntime {
+    pub(super) fn governance_job_prefix(&self) -> String {
+        PostTurnGovernanceIdentityV2::subject_scope_prefix(
+            &self.config.memory_space_id,
+            &self.config.subject_id,
+        )
+    }
+
+    pub(super) fn governance_job_key(&self, job_id: &str) -> String {
+        format!("{}{job_id}", self.governance_job_prefix())
+    }
+
     pub(crate) fn notify_wake_sinks(&self) {
-        let mut sinks = self
-            .learning_wake_sinks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        sinks.retain(|weak| {
-            if let Some(sink) = weak.upgrade() {
-                sink.wake();
-                true
-            } else {
-                false
-            }
-        });
+        self.config
+            .store
+            .learning_wake_registry()
+            .notify(|| self.governance_attachment_identity());
+        let live = {
+            let mut sinks = self
+                .learning_wake_sinks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let live = sinks
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect::<Vec<_>>();
+            sinks.retain(|sink| sink.strong_count() > 0);
+            live
+        };
+        for sink in live {
+            sink.wake();
+        }
     }
 
     pub fn register_learning_wake_sink(&self, sink: Arc<dyn MemoryLearningWakeSink>) {
@@ -149,6 +167,17 @@ impl MemoryRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(Arc::downgrade(&sink));
+    }
+
+    pub fn register_subject_learning_wake_sink(
+        &self,
+        sink: Arc<dyn MemoryLearningWakeSink>,
+    ) -> Result<()> {
+        self.config
+            .store
+            .learning_wake_registry()
+            .register(self.governance_attachment_identity()?, sink);
+        Ok(())
     }
 
     #[inline(never)]
@@ -189,10 +218,20 @@ impl MemoryRuntime {
         Ok(MemoryGovernanceBindingInstallReport { binding: snapshot })
     }
 
+    pub fn clear_governance_binding(&self) {
+        self.governance_current_binding
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
     #[inline(never)]
     pub fn deferred_governance_report(&self) -> Result<DeferredGovernanceQueueReport> {
         self.shared_runtime_budget();
-        let raws = self.config.store.list_raw_prefix(NS_GOV_JOB, "", 128)?;
+        let raws =
+            self.config
+                .store
+                .list_raw_prefix(NS_GOV_JOB, &self.governance_job_prefix(), 128)?;
         let mut jobs: Vec<PostTurnGovernanceJob> = Vec::new();
         for (_, raw) in raws {
             let job =
@@ -263,7 +302,7 @@ impl MemoryRuntime {
         ))
     }
 
-    pub(crate) fn runtime_for_subject_governance_job(
+    pub(crate) fn runtime_for_subject_governance_job_or_unverified_scope(
         self: &Arc<Self>,
         job: &PostTurnGovernanceJob,
     ) -> Result<Arc<Self>> {
@@ -286,7 +325,7 @@ impl MemoryRuntime {
         self.shared_runtime_budget();
         self.config
             .store
-            .get_json_boxed(NS_GOV_JOB, job_id)?
+            .get_json_boxed(NS_GOV_JOB, &self.governance_job_key(job_id))?
             .ok_or_else(|| Error::not_found("governance_job", "job not found"))
     }
 
@@ -331,10 +370,7 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    pub(crate) fn prepare_governance_attempt_authority_boxed(
-        &self,
-        request: MemoryGovernanceAttemptAuthorityRequest,
-    ) -> Result<Box<PostTurnGovernanceAttemptAuthorityV3>> {
+    fn ensure_esp_job_privacy_and_source_active(&self, job: &PostTurnGovernanceJob) -> Result<()> {
         if !self
             .config
             .privacy_policy
@@ -345,7 +381,60 @@ impl MemoryRuntime {
                 "disclosure_forbidden_by_privacy_policy",
             ));
         }
+        if job.privacy_authority.exact_policy_digest != self.esp_privacy_policy_digest() {
+            return Err(Error::conflict(
+                "governance_disclosure_authority",
+                "source runtime privacy policy differs or forbids disclosure",
+            ));
+        }
+        let key = bm_core::memory::ConversationKey::new(
+            &job.identity.memory_space_id,
+            &job.identity.channel_id,
+            &job.identity.conversation_id,
+        )?;
+        let source_active = (|| -> Result<bool> {
+            let Some(receipt) = self.receipt(&key, &job.identity.turn_id)? else {
+                return Ok(false);
+            };
+            if receipt.sequence != job.transcript_sequence
+                || receipt.digest != job.transcript_digest
+            {
+                return Err(Error::conflict(
+                    "governance_egress_authority",
+                    "source turn digest or sequence mismatch",
+                ));
+            }
+            let head = self.read_head(&key)?;
+            if receipt.sequence < head.visible_start() || receipt.sequence > head.last {
+                return Ok(false);
+            }
+            let turn = self.read_sequence(&head, receipt.sequence)?;
+            if turn.turn_id != job.identity.turn_id || turn.session_chat_id != job.identity.chat_id
+            {
+                return Err(Error::conflict(
+                    "governance_egress_authority",
+                    "source turn identity mismatch",
+                ));
+            }
+            Ok(turn.permits_post_turn_learning())
+        })()?;
+        if !source_active {
+            self.cancel_esp_gov_job_if_active(&job.job_id)?;
+            return Err(Error::conflict(
+                "governance_egress_authority",
+                "source turn was withdrawn or masked",
+            ));
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(crate) fn prepare_governance_attempt_authority_boxed(
+        &self,
+        request: MemoryGovernanceAttemptAuthorityRequest,
+    ) -> Result<Box<PostTurnGovernanceAttemptAuthorityV3>> {
         let job = self.governance_job_status_boxed(&request.job_id)?;
+        self.ensure_esp_job_privacy_and_source_active(&job)?;
         let disc_digest = format!(
             "sha256:{}",
             bare_hex_sha256(
@@ -370,7 +459,11 @@ impl MemoryRuntime {
     }
 
     fn save_gov_job(&self, job: &PostTurnGovernanceJob) -> Result<()> {
-        let rec = CompactEspStore::put_json_serialized(NS_GOV_JOB, &job.job_id, job)?;
+        let rec = CompactEspStore::put_json_serialized(
+            NS_GOV_JOB,
+            &self.governance_job_key(&job.job_id),
+            job,
+        )?;
         self.config.store.commit_records(
             &format!("tx-job-{}", job.state_revision),
             vec![rec],
@@ -383,14 +476,30 @@ impl MemoryRuntime {
         &self,
         request: Box<MemoryGovernanceJobClaimRequest>,
     ) -> Result<Box<PostTurnGovernanceJob>> {
+        let _guard = self.config.store.transcript_guard()?;
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
         let now = self.governance_now_secs();
-        if job.status == PostTurnGovernanceJobStatusV2::Leased
-            && job.lease_until.is_some_and(|u| u > now)
-        {
+        let claimable = match job.status {
+            PostTurnGovernanceJobStatusV2::Pending
+            | PostTurnGovernanceJobStatusV2::RetryWaiting => {
+                job.next_attempt_at.is_none_or(|due| due <= now)
+            }
+            PostTurnGovernanceJobStatusV2::Leased => {
+                job.lease_until.is_some_and(|until| until <= now)
+            }
+            PostTurnGovernanceJobStatusV2::BlockedConfiguration => job
+                .execution_block_authority
+                .as_ref()
+                .is_some_and(|authority| {
+                    authority.typed_block_reason
+                        == crate::PostTurnGovernanceExecutionBlockReasonV1::BindingUnavailable
+                }),
+            _ => false,
+        };
+        if !claimable {
             return Err(Error::conflict(
                 "governance_job_claim",
-                "job already leased",
+                "job is not claimable",
             ));
         }
         job.status = PostTurnGovernanceJobStatusV2::Leased;
@@ -398,6 +507,10 @@ impl MemoryRuntime {
         job.lease_until = Some(request.lease_until);
         job.lease_epoch = job.lease_epoch.saturating_add(1);
         job.attempt_count = job.attempt_count.saturating_add(1);
+        job.execution_binding = PostTurnGovernanceExecutionBindingV1::Bound {
+            binding_id: request.authority.binding_id.clone(),
+            binding_revision: request.authority.binding_revision,
+        };
         job.attempt_authority = Some(request.authority);
         job.execution_block_authority = None;
         job.blocking_reason = None;
@@ -412,7 +525,27 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceJobBlockRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
-        let mut job = self.governance_job_status_boxed(&request.job_id)?;
+        let _guard = self.config.store.transcript_guard()?;
+        let job = self.governance_job_status_boxed(&request.job_id)?;
+        self.persist_blocked_governance_job(job, request)
+    }
+
+    fn persist_blocked_governance_job(
+        &self,
+        mut job: Box<PostTurnGovernanceJob>,
+        request: MemoryGovernanceJobBlockRequest,
+    ) -> Result<Box<PostTurnGovernanceJob>> {
+        if matches!(
+            job.status,
+            PostTurnGovernanceJobStatusV2::Succeeded
+                | PostTurnGovernanceJobStatusV2::Cancelled
+                | PostTurnGovernanceJobStatusV2::DeadLetter
+        ) {
+            return Err(Error::conflict(
+                "post_turn_governance_block",
+                "terminal governance job cannot be blocked",
+            ));
+        }
         job.status = match request.kind {
             MemoryGovernanceBlockKind::Configuration => {
                 PostTurnGovernanceJobStatusV2::BlockedConfiguration
@@ -437,12 +570,18 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceClaimedJobBlockRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
-        self.block_governance_job_boxed(MemoryGovernanceJobBlockRequest {
-            job_id: request.job_id,
-            kind: request.kind,
-            reason: request.reason,
-            execution_block_authority: request.execution_block_authority,
-        })
+        let _guard = self.config.store.transcript_guard()?;
+        let job = self.governance_job_status_boxed(&request.job_id)?;
+        self.ensure_governance_job_lease(&job, &request.lease_owner, request.lease_epoch)?;
+        self.persist_blocked_governance_job(
+            job,
+            MemoryGovernanceJobBlockRequest {
+                job_id: request.job_id,
+                kind: request.kind,
+                reason: request.reason,
+                execution_block_authority: request.execution_block_authority,
+            },
+        )
     }
 
     #[inline(never)]
@@ -450,6 +589,7 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceClaimedJobYieldRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
+        let _guard = self.config.store.transcript_guard()?;
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
         let now = self.governance_now_secs();
         if job.status != PostTurnGovernanceJobStatusV2::Leased
@@ -490,7 +630,19 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceJobResumeRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
+        let _guard = self.config.store.transcript_guard()?;
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
+        if !matches!(
+            job.status,
+            PostTurnGovernanceJobStatusV2::BlockedConfiguration
+                | PostTurnGovernanceJobStatusV2::BlockedCapability
+                | PostTurnGovernanceJobStatusV2::BlockedPolicy
+        ) {
+            return Err(Error::conflict(
+                "post_turn_governance_resume",
+                "only a blocked governance job can be resumed",
+            ));
+        }
         let now = self.governance_now_secs();
         job.status = PostTurnGovernanceJobStatusV2::Pending;
         job.next_attempt_at = Some(now);
@@ -507,7 +659,9 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceJobRetryRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
+        let _guard = self.config.store.transcript_guard()?;
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
+        self.ensure_governance_job_lease(&job, &request.lease_owner, request.lease_epoch)?;
         let now = self.governance_now_secs();
         job.lease_owner = None;
         job.lease_until = None;
@@ -532,7 +686,9 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceJobFailRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
+        let _guard = self.config.store.transcript_guard()?;
         let mut job = self.governance_job_status_boxed(&request.job_id)?;
+        self.ensure_governance_job_lease(&job, &request.lease_owner, request.lease_epoch)?;
         let now = self.governance_now_secs();
         job.status = PostTurnGovernanceJobStatusV2::DeadLetter;
         job.lease_owner = None;
@@ -555,9 +711,22 @@ impl MemoryRuntime {
         lease_epoch: u64,
     ) -> Result<()> {
         let job = self.governance_job_status_boxed(job_id)?;
+        self.ensure_governance_job_lease(&job, lease_owner, lease_epoch)?;
+        self.ensure_esp_job_privacy_and_source_active(&job)
+    }
+
+    fn ensure_governance_job_lease(
+        &self,
+        job: &PostTurnGovernanceJob,
+        lease_owner: &str,
+        lease_epoch: u64,
+    ) -> Result<()> {
         if job.status != PostTurnGovernanceJobStatusV2::Leased
             || job.lease_owner.as_deref() != Some(lease_owner)
             || job.lease_epoch != lease_epoch
+            || job
+                .lease_until
+                .is_none_or(|until| until <= self.governance_now_secs())
         {
             return Err(Error::conflict(
                 "governance_egress_authority",
@@ -571,14 +740,70 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceCredentialChangedRequest,
     ) -> Result<MemoryGovernanceCredentialChangedReport> {
+        self.recover_esp_credentials(request, false)
+    }
+
+    pub fn governance_credential_changed_subject_wide(
+        &self,
+        request: MemoryGovernanceCredentialChangedRequest,
+    ) -> Result<MemoryGovernanceCredentialChangedReport> {
+        self.recover_esp_credentials(request, true)
+    }
+
+    fn recover_esp_credentials(
+        &self,
+        request: MemoryGovernanceCredentialChangedRequest,
+        subject_wide: bool,
+    ) -> Result<MemoryGovernanceCredentialChangedReport> {
         if !request.authority.authorizes(
             &self.governance_attachment_identity()?,
             MemoryLearningServiceControlOperation::CredentialRecovery,
         ) {
             return Err(Error::config_code("governance_control", "authority_denied"));
         }
+        let _guard = self.config.store.transcript_guard()?;
+        let now = self.governance_now_secs();
+        let prefix = self.governance_job_prefix();
+        let mut after = None;
+        let mut resumed_jobs = 0usize;
+        while let Some((raw_key, bytes)) = self
+            .config
+            .store
+            .list_after(NS_GOV_JOB, &prefix, after.as_deref(), 1)?
+            .pop()
+        {
+            after = Some(raw_key);
+            let mut job: Box<PostTurnGovernanceJob> =
+                bm_core::compact_runtime::json::from_slice(&bytes)
+                    .map(Box::new)
+                    .map_err(|e| Error::config("compact_esp_store_decode", e.to_string()))?;
+            drop(bytes);
+            if !subject_wide
+                && (job.identity.channel_id != self.config.scope.channel
+                    || job.identity.chat_id != self.config.scope.chat_id)
+            {
+                continue;
+            }
+            if job.status != PostTurnGovernanceJobStatusV2::BlockedConfiguration
+                || job.execution_block_authority.as_ref().is_none_or(|b| {
+                    !b.typed_block_reason.is_credential_scoped()
+                        || b.credential_ref_safe_id.as_deref()
+                            != Some(&request.credential_ref_safe_id)
+                })
+            {
+                continue;
+            }
+            job.status = PostTurnGovernanceJobStatusV2::Pending;
+            job.next_attempt_at = Some(now);
+            job.blocking_reason = None;
+            job.execution_block_authority = None;
+            job.state_revision = job.state_revision.saturating_add(1);
+            job.updated_at = now.max(job.updated_at);
+            self.save_gov_job(&job)?;
+            resumed_jobs = resumed_jobs.saturating_add(1);
+        }
         Ok(MemoryGovernanceCredentialChangedReport {
-            resumed_jobs: 0,
+            resumed_jobs,
             already_applied_jobs: 0,
         })
     }
@@ -587,14 +812,73 @@ impl MemoryRuntime {
         &self,
         request: MemoryGovernanceProviderPermissionChangedRequest,
     ) -> Result<MemoryGovernanceProviderPermissionChangedReport> {
+        self.recover_esp_provider_permissions(request, false)
+    }
+
+    pub fn governance_provider_permission_changed_subject_wide(
+        &self,
+        request: MemoryGovernanceProviderPermissionChangedRequest,
+    ) -> Result<MemoryGovernanceProviderPermissionChangedReport> {
+        self.recover_esp_provider_permissions(request, true)
+    }
+
+    fn recover_esp_provider_permissions(
+        &self,
+        request: MemoryGovernanceProviderPermissionChangedRequest,
+        subject_wide: bool,
+    ) -> Result<MemoryGovernanceProviderPermissionChangedReport> {
         if !request.authority.authorizes(
             &self.governance_attachment_identity()?,
             MemoryLearningServiceControlOperation::ProviderPermissionRecovery,
         ) {
             return Err(Error::config_code("governance_control", "authority_denied"));
         }
+        let _guard = self.config.store.transcript_guard()?;
+        let now = self.governance_now_secs();
+        let prefix = self.governance_job_prefix();
+        let mut after = None;
+        let mut resumed_jobs = 0usize;
+        while let Some((raw_key, bytes)) = self
+            .config
+            .store
+            .list_after(NS_GOV_JOB, &prefix, after.as_deref(), 1)?
+            .pop()
+        {
+            after = Some(raw_key);
+            let mut job: Box<PostTurnGovernanceJob> =
+                bm_core::compact_runtime::json::from_slice(&bytes)
+                    .map(Box::new)
+                    .map_err(|e| Error::config("compact_esp_store_decode", e.to_string()))?;
+            drop(bytes);
+            if !subject_wide
+                && (job.identity.channel_id != self.config.scope.channel
+                    || job.identity.chat_id != self.config.scope.chat_id)
+            {
+                continue;
+            }
+            if job.status != PostTurnGovernanceJobStatusV2::BlockedPolicy
+                || job.execution_block_authority.as_ref().is_none_or(|b| {
+                    b.typed_block_reason
+                        != crate::PostTurnGovernanceExecutionBlockReasonV1::ProviderPermissionDenied
+                        || b.binding_id.as_deref() != Some(&request.binding_id)
+                        || b.binding_revision != Some(request.binding_revision)
+                        || b.provider_permission_generation >= Some(request.new_generation)
+                })
+            {
+                continue;
+            }
+            job.status = PostTurnGovernanceJobStatusV2::Pending;
+            job.next_attempt_at = Some(now);
+            job.blocking_reason = None;
+            job.execution_block_authority = None;
+            job.last_provider_permission_recovery_generation = Some(request.new_generation);
+            job.state_revision = job.state_revision.saturating_add(1);
+            job.updated_at = now.max(job.updated_at);
+            self.save_gov_job(&job)?;
+            resumed_jobs = resumed_jobs.saturating_add(1);
+        }
         Ok(MemoryGovernanceProviderPermissionChangedReport {
-            resumed_jobs: 0,
+            resumed_jobs,
             already_applied_jobs: 0,
         })
     }
@@ -615,11 +899,12 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    pub(crate) fn run_claimed_governance(
+    pub(crate) fn run_claimed_governance_with_authority(
         &self,
         http: &mut dyn LlmHttpClient,
         llm: Option<&(dyn CoreLlmClient + Send + Sync)>,
         request: MemoryGovernanceJobRunRequest,
+        authority: Option<&dyn crate::GovernanceCommitAuthority>,
     ) -> Result<MemoryGovernanceJobRunReport> {
         self.revalidate_governance_egress_authority(
             &request.job_id,
@@ -636,63 +921,145 @@ impl MemoryRuntime {
         let turn: Box<TranscriptTurnRecord> = self
             .governed_turn(self.read_head(&key)?.as_ref(), &job.identity.turn_id)?
             .ok_or_else(|| Error::not_found("governance_transcript", "turn missing"))?;
+        if turn.session_chat_id != job.identity.chat_id || turn.sequence != job.transcript_sequence
+        {
+            return Err(Error::conflict(
+                "governance_transcript",
+                "turn scope or sequence differs from the job",
+            ));
+        }
         if !turn.permits_post_turn_learning() {
             return self.cancel_withdrawn_governance(job);
         }
         let now = self.governance_now_secs();
         let mut redo_records = Vec::new();
         let (user_text, reply_text, turn_msgs, soul_admitted) = Self::build_turn_gov_inputs(&turn);
+        struct EspEgressFencedHttp<'a> {
+            inner: &'a mut dyn LlmHttpClient,
+            runtime: &'a MemoryRuntime,
+            job_id: &'a str,
+            lease_owner: &'a str,
+            lease_epoch: u64,
+        }
+        impl LlmHttpClient for EspEgressFencedHttp<'_> {
+            fn do_post(
+                &mut self,
+                url: &str,
+                headers: &[(&str, &str)],
+                body: &[u8],
+            ) -> Result<(u16, bm_core::platform::ResponseBody)> {
+                self.runtime.revalidate_governance_egress_authority(
+                    self.job_id,
+                    self.lease_owner,
+                    self.lease_epoch,
+                )?;
+                self.inner.do_post(url, headers, body)
+            }
+            fn do_post_streaming(
+                &mut self,
+                url: &str,
+                headers: &[(&str, &str)],
+                body: &[u8],
+                max_response_bytes: Option<usize>,
+                on_chunk: &mut dyn FnMut(&[u8]) -> Result<()>,
+            ) -> Result<u16> {
+                self.runtime.revalidate_governance_egress_authority(
+                    self.job_id,
+                    self.lease_owner,
+                    self.lease_epoch,
+                )?;
+                self.inner
+                    .do_post_streaming(url, headers, body, max_response_bytes, on_chunk)
+            }
+        }
+        let mut fenced_http = EspEgressFencedHttp {
+            inner: http,
+            runtime: self,
+            job_id: &request.job_id,
+            lease_owner: &request.lease_owner,
+            lease_epoch: request.lease_epoch,
+        };
         let resp = llm.chat(
-            http,
+            &mut fenced_http,
             CONSOLIDATED_ESP_PULSE_PROMPT,
             &turn_msgs,
             None,
             ToolChoicePolicy::Auto,
         )?;
-        let _guard = self.config.store.transcript_guard()?;
-        self.revalidate_governance_egress_authority(
-            &request.job_id,
-            &request.lease_owner,
-            request.lease_epoch,
-        )?;
-        if !self.continuity_source_active(&key, &job.identity.turn_id)? {
-            return self.cancel_withdrawn_governance(job);
-        }
-        let mut pulse = parse_consolidated_esp_pulse(&resp.content)?;
-        let pg_report = self.apply_pg_patch(
-            pulse.private_garden.take(),
-            soul_admitted,
-            now,
-            &mut redo_records,
-        )?;
-        if soul_admitted {
-            self.apply_soul_pulse_patch(
-                pulse.soul_pulse.take(),
-                &job,
-                &turn,
-                &user_text,
-                &reply_text,
+        crate::learning::commit_under_governance_authority(authority, || {
+            let _guard = self.config.store.transcript_guard()?;
+            self.revalidate_governance_egress_authority(
+                &request.job_id,
+                &request.lease_owner,
+                request.lease_epoch,
+            )?;
+            if !self.continuity_source_active(&key, &job.identity.turn_id)? {
+                return self.cancel_withdrawn_governance(job);
+            }
+            let mut pulse = parse_consolidated_esp_pulse(&resp.content)?;
+            let pg_report = self.apply_pg_patch(
+                pulse.private_garden.take(),
+                soul_admitted,
                 now,
                 &mut redo_records,
             )?;
+            if soul_admitted {
+                self.apply_soul_pulse_patch(
+                    pulse.soul_pulse.take(),
+                    &job,
+                    &turn,
+                    &user_text,
+                    &reply_text,
+                    now,
+                    &mut redo_records,
+                )?;
+            }
+            let sem_report = self.apply_ltm_items(
+                &pulse.long_term,
+                &job.identity.chat_id,
+                &turn.turn_id,
+                now,
+                &mut redo_records,
+            )?;
+            self.finalize_claimed_gov_job(job, pg_report, sem_report, redo_records, now)
+        })
+    }
+
+    fn cancel_esp_gov_job_if_active(&self, job_id: &str) -> Result<()> {
+        let _guard = self.config.store.transcript_guard()?;
+        let Ok(mut job) = self.governance_job_status_boxed(job_id) else {
+            return Ok(());
+        };
+        if matches!(
+            job.status,
+            PostTurnGovernanceJobStatusV2::Succeeded
+                | PostTurnGovernanceJobStatusV2::DeadLetter
+                | PostTurnGovernanceJobStatusV2::Cancelled
+        ) {
+            return Ok(());
         }
-        let sem_report = self.apply_ltm_items(
-            &pulse.long_term,
-            &job.identity.chat_id,
-            &turn.turn_id,
-            now,
-            &mut redo_records,
-        )?;
-        self.finalize_claimed_gov_job(job, pg_report, sem_report, redo_records, now)
+        Self::mark_esp_gov_job_cancelled(&mut job, self.governance_now_secs());
+        self.save_gov_job(&job)
+    }
+
+    fn mark_esp_gov_job_cancelled(job: &mut PostTurnGovernanceJob, now: u64) {
+        job.status = PostTurnGovernanceJobStatusV2::Cancelled;
+        job.lease_owner = None;
+        job.lease_until = None;
+        job.attempt_authority = None;
+        job.execution_block_authority = None;
+        job.next_attempt_at = None;
+        job.blocking_reason = Some("source_withdrawn".to_owned());
+        job.terminal_at = Some(now.max(1));
+        job.updated_at = now.max(job.updated_at);
+        job.state_revision = job.state_revision.saturating_add(1);
     }
 
     fn cancel_withdrawn_governance(
         &self,
         mut job: Box<PostTurnGovernanceJob>,
     ) -> Result<MemoryGovernanceJobRunReport> {
-        job.status = PostTurnGovernanceJobStatusV2::Cancelled;
-        job.terminal_at = Some(self.governance_now_secs());
-        job.state_revision += 1;
+        Self::mark_esp_gov_job_cancelled(&mut job, self.governance_now_secs());
         self.save_gov_job(&job)?;
         Ok(MemoryGovernanceJobRunReport {
             job: *job,
@@ -777,7 +1144,13 @@ impl MemoryRuntime {
             return Ok(());
         }
         let mut inward = self.load_soul_inward()?;
-        let mut rel = self.load_soul_rel()?;
+        let relationship_id = bm_core::memory::resolve_relationship_id(
+            &job.identity.mounted_subject_id,
+            turn.mounted_relationship_id.as_deref(),
+            &job.identity.channel_id,
+            &job.identity.chat_id,
+        )?;
+        let mut rel = self.load_soul_relationship(&relationship_id)?;
         let payload = SelfRuntimeJobPayload {
             trigger: SelfRuntimeTrigger::PostReply,
             user_content: user_text.to_owned(),
@@ -843,7 +1216,7 @@ impl MemoryRuntime {
             rel.outer_voice = Some(ov);
             redo_records.push(CompactEspStore::put_json_serialized(
                 NS_SOUL_REL,
-                &self.soul_rel_key(),
+                &self.soul_rel_key(&relationship_id),
                 &*rel,
             )?);
         }
@@ -1019,14 +1392,18 @@ impl MemoryRuntime {
         job.updated_at = now.max(job.updated_at);
         redo_records.push(CompactEspStore::put_json_serialized(
             NS_GOV_JOB,
-            &job.job_id,
+            &self.governance_job_key(&job.job_id),
             &*job,
         )?);
-        let ev = self.make_store_event(
+        let mut scope = self.config.store.event_scope().clone();
+        scope.channel = job.identity.channel_id.clone();
+        scope.chat_id = job.identity.chat_id.clone();
+        let ev = self.make_scoped_store_event(
             "gov-done",
             MemoryStoreEventKind::MemoryWrite,
             NS_GOV_JOB,
             &job.job_id,
+            scope.with_conversation(job.identity.conversation_id.clone()),
         );
         self.config
             .store

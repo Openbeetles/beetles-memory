@@ -719,15 +719,17 @@ fn source_review_recovery_proof(config: StoreBackendConfig, persistent: bool) {
     };
     assert_eq!(before.revision, Some(1));
     let exact_before = runtime
-        .project_with_subject_soul_selector(
+        .project_with_options(
             projection_request(MemoryRecallTemporalOperation::HistoricalAsOf {
                 as_of_time: 1_800_000_000,
             }),
-            Some(SubjectSoulReadSelectorV1::Exact {
-                generation: before.generation,
-                revision: before.revision.unwrap(),
-                material_digest: before.material_digest.clone().unwrap(),
-            }),
+            bm_sdk::MemoryProjectionOptions::new().subject_soul_selector(Some(
+                SubjectSoulReadSelectorV1::Exact {
+                    generation: before.generation,
+                    revision: before.revision.unwrap(),
+                    material_digest: before.material_digest.clone().unwrap(),
+                },
+            )),
         )
         .unwrap();
     assert!(
@@ -869,11 +871,11 @@ fn source_review_recovery_proof(config: StoreBackendConfig, persistent: bool) {
         if !view.source_read_availability.permits_content() && view.runtime_private_core.is_none())
     );
     let historical_projection = runtime
-        .project_with_subject_soul_selector(
+        .project_with_options(
             projection_request(MemoryRecallTemporalOperation::HistoricalAsOf {
                 as_of_time: 1_800_000_000,
             }),
-            Some(exact),
+            bm_sdk::MemoryProjectionOptions::new().subject_soul_selector(Some(exact)),
         )
         .unwrap();
     assert!(

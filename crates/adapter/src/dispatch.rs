@@ -59,7 +59,11 @@ pub fn project_adapter_report_with_external_snippets(
     let lease = runtime.acquire_runtime_budget_lease()?;
     runtime.execute_with_runtime_budget_lease(&lease, || {
         runtime
-            .project_safe_with_external_snippets(request, external_grounded_snippets)
+            .project_safe_with_options(
+                request,
+                bm_sdk::MemoryProjectionOptions::new()
+                    .external_snippets(external_grounded_snippets),
+            )
             .map(AdapterProjectionReport::from)
     })
 }

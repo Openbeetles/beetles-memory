@@ -672,10 +672,6 @@ input:disabled,textarea:disabled { color:var(--fa); opacity:.48; }
 .gateway-smoke-result-meta {
   display:flex; flex-wrap:wrap; align-items:center; gap:6px; color:var(--mu); font-size:10.5px;
 }
-.gateway-smoke-result pre {
-  max-height:160px; overflow:auto; white-space:pre-wrap; word-break:break-word;
-  font-size:11.5px; line-height:1.5; color:var(--tx);
-}
 .gateway-smoke-result small { color:var(--mu); font-size:10.5px; }
 
 .gateway-rule-grid {

@@ -2,9 +2,9 @@
 
 Use this checklist for maintainer release candidates.
 
-## 0.16.0 Source Candidate
+## Current Source Candidate
 
-- Confirm Store v26 (`STORE_SCHEMA_VERSION = 26`) opens only v26 against Core, SDK, Store, and the bilingual `0.16.0` release notes; an attempted older Store open fails without writes. Verify injectable `EmbeddedStorageIo`, cross-session working continuity, atomic batch turn finalization, brief projection, and cooperative learning yield.
+- Confirm Store v27 (`STORE_SCHEMA_VERSION = 27`) opens only v27 against Core, SDK, Store, and the bilingual release notes; an attempted older Store open (including v26 and earlier) fails without writes. Verify injectable `EmbeddedStorageIo`, cross-session working continuity, atomic batch turn finalization, unified `MemoryProjectionOptions` projection entry points, `EntryRuntime::builder` construction, and subject-wide cooperative learning scheduling.
 - Do not use archive import as migration or run destructive operations on the only real Store copy. Record the targeted Core/SDK/Store/Entry/Adapter/Console evidence and explicitly list unrun Provider, GUI, real-data, and target-platform checks.
 - Only after source checks and documentation agree, record the source commit, immutable `v0.16.0` tag, and both remote readbacks. Do not count a local tag, crates.io package, hosted Release, binary, or deployment as evidence for another surface.
 

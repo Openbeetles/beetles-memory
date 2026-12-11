@@ -435,6 +435,8 @@ pub struct MemoryGraphRecallIndexReport {
     pub read_path_mutation_delta: usize,
     pub source_candidate_count: usize,
     pub matched_source_anchor_count: usize,
+    /// Unique source anchors whose graph indexes could not fit the owner join budget.
+    pub budget_deferred_source_anchor_count: usize,
     pub source_anchor_ids: Vec<String>,
     pub unmatched_source_anchor_ids: Vec<String>,
     pub expanded_node_ids: Vec<String>,

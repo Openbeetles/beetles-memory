@@ -611,6 +611,8 @@ pub struct StorePlatform {
     capacity: StoreCapacityBudget,
     engine: Arc<dyn StoreEngine>,
     transaction_mutex: Arc<Mutex<()>>,
+    pub(crate) learning_wake_registry: Arc<crate::learning_wake::LearningWakeRegistry>,
+    pub(crate) governance_current_binding: Arc<Mutex<Option<PostTurnGovernanceExecutionBindingV1>>>,
     mounted_engine_id: usize,
     schema_manifest: StoreSchemaManifest,
     open_report: StoreOpenReport,

@@ -609,6 +609,79 @@ fn sqlite_maintenance_verifies_large_store_and_detects_missing_experience_manife
 
 #[cfg(feature = "sqlite-store")]
 #[test]
+fn sqlite_experience_commit_reads_the_touched_subject_closure() {
+    let path = temp_root("sqlite", "bounded-subject");
+    let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile())
+        .expect("sqlite config");
+    let platform = support::open_store(config.clone()).expect("open sqlite store");
+    let seed = |subject, operation| {
+        let fixture = revision_fixture(
+            subject,
+            operation,
+            "extract_pdf_text",
+            1,
+            None,
+            None,
+            None,
+            vec!["release-note".to_string()],
+        );
+        platform
+            .commit_agent_tool_experience_for_nonproduction_harness(fixture.plan.clone())
+            .expect("seed subject experience");
+        fixture
+    };
+    let target = seed("subject:agent-a", "experience-a-1");
+    let sibling = seed("subject:agent-b", "experience-b-1");
+    assert_ne!(target.head.physical_key, sibling.head.physical_key);
+    platform
+        .delete_json_document_for_nonproduction_harness(
+            AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
+            &sibling.manifest.physical_key,
+        )
+        .expect("orphan the sibling's valid head and material");
+
+    let advance = |subject, operation, before: &ExperienceRevisionFixture| {
+        let fixture = revision_fixture(
+            subject,
+            operation,
+            "extract_pdf_text",
+            2,
+            Some(&before.material),
+            Some(&before.head),
+            Some(&before.manifest),
+            vec!["release-note".to_string()],
+        );
+        platform.commit_agent_tool_experience_for_nonproduction_harness(fixture.plan)
+    };
+    let outcome = advance("subject:agent-a", "experience-a-2", &target)
+        .expect("unrelated orphan must not enter the transaction read set");
+    assert_authoritative_operation_closure(&platform, &outcome);
+    let before_rejected_commit = std::fs::read(&path).expect("database before stale write");
+    assert!(advance("subject:agent-b", "experience-b-2", &sibling)
+        .expect_err("the touched subject still requires its exact manifest")
+        .to_string()
+        .contains("precondition"));
+    assert_eq!(
+        std::fs::read(&path).expect("database after stale write"),
+        before_rejected_commit,
+    );
+    drop(platform);
+
+    let verified = bm_sdk::MemoryStoreHandle::verify_sqlite(&config).expect("offline verification");
+    assert!(
+        verified.logical_complete
+            && !verified.is_valid()
+            && verified
+                .findings
+                .iter()
+                .any(|finding| !finding.derived_index),
+        "{verified:?}"
+    );
+    std::fs::remove_file(path).expect("remove sqlite fixture");
+}
+
+#[cfg(feature = "sqlite-store")]
+#[test]
 fn sqlite_concurrent_revision_cas_has_one_winner_and_no_partial_loser() {
     let path = temp_root("sqlite", "concurrent-cas");
     let config = StoreBackendConfig::sqlite(&path, support::native_persistent_profile())

@@ -9,10 +9,14 @@ use bm_sdk::{
     default_agent_subject_id, EvidenceBacklink, GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef,
     LongTermMemoryDraft, LongTermMemoryKind, LongTermMemoryProvenance, MemoryEvidenceAuthority,
     MemoryGraphEdge, MemoryGraphEdgeKind, MemoryGraphNode, MemoryGraphNodeKind, MemoryPrivacyClass,
-    MemoryProjectionRequest, MemoryRecallRequest, MemoryRecallTemporalOperation,
-    MemorySubjectVisibilityPolicy, MemoryWriteRequest, ParsedLongTermMemoryExtraction,
-    PressureLevel, ProceduralProjectionBindingV1, ProfileId, RuntimeLifecycleModeInput,
-    TemporalMemoryGraphNodeOwnerRef, TemporalMemoryGraphWriteRequest, TemporalValidity,
+    MemoryRecallRequest, MemoryRecallTemporalOperation, MemorySubjectVisibilityPolicy,
+    MemoryWriteRequest, ParsedLongTermMemoryExtraction, TemporalMemoryGraphNodeOwnerRef,
+    TemporalMemoryGraphWriteRequest, TemporalValidity,
+};
+#[cfg(feature = "sqlite-store")]
+use bm_sdk::{
+    MemoryProjectionRequest, PressureLevel, ProceduralProjectionBindingV1, ProfileId,
+    RuntimeLifecycleModeInput,
 };
 use support::{empty_store_platform, test_runtime_with_scope_and_subject};
 
@@ -116,10 +120,26 @@ fn ltm_candidate_id(owner_id: &str) -> String {
 #[cfg(feature = "sqlite-store")]
 #[test]
 fn recall_and_project_truncate_cleanly_above_validity_join_budget() {
+    use bm_core::memory::canonical_recall_evidence_group;
+    use bm_sdk::{
+        governed_evidence_document_content_digest, GovernedEvidenceDocumentChunk,
+        GovernedEvidenceDocumentDraft, GovernedEvidenceDocumentSourceKind,
+        MemoryEvidenceDocumentMutation, NonproductionRuntimeBudgetLimits,
+    };
+
     let profile = host_embedded_profile();
     let db = TempSqliteDb::new("bounded-closure");
+    let mut facet_budget = empty_store_platform(profile)
+        .runtime_budget()
+        .facet_recall_budget;
+    facet_budget.max_facet_index_docs_read = 76;
+    let limits = NonproductionRuntimeBudgetLimits::new()
+        .try_with_facet_recall_budget(facet_budget)
+        .expect("facet read limit");
     let platform = bm_sdk::MemoryStoreHandle::open_for_nonproduction_harness(
-        bm_sdk::StoreBackendConfig::sqlite(&db.path, profile).expect("sqlite config"),
+        bm_sdk::StoreBackendConfig::sqlite(&db.path, profile)
+            .expect("sqlite config")
+            .with_nonproduction_runtime_budget_limits(limits),
     )
     .expect("sqlite store");
     let runtime = test_runtime_with_scope_and_subject(
@@ -225,6 +245,53 @@ fn recall_and_project_truncate_cleanly_above_validity_join_budget() {
         .expect("write bounded-closure graph");
     assert!(gw.accepted, "{:?}", gw.gate_failures);
 
+    let evidence_id = "evidence:focusmatch";
+    let source_locator = "opaque://sdk-contract/focusmatch";
+    let evidence_group = canonical_recall_evidence_group(evidence_id);
+    let body = "Independent focusmatch corroboration.";
+    let chunks = vec![GovernedEvidenceDocumentChunk {
+        identity: "section:contract".to_string(),
+        ordinal: 0,
+        body: body.to_string(),
+    }];
+    let content_digest = governed_evidence_document_content_digest(
+        source_locator,
+        &evidence_group,
+        None,
+        body,
+        &chunks,
+    );
+    let evidence_write = runtime
+        .write(MemoryWriteRequest::GovernedEvidenceDocuments {
+            mutations: vec![MemoryEvidenceDocumentMutation::Upsert {
+                draft: Box::new(GovernedEvidenceDocumentDraft {
+                    memory_space_id: bm_sdk::default_memory_space_id("owner-default"),
+                    mounted_subject_id: default_agent_subject_id("agent-main"),
+                    document_id: evidence_id.to_string(),
+                    scope: Default::default(),
+                    collection_id: None,
+                    logical_document_id: None,
+                    part_index: None,
+                    part_count: None,
+                    valid_from: None,
+                    valid_until: None,
+                    source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
+                    source_locator: source_locator.to_string(),
+                    canonical_evidence_group: evidence_group,
+                    evidence_family_group: None,
+                    source_revision: 1,
+                    body: body.to_string(),
+                    content_digest,
+                    chunks,
+                    authority: MemoryEvidenceAuthority::WorldObservation,
+                    privacy: MemoryPrivacyClass::SharedWithSubject,
+                    observed_at: 1_800_000_000,
+                }),
+            }],
+        })
+        .expect("seed separate evidence owner");
+    assert!(evidence_write.accepted, "{evidence_write:?}");
+
     let recall = runtime
         .recall(MemoryRecallRequest {
             temporal_operation: MemoryRecallTemporalOperation::Current,
@@ -241,12 +308,24 @@ fn recall_and_project_truncate_cleanly_above_validity_join_budget() {
     );
     assert!(recall.facet_index_report.manifest_integrity_verified);
     assert!(recall
+        .facet_index_report
+        .exact_facet_candidate_ids
+        .contains(&governed_memory_recall_candidate_id(
+            &GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::EvidenceDocument, evidence_id),
+        )));
+    assert!(recall
         .delivery_report
         .selected_candidate_ids
         .contains(&ltm_candidate_id(&target_owner_id)));
     assert!(recall.graph_index_report.used);
     assert!(!recall.graph_index_report.maintenance_required);
-    assert_eq!(recall.graph_index_report.filtered_node_count, 2);
+    assert_eq!(
+        recall
+            .graph_index_report
+            .budget_deferred_source_anchor_count,
+        0
+    );
+    assert_eq!(recall.graph_index_report.filtered_node_count, 3);
 
     let projection = runtime
         .project(MemoryProjectionRequest {
@@ -605,12 +684,22 @@ fn seed_tight_budget_two_anchor_graph(db: &TempSqliteDb) -> (String, String, Str
     }
     seed_in_batches(&runtime, drafts);
 
+    let mut graph = build_chain_graph_request(&[
+        (&[high_anchor_id.clone(), high_neighbor_id.clone()], "high"),
+        (&mid_chain, "mid"),
+        (&low_chain, "low"),
+    ]);
+    // Each secondary anchor needs 35 distinct owner joins within its own
+    // neighborhood. The two neighborhoods cannot both fit in 64 joins.
+    for edge in &mut graph.edges {
+        if edge.edge_id.starts_with("edge-mid-") {
+            edge.from_node_id.clone_from(&mid_anchor_id);
+        } else if edge.edge_id.starts_with("edge-low-") {
+            edge.from_node_id.clone_from(&low_anchor_id);
+        }
+    }
     let gw = runtime
-        .write_temporal_memory_graph(build_chain_graph_request(&[
-            (&[high_anchor_id.clone(), high_neighbor_id.clone()], "high"),
-            (&mid_chain, "mid"),
-            (&low_chain, "low"),
-        ]))
+        .write_temporal_memory_graph(graph)
         .expect("write tight-budget multi-anchor graph");
     assert!(gw.accepted, "{:?}", gw.gate_failures);
     (
@@ -687,7 +776,8 @@ fn graph_recall_closure_loads_only_selected_anchor_neighborhood_above_join_budge
 #[test]
 fn dense_graph_defers_excess_anchors_cleanly_while_prioritizing_top_query_anchor() {
     let db = TempSqliteDb::new("dense-graph-defer");
-    let (_, high_neighbor_id, _, _) = seed_tight_budget_two_anchor_graph(&db);
+    let (_, high_neighbor_id, mid_anchor_id, low_anchor_id) =
+        seed_tight_budget_two_anchor_graph(&db);
     let runtime = open_sqlite_runtime(&db, host_embedded_profile());
 
     let recall = runtime
@@ -701,6 +791,24 @@ fn dense_graph_defers_excess_anchors_cleanly_while_prioritizing_top_query_anchor
         .expect("dense graph must defer excess anchor cleanly");
     assert!(recall.graph_index_report.used);
     assert!(!recall.graph_index_report.maintenance_required);
+    assert_eq!(
+        recall
+            .graph_index_report
+            .budget_deferred_source_anchor_count,
+        1
+    );
+    assert!(
+        !recall
+            .graph_index_report
+            .unmatched_source_anchor_ids
+            .contains(&ltm_candidate_id(&mid_anchor_id))
+            && !recall
+                .graph_index_report
+                .unmatched_source_anchor_ids
+                .contains(&ltm_candidate_id(&low_anchor_id)),
+        "budget-deferred anchors must not be misreported as unmatched: {:?}",
+        recall.graph_index_report.unmatched_source_anchor_ids
+    );
     assert!(recall
         .graph_rerank
         .expanded_candidate_ids

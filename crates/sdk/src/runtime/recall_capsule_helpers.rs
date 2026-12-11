@@ -484,6 +484,8 @@ pub(super) fn persistent_graph_integrity_incident(
         incident_token: Some(incident_token),
         read_path_mutation_delta: 0,
         matched_source_anchor_ids: Vec::new(),
+        budget_deferred_source_anchor_count: 0,
+        budget_deferred_source_anchor_ids: BTreeSet::new(),
         expanded_node_ids: Vec::new(),
         candidate_owner_refs: BTreeMap::new(),
     }
@@ -505,6 +507,8 @@ pub(super) struct PersistentRecallGraphLoadReport {
     pub(super) incident_token: Option<String>,
     pub(super) read_path_mutation_delta: usize,
     pub(super) matched_source_anchor_ids: Vec<String>,
+    pub(super) budget_deferred_source_anchor_count: usize,
+    pub(super) budget_deferred_source_anchor_ids: BTreeSet<String>,
     pub(super) expanded_node_ids: Vec<String>,
     pub(super) candidate_owner_refs: BTreeMap<String, GovernedMemoryOwnerRef>,
 }
@@ -764,7 +768,12 @@ pub(super) fn build_memory_graph_index_report(
     } else {
         candidate_ids
             .iter()
-            .filter(|candidate_id| !source_anchor_ids.contains(candidate_id))
+            .filter(|candidate_id| {
+                !source_anchor_ids.contains(candidate_id)
+                    && !persistent_graph
+                        .budget_deferred_source_anchor_ids
+                        .contains(*candidate_id)
+            })
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -790,6 +799,7 @@ pub(super) fn build_memory_graph_index_report(
         read_path_mutation_delta: persistent_graph.read_path_mutation_delta,
         source_candidate_count: candidate_ids.len(),
         matched_source_anchor_count: source_anchor_ids.len(),
+        budget_deferred_source_anchor_count: persistent_graph.budget_deferred_source_anchor_count,
         source_anchor_ids,
         unmatched_source_anchor_ids,
         indexed_neighbor_count: expanded_node_ids.len(),

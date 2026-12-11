@@ -496,7 +496,59 @@ impl EntryGovernanceModelStore {
             let state = lock_recover(&self.state);
             (state.epoch, state.file_fingerprint, state.binding.clone())
         };
-        let (latest, next_fp) = match scan_latest_revision_path(&paths.binding_dir)? {
+        // Revisions are strictly sequential (1, 2, ...). Probe O(1) exact revision
+        // paths instead of scanning the historical revision directory on every call.
+        let probed_latest = match cached_fp {
+            Some((cached_rev, _, _)) => {
+                let next_path = revision_path(&paths.binding_dir, cached_rev.saturating_add(1));
+                if !next_path.exists() {
+                    let cur_path = revision_path(&paths.binding_dir, cached_rev);
+                    if cur_path.exists() {
+                        let cur_fp = revision_file_fingerprint(&cur_path, cached_rev)?;
+                        if cached_fp == Some(cur_fp) {
+                            return Ok(cached_binding);
+                        }
+                        Some((cached_rev, cur_path))
+                    } else {
+                        scan_latest_revision_path(&paths.binding_dir)?
+                    }
+                } else {
+                    let mut rev = cached_rev.saturating_add(1);
+                    let mut path = next_path;
+                    loop {
+                        let candidate = revision_path(&paths.binding_dir, rev.saturating_add(1));
+                        if !candidate.exists() {
+                            break;
+                        }
+                        rev = rev.saturating_add(1);
+                        path = candidate;
+                    }
+                    Some((rev, path))
+                }
+            }
+            None => {
+                let first_path = revision_path(&paths.binding_dir, 1);
+                if !first_path.exists() {
+                    if !paths.binding_dir.exists() {
+                        return Ok(None);
+                    }
+                    scan_latest_revision_path(&paths.binding_dir)?
+                } else {
+                    let mut rev = 1u64;
+                    let mut path = first_path;
+                    loop {
+                        let candidate = revision_path(&paths.binding_dir, rev.saturating_add(1));
+                        if !candidate.exists() {
+                            break;
+                        }
+                        rev = rev.saturating_add(1);
+                        path = candidate;
+                    }
+                    Some((rev, path))
+                }
+            }
+        };
+        let (latest, next_fp) = match probed_latest {
             Some((disk_rev, path)) => {
                 let disk_fp = revision_file_fingerprint(&path, disk_rev)?;
                 if cached_fp == Some(disk_fp) {
@@ -527,6 +579,14 @@ impl crate::GovernanceBindingSource for EntryGovernanceModelStore {
             return Ok(None);
         }
         self.provider_binding_from_stored(&binding).map(Some)
+    }
+
+    fn with_current_binding(
+        &self,
+        operation: &mut dyn FnMut(Option<crate::GovernanceProviderBinding>) -> Result<()>,
+    ) -> Result<()> {
+        let _gate = self.lock_update_gate()?;
+        operation(self.current_binding()?)
     }
 }
 

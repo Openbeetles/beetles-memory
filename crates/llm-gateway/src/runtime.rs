@@ -38,11 +38,24 @@ struct GatewayRequestPermit {
 impl GatewayRuntime {
     pub fn open(config: GatewayConfig) -> Result<Self> {
         config.validate()?;
-        let manager = EntryRuntimeManager::open_with_requested_max_runtimes(
-            config.entry.clone(),
-            config.runtime_cache.max_runtimes,
-        )
-        .map_err(|error| GatewayError::runtime_unavailable(error.to_string()))?;
+        let factory = bm_entry::EntryRuntimeFactory::open(config.entry.clone())
+            .map_err(|error| GatewayError::runtime_unavailable(error.to_string()))?;
+        Self::from_factory(config, factory)
+    }
+
+    pub fn from_factory(
+        config: GatewayConfig,
+        factory: bm_entry::EntryRuntimeFactory,
+    ) -> Result<Self> {
+        config.validate()?;
+        if factory.base_config() != &config.entry {
+            return Err(GatewayError::invalid_config(
+                "EntryRuntimeFactory base configuration differs from GatewayConfig.entry",
+            ));
+        }
+        let manager =
+            EntryRuntimeManager::from_factory(factory, Some(config.runtime_cache.max_runtimes))
+                .map_err(|error| GatewayError::runtime_unavailable(error.to_string()))?;
         Ok(Self {
             config,
             manager,

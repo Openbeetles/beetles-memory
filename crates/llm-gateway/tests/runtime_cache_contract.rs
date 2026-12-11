@@ -84,3 +84,23 @@ fn gateway_runtime_cache_request_is_clamped_by_the_opened_runtime_report() {
 
     assert_eq!(gateway.max_cached_runtimes(), compiled_limit);
 }
+
+#[test]
+fn from_factory_rejects_mismatched_entry_runtime_factory() {
+    let gateway_cfg = config();
+    let mut mismatched_entry = gateway_cfg.entry.clone();
+    mismatched_entry.privacy.governance_model_disclosure_allowed =
+        !mismatched_entry.privacy.governance_model_disclosure_allowed;
+    let mismatched_factory =
+        bm_entry::EntryRuntimeFactory::open(mismatched_entry).expect("mismatched factory");
+
+    let err = match GatewayRuntime::from_factory(gateway_cfg, mismatched_factory) {
+        Ok(_) => panic!("mismatched factory must be rejected"),
+        Err(error) => error,
+    };
+    assert!(
+        err.to_string()
+            .contains("EntryRuntimeFactory base configuration differs"),
+        "unexpected error: {err}"
+    );
+}

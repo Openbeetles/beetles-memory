@@ -126,6 +126,10 @@ impl EntryRuntimeFactory {
         })
     }
 
+    pub fn base_config(&self) -> &EntryRuntimeBaseConfig {
+        &self.base
+    }
+
     /// Enables or disables space-shared governed knowledge writes on every
     /// runtime mounted by this factory.
     pub fn with_space_knowledge_write_allowed(mut self, allowed: bool) -> Self {
@@ -159,13 +163,12 @@ impl EntryRuntimeFactory {
     /// profile default; a server's OS time zone is not the user's time zone.
     /// Hosts serving users with different local-time contexts must bind a
     /// separate factory/provider for each such context.
-    pub fn open_with_user_local_time_provider(
-        base: EntryRuntimeBaseConfig,
+    pub fn with_user_local_time_provider(
+        mut self,
         provider: Arc<dyn UserLocalTimeProvider>,
-    ) -> Result<Self> {
-        let mut factory = Self::open(base)?;
-        factory.user_local_time_provider = Some(provider);
-        Ok(factory)
+    ) -> Self {
+        self.user_local_time_provider = Some(provider);
+        self
     }
 
     pub fn runtime_for_scope(&self, scope: EntryRuntimeScope) -> Result<EntryRuntime> {
@@ -257,22 +260,6 @@ impl EntryRuntimeManager {
             requested_max_runtimes,
             state: Mutex::new(EntryRuntimeManagerState::default()),
         })
-    }
-
-    pub fn open_with_requested_max_runtimes(
-        base: EntryRuntimeBaseConfig,
-        requested_max_runtimes: usize,
-    ) -> Result<Self> {
-        if requested_max_runtimes == 0 {
-            return Err(Error::config(
-                "entry_runtime_manager",
-                "requested_max_runtimes must be greater than zero",
-            ));
-        }
-        Self::from_factory(
-            EntryRuntimeFactory::open(base)?,
-            Some(requested_max_runtimes),
-        )
     }
 
     pub fn runtime_budget(&self) -> RuntimeBudgetReport {
@@ -520,6 +507,54 @@ impl EntryRuntimeBudgetLease {
     }
 }
 
+pub struct EntryRuntimeBuilder {
+    config: EntryRuntimeConfig,
+    user_local_time_provider: Option<Arc<dyn UserLocalTimeProvider>>,
+    host_environment_provider: Option<Arc<dyn HostEnvironmentProvider>>,
+    governance_http_client_factory: Option<Arc<dyn crate::GovernanceLlmHttpClientFactory>>,
+    space_knowledge_write_allowed: bool,
+}
+
+impl EntryRuntimeBuilder {
+    pub fn space_knowledge_write_allowed(mut self, allowed: bool) -> Self {
+        self.space_knowledge_write_allowed = allowed;
+        self
+    }
+
+    pub fn user_local_time_provider(mut self, provider: Arc<dyn UserLocalTimeProvider>) -> Self {
+        self.user_local_time_provider = Some(provider);
+        self
+    }
+
+    pub fn host_environment_provider(mut self, provider: Arc<dyn HostEnvironmentProvider>) -> Self {
+        self.host_environment_provider = Some(provider);
+        self
+    }
+
+    pub fn governance_http_client_factory(
+        mut self,
+        factory: Arc<dyn crate::GovernanceLlmHttpClientFactory>,
+    ) -> Self {
+        self.governance_http_client_factory = Some(factory);
+        self
+    }
+
+    pub fn open(self) -> Result<EntryRuntime> {
+        let mut factory = EntryRuntimeFactory::open(self.config.base_config())?
+            .with_space_knowledge_write_allowed(self.space_knowledge_write_allowed);
+        if let Some(provider) = self.user_local_time_provider {
+            factory = factory.with_user_local_time_provider(provider);
+        }
+        if let Some(provider) = self.host_environment_provider {
+            factory = factory.with_host_environment_provider(provider);
+        }
+        if let Some(factory_http) = self.governance_http_client_factory {
+            factory = factory.with_governance_http_client_factory(factory_http);
+        }
+        factory.runtime_for_scope(self.config.runtime_scope())
+    }
+}
+
 impl EntryRuntime {
     fn runtime_skill_subject_scope(&self) -> RuntimeSkillOwningScope {
         RuntimeSkillOwningScope::Subject {
@@ -528,41 +563,17 @@ impl EntryRuntime {
     }
 
     pub fn open(config: EntryRuntimeConfig) -> Result<Self> {
-        let factory = EntryRuntimeFactory::open(config.base_config())?;
-        factory.runtime_for_scope(config.runtime_scope())
+        Self::builder(config).open()
     }
 
-    pub fn open_with_space_knowledge_write_allowed(
-        config: EntryRuntimeConfig,
-        allowed: bool,
-    ) -> Result<Self> {
-        let factory = EntryRuntimeFactory::open(config.base_config())?
-            .with_space_knowledge_write_allowed(allowed);
-        factory.runtime_for_scope(config.runtime_scope())
-    }
-
-    /// Opens a standalone Entry runtime using the host's trusted user-local
-    /// presentation of UTC instants. Governance remounts retain this provider.
-    pub fn open_with_user_local_time_provider(
-        config: EntryRuntimeConfig,
-        provider: Arc<dyn UserLocalTimeProvider>,
-    ) -> Result<Self> {
-        let factory = EntryRuntimeFactory::open_with_user_local_time_provider(
-            config.base_config(),
-            provider,
-        )?;
-        factory.runtime_for_scope(config.runtime_scope())
-    }
-
-    /// Opens a standalone Entry runtime using an explicit host HTTP client
-    /// factory for background governance learning.
-    pub fn open_with_governance_http_client_factory(
-        config: EntryRuntimeConfig,
-        factory: Arc<dyn crate::GovernanceLlmHttpClientFactory>,
-    ) -> Result<Self> {
-        let entry_factory = EntryRuntimeFactory::open(config.base_config())?
-            .with_governance_http_client_factory(factory);
-        entry_factory.runtime_for_scope(config.runtime_scope())
+    pub fn builder(config: EntryRuntimeConfig) -> EntryRuntimeBuilder {
+        EntryRuntimeBuilder {
+            config,
+            user_local_time_provider: None,
+            host_environment_provider: None,
+            governance_http_client_factory: None,
+            space_knowledge_write_allowed: false,
+        }
     }
 
     fn from_store_handle(
@@ -601,6 +612,33 @@ impl EntryRuntime {
             Some(provider) => builder.host_environment_provider(provider),
             None => builder,
         };
+        let preload_governance_model = {
+            let groups = lock_recover(learning_services);
+            if let Some(existing) = groups
+                .iter()
+                .find(|group| group.source_owner_id == config.identity.owner_id)
+            {
+                Arc::clone(&existing.governance_model)
+            } else {
+                drop(groups);
+                Arc::new(EntryGovernanceModelStore::open(
+                    &config.store,
+                    &config.identity.owner_id,
+                    "primary-governance-provider",
+                    config.store.profile().as_str(),
+                )?)
+            }
+        };
+        let resolver_model = Arc::clone(&preload_governance_model);
+        let builder = builder.governance_binding_resolver(Arc::new(move || {
+            let Some(binding) =
+                crate::GovernanceBindingSource::current_binding(resolver_model.as_ref())?
+            else {
+                return Ok(None);
+            };
+            binding.validate()?;
+            Ok(Some(binding.install_request()))
+        }));
         let runtime = Arc::new(builder.build()?);
         let runtime_budget = runtime.runtime_budget();
         let capability = entry_capability_view(
@@ -641,12 +679,7 @@ impl EntryRuntime {
                     service_status_authority,
                 )
             } else {
-                let governance_model = Arc::new(EntryGovernanceModelStore::open(
-                    &config.store,
-                    &config.identity.owner_id,
-                    "primary-governance-provider",
-                    runtime_budget.profile.as_str(),
-                )?);
+                let governance_model = preload_governance_model;
                 let mut service_builder =
                     crate::MemoryLearningService::builder(Arc::clone(&runtime))
                         .control_authorities(control_authorities)
@@ -673,17 +706,7 @@ impl EntryRuntime {
                 )
             }
         } else {
-            (
-                Arc::new(EntryGovernanceModelStore::open(
-                    &config.store,
-                    &config.identity.owner_id,
-                    "primary-governance-provider",
-                    runtime_budget.profile.as_str(),
-                )?),
-                None,
-                None,
-                None,
-            )
+            (preload_governance_model, None, None, None)
         };
         Ok(Self {
             learning_service,
@@ -1723,9 +1746,6 @@ impl EntryRuntime {
                 .map(|adapter| EntryResponse::from_adapter(adapter, lease.report().clone()))?;
         self.console
             .record_adapter_response(operation, &response.adapter);
-        if let Some(attachment) = self.learning_attachment.as_ref() {
-            attachment.wake()?;
-        }
         Ok(response)
     }
 

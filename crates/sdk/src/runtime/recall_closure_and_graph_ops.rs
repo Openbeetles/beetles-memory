@@ -1088,20 +1088,22 @@ impl MemoryRuntime {
             .iter()
             .map(|dependency| (dependency.storage_key.as_str(), dependency))
             .collect::<BTreeMap<_, _>>();
-        let mut selected_index_refs = source_candidate_ids
-            .iter()
-            .filter_map(|candidate_id| {
-                let key = memory_graph_recall_index_key(
-                    memory_space_id,
-                    mounted_subject_id,
-                    candidate_id,
-                );
-                if read_view.is_graph_index_budget_deferred(&key) {
-                    return None;
-                }
-                manifest_index_refs.get(key.as_str()).copied().cloned()
-            })
-            .collect::<Vec<_>>();
+        let mut selected_index_refs = Vec::new();
+        let mut budget_deferred_indexes = BTreeSet::new();
+        let mut budget_deferred_source_anchor_ids = BTreeSet::new();
+        for candidate_id in source_candidate_ids {
+            let key =
+                memory_graph_recall_index_key(memory_space_id, mounted_subject_id, candidate_id);
+            let Some(dependency) = manifest_index_refs.get(key.as_str()).copied() else {
+                continue;
+            };
+            if read_view.is_graph_index_budget_deferred(&key) {
+                budget_deferred_indexes.insert(dependency.storage_key.as_str());
+                budget_deferred_source_anchor_ids.insert(candidate_id.clone());
+            } else {
+                selected_index_refs.push(dependency.clone());
+            }
+        }
         selected_index_refs.sort();
         selected_index_refs.dedup();
 
@@ -1235,6 +1237,8 @@ impl MemoryRuntime {
             incident_token: None,
             read_path_mutation_delta: 0,
             matched_source_anchor_ids,
+            budget_deferred_source_anchor_count: budget_deferred_indexes.len(),
+            budget_deferred_source_anchor_ids,
             expanded_node_ids,
             candidate_owner_refs,
         }

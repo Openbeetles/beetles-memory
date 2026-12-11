@@ -1,5 +1,7 @@
 #[cfg(not(feature = "target-esp"))]
 use std::cmp::Ordering;
+#[cfg(not(feature = "target-esp"))]
+use std::sync::{atomic, Mutex};
 
 use bm_core::memory::{
     PostTurnGovernanceExecutionBlockReasonV1, PostTurnGovernanceJob, PostTurnGovernanceJobRefV2,
@@ -128,7 +130,51 @@ pub(crate) struct SemanticJobSchedule {
     next_due_at: Option<u64>,
 }
 
+#[cfg(not(feature = "target-esp"))]
+#[derive(Default)]
+pub(crate) struct SubjectGovernanceScanState {
+    generation: atomic::AtomicU64,
+    pub(crate) continuation: Mutex<Option<SubjectGovernanceScan>>,
+}
+
+#[cfg(not(feature = "target-esp"))]
+impl SubjectGovernanceScanState {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(atomic::Ordering::Acquire)
+    }
+}
+
+#[cfg(not(feature = "target-esp"))]
+impl crate::MemoryLearningWakeSink for SubjectGovernanceScanState {
+    fn wake(&self) {
+        self.generation.fetch_add(1, atomic::Ordering::AcqRel);
+    }
+}
+
+#[cfg(not(feature = "target-esp"))]
+pub(crate) struct SubjectGovernanceScan {
+    pub(crate) after: String,
+    pub(crate) semantic_done: bool,
+    pub(crate) procedural_after: String,
+    pub(crate) started_at: u64,
+    pub(crate) execution_available: bool,
+    pub(crate) wake_generation: u64,
+    pub(crate) schedule: SemanticJobSchedule,
+    pub(crate) procedural:
+        crate::learning::LearningQueueDiscovery<Box<bm_core::memory::ProceduralFeedbackJobV2>>,
+}
+
 impl SemanticJobSchedule {
+    #[cfg(not(feature = "target-esp"))]
+    pub(crate) fn release_cached_jobs(&mut self) {
+        if let Some(candidate) = self.ready.as_mut() {
+            candidate.loaded = None;
+        }
+        if let Some((candidate, _)) = self.blocked.as_mut() {
+            candidate.loaded = None;
+        }
+    }
+
     pub(crate) fn observe(
         &mut self,
         scope_key: &str,
@@ -217,6 +263,7 @@ impl SemanticJobSchedule {
                 .transpose()?,
             has_more_due: self.has_more_due,
             next_due_at: self.next_due_at,
+            scan_pending: false,
         })
     }
 }
@@ -228,6 +275,28 @@ mod tests {
         PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceIdentityV2,
         PostTurnGovernancePrivacyAuthorityV1,
     };
+
+    #[cfg(not(feature = "target-esp"))]
+    #[test]
+    fn subject_scan_ignores_notifications_from_other_subjects() {
+        let registry = crate::learning_wake::LearningWakeRegistry::default();
+        let scan = std::sync::Arc::new(SubjectGovernanceScanState::default());
+        let identity = |subject: &str, channel: &str| {
+            crate::MemoryLearningAttachmentIdentity::new(
+                "store".to_owned(),
+                "registry".to_owned(),
+                "space".to_owned(),
+                subject.to_owned(),
+                channel.to_owned(),
+                "chat".to_owned(),
+            )
+        };
+        registry.register(identity("agent-a", "cli"), scan.clone());
+        registry.notify(|| Ok(identity("agent-b", "web")));
+        assert_eq!(scan.generation(), 0);
+        registry.notify(|| Ok(identity("agent-a", "web")));
+        assert_eq!(scan.generation(), 1);
+    }
 
     fn job(turn_id: &str, now: u64) -> PostTurnGovernanceJob {
         let digest = format!("sha256:{}", "a".repeat(64));

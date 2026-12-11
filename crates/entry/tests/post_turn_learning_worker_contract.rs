@@ -8,7 +8,7 @@ mod support;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -194,29 +194,29 @@ struct FakeOpenAiServer {
 
 impl FakeOpenAiServer {
     fn start() -> Self {
-        Self::start_with_options(0, Duration::ZERO, false, false, false)
+        Self::start_with_options(0, Duration::ZERO, false, false, false, None)
     }
 
     fn start_with_behavior(failures: usize, response_delay: Duration) -> Self {
-        Self::start_with_options(failures, response_delay, false, false, false)
+        Self::start_with_options(failures, response_delay, false, false, false, None)
     }
 
     fn start_with_malformed_long_term_output() -> Self {
-        Self::start_with_options(0, Duration::ZERO, true, false, false)
+        Self::start_with_options(0, Duration::ZERO, true, false, false, None)
     }
 
     fn start_with_auth_rejection() -> Self {
-        Self::start_with_options(0, Duration::ZERO, false, true, false)
+        Self::start_with_options(0, Duration::ZERO, false, true, false, None)
     }
 
     fn start_with_permission_denial() -> Self {
-        let server = Self::start_with_options(0, Duration::ZERO, false, false, false);
+        let server = Self::start_with_options(0, Duration::ZERO, false, false, false, None);
         server.response_status.store(403, Ordering::Release);
         server
     }
 
     fn start_with_learning() -> Self {
-        Self::start_with_options(0, Duration::ZERO, false, false, true)
+        Self::start_with_options(0, Duration::ZERO, false, false, true, None)
     }
 
     fn start_with_options(
@@ -225,6 +225,7 @@ impl FakeOpenAiServer {
         malformed_long_term_output: bool,
         auth_rejected: bool,
         production_learning: bool,
+        mut first_response_gate: Option<mpsc::Receiver<()>>,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake model");
         listener
@@ -248,6 +249,10 @@ impl FakeOpenAiServer {
                     Ok((mut stream, _)) => {
                         let body = read_http_body(&mut stream);
                         thread_calls.fetch_add(1, Ordering::SeqCst);
+                        if let Some(gate) = first_response_gate.take() {
+                            gate.recv_timeout(Duration::from_secs(4))
+                                .expect("release fake response");
+                        }
                         if response_delay != Duration::ZERO {
                             std::thread::sleep(response_delay);
                         }
@@ -745,6 +750,94 @@ fn two_entry_learning_services_share_one_backend_claim_and_one_terminal_receipt(
         .job;
     assert_eq!(status.status, PostTurnGovernanceJobStatusV2::Succeeded);
     assert!(status.receipt.is_some());
+}
+
+#[test]
+fn disabling_provider_discards_inflight_result_and_reenable_only_runs_current_work() {
+    let root = temp_store("provider-revoke");
+    let runtime = runtime(&root);
+    let (release, gate) = mpsc::channel();
+    let fake =
+        FakeOpenAiServer::start_with_options(0, Duration::ZERO, false, false, false, Some(gate));
+    configure_model(&runtime, &fake);
+    let first = runtime
+        .runtime()
+        .finalize_turn(finalize_request(
+            "conversation-revoke",
+            "turn-before-disable",
+        ))
+        .expect("finalize active turn")
+        .memory_consolidation
+        .job_id
+        .expect("active job");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while fake.calls.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "model call did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let queued = runtime
+        .runtime()
+        .finalize_turn(finalize_request(
+            "conversation-still-queued",
+            "turn-bound-but-queued",
+        ))
+        .expect("finalize queued turn before disable")
+        .memory_consolidation
+        .job_id
+        .expect("queued old binding");
+    runtime
+        .console_update_governance_model(EntryGovernanceModelConfigUpdate {
+            enabled: false,
+            protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+            endpoint: fake.endpoint(),
+            model: "fixture-memory-model".to_string(),
+            auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+            request_timeout_ms: 5_000,
+            max_input_tokens: 8_192,
+            max_output_tokens: 512,
+        })
+        .expect("disable model while network is in flight");
+    let second = runtime
+        .runtime()
+        .finalize_turn(finalize_request(
+            "conversation-revoke",
+            "turn-while-disabled",
+        ))
+        .expect("finalize while disabled")
+        .memory_consolidation
+        .job_id
+        .expect("queued job");
+    release.send(()).expect("return fake result after disable");
+    wait_for_job(
+        &runtime,
+        &first,
+        PostTurnGovernanceJobStatusV2::BlockedPolicy,
+    );
+    wait_for_job(
+        &runtime,
+        &queued,
+        PostTurnGovernanceJobStatusV2::BlockedPolicy,
+    );
+    wait_for_job(
+        &runtime,
+        &second,
+        PostTurnGovernanceJobStatusV2::BlockedConfiguration,
+    );
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+
+    configure_model(&runtime, &fake);
+    wait_for_job(&runtime, &second, PostTurnGovernanceJobStatusV2::Succeeded);
+    let revoked = runtime
+        .runtime()
+        .governance_job_status(bm_sdk::MemoryGovernanceJobStatusRequest { job_id: first })
+        .expect("revoked status")
+        .job;
+    assert_eq!(revoked.status, PostTurnGovernanceJobStatusV2::BlockedPolicy);
+    assert_eq!(
+        revoked.blocking_reason.as_deref(),
+        Some("governance_provider_authorization_revoked")
+    );
+    assert!(revoked.receipt.is_none());
 }
 
 #[test]
@@ -1271,6 +1364,13 @@ fn start_pl3_service(
                 provider_permission_generation: 1,
             }))
         }
+
+        fn with_current_binding(
+            &self,
+            operation: &mut dyn FnMut(Option<GovernanceProviderBinding>) -> bm_sdk::Result<()>,
+        ) -> bm_sdk::Result<()> {
+            operation(self.current_binding()?)
+        }
     }
     struct NoSecret;
     impl GovernanceCredentialResolver for NoSecret {
@@ -1338,4 +1438,269 @@ fn attached_official_service_learns_on_existing_multi_subject_runtime() {
     service
         .shutdown(Instant::now() + Duration::from_secs(2))
         .unwrap();
+}
+
+#[test]
+fn peer_entry_runtime_picks_up_model_switch_and_disable_without_stamping_stale_binding() {
+    let root = temp_store("peer-entry-binding-sync");
+    let profile = support::host_production_profile();
+    let open_chat = |chat_id: &str| {
+        EntryRuntime::open(EntryRuntimeConfig {
+            identity: EntryIdentity {
+                agent_id: "pl1c-agent".to_string(),
+                owner_id: "owner-default".to_string(),
+            },
+            scope: EntryScope {
+                conversation_id: None,
+                channel: "external-ai".to_string(),
+                chat_id: chat_id.to_string(),
+            },
+            store: StoreBackendConfig::sqlite(&root, profile)
+                .expect("SQLite store")
+                .with_fsync(false),
+            transports: EntryTransportConfig::all_disabled(),
+            auth: EntryAuthConfig::disabled_for_local(),
+            idempotency: EntryIdempotencyConfig { max_keys: 32 },
+            privacy: MemoryPrivacyPolicy::standard_private_boundary(),
+            capability: MemoryCapabilityPolicy::strict_profile(),
+        })
+        .expect("peer entry runtime")
+    };
+    let runtime_a = open_chat("chat-a");
+    let runtime_b = open_chat("chat-b");
+    let fake = FakeOpenAiServer::start();
+
+    configure_model(&runtime_a, &fake);
+    runtime_a
+        .console_update_governance_model(EntryGovernanceModelConfigUpdate {
+            enabled: true,
+            protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+            endpoint: fake.endpoint(),
+            model: "fixture-memory-model-v2".to_string(),
+            auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+            request_timeout_ms: 5_000,
+            max_input_tokens: 8_192,
+            max_output_tokens: 512,
+        })
+        .expect("switch governance model on runtime A");
+
+    let mut req_b = finalize_request("conv-b-rev2", "turn-b-rev2");
+    req_b.turn.conversation.chat_id = "chat-b".to_string();
+    let job_rev2 = runtime_b
+        .runtime()
+        .finalize_turn(req_b)
+        .expect("finalize turn on peer runtime B")
+        .memory_consolidation
+        .job_id
+        .expect("job id");
+    wait_for_job(
+        &runtime_b,
+        &job_rev2,
+        PostTurnGovernanceJobStatusV2::Succeeded,
+    );
+
+    runtime_a
+        .console_update_governance_model(EntryGovernanceModelConfigUpdate {
+            enabled: false,
+            protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+            endpoint: fake.endpoint(),
+            model: "fixture-memory-model-v2".to_string(),
+            auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+            request_timeout_ms: 5_000,
+            max_input_tokens: 8_192,
+            max_output_tokens: 512,
+        })
+        .expect("disable governance model on runtime A");
+
+    let mut req_disabled = finalize_request("conv-b-disabled", "turn-b-disabled");
+    req_disabled.turn.conversation.chat_id = "chat-b".to_string();
+    let job_disabled = runtime_b
+        .runtime()
+        .finalize_turn(req_disabled)
+        .expect("finalize turn while disabled")
+        .memory_consolidation
+        .job_id
+        .expect("disabled job id");
+    let snapshot = runtime_b
+        .runtime()
+        .governance_job_status(bm_sdk::MemoryGovernanceJobStatusRequest {
+            job_id: job_disabled.clone(),
+        })
+        .expect("status")
+        .job;
+    assert_eq!(
+        snapshot.execution_binding,
+        bm_sdk::PostTurnGovernanceExecutionBindingV1::Unbound,
+        "peer runtime must not stamp stale binding revision after provider is disabled"
+    );
+    wait_for_job(
+        &runtime_b,
+        &job_disabled,
+        PostTurnGovernanceJobStatusV2::BlockedConfiguration,
+    );
+    configure_model(&runtime_a, &fake);
+    let mut req_reenabled = finalize_request("conv-b-reenabled", "turn-b-reenabled");
+    req_reenabled.turn.conversation.chat_id = "chat-b".to_string();
+    let job_reenabled = runtime_b
+        .runtime()
+        .finalize_turn(req_reenabled)
+        .expect("finalize turn after re-enable")
+        .memory_consolidation
+        .job_id
+        .expect("reenabled job id");
+    wait_for_job(
+        &runtime_b,
+        &job_disabled,
+        PostTurnGovernanceJobStatusV2::Succeeded,
+    );
+    wait_for_job(
+        &runtime_b,
+        &job_reenabled,
+        PostTurnGovernanceJobStatusV2::Succeeded,
+    );
+
+    runtime_a
+        .shutdown_memory_learning_service(Instant::now() + Duration::from_secs(2))
+        .expect("shutdown A");
+    runtime_b
+        .shutdown_memory_learning_service(Instant::now() + Duration::from_secs(2))
+        .expect("shutdown B");
+}
+
+#[test]
+fn subject_wide_learning_service_recovers_cross_channel_credential_and_permission_blocks() {
+    use bm_entry::{
+        GovernanceBindingSource, GovernanceCredentialRequest, GovernanceCredentialResolver,
+        GovernanceProviderBinding, MemoryLearningService, ResolvedGovernanceCredential,
+    };
+    use bm_sdk::*;
+
+    struct DynamicBinding {
+        endpoint: String,
+    }
+    impl GovernanceBindingSource for DynamicBinding {
+        fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
+            Ok(Some(GovernanceProviderBinding {
+                source_owner_id: "cross-channel-fixture".into(),
+                source_config_id: "cross-cfg".into(),
+                source_revision: 1,
+                protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+                endpoint: self.endpoint.clone(),
+                model_id: "fixture-memory-model".into(),
+                credential_reference: Some("SYNTH_CROSS_CRED".into()),
+                request_timeout_ms: 5_000,
+                max_input_tokens: 8_192,
+                max_output_tokens: 512,
+                provider_permission_generation: 1,
+            }))
+        }
+        fn with_current_binding(
+            &self,
+            operation: &mut dyn FnMut(Option<GovernanceProviderBinding>) -> bm_sdk::Result<()>,
+        ) -> bm_sdk::Result<()> {
+            operation(self.current_binding()?)
+        }
+    }
+
+    struct ToggleCredential(AtomicBool);
+    impl GovernanceCredentialResolver for ToggleCredential {
+        fn resolve(
+            &self,
+            req: &GovernanceCredentialRequest,
+        ) -> bm_sdk::Result<ResolvedGovernanceCredential> {
+            if self.0.load(Ordering::Acquire) {
+                ResolvedGovernanceCredential::bearer(
+                    req.credential_reference_safe_id.clone(),
+                    1,
+                    "synthetic-secret",
+                )
+            } else {
+                Err(bm_sdk::Error::config(
+                    "governance_credential_missing",
+                    "synthetic credential missing",
+                ))
+            }
+        }
+    }
+
+    let fake = FakeOpenAiServer::start_with_permission_denial();
+    let store = MemoryStoreHandle::open(
+        StoreBackendConfig::in_memory(support::host_production_profile()).unwrap(),
+    )
+    .unwrap();
+    let build_channel = |channel: &str, chat: &str| {
+        Arc::new(
+            MemoryRuntime::builder()
+                .identity(MemoryIdentity::new("pl1c-agent", "owner-default").unwrap())
+                .scope(MemoryScope::new(channel, chat).unwrap())
+                .store(store.clone())
+                .build()
+                .unwrap(),
+        )
+    };
+    let cli_rt = build_channel("cli", "chat-cli");
+    let web_rt = build_channel("web", "chat-web");
+    let governor = pl3_governor(&cli_rt, store);
+
+    let binding_source = Arc::new(DynamicBinding {
+        endpoint: fake.endpoint(),
+    });
+    let cred_resolver = Arc::new(ToggleCredential(AtomicBool::new(false)));
+    let (service, _attachment) = MemoryLearningService::builder(cli_rt.clone())
+        .subject_wide(true)
+        .control_authorities(governor.learning_service_control_authorities().unwrap())
+        .binding_source(binding_source.clone())
+        .credential_resolver(cred_resolver.clone())
+        .start()
+        .expect("start subject-wide learning service");
+
+    let mut cross_turn = finalize_request("conv-web-cross", "turn-web-cross");
+    cross_turn.turn.conversation.channel = "web".into();
+    cross_turn.turn.conversation.chat_id = "chat-web".into();
+    cross_turn.turn.source.channel = "web".into();
+    let cross_job_id = web_rt
+        .finalize_turn(cross_turn)
+        .expect("finalize cross-channel turn")
+        .memory_consolidation
+        .job_id
+        .expect("cross-channel job id");
+
+    let wait_sdk_job = |expected: PostTurnGovernanceJobStatusV2| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = web_rt
+                .governance_job_status(MemoryGovernanceJobStatusRequest {
+                    job_id: cross_job_id.clone(),
+                })
+                .expect("cross job status")
+                .job
+                .status;
+            if status == expected {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out at status {status:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    wait_sdk_job(PostTurnGovernanceJobStatusV2::BlockedConfiguration);
+
+    cred_resolver.0.store(true, Ordering::Release);
+    service
+        .credential_changed("SYNTH_CROSS_CRED", 1, "op-cross-cred-recover")
+        .expect("subject-wide credential recovery");
+
+    // Server returns HTTP 403 -> job moves from credential block to BlockedPolicy (ProviderPermissionDenied).
+    wait_sdk_job(PostTurnGovernanceJobStatusV2::BlockedPolicy);
+
+    fake.allow_requests();
+    service
+        .provider_permission_changed("cross-cfg", 1, 2, "op-cross-perm-recover")
+        .expect("subject-wide provider permission recovery");
+
+    wait_sdk_job(PostTurnGovernanceJobStatusV2::Succeeded);
+
+    service
+        .shutdown(Instant::now() + Duration::from_secs(2))
+        .expect("shutdown service");
 }

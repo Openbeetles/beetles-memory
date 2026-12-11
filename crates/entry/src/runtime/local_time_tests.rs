@@ -74,11 +74,10 @@ fn assert_provider(runtime: &MemoryRuntime, provider: &Arc<dyn UserLocalTimeProv
 #[test]
 fn standalone_and_governor_remount_keep_the_same_live_provider() {
     let provider: Arc<dyn UserLocalTimeProvider> = Arc::new(PerInstantLocalTime);
-    let entry = EntryRuntime::open_with_user_local_time_provider(
-        config("standalone"),
-        Arc::clone(&provider),
-    )
-    .unwrap();
+    let entry = EntryRuntime::builder(config("standalone"))
+        .user_local_time_provider(Arc::clone(&provider))
+        .open()
+        .unwrap();
     assert_provider(entry.runtime(), &provider);
     let governor = governor_control_runtime(entry.runtime(), entry.store.clone()).unwrap();
     assert_provider(&governor, &provider);
@@ -101,11 +100,9 @@ fn factory_and_manager_remounts_preserve_provider_after_cache_eviction() {
     let provider: Arc<dyn UserLocalTimeProvider> = Arc::new(PerInstantLocalTime);
     let first = config("first");
     let second = config("second");
-    let factory = EntryRuntimeFactory::open_with_user_local_time_provider(
-        first.base_config(),
-        Arc::clone(&provider),
-    )
-    .unwrap();
+    let factory = EntryRuntimeFactory::open(first.base_config())
+        .unwrap()
+        .with_user_local_time_provider(Arc::clone(&provider));
     let directly_mounted = factory.runtime_for_scope(first.runtime_scope()).unwrap();
     assert_provider(directly_mounted.runtime(), &provider);
     drop(directly_mounted);
@@ -131,9 +128,10 @@ fn factory_and_manager_remounts_preserve_provider_after_cache_eviction() {
 #[test]
 fn explicit_unknown_context_is_not_replaced_by_the_entry_host_time_zone() {
     let provider: Arc<dyn UserLocalTimeProvider> = Arc::new(UnknownLocalTime);
-    let entry =
-        EntryRuntime::open_with_user_local_time_provider(config("unknown"), Arc::clone(&provider))
-            .unwrap();
+    let entry = EntryRuntime::builder(config("unknown"))
+        .user_local_time_provider(Arc::clone(&provider))
+        .open()
+        .unwrap();
     let governor = governor_control_runtime(entry.runtime(), entry.store.clone()).unwrap();
     for runtime in [entry.runtime(), &governor] {
         assert!(Arc::ptr_eq(
@@ -151,11 +149,9 @@ fn explicit_unknown_context_is_not_replaced_by_the_entry_host_time_zone() {
 
 #[test]
 fn manager_rejects_zero_capacity_with_an_injected_factory() {
-    let factory = EntryRuntimeFactory::open_with_user_local_time_provider(
-        config("zero-capacity").base_config(),
-        Arc::new(UnknownLocalTime),
-    )
-    .unwrap();
+    let factory = EntryRuntimeFactory::open(config("zero-capacity").base_config())
+        .unwrap()
+        .with_user_local_time_provider(Arc::new(UnknownLocalTime));
     assert!(EntryRuntimeManager::from_factory(factory, Some(0)).is_err());
 }
 

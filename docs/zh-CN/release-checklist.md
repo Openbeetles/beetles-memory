@@ -2,9 +2,9 @@
 
 此清单面向 maintainer release candidate。
 
-## 0.16.0 源码候选
+## 当前源码候选
 
-- 对照 Core、SDK、Store 与双语 `0.16.0` 发布说明核对 **Store v26**（`STORE_SCHEMA_VERSION = 26`）准入规则，确认仅打开 v26，打开旧代次 Store 必须只读失败且不落盘。验证可注入 `EmbeddedStorageIo`、跨会话近期情景连续体、原子批量回合提交、紧凑投影与后台学习协作让权合同。
+- 对照 Core、SDK、Store 与双语发布说明核对 **Store v27**（`STORE_SCHEMA_VERSION = 27`）准入规则，确认仅打开 v27，打开旧代次 Store（含 v26 及更早代次）必须只读失败且不落盘。验证可注入 `EmbeddedStorageIo`、跨会话近期情景连续体、原子批量回合提交、`MemoryProjectionOptions` 统一投影入口、`EntryRuntime::builder` 构造合同与后台学习主体级调度合同。
 - Archive import 不当作迁移，也不对真实 Store 唯一副本执行破坏性操作。完整记录定向 Core/SDK/Store/Entry/Adapter/Console 验证证据，并明确列出未执行的 Provider、GUI、真实数据与目标平台检查。
 - 源码检查和文档一致后，再记录源码 commit、不可移动的 `v0.16.0` tag 与双远端回读。不得以本地 tag、crates.io 包、托管 Release、二进制或部署替代另一发布面的证据。
 

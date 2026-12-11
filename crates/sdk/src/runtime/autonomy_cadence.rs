@@ -114,7 +114,28 @@ impl MemoryRuntime {
         llm: &(dyn CoreLlmClient + Send + Sync),
         request: MemoryIdleSelfRuntimeRequest,
     ) -> Result<MemoryIdleSelfRuntimeReport> {
+        self.run_idle_self_runtime_tick_with_authority(http, llm, request, None)
+    }
+
+    pub fn run_idle_self_runtime_tick_with_authority(
+        &self,
+        http: &mut dyn LlmHttpClient,
+        llm: &(dyn CoreLlmClient + Send + Sync),
+        request: MemoryIdleSelfRuntimeRequest,
+        authority: Option<&dyn crate::GovernanceCommitAuthority>,
+    ) -> Result<MemoryIdleSelfRuntimeReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
+        if !self
+            .config
+            .privacy_policy
+            .governance_model_disclosure_allowed
+        {
+            return Ok(self.idle_report(
+                AutonomyIdleDisposition::SkippedDisabled,
+                None,
+                "governance_model_disclosure_denied",
+            ));
+        }
         if !(self.capabilities.maintenance.profile_allowed
             && self.capabilities.maintenance.compiled
             && self.capabilities.maintenance.config_enabled)
@@ -403,19 +424,29 @@ impl MemoryRuntime {
                     "autonomous Soul governance requires StorePlatform",
                 )
             })?;
-            let outcome = store
-                .commit_subject_soul_mutation_with_runtime_budget(soul_plan, &self.runtime_budget())
-                .map_err(|error| {
-                    Error::config(
-                        "idle_self_runtime.subject_soul",
-                        error.into_store_error().to_string(),
+            let outcome = crate::learning::commit_under_governance_authority(authority, || {
+                store
+                    .commit_subject_soul_mutation_with_runtime_budget(
+                        soul_plan,
+                        &self.runtime_budget(),
                     )
-                })?;
+                    .map_err(|error| {
+                        Error::config(
+                            "idle_self_runtime.subject_soul",
+                            error.into_store_error().to_string(),
+                        )
+                    })
+            })?;
             if outcome.learning_work_enqueued() {
                 self.notify_learning_wake_sinks();
             }
         } else if non_soul_mutated {
-            self.commit_memory_mutation_batch("idle_self_runtime.non_soul", autonomous_additional)?;
+            crate::learning::commit_under_governance_authority(authority, || {
+                self.commit_memory_mutation_batch(
+                    "idle_self_runtime.non_soul",
+                    autonomous_additional,
+                )
+            })?;
         }
         let next_eligible = Some(now_secs.saturating_add(strategy.idle_interval_secs));
         self.record_idle_disposition(AutonomyIdleDisposition::Executed);

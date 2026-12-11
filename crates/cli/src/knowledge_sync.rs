@@ -77,11 +77,10 @@ pub(super) fn run(args: &[String]) -> Result<String, String> {
         );
     }
     let entry_config = options.entry_config()?;
-    let entry = EntryRuntime::open_with_space_knowledge_write_allowed(
-        entry_config,
-        scope == EvidenceDocumentScope::SpaceShared,
-    )
-    .map_err(|error| error.to_string())?;
+    let entry = EntryRuntime::builder(entry_config)
+        .space_knowledge_write_allowed(scope == EvidenceDocumentScope::SpaceShared)
+        .open()
+        .map_err(|error| error.to_string())?;
 
     let mut sync_config = LocalKnowledgeSyncConfig::new(root_dir, collection_id);
     sync_config.scope = scope;

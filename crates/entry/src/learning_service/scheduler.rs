@@ -44,13 +44,21 @@ pub(super) struct AttachmentSchedule {
 }
 
 impl AttachmentSchedule {
-    pub(super) fn attach(runtime: &MemoryRuntime, wake: &Arc<WakeState>) -> Arc<Self> {
+    pub(super) fn attach(
+        runtime: &MemoryRuntime,
+        wake: &Arc<WakeState>,
+        subject_wide: bool,
+    ) -> bm_sdk::Result<Arc<Self>> {
         let schedule = Arc::new(Self {
             next: Mutex::new(None),
             wake: Arc::clone(wake),
         });
-        runtime.register_learning_wake_sink(schedule.clone());
-        schedule
+        if subject_wide {
+            runtime.register_subject_learning_wake_sink(schedule.clone())?;
+        } else {
+            runtime.register_learning_wake_sink(schedule.clone());
+        }
+        Ok(schedule)
     }
 
     pub(super) fn invalidate(&self) {
@@ -167,6 +175,7 @@ fn run_attachment_cycle(
     }
     let sequence = inner.worker_sequence.fetch_add(1, Ordering::AcqRel);
     let mut port = OfficialLearningExecutionPort {
+        binding_source: Arc::clone(&inner.binding_source),
         credential_resolver: Arc::clone(&inner.credential_resolver),
         http_client_factory: inner.http_client_factory.clone(),
         stop: Arc::clone(&inner.stop),
@@ -183,24 +192,31 @@ fn run_attachment_cycle(
         Ok(cycle) => cycle.next_wake,
         Err(_) => MemoryLearningWake::OnNotification,
     };
-    let outcome = outcome.map(|cycle| cycle.outcome);
+    let mut outcome = outcome.map(|cycle| cycle.outcome);
+    let mut idle_reason = None;
     if inner.limits.idle_autonomy_tick_enabled
         && matches!(
             outcome.as_deref(),
-            Ok(MemoryLearningCycleOutcome::Idle { .. })
+            Ok(MemoryLearningCycleOutcome::Idle { reason }) if reason == "no_due_learning_job"
         )
     {
-        if let Some(idle_wake) = super::run_idle_autonomy_tick_if_due(inner, attachment) {
-            next_wake = match (next_wake, idle_wake) {
-                (MemoryLearningWake::Immediately, _) | (_, MemoryLearningWake::Immediately) => {
-                    MemoryLearningWake::Immediately
-                }
-                (MemoryLearningWake::After(a), MemoryLearningWake::After(b)) => {
-                    MemoryLearningWake::After(a.min(b))
-                }
-                (MemoryLearningWake::OnNotification, other)
-                | (other, MemoryLearningWake::OnNotification) => other,
-            };
+        match super::run_idle_autonomy_tick_if_due(inner, attachment) {
+            Ok(Some((wake, reason))) => {
+                idle_reason = Some(reason);
+                let idle_wake = wake.unwrap_or(MemoryLearningWake::OnNotification);
+                next_wake = match (next_wake, idle_wake) {
+                    (MemoryLearningWake::Immediately, _) | (_, MemoryLearningWake::Immediately) => {
+                        MemoryLearningWake::Immediately
+                    }
+                    (MemoryLearningWake::After(a), MemoryLearningWake::After(b)) => {
+                        MemoryLearningWake::After(a.min(b))
+                    }
+                    (MemoryLearningWake::OnNotification, other)
+                    | (other, MemoryLearningWake::OnNotification) => other,
+                };
+            }
+            Ok(None) => {}
+            Err(error) => outcome = Err(error),
         }
     }
     let mut service_report = lock_recover(&inner.report);
@@ -221,7 +237,7 @@ fn run_attachment_cycle(
     match outcome.map(|outcome| *outcome) {
         Ok(MemoryLearningCycleOutcome::Idle { reason }) => {
             attachment_report.state = "idle".to_string();
-            attachment_report.reason = reason;
+            attachment_report.reason = idle_reason.unwrap_or(reason);
         }
         Ok(MemoryLearningCycleOutcome::Completed(report)) => {
             service_report.completed_jobs = service_report.completed_jobs.saturating_add(1);
@@ -376,6 +392,13 @@ mod tests {
             fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
                 Ok(None)
             }
+
+            fn with_current_binding(
+                &self,
+                operation: &mut dyn FnMut(Option<GovernanceProviderBinding>) -> bm_sdk::Result<()>,
+            ) -> bm_sdk::Result<()> {
+                operation(None)
+            }
         }
 
         #[cfg(target_os = "macos")]
@@ -436,9 +459,10 @@ mod tests {
             }),
             identity,
             control_authorities,
+            subject_wide: false,
             host_handles: AtomicU64::new(1),
             active: Arc::new(AtomicBool::new(true)),
-            schedule: AttachmentSchedule::attach(&runtime, &wake),
+            schedule: AttachmentSchedule::attach(&runtime, &wake, false).unwrap(),
         });
         let inner = Arc::new(ServiceInner {
             attachments: Mutex::new(vec![registration]),
@@ -446,6 +470,7 @@ mod tests {
             credential_resolver: Arc::new(EnvironmentGovernanceCredentialResolver),
             http_client_factory: None,
             limits: MemoryLearningWorkerLimits::default(),
+            subject_wide: false,
             stop: Arc::new(AtomicBool::new(false)),
             done: AtomicBool::new(false),
             wake,

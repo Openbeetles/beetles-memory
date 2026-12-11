@@ -175,15 +175,15 @@ impl MemoryRuntime {
         )
     }
 
-    pub(super) fn soul_rel_key(&self) -> String {
+    pub(super) fn soul_rel_key(&self, relationship_id: &str) -> String {
         format!(
             "sr:{}",
             &bare_hex_sha256(
-                "soul_rel_key",
+                "compact_soul_relationship_v2",
                 &[
                     self.config.memory_space_id.as_bytes(),
                     self.config.subject_id.as_bytes(),
-                    self.config.scope.chat_id.as_bytes()
+                    relationship_id.as_bytes()
                 ]
             )[..24]
         )
@@ -232,10 +232,23 @@ impl MemoryRuntime {
 
     #[inline(never)]
     pub(super) fn load_soul_rel(&self) -> Result<Box<SubjectRelationshipOverlayV1>> {
+        let relationship_id = bm_core::memory::resolve_relationship_id(
+            &self.config.subject_id,
+            self.active_continuity_relationship_id(),
+            &self.config.scope.channel,
+            &self.config.scope.chat_id,
+        )?;
+        self.load_soul_relationship(&relationship_id)
+    }
+
+    pub(super) fn load_soul_relationship(
+        &self,
+        relationship_id: &str,
+    ) -> Result<Box<SubjectRelationshipOverlayV1>> {
         Ok(self
             .config
             .store
-            .get_json_boxed(NS_SOUL_REL, &self.soul_rel_key())?
+            .get_json_boxed(NS_SOUL_REL, &self.soul_rel_key(relationship_id))?
             .unwrap_or_default())
     }
 

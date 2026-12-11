@@ -58,14 +58,22 @@ use bm_entry::{
     EntryAuthConfig, EntryBearerPrincipal, EntryIdempotencyConfig, EntryIdentity,
     EntryOperationCapability, EntryRuntime, EntryRuntimeConfig, EntryScope,
     EntryTcpDispatchOutcome, EntryTcpNetworkFront, EntryTcpNetworkFrontConfig,
-    EntryTransportConfig, ReqwestGovernanceModelConnectionProbe,
+    EntryTransportConfig, GovernanceLlmHttpClientFactory, HttpClientGovernanceModelConnectionProbe,
+    ReqwestGovernanceLlmHttpClientFactory,
 };
 use bm_http::{serve_http_accepted_stream, validate_http_listener_security, HttpConsoleServices};
 use bm_sdk::{MemoryCapabilityPolicy, MemoryPrivacyPolicy, ProfileId, StoreBackendConfig};
 
 fn main() -> bm_sdk::Result<()> {
     let options = ConsoleServerOptions::from_args(std::env::args().skip(1))?;
-    let runtime = Arc::new(EntryRuntime::open(options.runtime_config()?)?);
+    let runtime_config = options.runtime_config()?;
+    let governance_http_factory: Arc<dyn GovernanceLlmHttpClientFactory> =
+        Arc::new(options.governance_http_factory);
+    let runtime = Arc::new(
+        EntryRuntime::builder(runtime_config)
+            .governance_http_client_factory(Arc::clone(&governance_http_factory))
+            .open()?,
+    );
     let listener = TcpListener::bind(&options.addr)
         .map_err(|err| bm_sdk::Error::config("http_console_bind", err.to_string()))?;
     validate_http_listener_security(&runtime, &listener)?;
@@ -80,10 +88,11 @@ fn main() -> bm_sdk::Result<()> {
     );
 
     let worker_runtime = Arc::clone(&runtime);
-    let governance_model_probe = Arc::new(ReqwestGovernanceModelConnectionProbe);
+    let governance_model_probe =
+        HttpClientGovernanceModelConnectionProbe::new(governance_http_factory);
     let mut front = EntryTcpNetworkFront::new(options.network_front, move |mut stream| {
-        let services = HttpConsoleServices::none()
-            .with_governance_model_probe(governance_model_probe.as_ref());
+        let services =
+            HttpConsoleServices::none().with_governance_model_probe(&governance_model_probe);
         if let Err(error) = serve_http_accepted_stream(&worker_runtime, &mut stream, services) {
             eprintln!("http console request failed: {error}");
         }
@@ -123,6 +132,7 @@ struct ConsoleServerOptions {
     network_front: EntryTcpNetworkFrontConfig,
     auth: EntryAuthConfig,
     owner_id: String,
+    governance_http_factory: ReqwestGovernanceLlmHttpClientFactory,
 }
 
 impl ConsoleServerOptions {
@@ -134,6 +144,7 @@ impl ConsoleServerOptions {
         let mut write_timeout_ms = None;
         let mut workers = 8;
         let mut max_in_flight = 64;
+        let mut governance_http_factory = ReqwestGovernanceLlmHttpClientFactory::new();
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -204,6 +215,16 @@ impl ConsoleServerOptions {
                         })?,
                     )?;
                 }
+                "--governance-proxy-url" => {
+                    let value = args.next().ok_or_else(|| {
+                        bm_sdk::Error::config(
+                            "http_console_args",
+                            "--governance-proxy-url requires a value",
+                        )
+                    })?;
+                    governance_http_factory =
+                        ReqwestGovernanceLlmHttpClientFactory::with_proxy_url(value)?;
+                }
                 "--help" | "-h" => {
                     print_usage();
                     std::process::exit(0);
@@ -256,6 +277,7 @@ impl ConsoleServerOptions {
             network_front,
             auth,
             owner_id,
+            governance_http_factory,
         })
     }
 
@@ -360,7 +382,7 @@ impl ConsoleStore {
 
 fn print_usage() {
     println!(
-        "Usage: bm-http-console [--addr 127.0.0.1:8718] [--store sqlite|memory] [--store-path PATH] --connection-read-deadline-ms N --write-timeout-ms N [--workers N] [--max-in-flight N]"
+        "Usage: bm-http-console [--addr 127.0.0.1:8718] [--store sqlite|memory] [--store-path PATH] --connection-read-deadline-ms N --write-timeout-ms N [--workers N] [--max-in-flight N] [--governance-proxy-url URL]"
     );
 }
 
@@ -555,10 +577,16 @@ mod tests {
                 "1000".to_string(),
                 "--write-timeout-ms".to_string(),
                 "1000".to_string(),
+                "--governance-proxy-url".to_string(),
+                "https://proxy.example.test:8443".to_string(),
             ]
             .into_iter(),
         )
         .expect("HTTP options");
+        assert_eq!(
+            options.governance_http_factory.proxy_url(),
+            Some("https://proxy.example.test:8443")
+        );
         let config = options.runtime_config().expect("runtime config");
         let transports = config.transports;
 

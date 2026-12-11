@@ -1,6 +1,6 @@
 # 集成文档
 
-本文描述 0.16.0 `bm-sdk` 源码合同：第一人称主体投影、跨会话近期连续体、批量回合提交、紧凑投影入口、视觉感知、受治理视觉记忆、后台治理故障恢复／协作让权与嵌入式硬件 SDK 集成。`v0.16.0` 须在 Git tag 完成验证后才能作为发布身份。Store v26 拒绝读取 v0.15.x 及更早代次数据，不提供自动迁移。
+本文描述当前 `bm-sdk` 源码合同（工作区版本 `0.16.0`）：第一人称主体投影、跨会话近期连续体、批量回合提交、紧凑投影入口、视觉感知、受治理视觉记忆、后台治理故障恢复／协作让权与嵌入式硬件 SDK 集成。`v0.16.0` 历史发布见 [0.16.0 源码发布说明](release-notes-0.16.0.md)，当前源码已升级至 **Store v27**（`STORE_SCHEMA_VERSION = 27`），拒绝读取 Store v26、v0.15.x 及更早代次数据，不提供自动迁移。
 
 [API 变更](api.md#runtime-操作)所述历史 0.11.2 长期记忆控制合同使用 material v6 / control revision v4；0.12.0 源码保留这些合同，同时改变 transcript 回合输入和 Store schema。历史 v0.10.0 tag 不变。
 
@@ -90,7 +90,7 @@ let runtime = MemoryRuntime::builder()
 
 服务端和受限设备默认不假定用户时区。宿主可通过 `MemoryRuntime::builder().user_local_time_provider(Arc<dyn UserLocalTimeProvider>)` 注入可信、按用户隔离的来源。`local_time_at(unix_secs)` 返回该精确 instant 的 `UserLocalTimeContext::new(unix_secs, utc_offset_seconds, time_zone)`；临时不可用返回 `Ok(None)`。必须按 instant 处理夏令时，不缓存启动时的固定偏移，也不把 LLM 推断当时区来源。此接口不改变 `MemoryClock` 的持久化时钟职责。
 
-官方 Entry 对应入口是 `EntryRuntimeFactory::open_with_user_local_time_provider` 和 `EntryRuntime::open_with_user_local_time_provider`；Manager 可通过 `from_factory` 复用已绑定来源的 Factory。不同用户的时间来源应使用各自的 Factory。该接口由 0.10.0 引入，v0.9.0 不提供。
+官方 Entry 对应入口是 `EntryRuntimeFactory::open(config)?.with_user_local_time_provider(...)` 和 `EntryRuntime::builder(config).user_local_time_provider(...).open()`，Manager 可通过 `EntryRuntimeManager::from_factory(factory)` 复用已绑定来源的 Factory。不同用户的时间来源应使用各自的 Factory。该能力自 0.10.0 引入，v0.9.0 不提供。
 
 ## 5. 提交受治理的记忆输入
 
@@ -189,7 +189,7 @@ system、developer、user、tool message 的最终排序仍归宿主 prompt asse
 
 1. 用 `register_perception_host(host_id, device_id)` 登记 `PerceptionHostHandle`，再以 `register_visual_tool_snapshot` 提交 `VisualToolRegistrySnapshot`。其中 `PerceptionCapabilitySnapshot` 区分 `Absent`、`PresentUnavailable`、`Available`，不可用原因和宿主／设备／来源代次须准确。当前工具注册表是能否调用的真源；另一台设备的相机不会自动变成此设备的眼睛。
 2. 用 `authorize_visual_source` 为精确来源键、撤权代次、同意与保存上限授权；然后提交校验过的 `PerceptionInputEnvelope<VisualInput>`，带 `VisualTurnPosition` 和可选的类型化 `VisualCaptureContext`。宿主相机来源必须绑定设备。用户主动分享照片使用 `HumanUserSharedMedia` 与 `UserVisualAttachmentBinding`；先用 `CanonicalTurnDelta::planned_input_message_id` 取得真实消息 ID，不要猜。关闭摄像头不等于禁止用户发照片。
-3. 回合投影用 `project_for_perception_host`，绑定 `ProceduralProjectionBindingV1::Turn { turn_id }`。把原样 `system_memory_block()` 与初始 `provider_payload().visual_delivery()` 一起交付。回合中途新画面用 `append_visual_delivery`，并把追加包放进后续模型步骤。即使 Provider 只允许 `user` 线协议角色携图，宿主相机画面仍须标成受限观察，不能记录成用户发言。
+3. 回合投影用 `project_with_options(request, MemoryProjectionOptions::new().perception_host(&host))`，绑定 `ProceduralProjectionBindingV1::Turn { turn_id }`。把原样 `system_memory_block()` 与初始 `provider_payload().visual_delivery()` 一起交付。回合中途新画面用 `append_visual_delivery`，并把追加包放进后续模型步骤。即使 Provider 只允许 `user` 线协议角色携图，宿主相机画面仍须标成受限观察，不能记录成用户发言。
 4. 在 Provider 边界用 `attest_visual_delivery` 回传最终请求正文、实际发送的有序媒体字节、线协议位置和声明的转换；有绑定的响应时调用 `record_visual_provider_response`。仅准备交付包不等于证明实际送达。要让视觉影响后的回复进入持久学习，先用 `prepare_turn_visual_external_uses` 取得 SDK 已知视觉来源，加上其他一切外部内容，提交排序后的 `TranscriptExternalContentManifestV1` 至 `submit_turn_external_content_manifest`。清单完整性由宿主作证；Beetle 核对已知回执、跨轮回放 owner 与工具观察。缺失或冲突时，视觉人格成长和无来源文本学习保持关闭。
 5. 若让 Beetle 自主判断什么值得记，先以 `authorize_visual_inference` 授权另一推理接收方，再以 `infer_visual_for_memory(input_id, client)` 调用 `BeetleVisualInferenceClient`。Beetle 生成推理提示并校验结果；宿主桥接层只把媒体发给获授权的接收方。`memory_worthy=false` 的普通瞬时画面不会直接晋升。宿主不能提交最终分类、事实或记忆决定。
 

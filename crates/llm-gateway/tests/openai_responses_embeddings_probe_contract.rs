@@ -241,6 +241,7 @@ impl OpenAiGatewayBodyAssertions for OpenAiGatewayBody {
         }
     }
 }
+
 #[test]
 fn repeated_turn_window_preserves_new_user_even_after_empty_assistant_boundary() {
     let config = gateway_config();
@@ -326,4 +327,53 @@ fn repeated_turn_window_preserves_new_user_even_after_empty_assistant_boundary()
             );
         }
     }
+}
+
+#[test]
+fn probe_openai_provider_capabilities_rejects_non_2xx_json_upstream_error() {
+    struct UnauthorizedModelsUpstream;
+    impl OpenAiCompatibleUpstream for UnauthorizedModelsUpstream {
+        fn models(
+            &mut self,
+            _provider: &bm_llm_gateway::GatewayProviderConfig,
+        ) -> bm_llm_gateway::Result<OpenAiUpstreamResponse> {
+            Ok(OpenAiUpstreamResponse::json(
+                401,
+                json!({ "error": { "message": "invalid api key" } }),
+            ))
+        }
+        fn chat_completion(
+            &mut self,
+            _: &bm_llm_gateway::GatewayProviderConfig,
+            _: OpenAiUpstreamRequest,
+        ) -> bm_llm_gateway::Result<OpenAiUpstreamResponse> {
+            unreachable!()
+        }
+        fn responses(
+            &mut self,
+            _: &bm_llm_gateway::GatewayProviderConfig,
+            _: OpenAiUpstreamRequest,
+        ) -> bm_llm_gateway::Result<OpenAiUpstreamResponse> {
+            unreachable!()
+        }
+        fn embeddings(
+            &mut self,
+            _: &bm_llm_gateway::GatewayProviderConfig,
+            _: OpenAiUpstreamRequest,
+        ) -> bm_llm_gateway::Result<OpenAiUpstreamResponse> {
+            unreachable!()
+        }
+    }
+
+    let config = gateway_config();
+    let err = bm_llm_gateway::probe_openai_provider_capabilities(
+        &config,
+        Some("local"),
+        &mut UnauthorizedModelsUpstream,
+    )
+    .expect_err("HTTP 401 JSON from upstream /models must not report empty-models success");
+    assert!(
+        err.to_string().contains("HTTP 401"),
+        "unexpected error: {err}"
+    );
 }

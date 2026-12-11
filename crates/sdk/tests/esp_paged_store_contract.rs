@@ -785,7 +785,12 @@ fn esp_compact_rejects_non_empty_external_grounded_snippets_and_forwards_empty()
         structured_query_facets: Vec::new(),
         tool_registry_refs: Vec::new(),
     };
-    assert!(rt.project_with_external_snippets(req.clone(), &[]).is_ok());
+    assert!(rt
+        .project_with_options(
+            req.clone(),
+            bm_sdk::MemoryProjectionOptions::new().external_snippets(&[])
+        )
+        .is_ok());
 
     let snippets = [ExternalGroundedSnippetV1 {
         snippet_id: "esp-ext-1".to_string(),
@@ -797,7 +802,10 @@ fn esp_compact_rejects_non_empty_external_grounded_snippets_and_forwards_empty()
         relevance_score_bps: Some(8000),
         observed_at: Some(1_800_000_000),
     }];
-    let err = match rt.project_with_external_snippets(req, &snippets) {
+    let err = match rt.project_with_options(
+        req,
+        bm_sdk::MemoryProjectionOptions::new().external_snippets(&snippets),
+    ) {
         Ok(_) => panic!("non-empty external snippets must fail on esp"),
         Err(err) => err,
     };
@@ -817,7 +825,10 @@ fn esp_compact_rejects_non_empty_external_grounded_snippets_and_forwards_empty()
         max_factual_items: 2,
         include_procedural_hints: false,
     };
-    let brief_err = match rt.project_brief_with_external_snippets(brief_req, &snippets) {
+    let brief_err = match rt.project_brief_with_options(
+        brief_req,
+        bm_sdk::MemoryProjectionOptions::new().external_snippets(&snippets),
+    ) {
         Ok(_) => panic!("non-empty brief external snippets must fail on esp"),
         Err(err) => err,
     };

@@ -1244,8 +1244,27 @@ impl MemoryRuntime {
             manifest_integrity_verified = false;
             failures.push("memory_facet_manifest_owner_count_underflow".to_string());
         }
-        if doc_count > doc_limit {
-            let owner_key_lookup_count = doc_count;
+        let max_long_term_joins = super::recall_capsule_helpers::facet_long_term_join_cap(
+            runtime_budget.governed_state_budget.max_validity_joins,
+        );
+        let mut long_term_kept = 0_usize;
+        let owner_refs = super::recall_capsule_helpers::rank_facet_owner_keys(owner_scores)
+            .into_iter()
+            .filter(|(_, owner_ref)| {
+                if owner_ref.owner_plane == GovernedMemoryOwnerPlane::LongTerm {
+                    if long_term_kept < max_long_term_joins {
+                        long_term_kept += 1;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+            })
+            .collect::<Vec<_>>();
+        let owner_key_lookup_count = owner_refs.len();
+        if owner_key_lookup_count > doc_limit {
             return passthrough(
                 MemoryFacetRecallIndexReport {
                     owner: "bm-sdk::MemoryRuntime".to_string(),
@@ -1273,26 +1292,6 @@ impl MemoryRuntime {
                 vec!["memory_facet_governed_owner_read_budget_exceeded".to_string()],
             );
         }
-        let max_long_term_joins = super::recall_capsule_helpers::facet_long_term_join_cap(
-            runtime_budget.governed_state_budget.max_validity_joins,
-        );
-        let mut long_term_kept = 0_usize;
-        let owner_refs = super::recall_capsule_helpers::rank_facet_owner_keys(owner_scores)
-            .into_iter()
-            .filter(|(_, owner_ref)| {
-                if owner_ref.owner_plane == GovernedMemoryOwnerPlane::LongTerm {
-                    if long_term_kept < max_long_term_joins {
-                        long_term_kept += 1;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    true
-                }
-            })
-            .collect::<Vec<_>>();
-        let owner_key_lookup_count = owner_refs.len();
         if owner_refs.is_empty() {
             failures.push("memory_facet_governed_owner_read_empty".to_string());
             failures.sort();
@@ -1326,7 +1325,6 @@ impl MemoryRuntime {
         }
         let owner_keys = match owner_refs
             .iter()
-            .take(doc_limit)
             .map(|(scope_id, owner_ref)| {
                 scoped_memory_facet_owner_storage_key(
                     &self.config.memory_space_id,

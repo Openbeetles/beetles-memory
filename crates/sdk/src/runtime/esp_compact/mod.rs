@@ -92,7 +92,7 @@ pub struct MemoryRuntime {
     pub(crate) lifecycle: RuntimeLifecycleEngine,
     pub(crate) agent_tool_registries: Mutex<Vec<AgentToolRegistrySnapshot>>,
     pub(crate) last_conversation_id: Mutex<Option<String>>,
-    pub(crate) governance_current_binding: Mutex<Option<PostTurnGovernanceExecutionBindingV1>>,
+    pub(crate) governance_current_binding: Arc<Mutex<Option<PostTurnGovernanceExecutionBindingV1>>>,
     pub(crate) learning_wake_sinks: Mutex<Vec<Weak<dyn crate::MemoryLearningWakeSink>>>,
     pub(crate) last_idle_cycle_disposition: std::sync::atomic::AtomicU8,
 }
@@ -385,18 +385,30 @@ impl MemoryRuntime {
         plane: &str,
         record_key: &str,
     ) -> MemoryStoreEvent {
+        self.make_scoped_store_event(
+            id_prefix,
+            kind,
+            plane,
+            record_key,
+            self.config.store.event_scope().clone(),
+        )
+    }
+
+    pub(super) fn make_scoped_store_event(
+        &self,
+        id_prefix: &str,
+        kind: MemoryStoreEventKind,
+        plane: &str,
+        record_key: &str,
+        scope: StoreEventScope,
+    ) -> MemoryStoreEvent {
         let now = self.config.clock.now_secs();
         let mut nonce = [0u8; 6];
         let _ = getrandom::fill(&mut nonce);
         let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
-        MemoryStoreEvent::new(
-            &format!("{id_prefix}-{now}-{hex}"),
-            kind,
-            self.config.store.event_scope().clone(),
-            now,
-        )
-        .with_plane(plane)
-        .with_record_key(record_key)
+        MemoryStoreEvent::new(&format!("{id_prefix}-{now}-{hex}"), kind, scope, now)
+            .with_plane(plane)
+            .with_record_key(record_key)
     }
 }
 
@@ -508,6 +520,15 @@ impl MemoryRuntimeBuilder {
         provider: Arc<dyn crate::HostEnvironmentProvider>,
     ) -> Self {
         self.host_environment_provider = Some(provider);
+        self
+    }
+
+    pub fn governance_binding_resolver(
+        self,
+        _resolver: Arc<
+            dyn Fn() -> Result<Option<crate::MemoryGovernanceBindingInstallRequest>> + Send + Sync,
+        >,
+    ) -> Self {
         self
     }
 
@@ -772,13 +793,14 @@ impl MemoryRuntimeBuilder {
             agent_skill_registry,
             procedural_applicability_context: this.procedural_applicability_context.clone(),
         });
+        let governance_current_binding = config.store.governance_current_binding_arc();
         Ok(MemoryRuntime {
             config,
             capabilities,
             lifecycle: RuntimeLifecycleEngine,
             agent_tool_registries: Mutex::new(tool_regs),
             last_conversation_id: Mutex::new(None),
-            governance_current_binding: Mutex::new(None),
+            governance_current_binding,
             learning_wake_sinks: Mutex::new(Vec::new()),
             last_idle_cycle_disposition: std::sync::atomic::AtomicU8::new(0),
         })

@@ -50,6 +50,7 @@ pub(crate) enum CompactMutation {
 struct Gates {
     io: Arc<Mutex<PageGate>>,
     transcript: Arc<Mutex<()>>,
+    learning_wake_registry: crate::learning_wake::LearningWakeRegistry,
 }
 
 static COMPACT_ROOT_GATES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<Gates>>>> = OnceLock::new();
@@ -68,6 +69,8 @@ struct CompactEspStoreCore {
     store_authority_digest: String,
     flash: Option<Pages>,
     gates: Arc<Gates>,
+    governance_current_binding:
+        Arc<Mutex<Option<bm_core::memory::PostTurnGovernanceExecutionBindingV1>>>,
     cursor_seed: OnceLock<crate::store_internal::transcript_cursor::MountCursorSeed>,
     state: Mutex<CompactStoreRamState>,
 }
@@ -101,6 +104,16 @@ fn acquire_gate(root: &Path) -> Result<Arc<Gates>> {
 }
 
 impl CompactEspStore {
+    pub(super) fn learning_wake_registry(&self) -> &crate::learning_wake::LearningWakeRegistry {
+        &self.core.gates.learning_wake_registry
+    }
+
+    pub(super) fn governance_current_binding_arc(
+        &self,
+    ) -> Arc<Mutex<Option<bm_core::memory::PostTurnGovernanceExecutionBindingV1>>> {
+        Arc::clone(&self.core.governance_current_binding)
+    }
+
     #[inline(never)]
     pub fn open(config: StoreBackendConfig) -> Result<Self> {
         Self::open_internal(config, None)
@@ -174,6 +187,7 @@ impl CompactEspStore {
                 store_authority_digest,
                 flash,
                 gates,
+                governance_current_binding: Arc::default(),
                 cursor_seed: OnceLock::new(),
                 state: Mutex::new(CompactStoreRamState::default()),
             }),

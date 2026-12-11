@@ -210,7 +210,7 @@ impl MemoryRuntime {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("finalize_turn_batch", self.capabilities.write)?;
         Self::validate_esp_batch_items(&request.items)?;
-        let _guard = self.config.store.transcript_guard()?;
+        let guard = self.config.store.transcript_guard()?;
         let mut acc = self.init_esp_batch_accumulator(&request)?;
         for (index, item) in request.items.iter().enumerate() {
             self.process_esp_batch_item(&mut acc, item, index)?;
@@ -226,6 +226,9 @@ impl MemoryRuntime {
                 .last_conversation_id
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(conv_id);
+        }
+        drop(guard);
+        if committed_count > 0 {
             self.notify_wake_sinks();
         }
         let lifecycle_report = self.make_lifecycle_report(

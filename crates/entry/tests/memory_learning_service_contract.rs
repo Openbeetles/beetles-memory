@@ -29,6 +29,13 @@ impl GovernanceBindingSource for NoBindingSource {
     fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
         Ok(None)
     }
+
+    fn with_current_binding(
+        &self,
+        operation: &mut dyn FnMut(Option<GovernanceProviderBinding>) -> bm_sdk::Result<()>,
+    ) -> bm_sdk::Result<()> {
+        operation(None)
+    }
 }
 
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -70,6 +77,14 @@ impl GovernanceBindingSource for MutableBindingSource {
         Ok(Some(
             self.binding.lock().expect("binding source lock").clone(),
         ))
+    }
+
+    fn with_current_binding(
+        &self,
+        operation: &mut dyn FnMut(Option<GovernanceProviderBinding>) -> bm_sdk::Result<()>,
+    ) -> bm_sdk::Result<()> {
+        let binding = self.binding.lock().expect("binding source lock");
+        operation(Some(binding.clone()))
     }
 }
 
@@ -128,6 +143,13 @@ impl GovernanceBindingSource for BlockingBindingSource {
             }
         }
         self.inner.current_binding()
+    }
+
+    fn with_current_binding(
+        &self,
+        operation: &mut dyn FnMut(Option<GovernanceProviderBinding>) -> bm_sdk::Result<()>,
+    ) -> bm_sdk::Result<()> {
+        self.inner.with_current_binding(operation)
     }
 }
 

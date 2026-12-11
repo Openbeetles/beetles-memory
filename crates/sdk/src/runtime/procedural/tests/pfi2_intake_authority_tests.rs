@@ -42,12 +42,22 @@ fn runtime_in_chat(
     graph: Option<SubjectRelationshipGraph>,
     chat: &str,
 ) -> MemoryRuntime {
+    runtime_in_channel_and_chat(platform, actor, graph, "sdk.direct", chat)
+}
+
+fn runtime_in_channel_and_chat(
+    platform: &StorePlatform,
+    actor: &str,
+    graph: Option<SubjectRelationshipGraph>,
+    channel: &str,
+    chat: &str,
+) -> MemoryRuntime {
     let mut scope =
         SubjectScopedRuntime::single_agent_default("pfi2-owner", "pfi2-agent", None).unwrap();
     scope.actor_subject_id = actor.into();
     let mut builder = MemoryRuntime::builder()
         .identity(MemoryIdentity::new("pfi2-agent", "pfi2-owner").unwrap())
-        .scope(MemoryScope::new("sdk.direct", chat).unwrap())
+        .scope(MemoryScope::new(channel, chat).unwrap())
         .scoped_runtime(scope)
         .store(crate::MemoryStoreHandle::from_platform(platform.clone()))
         .clock(Arc::new(Clock))
@@ -114,15 +124,15 @@ fn request(memory: &MemoryRuntime, id: &str) -> MemoryTurnFinalizeRequest {
         turn: CanonicalTurnDelta {
             turn_id: id.into(),
             conversation: ConversationScope {
-                channel: "sdk.direct".into(),
-                chat_id: "pfi2-chat".into(),
-                conversation_id: Some("pfi2-chat".into()),
+                channel: memory.scope().channel.clone(),
+                chat_id: memory.scope().chat_id.clone(),
+                conversation_id: Some(memory.scope().chat_id.clone()),
             },
             subject: memory.subject_id().into(),
             delivery_status: MemoryTurnDeliveryStatus::Delivered,
             source: MemoryTurnSource {
                 ingress: IngressKind::User,
-                channel: "sdk.direct".into(),
+                channel: memory.scope().channel.clone(),
                 provider: None,
                 protocol: MemoryTurnProtocol::Native,
                 endpoint: None,
