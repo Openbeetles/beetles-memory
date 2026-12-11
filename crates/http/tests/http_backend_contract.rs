@@ -84,7 +84,7 @@ fn real_http_socket_finalize_queues_then_reports_durable_configuration_block() {
                 "authority": "assistant_utterance",
                 "observed_at": 1,
                 "speaker_id": "assistant",
-                "speaker_kind": "assistant"
+                "speaker_kind": "llm_agent"
                 }
             }],
             "external_content_used": false
@@ -559,7 +559,7 @@ fn http_wire_accepts_exact_body_budget_and_reports_pinned_id() {
 #[test]
 fn forged_loopback_and_auth_subject_headers_cannot_authenticate_remote_http() {
     let runtime = remote_runtime([EntryOperationCapability::Recall]);
-    let body = r#"{"query":"wire"}"#;
+    let body = r#"{"temporal_operation":{"kind":"current"},"query":"wire"}"#;
     let response = serve_memory_request(
         &runtime,
         format!(

@@ -332,7 +332,9 @@ fn read_http_gateway_request(
         }
     };
     if matches!(method, HttpGatewayMethod::Post)
-        && headers.get("content-type").map(String::as_str) != Some("application/json")
+        && !headers
+            .get("content-type")
+            .is_some_and(|value| is_json_content_type(value))
     {
         return Err(GatewayError::invalid_request(
             "POST requires content-type application/json",
@@ -410,41 +412,15 @@ fn write_openai_http_response(
     stream: &mut impl Write,
     mut response: crate::OpenAiGatewayResponse,
 ) -> Result<()> {
+    let status_code = response.status_code;
     match &mut response.body {
-        OpenAiGatewayBody::Json(body) => {
-            let body = body.to_string();
-            let response = format!(
-                "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                response.status_code,
-                reason_phrase(response.status_code),
-                body.len(),
-                body
-            );
-            stream
-                .write_all(response.as_bytes())
-                .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-            stream
-                .flush()
-                .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))
-        }
+        OpenAiGatewayBody::Json(body) => write_json_http_response(stream, status_code, body),
         OpenAiGatewayBody::Sse(body) => {
-            let headers = format!(
-                "HTTP/1.1 {} {}\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n",
-                response.status_code,
-                reason_phrase(response.status_code)
-            );
-            stream
-                .write_all(headers.as_bytes())
-                .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-            while let Some(chunk) = body.next_chunk()? {
-                stream
-                    .write_all(chunk.as_bytes())
-                    .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-                stream
-                    .flush()
-                    .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
+            if write_streaming_http_response(stream, status_code, "text/event-stream", || {
+                body.next_chunk()
+            }) {
+                response.finish_deferred_maintenance();
             }
-            response.finish_deferred_maintenance();
             Ok(())
         }
     }
@@ -454,44 +430,68 @@ fn write_ollama_http_response(
     stream: &mut impl Write,
     mut response: crate::OllamaGatewayResponse,
 ) -> Result<()> {
+    let status_code = response.status_code;
     match &mut response.body {
-        OllamaGatewayBody::Json(body) => {
-            let body = body.to_string();
-            let response = format!(
-                "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                response.status_code,
-                reason_phrase(response.status_code),
-                body.len(),
-                body
-            );
-            stream
-                .write_all(response.as_bytes())
-                .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-            stream
-                .flush()
-                .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))
-        }
+        OllamaGatewayBody::Json(body) => write_json_http_response(stream, status_code, body),
         OllamaGatewayBody::Ndjson(body) => {
-            let headers = format!(
-                "HTTP/1.1 {} {}\r\ncontent-type: application/x-ndjson\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n",
-                response.status_code,
-                reason_phrase(response.status_code)
-            );
-            stream
-                .write_all(headers.as_bytes())
-                .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-            while let Some(chunk) = body.next_chunk()? {
-                stream
-                    .write_all(chunk.as_bytes())
-                    .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-                stream
-                    .flush()
-                    .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
+            if write_streaming_http_response(stream, status_code, "application/x-ndjson", || {
+                body.next_chunk()
+            }) {
+                response.finish_deferred_maintenance();
             }
-            response.finish_deferred_maintenance();
             Ok(())
         }
     }
+}
+
+fn write_json_http_response(
+    stream: &mut impl Write,
+    status_code: u16,
+    body: &serde_json::Value,
+) -> Result<()> {
+    write_http_json_frame(stream, status_code, &body.to_string())
+}
+
+fn write_streaming_http_response(
+    stream: &mut impl Write,
+    status_code: u16,
+    content_type: &str,
+    mut next_chunk: impl FnMut() -> Result<Option<String>>,
+) -> bool {
+    let headers = format!(
+        "HTTP/1.1 {} {}\r\ncontent-type: {}\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n",
+        status_code,
+        reason_phrase(status_code),
+        content_type
+    );
+    if stream.write_all(headers.as_bytes()).is_err() {
+        let _ = stream.flush();
+        return false;
+    }
+    loop {
+        match next_chunk() {
+            Ok(Some(chunk)) => {
+                if stream.write_all(chunk.as_bytes()).is_err() || stream.flush().is_err() {
+                    let _ = stream.flush();
+                    return false;
+                }
+            }
+            Ok(None) => return true,
+            Err(_) => {
+                // Headers have already been committed onto the socket; do not return Err or the
+                // outer handler would append a second HTTP/1.1 502 frame into the active stream.
+                let _ = stream.flush();
+                return false;
+            }
+        }
+    }
+}
+
+fn is_json_content_type(header_value: &str) -> bool {
+    header_value
+        .split(';')
+        .next()
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"))
 }
 
 fn write_error_response(stream: &mut impl Write, error: &GatewayError) -> Result<()> {
@@ -503,6 +503,10 @@ fn write_error_response(stream: &mut impl Write, error: &GatewayError) -> Result
         }
     })
     .to_string();
+    write_http_json_frame(stream, status_code, &body)
+}
+
+fn write_http_json_frame(stream: &mut impl Write, status_code: u16, body: &str) -> Result<()> {
     let response = format!(
         "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
         status_code,
@@ -510,12 +514,11 @@ fn write_error_response(stream: &mut impl Write, error: &GatewayError) -> Result
         body.len(),
         body
     );
-    stream
-        .write_all(response.as_bytes())
-        .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-    stream
-        .flush()
-        .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))
+    // Once bytes may have been committed onto the wire, do not return Err so outer
+    // error handlers never append a second HTTP/1.1 502 frame onto the connection.
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+    Ok(())
 }
 
 fn error_status_code(error: &GatewayError) -> u16 {
@@ -549,5 +552,67 @@ fn reason_phrase(status_code: u16) -> &'static str {
         502 => "Bad Gateway",
         503 => "Service Unavailable",
         _ => "OK",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_accepts_application_json_content_type_with_parameters() {
+        assert!(is_json_content_type("application/json"));
+        assert!(is_json_content_type("application/json; charset=utf-8"));
+        assert!(is_json_content_type(" Application/JSON ; Charset=UTF-8 "));
+        assert!(!is_json_content_type("text/plain"));
+        assert!(!is_json_content_type("application/json-patch+json"));
+    }
+
+    #[test]
+    fn streaming_failure_after_headers_does_not_append_second_http_status_line() {
+        let mut step = 0usize;
+        let mut wire = Vec::new();
+        let completed = write_streaming_http_response(&mut wire, 200, "text/event-stream", || {
+            step += 1;
+            if step == 1 {
+                Ok(Some("data: {\"id\":\"1\"}\n\n".to_string()))
+            } else {
+                Err(GatewayError::upstream_unavailable(
+                    "stream broke mid-flight",
+                ))
+            }
+        });
+        assert!(!completed);
+        let rendered = String::from_utf8(wire).expect("utf8 wire bytes");
+        assert!(rendered.starts_with("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n"));
+        assert!(rendered.contains("data: {\"id\":\"1\"}\n\n"));
+        assert_eq!(rendered.matches("HTTP/1.1 ").count(), 1);
+    }
+
+    #[test]
+    fn json_response_flush_failure_does_not_append_second_http_status_line() {
+        struct FailOnFlushWriter {
+            buf: Vec<u8>,
+        }
+        impl Write for FailOnFlushWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.buf.extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "flush timed out",
+                ))
+            }
+        }
+
+        let mut writer = FailOnFlushWriter { buf: Vec::new() };
+        if let Err(error) = write_json_http_response(&mut writer, 200, &json!({ "ok": true })) {
+            let _ = write_error_response(&mut writer, &error);
+        }
+        let rendered = String::from_utf8(writer.buf).expect("utf8 wire bytes");
+        assert!(rendered.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert_eq!(rendered.matches("HTTP/1.1 ").count(), 1);
     }
 }

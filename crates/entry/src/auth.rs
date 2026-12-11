@@ -73,6 +73,14 @@ impl EntryOperationCapability {
         }
     }
 
+    pub fn from_str_label(value: &str) -> Option<Self> {
+        let trimmed = value.trim();
+        Self::all()
+            .iter()
+            .copied()
+            .find(|capability| capability.as_str() == trimmed)
+    }
+
     pub const fn for_adapter_operation(operation: AdapterOperation) -> Self {
         match operation {
             AdapterOperation::Write => Self::Write,
@@ -136,6 +144,15 @@ impl EntryOperationCapability {
             Self::McpProtocol,
             Self::LlmGatewayProtocol,
         ]
+    }
+}
+
+impl std::str::FromStr for EntryOperationCapability {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_str_label(s)
+            .ok_or_else(|| format!("unsupported bearer capability: {}", s.trim()))
     }
 }
 

@@ -111,12 +111,10 @@ impl GovernanceModelConnectionProbe for HttpClientGovernanceModelConnectionProbe
                 "response byte budget must be greater than zero",
             ));
         }
-        let target = url::Url::parse(&plan.url).map_err(|error| {
-            bm_sdk::Error::invalid_input("governance_model_http", error.to_string())
-        })?;
+        let target = crate::endpoint_url::ParsedEndpointUrl::parse(&plan.url)?;
         let _ = exact_origin(&target)?;
         let mut http = self.http_client_factory.build_for_endpoint(
-            &plan.url,
+            target.as_str(),
             plan.request_timeout_ms,
             plan.response_max_bytes,
         )?;
@@ -143,7 +141,7 @@ impl GovernanceModelConnectionProbe for HttpClientGovernanceModelConnectionProbe
             headers.push(auth_header.as_header());
         }
         let (status, response) =
-            bm_sdk::LlmHttpClient::do_post(http.as_mut(), &plan.url, &headers, &plan.body)?;
+            bm_sdk::LlmHttpClient::do_post(http.as_mut(), target.as_str(), &headers, &plan.body)?;
         let bytes = response.as_ref();
         if bytes.len() > plan.response_max_bytes {
             return Err(bm_sdk::Error::config(
@@ -281,9 +279,7 @@ impl ReqwestGovernanceLlmHttpClient {
         request_timeout_ms: u64,
         response_max_bytes: usize,
     ) -> bm_sdk::Result<Self> {
-        let endpoint = url::Url::parse(endpoint).map_err(|error| {
-            bm_sdk::Error::invalid_input("governance_model_http", error.to_string())
-        })?;
+        let endpoint = crate::endpoint_url::ParsedEndpointUrl::parse(endpoint)?;
         let expected_origin = exact_origin(&endpoint)?;
         Self::build(
             request_timeout_ms,
@@ -319,42 +315,10 @@ impl ReqwestGovernanceLlmHttpClient {
     }
 }
 
-pub(crate) fn exact_origin(url: &url::Url) -> bm_sdk::Result<(String, String, u16)> {
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(bm_sdk::Error::invalid_input(
-            "governance_model_http",
-            "governance endpoint must not contain userinfo, query, or fragment",
-        ));
-    }
-    let host = url.host_str().ok_or_else(|| {
-        bm_sdk::Error::invalid_input(
-            "governance_model_http",
-            "governance endpoint host is missing",
-        )
-    })?;
-    let loopback = match url.host() {
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-        None => false,
-    };
-    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
-        return Err(bm_sdk::Error::invalid_input(
-            "governance_model_http",
-            "non-loopback governance endpoint must use HTTPS",
-        ));
-    }
-    let port = url.port_or_known_default().ok_or_else(|| {
-        bm_sdk::Error::invalid_input(
-            "governance_model_http",
-            "governance endpoint port is missing",
-        )
-    })?;
-    Ok((url.scheme().to_string(), host.to_ascii_lowercase(), port))
+pub(crate) fn exact_origin(
+    url: &crate::endpoint_url::ParsedEndpointUrl,
+) -> bm_sdk::Result<(String, String, u16)> {
+    url.exact_origin()
 }
 
 #[cfg(feature = "governance-model-client-reqwest")]
@@ -367,9 +331,7 @@ impl bm_sdk::LlmHttpClient for ReqwestGovernanceLlmHttpClient {
     ) -> bm_sdk::Result<(u16, bm_sdk::ResponseBody)> {
         use std::io::Read as _;
 
-        let target = url::Url::parse(url).map_err(|error| {
-            bm_sdk::Error::invalid_input("governance_model_http", error.to_string())
-        })?;
+        let target = crate::endpoint_url::ParsedEndpointUrl::parse(url)?;
         let target_origin = exact_origin(&target)?;
         if self
             .expected_origin
@@ -382,7 +344,7 @@ impl bm_sdk::LlmHttpClient for ReqwestGovernanceLlmHttpClient {
             ));
         }
 
-        let mut request = self.client.post(url).body(body.to_vec());
+        let mut request = self.client.post(target.as_str()).body(body.to_vec());
         for (name, value) in headers {
             request = request.header(*name, *value);
         }

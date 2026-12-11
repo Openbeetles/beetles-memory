@@ -72,10 +72,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gateway = Arc::new(GatewayRuntime::open(config)?);
     let front = GatewayHttpFront::new(Arc::clone(&gateway), GatewayHttpFrontConfig::default())?;
     let front_config = front.config();
+    let shared_client =
+        ReqwestOpenAiCompatibleUpstream::build_shared_client(front_config.request_timeout)?;
     front.serve_listener_with_factory(listener, move || {
         Box::new(ReqwestGatewayConnectionHandler {
             gateway: Arc::clone(&gateway),
-            request_timeout: front_config.request_timeout,
+            client: shared_client.clone(),
         })
     })?;
     Ok(())
@@ -83,7 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 struct ReqwestGatewayConnectionHandler {
     gateway: Arc<GatewayRuntime>,
-    request_timeout: std::time::Duration,
+    client: reqwest::blocking::Client,
 }
 
 impl GatewayHttpConnectionHandler for ReqwestGatewayConnectionHandler {
@@ -92,9 +94,9 @@ impl GatewayHttpConnectionHandler for ReqwestGatewayConnectionHandler {
         context: &bm_llm_gateway::GatewayRequestBudgetContext,
         stream: &mut bm_entry::EntryAcceptedTcpStream,
     ) -> bm_llm_gateway::Result<()> {
-        let mut upstream = ReqwestOpenAiCompatibleUpstream::new_with_timeout(self.request_timeout)?;
+        let mut upstream = ReqwestOpenAiCompatibleUpstream::from_shared_client(self.client.clone());
         let mut ollama_upstream =
-            ReqwestOllamaNativeUpstream::new_with_timeout(self.request_timeout)?;
+            ReqwestOllamaNativeUpstream::from_shared_client(self.client.clone());
         serve_llm_gateway_http_accepted_stream_in_request(
             &self.gateway,
             context,

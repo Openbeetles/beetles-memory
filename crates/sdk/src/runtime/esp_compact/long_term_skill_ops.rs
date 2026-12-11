@@ -1,11 +1,11 @@
 //! Compact Long-Term Memory, Candidate Write & `RuntimeSkill` Operations for `target-esp`.
 
 use bm_core::memory::{
-    validate_write_candidate_identities, LongTermControlOperation, LongTermMemoryConfidence,
-    LongTermMemoryDraft, LongTermMemoryEntry, LongTermMemoryFreshness, LongTermMemoryProvenance,
-    LongTermMemorySourceScope, LongTermMemorySourceType, LongTermMemoryStaleHint,
-    LongTermMemoryTombstone, MemoryCandidateContent, MemoryCandidateSemanticDecision,
-    MemoryCandidateTarget, MemoryDeferredGovernanceImpactReport, MemoryLongTermAffectedRecord,
+    LongTermControlOperation, LongTermMemoryConfidence, LongTermMemoryDraft, LongTermMemoryEntry,
+    LongTermMemoryFreshness, LongTermMemoryProvenance, LongTermMemorySourceScope,
+    LongTermMemorySourceType, LongTermMemoryStaleHint, LongTermMemoryTombstone,
+    MemoryCandidateContent, MemoryCandidateSemanticDecision, MemoryCandidateTarget,
+    MemoryDeferredGovernanceImpactReport, MemoryLongTermAffectedRecord,
     MemoryLongTermControlDecision, MemoryLongTermMutation,
     MemoryLongTermMutationReport as CoreMemoryLongTermMutationReport, MemoryLongTermRecordReport,
     MemoryLongTermTargetResolutionReport, MemoryLongTermTombstoneRef, MemoryMutationEffect,
@@ -33,14 +33,13 @@ use crate::ops::{
     MemoryLongTermMutationReport, MemoryLongTermMutationRequest, MemoryLongTermPolicyDetailReport,
     MemoryLongTermPolicyDetailRequest, MemoryLongTermPolicyListReport,
     MemoryLongTermPolicyListRequest, MemoryLongTermPolicyRequest, MemoryMutationExecution,
-    MemoryWriteReport, MemoryWriteRequest, MemoryWriteTransactionReport,
-    ProceduralLearningErrorKeyV1, ProceduralLearningSdkError,
-    ProceduralLearningSdkErrorDisposition, ProceduralLearningSdkOperation,
-    RuntimeSkillDetailReport, RuntimeSkillDetailRequest, RuntimeSkillEditRequest,
-    RuntimeSkillListReport, RuntimeSkillListRequest, RuntimeSkillMutationReport,
-    RuntimeSkillRetireRequest, RuntimeSkillSetEnabledRequest, RuntimeSkillSummary,
-    TemporalMemoryGraphMutationReport, TemporalMemoryGraphWriteRequest,
+    MemoryWriteReport, MemoryWriteRequest, MemoryWriteTransactionReport, RuntimeSkillDetailReport,
+    RuntimeSkillDetailRequest, RuntimeSkillEditRequest, RuntimeSkillListReport,
+    RuntimeSkillListRequest, RuntimeSkillMutationReport, RuntimeSkillRetireRequest,
+    RuntimeSkillSetEnabledRequest, RuntimeSkillSummary, TemporalMemoryGraphMutationReport,
+    TemporalMemoryGraphWriteRequest,
 };
+use crate::runtime_facade_types::validate_public_memory_write_authority;
 use crate::store_internal::event::MemoryStoreEventKind;
 use crate::store_internal::mutation::StoreMutationBudgetReport;
 
@@ -50,35 +49,6 @@ use super::MemoryRuntime;
 pub(super) const NS_LTM: &str = "ltm";
 pub(super) const NS_LTM_TOMB: &str = "ltm_tomb";
 pub(super) const NS_RSKILL: &str = "rskill";
-
-fn validate_public_write_authority(request: &MemoryWriteRequest) -> Result<()> {
-    if let MemoryWriteRequest::Candidates { candidates } = request {
-        validate_write_candidate_identities(candidates)?;
-    }
-    let asserts_proc = match request {
-        MemoryWriteRequest::Candidates { candidates } => candidates.iter().any(|c| {
-            matches!(c.target, MemoryCandidateTarget::ProceduralMemory { .. })
-                || c.governed_target()
-                    .is_some_and(|t| matches!(t, MemoryCandidateTarget::ProceduralMemory { .. }))
-                || matches!(c.content, MemoryCandidateContent::RuntimeSkill { .. })
-        }),
-        MemoryWriteRequest::LongTermExtraction { extraction } => {
-            !extraction.skill_writes.is_empty()
-        }
-        MemoryWriteRequest::GovernedEvidenceDocuments { .. } => false,
-    };
-    if asserts_proc {
-        return Err(Error::Other {
-            stage: "public_memory_write_authority",
-            source: Box::new(ProceduralLearningSdkError {
-                operation: ProceduralLearningSdkOperation::WriteIntent,
-                key: ProceduralLearningErrorKeyV1::TransitionRequiresGovernance,
-                disposition: ProceduralLearningSdkErrorDisposition::AuthorityRejected,
-            }),
-        });
-    }
-    Ok(())
-}
 
 impl MemoryRuntime {
     pub(super) fn ltm_key(&self, record_id: &str) -> String {
@@ -104,68 +74,84 @@ impl MemoryRuntime {
         )
     }
 
-    pub(super) fn draft_to_entry(
+    pub(super) fn draft_to_entry_with_batch(
         &self,
         draft: &LongTermMemoryDraft,
         now_secs: u64,
-    ) -> LongTermMemoryEntry {
-        let topic_trim = draft.topic.trim();
-        let id_hash = format!(
-            "{:x}",
-            Sha256::digest(format!("{:?}:{topic_trim}", draft.kind).as_bytes())
-        );
-        let id = format!("ltm-{}", &id_hash[..20]);
-        let existing: Option<LongTermMemoryEntry> = self
-            .config
-            .store
-            .get_json(NS_LTM, &self.ltm_key(&id))
-            .ok()
-            .flatten();
-        let prev_rev = existing.as_ref().map_or(0, |e| e.owner_revision);
-        let created_at = existing.as_ref().map_or(now_secs, |e| e.created_at);
-        LongTermMemoryEntry {
+        batch_revs: &mut std::collections::BTreeMap<String, (u64, u64)>,
+    ) -> Result<LongTermMemoryEntry> {
+        let normalized = draft.normalized().ok_or_else(|| {
+            Error::invalid_input(
+                "long_term_memory",
+                "long-term memory draft failed canonical normalization",
+            )
+        })?;
+        let id = normalized.stable_id().ok_or_else(|| {
+            Error::invalid_input(
+                "long_term_memory",
+                "long-term memory draft failed canonical stable_id derivation",
+            )
+        })?;
+        let (prev_rev, created_at) = if let Some(&(rev, created)) = batch_revs.get(&id) {
+            (rev, created)
+        } else {
+            let existing: Option<LongTermMemoryEntry> =
+                self.config.store.get_json(NS_LTM, &self.ltm_key(&id))?;
+            (
+                existing.as_ref().map_or(0, |e| e.owner_revision),
+                existing.as_ref().map_or(now_secs, |e| e.created_at),
+            )
+        };
+        let next_rev = prev_rev.saturating_add(1);
+        batch_revs.insert(id.clone(), (next_rev, created_at));
+        Ok(LongTermMemoryEntry {
             transcript_sources: Vec::new(),
             perception_sources: Vec::new(),
             control_barrier_scope_revision: None,
             id,
-            kind: draft.kind.clone(),
-            topic: topic_trim.to_owned(),
-            content: draft.content.trim().to_owned(),
-            keywords: draft.keywords.clone(),
-            privacy: draft.privacy,
-            source_chat_id: draft
+            kind: normalized.kind,
+            topic: normalized.topic,
+            content: normalized.content,
+            keywords: normalized.keywords,
+            privacy: normalized.privacy,
+            source_chat_id: normalized
                 .source_chat_id
-                .clone()
                 .or_else(|| Some(self.config.scope.chat_id.clone())),
-            source_type: draft
+            source_type: normalized
                 .source_type
                 .unwrap_or(LongTermMemorySourceType::ManualTool),
-            source_scope: draft
+            source_scope: normalized
                 .source_scope
                 .unwrap_or(LongTermMemorySourceScope::User),
-            subject_visibility: draft.subject_visibility.clone(),
-            provenance: draft.provenance.clone(),
-            confidence: draft.confidence.unwrap_or(LongTermMemoryConfidence::High),
-            freshness: draft.freshness.unwrap_or(LongTermMemoryFreshness::Stable),
-            stale_hint: draft.stale_hint.unwrap_or(LongTermMemoryStaleHint::None),
-            supporting_citations: draft.supporting_citations.clone(),
-            canonical_entities: draft.canonical_entities.clone(),
-            evidence_count: draft.evidence_count.unwrap_or(1),
+            subject_visibility: normalized.subject_visibility,
+            provenance: normalized.provenance,
+            confidence: normalized
+                .confidence
+                .unwrap_or(LongTermMemoryConfidence::High),
+            freshness: normalized
+                .freshness
+                .unwrap_or(LongTermMemoryFreshness::Stable),
+            stale_hint: normalized
+                .stale_hint
+                .unwrap_or(LongTermMemoryStaleHint::None),
+            supporting_citations: normalized.supporting_citations,
+            canonical_entities: normalized.canonical_entities,
+            evidence_count: normalized.evidence_count.unwrap_or(1),
             created_at,
             updated_at: now_secs,
-            observed_at: draft.observed_at.unwrap_or(now_secs),
+            observed_at: normalized.observed_at.unwrap_or(now_secs),
             last_confirmed_at: Some(now_secs),
-            source_revision: draft.source_revision,
-            owner_revision: prev_rev.saturating_add(1),
+            source_revision: normalized.source_revision,
+            owner_revision: next_rev,
             last_used_at: 0,
-        }
+        })
     }
 
     #[inline(never)]
     pub fn write(&self, request: MemoryWriteRequest) -> Result<MemoryWriteReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("write", self.capabilities.write)?;
-        validate_public_write_authority(&request)?;
+        validate_public_memory_write_authority(&request)?;
         let budget_report_id = self.shared_runtime_budget().report_id.clone();
         self.execute_write_inner(request, None, budget_report_id)
             .map(|(rep, _)| rep)
@@ -179,7 +165,7 @@ impl MemoryRuntime {
     ) -> Result<MemoryMutationExecution<MemoryWriteReport>> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("write_operation", self.capabilities.write)?;
-        validate_public_write_authority(&request)?;
+        validate_public_memory_write_authority(&request)?;
         let op_id = operation_id.into();
         let identity = MemoryMutationOperationIdentity::new(
             &op_id,
@@ -312,11 +298,12 @@ impl MemoryRuntime {
         }
         let mut records = Vec::new();
         let mut changed = 0usize;
+        let mut batch_revs = std::collections::BTreeMap::new();
         for draft in &drafts {
             if draft.topic.trim().is_empty() || draft.content.trim().is_empty() {
                 continue;
             }
-            let entry = self.draft_to_entry(draft, now);
+            let entry = self.draft_to_entry_with_batch(draft, now, &mut batch_revs)?;
             let key = self.ltm_key(&entry.id);
             records.push(CompactEspStore::put_json_serialized(NS_LTM, &key, &entry)?);
             records.push(CompactMutation::DeleteJson {
@@ -325,21 +312,23 @@ impl MemoryRuntime {
             });
             changed += 1;
         }
-        if !delete_topics.is_empty() {
-            let prefix = format!("ltm:{}:", self.config.memory_space_id);
-            let existing: Vec<(String, LongTermMemoryEntry)> =
-                self.config.store.list_json_prefix(NS_LTM, &prefix, 256)?;
-            for (k, entry) in existing {
-                if delete_topics
-                    .iter()
-                    .any(|slot| slot.kind == entry.kind && slot.topic == entry.topic)
-                {
-                    records.push(CompactMutation::DeleteJson {
-                        namespace: NS_LTM.to_owned(),
-                        key: k,
-                    });
-                    changed += 1;
-                }
+        for slot in &delete_topics {
+            let Some(id) = slot.stable_id() else {
+                continue;
+            };
+            let key = self.ltm_key(&id);
+            if self
+                .config
+                .store
+                .get_json::<LongTermMemoryEntry>(NS_LTM, &key)?
+                .is_some()
+                || batch_revs.contains_key(&id)
+            {
+                records.push(CompactMutation::DeleteJson {
+                    namespace: NS_LTM.to_owned(),
+                    key,
+                });
+                changed += 1;
             }
         }
         let tx_id = format!(
@@ -621,9 +610,21 @@ impl MemoryRuntime {
             }
             MemoryLongTermMutation::Correct { replacement, .. }
             | MemoryLongTermMutation::Supersede { replacement, .. } => {
-                cur.content = replacement.content.trim().to_owned();
-                cur.topic = replacement.topic.trim().to_owned();
-                cur.keywords = replacement.keywords.clone();
+                let normalized = replacement.normalized().ok_or_else(|| {
+                    Error::invalid_input(
+                        "long_term_memory",
+                        "replacement draft failed canonical normalization",
+                    )
+                })?;
+                if normalized.stable_id().as_deref() != Some(cur.id.as_str()) {
+                    return Err(Error::invalid_input(
+                        "long_term_memory",
+                        "replacement slot does not match existing long-term memory identity",
+                    ));
+                }
+                cur.content = normalized.content;
+                cur.topic = normalized.topic;
+                cur.keywords = normalized.keywords;
                 cur.owner_revision = prev_rev + 1;
                 cur.updated_at = now;
                 new_rev = Some(cur.owner_revision);

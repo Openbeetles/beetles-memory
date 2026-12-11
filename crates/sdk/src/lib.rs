@@ -203,8 +203,11 @@ pub use perception::{
 mod ops;
 #[cfg(feature = "nonproduction-replay-harness")]
 mod p8_semantic_off_run;
+#[path = "runtime/perception_memory_types.rs"]
+mod perception_memory_types;
 #[cfg_attr(feature = "target-esp", path = "runtime_esp.rs")]
 mod runtime;
+mod runtime_facade_types;
 pub use runtime::perception_memory::{
     BeetleVisualInferenceClient, BeetleVisualInferenceRequest, BeetleVisualInferenceResponse,
     VisualMemoryDeleteReport, VisualMemoryEntry, VisualMemoryObservationDecision,

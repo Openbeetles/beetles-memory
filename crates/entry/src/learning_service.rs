@@ -68,30 +68,11 @@ impl GovernanceProviderBinding {
                 "credential reference must be canonical",
             ));
         }
-        let endpoint = url::Url::parse(&self.endpoint).map_err(|error| {
-            bm_sdk::Error::invalid_input("memory_learning_binding", error.to_string())
-        })?;
-        if !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-        {
-            return Err(bm_sdk::Error::invalid_input(
-                "memory_learning_binding",
-                "endpoint must not contain userinfo, query, or fragment",
-            ));
-        }
-        let loopback = match endpoint.host() {
-            Some(url::Host::Ipv4(address)) => address.is_loopback(),
-            Some(url::Host::Ipv6(address)) => address.is_loopback(),
-            Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-            None => {
-                return Err(bm_sdk::Error::invalid_input(
-                    "memory_learning_binding",
-                    "endpoint host is missing",
-                ));
-            }
-        };
+        let endpoint = crate::endpoint_url::ParsedEndpointUrl::parse_with_stage(
+            &self.endpoint,
+            "memory_learning_binding",
+        )?;
+        let loopback = endpoint.is_loopback();
         if endpoint.scheme() != "https" && !(endpoint.scheme() == "http" && loopback) {
             return Err(bm_sdk::Error::invalid_input(
                 "memory_learning_binding",
@@ -763,8 +744,7 @@ impl MemoryLearningService {
                     "binding source has no current configuration",
                 )
             })?;
-        if current.source_config_id != source_config_id
-            || current.source_revision != source_revision
+        if current.source_config_id != source_config_id || current.source_revision < source_revision
         {
             return Err(bm_sdk::Error::conflict(
                 "memory_learning_provider_config_changed",
@@ -791,6 +771,15 @@ impl MemoryLearningService {
             .binding_ready = true;
         self.wake();
         Ok(())
+    }
+
+    pub fn provider_config_disabled(&self) {
+        self.inner
+            .report
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .binding_ready = false;
+        self.wake();
     }
 
     pub fn provider_permission_changed(
@@ -1196,12 +1185,8 @@ impl GovernanceExecutionPort for OfficialLearningExecutionPort {
         let credential_authority = credential
             .as_ref()
             .map(|credential| (credential.reference_safe_id.clone(), credential.generation));
-        let parsed_endpoint = url::Url::parse(&binding.endpoint).map_err(|error| {
-            GovernanceExecutionPortFailure::Other(bm_sdk::Error::invalid_input(
-                "governance_model_http",
-                error.to_string(),
-            ))
-        })?;
+        let parsed_endpoint = crate::endpoint_url::ParsedEndpointUrl::parse(&binding.endpoint)
+            .map_err(GovernanceExecutionPortFailure::Other)?;
         let expected_origin = crate::governance_model_client::exact_origin(&parsed_endpoint)
             .map_err(GovernanceExecutionPortFailure::Other)?;
         let mut http = http_client_factory
@@ -1273,12 +1258,10 @@ impl CredentialInjectingHttpClient<'_> {
         &mut self,
         url: &str,
         headers: &[(&str, &str)],
-        call: impl FnOnce(&mut dyn bm_sdk::LlmHttpClient, &[(&str, &str)]) -> bm_sdk::Result<T>,
+        call: impl FnOnce(&mut dyn bm_sdk::LlmHttpClient, &str, &[(&str, &str)]) -> bm_sdk::Result<T>,
     ) -> bm_sdk::Result<T> {
         ensure_learning_execution_active(&self.stop, &self.attachment_active)?;
-        let target = url::Url::parse(url).map_err(|error| {
-            bm_sdk::Error::invalid_input("governance_model_http", error.to_string())
-        })?;
+        let target = crate::endpoint_url::ParsedEndpointUrl::parse(url)?;
         let target_origin = crate::governance_model_client::exact_origin(&target)?;
         if target_origin != self.expected_origin {
             return Err(bm_sdk::Error::conflict(
@@ -1295,7 +1278,7 @@ impl CredentialInjectingHttpClient<'_> {
         if let Some(auth_header) = auth_header.as_ref() {
             exact_headers.push(auth_header.as_header());
         }
-        let result = call(self.inner, &exact_headers)?;
+        let result = call(self.inner, target.as_str(), &exact_headers)?;
         ensure_learning_execution_active(&self.stop, &self.attachment_active)?;
         Ok(result)
     }
@@ -1309,8 +1292,8 @@ impl bm_sdk::LlmHttpClient for CredentialInjectingHttpClient<'_> {
         body: &[u8],
     ) -> bm_sdk::Result<(u16, bm_sdk::ResponseBody)> {
         let (status, response) =
-            self.with_authorized_headers(url, headers, |inner, exact_headers| {
-                inner.do_post(url, exact_headers, body)
+            self.with_authorized_headers(url, headers, |inner, target_url, exact_headers| {
+                inner.do_post(target_url, exact_headers, body)
             })?;
         if response.as_ref().len() > self.response_max_bytes {
             return Err(bm_sdk::Error::config(
@@ -1332,8 +1315,14 @@ impl bm_sdk::LlmHttpClient for CredentialInjectingHttpClient<'_> {
         max_response_bytes: Option<usize>,
         on_chunk: &mut dyn FnMut(&[u8]) -> bm_sdk::Result<()>,
     ) -> bm_sdk::Result<u16> {
-        self.with_authorized_headers(url, headers, |inner, exact_headers| {
-            inner.do_post_streaming(url, exact_headers, body, max_response_bytes, on_chunk)
+        self.with_authorized_headers(url, headers, |inner, target_url, exact_headers| {
+            inner.do_post_streaming(
+                target_url,
+                exact_headers,
+                body,
+                max_response_bytes,
+                on_chunk,
+            )
         })
     }
 }
@@ -1379,7 +1368,7 @@ fn run_idle_autonomy_tick_if_due(
     if binding.validate().is_err() {
         return None;
     }
-    let parsed_endpoint = url::Url::parse(&binding.endpoint).ok()?;
+    let parsed_endpoint = crate::endpoint_url::ParsedEndpointUrl::parse(&binding.endpoint).ok()?;
     let expected_origin = crate::governance_model_client::exact_origin(&parsed_endpoint).ok()?;
     let credential = match binding.credential_reference.as_ref() {
         Some(reference) => {

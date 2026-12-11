@@ -307,36 +307,9 @@ fn mcp_auth_from_env() -> Result<(bm_entry::EntryAuthConfig, String, String), St
     let owner_id = required_auth_env("BM_MCP_BEARER_OWNER_ID")?;
     let capabilities = required_auth_env("BM_MCP_BEARER_CAPABILITIES")?
         .split(',')
-        .map(|raw| match raw.trim() {
-            "write" => Ok(EntryOperationCapability::Write),
-            "recall" => Ok(EntryOperationCapability::Recall),
-            "project" => Ok(EntryOperationCapability::Project),
-            "maintain" => Ok(EntryOperationCapability::Maintain),
-            "inspect" => Ok(EntryOperationCapability::Inspect),
-            "recover" => Ok(EntryOperationCapability::Recover),
-            "replay" => Ok(EntryOperationCapability::Replay),
-            "long_term_list" => Ok(EntryOperationCapability::LongTermList),
-            "long_term_detail" => Ok(EntryOperationCapability::LongTermDetail),
-            "long_term_mutate" => Ok(EntryOperationCapability::LongTermMutate),
-            "long_term_policy_list" => Ok(EntryOperationCapability::LongTermPolicyList),
-            "long_term_policy_detail" => Ok(EntryOperationCapability::LongTermPolicyDetail),
-            "long_term_policy" => Ok(EntryOperationCapability::LongTermPolicy),
-            "evidence_document_list" => Ok(EntryOperationCapability::EvidenceDocumentList),
-            "evidence_document_replace_logical" => {
-                Ok(EntryOperationCapability::EvidenceDocumentReplaceLogical)
-            }
-            "transcript_attr_write" => Ok(EntryOperationCapability::TranscriptAttrWrite),
-            "list_conversations" => Ok(EntryOperationCapability::ListConversations),
-            "query_transcript_timeline" => Ok(EntryOperationCapability::QueryTranscriptTimeline),
-            "search_transcripts" => Ok(EntryOperationCapability::SearchTranscripts),
-            "compact_conversation" => Ok(EntryOperationCapability::CompactConversation),
-
-            "capabilities" => Ok(EntryOperationCapability::Capabilities),
-            "subscribe" => Ok(EntryOperationCapability::Subscribe),
-            "close" => Ok(EntryOperationCapability::Close),
-            "mcp_protocol" => Ok(EntryOperationCapability::McpProtocol),
-            "llm_gateway_protocol" => Ok(EntryOperationCapability::LlmGatewayProtocol),
-            other => Err(format!("unsupported MCP bearer capability: {other}")),
+        .map(|raw| {
+            EntryOperationCapability::from_str_label(raw)
+                .ok_or_else(|| format!("unsupported MCP bearer capability: {}", raw.trim()))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let principal = EntryBearerPrincipal::new(principal_id.clone(), owner_id.clone(), capabilities);

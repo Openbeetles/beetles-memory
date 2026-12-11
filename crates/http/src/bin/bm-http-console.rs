@@ -423,40 +423,12 @@ fn required_env(name: &str) -> bm_sdk::Result<String> {
 }
 
 fn parse_capability(raw: &str) -> bm_sdk::Result<EntryOperationCapability> {
-    let capability = match raw.trim() {
-        "write" => EntryOperationCapability::Write,
-        "recall" => EntryOperationCapability::Recall,
-        "project" => EntryOperationCapability::Project,
-        "maintain" => EntryOperationCapability::Maintain,
-        "inspect" => EntryOperationCapability::Inspect,
-        "recover" => EntryOperationCapability::Recover,
-        "replay" => EntryOperationCapability::Replay,
-        "long_term_list" => EntryOperationCapability::LongTermList,
-        "long_term_detail" => EntryOperationCapability::LongTermDetail,
-        "long_term_mutate" => EntryOperationCapability::LongTermMutate,
-        "long_term_policy_list" => EntryOperationCapability::LongTermPolicyList,
-        "long_term_policy_detail" => EntryOperationCapability::LongTermPolicyDetail,
-        "long_term_policy" => EntryOperationCapability::LongTermPolicy,
-        "evidence_document_list" => EntryOperationCapability::EvidenceDocumentList,
-        "evidence_document_replace_logical" => {
-            EntryOperationCapability::EvidenceDocumentReplaceLogical
-        }
-        "transcript_attr_write" => EntryOperationCapability::TranscriptAttrWrite,
-        "capabilities" => EntryOperationCapability::Capabilities,
-        "subscribe" => EntryOperationCapability::Subscribe,
-        "close" => EntryOperationCapability::Close,
-        "console_read" => EntryOperationCapability::ConsoleRead,
-        "console_write" => EntryOperationCapability::ConsoleWrite,
-        "mcp_protocol" => EntryOperationCapability::McpProtocol,
-        "llm_gateway_protocol" => EntryOperationCapability::LlmGatewayProtocol,
-        other => {
-            return Err(bm_sdk::Error::config(
-                "http_console_auth",
-                format!("unsupported bearer capability: {other}"),
-            ))
-        }
-    };
-    Ok(capability)
+    EntryOperationCapability::from_str_label(raw).ok_or_else(|| {
+        bm_sdk::Error::config(
+            "http_console_auth",
+            format!("unsupported bearer capability: {}", raw.trim()),
+        )
+    })
 }
 
 fn memory_store_path_from_arg(raw: String) -> bm_sdk::Result<PathBuf> {

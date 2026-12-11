@@ -19,7 +19,7 @@ profile-desktop-macos-standalone-memory = [
 ]
 
 [dependencies]
-bm-entry.workspace = true
+bm-entry = { workspace = true, features = ["governance-model-client-std"] }
 bm-http = { path = "../../../crates/http", features = ["server-std"] }
 bm-ollama-transparent.workspace = true
 bm-sdk.workspace = true

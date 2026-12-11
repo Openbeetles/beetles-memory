@@ -13,7 +13,7 @@ use std::sync::Mutex;
 
 use bm_entry::{
     EntryAuthConfig, EntryIdempotencyConfig, EntryIdentity, EntryRuntime, EntryRuntimeConfig,
-    EntryScope, EntryTransportConfig,
+    EntryScope, EntryTransportConfig, ReqwestGovernanceModelConnectionProbe,
 };
 use bm_http::{
     handle_http_in_process_request_with_console, HttpConsoleServices, HttpMethod,
@@ -163,12 +163,18 @@ impl DesktopConsoleState {
         &self,
         request: DesktopConsoleRequest,
     ) -> Result<DesktopConsoleResponse> {
-        let response = handle_http_in_process_request_with_console(
+        let is_console = request.path.starts_with("/console/");
+        let response = match handle_http_in_process_request_with_console(
             &self.runtime,
             request.into_http_runtime_request(),
             HttpConsoleServices::with_ollama_transparent(&self.ollama_transparent)
-                .with_memory_event_store_paths(&self.memory_event_store_paths),
-        )?;
+                .with_memory_event_store_paths(&self.memory_event_store_paths)
+                .with_governance_model_probe(&ReqwestGovernanceModelConnectionProbe),
+        ) {
+            Ok(response) => response,
+            Err(error) if is_console => bm_http::console_error_to_http_response(error),
+            Err(error) => return Err(error),
+        };
         Ok(DesktopConsoleResponse {
             status_code: response.status_code,
             body: response.body,

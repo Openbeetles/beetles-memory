@@ -1136,17 +1136,28 @@ impl ReqwestOpenAiCompatibleUpstream {
         Self::new_with_timeout(std::time::Duration::from_secs(600))
     }
 
-    pub fn new_with_timeout(timeout: std::time::Duration) -> Result<Self> {
+    pub fn build_shared_client(timeout: std::time::Duration) -> Result<reqwest::blocking::Client> {
         ensure_rustls_crypto_provider()?;
-        let client = reqwest::blocking::Client::builder()
+        reqwest::blocking::Client::builder()
             .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .tls_backend_rustls()
             .build()
-            .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-        Ok(Self {
+            .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))
+    }
+
+    pub fn from_shared_client(client: reqwest::blocking::Client) -> Self {
+        Self {
             client,
             response_budget: None,
-        })
+        }
+    }
+
+    pub fn new_with_timeout(timeout: std::time::Duration) -> Result<Self> {
+        Ok(Self::from_shared_client(Self::build_shared_client(
+            timeout,
+        )?))
     }
 }
 

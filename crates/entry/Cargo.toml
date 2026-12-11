@@ -55,7 +55,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-url = "2.5.8"
 
 [target.'cfg(not(target_os = "espidf"))'.dev-dependencies]
 bm-sdk = { workspace = true, features = ["sqlite-store"] }

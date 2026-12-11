@@ -60,7 +60,7 @@ use crate::ops::{
 };
 use crate::store_internal::event::MemoryStoreEventKind;
 
-use super::long_term_skill_ops::{NS_LTM, NS_RSKILL};
+use super::long_term_skill_ops::{NS_LTM, NS_LTM_TOMB, NS_RSKILL};
 use super::soul_ops::{bare_hex_sha256, NS_SOUL_CONST, NS_SOUL_INWARD, NS_SOUL_REL};
 use super::store::CompactEspStore;
 use super::MemoryRuntime;
@@ -898,16 +898,31 @@ impl MemoryRuntime {
         redo_records: &mut Vec<super::store::CompactMutation>,
     ) -> Result<PostTurnSemanticGovernanceReport> {
         let mut accepted_count = 0usize;
+        let mut batch_revs = std::collections::BTreeMap::new();
         for item in items {
             if item.topic.trim().is_empty() || item.content.trim().is_empty() {
                 continue;
             }
-            let entry = self.build_extracted_ltm_entry(item, chat_id, turn_id, now);
+            let entry = match self.build_extracted_ltm_entry(
+                item,
+                chat_id,
+                turn_id,
+                now,
+                &mut batch_revs,
+            ) {
+                Ok(entry) => entry,
+                Err(err) if err.class() == Some(bm_core::ErrorClass::InvalidInput) => continue,
+                Err(err) => return Err(err),
+            };
             redo_records.push(CompactEspStore::put_json_serialized(
                 NS_LTM,
                 &self.ltm_key(&entry.id),
                 &*entry,
             )?);
+            redo_records.push(super::store::CompactMutation::DeleteJson {
+                namespace: NS_LTM_TOMB.to_owned(),
+                key: self.ltm_tomb_key(&entry.id),
+            });
             accepted_count += 1;
         }
         Ok(PostTurnSemanticGovernanceReport {
@@ -931,7 +946,8 @@ impl MemoryRuntime {
         chat_id: &str,
         turn_id: &str,
         now: u64,
-    ) -> Box<bm_core::memory::LongTermMemoryEntry> {
+        batch_revs: &mut std::collections::BTreeMap<String, (u64, u64)>,
+    ) -> Result<Box<bm_core::memory::LongTermMemoryEntry>> {
         let draft = LongTermMemoryDraft {
             kind: LongTermMemoryKind::Fact,
             topic: item.topic.clone(),
@@ -956,7 +972,9 @@ impl MemoryRuntime {
             source_revision: Some(1),
             governed_evidence_refs: Vec::new(),
         };
-        Box::new(self.draft_to_entry(&draft, now))
+        Ok(Box::new(
+            self.draft_to_entry_with_batch(&draft, now, batch_revs)?,
+        ))
     }
 
     #[inline(never)]

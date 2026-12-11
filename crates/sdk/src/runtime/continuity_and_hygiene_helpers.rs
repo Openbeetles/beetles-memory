@@ -490,12 +490,7 @@ pub(super) fn max_pressure(left: PressureLevel, right: PressureLevel) -> Pressur
     }
 }
 
-pub(super) fn current_resource_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
-}
+pub(super) use crate::runtime_facade_types::current_resource_unix_secs;
 
 pub(super) fn checked_non_empty<'a>(
     value: &'a str,

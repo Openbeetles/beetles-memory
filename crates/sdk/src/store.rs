@@ -168,7 +168,7 @@ impl MemoryStoreHandle {
         let authority = self.inner.runtime_budget_authority();
         RuntimeBudgetLease::active_report(&authority).unwrap_or_else(|| {
             self.inner
-                .current_runtime_budget(current_runtime_resource_unix_secs())
+                .current_runtime_budget(crate::runtime_facade_types::current_resource_unix_secs())
         })
     }
 
@@ -221,13 +221,6 @@ impl MemoryStoreHandle {
     }
 }
 
-fn current_runtime_resource_unix_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
-}
-
 pub(crate) struct RuntimeMetricEventAcquisition {
     pub events: Vec<MemoryStoreEvent>,
     pub evidence: RuntimeMetricEvidenceSummary,
@@ -238,7 +231,8 @@ pub(crate) fn acquire_runtime_metric_events(
     external_sqlite_paths: &[PathBuf],
     runtime_budget: &RuntimeBudgetReport,
 ) -> Result<RuntimeMetricEventAcquisition> {
-    runtime_budget.validate_for_admission(current_runtime_resource_unix_secs())?;
+    runtime_budget
+        .validate_for_admission(crate::runtime_facade_types::current_resource_unix_secs())?;
     let capacity = StoreCapacityBudget::from_runtime_budget(runtime_budget.store_budget);
     validate_external_metric_store_root_count(
         external_sqlite_paths.len(),
@@ -593,7 +587,8 @@ mod runtime_metric_event_acquisition_tests {
         }
 
         fn runtime_budget(platform: &StorePlatform) -> RuntimeBudgetReport {
-            platform.current_runtime_budget(current_runtime_resource_unix_secs())
+            platform
+                .current_runtime_budget(crate::runtime_facade_types::current_resource_unix_secs())
         }
 
         fn write_metric_event_store(

@@ -1,9 +1,11 @@
 mod support;
 use std::sync::Arc;
 
+#[cfg(not(feature = "target-esp"))]
+use bm_sdk::MemoryRecallRequest;
 use bm_sdk::{
-    MemoryCapabilityPolicy, MemoryClock, MemoryIdentity, MemoryPrivacyPolicy, MemoryRecallRequest,
-    MemoryRuntime, MemoryScope, NoopMemoryAuditSink, ProfileId, StoreBackendConfig,
+    MemoryCapabilityPolicy, MemoryClock, MemoryIdentity, MemoryPrivacyPolicy, MemoryRuntime,
+    MemoryScope, NoopMemoryAuditSink, ProfileId, StoreBackendConfig,
 };
 
 struct FixedMemoryClock {
@@ -31,12 +33,116 @@ fn runtime_builder_rejects_empty_identity_and_scope() {
     assert_eq!(err.stage(), "memory_scope");
 }
 
+struct TestEspFirmwareProbe;
+
+impl bm_core::resource::RuntimeResourceProbe for TestEspFirmwareProbe {
+    fn probe(
+        &self,
+        now_secs: u64,
+    ) -> bm_core::Result<bm_core::resource::RuntimeResourceObservation> {
+        Ok(bm_core::resource::RuntimeResourceObservation {
+            observed_at_unix_secs: now_secs,
+            ttl_ms: 30_000,
+            stale: false,
+            pressure: bm_core::orchestrator::PressureLevel::Normal,
+            available_parallelism: Some(2),
+            memory_total_bytes: None,
+            memory_available_bytes: None,
+            internal_heap_free_bytes: Some(256 * 1024),
+            internal_heap_minimum_free_bytes: Some(220 * 1024),
+            internal_heap_largest_block_bytes: Some(192 * 1024),
+            psram_total_bytes: Some(8 * 1024 * 1024),
+            psram_free_bytes: Some(6 * 1024 * 1024),
+            psram_largest_block_bytes: Some(4 * 1024 * 1024),
+            storage_total_bytes: Some(8 * 1024 * 1024),
+            storage_available_bytes: Some(7 * 1024 * 1024),
+            unavailable_reason: None,
+            unavailable_detail: None,
+        })
+    }
+
+    fn samples_volatile_memory_during_probe(&self) -> bool {
+        true
+    }
+}
+
+struct TestBoundedVfsStorageIo(bm_sdk::DefaultVfsStorageIo, u64);
+
+impl TestBoundedVfsStorageIo {
+    fn new(root: impl AsRef<std::path::Path>, available_bytes: u64) -> Self {
+        Self(
+            bm_sdk::DefaultVfsStorageIo::new(root.as_ref().to_path_buf()),
+            available_bytes,
+        )
+    }
+}
+
+impl bm_sdk::EmbeddedStorageIo for TestBoundedVfsStorageIo {
+    fn file_write_cost(
+        &self,
+        file_bytes: usize,
+    ) -> bm_sdk::Result<Option<bm_sdk::EmbeddedFileWriteCost>> {
+        Ok(Some(bm_sdk::EmbeddedFileWriteCost {
+            available_bytes: self.1,
+            max_additional_bytes: 4096 + (file_bytes as u64).div_ceil(4096) * 4096,
+        }))
+    }
+
+    fn ensure_dir(&self, rel_path: &str) -> bm_sdk::Result<()> {
+        self.0.ensure_dir(rel_path)
+    }
+
+    fn file_exists(&self, rel_path: &str) -> bm_sdk::Result<bool> {
+        self.0.file_exists(rel_path)
+    }
+
+    fn read_file_optional(
+        &self,
+        rel_path: &str,
+        max_bytes: usize,
+    ) -> bm_sdk::Result<Option<Vec<u8>>> {
+        self.0.read_file_optional(rel_path, max_bytes)
+    }
+
+    fn write_file_durable(&self, rel_path: &str, bytes: &[u8], fsync: bool) -> bm_sdk::Result<()> {
+        self.0.write_file_durable(rel_path, bytes, fsync)
+    }
+
+    fn write_file_atomic(
+        &self,
+        staging_rel: &str,
+        final_rel: &str,
+        bytes: &[u8],
+        fsync: bool,
+    ) -> bm_sdk::Result<()> {
+        self.0
+            .write_file_atomic(staging_rel, final_rel, bytes, fsync)
+    }
+
+    fn append_file_durable(&self, rel_path: &str, bytes: &[u8], fsync: bool) -> bm_sdk::Result<()> {
+        self.0.append_file_durable(rel_path, bytes, fsync)
+    }
+
+    fn remove_file_if_present(&self, rel_path: &str) -> bm_sdk::Result<()> {
+        self.0.remove_file_if_present(rel_path)
+    }
+
+    fn list_files_optional(&self, rel_dir: &str) -> bm_sdk::Result<Vec<String>> {
+        self.0.list_files_optional(rel_dir)
+    }
+}
+
+fn open_esp_in_memory_store() -> bm_sdk::MemoryStoreHandle {
+    bm_sdk::MemoryStoreHandle::open_with_firmware_resource_probe(
+        StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk).unwrap(),
+        std::sync::Arc::new(TestEspFirmwareProbe),
+    )
+    .unwrap()
+}
+
 #[test]
 fn runtime_builder_exposes_capabilities_with_store_platform() {
-    let store = support::open_memory_store(
-        StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk).unwrap(),
-    )
-    .unwrap();
+    let store = open_esp_in_memory_store();
     let runtime = MemoryRuntime::builder()
         .identity(MemoryIdentity::new("agent-main", "owner-default").expect("identity"))
         .scope(MemoryScope::new("local", "chat-1").expect("scope"))
@@ -53,6 +159,7 @@ fn runtime_builder_exposes_capabilities_with_store_platform() {
     assert_eq!(runtime.capabilities().profile, ProfileId::EspEmbeddedSdk);
 }
 
+#[cfg(not(feature = "target-esp"))]
 #[test]
 fn recall_reports_the_single_immutable_session_read_view_it_consumed() {
     let store = support::open_memory_store(
@@ -133,7 +240,11 @@ fn esp_embedded_sdk_persists_across_reboot_and_runs_host_driven_lightweight_main
     {
         let store = MemoryStoreHandle::open_with_firmware_resource_probe(
             StoreBackendConfig::embedded_persistent(&flash_root, ProfileId::EspEmbeddedSdk)
-                .unwrap(),
+                .unwrap()
+                .with_embedded_storage_io(Arc::new(TestBoundedVfsStorageIo::new(
+                    &flash_root,
+                    7 * 1024 * 1024,
+                ))),
             Arc::new(EspFirmwareProbe),
         )
         .unwrap();
@@ -238,7 +349,12 @@ fn esp_embedded_sdk_persists_across_reboot_and_runs_host_driven_lightweight_main
     }
 
     let reopened_store = MemoryStoreHandle::open_with_firmware_resource_probe(
-        StoreBackendConfig::embedded_persistent(&flash_root, ProfileId::EspEmbeddedSdk).unwrap(),
+        StoreBackendConfig::embedded_persistent(&flash_root, ProfileId::EspEmbeddedSdk)
+            .unwrap()
+            .with_embedded_storage_io(Arc::new(TestBoundedVfsStorageIo::new(
+                &flash_root,
+                7 * 1024 * 1024,
+            ))),
         Arc::new(EspFirmwareProbe),
     )
     .unwrap();
@@ -288,6 +404,7 @@ fn esp_embedded_sdk_persists_across_reboot_and_runs_host_driven_lightweight_main
     let _ = std::fs::remove_dir_all(&mount);
 }
 
+#[cfg(feature = "target-esp")]
 #[test]
 fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_mount() {
     use crate::support::StaticHttpClient;
@@ -396,7 +513,12 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
     .unwrap();
 
     let store = MemoryStoreHandle::open_with_firmware_resource_probe(
-        StoreBackendConfig::embedded_persistent(&flash_root, ProfileId::EspEmbeddedSdk).unwrap(),
+        StoreBackendConfig::embedded_persistent(&flash_root, ProfileId::EspEmbeddedSdk)
+            .unwrap()
+            .with_embedded_storage_io(Arc::new(TestBoundedVfsStorageIo::new(
+                &flash_root,
+                7 * 1024 * 1024,
+            ))),
         Arc::new(EspProbe),
     )
     .unwrap();
@@ -596,6 +718,136 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[cfg(not(feature = "target-esp"))]
+#[test]
+fn governance_binding_protocol_digests_and_archive_tamper_rejection_hold_on_host() {
+    use bm_core::memory::{
+        MemoryCandidateContent, MemoryCandidateSemanticDecision, MemoryCandidateSemanticJudgment,
+        MemoryCandidateTarget, MemoryWriteCandidate,
+    };
+    use bm_sdk::{
+        LongTermMemoryKind, LongTermMemoryQuery, MemoryEvidenceAuthority,
+        MemoryGovernanceBindingInstallRequest, MemoryLongTermControlView,
+        MemoryLongTermListRequest, MemoryPrivacyClass, MemoryRecoverRequest,
+        MemorySemanticJudgmentSource, MemorySpaceArchive, MemorySubjectVisibilityPolicy,
+        MemoryWriteRequest, PostTurnGovernanceProviderProtocolV1, RuntimeLifecycleModeInput,
+        RuntimeLifecycleTrigger,
+    };
+
+    let runtime = support::test_runtime(
+        support::empty_store_platform(support::host_test_profile()),
+        support::host_test_profile(),
+    );
+    let install = |rev, protocol, endpoint, model| {
+        runtime
+            .install_governance_binding(MemoryGovernanceBindingInstallRequest {
+                source_owner_id: "beetle-host".to_string(),
+                source_config_id: "primary-model".to_string(),
+                source_revision: rev,
+                protocol,
+                endpoint,
+                model_id: model,
+                credential_reference: Some("API_KEY".to_string()),
+                request_timeout_ms: 20_000,
+                max_input_tokens: 4096,
+                max_output_tokens: 1024,
+                provider_permission_generation: 1,
+            })
+            .unwrap()
+    };
+    let anthropic = install(
+        1,
+        PostTurnGovernanceProviderProtocolV1::AnthropicMessages,
+        "https://api.anthropic.com/v1".to_string(),
+        "claude-sonnet-4-20250514".to_string(),
+    );
+    let openai = install(
+        2,
+        PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+        "https://api.openai.com/v1".to_string(),
+        "gpt-4o-mini".to_string(),
+    );
+    let openai_responses = install(
+        3,
+        PostTurnGovernanceProviderProtocolV1::OpenAiResponses,
+        "https://api.openai.com/v1".to_string(),
+        "gpt-4o-mini".to_string(),
+    );
+    assert_ne!(
+        anthropic.binding.canonical_digest,
+        openai.binding.canonical_digest
+    );
+    assert_ne!(
+        openai_responses.binding.canonical_digest,
+        anthropic.binding.canonical_digest
+    );
+    assert_ne!(
+        openai_responses.binding.canonical_digest,
+        openai.binding.canonical_digest
+    );
+
+    let recovered = runtime
+        .recover(MemoryRecoverRequest {
+            trigger: RuntimeLifecycleTrigger::BootRecovery,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .unwrap();
+    assert!(recovered.lifecycle_report.success);
+
+    let target = MemoryCandidateTarget::LongTermMemory {
+        kind: LongTermMemoryKind::Fact,
+        topic: "calibration".to_string(),
+    };
+    runtime
+        .write(MemoryWriteRequest::Candidates {
+            candidates: vec![MemoryWriteCandidate {
+                candidate_id: "host-cal-candidate-1".to_string(),
+                authority: MemoryEvidenceAuthority::UserAsserted,
+                target: target.clone(),
+                long_term_subject_visibility: Some(MemorySubjectVisibilityPolicy::AllSubjects),
+                privacy: MemoryPrivacyClass::SharedWithSubject,
+                content: MemoryCandidateContent::Text {
+                    topic: "calibration".to_string(),
+                    body: "IMU gyro bias is -0.014 rad/s.".to_string(),
+                    keywords: vec!["imu".to_string(), "gyro".to_string()],
+                },
+                evidence_refs: vec!["cal:1".to_string()],
+                canonical_entities: Vec::new(),
+                semantic_judgment: Some(MemoryCandidateSemanticJudgment {
+                    source: MemorySemanticJudgmentSource::LlmGovernance,
+                    decision: MemoryCandidateSemanticDecision::Accept,
+                    governed_target: Some(target),
+                    reason: "llm_semantic_judgment".to_string(),
+                }),
+                governed_evidence_refs: Vec::new(),
+            }],
+        })
+        .unwrap();
+
+    let listed = runtime
+        .list_long_term_memory(MemoryLongTermListRequest {
+            query: LongTermMemoryQuery::default(),
+            cursor: None,
+            limit: 8,
+            view: MemoryLongTermControlView::HostUi,
+        })
+        .unwrap();
+    let expected_slot_id = bm_core::memory::LongTermMemorySlot {
+        kind: LongTermMemoryKind::Fact,
+        topic: "calibration".to_string(),
+    }
+    .stable_id()
+    .unwrap();
+    assert!(listed
+        .records
+        .iter()
+        .any(|row| row.record.id == expected_slot_id));
+
+    let tampered_bytes = br#"{"envelope_schema_id":"beetle_memory_space_archive_envelope","envelope_schema_version":1,"root":{"closure_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}"#;
+    assert!(MemorySpaceArchive::from_verified_bytes(tampered_bytes).is_err());
+}
+
+#[cfg(feature = "target-esp")]
 #[test]
 fn embedded_sdk_anthropic_binding_recover_and_verified_archive_roundtrip() {
     use bm_core::memory::{
@@ -612,10 +864,7 @@ fn embedded_sdk_anthropic_binding_recover_and_verified_archive_roundtrip() {
         RuntimeLifecycleTrigger,
     };
 
-    let src_store = support::open_memory_store(
-        StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk).unwrap(),
-    )
-    .unwrap();
+    let src_store = open_esp_in_memory_store();
     let runtime = MemoryRuntime::builder()
         .identity(MemoryIdentity::new("esp-agent", "owner-archive").unwrap())
         .scope(MemoryScope::new("device", "chat-archive").unwrap())
@@ -746,6 +995,19 @@ fn embedded_sdk_anthropic_binding_recover_and_verified_archive_roundtrip() {
             .any(|row| row.record.content.contains("-0.014 rad/s")),
         "governed candidate write must commit long-term memory on EspEmbeddedSdk"
     );
+    let expected_slot_id = bm_core::memory::LongTermMemorySlot {
+        kind: bm_core::memory::LongTermMemoryKind::Fact,
+        topic: "calibration".to_string(),
+    }
+    .stable_id()
+    .unwrap();
+    assert!(
+        listed
+            .records
+            .iter()
+            .any(|row| row.record.id == expected_slot_id),
+        "long-term memory record id must match canonical LongTermMemorySlot::stable_id()"
+    );
 
     let scope =
         MemoryArchiveScope::subject(runtime.memory_space_id(), runtime.subject_id()).unwrap();
@@ -801,10 +1063,7 @@ fn governance_execution_port_allows_non_send_thread_local_http_borrows() {
         }
     }
 
-    let store = support::open_memory_store(
-        StoreBackendConfig::in_memory(ProfileId::EspEmbeddedSdk).unwrap(),
-    )
-    .unwrap();
+    let store = open_esp_in_memory_store();
     let runtime = Arc::new(
         MemoryRuntime::builder()
             .identity(MemoryIdentity::new("esp-agent", "owner-port").unwrap())
@@ -834,6 +1093,7 @@ fn governance_execution_port_allows_non_send_thread_local_http_borrows() {
     assert!(matches!(outcome, MemoryLearningCycleOutcome::Idle { .. }));
 }
 
+#[cfg(not(feature = "target-esp"))]
 #[test]
 fn esp_persistent_store_handles_spiffs_compat_dir_pruning_and_reports_io_paths() {
     use bm_core::memory::{LongTermMemoryKind, LongTermMemoryQuery};

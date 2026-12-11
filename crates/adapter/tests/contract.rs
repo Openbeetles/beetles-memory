@@ -1070,7 +1070,9 @@ fn adapter_safe_dto_is_strict_and_all_protocol_sources_delegate_to_its_owner() {
         include_str!("../../a2a/src/lib.rs"),
         include_str!("../../cli/src/lib.rs"),
     ] {
-        assert!(source.contains(".governed_safe_report()"));
+        assert!(
+            source.contains(".governed_safe_report()") || source.contains(".render_accepted_json(")
+        );
         assert!(!source.contains("procedural_delivery_reports"));
     }
 }
@@ -1955,4 +1957,173 @@ fn evidence_document_list_and_replace_logical_roundtrip_pure_data_through_adapte
     assert_eq!(safe_json["operation"], "evidence_document_replace_logical");
     assert_eq!(safe_json["report"]["accepted"], true);
     assert_eq!(safe_json["report"]["transactions_committed"], 0);
+}
+
+#[test]
+fn render_accepted_json_preserves_long_term_and_conversation_fields_and_receipt_presence() {
+    let runtime = runtime();
+    let seed = MemoryWriteRequest::LongTermExtraction {
+        extraction: bm_sdk::ParsedLongTermMemoryExtraction {
+            upserts: vec![bm_sdk::LongTermMemoryDraft {
+                kind: LongTermMemoryKind::Fact,
+                topic: "render_test".to_string(),
+                content: "Adapter safe renderer preserves long-term fields.".to_string(),
+                keywords: vec!["adapter".to_string(), "render".to_string()],
+                privacy: MemoryPrivacyClass::SharedWithSubject,
+                source_chat_id: Some("chat-1".to_string()),
+                source_type: None,
+                source_scope: None,
+                subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+                provenance: bm_sdk::LongTermMemoryProvenance {
+                    source_authority: MemoryEvidenceAuthority::ProgramMemoryCanonical,
+                    semantic_judgment_source: Some(MemorySemanticJudgmentSource::RuntimeGate),
+                },
+                confidence: None,
+                freshness: None,
+                stale_hint: None,
+                supporting_citations: vec!["adapter contract test".to_string()],
+                canonical_entities: Vec::new(),
+                evidence_count: Some(1),
+                observed_at: Some(1_800_000_000),
+                source_revision: Some(1),
+                governed_evidence_refs: Vec::new(),
+            }],
+            deletes: Vec::new(),
+            skill_writes: Vec::new(),
+        },
+    };
+    runtime.write(seed).expect("seed long-term record");
+
+    let list_res = dispatch_adapter_command(
+        &runtime,
+        envelope(
+            &runtime,
+            AdapterOperation::LongTermList,
+            AdapterCommand::LongTermList(MemoryLongTermListRequest {
+                query: bm_sdk::LongTermMemoryQuery::default(),
+                cursor: None,
+                limit: 10,
+                view: MemoryLongTermControlView::HostUi,
+            }),
+        ),
+    )
+    .expect("dispatch list");
+    let AdapterResponse::Accepted {
+        report: list_report,
+        receipt: None,
+        ..
+    } = list_res
+    else {
+        panic!("expected accepted long_term_list without receipt");
+    };
+    let list_json = list_report.render_accepted_json(None).unwrap();
+    assert_eq!(list_json["status"], "accepted");
+    assert_eq!(list_json["total_visible"], 1);
+    assert!(list_json.get("receipt").is_none());
+    let record_id = list_json["records"][0]["record"]["id"]
+        .as_str()
+        .expect("listed record id")
+        .to_string();
+
+    let detail_res = dispatch_adapter_command(
+        &runtime,
+        envelope(
+            &runtime,
+            AdapterOperation::LongTermDetail,
+            AdapterCommand::LongTermDetail(bm_sdk::MemoryLongTermDetailRequest {
+                target: bm_sdk::MemoryLongTermTarget::RecordId(record_id.clone()),
+                view: MemoryLongTermControlView::HostUi,
+            }),
+        ),
+    )
+    .expect("dispatch detail");
+    let AdapterResponse::Accepted {
+        report: detail_report,
+        receipt: None,
+        ..
+    } = detail_res
+    else {
+        panic!("expected accepted long_term_detail");
+    };
+    let detail_json = detail_report.render_accepted_json(None).unwrap();
+    assert_eq!(detail_json["status"], "accepted");
+    assert_eq!(detail_json["record"]["id"], record_id);
+    assert!(detail_json["revisions"].is_array());
+    assert!(detail_json.get("receipt").is_none());
+
+    let mutate_res = dispatch_adapter_command(
+        &runtime,
+        envelope(
+            &runtime,
+            AdapterOperation::LongTermMutate,
+            AdapterCommand::LongTermMutate(Box::new(bm_sdk::MemoryLongTermMutationRequest {
+                operation: bm_sdk::MemoryLongTermMutation::Delete {
+                    target: bm_sdk::MemoryLongTermTarget::RecordId(record_id),
+                },
+                reason: "adapter render_accepted_json contract".to_string(),
+                dry_run: false,
+                mode_input: RuntimeLifecycleModeInput::default(),
+            })),
+        ),
+    )
+    .expect("dispatch mutate");
+    let AdapterResponse::Accepted {
+        report: mutate_report,
+        receipt: Some(mutate_receipt),
+        ..
+    } = mutate_res
+    else {
+        panic!("expected accepted long_term_mutate with receipt");
+    };
+    let mutate_json = mutate_report
+        .render_accepted_json(Some(&mutate_receipt))
+        .unwrap();
+    assert_eq!(mutate_json["status"], "accepted");
+    assert_eq!(mutate_json["accepted"], true);
+    assert!(mutate_json["affected_records"].is_array());
+    assert!(mutate_json["receipt"].is_object());
+
+    let conv_cmd = decode_json_adapter_command(AdapterOperation::ListConversations, "{}").unwrap();
+    let conv_res = dispatch_adapter_command(
+        &runtime,
+        envelope(&runtime, AdapterOperation::ListConversations, conv_cmd),
+    )
+    .expect("dispatch list_conversations");
+    let AdapterResponse::Accepted {
+        report: conv_report,
+        receipt: None,
+        ..
+    } = conv_res
+    else {
+        panic!("expected accepted list_conversations");
+    };
+    let conv_json = conv_report.render_accepted_json(None).unwrap();
+    assert_eq!(conv_json["status"], "accepted");
+    assert!(conv_json["result"]["conversations"].is_array());
+    assert!(conv_json.get("receipt").is_none());
+
+    let policy_cmd = decode_json_adapter_command(
+        AdapterOperation::LongTermPolicy,
+        r#"{"operation":{"suppress":{"selector":{"kind":"preference","topic_pattern":"temp-*"},"duration":"until_manual_resume"}},"reason":"render_accepted_json policy check"}"#,
+    )
+    .unwrap();
+    let policy_res = dispatch_adapter_command(
+        &runtime,
+        envelope(&runtime, AdapterOperation::LongTermPolicy, policy_cmd),
+    )
+    .expect("dispatch policy");
+    let AdapterResponse::Accepted {
+        report: policy_report,
+        receipt: Some(policy_receipt),
+        ..
+    } = policy_res
+    else {
+        panic!("expected accepted long_term_policy with receipt");
+    };
+    let policy_json = policy_report
+        .render_accepted_json(Some(&policy_receipt))
+        .unwrap();
+    assert_eq!(policy_json["status"], "accepted");
+    assert_eq!(policy_json["result"]["operation"], "long_term_policy");
+    assert!(policy_json["receipt"].is_object());
 }

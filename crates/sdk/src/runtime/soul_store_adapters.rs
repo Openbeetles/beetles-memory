@@ -392,67 +392,6 @@ mod runtime_budget_admission_tests {
     }
 }
 
-impl MemoryIdentity {
-    pub fn new(agent_id: impl Into<String>, owner_id: impl Into<String>) -> Result<Self> {
-        let agent_id = agent_id.into();
-        let owner_id = owner_id.into();
-        if agent_id.trim().is_empty() {
-            return Err(Error::config(
-                "memory_identity",
-                "agent_id must not be empty",
-            ));
-        }
-        if owner_id.trim().is_empty() {
-            return Err(Error::config(
-                "memory_identity",
-                "owner_id must not be empty",
-            ));
-        }
-        Ok(Self { agent_id, owner_id })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryScope {
-    pub channel: String,
-    pub chat_id: String,
-    pub conversation_id: Option<String>,
-}
-
-impl MemoryScope {
-    pub fn new(channel: impl Into<String>, chat_id: impl Into<String>) -> Result<Self> {
-        let channel = channel.into();
-        let chat_id = chat_id.into();
-        if channel.trim().is_empty() {
-            return Err(Error::config("memory_scope", "channel must not be empty"));
-        }
-        if chat_id.trim().is_empty() {
-            return Err(Error::config("memory_scope", "chat_id must not be empty"));
-        }
-        Ok(Self {
-            channel,
-            chat_id,
-            conversation_id: None,
-        })
-    }
-
-    pub fn with_conversation_id(mut self, conversation_id: impl Into<String>) -> Result<Self> {
-        let conversation_id = conversation_id.into();
-        if conversation_id.trim().is_empty() {
-            return Err(Error::config(
-                "memory_scope",
-                "conversation_id must not be empty",
-            ));
-        }
-        self.conversation_id = Some(conversation_id.trim().to_string());
-        Ok(self)
-    }
-
-    pub fn conversation_id_or_chat_id(&self) -> &str {
-        self.conversation_id.as_deref().unwrap_or(&self.chat_id)
-    }
-}
-
 pub(super) struct MemoryWriteTransactionCommit<'a> {
     pub(super) lifecycle: RuntimeLifecycleReport,
     pub(super) operation: &'static str,
@@ -475,43 +414,6 @@ pub(super) fn canonical_memory_write_operation_request(
     request: &MemoryWriteRequest,
 ) -> MemoryWriteRequest {
     request.clone()
-}
-
-pub(super) fn validate_public_memory_write_authority(request: &MemoryWriteRequest) -> Result<()> {
-    if let MemoryWriteRequest::Candidates { candidates } = request {
-        bm_core::memory::validate_write_candidate_identities(candidates)?;
-    }
-    let asserts_governance = match request {
-        MemoryWriteRequest::Candidates { candidates } => candidates.iter().any(|candidate| {
-            matches!(
-                candidate.target,
-                bm_core::memory::MemoryCandidateTarget::ProceduralMemory { .. }
-            ) || candidate.governed_target().is_some_and(|target| {
-                matches!(
-                    target,
-                    bm_core::memory::MemoryCandidateTarget::ProceduralMemory { .. }
-                )
-            }) || matches!(
-                candidate.content,
-                bm_core::memory::MemoryCandidateContent::RuntimeSkill { .. }
-            )
-        }),
-        MemoryWriteRequest::LongTermExtraction { extraction } => {
-            !extraction.skill_writes.is_empty()
-        }
-        MemoryWriteRequest::GovernedEvidenceDocuments { .. } => false,
-    };
-    if asserts_governance {
-        return Err(Error::Other {
-            stage: "public_memory_write_authority",
-            source: Box::new(crate::ProceduralLearningSdkError {
-                operation: crate::ProceduralLearningSdkOperation::WriteIntent,
-                key: crate::ProceduralLearningErrorKeyV1::TransitionRequiresGovernance,
-                disposition: crate::ProceduralLearningSdkErrorDisposition::AuthorityRejected,
-            }),
-        });
-    }
-    Ok(())
 }
 
 pub(super) struct LongTermMutationExecution {
@@ -828,95 +730,6 @@ pub(super) struct EvalRecallAblationOffRun {
 pub(super) struct EvalRecallAblationSlicePlan {
     pub(super) name: &'static str,
     pub(super) feature_flags: RecallFeatureFlags,
-}
-
-pub trait MemoryClock: Send + Sync {
-    fn now_secs(&self) -> u64;
-}
-
-pub struct SystemMemoryClock;
-
-impl MemoryClock for SystemMemoryClock {
-    fn now_secs(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_secs())
-            .unwrap_or(0)
-    }
-}
-
-pub trait MemoryAuditSink: Send + Sync {
-    fn record(&self, event: MemoryAuditEvent);
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryAuditEvent {
-    pub operation: String,
-    pub profile: ProfileId,
-    pub identity: MemoryIdentity,
-    pub scope: MemoryScope,
-    pub memory_space_id: String,
-    pub subject_id: String,
-    pub conversation_id: Option<String>,
-    pub allowed: bool,
-    pub reason: String,
-}
-
-impl MemoryAuditEvent {
-    pub fn for_runtime_operation(
-        operation: impl Into<String>,
-        profile: ProfileId,
-        identity: MemoryIdentity,
-        scope: MemoryScope,
-        subject_id: impl Into<String>,
-        allowed: bool,
-        reason: impl Into<String>,
-    ) -> Self {
-        let memory_space_id = default_memory_space_id(&identity.owner_id);
-        Self::for_scoped_runtime_operation(
-            operation,
-            profile,
-            identity,
-            scope,
-            memory_space_id,
-            subject_id,
-            allowed,
-            reason,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn for_scoped_runtime_operation(
-        operation: impl Into<String>,
-        profile: ProfileId,
-        identity: MemoryIdentity,
-        scope: MemoryScope,
-        memory_space_id: impl Into<String>,
-        subject_id: impl Into<String>,
-        allowed: bool,
-        reason: impl Into<String>,
-    ) -> Self {
-        let memory_space_id = memory_space_id.into();
-        let subject_id = subject_id.into();
-        let conversation_id = Some(scope.conversation_id_or_chat_id().to_string());
-        Self {
-            operation: operation.into(),
-            profile,
-            identity,
-            scope,
-            memory_space_id,
-            subject_id,
-            conversation_id,
-            allowed,
-            reason: reason.into(),
-        }
-    }
-}
-
-pub struct NoopMemoryAuditSink;
-
-impl MemoryAuditSink for NoopMemoryAuditSink {
-    fn record(&self, _event: MemoryAuditEvent) {}
 }
 
 pub(super) struct GovernedLongTermMemoryReadView<'a> {
@@ -1644,41 +1457,6 @@ pub(super) fn subject_soul_sdk_error(
         operation,
         key,
         disposition,
-    }
-}
-
-pub(super) fn subject_soul_error_disposition(
-    key: SubjectSoulLifecycleErrorKey,
-) -> SoulGovernanceSdkErrorDisposition {
-    match key {
-        SubjectSoulLifecycleErrorKey::TargetNotMounted
-        | SubjectSoulLifecycleErrorKey::SubjectNotFound
-        | SubjectSoulLifecycleErrorKey::TargetMustBeActiveAgentPersona => {
-            SoulGovernanceSdkErrorDisposition::RegistryRejected
-        }
-        SubjectSoulLifecycleErrorKey::AuthorityDenied
-        | SubjectSoulLifecycleErrorKey::SourceReviewRequired
-        | SubjectSoulLifecycleErrorKey::RevisionSourceWithdrawn => {
-            SoulGovernanceSdkErrorDisposition::AuthorityRejected
-        }
-        SubjectSoulLifecycleErrorKey::GenerationConflict
-        | SubjectSoulLifecycleErrorKey::AlreadyInitialized
-        | SubjectSoulLifecycleErrorKey::Archived
-        | SubjectSoulLifecycleErrorKey::Deleted => {
-            SoulGovernanceSdkErrorDisposition::ExpectedStateConflict
-        }
-        SubjectSoulLifecycleErrorKey::OperationConflict => {
-            SoulGovernanceSdkErrorDisposition::OperationConflict
-        }
-        SubjectSoulLifecycleErrorKey::CapacityExceeded => {
-            SoulGovernanceSdkErrorDisposition::CapacityRejected
-        }
-        SubjectSoulLifecycleErrorKey::RepairRequired => {
-            SoulGovernanceSdkErrorDisposition::RepairRequired
-        }
-        SubjectSoulLifecycleErrorKey::InvalidFoundingCharter => {
-            SoulGovernanceSdkErrorDisposition::ContractRejected
-        }
     }
 }
 

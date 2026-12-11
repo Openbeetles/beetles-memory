@@ -1478,37 +1478,78 @@ fn not_found(reason: &str) -> HttpRuntimeResponse {
 }
 
 #[cfg(feature = "server-std")]
-fn console_typed_error_response(error: bm_sdk::Error) -> bm_sdk::Result<HttpRuntimeResponse> {
+pub fn console_error_to_http_response(error: bm_sdk::Error) -> HttpRuntimeResponse {
     match error.class() {
-        Some(bm_sdk::ErrorClass::InvalidInput) => Ok(json_response(
+        Some(bm_sdk::ErrorClass::InvalidInput) if error.stage() == "entry_governance_model" => {
+            json_response(
+                422,
+                json!({
+                    "status": "rejected",
+                    "errorKey": "InvalidGovernanceModelConfig",
+                    "reason": error.to_string(),
+                }),
+            )
+        }
+        Some(bm_sdk::ErrorClass::InvalidInput) => json_response(
             422,
             json!({
                 "status": "rejected",
                 "errorKey": "RuntimeRejected",
             }),
-        )),
-        Some(bm_sdk::ErrorClass::NotFound) => Ok(json_response(
+        ),
+        Some(bm_sdk::ErrorClass::NotFound) => json_response(
             404,
             json!({
                 "status": "rejected",
                 "errorKey": "RuntimeRejected",
             }),
-        )),
-        Some(bm_sdk::ErrorClass::Conflict) => Ok(json_response(
+        ),
+        Some(bm_sdk::ErrorClass::Conflict) => json_response(
             409,
             json!({
                 "status": "rejected",
                 "errorKey": "RuntimeRejected",
             }),
-        )),
-        _ => Ok(json_response(
+        ),
+        _ if error.stage() == "entry_governance_model" => json_response(
+            422,
+            json!({
+                "status": "rejected",
+                "errorKey": "GovernanceModelNotReady",
+                "reason": error.to_string(),
+            }),
+        ),
+        _ if matches!(
+            error.stage(),
+            "governance_model_probe"
+                | "governance_model_http"
+                | "governance_model_http_budget"
+                | "governance_model_response"
+                | "governance_model_credential"
+        ) =>
+        {
+            json_response(
+                502,
+                json!({
+                    "status": "rejected",
+                    "errorKey": "GovernanceModelProbeFailed",
+                    "reason": error.to_string(),
+                }),
+            )
+        }
+        _ => json_response(
             500,
             json!({
                 "status": "rejected",
                 "errorKey": "RuntimeRejected",
             }),
-        )),
+        ),
     }
+}
+
+#[cfg(feature = "server-std")]
+fn console_typed_error_response(error: bm_sdk::Error) -> bm_sdk::Result<HttpRuntimeResponse> {
+    Ok(console_error_to_http_response(error))
 }
 
 #[cfg(feature = "server-std")]
@@ -1544,20 +1585,11 @@ fn render_http_response(
     Ok(match response {
         AdapterResponse::Accepted {
             report, receipt, ..
-        } => {
-            let body = render_report(report)?;
-            let mut body_value: serde_json::Value = serde_json::from_str(&body)
-                .map_err(|error| bm_sdk::Error::config("http_response", error.to_string()))?;
-            if let Some(receipt) = receipt {
-                body_value["receipt"] = serde_json::to_value(receipt)
-                    .map_err(|error| bm_sdk::Error::config("http_response", error.to_string()))?;
-            }
-            HttpRuntimeResponse {
-                status_code: 200,
-                body: body_value.to_string(),
-                budget_report_id: String::new(),
-            }
-        }
+        } => HttpRuntimeResponse {
+            status_code: 200,
+            body: report.render_accepted_json(receipt.as_ref())?.to_string(),
+            budget_report_id: String::new(),
+        },
         AdapterResponse::Rejected {
             error_key, reason, ..
         } => HttpRuntimeResponse {
@@ -1595,101 +1627,5 @@ fn render_http_response(
             body: json!({ "status": "replayed", "mutation_operation_id": mutation_operation_id, "receipt": receipt }).to_string(),
             budget_report_id: String::new(),
         },
-    })
-}
-
-#[cfg(feature = "server-std")]
-fn render_report(report: AdapterSdkReport) -> bm_sdk::Result<String> {
-    if let Some(governed) = report.governed_safe_report() {
-        return serde_json::to_string(&json!({
-            "status": "accepted",
-            "result": governed,
-        }))
-        .map_err(|error| bm_sdk::Error::config("http_safe_response", error.to_string()));
-    }
-    Ok(match report {
-        AdapterSdkReport::Capabilities(report) => json!({
-            "status": "accepted",
-            "profile": report.profile.as_str(),
-            "capabilities": report.capabilities,
-            "sdk_mutation_inventory": report.sdk_mutation_inventory,
-        })
-        .to_string(),
-        AdapterSdkReport::Recall(_) => unreachable!("governed recall DTO handled above"),
-        AdapterSdkReport::Write(report) => json!({
-            "status": "accepted",
-            "operation": report.operation,
-            "accepted": report.accepted,
-            "changed": report.changed,
-        })
-        .to_string(),
-        AdapterSdkReport::FinalizeTurn(report) => json!({
-            "status": "accepted",
-            "operation": "finalize_turn",
-            "result": report,
-        })
-        .to_string(),
-        AdapterSdkReport::Project(_) => unreachable!("governed project DTO handled above"),
-        AdapterSdkReport::LongTermPolicyList(_)
-        | AdapterSdkReport::LongTermPolicyDetail(_)
-        | AdapterSdkReport::EvidenceDocumentList(_)
-        | AdapterSdkReport::EvidenceDocumentReplaceLogical(_) => {
-            unreachable!("governed policy DTO handled above")
-        }
-        AdapterSdkReport::LongTermList(report) => json!({
-            "status": "accepted",
-            "records": report.records,
-            "total_visible": report.total_visible,
-            "next_cursor": report.next_cursor,
-        })
-        .to_string(),
-        AdapterSdkReport::LongTermDetail(report) => json!({
-            "status": "accepted",
-            "record": report.record,
-            "revisions": report.revisions,
-            "tombstone": report.tombstone,
-            "transcript_refs": report.transcript_refs,
-        })
-        .to_string(),
-        AdapterSdkReport::LongTermMutate(report) => json!({
-            "status": "accepted",
-            "accepted": report.accepted,
-            "operation": report.operation,
-            "affected_records": report.affected_records,
-            "tombstones": report.tombstones,
-            "transcript_refs": report.transcript_refs,
-            "policy_decision": report.policy_decision,
-            "lifecycle": report.lifecycle_report.result_summary,
-        })
-        .to_string(),
-        AdapterSdkReport::LongTermPolicy(report) => json!({
-            "status": "accepted",
-            "accepted": report.accepted,
-            "operation": report.operation,
-            "policy_id": report.policy_id,
-            "affected_future_writes": report.affected_future_writes,
-            "policy_decision": report.policy_decision,
-            "lifecycle": report.lifecycle_report.result_summary,
-        })
-        .to_string(),
-        AdapterSdkReport::TranscriptAttrWrite(report) => json!({
-            "status": "accepted",
-            "memory_space_id": report.key.memory_space_id,
-            "channel_id": report.key.channel_id,
-            "conversation_id": report.key.conversation_id,
-            "accepted_attrs": report.accepted_attrs,
-            "rejected_attrs": report.rejected_attrs,
-            "redactions_preview": report.redactions_preview,
-            "profile_budget_applied": report.profile_budget_applied,
-            "audit_event_id": report.audit_event_id,
-            "dry_run": report.dry_run,
-            "lifecycle": report.lifecycle_report.result_summary,
-        })
-        .to_string(),
-        other => json!({
-            "status": "accepted",
-            "report_kind": other.public_kind(),
-        })
-        .to_string(),
     })
 }

@@ -12,7 +12,10 @@
         "hyper",
         "axum",
         "warp",
-        "tungstenite"
+        "tungstenite",
+        "url",
+        "idna",
+        "reqwest"
       ],
       "required_tree_needles": [
         "bm-core",
@@ -33,7 +36,10 @@
         "hyper",
         "axum",
         "warp",
-        "tungstenite"
+        "tungstenite",
+        "url",
+        "idna",
+        "reqwest"
       ],
       "required_tree_needles": [
         "bm-core",

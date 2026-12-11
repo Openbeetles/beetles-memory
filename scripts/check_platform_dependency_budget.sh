@@ -114,4 +114,14 @@ for manifest in "${protocol_manifests[@]}"; do
   fi
 done
 
+for entry_esp_profile in profile-esp-standalone-memory profile-esp-embedded-sdk; do
+  entry_tree="$(cargo tree --locked -p bm-entry --no-default-features --features "$entry_esp_profile")"
+  for needle in url idna icu_ reqwest; do
+    if grep -q "$needle" <<<"$entry_tree"; then
+      echo "$entry_tree" >&2
+      fail "bm-entry ($entry_esp_profile) unexpectedly includes $needle"
+    fi
+  done
+done
+
 echo "OK: platform dependency budget checks passed"

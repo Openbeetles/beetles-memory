@@ -1203,13 +1203,20 @@ impl EntryRuntime {
         update: EntryGovernanceModelConfigUpdate,
     ) -> Result<EntryGovernanceModelConfigView> {
         let learning_service = self.learning_service()?;
-        let view = self.governance_model.update(update)?;
-        let binding = self.governance_model.current_provider_binding()?;
-        learning_service.provider_config_changed(
-            &binding.source_config_id,
-            binding.source_revision,
-            &format!("entry-governance-model-update-{}", binding.source_revision),
-        )?;
+        let gate = self.governance_model.lock_update_gate()?;
+        let (view, binding) = self
+            .governance_model
+            .update_and_provider_binding(update, &gate)?;
+        match binding {
+            Some(binding) => {
+                learning_service.provider_config_changed(
+                    &binding.source_config_id,
+                    binding.source_revision,
+                    &format!("entry-governance-model-update-{}", binding.source_revision),
+                )?;
+            }
+            None => learning_service.provider_config_disabled(),
+        }
         Ok(view)
     }
 
@@ -1708,3 +1715,7 @@ mod procedural_authority_tests;
 #[cfg(test)]
 #[path = "runtime/local_time_tests.rs"]
 mod local_time_tests;
+
+#[cfg(test)]
+#[path = "runtime/governance_model_concurrency_tests.rs"]
+mod governance_model_concurrency_tests;

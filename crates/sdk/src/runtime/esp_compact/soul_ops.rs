@@ -98,27 +98,7 @@ pub(super) fn soul_sdk_err(
     }
 }
 
-pub(super) fn soul_key_disposition(
-    key: SubjectSoulLifecycleErrorKey,
-) -> SoulGovernanceSdkErrorDisposition {
-    use SoulGovernanceSdkErrorDisposition as D;
-    use SubjectSoulLifecycleErrorKey as K;
-    match key {
-        K::TargetNotMounted | K::SubjectNotFound | K::TargetMustBeActiveAgentPersona => {
-            D::RegistryRejected
-        }
-        K::AuthorityDenied => D::AuthorityRejected,
-        K::InvalidFoundingCharter => D::ContractRejected,
-        K::GenerationConflict | K::AlreadyInitialized | K::Archived | K::Deleted => {
-            D::ExpectedStateConflict
-        }
-        K::OperationConflict => D::OperationConflict,
-        K::CapacityExceeded => D::CapacityRejected,
-        K::RepairRequired | K::SourceReviewRequired | K::RevisionSourceWithdrawn => {
-            D::RepairRequired
-        }
-    }
-}
+pub(super) use crate::runtime_facade_types::subject_soul_error_disposition as soul_key_disposition;
 
 impl MemoryRuntime {
     pub(super) fn mounted_soul_owner(

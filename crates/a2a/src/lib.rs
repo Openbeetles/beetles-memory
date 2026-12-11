@@ -246,7 +246,7 @@ impl A2aBridge {
         }
         Ok(A2aRuntimeResponse {
             kind: "memory_report".to_string(),
-            payload: render_response(response.adapter),
+            payload: render_response(response.adapter)?,
             permissions: vec![A2aPermission::MemoryReport],
         })
     }
@@ -609,65 +609,11 @@ struct A2aHttpRequest {
 }
 
 #[cfg(feature = "bridge-http")]
-fn render_response(response: AdapterResponse<AdapterSdkReport>) -> String {
-    match response {
+fn render_response(response: AdapterResponse<AdapterSdkReport>) -> bm_sdk::Result<String> {
+    Ok(match response {
         AdapterResponse::Accepted {
             report, receipt, ..
-        } => {
-            if let Some(governed) = report.governed_safe_report() {
-                return omit_null_receipt(
-                    json!({"status":"accepted","result":governed,"receipt":receipt}).to_string(),
-                );
-            }
-            omit_null_receipt(match report {
-                AdapterSdkReport::Write(report) => json!({
-                    "status": "accepted",
-                    "operation": report.operation,
-                    "accepted": report.accepted,
-                    "changed": report.changed,
-                    "reason": report.reason,
-                    "receipt": receipt,
-                }).to_string(),
-                AdapterSdkReport::Recall(_) | AdapterSdkReport::Project(_) => {
-                    unreachable!("governed DTO handled above")
-                }
-                AdapterSdkReport::Capabilities(report) => json!({
-                    "status": "accepted",
-                    "profile": report.profile.as_str(),
-                    "capabilities": report.capabilities,
-                    "sdk_mutation_inventory": report.sdk_mutation_inventory,
-                })
-                .to_string(),
-                AdapterSdkReport::FinalizeTurn(report) => json!({
-                    "status": "accepted",
-                    "operation": "finalize_turn",
-                    "result": report,
-                    "receipt": receipt,
-                })
-                .to_string(),
-                AdapterSdkReport::TranscriptAttrWrite(report) => json!({
-                    "status": "accepted",
-                    "memory_space_id": report.key.memory_space_id,
-                    "channel_id": report.key.channel_id,
-                    "conversation_id": report.key.conversation_id,
-                    "accepted_attrs": report.accepted_attrs,
-                    "rejected_attrs": report.rejected_attrs,
-                    "redactions_preview": report.redactions_preview,
-                    "profile_budget_applied": report.profile_budget_applied,
-                    "audit_event_id": report.audit_event_id,
-                    "dry_run": report.dry_run,
-                    "lifecycle": report.lifecycle_report.result_summary,
-                    "receipt": receipt,
-                })
-                .to_string(),
-                other => json!({
-                    "status": "accepted",
-                    "report_kind": other.public_kind(),
-                    "receipt": receipt,
-                })
-                .to_string(),
-            })
-        }
+        } => report.render_accepted_json(receipt.as_ref())?.to_string(),
         AdapterResponse::Rejected { reason, .. } => {
             json!({"status":"rejected","reason":reason}).to_string()
         }
@@ -679,18 +625,5 @@ fn render_response(response: AdapterResponse<AdapterSdkReport>) -> String {
             receipt,
             ..
         } => json!({"status":"replayed","mutation_operation_id":mutation_operation_id,"receipt":receipt}).to_string(),
-    }
-}
-
-#[cfg(feature = "bridge-http")]
-fn omit_null_receipt(rendered: String) -> String {
-    let mut value: Value =
-        serde_json::from_str(&rendered).expect("adapter response renderer emits valid JSON");
-    if value.get("receipt").is_some_and(Value::is_null) {
-        value
-            .as_object_mut()
-            .expect("adapter response renderer emits an object")
-            .remove("receipt");
-    }
-    value.to_string()
+    })
 }

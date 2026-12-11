@@ -71,6 +71,27 @@ fn desktop_console_serves_ollama_transparent_status_without_404() {
 }
 
 #[test]
+fn desktop_console_wires_governance_model_connection_probe() {
+    let state = desktop_state("governance-probe-wired");
+    let response = state
+        .handle_console_request(DesktopConsoleRequest::post_json(
+            "/console/governance-model/test-connection",
+            "{}",
+        ))
+        .expect("console errors should serialize as HTTP responses for Tauri UI");
+    assert_eq!(response.status_code, 422, "{}", response.body);
+    let body: Value = serde_json::from_str(&response.body).expect("error json");
+    assert_eq!(body["errorKey"], "GovernanceModelNotReady");
+    assert!(
+        body["reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("not configured")),
+        "{}",
+        response.body
+    );
+}
+
+#[test]
 fn desktop_console_mutates_skills_through_entry_runtime() {
     let data_dir = test_store_dir("skills-mutation");
     let learning_runtime = learn_runtime_skill(data_dir.join("store"));

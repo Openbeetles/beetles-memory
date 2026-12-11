@@ -1069,6 +1069,112 @@ impl AdapterSdkReport {
             _ => None,
         }
     }
+
+    pub fn render_accepted_json(
+        &self,
+        receipt: Option<&AdapterMutationReceiptV1>,
+    ) -> bm_sdk::Result<serde_json::Value> {
+        let mut rendered = match self {
+            Self::LongTermPolicy(_)
+            | Self::LongTermPolicyList(_)
+            | Self::LongTermPolicyDetail(_)
+            | Self::EvidenceDocumentList(_)
+            | Self::EvidenceDocumentReplaceLogical(_)
+            | Self::Recall(_)
+            | Self::Project(_) => serde_json::json!({
+                "status": "accepted",
+                "result": self
+                    .governed_safe_report()
+                    .expect("governed safe report variant"),
+            }),
+            Self::Write(report) => serde_json::json!({
+                "status": "accepted",
+                "operation": report.operation,
+                "accepted": report.accepted,
+                "changed": report.changed,
+                "reason": report.reason,
+            }),
+            Self::Capabilities(report) => serde_json::json!({
+                "status": "accepted",
+                "profile": report.profile.as_str(),
+                "capabilities": report.capabilities,
+                "sdk_mutation_inventory": report.sdk_mutation_inventory,
+            }),
+            Self::FinalizeTurn(report) => serde_json::json!({
+                "status": "accepted",
+                "operation": "finalize_turn",
+                "result": report,
+            }),
+            Self::LongTermList(report) => serde_json::json!({
+                "status": "accepted",
+                "records": report.records,
+                "total_visible": report.total_visible,
+                "next_cursor": report.next_cursor,
+            }),
+            Self::LongTermDetail(report) => serde_json::json!({
+                "status": "accepted",
+                "record": report.record,
+                "revisions": report.revisions,
+                "tombstone": report.tombstone,
+                "transcript_refs": report.transcript_refs,
+            }),
+            Self::LongTermMutate(report) => serde_json::json!({
+                "status": "accepted",
+                "accepted": report.accepted,
+                "operation": report.operation,
+                "affected_records": report.affected_records,
+                "tombstones": report.tombstones,
+                "transcript_refs": report.transcript_refs,
+                "policy_decision": report.policy_decision,
+                "lifecycle": report.lifecycle_report.result_summary,
+            }),
+            Self::TranscriptAttrWrite(report) => serde_json::json!({
+                "status": "accepted",
+                "memory_space_id": report.key.memory_space_id,
+                "channel_id": report.key.channel_id,
+                "conversation_id": report.key.conversation_id,
+                "accepted_attrs": report.accepted_attrs,
+                "rejected_attrs": report.rejected_attrs,
+                "redactions_preview": report.redactions_preview,
+                "profile_budget_applied": report.profile_budget_applied,
+                "audit_event_id": report.audit_event_id,
+                "dry_run": report.dry_run,
+                "lifecycle": report.lifecycle_report.result_summary,
+            }),
+            Self::ListConversations(page) => serde_json::json!({
+                "status": "accepted",
+                "result": page,
+            }),
+            Self::QueryTranscriptTimeline(page) => serde_json::json!({
+                "status": "accepted",
+                "result": page,
+            }),
+            Self::SearchTranscripts(page) => serde_json::json!({
+                "status": "accepted",
+                "result": page,
+            }),
+            Self::CompactConversation(result) => serde_json::json!({
+                "status": "accepted",
+                "result": {
+                    "through_sequence": result.through_sequence,
+                    "governance_requested": result.governance_requested,
+                },
+            }),
+            Self::Maintain(_)
+            | Self::Inspect(_)
+            | Self::Recover(_)
+            | Self::Replay(_)
+            | Self::Close(_) => serde_json::json!({
+                "status": "accepted",
+                "report_kind": self.public_kind(),
+            }),
+        };
+        if let Some(receipt) = receipt {
+            rendered["receipt"] = serde_json::to_value(receipt)
+                .map_err(|error| bm_sdk::Error::config("adapter_safe_report", error.to_string()))?;
+        }
+        Ok(rendered)
+    }
 }
 
 impl std::fmt::Debug for AdapterSdkReport {

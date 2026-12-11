@@ -14,8 +14,6 @@ pub(crate) use long_term_sources::LongTermControlAuthorization;
 
 use long_term_sources::LongTermSourceContext;
 
-use std::cell::RefCell;
-
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use std::fmt::Write as _;
@@ -27,8 +25,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use std::sync::{Arc, Mutex, Weak};
-
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::store_internal::agent_tool_experience::{
     combine_agent_tool_experience_plans, AgentToolExperienceStoreMutationPlanV1,
@@ -385,183 +381,15 @@ use crate::{
     RuntimeSkillWriteSource,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryIdentity {
-    pub agent_id: String,
-    pub owner_id: String,
-}
-
-thread_local! {
-    static ACTIVE_RUNTIME_BUDGET_LEASES: RefCell<Vec<ActiveRuntimeBudgetLease>> = const {
-        RefCell::new(Vec::new())
-    };
-}
-
-/// A request-scoped runtime budget admission issued by one runtime authority.
-///
-/// Its fields are private so request owners may carry it, but cannot forge or rewrite it.
-pub struct RuntimeBudgetLease {
-    inner: Arc<RuntimeBudgetLeaseInner>,
-}
-
-struct RuntimeBudgetLeaseInner {
-    authority: Arc<RuntimeBudgetAuthority>,
-    report: RuntimeBudgetReport,
-    state: AtomicU8,
-}
-
-const RUNTIME_BUDGET_LEASE_ISSUED: u8 = 0;
-
-const RUNTIME_BUDGET_LEASE_ACTIVE: u8 = 1;
-
-const RUNTIME_BUDGET_LEASE_CONSUMED: u8 = 2;
-
-struct ActiveRuntimeBudgetLease {
-    inner: Arc<RuntimeBudgetLeaseInner>,
-}
-
-impl RuntimeBudgetLease {
-    pub fn report(&self) -> &RuntimeBudgetReport {
-        &self.inner.report
-    }
-
-    pub fn report_id(&self) -> &str {
-        &self.inner.report.report_id
-    }
-
-    pub(crate) fn issue(authority: Arc<RuntimeBudgetAuthority>) -> Result<Self> {
-        if let Some(inner) = ACTIVE_RUNTIME_BUDGET_LEASES.with(|leases| {
-            leases
-                .borrow()
-                .iter()
-                .rev()
-                .find(|frame| Arc::ptr_eq(&frame.inner.authority, &authority))
-                .map(|frame| Arc::clone(&frame.inner))
-        }) {
-            return Ok(Self { inner });
-        }
-        let now_secs = current_resource_unix_secs();
-        let report = authority.current_report(now_secs);
-        if report.resource_snapshot.stale || report.resource_snapshot.is_expired(now_secs) {
-            return Err(Error::config(
-                "runtime_budget_lease",
-                "runtime_budget_authority_returned_non_fresh_report",
-            ));
-        }
-        Ok(Self {
-            inner: Arc::new(RuntimeBudgetLeaseInner {
-                authority,
-                report,
-                state: AtomicU8::new(RUNTIME_BUDGET_LEASE_ISSUED),
-            }),
-        })
-    }
-
-    pub(crate) fn active_report(
-        authority: &Arc<RuntimeBudgetAuthority>,
-    ) -> Option<RuntimeBudgetReport> {
-        ACTIVE_RUNTIME_BUDGET_LEASES.with(|active| {
-            active
-                .borrow()
-                .iter()
-                .rev()
-                .find(|frame| Arc::ptr_eq(&frame.inner.authority, authority))
-                .map(|frame| frame.inner.report.clone())
-        })
-    }
-
-    pub(crate) fn enter_scope(
-        &self,
-        authority: &Arc<RuntimeBudgetAuthority>,
-    ) -> Result<Option<RuntimeBudgetLeaseScope>> {
-        if !Arc::ptr_eq(&self.inner.authority, authority) {
-            return Err(Error::config(
-                "runtime_budget_lease",
-                "runtime_budget_lease_authority_mismatch",
-            ));
-        }
-        let now_secs = current_resource_unix_secs();
-        self.inner.report.validate_for_admission(now_secs)?;
-        let active_identity = ACTIVE_RUNTIME_BUDGET_LEASES.with(|active| {
-            active
-                .borrow()
-                .iter()
-                .rev()
-                .find(|frame| Arc::ptr_eq(&frame.inner.authority, &self.inner.authority))
-                .map(|frame| Arc::ptr_eq(&frame.inner, &self.inner))
-        });
-        match active_identity {
-            Some(true) => return Ok(None),
-            Some(false) => {
-                return Err(Error::config(
-                    "runtime_budget_lease",
-                    "nested_runtime_budget_lease_identity_conflict",
-                ));
-            }
-            None => {}
-        }
-        self.inner
-            .state
-            .compare_exchange(
-                RUNTIME_BUDGET_LEASE_ISSUED,
-                RUNTIME_BUDGET_LEASE_ACTIVE,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .map_err(|state| {
-                let reason = if state == RUNTIME_BUDGET_LEASE_CONSUMED {
-                    "runtime_budget_lease_already_consumed"
-                } else {
-                    "runtime_budget_lease_already_active"
-                };
-                Error::config("runtime_budget_lease", reason)
-            })?;
-        ACTIVE_RUNTIME_BUDGET_LEASES.with(|active| {
-            active.borrow_mut().push(ActiveRuntimeBudgetLease {
-                inner: Arc::clone(&self.inner),
-            })
-        });
-        Ok(Some(RuntimeBudgetLeaseScope {
-            inner: Arc::clone(&self.inner),
-        }))
-    }
-
-    pub(crate) fn execute<T>(
-        &self,
-        authority: &Arc<RuntimeBudgetAuthority>,
-        operation: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        let _scope = self.enter_scope(authority)?;
-        operation()
-    }
-}
-
-impl std::fmt::Debug for RuntimeBudgetLease {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RuntimeBudgetLease")
-            .field("report_id", &self.inner.report.report_id)
-            .field("profile", &self.inner.report.profile)
-            .finish_non_exhaustive()
-    }
-}
-
-pub(crate) struct RuntimeBudgetLeaseScope {
-    inner: Arc<RuntimeBudgetLeaseInner>,
-}
-
-impl Drop for RuntimeBudgetLeaseScope {
-    fn drop(&mut self) {
-        ACTIVE_RUNTIME_BUDGET_LEASES.with(|active| {
-            let popped = active.borrow_mut().pop();
-            debug_assert!(popped
-                .as_ref()
-                .is_some_and(|frame| Arc::ptr_eq(&frame.inner, &self.inner)));
-        });
-        self.inner
-            .state
-            .store(RUNTIME_BUDGET_LEASE_CONSUMED, Ordering::Release);
-    }
-}
+#[allow(unused_imports)]
+pub(crate) use crate::runtime_facade_types::{
+    current_resource_unix_secs, subject_soul_error_disposition,
+    validate_public_memory_write_authority, RuntimeBudgetLeaseScope,
+};
+pub use crate::runtime_facade_types::{
+    MemoryAuditEvent, MemoryAuditSink, MemoryClock, MemoryIdentity, MemoryScope,
+    NoopMemoryAuditSink, RuntimeBudgetLease, SystemMemoryClock,
+};
 
 #[cfg(test)]
 fn open_test_store_platform(
@@ -1497,11 +1325,7 @@ use self::soul_store_adapters::relationship_source_sdk_error;
 #[allow(unused_imports)]
 use self::soul_store_adapters::runtime_skill_dispatch_required;
 #[allow(unused_imports)]
-use self::soul_store_adapters::subject_soul_error_disposition;
-#[allow(unused_imports)]
 use self::soul_store_adapters::subject_soul_sdk_error;
-#[allow(unused_imports)]
-use self::soul_store_adapters::validate_public_memory_write_authority;
 #[allow(unused_imports)]
 use self::soul_store_adapters::validate_recall_index_entry_namespaces;
 #[allow(unused_imports)]
@@ -1531,21 +1355,11 @@ use self::soul_store_adapters::MaterializedProductionRecall;
 #[allow(unused_imports)]
 use self::soul_store_adapters::MaterializedRuntimeSkillProjection;
 #[allow(unused_imports)]
-pub use self::soul_store_adapters::MemoryAuditEvent;
-#[allow(unused_imports)]
-pub use self::soul_store_adapters::MemoryAuditSink;
-#[allow(unused_imports)]
-pub use self::soul_store_adapters::MemoryClock;
-#[allow(unused_imports)]
 use self::soul_store_adapters::MemoryMutationExecutionContext;
-#[allow(unused_imports)]
-pub use self::soul_store_adapters::MemoryScope;
 #[allow(unused_imports)]
 pub(crate) use self::soul_store_adapters::MemoryStoreMutationPlan;
 #[allow(unused_imports)]
 use self::soul_store_adapters::MemoryWriteTransactionCommit;
-#[allow(unused_imports)]
-pub use self::soul_store_adapters::NoopMemoryAuditSink;
 #[allow(unused_imports)]
 use self::soul_store_adapters::ProceduralFeedbackApplicationPlan;
 #[allow(unused_imports)]
@@ -1570,8 +1384,6 @@ use self::soul_store_adapters::RuntimeSkillMaterializerDispatchReceipt;
 use self::soul_store_adapters::RuntimeSkillMaterializerObservation;
 #[allow(unused_imports)]
 use self::soul_store_adapters::RuntimeSkillRecallMaterializerResolver;
-#[allow(unused_imports)]
-pub use self::soul_store_adapters::SystemMemoryClock;
 #[allow(unused_imports)]
 use self::soul_store_adapters::ValidatedRecallManifestClosure;
 #[allow(unused_imports)]
@@ -2006,8 +1818,6 @@ use self::continuity_and_hygiene_helpers::checked_next_persisted_revision;
 use self::continuity_and_hygiene_helpers::checked_non_empty;
 #[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::compact_runtime_projection_content;
-#[allow(unused_imports)]
-use self::continuity_and_hygiene_helpers::current_resource_unix_secs;
 #[allow(unused_imports)]
 use self::continuity_and_hygiene_helpers::fnv1a64;
 #[allow(unused_imports)]

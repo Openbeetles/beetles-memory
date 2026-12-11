@@ -1,5 +1,6 @@
 <script lang="ts">
   import { BrainCircuit, CircleCheck, LoaderCircle, PlugZap } from "lucide-svelte";
+  import { ConsoleApiResponseError } from "../api";
   import PanelHeader from "../components/PanelHeader.svelte";
   import StatusBadge from "../components/StatusBadge.svelte";
   import { saveGovernanceModelConfig, testGovernanceModelConnection } from "../lib/console-api";
@@ -94,7 +95,7 @@
     } catch (error) {
       message = error instanceof Error ? error.message : String(error);
       messageTone = "blocked";
-      if (message.startsWith("5") || message.includes("Failed to fetch")) onBackendDisconnected();
+      if (!(error instanceof ConsoleApiResponseError)) onBackendDisconnected();
     } finally {
       saving = false;
     }
@@ -111,7 +112,7 @@
     } catch (error) {
       message = error instanceof Error ? error.message : String(error);
       messageTone = "blocked";
-      if (message.startsWith("5") || message.includes("Failed to fetch")) onBackendDisconnected();
+      if (!(error instanceof ConsoleApiResponseError)) onBackendDisconnected();
     } finally {
       testing = false;
     }

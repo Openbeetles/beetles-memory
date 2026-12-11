@@ -242,3 +242,25 @@ fn operation_capability_public_labels_are_stable_snake_case() {
         ]
     );
 }
+
+#[test]
+fn capability_from_str_label_roundtrips_all_variants_and_rejects_unknown() {
+    for capability in EntryOperationCapability::all() {
+        let label = capability.as_str();
+        assert_eq!(
+            EntryOperationCapability::from_str_label(label),
+            Some(*capability)
+        );
+        assert_eq!(
+            EntryOperationCapability::from_str_label(&format!("  {label}  ")),
+            Some(*capability)
+        );
+        assert_eq!(label.parse::<EntryOperationCapability>(), Ok(*capability));
+    }
+    assert_eq!(EntryOperationCapability::from_str_label(""), None);
+    assert_eq!(
+        EntryOperationCapability::from_str_label("unknown_cap"),
+        None
+    );
+    assert!("unknown_cap".parse::<EntryOperationCapability>().is_err());
+}

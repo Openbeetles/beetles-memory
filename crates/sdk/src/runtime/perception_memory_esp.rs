@@ -1,54 +1,10 @@
 use super::*;
+pub use crate::perception_memory_types::{
+    BeetleVisualInferenceClient, BeetleVisualInferenceRequest, BeetleVisualInferenceResponse,
+    VisualMemoryDeleteReport, VisualMemoryEntry, VisualMemoryObservationDecision,
+};
 use bm_core::memory::PerceptionEpisodeSourceRef;
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct VisualMemoryEntry {
-    pub source: PerceptionEpisodeSourceRef,
-    pub observed_at_unix_ms: Option<u64>,
-    pub observation: Option<String>,
-    pub media_available: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct VisualMemoryDeleteReport {
-    pub source: PerceptionEpisodeSourceRef,
-    pub deleted: bool,
-    pub redacted_turns: usize,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum VisualMemoryObservationDecision {
-    Ignored,
-    SemanticCandidate,
-    MediaCandidate,
-}
-
-#[derive(Clone)]
-pub struct BeetleVisualInferenceRequest {
-    pub recipient_id: String,
-    pub prompt: String,
-    pub request_commitment: String,
-    pub media_parts: Vec<crate::ProviderVisualPart>,
-}
-
-#[derive(Clone)]
-pub struct BeetleVisualInferenceResponse {
-    pub recipient_id: String,
-    pub request_commitment: String,
-    pub sent_request_body: Vec<u8>,
-    pub ordered_sent_parts: Vec<crate::HostSentVisualPart>,
-    pub response_request_sha256: String,
-    pub response_body: Vec<u8>,
-}
-
-pub trait BeetleVisualInferenceClient {
-    fn infer(
-        &mut self,
-        request: &BeetleVisualInferenceRequest,
-    ) -> Result<BeetleVisualInferenceResponse>;
-}
+use bm_core::{Error, Result};
 
 fn unsupported() -> Error {
     Error::config_code("visual_memory_management", "unsupported_plane_on_esp")

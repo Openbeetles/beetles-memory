@@ -8,7 +8,8 @@ use bm_sdk::{Error, Result, StoreBackendConfig, StoreBackendKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use url::{Host, Url};
+
+use crate::endpoint_url::ParsedEndpointUrl;
 
 const GOVERNANCE_MODEL_SCHEMA_VERSION: u32 = 3;
 const DEFAULT_RESPONSE_MAX_BYTES: usize = 256 * 1024;
@@ -125,6 +126,11 @@ struct PersistentBindingPaths {
     binding_dir: PathBuf,
 }
 
+pub(crate) struct GovernanceUpdateLockGuard<'a> {
+    _file_lock: Option<File>,
+    _memory_guard: std::sync::MutexGuard<'a, ()>,
+}
+
 pub(crate) struct EntryGovernanceModelStore {
     paths: Option<PersistentBindingPaths>,
     binding_id: String,
@@ -132,6 +138,7 @@ pub(crate) struct EntryGovernanceModelStore {
     source_config_id: String,
     state: Mutex<Option<StoredGovernanceModelBinding>>,
     ephemeral_revisions: Mutex<BTreeMap<u64, StoredGovernanceModelBinding>>,
+    update_gate: Mutex<()>,
 }
 
 impl EntryGovernanceModelStore {
@@ -168,75 +175,16 @@ impl EntryGovernanceModelStore {
             source_config_id: source_config_id.to_string(),
             state: Mutex::new(binding),
             ephemeral_revisions: Mutex::new(ephemeral_revisions),
+            update_gate: Mutex::new(()),
         })
     }
 
-    pub(crate) fn view(&self) -> EntryGovernanceModelConfigView {
-        if self.refresh_latest_binding().is_err() {
-            return EntryGovernanceModelConfigView {
-                configured: false,
-                readiness: "blocked_config_read".to_string(),
-                persistence: self.persistence_label().to_string(),
-                binding_id: None,
-                enabled: false,
-                protocol: None,
-                endpoint: None,
-                model: None,
-                auth_mode: None,
-                credential_env: None,
-                credential_configured: false,
-                request_timeout_ms: None,
-                max_input_tokens: None,
-                max_output_tokens: None,
-                config_revision: None,
-            };
-        }
-        let state = self.state.lock().expect("governance model config lock");
-        match state.as_ref() {
-            Some(binding) => EntryGovernanceModelConfigView {
-                configured: true,
-                readiness: if binding.enabled { "ready" } else { "disabled" }.to_string(),
-                persistence: self.persistence_label().to_string(),
-                binding_id: Some(binding.binding_id.clone()),
-                enabled: binding.enabled,
-                protocol: Some(binding.protocol),
-                endpoint: Some(binding.endpoint.clone()),
-                model: Some(binding.model.clone()),
-                auth_mode: Some(binding.auth_mode.clone()),
-                credential_env: binding.auth_mode.credential_env().map(str::to_string),
-                credential_configured: binding.auth_mode.credential_env().is_some(),
-                request_timeout_ms: Some(binding.request_timeout_ms),
-                max_input_tokens: Some(binding.max_input_tokens),
-                max_output_tokens: Some(binding.max_output_tokens),
-                config_revision: Some(binding.config_revision),
-            },
-            None => EntryGovernanceModelConfigView {
-                configured: false,
-                readiness: "not_configured".to_string(),
-                persistence: self.persistence_label().to_string(),
-                binding_id: None,
-                enabled: false,
-                protocol: None,
-                endpoint: None,
-                model: None,
-                auth_mode: None,
-                credential_env: None,
-                credential_configured: false,
-                request_timeout_ms: None,
-                max_input_tokens: None,
-                max_output_tokens: None,
-                config_revision: None,
-            },
-        }
-    }
-
-    pub(crate) fn update(
-        &self,
-        update: EntryGovernanceModelConfigUpdate,
-    ) -> Result<EntryGovernanceModelConfigView> {
-        let update = normalize_and_validate_update(update)?;
-        let mut state = self.state.lock().expect("governance model config lock");
-        let binding = if let Some(paths) = self.paths.as_ref() {
+    pub(crate) fn lock_update_gate(&self) -> Result<GovernanceUpdateLockGuard<'_>> {
+        let _memory_guard = self
+            .update_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _file_lock = if let Some(paths) = self.paths.as_ref() {
             fs::create_dir_all(&paths.binding_dir).map_err(|error| {
                 Error::config(
                     "entry_governance_model",
@@ -250,6 +198,53 @@ impl EntryGovernanceModelStore {
                     format!("failed to lock governance model binding: {error}"),
                 )
             })?;
+            Some(lock)
+        } else {
+            None
+        };
+        Ok(GovernanceUpdateLockGuard {
+            _file_lock,
+            _memory_guard,
+        })
+    }
+
+    pub(crate) fn view(&self) -> EntryGovernanceModelConfigView {
+        if self.refresh_latest_binding().is_err() {
+            return self.unconfigured_view("blocked_config_read");
+        }
+        let state = self.state.lock().expect("governance model config lock");
+        match state.as_ref() {
+            Some(binding) => self.view_from_binding(binding),
+            None => self.unconfigured_view("not_configured"),
+        }
+    }
+
+    pub(crate) fn update_and_provider_binding(
+        &self,
+        update: EntryGovernanceModelConfigUpdate,
+        gate: &GovernanceUpdateLockGuard<'_>,
+    ) -> Result<(
+        EntryGovernanceModelConfigView,
+        Option<crate::GovernanceProviderBinding>,
+    )> {
+        let binding = self.commit_update(update, gate)?;
+        let view = self.view_from_binding(&binding);
+        let provider_binding = if binding.enabled {
+            Some(self.provider_binding_from_stored(&binding)?)
+        } else {
+            None
+        };
+        Ok((view, provider_binding))
+    }
+
+    fn commit_update(
+        &self,
+        update: EntryGovernanceModelConfigUpdate,
+        _gate: &GovernanceUpdateLockGuard<'_>,
+    ) -> Result<StoredGovernanceModelBinding> {
+        let update = normalize_and_validate_update(update)?;
+        let mut state = self.state.lock().expect("governance model config lock");
+        let binding = if let Some(paths) = self.paths.as_ref() {
             let latest = read_latest_binding(&paths.binding_dir, &self.binding_id)?;
             let binding = build_binding(&self.binding_id, update, latest.as_ref())?;
             write_immutable_revision(&paths.binding_dir, &binding)?;
@@ -262,9 +257,64 @@ impl EntryGovernanceModelStore {
                 .insert(binding.config_revision, binding.clone());
             binding
         };
-        *state = Some(binding);
-        drop(state);
-        Ok(self.view())
+        *state = Some(binding.clone());
+        Ok(binding)
+    }
+
+    fn unconfigured_view(&self, readiness: &str) -> EntryGovernanceModelConfigView {
+        EntryGovernanceModelConfigView {
+            configured: false,
+            readiness: readiness.to_string(),
+            persistence: self.persistence_label().to_string(),
+            binding_id: None,
+            enabled: false,
+            protocol: None,
+            endpoint: None,
+            model: None,
+            auth_mode: None,
+            credential_env: None,
+            credential_configured: false,
+            request_timeout_ms: None,
+            max_input_tokens: None,
+            max_output_tokens: None,
+            config_revision: None,
+        }
+    }
+
+    fn view_from_binding(
+        &self,
+        binding: &StoredGovernanceModelBinding,
+    ) -> EntryGovernanceModelConfigView {
+        EntryGovernanceModelConfigView {
+            configured: true,
+            readiness: if binding.enabled { "ready" } else { "disabled" }.to_string(),
+            persistence: self.persistence_label().to_string(),
+            binding_id: Some(binding.binding_id.clone()),
+            enabled: binding.enabled,
+            protocol: Some(binding.protocol),
+            endpoint: Some(binding.endpoint.clone()),
+            model: Some(binding.model.clone()),
+            auth_mode: Some(binding.auth_mode.clone()),
+            credential_env: binding.auth_mode.credential_env().map(str::to_string),
+            credential_configured: binding.auth_mode.credential_env().is_some(),
+            request_timeout_ms: Some(binding.request_timeout_ms),
+            max_input_tokens: Some(binding.max_input_tokens),
+            max_output_tokens: Some(binding.max_output_tokens),
+            config_revision: Some(binding.config_revision),
+        }
+    }
+
+    fn provider_binding_from_stored(
+        &self,
+        binding: &StoredGovernanceModelBinding,
+    ) -> Result<crate::GovernanceProviderBinding> {
+        let provider_binding = crate::GovernanceProviderBinding::from_entry_binding(
+            execution_binding_from_stored(binding)?,
+            self.source_owner_id.clone(),
+            self.source_config_id.clone(),
+        );
+        provider_binding.validate()?;
+        Ok(provider_binding)
     }
 
     pub(crate) fn probe_plan(&self) -> Result<EntryGovernanceModelProbePlan> {
@@ -411,28 +461,36 @@ impl EntryGovernanceModelStore {
             return Ok(());
         };
         let latest = read_latest_binding(&paths.binding_dir, &self.binding_id)?;
-        *self.state.lock().expect("governance model config lock") = latest;
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let should_update = match (state.as_ref(), latest.as_ref()) {
+            (_, None) => state.is_some(),
+            (None, Some(_)) => true,
+            (Some(current), Some(disk)) => disk.config_revision >= current.config_revision,
+        };
+        if should_update {
+            *state = latest;
+        }
         Ok(())
-    }
-
-    pub(crate) fn current_provider_binding(&self) -> Result<crate::GovernanceProviderBinding> {
-        let binding = crate::GovernanceProviderBinding::from_entry_binding(
-            self.execution_binding()?,
-            self.source_owner_id.clone(),
-            self.source_config_id.clone(),
-        );
-        binding.validate()?;
-        Ok(binding)
     }
 }
 
 impl crate::GovernanceBindingSource for EntryGovernanceModelStore {
     fn current_binding(&self) -> Result<Option<crate::GovernanceProviderBinding>> {
-        let view = self.view();
-        if !view.configured || !view.enabled {
+        self.refresh_latest_binding()?;
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(binding) = state.as_ref() else {
+            return Ok(None);
+        };
+        if !binding.enabled {
             return Ok(None);
         }
-        self.current_provider_binding().map(Some)
+        self.provider_binding_from_stored(binding).map(Some)
     }
 }
 
@@ -508,7 +566,7 @@ fn normalize_and_validate_update(
             }
         }
         EntryGovernanceModelAuthMode::LocalUnauthenticated => {
-            if !is_loopback_endpoint(&endpoint) {
+            if !endpoint.is_loopback() {
                 return Err(Error::invalid_input(
                     "entry_governance_model",
                     "remote_endpoint_requires_credential_env",
@@ -612,46 +670,13 @@ fn validate_stored_binding(
     normalize_and_validate_update(update).map(|_| ())
 }
 
-fn validate_endpoint(endpoint: &str) -> Result<Url> {
-    let endpoint = endpoint.trim();
-    let parsed = Url::parse(endpoint).map_err(|_| {
-        Error::invalid_input(
-            "entry_governance_model",
-            "endpoint must be an absolute http or https URL",
-        )
-    })?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(Error::invalid_input(
-            "entry_governance_model",
-            "endpoint must use http or https",
-        ));
-    }
-    if parsed.host().is_none()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err(Error::invalid_input(
-            "entry_governance_model",
-            "endpoint must not contain invalid host, userinfo, query, or fragment",
-        ));
-    }
-    Ok(parsed)
-}
-
-fn is_loopback_endpoint(endpoint: &Url) -> bool {
-    match endpoint.host() {
-        Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
-        None => false,
-    }
+fn validate_endpoint(endpoint: &str) -> Result<ParsedEndpointUrl> {
+    ParsedEndpointUrl::parse_with_stage(endpoint.trim(), "entry_governance_model")
 }
 
 pub(crate) fn openai_responses_url(endpoint: &str) -> String {
     let trimmed = endpoint.trim_end_matches('/');
-    if Url::parse(trimmed)
+    if ParsedEndpointUrl::parse(trimmed)
         .ok()
         .is_some_and(|parsed| parsed.path().trim_end_matches('/').ends_with("/responses"))
     {
@@ -805,12 +830,14 @@ fn write_immutable_revision(
             format!("failed to sync pending governance model revision: {error}"),
         )
     })?;
+    drop(pending);
     fs::rename(&pending_path, &final_path).map_err(|error| {
         Error::config(
             "entry_governance_model",
             format!("failed to publish governance model revision: {error}"),
         )
     })?;
+    #[cfg(unix)]
     File::open(binding_dir)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| {
@@ -818,5 +845,6 @@ fn write_immutable_revision(
                 "entry_governance_model",
                 format!("failed to sync governance model binding directory: {error}"),
             )
-        })
+        })?;
+    Ok(())
 }

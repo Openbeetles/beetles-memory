@@ -49,7 +49,7 @@ mod http_client_tests {
     };
 
     fn origin(url: &str) -> (String, String, u16) {
-        let parsed = url::Url::parse(url).expect("parse origin url");
+        let parsed = crate::endpoint_url::ParsedEndpointUrl::parse(url).expect("parse origin url");
         crate::governance_model_client::exact_origin(&parsed).expect("exact origin")
     }
 
@@ -500,12 +500,15 @@ mod http_client_tests {
 
     #[test]
     fn exact_origin_and_custom_factory_enforce_ipv6_loopback_and_byte_budgets() {
-        let ipv6_loopback = url::Url::parse("http://[::1]:11434/api/chat").expect("ipv6 loopback");
+        let ipv6_loopback =
+            crate::endpoint_url::ParsedEndpointUrl::parse("http://[::1]:11434/api/chat")
+                .expect("ipv6 loopback");
         assert_eq!(
             crate::governance_model_client::exact_origin(&ipv6_loopback).expect("allow [::1]"),
             ("http".to_string(), "[::1]".to_string(), 11434)
         );
-        let remote_plain = url::Url::parse("http://example.com/v1").expect("remote plain");
+        let remote_plain = crate::endpoint_url::ParsedEndpointUrl::parse("http://example.com/v1")
+            .expect("remote plain");
         assert_eq!(
             crate::governance_model_client::exact_origin(&remote_plain)
                 .expect_err("reject remote http")
