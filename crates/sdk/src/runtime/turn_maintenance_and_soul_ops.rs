@@ -963,6 +963,12 @@ impl MemoryRuntime {
         base: &SubjectSoulAutonomousPlanningBase,
         request: &MemoryTurnFinalizeRequest,
     ) -> Result<bool> {
+        if request.turn.source.ingress != IngressKind::User
+            || request.turn.source.channel == "cron"
+            || request.turn.conversation.channel == "cron"
+        {
+            return Ok(false);
+        }
         let Some(receipt) = &request.learning.selection_receipt else {
             return Ok(false);
         };

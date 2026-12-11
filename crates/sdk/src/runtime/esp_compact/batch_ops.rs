@@ -425,8 +425,9 @@ impl MemoryRuntime {
                 let mut gov_req = Self::take_latest_delivered(request, index);
                 gov_req.turn.candidate_ids = std::mem::take(&mut acc.combined_candidates);
                 gov_req.learning.tool_call_count = acc.combined_tool_calls;
-                acc.redo_records
-                    .push(self.build_l0_inward_redo_record(&gov_req, acc.now)?);
+                if let Some(inward_rec) = self.build_l0_inward_redo_record(&gov_req, acc.now)? {
+                    acc.redo_records.push(inward_rec);
+                }
                 let (job_rec, jid) = self.build_delivered_gov_job_record(
                     &gov_req,
                     &acc.first_key,

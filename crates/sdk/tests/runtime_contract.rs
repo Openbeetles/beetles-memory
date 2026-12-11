@@ -718,6 +718,329 @@ fn esp_embedded_sdk_turn_projection_receipt_unlocks_soul_learning_and_skill_moun
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[cfg(feature = "target-esp")]
+#[test]
+fn esp_embedded_sdk_system_outreach_preserves_last_user_turn_at_and_records_system_event() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::support::StaticHttpClient;
+    use bm_sdk::{
+        AuthorizedGovernanceEnvelope, CanonicalTurnDelta, ConversationScope,
+        GovernanceEgressAuthority, GovernanceExecutionOperation, GovernanceExecutionPort,
+        GovernanceExecutionPortFailure, ImmutableGovernanceExecutionBinding, IngressKind,
+        LlmClient, LlmHttpClient, LlmResponse, MemoryBriefProjectionRequest, MemoryClock,
+        MemoryGovernanceBindingInstallRequest, MemoryLearningCycleRequest, MemoryLearningEngine,
+        MemoryProjectionRequest, MemoryStoreHandle, MemoryTurnDeliveryStatus,
+        MemoryTurnFinalizeRequest, MemoryTurnProtocol, MemoryTurnSource, Message,
+        PostTurnGovernanceProviderProtocolV1, PostTurnLearningInputV3, PressureLevel,
+        ProceduralProjectionBindingV1, RuntimeLifecycleModeInput, RuntimeResourceObservation,
+        RuntimeResourceProbe, StopReason, SubjectSoulFoundingCharterSeedV1,
+        SubjectSoulProvisionIntentV1, ToolChoicePolicy, ToolSpec, TranscriptAssistantMessage,
+        TranscriptInputMessage,
+    };
+
+    struct MutableClock(Arc<AtomicU64>);
+    impl MemoryClock for MutableClock {
+        fn now_secs(&self) -> u64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    struct EspProbe;
+    impl RuntimeResourceProbe for EspProbe {
+        fn probe(&self, now_secs: u64) -> bm_sdk::Result<RuntimeResourceObservation> {
+            Ok(RuntimeResourceObservation {
+                observed_at_unix_secs: now_secs,
+                ttl_ms: 30_000,
+                stale: false,
+                pressure: PressureLevel::Normal,
+                available_parallelism: Some(1),
+                memory_total_bytes: None,
+                memory_available_bytes: None,
+                internal_heap_free_bytes: Some(180 * 1024),
+                internal_heap_minimum_free_bytes: Some(140 * 1024),
+                internal_heap_largest_block_bytes: Some(128 * 1024),
+                psram_total_bytes: Some(8 * 1024 * 1024),
+                psram_free_bytes: Some(6 * 1024 * 1024),
+                psram_largest_block_bytes: Some(4 * 1024 * 1024),
+                storage_total_bytes: Some(8 * 1024 * 1024),
+                storage_available_bytes: Some(7 * 1024 * 1024),
+                unavailable_reason: None,
+                unavailable_detail: None,
+            })
+        }
+    }
+
+    struct QuietEspLlm;
+    impl LlmClient for QuietEspLlm {
+        fn chat(
+            &self,
+            _http: &mut dyn LlmHttpClient,
+            _system: &str,
+            _messages: &[Message],
+            _tools: Option<&[ToolSpec]>,
+            _tool_choice: ToolChoicePolicy,
+        ) -> bm_sdk::Result<LlmResponse> {
+            Ok(LlmResponse {
+                content: "{}".to_string(),
+                stop_reason: StopReason::EndTurn,
+                tool_calls: None,
+            })
+        }
+    }
+
+    struct EspPort<'a>(&'a mut StaticHttpClient, &'a QuietEspLlm);
+    impl GovernanceExecutionPort for EspPort<'_> {
+        fn execute(
+            &mut self,
+            _envelope: &AuthorizedGovernanceEnvelope,
+            _binding: &ImmutableGovernanceExecutionBinding,
+            egress: &GovernanceEgressAuthority,
+            operation: &mut dyn GovernanceExecutionOperation,
+        ) -> std::result::Result<(), GovernanceExecutionPortFailure> {
+            egress
+                .revalidate_before_egress()
+                .map_err(GovernanceExecutionPortFailure::Other)?;
+            operation
+                .run(self.0, self.1)
+                .map_err(GovernanceExecutionPortFailure::Other)
+        }
+    }
+
+    let now = Arc::new(AtomicU64::new(1_800_000_100));
+    let base = std::env::temp_dir().join(format!("bm-esp-outreach-cadence-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let flash_root = base.join("flash");
+    let store = MemoryStoreHandle::open_with_firmware_resource_probe(
+        StoreBackendConfig::embedded_persistent(&flash_root, ProfileId::EspEmbeddedSdk)
+            .unwrap()
+            .with_embedded_storage_io(Arc::new(TestBoundedVfsStorageIo::new(
+                &flash_root,
+                7 * 1024 * 1024,
+            ))),
+        Arc::new(EspProbe),
+    )
+    .unwrap();
+    let runtime = Arc::new(
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("esp-outreach-agent", "owner-esp").unwrap())
+            .scope(MemoryScope::new("device", "chat-esp-outreach").unwrap())
+            .store(store)
+            .clock(Arc::new(MutableClock(Arc::clone(&now))))
+            .build()
+            .unwrap(),
+    );
+    runtime
+        .provision_subject_soul(SubjectSoulProvisionIntentV1::Founding {
+            operation_id: "esp-outreach-founding-1".to_string(),
+            human_actor_subject_id: bm_sdk::primary_human_subject_id("owner-esp"),
+            charter: Box::new(
+                SubjectSoulFoundingCharterSeedV1 {
+                    identity_anchor: Some("ESP field unit".to_string()),
+                    character_tendencies: vec!["calm".to_string()],
+                    priority_constitution: vec!["hardware safety".to_string()],
+                    non_negotiables: vec!["no fabricated readings".to_string()],
+                    default_response_mode: None,
+                    default_initiative_posture: None,
+                    default_relationship_posture: None,
+                    boundary_doctrine: None,
+                    truth_seeking_commitment: None,
+                    self_preservation_doctrine: None,
+                    repair_doctrine: None,
+                    change_principle: None,
+                }
+                .canonicalize()
+                .unwrap(),
+            ),
+            source_asserted_at: Some(1_800_000_050),
+        })
+        .unwrap();
+    runtime
+        .install_governance_binding(MemoryGovernanceBindingInstallRequest {
+            source_owner_id: "beetle-esp-host".to_string(),
+            source_config_id: "esp-llm".to_string(),
+            source_revision: 1,
+            protocol: PostTurnGovernanceProviderProtocolV1::OpenAiCompatible,
+            endpoint: "https://api.example.invalid/v1".to_string(),
+            model_id: "compact-model".to_string(),
+            credential_reference: None,
+            request_timeout_ms: 15_000,
+            max_input_tokens: 2048,
+            max_output_tokens: 512,
+            provider_permission_generation: 1,
+        })
+        .unwrap();
+
+    let proj1 = runtime
+        .project(MemoryProjectionRequest {
+            binding: ProceduralProjectionBindingV1::Turn {
+                turn_id: "esp-user-1".to_string(),
+            },
+            temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+            user_query: "Keep BLE alerts quiet at night.".to_string(),
+            system_max_len: 2048,
+            recent_messages_limit: 4,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    let mut learning1 = PostTurnLearningInputV3::empty();
+    learning1.selection_receipt = Some(proj1.report().selection_receipt().unwrap().clone());
+    runtime
+        .finalize_turn(MemoryTurnFinalizeRequest {
+            turn: CanonicalTurnDelta {
+                turn_id: "esp-user-1".to_string(),
+                conversation: ConversationScope {
+                    channel: "device".to_string(),
+                    chat_id: "chat-esp-outreach".to_string(),
+                    conversation_id: Some("chat-esp-outreach".to_string()),
+                },
+                subject: runtime.subject_id().to_string(),
+                delivery_status: MemoryTurnDeliveryStatus::Delivered,
+                source: MemoryTurnSource {
+                    ingress: IngressKind::User,
+                    channel: "device".to_string(),
+                    provider: None,
+                    protocol: MemoryTurnProtocol::Native,
+                    endpoint: None,
+                    model_alias: None,
+                    model_resolved: None,
+                    request_id: None,
+                    client_conversation_hint: None,
+                },
+                actor: None,
+                input_messages: vec![TranscriptInputMessage::user(
+                    "Remember to keep BLE alerts quiet at night.",
+                )],
+                assistant_messages: vec![TranscriptAssistantMessage::complete(
+                    TranscriptInputMessage::assistant("Understood, BLE alerts stay quiet."),
+                )],
+                tool_observations: Vec::new(),
+                external_content_used: false,
+                candidate_ids: Vec::new(),
+            },
+            learning: learning1,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .unwrap();
+    let mut http = StaticHttpClient;
+    let llm = QuietEspLlm;
+    let mut port = EspPort(&mut http, &llm);
+    let _ = MemoryLearningEngine::attach(Arc::clone(&runtime))
+        .unwrap()
+        .run_due_cycle(
+            MemoryLearningCycleRequest {
+                lease_owner: "esp-worker-1".to_string(),
+                lease_duration_secs: 60,
+            },
+            &mut port,
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.read_autonomy_cadence().unwrap().last_user_turn_at,
+        Some(1_800_000_100)
+    );
+
+    now.store(1_800_007_300, Ordering::Relaxed);
+    let proj2 = runtime
+        .project(MemoryProjectionRequest {
+            binding: ProceduralProjectionBindingV1::Turn {
+                turn_id: "esp-system-1".to_string(),
+            },
+            temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+            user_query: "BLE scanner watchdog outreach".to_string(),
+            system_max_len: 2048,
+            recent_messages_limit: 4,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    let mut learning2 = PostTurnLearningInputV3::empty();
+    learning2.selection_receipt = Some(proj2.report().selection_receipt().unwrap().clone());
+    let outreach_rep = runtime
+        .finalize_turn(MemoryTurnFinalizeRequest {
+            turn: CanonicalTurnDelta {
+                turn_id: "esp-system-1".to_string(),
+                conversation: ConversationScope {
+                    channel: "device".to_string(),
+                    chat_id: "chat-esp-outreach".to_string(),
+                    conversation_id: Some("chat-esp-outreach".to_string()),
+                },
+                subject: runtime.subject_id().to_string(),
+                delivery_status: MemoryTurnDeliveryStatus::Delivered,
+                source: MemoryTurnSource {
+                    ingress: IngressKind::System,
+                    channel: "system_outreach".to_string(),
+                    provider: None,
+                    protocol: MemoryTurnProtocol::Native,
+                    endpoint: None,
+                    model_alias: None,
+                    model_resolved: None,
+                    request_id: None,
+                    client_conversation_hint: None,
+                },
+                actor: None,
+                input_messages: Vec::new(),
+                assistant_messages: vec![TranscriptAssistantMessage::complete(
+                    TranscriptInputMessage::assistant("ESP watchdog recovered BLE scanner stall."),
+                )],
+                tool_observations: Vec::new(),
+                external_content_used: false,
+                candidate_ids: Vec::new(),
+            },
+            learning: learning2,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .unwrap();
+    assert!(outreach_rep
+        .transcript_commit
+        .as_ref()
+        .is_some_and(|report| report.committed));
+    let _ = MemoryLearningEngine::attach(Arc::clone(&runtime))
+        .unwrap()
+        .run_due_cycle(
+            MemoryLearningCycleRequest {
+                lease_owner: "esp-worker-2".to_string(),
+                lease_duration_secs: 60,
+            },
+            &mut port,
+        )
+        .unwrap();
+
+    let brief = runtime
+        .project_brief(MemoryBriefProjectionRequest {
+            binding: ProceduralProjectionBindingV1::Preview,
+            temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+            user_query: "BLE scanner watchdog".to_string(),
+            system_max_len: 1024,
+            max_episodic_pulses: 4,
+            max_factual_items: 2,
+            include_procedural_hints: false,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    assert!(brief
+        .provider_payload()
+        .system_memory_block()
+        .contains("ESP watchdog recovered BLE scanner stall."));
+    assert_eq!(
+        runtime.read_autonomy_cadence().unwrap().last_user_turn_at,
+        Some(1_800_000_100),
+        "ESP IngressKind::System outreach must preserve last_user_turn_at"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[cfg(not(feature = "target-esp"))]
 #[test]
 fn governance_binding_protocol_digests_and_archive_tamper_rejection_hold_on_host() {

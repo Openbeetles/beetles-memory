@@ -205,8 +205,41 @@ impl GovernanceModelConnectionProbe for HttpClientGovernanceModelConnectionProbe
 }
 
 #[cfg(feature = "governance-model-client-reqwest")]
-#[derive(Default)]
-pub struct ReqwestGovernanceLlmHttpClientFactory;
+fn validate_governance_proxy_url(raw: &str) -> bm_sdk::Result<String> {
+    let parsed =
+        crate::endpoint_url::ParsedEndpointUrl::parse_with_stage(raw, "governance_model_http")?;
+    if parsed.path() != "/" {
+        return Err(bm_sdk::Error::invalid_input(
+            "governance_model_http",
+            "proxy URL must not contain a non-root path",
+        ));
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+#[cfg(feature = "governance-model-client-reqwest")]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ReqwestGovernanceLlmHttpClientFactory {
+    proxy_url: Option<String>,
+}
+
+#[cfg(feature = "governance-model-client-reqwest")]
+impl ReqwestGovernanceLlmHttpClientFactory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_proxy_url(proxy_url: impl AsRef<str>) -> bm_sdk::Result<Self> {
+        let proxy_url = validate_governance_proxy_url(proxy_url.as_ref())?;
+        Ok(Self {
+            proxy_url: Some(proxy_url),
+        })
+    }
+
+    pub fn proxy_url(&self) -> Option<&str> {
+        self.proxy_url.as_deref()
+    }
+}
 
 #[cfg(feature = "governance-model-client-reqwest")]
 impl GovernanceLlmHttpClientFactory for ReqwestGovernanceLlmHttpClientFactory {
@@ -216,11 +249,14 @@ impl GovernanceLlmHttpClientFactory for ReqwestGovernanceLlmHttpClientFactory {
         request_timeout_ms: u64,
         response_max_bytes: usize,
     ) -> bm_sdk::Result<Box<dyn bm_sdk::LlmHttpClient>> {
-        Ok(Box::new(ReqwestGovernanceLlmHttpClient::for_endpoint(
-            endpoint,
-            request_timeout_ms,
-            response_max_bytes,
-        )?))
+        Ok(Box::new(
+            ReqwestGovernanceLlmHttpClient::for_endpoint_with_optional_proxy(
+                endpoint,
+                self.proxy_url.as_deref(),
+                request_timeout_ms,
+                response_max_bytes,
+            )?,
+        ))
     }
 }
 
@@ -235,7 +271,7 @@ impl GovernanceModelConnectionProbe for ReqwestGovernanceModelConnectionProbe {
         plan: &EntryGovernanceModelProbePlan,
     ) -> bm_sdk::Result<GovernanceModelConnectionReport> {
         HttpClientGovernanceModelConnectionProbe::new(std::sync::Arc::new(
-            ReqwestGovernanceLlmHttpClientFactory,
+            ReqwestGovernanceLlmHttpClientFactory::new(),
         ))
         .probe(plan)
     }
@@ -274,11 +310,39 @@ pub struct ReqwestGovernanceLlmHttpClient {
 #[cfg(feature = "governance-model-client-reqwest")]
 impl ReqwestGovernanceLlmHttpClient {
     pub fn new(request_timeout_ms: u64, response_max_bytes: usize) -> bm_sdk::Result<Self> {
-        Self::build(request_timeout_ms, response_max_bytes, None)
+        Self::build(request_timeout_ms, response_max_bytes, None, None)
     }
 
     pub fn for_endpoint(
         endpoint: &str,
+        request_timeout_ms: u64,
+        response_max_bytes: usize,
+    ) -> bm_sdk::Result<Self> {
+        Self::for_endpoint_with_optional_proxy(
+            endpoint,
+            None,
+            request_timeout_ms,
+            response_max_bytes,
+        )
+    }
+
+    pub fn for_endpoint_with_proxy(
+        endpoint: &str,
+        proxy_url: &str,
+        request_timeout_ms: u64,
+        response_max_bytes: usize,
+    ) -> bm_sdk::Result<Self> {
+        Self::for_endpoint_with_optional_proxy(
+            endpoint,
+            Some(proxy_url),
+            request_timeout_ms,
+            response_max_bytes,
+        )
+    }
+
+    fn for_endpoint_with_optional_proxy(
+        endpoint: &str,
+        proxy_url: Option<&str>,
         request_timeout_ms: u64,
         response_max_bytes: usize,
     ) -> bm_sdk::Result<Self> {
@@ -288,6 +352,7 @@ impl ReqwestGovernanceLlmHttpClient {
             request_timeout_ms,
             response_max_bytes,
             Some(expected_origin),
+            proxy_url,
         )
     }
 
@@ -295,6 +360,7 @@ impl ReqwestGovernanceLlmHttpClient {
         request_timeout_ms: u64,
         response_max_bytes: usize,
         expected_origin: Option<(String, String, u16)>,
+        proxy_url: Option<&str>,
     ) -> bm_sdk::Result<Self> {
         if response_max_bytes == 0 {
             return Err(bm_sdk::Error::invalid_input(
@@ -303,11 +369,20 @@ impl ReqwestGovernanceLlmHttpClient {
             ));
         }
         ensure_rustls_crypto_provider()?;
-        let client = reqwest::blocking::Client::builder()
+        let mut builder = reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_millis(request_timeout_ms))
             .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .tls_backend_rustls()
+            .tls_backend_rustls();
+        if let Some(proxy_url) = proxy_url {
+            let validated = validate_governance_proxy_url(proxy_url)?;
+            let proxy = reqwest::Proxy::all(&validated).map_err(|error| {
+                bm_sdk::Error::config("governance_model_http", error.to_string())
+            })?;
+            builder = builder.proxy(proxy);
+        } else {
+            builder = builder.no_proxy();
+        }
+        let client = builder
             .build()
             .map_err(|error| bm_sdk::Error::config("governance_model_http", error.to_string()))?;
         Ok(Self {

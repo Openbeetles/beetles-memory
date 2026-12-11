@@ -770,6 +770,12 @@ impl MemoryRuntime {
         now: u64,
         redo_records: &mut Vec<super::store::CompactMutation>,
     ) -> Result<()> {
+        if turn.source.ingress != crate::IngressKind::User
+            || turn.source.channel == "cron"
+            || turn.key.channel_id == "cron"
+        {
+            return Ok(());
+        }
         let mut inward = self.load_soul_inward()?;
         let mut rel = self.load_soul_rel()?;
         let payload = SelfRuntimeJobPayload {

@@ -554,6 +554,17 @@ impl EntryRuntime {
         factory.runtime_for_scope(config.runtime_scope())
     }
 
+    /// Opens a standalone Entry runtime using an explicit host HTTP client
+    /// factory for background governance learning.
+    pub fn open_with_governance_http_client_factory(
+        config: EntryRuntimeConfig,
+        factory: Arc<dyn crate::GovernanceLlmHttpClientFactory>,
+    ) -> Result<Self> {
+        let entry_factory = EntryRuntimeFactory::open(config.base_config())?
+            .with_governance_http_client_factory(factory);
+        entry_factory.runtime_for_scope(config.runtime_scope())
+    }
+
     fn from_store_handle(
         config: EntryRuntimeConfig,
         store: MemoryStoreHandle,

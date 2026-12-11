@@ -491,7 +491,9 @@ impl MemoryRuntime {
         staged_events: Vec<MemoryStoreEvent>,
     ) -> Result<MemoryConsolidationReport> {
         let now = self.config.clock.now_secs().max(1);
-        follow_records.push(self.build_l0_inward_redo_record(request, now)?);
+        if let Some(inward_rec) = self.build_l0_inward_redo_record(request, now)? {
+            follow_records.push(inward_rec);
+        }
         if let Some(pulse) = self.distill_esp_pulse_for_turn(key, &request.turn, sequence, now) {
             if let Some(swc_rec) = self.build_swc_redo_for_pulses(vec![pulse])? {
                 follow_records.push(swc_rec);
@@ -526,7 +528,13 @@ impl MemoryRuntime {
         &self,
         request: &MemoryTurnFinalizeRequest,
         now: u64,
-    ) -> Result<super::store::CompactMutation> {
+    ) -> Result<Option<super::store::CompactMutation>> {
+        if request.turn.source.ingress != crate::IngressKind::User
+            || request.turn.source.channel == "cron"
+            || request.turn.conversation.channel == "cron"
+        {
+            return Ok(None);
+        }
         let user_text: String = request
             .turn
             .input_messages
@@ -567,6 +575,7 @@ impl MemoryRuntime {
             inward.self_continuity = Some(sc);
         }
         CompactEspStore::put_json_serialized(NS_SOUL_INWARD, &self.soul_inward_key(), &*inward)
+            .map(Some)
     }
 
     #[inline(never)]

@@ -583,7 +583,7 @@ mod http_client_tests {
         );
         assert!(direct.is_ok());
 
-        let factory = crate::ReqwestGovernanceLlmHttpClientFactory;
+        let factory = crate::ReqwestGovernanceLlmHttpClientFactory::new();
         let built = crate::GovernanceLlmHttpClientFactory::build_for_endpoint(
             &factory,
             "https://api.example.com/v1",
@@ -591,6 +591,40 @@ mod http_client_tests {
             1024,
         );
         assert!(built.is_ok());
+
+        let proxied_factory =
+            crate::ReqwestGovernanceLlmHttpClientFactory::with_proxy_url("http://127.0.0.1:7890")
+                .expect("valid loopback http proxy url");
+        assert_eq!(proxied_factory.proxy_url(), Some("http://127.0.0.1:7890"));
+        assert!(crate::GovernanceLlmHttpClientFactory::build_for_endpoint(
+            &proxied_factory,
+            "https://api.example.com/v1",
+            2_000,
+            1024,
+        )
+        .is_ok());
+
+        let https_proxy = crate::ReqwestGovernanceLlmHttpClient::for_endpoint_with_proxy(
+            "https://api.example.com/v1",
+            "https://proxy.example.com:8443/",
+            2_000,
+            1024,
+        );
+        assert!(https_proxy.is_ok());
+
+        for bad_proxy in [
+            "",
+            "socks5://127.0.0.1:1080",
+            "http://user:pass@127.0.0.1:7890",
+            "http://127.0.0.1:7890/prefix",
+            "http://127.0.0.1:7890?a=1",
+            "http://127.0.0.1:7890#frag",
+            "http://127.0.0.1:7890\n",
+        ] {
+            let err = crate::ReqwestGovernanceLlmHttpClientFactory::with_proxy_url(bad_proxy)
+                .expect_err("invalid proxy url must fail validation");
+            assert_eq!(err.stage(), "governance_model_http");
+        }
     }
 
     #[cfg(all(
@@ -915,5 +949,40 @@ mod http_client_tests {
             ..remote_binding
         };
         assert!(ipv6_local_binding.validate().is_ok());
+    }
+
+    #[cfg(feature = "nonproduction-replay-harness")]
+    #[test]
+    fn entry_runtime_open_with_governance_http_client_factory_wires_factory() {
+        use bm_sdk::{MemoryCapabilityPolicy, MemoryPrivacyPolicy, ProfileId, StoreBackendConfig};
+        let mut capability = MemoryCapabilityPolicy::strict_profile();
+        capability.maintenance_enabled = true;
+        let entry = crate::EntryRuntime::open_with_governance_http_client_factory(
+            crate::EntryRuntimeConfig {
+                identity: crate::EntryIdentity {
+                    agent_id: "entry-proxy-test".to_string(),
+                    owner_id: "owner-default".to_string(),
+                },
+                scope: crate::EntryScope {
+                    conversation_id: None,
+                    channel: "local".to_string(),
+                    chat_id: "chat-1".to_string(),
+                },
+                store: StoreBackendConfig::in_memory(
+                    ProfileId::native_dev_full().expect("profile"),
+                )
+                .expect("store config"),
+                transports: crate::EntryTransportConfig::all_disabled(),
+                auth: crate::EntryAuthConfig::disabled_for_local(),
+                idempotency: crate::EntryIdempotencyConfig { max_keys: 16 },
+                privacy: MemoryPrivacyPolicy::standard_private_boundary(),
+                capability,
+            },
+            Arc::new(FixedHttpClientFactory {
+                response_body: b"{}".to_vec(),
+            }),
+        )
+        .expect("entry runtime with explicit http factory");
+        let _ = entry.runtime();
     }
 }

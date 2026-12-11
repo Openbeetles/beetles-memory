@@ -419,7 +419,7 @@ fn default_governance_http_client_factory() -> Option<Arc<dyn crate::GovernanceL
 {
     #[cfg(feature = "governance-model-client-reqwest")]
     {
-        Some(Arc::new(crate::ReqwestGovernanceLlmHttpClientFactory))
+        Some(Arc::new(crate::ReqwestGovernanceLlmHttpClientFactory::new()))
     }
     #[cfg(not(feature = "governance-model-client-reqwest"))]
     {
