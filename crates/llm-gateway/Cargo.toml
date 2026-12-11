@@ -1,6 +1,6 @@
 [package]
 name = "bm-llm-gateway"
-version = "0.16.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -36,10 +36,12 @@ bm-adapter.workspace = true
 bm-entry.workspace = true
 bm-sdk.workspace = true
 getrandom.workspace = true
-libc.workspace = true
-reqwest = { version = "0.13.3", default-features = false, features = ["blocking", "json", "rustls-no-provider"], optional = true }
-rustls = { version = "0.23.40", default-features = false, optional = true }
+reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

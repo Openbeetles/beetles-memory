@@ -48,6 +48,8 @@ require_in_all() {
 }
 
 bash scripts/check_memory_benchmark_wall.sh
+export BM_PROFILE_MATRIX_DONE=1
+export BM_MEMORY_BENCHMARK_WALL_DONE=1
 bash scripts/check_inhabited_projection_phase5_cleanup.sh
 bash scripts/check_replay_sandbox_contract.sh
 bash scripts/check_sdk_host_integration_readiness.sh

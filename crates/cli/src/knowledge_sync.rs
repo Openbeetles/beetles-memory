@@ -6,25 +6,9 @@ pub(super) fn run(_args: &[String]) -> Result<String, String> {
 #[cfg(feature = "local-knowledge-sync")]
 pub(super) fn run(args: &[String]) -> Result<String, String> {
     use std::path::PathBuf;
-    use std::sync::Arc;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    use bm_sdk::{
-        default_agent_subject_id, default_memory_space_id, EvidenceDocumentScope,
-        LocalKnowledgeSyncConfig, MemoryCapabilityPolicy, MemoryClock, MemoryIdentity,
-        MemoryPrivacyClass, MemoryPrivacyPolicy, MemoryRuntime, MemoryScope, MemoryStoreHandle,
-        NoopMemoryAuditSink, StoreBackendConfig, SubjectRegistry, SubjectScopedRuntime,
-    };
-
-    struct SystemClock;
-    impl MemoryClock for SystemClock {
-        fn now_secs(&self) -> u64 {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|dur| dur.as_secs().max(1))
-                .unwrap_or(1)
-        }
-    }
+    use bm_entry::EntryRuntime;
+    use bm_sdk::{EvidenceDocumentScope, LocalKnowledgeSyncConfig, MemoryPrivacyClass};
 
     if matches!(args, [flag] if flag == "--help" || flag == "-h") {
         return Ok(
@@ -86,46 +70,18 @@ pub(super) fn run(args: &[String]) -> Result<String, String> {
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| "--collection is required".to_string())?;
     let options = super::CliOptions::parse(&store_args)?;
-    let store_config = match &options.store {
-        super::CliStore::InMemory => {
-            return Err(
-                "sync-knowledge requires a persistent store (--store-sqlite PATH or --store-embedded DIR)"
-                    .to_string(),
-            );
-        }
-        super::CliStore::Sqlite(path) => StoreBackendConfig::sqlite(path, options.profile),
-        super::CliStore::Embedded(root) => {
-            StoreBackendConfig::embedded_persistent(root, options.profile)
-        }
+    if matches!(options.store, super::CliStore::InMemory) {
+        return Err(
+            "sync-knowledge requires a persistent store (--store-sqlite PATH or --store-embedded DIR)"
+                .to_string(),
+        );
     }
+    let entry_config = options.entry_config()?;
+    let entry = EntryRuntime::open_with_space_knowledge_write_allowed(
+        entry_config,
+        scope == EvidenceDocumentScope::SpaceShared,
+    )
     .map_err(|error| error.to_string())?;
-    let store = MemoryStoreHandle::open(store_config).map_err(|error| error.to_string())?;
-    let registry = SubjectRegistry::single_agent_default(&options.owner, &options.agent)
-        .map_err(|error| error.to_string())?;
-    let subject_id = default_agent_subject_id(&options.agent);
-    let runtime = MemoryRuntime::builder()
-        .identity(
-            MemoryIdentity::new(&options.agent, &options.owner).map_err(|err| err.to_string())?,
-        )
-        .scope(MemoryScope::new(&options.channel, &options.chat).map_err(|err| err.to_string())?)
-        .store(store)
-        .subject_registry(registry)
-        .scoped_runtime(SubjectScopedRuntime {
-            memory_space_id: default_memory_space_id(&options.owner),
-            mounted_subject_id: subject_id.clone(),
-            actor_subject_id: subject_id,
-            agent_id: options.agent.clone(),
-            relationship_scope: None,
-            projection_policy: "subject_aware_default".to_string(),
-            write_policy: "subject_candidate_then_space_governance".to_string(),
-        })
-        .clock(Arc::new(SystemClock))
-        .capability_policy(MemoryCapabilityPolicy::strict_profile())
-        .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
-        .audit_sink(Arc::new(NoopMemoryAuditSink))
-        .space_knowledge_write_allowed(scope == EvidenceDocumentScope::SpaceShared)
-        .build()
-        .map_err(|error| error.to_string())?;
 
     let mut sync_config = LocalKnowledgeSyncConfig::new(root_dir, collection_id);
     sync_config.scope = scope;
@@ -141,8 +97,89 @@ pub(super) fn run(args: &[String]) -> Result<String, String> {
         sync_config.target_part_bytes = part_bytes;
     }
 
-    let report = runtime
+    let report = entry
         .sync_local_knowledge_directory(&sync_config)
         .map_err(|error| error.to_string())?;
     serde_json::to_string_pretty(&report).map_err(|error| error.to_string())
+}
+
+#[cfg(all(test, feature = "local-knowledge-sync"))]
+mod tests {
+    use super::run;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_profile_name() -> &'static str {
+        #[cfg(target_os = "macos")]
+        {
+            "profile-desktop-macos-standalone-memory"
+        }
+        #[cfg(target_os = "windows")]
+        {
+            "profile-desktop-windows-embedded-sdk"
+        }
+        #[cfg(target_os = "linux")]
+        {
+            "profile-desktop-linux-embedded-sdk"
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            "profile-esp-embedded-sdk"
+        }
+    }
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("bm-cli-sync-{label}-{nanos}"));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn sync_knowledge_rejects_in_memory_and_routes_through_entry_runtime() {
+        let root = temp_dir("entry-route");
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&docs).expect("docs dir");
+        std::fs::write(docs.join("note.md"), "# Guide\nUse EntryRuntime.\n").expect("write note");
+        let sqlite_path = root.join("knowledge.sqlite3");
+
+        let in_memory_err = run(&[
+            "--dir".into(),
+            docs.display().to_string(),
+            "--collection".into(),
+            "notes".into(),
+            "--profile".into(),
+            test_profile_name().into(),
+        ])
+        .unwrap_err();
+        assert!(
+            in_memory_err.contains("persistent store"),
+            "{in_memory_err}"
+        );
+
+        for scope in ["subject_private", "space_shared"] {
+            let rendered = run(&[
+                "--dir".into(),
+                docs.display().to_string(),
+                "--collection".into(),
+                format!("notes-{scope}"),
+                "--scope".into(),
+                scope.into(),
+                "--profile".into(),
+                test_profile_name().into(),
+                "--store-sqlite".into(),
+                sqlite_path.display().to_string(),
+            ])
+            .expect("sync-knowledge succeeds via EntryRuntime");
+            let value: serde_json::Value =
+                serde_json::from_str(&rendered).expect("valid report json");
+            assert_eq!(value["scanned_files"], 1, "{rendered}");
+            assert_eq!(value["created_documents"], 1, "{rendered}");
+            assert_eq!(value["transactions_committed"], 1, "{rendered}");
+        }
+
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
 }

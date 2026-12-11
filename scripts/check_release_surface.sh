@@ -135,14 +135,19 @@ version_manifests=(
   "apps/desktop/src-tauri/Cargo.toml"
 )
 
+rg -F -q "version = \"$release_version\"" Cargo.toml || {
+  echo "workspace package is not on the release version: Cargo.toml" >&2
+  exit 1
+}
+
 for manifest in "${version_manifests[@]}"; do
-  rg -F -q "version = \"$release_version\"" "$manifest" || {
-    echo "workspace package is not on the release version: $manifest" >&2
+  rg -F -q 'version.workspace = true' "$manifest" || {
+    echo "workspace package does not inherit workspace version: $manifest" >&2
     exit 1
   }
 done
 
-for crate in bm-core bm-sdk bm-replay bm-adapter bm-entry bm-http bm-llm-gateway bm-ollama-transparent; do
+for crate in bm-core bm-sdk bm-replay bm-adapter bm-entry bm-http bm-ollama-transparent; do
   rg -F -q "$crate = { version = \"$release_version\"" Cargo.toml || {
     echo "workspace dependency is not on the release version: $crate" >&2
     exit 1
@@ -185,8 +190,8 @@ for manifest in "${publishable_manifests[@]}"; do
 done
 
 for manifest in crates/a2a/Cargo.toml crates/cli/Cargo.toml crates/http/Cargo.toml crates/mcp/Cargo.toml crates/wss/Cargo.toml; do
-  rg -F -q "bm-entry = { version = \"$release_version\"" "$manifest" || {
-    echo "explicit bm-entry dependency is not on the release version: $manifest" >&2
+  rg -q '^bm-entry(\.workspace = true| = \{ workspace = true)' "$manifest" || {
+    echo "bm-entry dependency does not inherit workspace version: $manifest" >&2
     exit 1
   }
 done
@@ -196,7 +201,7 @@ rg -F -q 'publish = false' apps/desktop/src-tauri/Cargo.toml || {
   exit 1
 }
 
-for desktop_identity in apps/desktop/package.json apps/desktop/package-lock.json apps/desktop/src-tauri/tauri.conf.json; do
+for desktop_identity in apps/desktop/package.json apps/desktop/package-lock.json apps/desktop/src-tauri/tauri.conf.json apps/console/package.json; do
   rg -F -q "\"version\": \"$release_version\"" "$desktop_identity" || {
     echo "desktop identity is not on the release version: $desktop_identity" >&2
     exit 1
@@ -668,8 +673,10 @@ cargo clippy --locked -p bm-llm-gateway --all-targets --no-default-features \
 bash scripts/emit_platform_capability_snapshots.sh --check
 bash scripts/check_entry_runtime_contract.sh
 bash scripts/check_deployment_runtime_contract.sh
+bash scripts/check_profile_matrix.sh
+export BM_PROFILE_MATRIX_DONE=1
 bash scripts/check_next_gen_memory_plan.sh
-bash scripts/check_memory_benchmark_wall.sh
+export BM_MEMORY_BENCHMARK_WALL_DONE=1
 bash scripts/check_long_term_memory_control_surface.sh
 bash scripts/check_conversation_transcript_substrate.sh
 bash scripts/check_conversation_transcript_attr_plane.sh

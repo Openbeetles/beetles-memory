@@ -3,6 +3,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+if [[ "${BM_PROFILE_MATRIX_DONE:-0}" == "1" ]]; then
+  echo "SKIP: check_profile_matrix already verified in this gate run"
+  exit 0
+fi
+
 assert_tree_excludes() {
   local feature_set="$1"
   local needle="$2"

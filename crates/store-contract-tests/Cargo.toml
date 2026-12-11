@@ -1,6 +1,6 @@
 [package]
 name = "bm-store-contract-tests"
-version = "0.16.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false

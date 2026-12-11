@@ -1,6 +1,6 @@
 [package]
 name = "bm-desktop"
-version = "0.16.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -20,13 +20,12 @@ profile-desktop-macos-standalone-memory = [
 
 [dependencies]
 bm-entry = { workspace = true, features = ["governance-model-client-std"] }
-bm-http = { path = "../../../crates/http", features = ["server-std"] }
+bm-http = { workspace = true, features = ["server-std"] }
 bm-ollama-transparent.workspace = true
 bm-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = [] }
-window-vibrancy = "0.7.1"
+tauri.workspace = true
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build.workspace = true

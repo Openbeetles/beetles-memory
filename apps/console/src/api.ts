@@ -21,7 +21,6 @@ export async function apiJson<T>(path: string, init: RequestInit = {}): Promise<
 async function httpJson<T>(path: string, init: RequestInit): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("content-type", "application/json");
-  headers.set("x-loopback", "true");
   const response = await fetch(path, {
     ...init,
     headers,

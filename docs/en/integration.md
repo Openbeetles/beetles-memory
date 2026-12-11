@@ -1,6 +1,6 @@
 # Integration Guide
 
-This guide describes the 0.16.0 `bm-sdk` source contract: first-person subject projection, cross-session working continuity, batch turn finalization, brief projection, visual perception, governed visual memory, governed learning recovery / cooperative yield, and embedded hardware SDK integration. `v0.16.0` is a release identity only after its Git tag has been verified. Store v21 rejects data written by v0.15.x and earlier; there is no automatic migration.
+This guide describes the 0.16.0 `bm-sdk` source contract: first-person subject projection, cross-session working continuity, batch turn finalization, brief projection, visual perception, governed visual memory, governed learning recovery / cooperative yield, and embedded hardware SDK integration. `v0.16.0` is a release identity only after its Git tag has been verified. Store v26 rejects data written by v0.15.x and earlier; there is no automatic migration.
 
 The historical 0.11.2 long-term control contract described in [API changes](api.md#runtime-operations) uses material v6 and control revision v4. The 0.12.0 source retains those contracts while changing transcript turn input and Store schema. The historical v0.10.0 tag remains unchanged.
 

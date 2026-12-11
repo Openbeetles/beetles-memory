@@ -484,10 +484,7 @@ fn governance_model_console_routes_persist_safe_config_and_probe_exact_protocol(
             .expect("clock")
             .as_nanos()
     );
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-    let _env_guard = ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _env_guard = TestEnvRestore::acquire(env_name.clone());
     std::env::remove_var(&env_name);
 
     let raw_secret = "sk-must-never-appear";
@@ -558,6 +555,37 @@ fn governance_model_console_routes_persist_safe_config_and_probe_exact_protocol(
     assert!(!tested.body.contains(raw_secret));
 }
 
+static GOVERNANCE_MODEL_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct TestEnvRestore {
+    key: String,
+    old: Option<std::ffi::OsString>,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl TestEnvRestore {
+    fn acquire(key: String) -> Self {
+        let guard = GOVERNANCE_MODEL_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let old = std::env::var_os(&key);
+        Self {
+            key,
+            old,
+            _guard: guard,
+        }
+    }
+}
+
+impl Drop for TestEnvRestore {
+    fn drop(&mut self) {
+        match &self.old {
+            Some(value) => std::env::set_var(&self.key, value),
+            None => std::env::remove_var(&self.key),
+        }
+    }
+}
+
 #[test]
 fn governance_model_console_patch_rejects_raw_key_shaped_credential_without_leaking_it() {
     let runtime = runtime();
@@ -612,6 +640,7 @@ fn governance_model_probe_error_never_leaks_resolved_credential() {
             .expect("clock")
             .as_nanos()
     );
+    let _env_guard = TestEnvRestore::acquire(env_name.clone());
     let raw_secret = "sk-probe-error-secret-sentinel";
     std::env::set_var(&env_name, raw_secret);
     let save = handle_http_in_process_request(
@@ -1013,6 +1042,9 @@ fn console_http_routes_are_served_outside_memory_operation_routes() {
             .expect("transports");
     assert_eq!(transports.status_code, 200);
     assert!(transports.body.contains("\"transports\""));
+    assert!(transports
+        .body
+        .contains("\"persistence\":\"ephemeral_runtime\""));
 
     let llm_gateway =
         handle_http_in_process_request(&runtime, HttpRuntimeRequest::get("/console/llm-gateway"))
@@ -1113,6 +1145,11 @@ fn console_http_device_keys_are_only_returned_on_create_or_rotate() {
     let created: Value = serde_json::from_str(&created.body).expect("created json");
     let app_key_once = created["appKeyOnce"].as_str().expect("app key once");
     assert!(app_key_once.starts_with("bm-api-"));
+    assert_eq!(app_key_once.len(), 7 + 48);
+    assert!(app_key_once[7..]
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    assert_eq!(created["device"]["persistence"], "ephemeral_runtime");
     assert_ne!(
         created["device"]["appKeyFingerprint"].as_str(),
         Some(app_key_once)
@@ -1123,6 +1160,9 @@ fn console_http_device_keys_are_only_returned_on_create_or_rotate() {
             .expect("devices");
     assert_eq!(listed.status_code, 200);
     assert!(!listed.body.contains(app_key_once));
+    assert!(listed
+        .body
+        .contains("\"persistence\":\"ephemeral_runtime\""));
 
     let rotated = handle_http_in_process_request(
         &runtime,
@@ -1131,10 +1171,10 @@ fn console_http_device_keys_are_only_returned_on_create_or_rotate() {
     .expect("rotate");
     assert_eq!(rotated.status_code, 200);
     let rotated: Value = serde_json::from_str(&rotated.body).expect("rotated json");
-    assert!(rotated["appKeyOnce"]
-        .as_str()
-        .expect("rotated app key")
-        .starts_with("bm-api-"));
+    let rotated_key = rotated["appKeyOnce"].as_str().expect("rotated app key");
+    assert!(rotated_key.starts_with("bm-api-"));
+    assert_eq!(rotated_key.len(), 7 + 48);
+    assert_ne!(rotated_key, app_key_once);
 }
 
 #[test]

@@ -954,30 +954,25 @@ fn handle_agent_tool_registry_request(
 ) -> bm_sdk::Result<HttpRuntimeResponse> {
     match (request.method, route_path.as_str()) {
         (HttpMethod::Get, "/agent-tool-registries") => {
-            let registries = runtime.runtime().agent_tool_registries();
+            let registries = runtime.agent_tool_registries();
             Ok(json_response(
                 200,
                 json!({
                     "status": "accepted",
                     "registries": registries,
-                    "report": runtime.runtime().agent_tool_registry_report()?,
+                    "report": runtime.agent_tool_registry_report()?,
                 }),
             ))
         }
         (HttpMethod::Get, path) if path.starts_with("/agent-tool-registries/") => {
             let registry_id = trim_suffix_path(path, "/agent-tool-registries/");
-            match runtime
-                .runtime()
-                .agent_tool_registries()
-                .into_iter()
-                .find(|registry| registry.registry_id == registry_id)
-            {
+            match runtime.agent_tool_registry(registry_id) {
                 Some(registry) => Ok(json_response(
                     200,
                     json!({
                         "status": "accepted",
                         "registry": registry,
-                        "report": runtime.runtime().agent_tool_registry_report()?,
+                        "report": runtime.agent_tool_registry_report()?,
                     }),
                 )),
                 None => Ok(not_found("agent tool registry not found")),
@@ -1001,28 +996,23 @@ fn handle_agent_tool_registry_request(
                 json!({
                     "status": "accepted",
                     "registry": registry,
-                    "report": runtime.runtime().upsert_agent_tool_registry(registry)?,
+                    "report": runtime.upsert_agent_tool_registry(registry)?,
                 }),
             ))
         }
         (HttpMethod::Delete, path) if path.starts_with("/agent-tool-registries/") => {
             let registry_id = trim_suffix_path(path, "/agent-tool-registries/");
-            let existed = runtime
-                .runtime()
-                .agent_tool_registries()
-                .iter()
-                .any(|registry| registry.registry_id == registry_id);
-            if !existed {
-                return Ok(not_found("agent tool registry not found"));
+            match runtime.delete_agent_tool_registry(registry_id)? {
+                Some(report) => Ok(json_response(
+                    200,
+                    json!({
+                        "status": "accepted",
+                        "deleted": registry_id,
+                        "report": report,
+                    }),
+                )),
+                None => Ok(not_found("agent tool registry not found")),
             }
-            Ok(json_response(
-                200,
-                json!({
-                    "status": "accepted",
-                    "deleted": registry_id,
-                    "report": runtime.runtime().delete_agent_tool_registry(registry_id)?,
-                }),
-            ))
         }
         _ => Ok(json_response(
             405,
@@ -1279,6 +1269,16 @@ fn handle_console_request(
                         "appKeyOnce": report.app_key_once,
                     }),
                 )),
+                Err(reason) if reason == "cryptographic random generator unavailable" => {
+                    Ok(json_response(
+                        500,
+                        json!({
+                            "status": "rejected",
+                            "error_key": "RuntimeRejected",
+                            "reason": "console device key generation failed",
+                        }),
+                    ))
+                }
                 Err(reason) => Ok(json_response(
                     422,
                     json!({
@@ -1326,7 +1326,7 @@ fn handle_console_request(
                 .map(|value| value.trim_matches('/'))
                 .unwrap_or_default();
             match runtime.console_rotate_device_key(device_id) {
-                Some(report) => Ok(json_response(
+                Ok(Some(report)) => Ok(json_response(
                     200,
                     json!({
                         "status": "accepted",
@@ -1334,7 +1334,15 @@ fn handle_console_request(
                         "appKeyOnce": report.app_key_once,
                     }),
                 )),
-                None => Ok(not_found("console device not found")),
+                Ok(None) => Ok(not_found("console device not found")),
+                Err(_) => Ok(json_response(
+                    500,
+                    json!({
+                        "status": "rejected",
+                        "error_key": "RuntimeRejected",
+                        "reason": "console device key generation failed",
+                    }),
+                )),
             }
         }
         _ if is_known_console_path(route_path) => Ok(json_response(

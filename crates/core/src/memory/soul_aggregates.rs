@@ -1,18 +1,17 @@
-//! 灵魂四聚合根与单一 `SoulPlaneStore` 契约（SPEH1）。
+//! 灵魂三聚合根状态结构（SPEH1）。
 //!
 //! 保留 100% 灵魂治理（`SelfAuthoredCore` / `CoreRevisionLedger` / `AutonomyStrategy` / `WorldSense`）、
 //! 主体内在连续体（`SelfModel` / `SelfContinuity` / `InnerLife` / `InnerConflict` / `FeltSignificance` /
-//! `TemperamentContinuity` / `PrivateDocWorkspace`）、关系边界覆盖层（`RelationshipPortfolio` /
-//! `RelationshipTopology` / `MentalPrivacyState` / `OuterVoice`）与 `PrivateGarden` 精确零泄漏私域。
+//! `TemperamentContinuity` / `PrivateDocWorkspace`）与关系边界覆盖层（`RelationshipPortfolio` /
+//! `RelationshipTopology` / `MentalPrivacyState` / `OuterVoice`）。
 
-use crate::error::Result;
 use serde::{Deserialize, Serialize};
 
 use super::{
     AutonomyStrategy, CoreRevisionLedger, FeltSignificance, InnerConflict, InnerLife,
-    MentalPrivacyState, OuterVoice, PrivateDocWorkspace, PrivateGardenDoc, PrivateGardenDocRecord,
-    RelationshipPortfolio, RelationshipTopology, SelfAuthoredCore, SelfContinuity, SelfModel,
-    TemperamentContinuity, WorldSense,
+    MentalPrivacyState, OuterVoice, PrivateDocWorkspace, RelationshipPortfolio,
+    RelationshipTopology, SelfAuthoredCore, SelfContinuity, SelfModel, TemperamentContinuity,
+    WorldSense,
 };
 
 pub const SOUL_AGGREGATE_SCHEMA_VERSION: u32 = 1;
@@ -124,50 +123,4 @@ impl Default for SubjectRelationshipOverlayV1 {
             outer_voice: None,
         }
     }
-}
-
-/// 单一内部灵魂存储平面接口（聚合根 1~3 + 聚合根 4 `PrivateGarden`）。
-pub trait SoulPlaneStore {
-    fn read_constitutional_root(
-        &self,
-        subject_id: &str,
-    ) -> Result<Option<SoulConstitutionalRootV1>>;
-    fn write_constitutional_root(
-        &self,
-        subject_id: &str,
-        value: Option<&SoulConstitutionalRootV1>,
-    ) -> Result<()>;
-
-    fn read_inward_record(&self, subject_id: &str) -> Result<Option<SubjectInwardRecordV1>>;
-    fn write_inward_record(
-        &self,
-        subject_id: &str,
-        value: Option<&SubjectInwardRecordV1>,
-    ) -> Result<()>;
-
-    fn read_relationship_overlay(
-        &self,
-        scope_key: &str,
-    ) -> Result<Option<SubjectRelationshipOverlayV1>>;
-    fn write_relationship_overlay(
-        &self,
-        scope_key: &str,
-        value: Option<&SubjectRelationshipOverlayV1>,
-    ) -> Result<()>;
-
-    fn list_private_garden(
-        &self,
-        subject_id: &str,
-        limit: usize,
-    ) -> Result<Vec<PrivateGardenDocRecord>>;
-    fn read_private_garden(&self, subject_id: &str, path: &str)
-        -> Result<Option<PrivateGardenDoc>>;
-    fn write_private_garden(
-        &self,
-        subject_id: &str,
-        path: &str,
-        content: &str,
-        now_secs: u64,
-    ) -> Result<PrivateGardenDocRecord>;
-    fn delete_private_garden(&self, subject_id: &str, path: &str) -> Result<bool>;
 }

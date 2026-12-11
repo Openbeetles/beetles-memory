@@ -9,6 +9,7 @@
     ConsoleApiGovernanceModel,
     GovernanceModelConfigInput,
     GovernanceModelProtocol,
+    StatusKind,
   } from "../lib/types";
 
   let {
@@ -55,8 +56,60 @@
   });
 
   function defaultEndpoint(next: GovernanceModelProtocol): string {
-    return next === "ollama_native" ? "http://127.0.0.1:11434/api" : "http://127.0.0.1:11434/v1";
+    switch (next) {
+      case "ollama_native":
+        return "http://127.0.0.1:11434/api";
+      case "open_ai_responses":
+        return "https://api.openai.com/v1";
+      case "anthropic_messages":
+        return "https://api.anthropic.com/v1";
+      case "open_ai_compatible":
+        return "http://127.0.0.1:11434/v1";
+    }
   }
+
+  function protocolLabel(next: GovernanceModelProtocol): string {
+    switch (next) {
+      case "ollama_native":
+        return "Ollama Native";
+      case "open_ai_responses":
+        return "OpenAI Responses";
+      case "anthropic_messages":
+        return "Anthropic Messages";
+      case "open_ai_compatible":
+        return "OpenAI v1";
+    }
+  }
+
+  function credentialPlaceholder(next: GovernanceModelProtocol): string {
+    if (next === "ollama_native") return "";
+    if (next === "anthropic_messages") return "ANTHROPIC_API_KEY";
+    return "OPENAI_API_KEY";
+  }
+
+  const readinessStatus: StatusKind = $derived.by(() => {
+    const readiness = governanceModel?.readiness;
+    if (readiness === "ready") return "ready";
+    if (readiness === "disabled") return "disabled";
+    if (readiness === "missing_credential_env") return "limited";
+    if (readiness === "blocked_config_read") return "blocked";
+    if (readiness === "not_configured") return "draft";
+    return governanceModel?.configured ? (enabled ? "ready" : "disabled") : "draft";
+  });
+
+  const readinessLabel: string | undefined = $derived.by(() => {
+    const readiness = governanceModel?.readiness;
+    if (readiness === "missing_credential_env") {
+      return t.governanceModel.readinessMissingCredentialEnv;
+    }
+    if (readiness === "blocked_config_read") {
+      return t.governanceModel.readinessBlockedConfigRead;
+    }
+    if (readiness === "not_configured") {
+      return t.governanceModel.unconfigured;
+    }
+    return undefined;
+  });
 
   function selectProtocol(next: GovernanceModelProtocol) {
     const previousDefault = defaultEndpoint(protocol);
@@ -120,7 +173,7 @@
 </script>
 
 <div class="split-console-grid">
-  <aside class={`panel reactor-telemetry-panel ${enabled && backendConnected ? "awake" : "dormant"}`}>
+  <aside class={`panel reactor-telemetry-panel ${backendConnected && governanceModel?.readiness === "ready" ? "awake" : "dormant"}`}>
     <div class="reactor-head">
       <div class="module-banner-head">
         <span class="module-squircle violet" aria-hidden="true"><BrainCircuit size={18} strokeWidth={2} /></span>
@@ -129,7 +182,7 @@
           <span class="module-kicker">Turn → Distill → Engram</span>
         </div>
       </div>
-      <StatusBadge t={t} status={governanceModel?.configured ? (enabled ? "ready" : "disabled") : "draft"} />
+      <StatusBadge t={t} status={readinessStatus} label={readinessLabel} />
     </div>
 
     <div class="reactor-stage">
@@ -143,7 +196,7 @@
         </defs>
         <path d="M 48 78 L 160 78 L 272 78" class="reactor-pipe" />
         <path d="M 48 78 Q 104 34 160 78 T 272 78" class="reactor-wave-path" />
-        {#if enabled && backendConnected}
+        {#if backendConnected && governanceModel?.readiness === "ready"}
           <circle r="2.8" class="atlas-impulse">
             <animateMotion dur="2.8s" repeatCount="indefinite" path="M 48 78 L 272 78" />
           </circle>
@@ -203,7 +256,7 @@
           onclick={() => (enabled = !enabled)}
         ><span></span></button>
         <strong>{t.governanceModel.enabled}</strong>
-        <code class="mono">{protocol === "ollama_native" ? "Ollama Native" : "OpenAI v1"}</code>
+        <code class="mono">{protocolLabel(protocol)}</code>
       </div>
 
       <fieldset class="model-protocol-picker">
@@ -216,10 +269,22 @@
         >{t.governanceModel.protocolOpenAi}</button>
         <button
           type="button"
+          class:active={protocol === "open_ai_responses"}
+          aria-pressed={protocol === "open_ai_responses"}
+          onclick={() => selectProtocol("open_ai_responses")}
+        >{t.governanceModel.protocolOpenAiResponses}</button>
+        <button
+          type="button"
           class:active={protocol === "ollama_native"}
           aria-pressed={protocol === "ollama_native"}
           onclick={() => selectProtocol("ollama_native")}
         >{t.governanceModel.protocolOllama}</button>
+        <button
+          type="button"
+          class:active={protocol === "anthropic_messages"}
+          aria-pressed={protocol === "anthropic_messages"}
+          onclick={() => selectProtocol("anthropic_messages")}
+        >{t.governanceModel.protocolAnthropic}</button>
       </fieldset>
 
       <div class="model-config-fields">
@@ -233,7 +298,7 @@
         </label>
         <label>
           <span>{t.governanceModel.credentialEnv}</span>
-          <input bind:value={credentialEnv} autocomplete="off" spellcheck="false" placeholder={protocol === "ollama_native" ? "" : "OPENAI_API_KEY"} />
+          <input bind:value={credentialEnv} autocomplete="off" spellcheck="false" placeholder={credentialPlaceholder(protocol)} />
         </label>
         <label>
           <span>{t.governanceModel.timeout}</span>

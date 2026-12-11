@@ -49,6 +49,7 @@ export type ConsoleApiTransport = {
   status: StatusKind;
   endpoint: string;
   editable: boolean;
+  persistence?: string;
 };
 export type ConsoleApiLlmGatewayProtocol = {
   id: string;
@@ -93,12 +94,24 @@ export type ConsoleApiLlmGateway = {
   ruleExports: ConsoleApiLlmGatewayRuleExport[];
   smokeChecks: ConsoleApiLlmGatewaySmokeCheck[];
 };
-export type GovernanceModelProtocol = "open_ai_compatible" | "ollama_native";
+export type GovernanceModelProtocol =
+  | "open_ai_compatible"
+  | "open_ai_responses"
+  | "ollama_native"
+  | "anthropic_messages";
+export type GovernanceModelReadiness =
+  | "not_configured"
+  | "ready"
+  | "disabled"
+  | "missing_credential_env"
+  | "blocked_config_read"
+  | string;
 export type GovernanceModelAuthMode =
   | { kind: "credential_env"; credentialEnv: string }
   | { kind: "local_unauthenticated" };
 export type ConsoleApiGovernanceModel = {
   configured: boolean;
+  readiness: GovernanceModelReadiness;
   persistence: "durable" | "ephemeral";
   bindingId: string | null;
   enabled: boolean;
@@ -240,6 +253,7 @@ export type ConsoleApiDevice = {
   label: string;
   appKeyFingerprint: string;
   status: StatusKind;
+  persistence?: string;
 };
 export type ConsoleApiSession = {
   account: string;

@@ -792,7 +792,7 @@ pub(crate) use shared_memory_governance::{
 };
 pub(crate) use skill_routing::{route_long_term_draft, MemoryPlane};
 pub use soul_aggregates::{
-    SoulConstitutionalRootV1, SoulPlaneStore, SoulPulseStateV1, SubjectInwardRecordV1,
+    SoulConstitutionalRootV1, SoulPulseStateV1, SubjectInwardRecordV1,
     SubjectRelationshipOverlayV1, SOUL_AGGREGATE_SCHEMA_VERSION,
     SOUL_CONSTITUTIONAL_ROOT_NAMESPACE, SUBJECT_INWARD_RECORD_NAMESPACE,
     SUBJECT_RELATIONSHIP_OVERLAY_NAMESPACE,

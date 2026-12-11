@@ -8,8 +8,42 @@ mod support;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvRestoreGuard {
+    entries: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl EnvRestoreGuard {
+    fn acquire(keys: &[&'static str]) -> Self {
+        let guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entries = keys
+            .iter()
+            .map(|&key| (key, std::env::var_os(key)))
+            .collect();
+        Self {
+            entries,
+            _guard: guard,
+        }
+    }
+}
+
+impl Drop for EnvRestoreGuard {
+    fn drop(&mut self) {
+        for (key, old) in &self.entries {
+            match old {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
 
 use bm_entry::{
     EntryAuthConfig, EntryGovernanceModelAuthMode, EntryGovernanceModelConfigUpdate,
@@ -375,6 +409,7 @@ fn authentication_rejection_blocks_configuration_without_retrying() {
     let runtime = runtime(&root);
     let fake = FakeOpenAiServer::start_with_auth_rejection();
     const CREDENTIAL_ENV: &str = "BM_TEST_PL2_AUTH_REJECTED_TOKEN";
+    let _env_guard = EnvRestoreGuard::acquire(&[CREDENTIAL_ENV]);
     std::env::set_var(CREDENTIAL_ENV, "synthetic-secret-never-logged");
     configure_model_with_auth(
         &runtime,
@@ -427,7 +462,6 @@ fn authentication_rejection_blocks_configuration_without_retrying() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(fake.calls.load(Ordering::SeqCst), calls);
     assert_eq!(service_report(&runtime).blocked_jobs, 1);
-    std::env::remove_var(CREDENTIAL_ENV);
 }
 
 #[test]
@@ -505,6 +539,7 @@ fn missing_credential_has_zero_network_and_changed_generation_resumes_same_job()
     let fake = FakeOpenAiServer::start();
     const CREDENTIAL_ENV: &str = "BM_TEST_PL2_MISSING_TOKEN";
     const GENERATION_ENV: &str = "BM_TEST_PL2_MISSING_TOKEN_GENERATION";
+    let _env_guard = EnvRestoreGuard::acquire(&[CREDENTIAL_ENV, GENERATION_ENV]);
     std::env::remove_var(CREDENTIAL_ENV);
     std::env::remove_var(GENERATION_ENV);
     configure_model_with_auth(
@@ -557,8 +592,6 @@ fn missing_credential_has_zero_network_and_changed_generation_resumes_same_job()
         .expect("succeeded status")
         .job;
     assert!(succeeded.receipt.is_some());
-    std::env::remove_var(CREDENTIAL_ENV);
-    std::env::remove_var(GENERATION_ENV);
 }
 
 #[test]

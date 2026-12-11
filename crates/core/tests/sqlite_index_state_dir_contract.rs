@@ -1,14 +1,25 @@
 #[cfg(feature = "sqlite-index")]
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(feature = "sqlite-index")]
 struct EnvRestore {
     key: &'static str,
     old: Option<std::ffi::OsString>,
+    _guard: std::sync::MutexGuard<'static, ()>,
 }
 
 #[cfg(feature = "sqlite-index")]
 impl EnvRestore {
     fn new(key: &'static str) -> Self {
+        let guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let old = std::env::var_os(key);
-        Self { key, old }
+        Self {
+            key,
+            old,
+            _guard: guard,
+        }
     }
 }
 

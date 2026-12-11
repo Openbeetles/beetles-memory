@@ -1,6 +1,6 @@
 [package]
 name = "bm-cli"
-version = "0.16.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -18,7 +18,7 @@ path = "src/main.rs"
 
 [features]
 default = ["governance-model-client-std"]
-local-knowledge-sync = ["bm-sdk/local-knowledge-sync"]
+local-knowledge-sync = ["bm-sdk/local-knowledge-sync", "bm-entry/local-knowledge-sync"]
 governance-model-client-std = ["bm-entry/governance-model-client-std"]
 profile-esp-standalone-memory = ["bm-entry/profile-esp-standalone-memory"]
 profile-esp-embedded-sdk = ["bm-entry/profile-esp-embedded-sdk"]
@@ -35,7 +35,7 @@ profile-server-linux-dev-full = ["bm-entry/profile-server-linux-dev-full", "loca
 
 [dependencies]
 bm-adapter.workspace = true
-bm-entry = { version = "0.16.0", path = "../entry" }
+bm-entry.workspace = true
 bm-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true

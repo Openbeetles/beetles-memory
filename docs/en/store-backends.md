@@ -31,6 +31,10 @@ The desktop app and its transparent Ollama gateway share one SQLite database at 
 
 `open_report().mount_mode` reports the state observed during open. At the storage floor, an existing SQLite database can open in `ReadOnlyCapacity` mode so authorized history remains readable. The Store returns `open_event_id` only when it recorded an open event. After freeing space, call `runtime.refresh_runtime_resource_snapshot()?` on the same runtime and retry the write. Check `open_report().repair` for the findings from this open.
 
+## Current 0.16.0 Schema Admission: Store v26
+
+The 0.16.0 source accepts **Store v26** only (`STORE_SCHEMA_VERSION = 26`). It adds append-only `wal.log` and injectable `EmbeddedStorageIo` flash support, cross-session working continuity, atomic batch turn finalization, explicit SQLite `verify_sqlite` / `repair_sqlite` maintenance entry points, and clean-break schema isolation. Older Store generations fail closed on open without writes or automatic migration. See the [0.16.0 source release notes](release-notes-0.16.0.md).
+
 ## Historical 0.12.0 Schema Admission: Store v17
 
 The 0.12.0 source accepts only Store v17. Ordered assistant messages, per-message settlement, exact turn identity, Session shadow, transcript attrs/auxiliary material, host-reference labels, and indexes are validated as one governed closure. `DeleteRaw` clears affected raw content and dependent session summary text in that closure. Store v16 fails closed on open: no compatibility read, automatic migration, dual write, or silent replacement. A complete old Store remains with its matching old source tag; any data transition requires a separate owner decision. Archive import does not migrate schema. See the [0.12.0 source release notes](release-notes-0.12.0.md).

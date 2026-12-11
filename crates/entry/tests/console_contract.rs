@@ -197,7 +197,12 @@ fn console_device_create_and_rotate_return_plain_key_once_only() {
         })
         .expect("device create");
     assert_eq!(created.device.device_id, "edge-node-01");
+    assert_eq!(created.device.persistence, "ephemeral_runtime");
     assert!(created.app_key_once.starts_with("bm-api-"));
+    assert_eq!(created.app_key_once.len(), 7 + 48);
+    assert!(created.app_key_once[7..]
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     assert_ne!(created.device.app_key_fingerprint, created.app_key_once);
 
     let listed = runtime.console_devices();
@@ -213,8 +218,11 @@ fn console_device_create_and_rotate_return_plain_key_once_only() {
 
     let rotated = runtime
         .console_rotate_device_key("edge-node-01")
+        .expect("csprng ok")
         .expect("rotate");
     assert!(rotated.app_key_once.starts_with("bm-api-"));
+    assert_eq!(rotated.app_key_once.len(), 7 + 48);
+    assert_ne!(rotated.app_key_once, created.app_key_once);
     assert_ne!(
         rotated.device.app_key_fingerprint,
         created.device.app_key_fingerprint

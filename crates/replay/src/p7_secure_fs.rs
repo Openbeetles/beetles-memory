@@ -2859,6 +2859,41 @@ compile_error!("P7 secure cohort ownership requires Unix or Windows handle-relat
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    static P7_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct P7EnvGuard {
+        entries: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl P7EnvGuard {
+        fn acquire(keys: &[&'static str]) -> Self {
+            let guard = P7_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entries = keys
+                .iter()
+                .map(|&key| (key, std::env::var_os(key)))
+                .collect();
+            Self {
+                entries,
+                _guard: guard,
+            }
+        }
+    }
+
+    impl Drop for P7EnvGuard {
+        fn drop(&mut self) {
+            for (key, old) in &self.entries {
+                match old {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -3013,6 +3048,7 @@ mod tests {
     #[test]
     #[ignore = "subprocess child"]
     fn p7_reserved_environment_replacement_child() {
+        let _env_guard = P7EnvGuard::acquire(&P7_RETAINED_EXECUTABLE_AUTHORITY_ENV);
         let raw_environment = fs::read("/proc/self/environ").expect("read child environment");
         for key in P7_RETAINED_EXECUTABLE_AUTHORITY_ENV {
             let prefix = format!("{key}=").into_bytes();
@@ -3164,6 +3200,7 @@ mod tests {
     #[test]
     #[ignore = "subprocess child"]
     fn p7_wrong_sha_execution_authority_child() {
+        let _env_guard = P7EnvGuard::acquire(&P7_RETAINED_EXECUTABLE_AUTHORITY_ENV);
         let inherited_fd = std::env::var(P7_RETAINED_EXECUTABLE_FD_ENV)
             .expect("wrong-SHA inherited FD")
             .parse::<i32>()

@@ -1,6 +1,6 @@
 [package]
 name = "bm-sdk"
-version = "0.16.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -148,5 +148,5 @@ path = "tests/runtime_metrics_contract.rs"
 required-features = ["nonproduction-replay-harness"]
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
-iana-time-zone = { version = "0.1.65", optional = true }
-jiff = { version = "0.2.38", optional = true, default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+iana-time-zone = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }

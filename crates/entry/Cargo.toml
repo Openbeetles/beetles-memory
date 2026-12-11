@@ -1,6 +1,6 @@
 [package]
 name = "bm-entry"
-version = "0.16.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -19,6 +19,7 @@ governance-model-client-reqwest = ["dep:reqwest", "dep:rustls"]
 # Enable alongside `governance-model-client-reqwest` to select the rustls crypto provider.
 tls-ring = ["dep:rustls", "rustls/ring", "rustls/std", "rustls/tls12"]
 tls-aws-lc = ["reqwest?/rustls"]
+local-knowledge-sync = ["bm-sdk/local-knowledge-sync"]
 nonproduction-replay-harness = [
     "dep:bm-replay",
     "bm-adapter/nonproduction-replay-harness",
@@ -49,8 +50,9 @@ profile-desktop-windows-dev-full = [
 bm-adapter.workspace = true
 bm-replay = { workspace = true, optional = true }
 bm-sdk.workspace = true
-reqwest = { version = "0.13.3", default-features = false, features = ["blocking", "json", "rustls-no-provider"], optional = true }
-rustls = { version = "0.23.40", default-features = false, optional = true }
+getrandom.workspace = true
+reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

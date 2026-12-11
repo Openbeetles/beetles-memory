@@ -454,6 +454,7 @@ pub struct EntryConsoleTransport {
     pub status: String,
     pub endpoint: String,
     pub editable: bool,
+    pub persistence: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -521,6 +522,7 @@ pub struct EntryConsoleDevice {
     pub label: String,
     pub app_key_fingerprint: String,
     pub status: String,
+    pub persistence: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -972,13 +974,15 @@ impl EntryConsoleState {
         if label.is_empty() {
             return Err("device label is required");
         }
-        let device_id = request
+        let custom_device_id = request
             .device_id
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("bm-device-{}", inner.api_key_counter));
+            .map(str::to_string);
+        let used_generated_id = custom_device_id.is_none();
+        let device_id =
+            custom_device_id.unwrap_or_else(|| format!("bm-device-{}", inner.api_key_counter));
         if inner
             .devices
             .iter()
@@ -986,12 +990,16 @@ impl EntryConsoleState {
         {
             return Err("device id already exists");
         }
-        let app_key_once = issue_app_key(&mut inner);
+        let app_key_once = issue_app_key()?;
+        if used_generated_id {
+            inner.api_key_counter = inner.api_key_counter.saturating_add(1);
+        }
         let device = EntryConsoleDevice {
             device_id,
             label: label.to_string(),
             app_key_fingerprint: fingerprint(&app_key_once),
             status: "allowed".to_string(),
+            persistence: "ephemeral_runtime".to_string(),
         };
         inner.devices.push(device.clone());
         push_event(
@@ -1043,13 +1051,19 @@ impl EntryConsoleState {
         Some(updated)
     }
 
-    pub fn rotate_device_key(&self, device_id: &str) -> Option<EntryConsoleDeviceKeyReport> {
+    pub fn rotate_device_key(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<EntryConsoleDeviceKeyReport>, &'static str> {
         let mut inner = lock_recover(&self.inner);
-        let index = inner
+        let Some(index) = inner
             .devices
             .iter()
-            .position(|device| device.device_id == device_id)?;
-        let app_key_once = issue_app_key(&mut inner);
+            .position(|device| device.device_id == device_id)
+        else {
+            return Ok(None);
+        };
+        let app_key_once = issue_app_key()?;
         inner.devices[index].app_key_fingerprint = fingerprint(&app_key_once);
         let device_id = inner.devices[index].device_id.clone();
         push_event(
@@ -1057,10 +1071,10 @@ impl EntryConsoleState {
             format!("Device {device_id} key rotated"),
             "ready",
         );
-        Some(EntryConsoleDeviceKeyReport {
+        Ok(Some(EntryConsoleDeviceKeyReport {
             device: inner.devices[index].clone(),
             app_key_once,
-        })
+        }))
     }
 
     pub fn session(&self) -> EntryConsoleSession {
@@ -1073,6 +1087,19 @@ impl EntryConsoleState {
             &mut inner,
             format!("Skill {} {}", owner_id, action),
             if action == "retired" {
+                "limited"
+            } else {
+                "ready"
+            },
+        );
+    }
+
+    pub fn record_agent_tool_registry_mutation(&self, registry_id: &str, action: &str) {
+        let mut inner = lock_recover(&self.inner);
+        push_event(
+            &mut inner,
+            format!("Agent tool registry {} {}", registry_id, action),
+            if action == "deleted" {
                 "limited"
             } else {
                 "ready"
@@ -1646,6 +1673,7 @@ fn transport(id: &str, enabled: bool, endpoint: &str) -> EntryConsoleTransport {
         status: if enabled { "ready" } else { "draft" }.to_string(),
         endpoint: endpoint.to_string(),
         editable: true,
+        persistence: "ephemeral_runtime".to_string(),
     }
 }
 
@@ -1658,6 +1686,7 @@ fn default_devices(config: &EntryRuntimeConfig) -> Vec<EntryConsoleDevice> {
             config.identity.owner_id, config.identity.agent_id
         )),
         status: "allowed".to_string(),
+        persistence: "ephemeral_runtime".to_string(),
     }]
 }
 
@@ -1758,14 +1787,16 @@ fn push_event(inner: &mut EntryConsoleInner, text: String, tone: &str) {
     }
 }
 
-fn issue_app_key(inner: &mut EntryConsoleInner) -> String {
-    let counter = inner.api_key_counter;
-    inner.api_key_counter = inner.api_key_counter.saturating_add(1);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    format!("bm-api-{counter:04x}-{nanos:x}")
+fn issue_app_key() -> Result<String, &'static str> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|_| "cryptographic random generator unavailable")?;
+    let mut encoded = String::with_capacity("bm-api-".len() + bytes.len() * 2);
+    encoded.push_str("bm-api-");
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut encoded, "{byte:02x}");
+    }
+    Ok(encoded)
 }
 
 fn fingerprint(value: &str) -> String {

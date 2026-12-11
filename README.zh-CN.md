@@ -20,7 +20,7 @@ Beetle Memory 是面向 agent 系统的 Rust 记忆运行时。它提供 SDK-fir
 | 模型网关与透明本地模型控制 | `bm-llm-gateway`, `bm-ollama-transparent` |
 | Adapters | `bm-cli`, `bm-http`, `bm-wss`, `bm-mcp`, `bm-a2a` |
 
-[0.15.0 macOS SDK 源码说明](docs/zh-CN/release-notes-0.15.0.md)介绍后台治理任务的有界重试与安全诊断。[0.14.0 说明](docs/zh-CN/release-notes-0.14.0.md)记录视觉感知与受治理的视觉记忆。当前 Store 拒绝读取旧代格式且不改动旧数据；不提供自动迁移。发布身份以已验证的 Git tag 为准，不以工作树版本号代替；crates.io、二进制和部署分别需要独立发布证据。仓库包含 `examples/` 下的五个 smoke 示例，以及 `fixtures/platform/capabilities/` 下的 profile capability fixtures。
+当前版本焦点为 `0.16.0`（Store v26，详见 [0.16.0 源码发布说明](docs/zh-CN/release-notes-0.16.0.md)），承接前序 [0.15.0 macOS SDK 源码说明](docs/zh-CN/release-notes-0.15.0.md) 与 [0.14.0 说明](docs/zh-CN/release-notes-0.14.0.md)。当前 Store 拒绝读取旧代格式且不改动旧数据，不提供自动迁移。发布身份以已验证的 Git tag 为准，不以工作树版本号代替。crates.io、二进制和部署分别需要独立发布证据。仓库包含 `examples/` 下的五个 smoke 示例，以及 `fixtures/platform/capabilities/` 下的 profile capability fixtures。
 
 ## 能力范围
 

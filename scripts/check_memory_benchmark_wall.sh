@@ -3,6 +3,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+if [[ "${BM_MEMORY_BENCHMARK_WALL_DONE:-0}" == "1" ]]; then
+  echo "SKIP: check_memory_benchmark_wall already verified in this gate run"
+  exit 0
+fi
+
 cargo() {
   local subcommand="$1"
   shift

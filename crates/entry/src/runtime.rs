@@ -101,6 +101,7 @@ pub struct EntryRuntimeFactory {
     user_local_time_provider: Option<Arc<dyn UserLocalTimeProvider>>,
     host_environment_provider: Option<Arc<dyn HostEnvironmentProvider>>,
     governance_http_client_factory: Option<Arc<dyn crate::GovernanceLlmHttpClientFactory>>,
+    space_knowledge_write_allowed: bool,
     learning_services: Mutex<Vec<EntryLearningServiceGroup>>,
 }
 
@@ -120,8 +121,16 @@ impl EntryRuntimeFactory {
             user_local_time_provider: None,
             host_environment_provider: None,
             governance_http_client_factory: None,
+            space_knowledge_write_allowed: false,
             learning_services: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Enables or disables space-shared governed knowledge writes on every
+    /// runtime mounted by this factory.
+    pub fn with_space_knowledge_write_allowed(mut self, allowed: bool) -> Self {
+        self.space_knowledge_write_allowed = allowed;
+        self
     }
 
     /// Attaches an optional host environment observer to every runtime mounted
@@ -176,6 +185,7 @@ impl EntryRuntimeFactory {
             self.user_local_time_provider.clone(),
             self.host_environment_provider.clone(),
             self.governance_http_client_factory.clone(),
+            self.space_knowledge_write_allowed,
             &self.learning_services,
         )
     }
@@ -522,6 +532,15 @@ impl EntryRuntime {
         factory.runtime_for_scope(config.runtime_scope())
     }
 
+    pub fn open_with_space_knowledge_write_allowed(
+        config: EntryRuntimeConfig,
+        allowed: bool,
+    ) -> Result<Self> {
+        let factory = EntryRuntimeFactory::open(config.base_config())?
+            .with_space_knowledge_write_allowed(allowed);
+        factory.runtime_for_scope(config.runtime_scope())
+    }
+
     /// Opens a standalone Entry runtime using the host's trusted user-local
     /// presentation of UTC instants. Governance remounts retain this provider.
     pub fn open_with_user_local_time_provider(
@@ -541,6 +560,7 @@ impl EntryRuntime {
         user_local_time_provider: Option<Arc<dyn UserLocalTimeProvider>>,
         host_environment_provider: Option<Arc<dyn HostEnvironmentProvider>>,
         governance_http_client_factory: Option<Arc<dyn crate::GovernanceLlmHttpClientFactory>>,
+        space_knowledge_write_allowed: bool,
         learning_services: &Mutex<Vec<EntryLearningServiceGroup>>,
     ) -> Result<Self> {
         let capability_policy = enabled_capability_policy(config.capability.clone());
@@ -560,7 +580,8 @@ impl EntryRuntime {
             .agent_skill_dirs(agent_skill_dirs_from_env())
             .capability_policy(capability_policy.clone())
             .privacy_policy(privacy.clone())
-            .audit_sink(Arc::new(NoopMemoryAuditSink));
+            .audit_sink(Arc::new(NoopMemoryAuditSink))
+            .space_knowledge_write_allowed(space_knowledge_write_allowed);
         let builder = match user_local_time_provider {
             Some(provider) => builder.user_local_time_provider(provider),
             None => builder,
@@ -669,6 +690,61 @@ impl EntryRuntime {
 
     pub fn runtime(&self) -> &MemoryRuntime {
         &self.runtime
+    }
+
+    #[cfg(feature = "local-knowledge-sync")]
+    pub fn sync_local_knowledge_directory(
+        &self,
+        config: &bm_sdk::LocalKnowledgeSyncConfig,
+    ) -> Result<bm_sdk::LocalKnowledgeSyncReport> {
+        self.runtime.sync_local_knowledge_directory(config)
+    }
+
+    pub fn agent_tool_registries(&self) -> Vec<bm_sdk::AgentToolRegistrySnapshot> {
+        self.runtime.agent_tool_registries()
+    }
+
+    pub fn agent_tool_registry(
+        &self,
+        registry_id: &str,
+    ) -> Option<bm_sdk::AgentToolRegistrySnapshot> {
+        self.runtime
+            .agent_tool_registries()
+            .into_iter()
+            .find(|registry| registry.registry_id == registry_id)
+    }
+
+    pub fn agent_tool_registry_report(&self) -> Result<bm_sdk::AgentToolRegistryReport> {
+        self.runtime.agent_tool_registry_report()
+    }
+
+    pub fn upsert_agent_tool_registry(
+        &self,
+        registry: bm_sdk::AgentToolRegistrySnapshot,
+    ) -> Result<bm_sdk::AgentToolRegistryReport> {
+        let registry_id = registry.registry_id.clone();
+        let report = self.runtime.upsert_agent_tool_registry(registry)?;
+        self.console
+            .record_agent_tool_registry_mutation(&registry_id, "upserted");
+        Ok(report)
+    }
+
+    pub fn delete_agent_tool_registry(
+        &self,
+        registry_id: &str,
+    ) -> Result<Option<bm_sdk::AgentToolRegistryReport>> {
+        if !self
+            .runtime
+            .agent_tool_registries()
+            .iter()
+            .any(|registry| registry.registry_id == registry_id)
+        {
+            return Ok(None);
+        }
+        let report = self.runtime.delete_agent_tool_registry(registry_id)?;
+        self.console
+            .record_agent_tool_registry_mutation(registry_id, "deleted");
+        Ok(Some(report))
     }
 
     /// Trusted in-process management only. No transport command grants this
@@ -1342,7 +1418,7 @@ impl EntryRuntime {
     pub fn console_rotate_device_key(
         &self,
         device_id: &str,
-    ) -> Option<EntryConsoleDeviceKeyReport> {
+    ) -> std::result::Result<Option<EntryConsoleDeviceKeyReport>, &'static str> {
         self.console.rotate_device_key(device_id)
     }
 
