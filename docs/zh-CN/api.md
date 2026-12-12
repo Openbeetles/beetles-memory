@@ -4,7 +4,7 @@ SDK API 是主要入口。宿主项目应通过 `bm-sdk` 进入，或通过 `bm-
 
 ## 0.16.0 SDK 连续体、批量提交、协作让权与嵌入式存储合同
 
-`v0.16.0` 标签使用 Store v21。当前 `bm-sdk` 工作区使用 **Store v27**（`STORE_SCHEMA_VERSION = 27`，拒绝读取 Store v26 及更早旧代次数据，无自动迁移），提供 `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` 与 `MemoryProjectionOptions` 统一投影选项、`EntryRuntime::builder` 构造器、可注入 `EmbeddedStorageIo`（`StoreBackendConfig::with_embedded_storage_io`）与追加式 `wal.log`、跨会话受关系门禁约束的 `SubjectWorkingContinuityV1`、平级 `MemoryRuntime::finalize_turn_batch` 与 `MemoryRuntime::project_brief` 入口，以及后台治理协作让权（`GovernanceExecutionPortFailure::Yielded`、`MemoryLearningCycleOutcome::Yielded` 与 `MemoryLearningEngine::attach_subject_wide`）。同时完整保留 0.15.2 的有界重试 owner、`PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`。历史 tag 发布说明见[0.16.0 源码说明](release-notes-0.16.0.md)、[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
+`v0.16.0` 标签使用 Store v21。当前 `bm-sdk` 工作区使用 **Store v28**（`STORE_SCHEMA_VERSION = 28`，拒绝读取 Store v27 及更早旧代次数据，无自动迁移），提供 `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` 与 `MemoryProjectionOptions` 统一投影选项、`EntryRuntime::builder` 构造器、可注入 `EmbeddedStorageIo`（`StoreBackendConfig::with_embedded_storage_io`）与追加式 `wal.log`、跨会话受关系门禁约束的 `SubjectWorkingContinuityV1`、平级 `MemoryRuntime::finalize_turn_batch` 与 `MemoryRuntime::project_brief` 入口，以及后台治理协作让权（`GovernanceExecutionPortFailure::Yielded`、`MemoryLearningCycleOutcome::Yielded` 与 `MemoryLearningEngine::attach_subject_wide`）。同时完整保留 0.15.2 的有界重试 owner、`PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`。历史 tag 发布说明见[0.16.0 源码说明](release-notes-0.16.0.md)、[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
 
 ## 0.14.0 macOS SDK 视觉感知
 
@@ -76,6 +76,15 @@ Soul 的主体范围成长需要两个不同原始回合的无关系视觉来源
 | `bm-http`, `bm-wss`, `bm-mcp`, `bm-a2a` | 消费 `bm-entry` 或 `bm-adapter` 的轻量 transport shell，不拥有记忆语义。 |
 | `bm-ollama-transparent` | 已发布的 macOS 本地 Ollama App 透明模式 controller，负责跨进程 OS transition lease、精确 PID/start/executable receipt、经验证的 executable 启动与可恢复 `launchd` job authority，以及有界 process/probe report。调用方必须显式提供绝对 gateway path 与 typed memory authority；模型与记忆语义仍由 `bm-llm-gateway` 持有。 |
 
+## 本地共享事实
+
+可信宿主通过 `MemoryStoreHandle` 管理共享。同一 Store 中先调用 `initialize_subject_registry` 登记主体，再挂载各自的 Runtime。使用 `subject_authority_root` 获取当前根，修改注册表时用 `compare_exchange_subject_registry` 提交预期根。注册表实质变更后需重新挂载，旧发布需重新审批。
+
+1. 单条原文只供按 ID 查阅时用 `propose_share(来源运行时, ShareDraft)`。需要普通召回时用 `propose_shared_fact(ShareFactDraft)`，给出 1 至 8 个 `ShareSource`、精确正文（最多 2048 字节）、1 至 8 个接收挂载、理由、到期时间与操作键。来源限同一空间的单条人类文本回合。宿主须确认拟议正文与理由可供所有控制者审阅。
+2. 由可信宿主实现 `ShareController`，在展示正文前认证来源绑定的人类并检查禁止披露内容。各控制者分别调用 `decide_share`，每次使用最新回执。所有人 `Approve` 后才可 `Publish`。不要把 Store、审批端口或回执当作可转发的远程凭据。
+3. `read_shared_message` 按发布 ID 读取。接收者调用 `MemoryRuntime::recall` 时，从 `MemoryRecallReport.shared_facts` 取得当前本地事实，按文本匹配，每次至多 4 条，受请求 limit 约束。每个接收范围至多 32 个在用版本。该字段只供本地使用，禁止转发至模型或作为新的学习输入。
+4. 用 `Restrict` 缩小范围或用 `Revoke` 撤销。来源被遮蔽或删除后不可再读。受保护的审批日志保存拟议事实正文，撤权不保证物理擦除。宿主须提供可信时钟，并自行丢弃已交付的旧副本。
+
 ## Runtime 操作
 
 0.11.2 长期记忆控制合同使用 Store v16、long-term material v6 和 control revision v4；历史 v0.10.0 的 Store v15 合同不变。旧 Store 必须显式处置，本轮没有提供隐式迁移或缺字段宽松读取。
@@ -84,7 +93,7 @@ Soul 的主体范围成长需要两个不同原始回合的无关系视觉来源
 
 `mutate_memory_governance_policy(operation_id, request)` 必须提供稳定的 operation ID。selector 省略 space/subject 时绑定当前 Runtime 的空间和 mounted subject，不表示全体主体；显式越界在持久化前拒绝。恢复/解除使用查询所得 `MemoryGovernancePolicyRef { policy_id, policy_revision }` 精确定位；revision 过期时重新查询，禁止按 selector 批量解除。成功结果为 `Committed`，相同 operation/intent 重试为 `Replayed`，不同 intent 复用 operation 被拒绝；旧解除请求不能解除后来新建的同条件规则。列表/详情包含当前规则决策，期限到期后不再阻止匹配写入。
 
-Transcript Mask/DeleteRaw 会在同一事务撤回派生事实的来源证据与关联 facet/graph，current、as-of 和 projection 均遵守当前来源撤回状态；accepted fact 正文仍保留，要删除事实必须显式治理。人工 Correct/Supersede 建立因果屏障，旧 canonical turn 的延迟学习、重试和去重删除不能覆盖它；纠正后新入场来源仍可依法更新，重开不会改变来源入场顺序。
+Transcript Mask/DeleteRaw 会在同一事务撤回派生事实的来源证据与关联 facet/graph，current、as-of 和 projection 均遵守当前来源撤回状态；依赖已撤回私聊证据的事实停止展示，独立成立的事实需显式治理才能删除。人工 Correct/Supersede 建立因果屏障，旧 canonical turn 的延迟学习、重试和去重删除不能覆盖它；纠正后新入场来源仍可依法更新，重开不会改变来源入场顺序。
 
 | 操作 | SDK method | 用途 |
 | --- | --- | --- |

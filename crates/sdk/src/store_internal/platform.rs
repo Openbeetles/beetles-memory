@@ -619,6 +619,7 @@ impl StoreOpenPreflight {
 
 #[derive(Clone)]
 pub struct StorePlatform {
+    subject_authority: Option<Arc<bm_core::memory::authorization::SubjectAuthorityRoot>>,
     config: StoreBackendConfig,
     capacity: StoreCapacityBudget,
     engine: Arc<dyn StoreEngine>,
@@ -643,6 +644,7 @@ pub(crate) struct StoreMemorySpaceProjectionReport {
 #[cfg(feature = "sqlite-store")]
 mod archive_stream;
 mod atomic_write;
+pub(super) mod subject_authority;
 
 struct StoreBatchEventContext<'a> {
     batch: &'a StoreMutationBatch,

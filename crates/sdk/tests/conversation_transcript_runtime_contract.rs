@@ -163,11 +163,29 @@ fn commit_repeated_turn_with_readmission(
     }
 }
 
+fn register_chat_subjects(platform: &bm_sdk::MemoryStoreHandle) {
+    let mut registry = bm_sdk::SubjectRegistry::single_agent_default_with_subject(
+        "owner-default",
+        "agent-main",
+        None,
+        "subject-default",
+    )
+    .unwrap();
+    registry
+        .upsert_subject(bm_sdk::SubjectDescriptor::agent_persona(
+            "subject-other",
+            "Other Agent",
+        ))
+        .unwrap();
+    platform.initialize_subject_registry(registry).unwrap();
+}
+
 fn repeated_turns_reopen_contract(mut open: impl FnMut() -> bm_sdk::MemoryStoreHandle) {
     let profile = support::host_test_profile();
     let mut identities = std::collections::BTreeSet::new();
     {
         let platform = open();
+        register_chat_subjects(&platform);
         let runtime = test_runtime_with_scope_and_subject(
             platform.clone(),
             profile,
@@ -1328,6 +1346,7 @@ fn candidate_write_records_transcript_derived_ref_for_lifecycle_impact() {
     let turn = &replay.slice.turns[0];
     let message = &turn.input_messages[0];
     let evidence_ref = TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: runtime.memory_space_id().to_string(),
         channel_id: "llm.gateway".to_string(),
         conversation_id: "conversation-a".to_string(),
@@ -1346,7 +1365,9 @@ fn candidate_write_records_transcript_derived_ref_for_lifecycle_impact() {
                     kind: LongTermMemoryKind::Preference,
                     topic: "response_style".to_string(),
                 },
-                long_term_subject_visibility: Some(MemorySubjectVisibilityPolicy::AllSubjects),
+                long_term_subject_visibility: Some(MemorySubjectVisibilityPolicy::OnlySubjects(
+                    vec![runtime.subject_id().to_owned()],
+                )),
                 privacy: MemoryPrivacyClass::SharedWithSubject,
                 content: MemoryCandidateContent::Text {
                     topic: "response_style".to_string(),
@@ -1416,6 +1437,7 @@ fn candidate_write_records_only_second_stage_accepted_derived_refs() {
     let turn = &replay.slice.turns[0];
     let message = &turn.input_messages[0];
     let evidence_ref = TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: runtime.memory_space_id().to_string(),
         channel_id: "llm.gateway".to_string(),
         conversation_id: "conversation-a".to_string(),
@@ -1447,7 +1469,11 @@ fn candidate_write_records_only_second_stage_accepted_derived_refs() {
                         kind: LongTermMemoryKind::Fact,
                         topic: "release_notes_blob".to_string(),
                     },
-                    long_term_subject_visibility: Some(MemorySubjectVisibilityPolicy::AllSubjects),
+                    long_term_subject_visibility: Some(
+                        MemorySubjectVisibilityPolicy::OnlySubjects(vec![runtime
+                            .subject_id()
+                            .to_owned()]),
+                    ),
                     privacy: MemoryPrivacyClass::SharedWithSubject,
                     content: MemoryCandidateContent::Text {
                         topic: "release_notes_blob".to_string(),
@@ -1475,7 +1501,11 @@ fn candidate_write_records_only_second_stage_accepted_derived_refs() {
                         kind: LongTermMemoryKind::Preference,
                         topic: "response_style".to_string(),
                     },
-                    long_term_subject_visibility: Some(MemorySubjectVisibilityPolicy::AllSubjects),
+                    long_term_subject_visibility: Some(
+                        MemorySubjectVisibilityPolicy::OnlySubjects(vec![runtime
+                            .subject_id()
+                            .to_owned()]),
+                    ),
                     privacy: MemoryPrivacyClass::SharedWithSubject,
                     content: MemoryCandidateContent::Text {
                         topic: "response_style".to_string(),
@@ -1583,6 +1613,7 @@ fn long_term_extraction_records_transcript_derived_ref_for_lifecycle_impact() {
     let turn = &replay.slice.turns[0];
     let message = &turn.input_messages[0];
     let evidence_ref = TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: runtime.memory_space_id().to_string(),
         channel_id: "llm.gateway".to_string(),
         conversation_id: "conversation-a".to_string(),
@@ -1604,7 +1635,9 @@ fn long_term_extraction_records_transcript_derived_ref_for_lifecycle_impact() {
                     source_chat_id: Some("chat-a".to_string()),
                     source_type: None,
                     source_scope: None,
-                    subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+                    subject_visibility: MemorySubjectVisibilityPolicy::OnlySubjects(vec![runtime
+                        .subject_id()
+                        .to_owned()]),
                     provenance: LongTermMemoryProvenance::new(
                         MemoryEvidenceAuthority::UserAsserted,
                     ),
@@ -1752,6 +1785,7 @@ fn soul_candidate_handoff_records_transcript_derived_ref_for_lifecycle_impact() 
     let turn = &replay.slice.turns[0];
     let message = &turn.input_messages[0];
     let evidence_ref = TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: runtime.memory_space_id().to_string(),
         channel_id: "llm.gateway".to_string(),
         conversation_id: "conversation-a".to_string(),
@@ -1852,6 +1886,7 @@ fn memory_space_export_redacts_raw_conversation_transcript_by_default() {
                 ),
                 subject_id: Some(runtime.subject_id().to_string()),
                 source: TranscriptEvidenceRef {
+                    canonical_turn_digest: None,
                     memory_space_id: runtime.memory_space_id().to_string(),
                     channel_id: "llm.gateway".to_string(),
                     conversation_id: "conversation-a".to_string(),
@@ -2114,7 +2149,7 @@ fn private_garden_self_work_records_private_garden_derived_refs_without_raw_cont
     let profile = support::host_test_profile();
     let platform = empty_store_platform(profile);
     let runtime = test_runtime_with_scope_and_subject(
-        platform,
+        platform.clone(),
         profile,
         "llm.gateway",
         "chat-a",
@@ -2137,6 +2172,18 @@ fn private_garden_self_work_records_private_garden_derived_refs_without_raw_cont
     assert!(report.private_garden_self_work.executed);
     assert_eq!(report.private_garden_self_work.writes, 1);
 
+    let garden_documents = || {
+        platform
+            .export_replay_snapshot()
+            .unwrap()
+            .json_docs
+            .into_iter()
+            .filter(|doc| doc.namespace == "private_garden")
+            .collect::<Vec<_>>()
+    };
+    let before = garden_documents();
+    assert_eq!(before.len(), 1);
+    assert!(before[0].value.to_string().contains("Keep a private note"));
     let lifecycle = runtime
         .request_transcript_lifecycle(MemoryTranscriptLifecycleRequest {
             memory_space_id: runtime.memory_space_id().to_string(),
@@ -2148,6 +2195,10 @@ fn private_garden_self_work_records_private_garden_derived_refs_without_raw_cont
         })
         .unwrap();
 
+    assert!(
+        garden_documents().is_empty(),
+        "a mask must also remove the private document from the store"
+    );
     let private_ref = lifecycle
         .transcript
         .derived_memory_refs
@@ -2795,6 +2846,7 @@ fn finalize_turn_preserves_new_evidence_despite_same_text_in_session_shadow() {
 fn shared_chat_keeps_subject_transcripts_separate_from_another_subjects_session_fixture() {
     let profile = support::host_test_profile();
     let platform = empty_store_platform(profile);
+    register_chat_subjects(&platform);
     let owner_runtime = test_runtime_with_scope_and_subject(
         platform.clone(),
         profile,
@@ -2937,6 +2989,7 @@ fn runtime_transcript_requests_reject_other_memory_space() {
 fn transcript_query_surfaces_fail_closed_cross_subject_and_runtime_owns_memory_space() {
     let profile = support::host_test_profile();
     let platform = empty_store_platform(profile);
+    register_chat_subjects(&platform);
     let owner_runtime = test_runtime_with_scope_and_subject(
         platform.clone(),
         profile,

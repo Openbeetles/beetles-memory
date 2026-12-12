@@ -25,15 +25,15 @@ use super::{
     MemorySubjectVisibilityPolicy, MemoryUpdateLineageReport, LONG_TERM_CONTROL_REVISION_NAMESPACE,
 };
 
-pub const LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION: u32 = 7;
-const LONG_TERM_VERSION_MATERIAL_KEY_DOMAIN: &str = "long_term_version_material_key_v7";
-const LONG_TERM_VERSION_HEAD_KEY_DOMAIN: &str = "long_term_version_head_key_v7";
-const LONG_TERM_VERSION_SCOPE_MANIFEST_KEY_DOMAIN: &str = "long_term_version_scope_manifest_key_v7";
-const LONG_TERM_VERSION_CONTENT_DIGEST_DOMAIN: &str = "long_term_version_content_digest_v7";
+pub const LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION: u32 = 8;
+const LONG_TERM_VERSION_MATERIAL_KEY_DOMAIN: &str = "long_term_version_material_key_v8";
+const LONG_TERM_VERSION_HEAD_KEY_DOMAIN: &str = "long_term_version_head_key_v8";
+const LONG_TERM_VERSION_SCOPE_MANIFEST_KEY_DOMAIN: &str = "long_term_version_scope_manifest_key_v8";
+const LONG_TERM_VERSION_CONTENT_DIGEST_DOMAIN: &str = "long_term_version_content_digest_v8";
 const LONG_TERM_VERSION_HEAD_CONTENT_DIGEST_DOMAIN: &str =
-    "long_term_version_head_content_digest_v7";
+    "long_term_version_head_content_digest_v8";
 const LONG_TERM_VERSION_SCOPE_CLOSURE_DIGEST_DOMAIN: &str =
-    "long_term_version_scope_closure_digest_v7";
+    "long_term_version_scope_closure_digest_v8";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -416,7 +416,29 @@ impl LongTermMemoryVersionMaterial {
             failures.push(GovernedContractFailure::OwnerRevisionRefInvalid);
         }
         failures.extend(self.origin.validate_for(&revision_ref).failures);
-        if self.subject_visibility.validate_canonical().is_err() {
+        if self.subject_visibility.validate_canonical().is_err()
+            || self
+                .subject_visibility
+                .private_scope()
+                .is_some_and(|scope| {
+                    scope.mounted().space_id != self.memory_space_id
+                        || scope
+                            .fact_id(
+                                self.governed_content.kind.clone(),
+                                &self.governed_content.topic,
+                            )
+                            .as_ref()
+                            != Some(&self.owner_ref.owner_id)
+                        || self
+                            .governed_content
+                            .transcript_sources
+                            .iter()
+                            .any(|source| {
+                                source.subject_id.as_deref()
+                                    != Some(scope.mounted().subject_id.as_str())
+                            })
+                })
+        {
             failures.push(GovernedContractFailure::ContentDigestMismatch);
         }
         let sources = &self.governed_content.transcript_sources;
@@ -1061,6 +1083,12 @@ pub struct LongTermHistoricalRecallAuthority {
 }
 
 impl LongTermHistoricalRecallAuthority {
+    /// Historical selection must also respect subsequent restrictions, even
+    /// when a supersede transition changed the owner id.
+    pub fn lineage_materials(&self) -> impl Iterator<Item = &LongTermMemoryVersionMaterial> {
+        self.connected_materials.iter()
+    }
+
     pub fn projection(&self) -> &LongTermMemoryVersionReadProjection {
         &self.projection
     }

@@ -1,6 +1,6 @@
 # Integration Guide
 
-This guide describes the current `bm-sdk` source contract (workspace version `0.16.0`): first-person subject projection, cross-session working continuity, batch turn finalization, brief projection, visual perception, governed visual memory, governed learning recovery / cooperative yield, and embedded hardware SDK integration. Historical `v0.16.0` notes live in the [0.16.0 source release notes](release-notes-0.16.0.md); the current working-tree source upgrades persistence to **Store v27** (`STORE_SCHEMA_VERSION = 27`), rejecting Store v26 and earlier, including Store v21 from the tag, without automatic migration.
+This guide describes the current `bm-sdk` source contract (workspace version `0.16.0`): first-person subject projection, cross-session working continuity, batch turn finalization, brief projection, visual perception, governed visual memory, governed learning recovery / cooperative yield, and embedded hardware SDK integration. Historical `v0.16.0` notes live in the [0.16.0 source release notes](release-notes-0.16.0.md); the current working-tree source upgrades persistence to **Store v28** (`STORE_SCHEMA_VERSION = 28`), rejecting Store v27 and earlier, including Store v21 from the tag, without automatic migration.
 
 The historical 0.11.2 long-term control contract described in [API changes](api.md#runtime-operations) uses material v6 and control revision v4. The 0.12.0 source retains those contracts while changing transcript turn input and Store schema. The historical v0.10.0 tag remains unchanged.
 

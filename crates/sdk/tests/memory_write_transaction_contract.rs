@@ -1186,20 +1186,27 @@ fn procedural_write_success_reports_transaction_lineage() {
 #[test]
 fn durable_write_identity_binds_the_exact_scoped_actor_on_one_shared_store() {
     let platform = empty_store_platform(support::host_test_profile());
-    let runtime_a = support::test_runtime_with_delegated_actor(
-        platform.clone(),
-        support::host_test_profile(),
-        "agent-main",
-        "agent:delegated-a",
-        "chat-a",
-    );
-    let runtime_b = support::test_runtime_with_delegated_actor(
-        platform,
-        support::host_test_profile(),
-        "agent-main",
-        "agent:delegated-b",
-        "chat-a",
-    );
+    let mut registry =
+        SubjectRegistry::single_agent_default("owner-default", "agent-main").expect("registry");
+    for actor in ["agent:delegated-a", "agent:delegated-b"] {
+        registry
+            .upsert_subject(SubjectDescriptor::agent_persona(actor, "Delegated Actor"))
+            .expect("delegated actor subject");
+    }
+    platform
+        .initialize_subject_registry(registry.clone())
+        .expect("register both actors before either mount");
+    let mount = |actor| {
+        support::test_runtime_with_subject_registry(
+            platform.clone(),
+            "agent-main",
+            actor,
+            "chat-a",
+            registry.clone(),
+        )
+    };
+    let runtime_a = mount("agent:delegated-a");
+    let runtime_b = mount("agent:delegated-b");
     let request = long_term_write_request;
 
     let first = runtime_a
@@ -1641,6 +1648,7 @@ fn long_term_extraction_delete_removes_facet_index_in_same_transaction() {
             extraction: ParsedLongTermMemoryExtraction {
                 upserts: Vec::new(),
                 deletes: vec![LongTermMemorySlot {
+                    scope: None,
                     kind: LongTermMemoryKind::Profile,
                     topic: "transaction_extraction".to_string(),
                 }],
@@ -1729,6 +1737,7 @@ fn long_term_extraction_delete_binds_the_scoped_human_actor_to_the_tombstone() {
             extraction: ParsedLongTermMemoryExtraction {
                 upserts: Vec::new(),
                 deletes: vec![LongTermMemorySlot {
+                    scope: None,
                     kind: LongTermMemoryKind::Profile,
                     topic: "transaction_extraction".to_string(),
                 }],
@@ -1796,6 +1805,7 @@ fn long_term_extraction_plans_delete_and_upsert_against_one_facet_manifest_state
             extraction: ParsedLongTermMemoryExtraction {
                 upserts: vec![replacement],
                 deletes: vec![LongTermMemorySlot {
+                    scope: None,
                     kind: LongTermMemoryKind::Profile,
                     topic: "transaction_extraction".to_string(),
                 }],
@@ -1860,6 +1870,8 @@ fn transcript_mask_atomically_withdraws_facet_source_ref() {
         })
         .unwrap();
     let mut draft = extraction_draft();
+    draft.subject_visibility =
+        bm_sdk::MemorySubjectVisibilityPolicy::OnlySubjects(vec![runtime.subject_id().to_owned()]);
     draft.supporting_citations = vec![format!(
         "transcript:{}/{}/{}#turn={}",
         runtime.memory_space_id(),
@@ -2191,6 +2203,9 @@ fn long_term_control_event_budget_rejects_without_partial_tombstone() {
     seed_snapshot.events.clear();
     let platform = store_with_event_budget(3);
     platform
+        .initialize_subject_registry(seed_runtime.subject_registry().clone())
+        .expect("register destination subjects before importing content");
+    platform
         .replay_harness()
         .import_store_snapshot(&seed_snapshot)
         .expect("import governed seed");
@@ -2313,6 +2328,9 @@ fn subject_visibility_event_budget_rejects_without_partial_owner_or_indexes() {
         .expect("seed snapshot");
     seed_snapshot.events.clear();
     let platform = store_with_event_budget(3);
+    platform
+        .initialize_subject_registry(registry.clone())
+        .expect("register destination subjects before importing content");
     platform
         .replay_harness()
         .import_store_snapshot(&seed_snapshot)
@@ -2676,7 +2694,10 @@ fn restricted_supersede_persists_successor_policy_material_and_facet_exactly() {
         })
         .expect("supersede restricted predecessor");
     assert!(report.accepted, "{report:#?}");
-    assert_eq!(report.projection_impact.subject_visibility, restricted);
+    assert_eq!(
+        report.projection_impact.subject_visibility,
+        Some(restricted.clone())
+    );
     let successor = runtime
         .replay_harness()
         .memory_space_long_term_memory_read_store("space:owner-default")

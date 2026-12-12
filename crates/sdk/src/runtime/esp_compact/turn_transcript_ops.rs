@@ -254,7 +254,7 @@ impl MemoryRuntime {
         let before_turns = usize::try_from(old.last)
             .map_err(|_| Error::config_code("conversation_transcript", "turn_count_overflow"))?;
         let before_msgs = old.messages.min(MAX_SESSION_ENTRIES as u64) as usize;
-        let input = Self::input_digest(delta, &host_refs, learning_evidence.as_deref())?;
+        let input = self.input_digest(delta, &host_refs, learning_evidence.as_deref())?;
         if let Some(receipt) = self.check_receipt(&old, &delta.turn_id, &input)? {
             let sess = SessionTurnCommitReport {
                 attempted: true,
@@ -356,8 +356,12 @@ impl MemoryRuntime {
             learning_evidence,
             now,
         )?;
-        record.mounted_relationship_id =
-            self.active_continuity_relationship_id().map(str::to_owned);
+        record.source_scope = Some(Box::new(self.config.fact_partition.scope().clone()));
+        record.learning_ceiling = self.subject_registry().learning_controls(self.subject_id());
+        record.mounted_relationship_id = record
+            .require_source_scope()?
+            .relationship()
+            .map(|scope| scope.relationship_id.clone());
         Ok(record)
     }
 
@@ -560,7 +564,9 @@ impl MemoryRuntime {
             now_secs: now,
             user_local_time: None,
         };
-        let mut inward = self.load_soul_inward()?;
+        let partition = &self.config.fact_partition;
+        let mut row = self.load_inward_for(partition)?;
+        let inward = &mut row.state;
         let signal = assess_soul_pulse_signals(&payload, false, None, None, None);
         inward.pulse_state.last_l0_pulse_at = now;
         if signal.is_substantive_turn {
@@ -575,8 +581,12 @@ impl MemoryRuntime {
             sc.updated_at = now;
             inward.self_continuity = Some(sc);
         }
-        CompactEspStore::put_json_serialized(NS_SOUL_INWARD, &self.soul_inward_key(), &*inward)
-            .map(Some)
+        CompactEspStore::put_json_serialized(
+            NS_SOUL_INWARD,
+            &super::soul_lineage::inward_key(partition),
+            &*row,
+        )
+        .map(Some)
     }
 
     pub(super) fn esp_privacy_policy_digest(&self) -> String {

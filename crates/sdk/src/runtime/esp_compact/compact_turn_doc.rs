@@ -31,6 +31,8 @@ struct CompactTurnHeadV1 {
     delivery_status: MemoryTurnDeliveryStatus,
     source: MemoryTurnSource,
     subject: String,
+    source_scope: Option<Box<bm_core::memory::PrivateFactScope>>,
+    learning_ceiling: bm_core::memory::authorization::LearningControls,
     mounted_relationship_id: Option<String>,
     actor: ActorAttribution,
     external_content_used: bool,
@@ -54,7 +56,7 @@ struct CompactTurnBodyV1 {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CompactStoredTurnV1 {
+pub(super) struct CompactStoredTurnV1 {
     head: Box<CompactTurnHeadV1>,
     body: Box<CompactTurnBodyV1>,
     learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
@@ -71,6 +73,8 @@ struct CompactTurnHeadRefV1<'a> {
     delivery_status: MemoryTurnDeliveryStatus,
     source: &'a MemoryTurnSource,
     subject: &'a str,
+    source_scope: &'a Option<Box<bm_core::memory::PrivateFactScope>>,
+    learning_ceiling: bm_core::memory::authorization::LearningControls,
     mounted_relationship_id: &'a Option<String>,
     actor: &'a ActorAttribution,
     external_content_used: bool,
@@ -99,7 +103,7 @@ struct CompactStoredTurnRefV1<'a> {
 }
 
 #[inline(never)]
-fn into_turn_record_boxed(stored: CompactStoredTurnV1) -> Box<TranscriptTurnRecord> {
+pub(super) fn into_turn_record_boxed(stored: CompactStoredTurnV1) -> Box<TranscriptTurnRecord> {
     let h = stored.head;
     let b = stored.body;
     Box::new(TranscriptTurnRecord {
@@ -112,6 +116,8 @@ fn into_turn_record_boxed(stored: CompactStoredTurnV1) -> Box<TranscriptTurnReco
         delivery_status: h.delivery_status,
         source: h.source,
         subject: h.subject,
+        source_scope: h.source_scope,
+        learning_ceiling: h.learning_ceiling,
         mounted_relationship_id: h.mounted_relationship_id,
         actor: h.actor,
         input_messages: b.input_messages,
@@ -151,6 +157,8 @@ pub(super) fn build_turn_record_from_delta_boxed(
         delivery_status: delta.delivery_status,
         source: delta.source.clone(),
         subject: delta.subject.clone(),
+        source_scope: None,
+        learning_ceiling: bm_core::memory::authorization::LearningControls::DISABLED,
         mounted_relationship_id: None,
         actor,
         external_content_used: delta.external_content_used,
@@ -193,6 +201,8 @@ pub(super) fn put_turn_record_serialized(
             delivery_status: r.delivery_status,
             source: &r.source,
             subject: &r.subject,
+            source_scope: &r.source_scope,
+            learning_ceiling: r.learning_ceiling,
             mounted_relationship_id: &r.mounted_relationship_id,
             actor: &r.actor,
             external_content_used: r.external_content_used,

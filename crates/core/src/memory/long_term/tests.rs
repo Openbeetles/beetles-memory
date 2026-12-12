@@ -164,6 +164,7 @@ fn slot_stable_id_matches_draft_slot() {
         None,
     );
     let slot = LongTermMemorySlot {
+        scope: None,
         kind: LongTermMemoryKind::Profile,
         topic: "user_name".to_string(),
     };
@@ -613,6 +614,7 @@ fn render_long_term_memory_block_keeps_provenance_off_subject_surface() {
 #[test]
 fn exact_slot_block_preserves_content_without_source_codes() {
     let slot = LongTermMemorySlot {
+        scope: None,
         kind: LongTermMemoryKind::Fact,
         topic: "primary_llm".to_string(),
     };
@@ -672,6 +674,7 @@ fn slot_lookup_returns_nearby_candidates_when_exact_slot_missing() {
     let lookup = lookup_long_term_memory_slot(
         &store,
         &LongTermMemorySlot {
+            scope: None,
             kind: LongTermMemoryKind::Project,
             topic: "current_project".to_string(),
         },
@@ -787,6 +790,7 @@ fn withdrawing_any_transcript_from_visual_owner_redacts_whole_fact() {
         10,
     );
     entry.transcript_sources = vec![crate::memory::TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: "space-1".into(),
         channel_id: "local".into(),
         conversation_id: "chat-1".into(),
@@ -1401,5 +1405,96 @@ fn filter_and_rank_long_term_entries_handles_edge_cases_and_staleness() {
             .map(|e| e.id.as_str())
             .collect::<Vec<_>>(),
         vec!["a", "b"]
+    );
+}
+
+#[test]
+fn subject_intersection_and_narrowing_include_unregistered_future_members() {
+    use MemorySubjectVisibilityPolicy::*;
+    let mut policies = vec![AllSubjects];
+    for mask in 1..8 {
+        let ids: Vec<_> = ["a", "b", "c"]
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .map(|(_, id)| id.to_owned())
+            .collect();
+        policies.push(OnlySubjects(ids.clone()));
+        policies.push(HiddenFromSubjects(ids));
+    }
+    let allows = |policy: &MemorySubjectVisibilityPolicy, id: &str| {
+        policy.decision_for_subject(id).unwrap()
+            == crate::memory::MemorySubjectVisibilityDecision::Allowed
+    };
+    let domain = ["a", "b", "c", "future"];
+    for prior in &policies {
+        for new in &policies {
+            let expected = domain
+                .iter()
+                .all(|id| !allows(new, id) || allows(prior, id));
+            assert_eq!(new.is_narrowing_of(prior), expected, "{prior:?} -> {new:?}");
+            let intersection = prior.intersection(new);
+            assert_eq!(intersection, new.intersection(prior));
+            for id in domain {
+                assert_eq!(
+                    intersection.as_ref().is_some_and(|p| allows(p, id)),
+                    allows(prior, id) && allows(new, id)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn chat_restrictions_survive_reinforcement_correction_and_scope_changes() {
+    let mut draft = test_draft(
+        LongTermMemoryKind::Task,
+        "chat",
+        "Only this chat",
+        vec![],
+        Some("origin"),
+    );
+    draft.source_scope = Some(LongTermMemorySourceScope::Chat);
+    let LongTermMemoryEntryPlan::Created(entry) =
+        plan_long_term_memory_upsert(None, &draft, 1, None)
+    else {
+        panic!("missing owner")
+    };
+    let denied = LongTermMemoryEntryPlan::Rejected(
+        LongTermMemoryEntryRejection::SubjectVisibilityTransitionRequiresControl,
+    );
+    for scope in [
+        LongTermMemorySourceScope::User,
+        LongTermMemorySourceScope::World,
+    ] {
+        assert_eq!(
+            plan_long_term_memory_owner_mutation(
+                &entry,
+                &LongTermMemoryOwnerMutation::ChangeScope {
+                    source_scope: scope,
+                    subject_visibility: entry.subject_visibility.clone()
+                },
+                2
+            ),
+            denied
+        );
+    }
+    draft.source_chat_id = Some("other".into());
+    assert_eq!(
+        plan_long_term_memory_upsert(Some(&entry), &draft, 2, None),
+        denied
+    );
+    assert_eq!(
+        plan_long_term_memory_owner_mutation(
+            &entry,
+            &LongTermMemoryOwnerMutation::Correct(Box::new(draft.clone())),
+            2
+        ),
+        denied
+    );
+    draft.source_chat_id = None;
+    assert_eq!(
+        plan_long_term_memory_upsert(None, &draft, 2, None),
+        LongTermMemoryEntryPlan::Rejected(LongTermMemoryEntryRejection::InvalidDraft)
     );
 }

@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) fn validate_recall_index_mutation_closure(
     batch: &StoreMutationBatch,
+    bound_aux: &BTreeSet<String>,
     read_before_json: impl Fn(&str, &str) -> Result<Option<serde_json::Value>>,
     read_before_blob: impl Fn(&str, &str) -> Result<Option<Vec<u8>>>,
 ) -> Result<()> {
@@ -109,7 +110,8 @@ pub(super) fn validate_recall_index_mutation_closure(
                         )?;
                         if index.memory_space_id != batch.scope.memory_space_id
                             || index.mounted_subject_id != batch.scope.subject_id
-                            || !conversation_is_covered(&index.channel_id, &index.conversation_id)
+                            || (!conversation_is_covered(&index.channel_id, &index.conversation_id)
+                                && !bound_aux.contains(key))
                         {
                             return Err(Error::config(
                                 "recall_index_mutation_closure",
@@ -1352,7 +1354,18 @@ pub(in super::super) fn project_long_term_evidence_from_image(
     }
     let mut available = BTreeSet::new();
     for source in &entry.transcript_sources {
-        if source.is_available_in(&factual_source_from_image(image, source)?) {
+        let turn = factual_source_from_image(image, source)?;
+        if !turn
+            .source_scope
+            .as_deref()
+            .is_some_and(|scope| scope.permits_fact_audience(&entry.subject_visibility))
+        {
+            return Err(Error::config_code(
+                "long_term_source_closure",
+                "transcript_audience_expansion",
+            ));
+        }
+        if source.is_available_for_fact(&turn, entry.subject_visibility.private_scope()) {
             available.insert(source.display_citation());
         }
     }

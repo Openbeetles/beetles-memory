@@ -1328,7 +1328,7 @@ impl MemoryRuntime {
 
     pub(super) fn ensure_visual_sdk_profile(&self) -> Result<()> {
         if self.visual_sdk_profile_supported() {
-            Ok(())
+            self.ensure_subject_authority()
         } else {
             Err(invalid(
                 "visual perception is unavailable for this SDK profile",

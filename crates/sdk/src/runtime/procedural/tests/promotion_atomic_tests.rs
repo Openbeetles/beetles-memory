@@ -488,13 +488,29 @@ fn fill_with_durable_observation_jobs(
         // This long-running synthetic host owns resource refresh, just as
         // Entry does in production. Request paths must not probe live state.
         memory.refresh_runtime_resource_snapshot().unwrap();
-        let snapshot = platform.export_store_snapshot().unwrap();
-        let ledgers = snapshot.json_docs.iter().filter(|doc| doc.namespace == crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE).count();
-        if ledgers >= minimum_ledgers
-            && snapshot.json_docs.len() + snapshot.blobs.len() >= minimum_entries
-        {
-            break;
+        // Ledger tests need only this namespace. Exporting and validating the whole
+        // growing Store on every turn makes the fixture dominate the budget check.
+        let enough_ledgers = minimum_ledgers == 0
+            || platform
+                .read_json_namespace(
+                    crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
+                )
+                .unwrap()
+                .len()
+                >= minimum_ledgers;
+        if enough_ledgers {
+            if minimum_entries == 0 {
+                break;
+            }
+            let snapshot = platform.export_store_snapshot().unwrap();
+            if snapshot.json_docs.len() + snapshot.blobs.len() >= minimum_entries {
+                break;
+            }
         }
+        assert!(
+            index < minimum_ledgers.max(minimum_entries),
+            "each durable observation must add a ledger and a store entry"
+        );
         let mut input = request(memory, &format!("capacity-evidence-{index}"));
         input.learning.agent_tool_feedback[0]
             .execution_facts
@@ -1090,6 +1106,7 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
             .unwrap();
         let snapshot = platform.export_store_snapshot().unwrap();
         let mut capacity = memory.runtime_budget().store_budget;
+        let subjects = memory.subject_registry().clone();
         drop(memory);
         drop(platform);
         if backend == "sqlite" {
@@ -1145,12 +1162,17 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
             );
             continue;
         }
-        capacity.kv_max_entries = snapshot.json_docs.len() + snapshot.blobs.len();
+        // The replay snapshot excludes the local root and directory. Count the full
+        // physical image so the first additional KV entry still exceeds capacity.
+        capacity.kv_max_entries = snapshot.json_docs.len() + snapshot.blobs.len() + 2;
         let limited_config = config
             .clone()
             .try_with_nonproduction_store_budget_limit(capacity)
             .unwrap();
         let limited = StorePlatform::open(limited_config.clone()).unwrap();
+        limited
+            .initialize_subject_registry(subjects.clone())
+            .unwrap();
         limited.import_store_snapshot(&snapshot).unwrap();
         let runtime = Arc::new(build(&limited, false));
         let engine = crate::MemoryLearningEngine::attach(runtime.clone()).unwrap();
@@ -1205,6 +1227,9 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
         drop(runtime);
         drop(limited);
         let reopened = StorePlatform::open(limited_config).unwrap();
+        reopened
+            .initialize_subject_registry(subjects.clone())
+            .unwrap();
         reopened.import_store_snapshot(&after).unwrap();
         let blocked_runtime = build(&reopened, false);
         drop(report);
@@ -1231,6 +1256,7 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
         drop(blocked_runtime);
         drop(reopened);
         let restored = StorePlatform::open(config).unwrap();
+        restored.initialize_subject_registry(subjects).unwrap();
         restored.import_store_snapshot(&retained).unwrap();
         let governor = build(&restored, true);
         governor

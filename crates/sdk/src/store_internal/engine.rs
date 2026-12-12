@@ -308,7 +308,9 @@ fn operation_kind_is_protected_owner(operation_kind: MemoryMutationOperationKind
 pub(crate) fn json_document_is_protected_owner(namespace: &str, value: &Value) -> Result<bool> {
     if matches!(
         namespace,
-        super::compaction::CHECKPOINT | super::compaction::GOVERNANCE
+        super::compaction::CHECKPOINT
+            | super::compaction::GOVERNANCE
+            | super::platform::subject_authority::NAMESPACE
     ) || namespace == super::procedural_selection::NAMESPACE
         || crate::store_internal::schema::is_runtime_skill_protected_json_namespace(namespace)
         || crate::store_internal::schema::is_subject_soul_protected_json_namespace(namespace)
@@ -458,6 +460,8 @@ pub trait StoreEngine: StoreEventLog {
         );
         self.commit_transaction_admitted(request, &admission)
     }
+    /// Validate the authority bound to admission inside the same write fence
+    /// as the mutations, before staging the transaction's content read set.
     fn commit_transaction_admitted(
         &self,
         request: &StoreTransactionRequest,

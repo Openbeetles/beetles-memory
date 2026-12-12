@@ -1135,6 +1135,7 @@ pub fn parse_explicit_long_term_slot_query(query: &str) -> Option<LongTermMemory
             _ => continue,
         };
         let slot = LongTermMemorySlot {
+            scope: None,
             kind,
             topic: topic.to_string(),
         };

@@ -87,6 +87,29 @@ impl Transaction<'_> {
 }
 
 impl Pages {
+    pub(in super::super) fn store_incarnation(&self) -> Result<u64> {
+        self.with_root(|root| {
+            let bytes = Sha256::digest(root.incarnation);
+            Ok(u64::from_be_bytes(bytes[..8].try_into().expect("digest prefix")).max(1))
+        })
+    }
+
+    pub(in super::super) fn registry_presence(&self, ns: &str) -> Result<(bool, bool)> {
+        self.with_root(|root| {
+            let mut any = false;
+            self.scan(root, b"k", None, |_, _| {
+                any = true;
+                Ok(false)
+            })?;
+            let mut has_registry = false;
+            self.scan(root, &address(ns, "")?, None, |_, _| {
+                has_registry = true;
+                Ok(false)
+            })?;
+            Ok((any, has_registry))
+        })
+    }
+
     pub(in super::super) fn raw(
         &self,
         ns: &str,

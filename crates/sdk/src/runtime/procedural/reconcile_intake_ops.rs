@@ -409,7 +409,14 @@ impl MemoryRuntime {
         chat_id: &str,
         now_secs: u64,
     ) -> Result<Option<ProceduralFeedbackJobV2>> {
-        if !record.permits_post_turn_learning() || !self.procedural_subject_active() {
+        if !self
+            .subject_registry()
+            .learning_controls(self.subject_id())
+            .learn_procedures
+            || !record.learning_ceiling.learn_procedures
+            || !record.permits_post_turn_learning()
+            || !self.procedural_subject_active()
+        {
             return Ok(None);
         }
         let Some(evidence) = record.learning_evidence.as_ref() else {
@@ -552,7 +559,12 @@ impl MemoryRuntime {
         lease_owner: &str,
         lease_until: u64,
     ) -> Result<ProceduralFeedbackJobV2> {
-        if !self.capabilities.procedural_learning.worker.visible {
+        if !self
+            .subject_registry()
+            .learning_controls(self.subject_id())
+            .learn_procedures
+            || !self.capabilities.procedural_learning.worker.visible
+        {
             return Err(Error::Other {
                 stage: "procedural_feedback_claim",
                 source: Box::new(crate::ProceduralLearningSdkError {

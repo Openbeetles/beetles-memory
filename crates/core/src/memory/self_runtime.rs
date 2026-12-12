@@ -213,6 +213,7 @@ pub struct SelfRuntimeDecision {
 }
 
 pub struct SelfRuntimeContext<'a> {
+    pub learning: crate::memory::authorization::SubjectLearningScope,
     pub mounted_subject_id: &'a str,
     /// Exact active relationship owner. `None` keeps deterministic single-agent derivation.
     pub active_relationship_id: Option<&'a str>,
@@ -706,7 +707,7 @@ fn run_self_runtime_method_distillation(
     skill_storage: &dyn SkillStorage,
     memory_store: &dyn MemoryStore,
     authority_plan: SelfRuntimeAuthorityPlan,
-    mounted_subject_id: &str,
+    learning: &crate::memory::authorization::SubjectLearningScope,
     channel: &str,
     chat_id: &str,
     now_secs: u64,
@@ -726,10 +727,10 @@ fn run_self_runtime_method_distillation(
         crate::task_execution::TaskLearningMaintenanceInput {
             channel,
             chat_id,
-            long_term_subject_visibility:
-                crate::memory::MemorySubjectVisibilityPolicy::OnlySubjects(vec![
-                    mounted_subject_id.to_string()
-                ]),
+            controls: learning.controls,
+            long_term_subject_visibility: crate::memory::MemorySubjectVisibilityPolicy::Private(
+                Box::new(learning.source.clone()),
+            ),
             now_secs,
         },
     )
@@ -959,7 +960,7 @@ fn execute_self_runtime_actions(
         ctx.skill_storage,
         ctx.memory_store,
         authority_plan,
-        ctx.mounted_subject_id,
+        &ctx.learning,
         state.active_relationship_channel.as_str(),
         chat_id,
         payload.now_secs,

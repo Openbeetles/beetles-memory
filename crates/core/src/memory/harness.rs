@@ -990,7 +990,7 @@ fn run_memory_harness_l2_production_replay() -> MemoryHarnessL2ReplayResult {
             task_learning_store: &stores.task_learning,
         },
         PostReplyMemoryMaintenanceInput {
-            mounted_subject_id: "agent:replay-harness",
+            learning:crate::memory::authorization::SubjectLearningScope::fixture("replay-harness"),
             chat_id: CHAT_ID,
             ingress: IngressKind::User,
             channel: CHANNEL,
@@ -1023,7 +1023,10 @@ fn run_memory_harness_l2_production_replay() -> MemoryHarnessL2ReplayResult {
             extraction_state_store: &stores.extraction_state,
             turn_ledger_store: &stores.turn_ledger,
             skill_storage: stores.skills.as_ref(),
-            subject_visibility: crate::memory::MemorySubjectVisibilityPolicy::AllSubjects,
+            source_scope: crate::memory::authorization::SubjectLearningScope::fixture(
+                "replay-harness",
+            )
+            .source,
             draft_admission_policy: None,
         },
         CHAT_ID,

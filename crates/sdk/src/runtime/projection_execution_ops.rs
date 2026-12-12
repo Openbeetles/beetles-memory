@@ -1502,21 +1502,25 @@ impl MemoryRuntime {
         llm: &(dyn CoreLlmClient + Send + Sync + '_),
         ctx: LongTermMemoryRefreshTransactionContext<'_>,
     ) -> Result<(LongTermMemoryRefreshOutcome, MemoryStoreMutationPlan)> {
+        let source_scope = bm_core::memory::PrivateFactScope::resolve(
+            &self.config.subject_registry,
+            &self.config.scoped_runtime,
+        )?;
+        if ctx.admitted_turn.require_source_scope()? != &source_scope {
+            return Err(Error::config_code(
+                "long_term_source_authority",
+                "private_partition_mismatch",
+            ));
+        }
+        let governed = GovernedLongTermMemoryReadView {
+            runtime: self,
+            inner: ctx.long_term_memory_store,
+            facet_store: self.config.store_platform.as_ref(),
+        };
         let planning_long_term = PlanningLongTermMemoryStore::new(
-            ctx.long_term_memory_store,
+            &governed,
             &self.config.scoped_runtime.actor_subject_id,
-            LongTermSourceContext {
-                platform: self.config.store_platform.as_ref(),
-                memory_space_id: &self.config.memory_space_id,
-                mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
-                mounted_relationship_id: self
-                    .config
-                    .scoped_runtime
-                    .relationship_scope
-                    .as_ref()
-                    .map(|scope| scope.relationship_id.as_str()),
-                admitted_turn: ctx.admitted_turn,
-            },
+            self.long_term_sources(Some(ctx.admitted_turn)),
         )?;
         let refresh_context = LongTermMemoryRefreshContext {
             memory_store: ctx.memory_store,
@@ -1527,8 +1531,8 @@ impl MemoryRuntime {
             turn_ledger_store: ctx.turn_ledger_store,
             skill_storage: ctx.skill_storage,
             draft_admission_policy: ctx.draft_admission_policy,
-            canonical_turn_only: ctx.admitted_turn.is_some(),
-            subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+            canonical_turn_only: true,
+            source_scope,
         };
         let outcome = if ctx.strict_model_contract {
             run_long_term_memory_refresh_strict(
@@ -1642,25 +1646,19 @@ impl MemoryRuntime {
             extraction: extraction.clone(),
         })?;
         self.validate_long_term_draft_subject_visibility_registry_membership(&extraction.upserts)?;
-        let store = self.config.long_term_memory_read_store.clone();
+        let store = self.governed_fact_view();
         let planning_store = PlanningLongTermMemoryStore::new(
-            store.as_ref(),
+            &store,
             &self.config.scoped_runtime.actor_subject_id,
-            LongTermSourceContext {
-                platform: self.config.store_platform.as_ref(),
-                memory_space_id: &self.config.memory_space_id,
-                mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
-                mounted_relationship_id: self
-                    .config
-                    .scoped_runtime
-                    .relationship_scope
-                    .as_ref()
-                    .map(|scope| scope.relationship_id.as_str()),
-                admitted_turn: None,
-            },
+            self.long_term_sources(None),
         )?;
         let mut changed = 0usize;
         for slot in &extraction.deletes {
+            if let Some(scope) = &slot.scope {
+                self.validate_draft_partition(&MemorySubjectVisibilityPolicy::Private(
+                    scope.clone(),
+                ))?;
+            }
             let Some(id) = slot.stable_id() else {
                 continue;
             };

@@ -81,6 +81,18 @@ fn platform() -> StorePlatform {
     StorePlatform::open(crate::StoreBackendConfig::in_memory(profile).unwrap()).unwrap()
 }
 
+fn intake_scope(
+    memory: &MemoryRuntime,
+) -> Box<bm_core::memory::authorization::SubjectLearningScope> {
+    Box::new(
+        bm_core::memory::authorization::SubjectLearningScope::resolve(
+            memory.subject_registry(),
+            memory.scoped_runtime(),
+        )
+        .unwrap(),
+    )
+}
+
 fn grant(governor: &MemoryRuntime) -> crate::MemoryProceduralProducerControlReport {
     governor
         .control_procedural_producer(crate::MemoryProceduralProducerControlRequest {
@@ -348,6 +360,7 @@ fn pl3_public_intake_material_requires_own_claim_and_exact_source_fragment() {
             perception_retention: None,
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: Some(intake_scope(&memory)),
             mounted_relationship_id: None,
             now_secs: 1_800_000_000,
         },
@@ -726,6 +739,7 @@ fn pfi2_public_store_append_cannot_copy_a_durable_producer_grant() {
             perception_retention: None,
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: Some(intake_scope(&memory)),
             mounted_relationship_id: None,
             now_secs: 1_800_000_000,
         },
@@ -785,6 +799,7 @@ fn pfi2_intake_proof_is_exact_and_fenced_across_retry_and_revocation() {
                 perception_retention: None,
                 perception_source_uses: Vec::new(),
                 external_content_manifest: None,
+                source_scope: Some(intake_scope(&memory)),
                 mounted_relationship_id: None,
                 now_secs: 1_800_000_000,
             },
@@ -1136,6 +1151,7 @@ fn pfi2_governed_source_revision_fences_intake_and_claimed_application() {
             perception_retention: None,
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: Some(intake_scope(&memory)),
             mounted_relationship_id: None,
             now_secs: 1_800_000_000,
         },
@@ -1874,6 +1890,9 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                 )
             };
             let donor = StorePlatform::open(crate::StoreBackendConfig::in_memory(profile).unwrap())
+                .unwrap();
+            donor
+                .initialize_subject_registry(a.subject_registry().clone())
                 .unwrap();
             import(&donor, original.clone()).unwrap();
             let donor_records = donor

@@ -222,6 +222,7 @@ impl MemoryRuntime {
                 platform,
                 &mut history,
                 &workspace,
+                subject_restore::Destination::Mounted,
                 capacity,
                 &mut on_progress,
             )?;
@@ -317,12 +318,20 @@ impl MemoryRuntime {
         let staging = staging::Staging::new(destination)?;
         StorePlatform::check_archive_destination(destination)?;
         let report = if source.document_media.is_some() {
-            subject_restore::load(platform, &mut source, &staging, capacity, &mut on_progress)?
-                .report
+            subject_restore::load(
+                platform,
+                &mut source,
+                &staging,
+                subject_restore::Destination::NewStore,
+                capacity,
+                &mut on_progress,
+            )?
+            .report
         } else {
             let mut config = platform.config().clone();
             config.data_path = Some(staging.payload());
             let target = StorePlatform::open(config)?;
+            target.initialize_restored_authority(platform)?;
             let report = source.visit_events(
                 capacity,
                 |events| target.append_restored_events(events),

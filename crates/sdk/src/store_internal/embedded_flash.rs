@@ -455,11 +455,14 @@ impl EmbeddedFlashStore {
         store.generation.store(*_guard, Ordering::Relaxed);
         let mf_stg = store.check_rel(MANIFEST_STAGING_FILE)?;
         let mf_rel = store.check_rel(MANIFEST_FILE)?;
-        store.io.remove_file_if_present(mf_stg)?;
 
         let existing_manifest = store.read_existing_manifest(config)?;
         if existing_manifest.is_none() {
             store.ensure_empty_without_manifest()?;
+        }
+        // Preserve all files until the existing format or empty target has been admitted.
+        store.io.remove_file_if_present(mf_stg)?;
+        if existing_manifest.is_none() {
             let manifest = StoreSchemaManifest::new(config.backend, config.profile, now_secs);
             if let Some(preflight) = open_preflight {
                 let empty =

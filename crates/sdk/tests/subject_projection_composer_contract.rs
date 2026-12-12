@@ -299,15 +299,15 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
             operation: MemoryLongTermMutation::ChangeScope {
                 target: MemoryLongTermTarget::RecordId(owner_id.clone()),
                 source_scope: LongTermMemorySourceScope::World,
-                subject_visibility: MemorySubjectVisibilityPolicy::OnlySubjects(vec![
-                    subject_a.clone()
+                subject_visibility: MemorySubjectVisibilityPolicy::HiddenFromSubjects(vec![
+                    subject_b.clone(),
                 ]),
             },
             reason: "psv1 exact subject visibility".to_string(),
             dry_run: false,
             mode_input: RuntimeLifecycleModeInput::default(),
         })
-        .expect("restrict shared owner to agent-a");
+        .expect("restrict shared owner by excluding agent-b");
 
     assert!(project(&runtime_a)
         .report()
@@ -366,7 +366,7 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
     assert!(!safe_detail.contains(&owner_id), "{safe_detail}");
     assert!(!safe_detail.contains("shared-chat:turn-1"), "{safe_detail}");
 
-    let only_transition = platform
+    let hidden_transition = platform
         .replay_harness()
         .read_json_namespace(LONG_TERM_CONTROL_REVISION_NAMESPACE)
         .expect("read visibility control revisions")
@@ -379,8 +379,8 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
             revision.operation == LongTermControlOperation::ChangeScope
                 && revision.transition.predecessor.owner_ref == owner_ref
         })
-        .expect("OnlySubjects transition");
-    let predecessor_as_of = only_transition
+        .expect("HiddenFromSubjects transition");
+    let predecessor_as_of = hidden_transition
         .transition
         .terminated_at
         .checked_sub(1)
@@ -395,31 +395,29 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
             limit: 10,
             tool_registry_refs: Vec::new(),
         })
-        .expect("agent-b historical recall uses revision-1 policy");
-    assert!(historical_for_b
-        .delivery_report
-        .selected_candidate_ids
-        .contains(&candidate_id));
-    assert!(historical_for_b
-        .delivery_report
-        .rendered_capsules
-        .iter()
-        .any(|capsule| capsule.content.contains(SHARED_FACT)));
+        .expect("agent-b historical recall respects the current restriction");
+    assert_long_term_owner_exact_zero(
+        &historical_for_b,
+        &owner_id,
+        SHARED_FACT,
+        "shared-chat:turn-1",
+    );
 
     runtime_a
         .mutate_long_term_memory(MemoryLongTermMutationRequest {
             operation: MemoryLongTermMutation::ChangeScope {
                 target: MemoryLongTermTarget::RecordId(owner_id.clone()),
                 source_scope: LongTermMemorySourceScope::World,
-                subject_visibility: MemorySubjectVisibilityPolicy::HiddenFromSubjects(vec![
-                    subject_b.clone(),
+                subject_visibility: MemorySubjectVisibilityPolicy::OnlySubjects(vec![
+                    subject_a.clone(),
+                    default_agent_subject_id("agent-c"),
                 ]),
             },
-            reason: "psv1 hidden subject visibility".to_string(),
+            reason: "psv1 restrict to fixed A and C".to_string(),
             dry_run: false,
             mode_input: RuntimeLifecycleModeInput::default(),
         })
-        .expect("hide shared owner from agent-b");
+        .expect("restrict shared owner to A and C");
     assert!(project(&runtime_a)
         .report()
         .shared_fact_projection()
@@ -436,13 +434,13 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
             .report()
             .shared_fact_projection()
             .contains(SHARED_FACT),
-        "HiddenFromSubjects([b]) must remain visible to distinct subject c"
+        "OnlySubjects([a,c]) must remain visible to distinct subject c"
     );
 
-    let only_successor_transition = platform
+    let hidden_successor_transition = platform
         .replay_harness()
         .read_json_namespace(LONG_TERM_CONTROL_REVISION_NAMESPACE)
-        .expect("read OnlySubjects successor transition")
+        .expect("read HiddenFromSubjects successor transition")
         .into_iter()
         .map(|document| {
             serde_json::from_value::<LongTermMemoryControlRevision>(document.value)
@@ -453,16 +451,16 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
                 && revision.transition.predecessor.owner_ref == owner_ref
                 && revision.transition.predecessor.owner_revision == 2
         })
-        .expect("revision-2 OnlySubjects transition");
-    let only_as_of = only_successor_transition
+        .expect("revision-2 HiddenFromSubjects transition");
+    let hidden_as_of = hidden_successor_transition
         .transition
         .terminated_at
         .checked_sub(1)
-        .expect("positive OnlySubjects interval");
-    let historical_only_for_b = runtime_b
+        .expect("positive HiddenFromSubjects interval");
+    let historical_hidden_for_b = runtime_b
         .recall(MemoryRecallRequest {
             temporal_operation: bm_sdk::MemoryRecallTemporalOperation::HistoricalAsOf {
-                as_of_time: only_as_of,
+                as_of_time: hidden_as_of,
             },
             structured_query_facets: vec![QueryFacetInput::Keyword("release".to_string())],
             query: "What is the shared release train called?".to_string(),
@@ -471,7 +469,7 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
         })
         .expect("agent-b historical revision-2 recall");
     assert_long_term_owner_exact_zero(
-        &historical_only_for_b,
+        &historical_hidden_for_b,
         &owner_id,
         SHARED_FACT,
         "shared-chat:turn-1",
@@ -479,21 +477,16 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
 
     let registry_without_b =
         SubjectRegistry::single_agent_default("owner-shared", "agent-a").expect("registry-a");
-    let runtime_with_unknown_persisted_policy_subject =
-        runtime_for_subject(platform.clone(), registry_without_b, "agent-a");
-    let unknown_persisted_subject_error = runtime_with_unknown_persisted_policy_subject
-        .recall(MemoryRecallRequest {
-            temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
-            structured_query_facets: Vec::new(),
-            query: "release".to_string(),
-            limit: 8,
-            tool_registry_refs: Vec::new(),
-        })
-        .expect_err("persisted policy subject absent from reopened registry must fail closed");
-    assert_eq!(
-        unknown_persisted_subject_error.stage(),
-        "long_term_subject_visibility"
-    );
+    // A stale registry must be refused at mount, before it can read any owner.
+    let incomplete = MemoryRuntime::builder()
+        .identity(runtime_a.identity().clone())
+        .scope(runtime_a.scope().clone())
+        .store(platform.clone())
+        .subject_registry(registry_without_b)
+        .build()
+        .err()
+        .expect("unknown persisted subjects cannot be dropped by remounting");
+    assert_eq!(incomplete.stage(), "subject_authority");
 
     let unknown_subject_error = runtime_a
         .mutate_long_term_memory(MemoryLongTermMutationRequest {
@@ -518,35 +511,37 @@ fn one_shared_fact_can_produce_distinct_subject_projections() {
         .shared_fact_projection()
         .contains(SHARED_FACT));
 
-    runtime_a
+    let rejected = runtime_a
         .mutate_long_term_memory(MemoryLongTermMutationRequest {
             operation: MemoryLongTermMutation::ChangeScope {
                 target: MemoryLongTermTarget::RecordId(owner_id.clone()),
                 source_scope: LongTermMemorySourceScope::World,
                 subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
             },
-            reason: "restore current visibility without rewriting history".to_string(),
+            reason: "attempt expansion without publication approval".to_string(),
             dry_run: false,
             mode_input: RuntimeLifecycleModeInput::default(),
         })
-        .expect("restore AllSubjects");
-    assert!(project(&runtime_b)
+        .expect("visibility expansion decision");
+    assert!(!rejected.accepted);
+    assert!(rejected.affected_records.is_empty());
+    assert!(!project(&runtime_b)
         .report()
         .shared_fact_projection()
         .contains(SHARED_FACT));
-    let historical_only_after_current_all = runtime_b
+    let historical_after_rejection = runtime_b
         .recall(MemoryRecallRequest {
             temporal_operation: bm_sdk::MemoryRecallTemporalOperation::HistoricalAsOf {
-                as_of_time: only_as_of,
+                as_of_time: hidden_as_of,
             },
             structured_query_facets: vec![QueryFacetInput::Keyword("release".to_string())],
             query: "What is the shared release train called?".to_string(),
             limit: 10,
             tool_registry_refs: Vec::new(),
         })
-        .expect("revision-2 policy remains exact after current AllSubjects");
+        .expect("revision-2 remains restricted after rejection");
     assert_long_term_owner_exact_zero(
-        &historical_only_after_current_all,
+        &historical_after_rejection,
         &owner_id,
         SHARED_FACT,
         "shared-chat:turn-1",
@@ -636,6 +631,31 @@ fn restricted_supersede_inherits_policy_and_never_opens_the_successor_to_other_s
         governed_evidence_refs: Vec::new(),
     };
     let successor_id = replacement.stable_id().expect("successor id");
+    let mut disjoint = replacement.clone();
+    disjoint.subject_visibility =
+        MemorySubjectVisibilityPolicy::OnlySubjects(vec![default_agent_subject_id("agent-b")]);
+    for dry_run in [true, false] {
+        let rejected = runtime_a
+            .mutate_long_term_memory(MemoryLongTermMutationRequest {
+                operation: MemoryLongTermMutation::Supersede {
+                    target: MemoryLongTermTarget::RecordId(predecessor.id.clone()),
+                    replacement: disjoint.clone(),
+                },
+                reason: "disjoint evidence has no authorized recipient".to_string(),
+                dry_run,
+                mode_input: RuntimeLifecycleModeInput::default(),
+            })
+            .expect("disjoint supersede decision");
+        assert!(!rejected.accepted);
+        assert!(rejected.affected_records.is_empty());
+        assert!(platform
+            .replay_harness()
+            .memory_space_long_term_memory_read_store("space:owner-shared")
+            .expect("shared store")
+            .get(&successor_id)
+            .unwrap()
+            .is_none());
+    }
     let supersede = runtime_a
         .mutate_long_term_memory(MemoryLongTermMutationRequest {
             operation: MemoryLongTermMutation::Supersede {
@@ -650,7 +670,9 @@ fn restricted_supersede_inherits_policy_and_never_opens_the_successor_to_other_s
     assert!(supersede.accepted, "{supersede:#?}");
     assert_eq!(
         supersede.projection_impact.subject_visibility,
-        MemorySubjectVisibilityPolicy::OnlySubjects(vec![default_agent_subject_id("agent-a")])
+        Some(MemorySubjectVisibilityPolicy::OnlySubjects(vec![
+            default_agent_subject_id("agent-a")
+        ]))
     );
     let successor = platform
         .replay_harness()

@@ -51,7 +51,7 @@ impl MemoryRuntime {
                     Vec::new()
                 },
             },
-            options.subject_soul_selector,
+            options.resolved_soul_selector(request.temporal_operation)?,
             options.perception_host,
             Some(brief_spec),
             options.external_grounded_snippets,
@@ -84,8 +84,14 @@ impl MemoryRuntime {
         let key = ConversationKey::from_delta(&self.config.memory_space_id, turn)?;
         let rel_id = self.active_continuity_relationship_id();
         let now = self.config.clock.now_secs().max(1);
-        let Some(mut pulse) = distill_episodic_pulse_from_turn(&key, turn, sequence, rel_id, now)
-        else {
+        let Some(mut pulse) = distill_episodic_pulse_from_turn(
+            &key,
+            turn,
+            sequence,
+            rel_id,
+            now,
+            self.subject_registry().learning_controls(self.subject_id()),
+        ) else {
             return Ok(false);
         };
         if pulse.actor_speaker_id.as_deref() == Some("user") {
@@ -93,6 +99,38 @@ impl MemoryRuntime {
                 pulse.actor_speaker_id = Some(actor_id.to_owned());
             }
         }
+        // A lifecycle transition can commit after the canonical append but before
+        // this derived write. Fence both documents in the same transaction.
+        let source_key = crate::store_internal::transcript_turn_storage_key(
+            &key,
+            &self.config.subject_id,
+            &turn.turn_id,
+        );
+        let Some(source) = store
+            .read_json_docs_by_keys("conversation_transcript", std::slice::from_ref(&source_key))?
+            .into_iter()
+            .next()
+        else {
+            return Ok(false);
+        };
+        let record: Box<bm_core::memory::TranscriptTurnRecord> =
+            bm_core::compact_runtime::json::from_value(source.value.clone())
+                .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
+        if !self.compaction_source_scope()?.permits_turn(&record)
+            || record.key != key
+            || record.turn_id != turn.turn_id
+            || record.sequence != sequence
+            || !record.permits_post_turn_learning()
+            || record.canonical_turn_digest
+                != bm_core::memory::canonical_turn_learning_digest(turn)?
+        {
+            return Ok(false);
+        }
+        let source_precondition = StoreJsonPrecondition::Exact {
+            namespace: "conversation_transcript".into(),
+            key: source_key,
+            value: source.value,
+        };
         let swc_key =
             subject_working_continuity_key(&self.config.memory_space_id, &self.config.subject_id);
         let existing_doc = store
@@ -151,7 +189,7 @@ impl MemoryRuntime {
         };
         store.commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget(
             batch,
-            &[precondition],
+            &[precondition, source_precondition],
             &[],
             &budget,
         )?;
@@ -178,6 +216,92 @@ impl MemoryRuntime {
         };
         let swc: SubjectWorkingContinuityV1 = bm_core::compact_runtime::json::from_value(doc.value)
             .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
+        self.visible_working_continuity(
+            Some(swc),
+            self.config.clock.now_secs(),
+            None,
+            &mut |ns, key| {
+                Ok(store
+                    .read_json_docs_by_keys(ns, &[key.to_owned()])?
+                    .pop()
+                    .map(|doc| doc.value))
+            },
+        )
+    }
+
+    /// Filter before computing both the system-event watermark and the rendered
+    /// text. Projection supplies its pinned reader so all dependencies participate
+    /// in the same read receipt as the ring.
+    pub(super) fn visible_working_continuity(
+        &self,
+        swc: Option<SubjectWorkingContinuityV1>,
+        now: u64,
+        as_of: Option<u64>,
+        read: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+    ) -> Result<Option<SubjectWorkingContinuityV1>> {
+        let Some(mut swc) = swc else { return Ok(None) };
+        let Some(store) = self.config.store_platform.as_ref() else {
+            return Ok(None);
+        };
+        let scope = self.compaction_source_scope()?;
+        let rel = self.active_continuity_relationship_id();
+        let actor = self.active_human_actor_id();
+        'pulses: for p in std::mem::take(&mut swc.pulses) {
+            if as_of.is_some_and(|cutoff| p.observed_at > cutoff)
+                || !p.permits_disclosure_to(actor, rel, true)
+            {
+                continue;
+            }
+            let key = ConversationKey::new(
+                self.config.memory_space_id.clone(),
+                p.source_channel_id.clone(),
+                p.source_conversation_id.clone(),
+            )?;
+            let address = crate::store_internal::transcript_turn_storage_key(
+                &key,
+                &self.config.subject_id,
+                &p.source_turn_id,
+            );
+            let Some(value) = read("conversation_transcript", &address)? else {
+                continue;
+            };
+            let rec: Box<bm_core::memory::TranscriptTurnRecord> =
+                bm_core::compact_runtime::json::from_value(value)
+                    .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
+            let Some(source) = rec.source_scope.as_deref() else {
+                continue;
+            };
+            if rec.lifecycle_state != TranscriptLifecycleState::Active
+                || !rec.permits_post_turn_learning()
+                || rec.key != key
+                || rec.turn_id != p.source_turn_id
+                || rec.sequence != p.source_sequence
+                || !source.permits_turn(&rec)
+                || !scope.same_account(source)
+                || effective_continuity_relationship_id(
+                    &rec.subject,
+                    &rec.key.channel_id,
+                    &rec.session_chat_id,
+                    source.relationship(),
+                ) != rel
+            {
+                continue;
+            }
+            for usage in &rec.perception_source_uses {
+                if !self.visual_sdk_profile_supported()
+                    || !crate::store_internal::compaction::compaction_visual_authority_with_reader(
+                        &usage.source,
+                        store.capacity().kv_max_entries,
+                        now,
+                        &mut Vec::new(),
+                        read,
+                    )?
+                {
+                    continue 'pulses;
+                }
+            }
+            swc.pulses.push(p);
+        }
         Ok(Some(swc))
     }
 
@@ -192,24 +316,7 @@ impl MemoryRuntime {
         if !runtime_private_allowed || max_pulses == 0 {
             return Ok(None);
         }
-        let Some(mut swc) = swc else {
-            return Ok(None);
-        };
-        let tx_store = self.config.platform.conversation_transcript_store();
-        swc.pulses.retain(|p| {
-            let Ok(ckey) = ConversationKey::new(
-                self.config.memory_space_id.clone(),
-                p.source_channel_id.clone(),
-                p.source_conversation_id.clone(),
-            ) else {
-                return false;
-            };
-            tx_store
-                .get_turn(&ckey, &self.config.subject_id, &p.source_turn_id)
-                .ok()
-                .flatten()
-                .is_some_and(|rec| rec.lifecycle_state == TranscriptLifecycleState::Active)
-        });
+        let Some(swc) = swc else { return Ok(None) };
         let rel_id = self.active_continuity_relationship_id();
         Ok(swc.render_continuity_prose(
             &self.config.scope.channel,

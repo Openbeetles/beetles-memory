@@ -471,6 +471,14 @@ fn assert_backend_scoped_archive_restore(backend: &str, root: &Path, scenario: A
         MemoryStoreHandle::open_for_nonproduction_harness(backend_config(backend, "target", root))
             .unwrap_or_else(|error| panic!("open {backend} target: {error}"));
     let source_a = runtime(&source, SUBJECT_A);
+    let mut registry = source_a.subject_registry().clone();
+    registry
+        .upsert_subject(bm_sdk::SubjectDescriptor::agent_persona(
+            SUBJECT_B,
+            "Archive sibling",
+        ))
+        .unwrap();
+    target.initialize_subject_registry(registry).unwrap();
     let target_a = runtime(&target, SUBJECT_A);
     let target_b = runtime(&target, SUBJECT_B);
 

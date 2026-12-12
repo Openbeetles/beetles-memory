@@ -424,6 +424,19 @@ pub(super) mod recall_immutable_session_observer_tests {
             .expect("runtime")
     }
 
+    fn expected_authority_address(platform: &StorePlatform) -> (String, String) {
+        let root = platform
+            .read_subject_authority("space:owner-default")
+            .unwrap()
+            .unwrap();
+        let crate::store_internal::StoreJsonPrecondition::Exact { namespace, key, .. } =
+            StorePlatform::subject_authority_precondition(&root).unwrap()
+        else {
+            panic!("a mounted registry requires an exact authority key")
+        };
+        (namespace, key)
+    }
+
     fn runtime(platform: StorePlatform) -> MemoryRuntime {
         runtime_for_owner(platform, "owner-default")
     }
@@ -1205,6 +1218,12 @@ pub(super) mod recall_immutable_session_observer_tests {
             .expect("seed typed RuntimeSkill owner");
         assert!(procedural_write.accepted);
         assert_eq!(procedural_write.changed, 1);
+        platform
+            .initialize_subject_registry(
+                bm_core::memory::SubjectRegistry::single_agent_default("other-owner", "agent-main")
+                    .unwrap(),
+            )
+            .unwrap();
         let cross_space_runtime = runtime_for_owner(platform.clone(), "other-owner");
         let cross_space_write = cross_space_runtime
             .seed_runtime_skills_for_replay(
@@ -1261,6 +1280,9 @@ pub(super) mod recall_immutable_session_observer_tests {
                 max_facet_owner_docs: fixture_budget.facet_recall_budget.max_facet_index_docs_read,
             },
         );
+        expected_addresses
+            .json
+            .insert(expected_authority_address(&platform));
         let mut expected_runtime_skill_addresses = BTreeSet::new();
         expected_addresses
             .json
@@ -1514,7 +1536,9 @@ pub(super) mod recall_immutable_session_observer_tests {
             );
         }
 
-        observer.arm();
+        // Projection must recheck its authority immediately before delivery.
+        // Account for the separate live conversation and task context explicitly.
+        observer.arm_counting();
         let projection = observed_runtime
             .project(MemoryProjectionRequest {
                 binding: bm_core::memory::ProceduralProjectionBindingV1::Preview,
@@ -1535,6 +1559,22 @@ pub(super) mod recall_immutable_session_observer_tests {
             .any(|report| report.selected));
         assert!(projection.report().audit().delivery_digest_verified);
         let projected = observer.observation();
+        assert_eq!(
+            projected.direct_read_operations,
+            [
+                "get_json_value:conversation_transcript_alias",
+                "get_json_value:conversation_recall_manifests",
+                "get_json_value:conversation_catalog_heads",
+                "get_json_value:session_summary",
+                "list_json_keys:task_run",
+                "get_json_value:active_work",
+                "get_json_value:turn_ledger",
+                "list_json_keys:remind_at",
+                "list_json_keys:task",
+                "get_json_value:world_sense",
+                "get_json_value:subject_authority_root"
+            ]
+        );
         assert_eq!(projected.open_count, 1);
         assert_eq!(projected.receipt_count, 1);
         assert_eq!(projected.inner_receipt, projected.shadow_receipt);
@@ -2107,6 +2147,7 @@ pub(super) mod recall_immutable_session_observer_tests {
             "space:owner-default",
             "space:owner-default",
         );
+        expected_json_addresses.insert(expected_authority_address(&platform));
         expected_json_addresses.extend(expected_procedural_validity_addresses(
             "space:owner-default",
             "agent:agent-main",

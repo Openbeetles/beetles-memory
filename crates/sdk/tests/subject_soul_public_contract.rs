@@ -895,6 +895,60 @@ fn runtime_project_consumes_verified_current_soul_and_never_applies_it_to_histor
         current.contains("curious before certain"),
         "first governed projection must consume verified founding revision: {current}"
     );
+    let options = bm_sdk::MemoryProjectionOptions::new().without_subject_soul();
+    let mut request = projection_request(MemoryRecallTemporalOperation::Current);
+    request.binding = bm_sdk::ProceduralProjectionBindingV1::Turn {
+        turn_id: "no-soul".into(),
+    };
+    let output = runtime
+        .project_with_options(request.clone(), options.clone())
+        .unwrap();
+    assert!(!output
+        .provider_payload()
+        .system_memory_block()
+        .contains("curious before certain"));
+    assert!(output
+        .report()
+        .selection_receipt()
+        .unwrap()
+        .soul_source_admission
+        .is_none());
+    let safe = runtime
+        .project_safe_with_options(request.clone(), options.clone())
+        .unwrap();
+    assert!(safe
+        .selection_receipt()
+        .unwrap()
+        .soul_source_admission
+        .is_none());
+    let brief = runtime
+        .project_brief_with_options(
+            bm_sdk::MemoryBriefProjectionRequest {
+                binding: request.binding,
+                temporal_operation: request.temporal_operation,
+                user_query: request.user_query,
+                system_max_len: request.system_max_len,
+                max_episodic_pulses: 2,
+                max_factual_items: 2,
+                include_procedural_hints: false,
+                pressure: request.pressure,
+                mode_input: request.mode_input,
+                structured_query_facets: request.structured_query_facets,
+                tool_registry_refs: request.tool_registry_refs,
+            },
+            options,
+        )
+        .unwrap();
+    assert!(!brief
+        .provider_payload()
+        .system_memory_block()
+        .contains("curious before certain"));
+    assert!(brief
+        .report()
+        .selection_receipt()
+        .unwrap()
+        .soul_source_admission
+        .is_none());
     let SubjectSoulReadOutcomeV1::Verified { view } = current_operator_soul(&runtime) else {
         panic!("founding Soul must be verified")
     };

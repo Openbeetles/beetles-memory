@@ -4,33 +4,30 @@
 //! and `PrivateGarden` (`pg_doc`) with 100% fidelity across all Soul & Subject Memory dimensions.
 
 use bm_core::memory::{
-    compile_subject_soul_founding_core, normalize_private_garden_doc_path,
-    plan_relationship_source_control, render_subject_soul_constitutional_block,
-    subject_soul_lifecycle_intent_digest_v1, subject_soul_provision_intent_digest_v1,
-    system_governor_subject_id, MemoryMutationEffect, MemoryMutationOperationIdentity,
-    MemoryMutationOperationKind, MemoryMutationReceipt, PrivateGardenDoc, PrivateGardenDocRecord,
+    compile_subject_soul_founding_core, plan_relationship_source_control,
+    render_subject_soul_constitutional_block, subject_soul_lifecycle_intent_digest_v1,
+    subject_soul_provision_intent_digest_v1, system_governor_subject_id, MemoryMutationEffect,
+    MemoryMutationOperationIdentity, MemoryMutationOperationKind, MemoryMutationReceipt,
     RelationshipDisclosureCeilingV1, RelationshipSourceConstitutionV1,
     RelationshipSourceControlAuthorityV1, RelationshipSourceControlErrorKeyV1,
     RelationshipSourceControlIntentV1, RelationshipSourceControlOutcomeV1,
     RelationshipSourceControlReportV1, RelationshipSourceExpectedStateV1,
     RelationshipSourceReadRequestV1, RelationshipSourceReadSelectorV1,
     RelationshipSourceScopeManifestV1, SoulConstitutionalRootV1, SoulTurnSourceAdmissionV1,
-    SoulTurnSourcePurposeV1, SubjectInwardRecordV1, SubjectKind, SubjectLifecycleState,
-    SubjectRelationshipOverlayV1, SubjectSoulConstitutionalViewV1, SubjectSoulExpectedStateV1,
-    SubjectSoulLifecycleActionV1, SubjectSoulLifecycleAuthorityV1, SubjectSoulLifecycleErrorKey,
-    SubjectSoulLifecycleMutationRequestV1, SubjectSoulLifecycleStateV1,
-    SubjectSoulMutationOutcomeV1, SubjectSoulMutationReportV1, SubjectSoulOperatorSafeExportV1,
-    SubjectSoulOwnerV1, SubjectSoulProvisionIntentV1, SubjectSoulReadOutcomeV1,
-    SubjectSoulReadRequestV1, SubjectSoulReadSelectorV1, SubjectSoulReadViewV1,
-    SubjectSoulRevisionOriginV1, SubjectSoulRevisionProvenanceV1, SubjectSoulSourceAuthorityV1,
-    SubjectSoulSourceReadAvailabilityV1, SubjectSoulTerminalActionV1,
-    SubjectSoulTerminatedGenerationV1, VerifiedSubjectSoulReadViewV1, PRIVATE_GARDEN_MAX_DOC_BYTES,
+    SoulTurnSourcePurposeV1, SubjectKind, SubjectLifecycleState, SubjectSoulConstitutionalViewV1,
+    SubjectSoulExpectedStateV1, SubjectSoulLifecycleActionV1, SubjectSoulLifecycleAuthorityV1,
+    SubjectSoulLifecycleErrorKey, SubjectSoulLifecycleMutationRequestV1,
+    SubjectSoulLifecycleStateV1, SubjectSoulMutationOutcomeV1, SubjectSoulMutationReportV1,
+    SubjectSoulOperatorSafeExportV1, SubjectSoulOwnerV1, SubjectSoulProvisionIntentV1,
+    SubjectSoulReadOutcomeV1, SubjectSoulReadRequestV1, SubjectSoulReadSelectorV1,
+    SubjectSoulReadViewV1, SubjectSoulRevisionOriginV1, SubjectSoulRevisionProvenanceV1,
+    SubjectSoulSourceAuthorityV1, SubjectSoulSourceReadAvailabilityV1, SubjectSoulTerminalActionV1,
+    SubjectSoulTerminatedGenerationV1, VerifiedSubjectSoulReadViewV1,
 };
 use bm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::store::CompactMutation;
 use crate::ops::{
     RelationshipSourceReadReportV1, RelationshipSourceSdkError, RelationshipSourceSdkOperation,
     RelationshipSourceSdkResult, SoulGovernanceSdkErrorDisposition,
@@ -162,33 +159,6 @@ impl MemoryRuntime {
         )
     }
 
-    pub(super) fn soul_inward_key(&self) -> String {
-        format!(
-            "si:{}",
-            &bare_hex_sha256(
-                "soul_inward_key",
-                &[
-                    self.config.memory_space_id.as_bytes(),
-                    self.config.subject_id.as_bytes()
-                ]
-            )[..24]
-        )
-    }
-
-    pub(super) fn soul_rel_key(&self, relationship_id: &str) -> String {
-        format!(
-            "sr:{}",
-            &bare_hex_sha256(
-                "compact_soul_relationship_v2",
-                &[
-                    self.config.memory_space_id.as_bytes(),
-                    self.config.subject_id.as_bytes(),
-                    relationship_id.as_bytes()
-                ]
-            )[..24]
-        )
-    }
-
     pub(super) fn closure_certificate_digest(&self, tag: &str) -> String {
         bare_hex_sha256(
             "compact_esp_open_closure_v1",
@@ -219,77 +189,6 @@ impl MemoryRuntime {
         self.config
             .store
             .get_json_boxed(NS_SOUL_CONST, &Self::soul_const_key(owner))
-    }
-
-    #[inline(never)]
-    pub(super) fn load_soul_inward(&self) -> Result<Box<SubjectInwardRecordV1>> {
-        Ok(self
-            .config
-            .store
-            .get_json_boxed(NS_SOUL_INWARD, &self.soul_inward_key())?
-            .unwrap_or_default())
-    }
-
-    #[inline(never)]
-    pub(super) fn load_soul_rel(&self) -> Result<Box<SubjectRelationshipOverlayV1>> {
-        let relationship_id = bm_core::memory::resolve_relationship_id(
-            &self.config.subject_id,
-            self.active_continuity_relationship_id(),
-            &self.config.scope.channel,
-            &self.config.scope.chat_id,
-        )?;
-        self.load_soul_relationship(&relationship_id)
-    }
-
-    pub(super) fn load_soul_relationship(
-        &self,
-        relationship_id: &str,
-    ) -> Result<Box<SubjectRelationshipOverlayV1>> {
-        Ok(self
-            .config
-            .store
-            .get_json_boxed(NS_SOUL_REL, &self.soul_rel_key(relationship_id))?
-            .unwrap_or_default())
-    }
-
-    pub(super) fn upsert_private_garden_record(
-        &self,
-        path: &str,
-        content: &str,
-        now_secs: u64,
-    ) -> Result<(CompactMutation, PrivateGardenDocRecord)> {
-        let norm_path = normalize_private_garden_doc_path(path)?;
-        if content.len() > PRIVATE_GARDEN_MAX_DOC_BYTES {
-            return Err(Error::config_code(
-                "private_garden",
-                "doc_exceeds_byte_budget",
-            ));
-        }
-        let subj_tag = &bare_hex_sha256("pg_subj", &[self.config.subject_id.as_bytes()])[..12];
-        let path_tag = &bare_hex_sha256("pg_path", &[norm_path.as_bytes()])[..16];
-        let key = format!("pg:{subj_tag}:{path_tag}");
-        let prior_rev = self
-            .config
-            .store
-            .get_json::<PrivateGardenDoc>(NS_PG_DOC, &key)?
-            .map_or(0, |d| d.revision);
-        let next_rev = prior_rev.saturating_add(1);
-        let preview: String = content.chars().take(96).collect();
-        let record = PrivateGardenDocRecord {
-            path: norm_path.clone(),
-            updated_at: now_secs,
-            revision: next_rev,
-            bytes: content.len(),
-            preview,
-        };
-        let doc = PrivateGardenDoc {
-            path: norm_path,
-            content: content.to_owned(),
-            updated_at: now_secs,
-            revision: next_rev,
-        };
-        let redo = CompactEspStore::put_json_serialized(NS_PG_DOC, &key, &doc)?;
-        Ok((redo, record))
     }
 
     pub(super) fn current_soul_turn_source_admission(

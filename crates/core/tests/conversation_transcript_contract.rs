@@ -192,6 +192,8 @@ fn transcript_query_contract_is_scope_bound_and_cursor_stays_opaque() {
     assert_eq!(anchor.locator, locator);
 
     let head = ConversationCatalogHead {
+        mixed_relationships: false,
+        source_scope: None,
         disclosed: Default::default(),
         disclosed_revision: 0,
         key,
@@ -230,6 +232,8 @@ fn transcript_query_contract_is_scope_bound_and_cursor_stays_opaque() {
 fn catalog_lifecycle_stats_preserve_message_counts_and_time_bounds_per_state() {
     let key = ConversationKey::new("space-a", "llm.gateway", "conversation-a").unwrap();
     let mut head = ConversationCatalogHead {
+        mixed_relationships: false,
+        source_scope: None,
         disclosed: Default::default(),
         disclosed_revision: 0,
         key,
@@ -1199,10 +1203,10 @@ impl ConversationTranscriptStore for RepairFixtureStore {
     fn recent_session_slice(
         &self,
         _key: &ConversationKey,
-        _subject: &str,
+        _scope: &bm_core::memory::PrivateFactScope,
         _view: TranscriptReplayView,
         _limit: usize,
-    ) -> Result<RedactedTranscriptSlice> {
+    ) -> Result<bm_core::memory::TranscriptSessionSlice> {
         unimplemented!("repair fixture does not provide a runtime projection")
     }
 
@@ -1339,6 +1343,7 @@ fn canonical_turn_commit_passes_conversation_alias_in_same_append_intent() {
             perception_retention: None,
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: None,
             mounted_relationship_id: None,
             now_secs: 1_800_000_010,
         },
@@ -1385,6 +1390,7 @@ fn planned_user_input_id_matches_committed_message_after_filtering() {
             perception_retention: None,
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: None,
             mounted_relationship_id: None,
             now_secs: 1_800_000_010,
         },
@@ -1420,6 +1426,7 @@ fn ephemeral_perception_cannot_persist_session_or_transcript_reply() {
             perception_retention: Some(PerceptionRetentionCeiling::EphemeralSession),
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: None,
             mounted_relationship_id: None,
             now_secs: 1_800_000_010,
         },
@@ -1478,6 +1485,7 @@ fn canonical_turn_does_not_adopt_same_text_from_session_shadow() {
             perception_retention: None,
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: None,
             mounted_relationship_id: None,
             now_secs: 1_800_000_010,
         },
@@ -1641,6 +1649,7 @@ fn distinct_turns_preserve_repeated_user_text_and_message_identity() {
                     perception_retention: None,
                     perception_source_uses: Vec::new(),
                     external_content_manifest: None,
+                    source_scope: None,
                     mounted_relationship_id: None,
                     now_secs: 1_800_000_030,
                 },
@@ -1791,6 +1800,7 @@ fn canonical_existing_turn_rejects_divergent_payload_without_mutation() {
         perception_retention: None,
         perception_source_uses: Vec::new(),
         external_content_manifest: None,
+        source_scope: None,
         mounted_relationship_id: None,
         now_secs: 1_800_000_010,
     };
@@ -1807,6 +1817,7 @@ fn canonical_existing_turn_rejects_divergent_payload_without_mutation() {
         "space-a",
         &original,
         CanonicalTurnTranscriptCommitOptions {
+            source_scope: None,
             mounted_relationship_id: None,
             now_secs: options.now_secs + 1,
             ..options.clone()
@@ -1873,6 +1884,7 @@ fn canonical_atomic_intent_preserves_transcript_identity_alias_and_speaker_bindi
             perception_retention: None,
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: None,
             mounted_relationship_id: None,
             now_secs: 1_800_000_010,
         },
@@ -1933,6 +1945,7 @@ fn canonical_atomic_admission_rejection_leaves_session_and_transcript_unchanged(
             perception_retention: None,
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: None,
             mounted_relationship_id: None,
             now_secs: 1_800_000_010,
         },
@@ -1973,6 +1986,7 @@ fn mismatched_alias_fails_before_session_or_transcript_mutation() {
             perception_retention: None,
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: None,
             mounted_relationship_id: None,
             now_secs: 1_800_000_010,
         },
@@ -2008,6 +2022,7 @@ fn transcript_repair_report_flags_mismatched_orphan_duplicate_and_corrupt_record
         store_key: String::new(),
         subject_id: Some("subject-default".to_string()),
         source: TranscriptEvidenceRef {
+            canonical_turn_digest: None,
             memory_space_id: "other-space".to_string(),
             channel_id: "llm.gateway".to_string(),
             conversation_id: "conversation-a".to_string(),
@@ -2088,6 +2103,7 @@ fn commit_canonical_turn_delta(
             perception_retention: None,
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: None,
             mounted_relationship_id: None,
             now_secs: 1_800_000_100,
         },

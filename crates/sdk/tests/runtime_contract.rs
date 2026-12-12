@@ -1156,6 +1156,7 @@ fn governance_binding_protocol_digests_and_archive_tamper_rejection_hold_on_host
         })
         .unwrap();
     let expected_slot_id = bm_core::memory::LongTermMemorySlot {
+        scope: None,
         kind: LongTermMemoryKind::Fact,
         topic: "calibration".to_string(),
     }
@@ -1319,6 +1320,7 @@ fn embedded_sdk_anthropic_binding_recover_and_verified_archive_roundtrip() {
         "governed candidate write must commit long-term memory on EspEmbeddedSdk"
     );
     let expected_slot_id = bm_core::memory::LongTermMemorySlot {
+        scope: None,
         kind: bm_core::memory::LongTermMemoryKind::Fact,
         topic: "calibration".to_string(),
     }

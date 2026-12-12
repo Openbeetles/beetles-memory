@@ -171,7 +171,7 @@ impl MemoryRuntime {
                 &mode,
                 filter.as_bytes(),
                 &flags,
-                scope.actor_subject_id.as_bytes(),
+                self.config.fact_partition.digest().as_bytes(),
                 scope
                     .relationship_scope
                     .as_ref()
@@ -298,6 +298,7 @@ impl MemoryRuntime {
                     .store
                     .get_json_boxed::<Head>(NS_TX_CONV, &id)?
                     .ok_or_else(stale)?;
+                self.authorize_transcript_head(&h)?;
                 let mut cat = h.visible_catalog(slot);
                 if cat.key.memory_space_id != self.config.memory_space_id
                     || self.head_key(&cat.key) != id

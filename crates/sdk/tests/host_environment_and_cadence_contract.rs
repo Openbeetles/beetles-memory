@@ -158,6 +158,15 @@ fn read_autonomy_cadence_respects_inspection_profile_and_uninitialized_gates() {
 
 #[test]
 fn run_idle_self_runtime_tick_enforces_short_circuits_and_executes_with_new_material() {
+    exercise_idle_tick(false);
+}
+
+#[test]
+fn idle_rechecks_soul_withdrawal_between_model_call_and_http() {
+    exercise_idle_tick(true);
+}
+
+fn exercise_idle_tick(withdraw_before_http: bool) {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use bm_core::llm::{
@@ -557,6 +566,68 @@ fn run_idle_self_runtime_tick_enforces_short_circuits_and_executes_with_new_mate
         .unwrap();
     assert_eq!(denied.reason, "governance_model_disclosure_denied");
     assert!(!denied.soul_mutated && !denied.non_soul_mutated);
+
+    if withdraw_before_http {
+        struct Withdraw<'a> {
+            runtime: &'a MemoryRuntime,
+            checked: AtomicBool,
+        }
+        impl LlmClient for Withdraw<'_> {
+            fn model_compat(&self) -> LlmModelCompat {
+                LlmModelCompat::default()
+            }
+            fn chat(
+                &self,
+                http: &mut dyn LlmHttpClient,
+                _: &str,
+                _: &[Message],
+                _: Option<&[ToolSpec]>,
+                _: ToolChoicePolicy,
+            ) -> Result<LlmResponse> {
+                assert!(
+                    !self.checked.swap(true, Ordering::SeqCst),
+                    "later model calls must not receive stale material"
+                );
+                self.runtime
+                    .request_transcript_lifecycle(bm_sdk::MemoryTranscriptLifecycleRequest {
+                        memory_space_id: self.runtime.memory_space_id().into(),
+                        channel_id: "local".into(),
+                        conversation_id: "idle-contract".into(),
+                        turn_id: Some("seed-turn-1".into()),
+                        transition: bm_sdk::TranscriptLifecycleTransition::Mask,
+                        reason: "withdraw idle source".into(),
+                    })
+                    .unwrap();
+                let plain = http.do_post("fixture", &[], b"private");
+                assert!(
+                    matches!(plain, Err(ref error) if error.stage()=="subject_soul_store_expected_state")
+                );
+                let streamed =
+                    http.do_post_streaming("fixture", &[], b"private", None, &mut |_| {
+                        panic!("no streaming bytes")
+                    });
+                assert!(
+                    matches!(streamed, Err(ref error) if error.stage()=="subject_soul_store_expected_state")
+                );
+                Err(bm_sdk::Error::conflict(
+                    "subject_soul_store_expected_state",
+                    "source withdrawn",
+                ))
+            }
+        }
+        let model = Withdraw {
+            runtime: &runtime,
+            checked: AtomicBool::new(false),
+        };
+        let outcome = runtime.run_idle_self_runtime_tick(
+            &mut support::StaticHttpClient,
+            &model,
+            MemoryIdleSelfRuntimeRequest::default(),
+        );
+        assert!(model.checked.load(Ordering::SeqCst));
+        assert!(outcome.is_err(), "no stale idle commit");
+        return;
+    }
 
     struct RevokedBeforeCommit;
     impl bm_sdk::GovernanceCommitAuthority for RevokedBeforeCommit {

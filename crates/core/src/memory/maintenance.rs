@@ -48,7 +48,7 @@ pub struct PostReplyMemoryMaintenanceContext<'a> {
 }
 
 pub struct PostReplyMemoryMaintenanceInput<'a> {
-    pub mounted_subject_id: &'a str,
+    pub learning: crate::memory::authorization::SubjectLearningScope,
     pub chat_id: &'a str,
     pub ingress: IngressKind,
     pub channel: &'a str,
@@ -134,7 +134,7 @@ fn collect_maintenance_baseline(
         .map(|state| {
             should_refresh_execution_state(
                 ExecutionStateRefreshInput {
-                    mounted_subject_id: input.mounted_subject_id,
+                    mounted_subject_id: &input.learning.source.mounted().subject_id,
                     chat_id: input.chat_id,
                     ingress: input.ingress,
                     channel: input.channel,
@@ -233,7 +233,7 @@ fn run_shared_maintenance_passes(
                 turn_ledger_store: ctx.turn_ledger_store,
             },
             ExecutionStateRefreshInput {
-                mounted_subject_id: input.mounted_subject_id,
+                mounted_subject_id: &input.learning.source.mounted().subject_id,
                 chat_id: input.chat_id,
                 ingress: input.ingress,
                 channel: input.channel,
@@ -282,6 +282,7 @@ fn run_post_reply_followup_passes(
     crate::platform::task_wdt::feed_current_task();
     let hygiene_outcome = run_memory_hygiene_jobs(
         MemoryHygieneContext {
+            controls: input.learning.controls,
             session_store: ctx.session_store,
             session_summary_store: ctx.session_summary_store,
             memory_store: ctx.memory_store,
@@ -306,10 +307,10 @@ fn run_post_reply_followup_passes(
         TaskLearningMaintenanceInput {
             channel: input.channel,
             chat_id: input.chat_id,
-            long_term_subject_visibility:
-                crate::memory::MemorySubjectVisibilityPolicy::OnlySubjects(vec![input
-                    .mounted_subject_id
-                    .to_string()]),
+            controls: input.learning.controls,
+            long_term_subject_visibility: crate::memory::MemorySubjectVisibilityPolicy::Private(
+                Box::new(input.learning.source.clone()),
+            ),
             now_secs: input.now_secs,
         },
     );
@@ -368,6 +369,9 @@ fn evaluate_post_reply_extraction_request(
     factual_refresh_suggested: bool,
     enqueue_long_term_refresh: &mut impl FnMut() -> bool,
 ) -> LongTermMemoryRefreshRequestOutcome {
+    if !input.learning.controls.learn_facts {
+        return LongTermMemoryRefreshRequestOutcome::NotRequested;
+    }
     let extraction_state = ctx.extraction_state_store.get(input.chat_id).ok().flatten();
     let extraction_decision = evaluate_long_term_memory_extraction_turn(
         LongTermMemoryExtractionTurnInput {
@@ -1177,7 +1181,7 @@ mod tests {
                 task_learning_store: &StubTaskLearningStore::default(),
             },
             PostReplyMemoryMaintenanceInput {
-                mounted_subject_id: TEST_SUBJECT_ID,
+                learning: crate::memory::authorization::SubjectLearningScope::fixture("test"),
                 chat_id: "chat-1",
                 ingress: IngressKind::User,
                 channel: "chat_channel",
@@ -1251,7 +1255,7 @@ mod tests {
                 task_learning_store: &StubTaskLearningStore::default(),
             },
             PostReplyMemoryMaintenanceInput {
-                mounted_subject_id: TEST_SUBJECT_ID,
+                learning: crate::memory::authorization::SubjectLearningScope::fixture("test"),
                 chat_id: "chat-1",
                 ingress: IngressKind::User,
                 channel: "chat_channel",
@@ -1333,7 +1337,7 @@ mod tests {
                 task_learning_store: &StubTaskLearningStore::default(),
             },
             PostReplyMemoryMaintenanceInput {
-                mounted_subject_id: TEST_SUBJECT_ID,
+                learning: crate::memory::authorization::SubjectLearningScope::fixture("test"),
                 chat_id: "chat-1",
                 ingress: IngressKind::User,
                 channel: "chat_channel",
@@ -1416,7 +1420,7 @@ mod tests {
                 task_learning_store: &StubTaskLearningStore::default(),
             },
             PostReplyMemoryMaintenanceInput {
-                mounted_subject_id: TEST_SUBJECT_ID,
+                learning: crate::memory::authorization::SubjectLearningScope::fixture("test"),
                 chat_id: "chat-1",
                 ingress: IngressKind::User,
                 channel: "chat_channel",
@@ -1579,7 +1583,7 @@ mod tests {
                 task_learning_store: &task_learning_store,
             },
             PostReplyMemoryMaintenanceInput {
-                mounted_subject_id: TEST_SUBJECT_ID,
+                learning: crate::memory::authorization::SubjectLearningScope::fixture("test"),
                 chat_id: "chat-1",
                 ingress: IngressKind::User,
                 channel: "chat_channel",
@@ -1704,7 +1708,7 @@ mod tests {
                 task_learning_store: &StubTaskLearningStore::default(),
             },
             &PostReplyMemoryMaintenanceInput {
-                mounted_subject_id: TEST_SUBJECT_ID,
+                learning: crate::memory::authorization::SubjectLearningScope::fixture("test"),
                 chat_id: "chat-1",
                 ingress: IngressKind::User,
                 channel: "chat_channel",
@@ -1816,7 +1820,7 @@ mod tests {
                 task_learning_store: &StubTaskLearningStore::default(),
             },
             &PostReplyMemoryMaintenanceInput {
-                mounted_subject_id: TEST_SUBJECT_ID,
+                learning: crate::memory::authorization::SubjectLearningScope::fixture("test"),
                 chat_id: "chat-1",
                 ingress: IngressKind::User,
                 channel: "chat_channel",
@@ -1947,7 +1951,7 @@ mod tests {
                 task_learning_store: &StubTaskLearningStore::default(),
             },
             &PostReplyMemoryMaintenanceInput {
-                mounted_subject_id: TEST_SUBJECT_ID,
+                learning: crate::memory::authorization::SubjectLearningScope::fixture("test"),
                 chat_id: "chat-1",
                 ingress: IngressKind::User,
                 channel: "chat_channel",
@@ -2153,7 +2157,7 @@ mod tests {
                 task_learning_store: &StubTaskLearningStore::default(),
             },
             PostReplyMemoryMaintenanceInput {
-                mounted_subject_id: TEST_SUBJECT_ID,
+                learning: crate::memory::authorization::SubjectLearningScope::fixture("test"),
                 chat_id: "chat-1",
                 ingress: IngressKind::User,
                 channel: "chat_channel",
@@ -2237,7 +2241,7 @@ mod tests {
                 task_learning_store: &StubTaskLearningStore::default(),
             },
             PostReplyMemoryMaintenanceInput {
-                mounted_subject_id: TEST_SUBJECT_ID,
+                learning: crate::memory::authorization::SubjectLearningScope::fixture("test"),
                 chat_id: "chat-1",
                 ingress: IngressKind::User,
                 channel: "chat_channel",

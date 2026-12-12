@@ -105,12 +105,14 @@ impl SubjectSoulBinding {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SubjectDescriptor {
+    pub learning_controls: super::authorization::LearningControls,
+    pub incarnation: u64,
     pub subject_id: SubjectId,
     pub kind: SubjectKind,
     pub display_name: String,
     pub visibility: SubjectVisibility,
-    #[serde(default)]
     pub lifecycle_state: SubjectLifecycleState,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
@@ -128,6 +130,8 @@ impl SubjectDescriptor {
         visibility: SubjectVisibility,
     ) -> Self {
         Self {
+            learning_controls: super::authorization::LearningControls::STANDARD,
+            incarnation: 1,
             subject_id: subject_id.into().trim().to_string(),
             kind,
             display_name: display_name.into().trim().to_string(),
@@ -178,16 +182,27 @@ impl SubjectContractValidation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SubjectRegistry {
     pub memory_space_id: MemorySpaceId,
     pub subjects: Vec<SubjectDescriptor>,
+    // All generations through this watermark are permanently ineligible.
+    retired_through: BTreeMap<SubjectId, u64>,
 }
 
 impl SubjectRegistry {
+    pub fn learning_controls(&self, subject: &str) -> super::authorization::LearningControls {
+        self.subject(subject)
+            .filter(|row| row.lifecycle_state == SubjectLifecycleState::Active)
+            .map(|row| row.learning_controls)
+            .unwrap_or(super::authorization::LearningControls::DISABLED)
+    }
+
     pub fn empty(memory_space_id: impl Into<MemorySpaceId>) -> Self {
         Self {
             memory_space_id: memory_space_id.into().trim().to_string(),
             subjects: Vec::new(),
+            retired_through: BTreeMap::new(),
         }
     }
 
@@ -248,10 +263,37 @@ impl SubjectRegistry {
         if subject.subject_id != subject.subject_id.trim() {
             return Err("subject_id_non_canonical".to_string());
         }
+        if subject.subject_id.chars().any(char::is_control) {
+            return Err("subject_id_non_canonical".into());
+        }
+        if let Some(existing) = self.subject(&subject.subject_id) {
+            if existing == &subject {
+                return Ok(());
+            }
+            if existing.lifecycle_state == SubjectLifecycleState::Retired {
+                return Err("subject_retired".into());
+            }
+            if existing.kind != subject.kind
+                || existing.incarnation != subject.incarnation
+                || (existing.incarnation > 1 && existing.soul_binding != subject.soul_binding)
+            {
+                return Err("subject_identity_change".into());
+            }
+        } else if self.retired_through.contains_key(&subject.subject_id) || subject.incarnation != 1
+        {
+            return Err("subject_initial_incarnation_invalid".into());
+        }
+        if !self.valid_incarnation_before_retirement(&subject) {
+            return Err("subject_incarnation_invalid".into());
+        }
+        if subject.lifecycle_state == SubjectLifecycleState::Retired {
+            self.retired_through
+                .insert(subject.subject_id.clone(), subject.incarnation);
+        }
         if let Some(existing) = self
             .subjects
             .iter_mut()
-            .find(|existing| existing.subject_id == subject.subject_id)
+            .find(|s| s.subject_id == subject.subject_id)
         {
             *existing = subject;
         } else {
@@ -260,10 +302,79 @@ impl SubjectRegistry {
         Ok(())
     }
 
+    fn valid_incarnation_before_retirement(&self, subject: &SubjectDescriptor) -> bool {
+        self.retired_through
+            .get(&subject.subject_id)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            == Some(subject.incarnation)
+    }
+
+    /// Registration of a new instance is distinct from editing a live descriptor.
+    /// The Store must CAS the expected instance and the registry's authority root.
+    pub fn recreate_subject(
+        &mut self,
+        retired: &super::authorization::SubjectRef,
+        mut fresh: SubjectDescriptor,
+    ) -> Result<super::authorization::SubjectRef, String> {
+        if retired.space_id != self.memory_space_id
+            || retired.subject_id != fresh.subject_id
+            || self.retired_through.get(&fresh.subject_id) != Some(&retired.incarnation)
+            || fresh.incarnation != 1
+            || fresh.lifecycle_state != SubjectLifecycleState::Active
+        {
+            return Err("subject_recreation_mismatch".into());
+        }
+        let index = self
+            .subjects
+            .iter()
+            .position(|s| {
+                s.subject_id == retired.subject_id
+                    && s.lifecycle_state == SubjectLifecycleState::Retired
+                    && s.incarnation == retired.incarnation
+            })
+            .ok_or_else(|| "subject_retirement_missing".to_string())?;
+        fresh.incarnation = retired
+            .incarnation
+            .checked_add(1)
+            .ok_or_else(|| "subject_incarnation_exhausted".to_string())?;
+        let identity = super::authorization::SubjectRef::new(
+            &self.memory_space_id,
+            &fresh.subject_id,
+            fresh.incarnation,
+        )
+        .map_err(|_| "subject_incarnation_invalid".to_string())?;
+        if let Some(soul) = &mut fresh.soul_binding {
+            soul.soul_id = identity
+                .recreated_soul_id()
+                .map_err(|_| "subject_soul_digest_invalid".to_string())?;
+        }
+        let old = std::mem::replace(&mut self.subjects[index], fresh);
+        let validation = self.validate_contract();
+        if !validation.accepted {
+            self.subjects[index] = old;
+            return Err(validation.reason);
+        }
+        Ok(identity)
+    }
+
     pub fn subject(&self, subject_id: &str) -> Option<&SubjectDescriptor> {
         self.subjects
             .iter()
             .find(|subject| subject.subject_id == subject_id.trim())
+    }
+
+    pub fn active_ref(&self, id: &str) -> crate::Result<super::authorization::SubjectRef> {
+        let subject = self
+            .subject(id)
+            .filter(|s| {
+                s.lifecycle_state == SubjectLifecycleState::Active
+                    && self.valid_incarnation_before_retirement(s)
+            })
+            .ok_or_else(|| crate::Error::config_code("subject_registry", "subject_inactive"))?;
+        super::authorization::SubjectRef::new(&self.memory_space_id, id, subject.incarnation)
+            .map_err(|_| crate::Error::config_code("subject_registry", "invalid_subject_ref"))
     }
 
     pub fn registered_subject_ids(&self) -> Result<Vec<SubjectId>, String> {
@@ -323,11 +434,22 @@ impl SubjectRegistry {
         let mut seen = BTreeSet::new();
         let mut soul_owner_ids = BTreeSet::new();
         for subject in &self.subjects {
+            if subject.incarnation == 0 {
+                return SubjectContractValidation::rejected("subject_incarnation_zero");
+            }
             if subject.subject_id.trim().is_empty() {
                 return SubjectContractValidation::rejected("subject_id_empty");
             }
             if subject.subject_id != subject.subject_id.trim() {
                 return SubjectContractValidation::rejected("subject_id_non_canonical");
+            }
+            let valid_instance = if subject.lifecycle_state == SubjectLifecycleState::Retired {
+                self.retired_through.get(&subject.subject_id) == Some(&subject.incarnation)
+            } else {
+                self.valid_incarnation_before_retirement(subject)
+            };
+            if !valid_instance || subject.subject_id.chars().any(char::is_control) {
+                return SubjectContractValidation::rejected("subject_incarnation_invalid");
             }
             if !seen.insert(subject.subject_id.clone()) {
                 return SubjectContractValidation::rejected("subject_id_duplicate");
@@ -375,6 +497,13 @@ impl SubjectRegistry {
                 SubjectKind::HumanUser => {}
             }
         }
+        if self
+            .retired_through
+            .iter()
+            .any(|(id, n)| *n == 0 || !seen.contains(id))
+        {
+            return SubjectContractValidation::rejected("subject_retirement_invalid");
+        }
         SubjectContractValidation::accepted()
     }
 }
@@ -392,6 +521,8 @@ pub enum SubjectRelationshipKind {
 pub struct SubjectRelationshipEdge {
     pub edge_id: String,
     pub from_subject_id: SubjectId,
+    pub from_incarnation: u64,
+    pub to_incarnation: u64,
     pub to_subject_id: SubjectId,
     pub kind: SubjectRelationshipKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -404,6 +535,20 @@ pub struct SubjectRelationshipEdge {
 }
 
 impl SubjectRelationshipEdge {
+    pub fn between(
+        from: &SubjectDescriptor,
+        to: &SubjectDescriptor,
+        kind: SubjectRelationshipKind,
+    ) -> Self {
+        let mut edge = Self::new(&from.subject_id, &to.subject_id, kind);
+        edge.from_incarnation = from.incarnation;
+        edge.to_incarnation = to.incarnation;
+        if from.incarnation != 1 || to.incarnation != 1 {
+            edge.edge_id = format!("{}:{}:{}", edge.edge_id, from.incarnation, to.incarnation);
+        }
+        edge
+    }
+
     pub fn new(
         from_subject_id: impl Into<SubjectId>,
         to_subject_id: impl Into<SubjectId>,
@@ -420,6 +565,8 @@ impl SubjectRelationshipEdge {
         Self {
             edge_id,
             from_subject_id,
+            from_incarnation: 1,
+            to_incarnation: 1,
             to_subject_id,
             kind,
             relationship_id: None,
@@ -473,19 +620,19 @@ impl SubjectRelationshipGraph {
         }
 
         let mut graph = Self::empty(registry.memory_space_id.clone());
-        graph.edges.push(SubjectRelationshipEdge::new(
-            system.subject_id.clone(),
-            agent.subject_id.clone(),
+        graph.edges.push(SubjectRelationshipEdge::between(
+            system,
+            agent,
             SubjectRelationshipKind::Governs,
         ));
-        graph.edges.push(SubjectRelationshipEdge::new(
-            human.subject_id.clone(),
-            agent.subject_id.clone(),
+        graph.edges.push(SubjectRelationshipEdge::between(
+            human,
+            agent,
             SubjectRelationshipKind::CollaboratesWith,
         ));
-        graph.edges.push(SubjectRelationshipEdge::new(
-            agent.subject_id.clone(),
-            human.subject_id.clone(),
+        graph.edges.push(SubjectRelationshipEdge::between(
+            agent,
+            human,
             SubjectRelationshipKind::Represents,
         ));
         Ok(graph)
@@ -505,11 +652,18 @@ impl SubjectRelationshipGraph {
             if edge.edge_id.trim().is_empty() {
                 return SubjectContractValidation::rejected("relationship_edge_id_empty");
             }
-            if registry.subject(&edge.from_subject_id).is_none() {
+            let Some(from) = registry.subject(&edge.from_subject_id) else {
                 return SubjectContractValidation::rejected("relationship_from_subject_missing");
-            }
-            if registry.subject(&edge.to_subject_id).is_none() {
+            };
+            let Some(to) = registry.subject(&edge.to_subject_id) else {
                 return SubjectContractValidation::rejected("relationship_to_subject_missing");
+            };
+            if from.incarnation != edge.from_incarnation
+                || to.incarnation != edge.to_incarnation
+                || from.lifecycle_state == SubjectLifecycleState::Retired
+                || to.lifecycle_state == SubjectLifecycleState::Retired
+            {
+                return SubjectContractValidation::rejected("relationship_endpoint_stale");
             }
         }
         SubjectContractValidation::accepted()
@@ -555,11 +709,11 @@ impl SubjectScopedRuntime {
         if self.memory_space_id != registry.memory_space_id {
             return SubjectContractValidation::rejected("runtime_space_mismatch");
         }
-        if registry.subject(&self.mounted_subject_id).is_none() {
-            return SubjectContractValidation::rejected("runtime_mounted_subject_missing");
+        if registry.active_ref(&self.mounted_subject_id).is_err() {
+            return SubjectContractValidation::rejected("runtime_mounted_subject_inactive");
         }
-        if registry.subject(&self.actor_subject_id).is_none() {
-            return SubjectContractValidation::rejected("runtime_actor_subject_missing");
+        if registry.active_ref(&self.actor_subject_id).is_err() {
+            return SubjectContractValidation::rejected("runtime_actor_subject_inactive");
         }
         if self.agent_id.trim().is_empty() {
             return SubjectContractValidation::rejected("runtime_agent_id_empty");

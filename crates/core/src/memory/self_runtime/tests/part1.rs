@@ -1035,7 +1035,7 @@ fn self_runtime_method_distillation_uses_governed_task_learning_pipeline() {
         &skill_storage,
         &memory_store,
         authority,
-        "agent:test",
+        &crate::memory::authorization::SubjectLearningScope::fixture("test"),
         "chat_channel",
         "chat-1",
         now_secs,

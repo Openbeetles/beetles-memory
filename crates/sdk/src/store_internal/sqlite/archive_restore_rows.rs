@@ -29,7 +29,8 @@ pub(super) fn validate_private_doc(
     subject: &str,
 ) -> Result<()> {
     let ns = doc.namespace.as_str();
-    if ns == transcript_query::TRANSCRIPT_QUERY_KEYRING_NAMESPACE
+    if ns == crate::store_internal::platform::subject_authority::NAMESPACE
+        || ns == transcript_query::TRANSCRIPT_QUERY_KEYRING_NAMESPACE
         || !schema::store_memory_space_archive_json_namespaces().any(|allowed| allowed == ns)
     {
         return Err(reject("forbidden_archive_document"));
@@ -309,7 +310,20 @@ impl SqliteStoreEngine {
         let mut tx = disk_capacity::WriteFence::new(&db)?.begin(sql)?;
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
         let before = store_root::read(&tx)?;
-        if (before.json_rows as u64, before.blob_rows as u64) != expected {
+        // Local bootstrap records are not archive frames and are forbidden in
+        // validate_private_doc. Count only rows received from the stream.
+        let local_rows: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM bm_kv WHERE namespace=?1",
+                [crate::store_internal::platform::subject_authority::NAMESPACE],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        let local_rows =
+            u64::try_from(local_rows).map_err(|_| reject("archive_document_counts_differ"))?;
+        if (before.json_rows as u64).checked_sub(local_rows) != Some(expected.0)
+            || before.blob_rows as u64 != expected.1
+        {
             return Err(reject("archive_document_counts_differ"));
         }
         let needs_key: bool = tx

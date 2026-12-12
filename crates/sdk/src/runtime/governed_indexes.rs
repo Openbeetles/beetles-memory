@@ -42,10 +42,9 @@ pub(crate) fn project_long_term_evidence(
                 .transpose()
                 .map_err(|error| Error::config("long_term_source_evidence", error.to_string()))?,
         };
-        if record
-            .as_ref()
-            .is_some_and(|record| source.is_available_in(record))
-        {
+        if record.as_ref().is_some_and(|record| {
+            source.is_available_for_fact(record, entry.subject_visibility.private_scope())
+        }) {
             available.insert(source.display_citation());
         }
     }

@@ -753,6 +753,17 @@ fn long_term_control_list_and_detail_use_the_governed_runtime_view() {
     assert!(private_detail.tombstone.is_none());
     assert!(private_detail.transcript_refs.is_empty());
 
+    platform
+        .initialize_subject_registry(
+            bm_sdk::SubjectRegistry::single_agent_default_with_subject(
+                "owner-b",
+                "agent-b",
+                None,
+                "subject-b",
+            )
+            .unwrap(),
+        )
+        .unwrap();
     let other_runtime = support::test_runtime_with_identity_scope_and_subject(
         platform,
         profile,
@@ -1289,18 +1300,21 @@ fn runtime_mark_stale_excludes_owner_before_rank_selection_and_render() {
     );
     assert_projection_exact_zero(&runtime, "release safety", &record.content);
 
-    runtime
+    let restricted =
+        MemorySubjectVisibilityPolicy::OnlySubjects(vec![runtime.subject_id().to_owned()]);
+    let report = runtime
         .mutate_long_term_memory(MemoryLongTermMutationRequest {
             operation: MemoryLongTermMutation::ChangeScope {
                 target: MemoryLongTermTarget::RecordId(record.id.clone()),
-                source_scope: bm_sdk::LongTermMemorySourceScope::User,
-                subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+                source_scope: record.source_scope,
+                subject_visibility: restricted.clone(),
             },
             reason: "scope change must preserve explicit stale state".to_string(),
             dry_run: false,
             mode_input: RuntimeLifecycleModeInput::default(),
         })
         .expect("change scope after mark stale");
+    assert!(report.accepted, "{report:?}");
     let after_scope_change = runtime
         .recall(MemoryRecallRequest {
             temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
@@ -1332,8 +1346,8 @@ fn runtime_mark_stale_excludes_owner_before_rank_selection_and_render() {
         privacy: record.privacy,
         source_chat_id: record.source_chat_id.clone(),
         source_type: Some(record.source_type),
-        source_scope: Some(bm_sdk::LongTermMemorySourceScope::User),
-        subject_visibility: record.subject_visibility.clone(),
+        source_scope: Some(record.source_scope),
+        subject_visibility: restricted.clone(),
         provenance: record.provenance,
         confidence: Some(record.confidence),
         freshness: Some(record.freshness),
@@ -1483,7 +1497,7 @@ fn runtime_supersede_excludes_predecessor_and_admits_exact_cross_owner_successor
         .expect("corrected predecessor");
     assert_eq!(predecessor.last_confirmed_at, None);
     let successor_content = "Use the signed release manifest as the replacement safety authority.";
-    runtime
+    let result = runtime
         .mutate_long_term_memory(MemoryLongTermMutationRequest {
             operation: MemoryLongTermMutation::Supersede {
                 target: MemoryLongTermTarget::RecordId(predecessor.id.clone()),
@@ -1520,6 +1534,7 @@ fn runtime_supersede_excludes_predecessor_and_admits_exact_cross_owner_successor
         })
         .expect("supersede owner");
 
+    assert!(result.accepted, "{result:#?}");
     let successor = runtime
         .list_long_term_memory(MemoryLongTermListRequest {
             query: LongTermMemoryQuery {
@@ -1536,6 +1551,7 @@ fn runtime_supersede_excludes_predecessor_and_admits_exact_cross_owner_successor
         .next()
         .expect("successor owner")
         .record;
+    assert_eq!(successor.source_scope, predecessor.source_scope);
     assert_ne!(successor.id, predecessor.id);
     assert_eq!(successor.owner_revision, 1);
     assert_eq!(successor.last_confirmed_at, None);
@@ -1703,8 +1719,10 @@ fn runtime_revised_predecessor_uses_the_exact_half_open_historical_interval() {
         .mutate_long_term_memory(MemoryLongTermMutationRequest {
             operation: MemoryLongTermMutation::ChangeScope {
                 target: MemoryLongTermTarget::RecordId(record.id.clone()),
-                source_scope: bm_sdk::LongTermMemorySourceScope::World,
-                subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+                source_scope: record.source_scope,
+                subject_visibility: MemorySubjectVisibilityPolicy::OnlySubjects(vec![runtime
+                    .subject_id()
+                    .to_owned()]),
             },
             reason: "advance a non-semantic revised owner".to_string(),
             dry_run: false,
@@ -2335,6 +2353,7 @@ fn runtime_mutates_long_term_memory_from_transcript_derived_ref_target() {
     let turn = &replay.slice.turns[0];
     let message = &turn.input_messages[0];
     let evidence_ref = TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: runtime.memory_space_id().to_string(),
         channel_id: "llm.gateway".to_string(),
         conversation_id: "conversation-a".to_string(),
@@ -2353,7 +2372,9 @@ fn runtime_mutates_long_term_memory_from_transcript_derived_ref_target() {
                     kind: LongTermMemoryKind::Preference,
                     topic: "response_style".to_string(),
                 },
-                long_term_subject_visibility: Some(MemorySubjectVisibilityPolicy::AllSubjects),
+                long_term_subject_visibility: Some(MemorySubjectVisibilityPolicy::OnlySubjects(
+                    vec![runtime.subject_id().to_owned()],
+                )),
                 privacy: MemoryPrivacyClass::SharedWithSubject,
                 content: MemoryCandidateContent::Text {
                     topic: "response_style".to_string(),
@@ -2540,4 +2561,73 @@ fn runtime_rejects_bulk_forget_when_profile_hides_capability() {
         .expect_err("bulk forget hidden");
 
     assert_eq!(err.stage(), "memory_runtime_operation");
+}
+
+#[test]
+fn chat_narrowing_fences_list_detail_history_and_prompt_but_keeps_original_chat() {
+    let profile = support::host_test_profile();
+    let store = support::seeded_store_platform(profile);
+    let a = support::test_runtime_with_scope(store.clone(), profile, "local", "chat-1");
+    let b = support::test_runtime_with_scope(store.clone(), profile, "local", "chat-2");
+    let list = |r: &bm_sdk::MemoryRuntime| {
+        r.list_long_term_memory(MemoryLongTermListRequest {
+            query: LongTermMemoryQuery::default(),
+            cursor: None,
+            limit: 10,
+            view: MemoryLongTermControlView::HostUi,
+        })
+        .unwrap()
+        .records
+    };
+    let entry = list(&b).remove(0).record;
+    let owner = GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, entry.id.clone());
+    let decision = a
+        .mutate_long_term_memory(MemoryLongTermMutationRequest {
+            operation: MemoryLongTermMutation::ChangeScope {
+                target: MemoryLongTermTarget::RecordId(entry.id.clone()),
+                source_scope: bm_sdk::LongTermMemorySourceScope::Chat,
+                subject_visibility: entry.subject_visibility.clone(),
+            },
+            reason: "only original chat".into(),
+            dry_run: false,
+            mode_input: Default::default(),
+        })
+        .unwrap();
+    assert!(decision.accepted, "{}", decision.reason);
+    assert_eq!(list(&a).len(), 1);
+    assert!(list(&b).is_empty());
+    assert!(b
+        .get_long_term_memory(MemoryLongTermDetailRequest {
+            target: MemoryLongTermTarget::RecordId(entry.id.clone()),
+            view: MemoryLongTermControlView::Operator
+        })
+        .unwrap()
+        .record
+        .is_none());
+    let query = "release safety artifacts";
+    assert_projection_exact_zero(&b, query, &entry.content);
+    let current = b
+        .recall(MemoryRecallRequest {
+            temporal_operation: MemoryRecallTemporalOperation::Current,
+            structured_query_facets: vec![],
+            query: query.into(),
+            limit: 10,
+            tool_registry_refs: vec![],
+        })
+        .unwrap();
+    assert_long_term_owner_exact_zero(&current, &owner, &entry.content);
+    let before = historical_as_of_time_before_termination(
+        &store,
+        &entry.id,
+        LongTermControlOperation::ChangeScope,
+    );
+    assert_long_term_owner_exact_zero(
+        &recall_historical(&b, query, before),
+        &owner,
+        &entry.content,
+    );
+    assert!(!recall_historical(&a, query, before)
+        .delivery_report
+        .rendered_capsules
+        .is_empty());
 }

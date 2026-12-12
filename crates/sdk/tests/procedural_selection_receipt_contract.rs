@@ -801,7 +801,13 @@ fn human_confirmation_uses_registry_actor_and_note_cannot_substitute() {
     scoped.actor_subject_id = human_id.clone();
     let memory = MemoryRuntime::builder()
         .identity(agent.identity().clone())
-        .scope(agent.scope().clone())
+        .scope(
+            agent
+                .scope()
+                .clone()
+                .with_conversation_id("human-confirmation")
+                .unwrap(),
+        )
         .subject_registry(agent.subject_registry().clone())
         .scoped_runtime(scoped)
         .store(store.clone())
@@ -831,6 +837,7 @@ fn human_confirmation_uses_registry_actor_and_note_cannot_substitute() {
         input
     };
     let mut input = single(&human, "real-human");
+    input.turn.conversation.conversation_id = Some("human-confirmation".into());
     input.learning.human_confirmation_operation_id = Some("confirmation-real".into());
     let result = human.submit(input).unwrap();
     complete(human.clone(), &result.procedural_learning.job_id.unwrap());

@@ -470,6 +470,7 @@ fn canonical_same_chat_and_turn_id_are_isolated_by_mounted_subject() {
             perception_retention: None,
             perception_source_uses: Vec::new(),
             external_content_manifest: None,
+            source_scope: None,
             mounted_relationship_id: None,
             now_secs: 101,
         };
@@ -614,6 +615,7 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
                 perception_retention: None,
                 perception_source_uses: Vec::new(),
                 external_content_manifest: None,
+                source_scope: None,
                 mounted_relationship_id: None,
                 now_secs: 101,
             },
@@ -649,6 +651,7 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
                 perception_retention: None,
                 perception_source_uses: Vec::new(),
                 external_content_manifest: None,
+                source_scope: None,
                 mounted_relationship_id: None,
                 now_secs: 101,
             },
@@ -674,6 +677,7 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
                 perception_retention: None,
                 perception_source_uses: Vec::new(),
                 external_content_manifest: None,
+                source_scope: None,
                 mounted_relationship_id: None,
                 now_secs: 101,
             },
@@ -1187,7 +1191,8 @@ fn trust_boundary_requires_old_root_removal_and_unique_new_root() {
         Ok((namespace == "task_learning" && key == "learning")
             .then(|| serde_json::to_value(&before).unwrap()))
     };
-    validate_recall_index_mutation_closure(&batch, read_before, |_, _| Ok(None)).unwrap();
+    validate_recall_index_mutation_closure(&batch, &BTreeSet::new(), read_before, |_, _| Ok(None))
+        .unwrap();
 
     let mut missing_old = batch.clone();
     missing_old.mutations.retain(|mutation| {
@@ -1195,9 +1200,13 @@ fn trust_boundary_requires_old_root_removal_and_unique_new_root() {
         StoreMutation::PutJson { namespace, key, .. }
             if namespace == TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE && key == &old_root.physical_key)
     });
-    assert!(
-        validate_recall_index_mutation_closure(&missing_old, read_before, |_, _| Ok(None)).is_err()
-    );
+    assert!(validate_recall_index_mutation_closure(
+        &missing_old,
+        &BTreeSet::new(),
+        read_before,
+        |_, _| Ok(None)
+    )
+    .is_err());
 
     let wrong_root = TaskLearningByChatIndex::build(
         1,
@@ -1219,5 +1228,11 @@ fn trust_boundary_requires_old_root_removal_and_unique_new_root() {
     .unwrap();
     let mut wrong = batch;
     wrong.mutations.push(root_mutation(wrong_root));
-    assert!(validate_recall_index_mutation_closure(&wrong, read_before, |_, _| Ok(None)).is_err());
+    assert!(validate_recall_index_mutation_closure(
+        &wrong,
+        &BTreeSet::new(),
+        read_before,
+        |_, _| Ok(None)
+    )
+    .is_err());
 }

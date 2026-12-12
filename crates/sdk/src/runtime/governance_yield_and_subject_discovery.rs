@@ -296,12 +296,7 @@ impl MemoryRuntime {
         )?;
         let source = self.load_governance_transcript(job)?;
         Self::verify_governance_transcript_commitment(job, &source)?;
-        self.rebind_subject_learning_scope(
-            &identity.channel_id,
-            &identity.chat_id,
-            &identity.conversation_id,
-            source.mounted_relationship_id.as_deref(),
-        )
+        self.rebind_governance_source(job, Some(&source))
     }
 
     pub(crate) fn runtime_for_subject_governance_job_or_unverified_scope(
@@ -313,19 +308,36 @@ impl MemoryRuntime {
             &identity.memory_space_id,
             &identity.mounted_subject_id,
         )?;
-        let mounted_relationship_id = self
+        // Missing or withdrawn records still need the scheduler's existing
+        // cancellation path. Never rebind a trusted scope from unverified data.
+        let verified = self
             .load_governance_transcript(job)
-            .and_then(|source| {
-                Self::verify_governance_transcript_commitment(job, &source)?;
-                Ok(source.mounted_relationship_id)
-            })
             .ok()
-            .flatten();
+            .filter(|record| Self::verify_governance_transcript_commitment(job, record).is_ok());
+        self.rebind_governance_source(job, verified.as_ref())
+    }
+
+    fn rebind_governance_source(
+        self: &Arc<Self>,
+        job: &PostTurnGovernanceJob,
+        source: Option<&TranscriptTurnRecord>,
+    ) -> Result<Arc<Self>> {
+        let identity = &job.identity;
+        let relationship = if let Some(source) = source {
+            let scope = source.require_source_scope()?;
+            scope.authorize_learning_worker(
+                &self.config.subject_registry,
+                &self.config.scoped_runtime,
+            )?;
+            scope.relationship().cloned()
+        } else {
+            None
+        };
         self.rebind_subject_learning_scope(
             &identity.channel_id,
             &identity.chat_id,
             &identity.conversation_id,
-            mounted_relationship_id.as_deref(),
+            relationship,
         )
     }
 
@@ -343,7 +355,11 @@ impl MemoryRuntime {
             channel_id,
             chat_id,
             conversation_id,
-            mounted_relationship_id,
+            mounted_relationship_id.map(|relationship_id| RelationshipScope {
+                relationship_id: relationship_id.to_owned(),
+                channel: channel_id.to_owned(),
+                conversation_id: Some(conversation_id.to_owned()),
+            }),
         )
     }
 
@@ -366,19 +382,13 @@ impl MemoryRuntime {
         channel_id: &str,
         chat_id: &str,
         conversation_id: &str,
-        mounted_relationship_id: Option<&str>,
+        relationship: Option<RelationshipScope>,
     ) -> Result<Arc<Self>> {
         let current = &self.config.scope;
-        let current_relationship_id = self
-            .config
-            .scoped_runtime
-            .relationship_scope
-            .as_ref()
-            .map(|scope| scope.relationship_id.as_str());
         if channel_id == current.channel
             && chat_id == current.chat_id
             && conversation_id == current.conversation_id_or_chat_id()
-            && mounted_relationship_id == current_relationship_id
+            && relationship == self.config.scoped_runtime.relationship_scope
         {
             return Ok(Arc::clone(self));
         }
@@ -390,12 +400,41 @@ impl MemoryRuntime {
         // The source relationship belongs to the verified turn. Its speaker
         // attribution is evidence and does not confer the worker's privileges.
         let mut next_scoped_rt = self.config.scoped_runtime.clone();
-        next_scoped_rt.relationship_scope =
-            mounted_relationship_id.map(|relationship_id| RelationshipScope {
-                relationship_id: relationship_id.to_owned(),
-                channel: channel_id.to_owned(),
-                conversation_id: Some(conversation_id.to_owned()),
-            });
+        next_scoped_rt.relationship_scope = relationship;
+        self.learning_runtime_with_scope(next_scope, next_scoped_rt)
+    }
+
+    /// Only the factual planner uses the originating actor's private partition.
+    /// Lease, disclosure, Soul and completion remain on the worker runtime.
+    pub(super) fn factual_learning_runtime(
+        &self,
+        source: &TranscriptTurnRecord,
+    ) -> Result<Option<Arc<Self>>> {
+        let scope = source.require_source_scope()?;
+        if scope
+            == &bm_core::memory::PrivateFactScope::resolve(
+                &self.config.subject_registry,
+                &self.config.scoped_runtime,
+            )?
+        {
+            return Ok(None);
+        }
+        let mut scoped = self.config.scoped_runtime.clone();
+        scoped
+            .actor_subject_id
+            .clone_from(&scope.actor().subject_id);
+        scoped.relationship_scope = scope.relationship().cloned();
+        let mut next = self.config.scope.clone();
+        next.conversation_id = Some(source.key.conversation_id.clone());
+        self.learning_runtime_with_scope(next, scoped).map(Some)
+    }
+
+    fn learning_runtime_with_scope(
+        &self,
+        next_scope: MemoryScope,
+        next_scoped_rt: SubjectScopedRuntime,
+    ) -> Result<Arc<Self>> {
+        let conversation_id = next_scope.conversation_id_or_chat_id().to_owned();
         let mut event_scope = self.memory_write_transaction_scope();
         event_scope.channel.clone_from(&next_scope.channel);
         event_scope.chat_id.clone_from(&next_scope.chat_id);
@@ -432,7 +471,7 @@ impl MemoryRuntime {
             runtime_skill_materializer_resolver: self.runtime_skill_materializer_resolver.clone(),
             lifecycle: RuntimeLifecycleEngine,
             agent_tool_registries: Mutex::new(tool_regs),
-            last_conversation_id: Mutex::new(Some(conversation_id.to_owned())),
+            last_conversation_id: Mutex::new(Some(conversation_id)),
             governance_current_binding: Arc::clone(&self.governance_current_binding),
             learning_wake_sinks: Mutex::new(wake_sinks),
             last_idle_cycle_disposition: AtomicU8::new(

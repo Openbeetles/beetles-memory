@@ -53,7 +53,7 @@ impl MemoryRuntime {
             } else {
                 platform.session_summary_store()
             };
-        let long_term_memory_store = self.config.long_term_memory_read_store.clone();
+        let long_term_memory_store = self.governed_fact_view();
         let execution_state_store = platform.execution_state_store();
         let active_work_store = platform.active_work_store();
         let task_run_store = platform.task_run_store();
@@ -195,7 +195,7 @@ impl MemoryRuntime {
             session_store: session_store.as_ref(),
             memory_store: memory_store.as_ref(),
             session_summary_store: session_summary_store.as_ref(),
-            long_term_memory_store: long_term_memory_store.as_ref(),
+            long_term_memory_store: &long_term_memory_store,
             execution_state_store: execution_state_store.as_ref(),
             active_work_store: active_work_store.as_ref(),
             task_run_store: task_run_store.as_ref(),
@@ -327,22 +327,11 @@ impl MemoryRuntime {
         let memory_store = platform.memory_store();
         let execution_state_store = platform.execution_state_store();
         let active_work_store = platform.active_work_store();
-        let long_term_memory_store = self.config.long_term_memory_read_store.clone();
+        let long_term_memory_store = self.governed_fact_view();
         let planning_long_term = PlanningLongTermMemoryStore::new(
-            long_term_memory_store.as_ref(),
+            &long_term_memory_store,
             &self.config.scoped_runtime.actor_subject_id,
-            LongTermSourceContext {
-                platform: self.config.store_platform.as_ref(),
-                memory_space_id: &self.config.memory_space_id,
-                mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
-                mounted_relationship_id: self
-                    .config
-                    .scoped_runtime
-                    .relationship_scope
-                    .as_ref()
-                    .map(|scope| scope.relationship_id.as_str()),
-                admitted_turn: None,
-            },
+            self.long_term_sources(None),
         )?;
         let continuity_capsule_store = platform.continuity_capsule_store();
         let extraction_state_store = platform.long_term_memory_extraction_state_store();
@@ -369,7 +358,7 @@ impl MemoryRuntime {
             session_summary_store: session_summary_store.as_ref(),
             execution_state_store: execution_state_store.as_ref(),
             active_work_store: active_work_store.as_ref(),
-            long_term_memory_store: long_term_memory_store.as_ref(),
+            long_term_memory_store: &long_term_memory_store,
             continuity_capsule_store: continuity_capsule_store.as_ref(),
             extraction_state_store: extraction_state_store.as_ref(),
             turn_ledger_store: turn_ledger_store.as_ref(),
@@ -379,7 +368,10 @@ impl MemoryRuntime {
             task_learning_store: task_learning_store.as_ref(),
         };
         let input = PostReplyMemoryMaintenanceInput {
-            mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.as_str(),
+            learning: bm_core::memory::authorization::SubjectLearningScope::resolve(
+                &self.config.subject_registry,
+                &self.config.scoped_runtime,
+            )?,
             chat_id: &self.config.scope.chat_id,
             ingress: request.ingress,
             channel: &self.config.scope.channel,
@@ -394,10 +386,16 @@ impl MemoryRuntime {
         };
         let mut long_term_refresh_enqueued = false;
         let llm = self.config.llm.as_deref().unwrap_or(llm);
-        let report = run_post_reply_memory_maintenance(http, llm, ctx, input, || {
-            long_term_refresh_enqueued = true;
-            true
-        });
+        let report = run_post_reply_memory_maintenance(
+            http,
+            &super::subject_authority::AuthorizedModel::mounted(self, llm),
+            ctx,
+            input,
+            || {
+                long_term_refresh_enqueued = true;
+                true
+            },
+        );
         self.validate_long_term_entry_subject_visibility_registry_membership(
             &report.hygiene_outcome.planned_long_term_entries,
         )?;
@@ -696,6 +694,12 @@ impl MemoryRuntime {
                 perception_retention,
                 perception_source_uses,
                 external_content_manifest,
+                source_scope: Some(Box::new(
+                    bm_core::memory::authorization::SubjectLearningScope::resolve(
+                        &self.config.subject_registry,
+                        &self.config.scoped_runtime,
+                    )?,
+                )),
                 mounted_relationship_id: self
                     .config
                     .scoped_runtime
@@ -951,6 +955,7 @@ impl MemoryRuntime {
             include_current_generation_layers,
             selected_core,
             turn_transcript: None,
+            learning_controls: self.subject_registry().learning_controls(self.subject_id()),
             persona_evidence: None,
             inherited_sources: Vec::new(),
         })
@@ -963,7 +968,8 @@ impl MemoryRuntime {
         base: &SubjectSoulAutonomousPlanningBase,
         request: &MemoryTurnFinalizeRequest,
     ) -> Result<bool> {
-        if request.turn.source.ingress != IngressKind::User
+        if !base.learning_controls.grow_persona
+            || request.turn.source.ingress != IngressKind::User
             || request.turn.source.channel == "cron"
             || request.turn.conversation.channel == "cron"
         {
@@ -1196,7 +1202,7 @@ impl MemoryRuntime {
         let platform = self.config.platform.as_ref();
         let memory_store = platform.memory_store();
         let execution_state_store = platform.execution_state_store();
-        let long_term_memory_store = self.config.long_term_memory_read_store.clone();
+        let long_term_memory_store = self.governed_fact_view();
         let continuity_capsule_store = platform.continuity_capsule_store();
         let world_sense_store = platform.world_sense_store();
         let remind_store = platform.remind_at_store();
@@ -1249,6 +1255,13 @@ impl MemoryRuntime {
             http,
             governance_llm,
             SelfRuntimeContext {
+                learning: bm_core::memory::authorization::SubjectLearningScope {
+                    source: bm_core::memory::PrivateFactScope::resolve(
+                        &self.config.subject_registry,
+                        &self.config.scoped_runtime,
+                    )?,
+                    controls: base.learning_controls,
+                },
                 perceptions: &perception_views,
                 resource_snapshot: Some(&resource_snapshot),
                 host_environment: host_environment.as_ref(),
@@ -1265,7 +1278,7 @@ impl MemoryRuntime {
                 memory_store: memory_store.as_ref(),
                 session_summary_store: &proven_session,
                 execution_state_store: execution_state_store.as_ref(),
-                long_term_memory_store: long_term_memory_store.as_ref(),
+                long_term_memory_store: &long_term_memory_store,
                 continuity_capsule_store: continuity_capsule_store.as_ref(),
                 self_model_store: &verified_stores,
                 self_authored_core_store: &verified_stores,

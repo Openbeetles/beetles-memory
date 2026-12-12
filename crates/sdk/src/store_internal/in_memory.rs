@@ -302,6 +302,14 @@ impl StoreEngine for InMemoryStoreEngine {
             memory.charge(undo.bytes)?;
         }
         memory.charge_request(request)?;
+        super::platform::subject_authority::validate_live_authority(admission, |ns, key| {
+            let current = state.json.get(&(ns.into(), key.into()));
+            if let Some(root) = current {
+                // Both comparison values are released before staging the content read set.
+                memory.check_scratch(json_row(ns, key, root).saturating_mul(2))?;
+            }
+            Ok(current.cloned())
+        })?;
         let mut touched = BackendTransactionState::default();
         for address in &request.read_set().json {
             if let Some(value) = state.json.get(address) {
@@ -354,7 +362,9 @@ impl StoreEngine for InMemoryStoreEngine {
             .filter(|event_id| state.event_ids.contains(*event_id))
             .map(str::to_string)
             .collect();
-        let usage = if memory_usage::count_whole_store(admission.memory_sample) {
+        let usage = if request.initializes_authority_directory()
+            || memory_usage::count_whole_store(admission.memory_sample)
+        {
             StoreBackendUsage {
                 kv_entries: state.json.len().saturating_add(state.blobs.len()),
                 blob_bytes: state.ledger.blob_bytes,
@@ -363,6 +373,11 @@ impl StoreEngine for InMemoryStoreEngine {
         } else {
             StoreBackendUsage::touched(&touched)
         };
+        if request.initializes_authority_directory() {
+            for event in &state.events {
+                super::platform::subject_authority::require_bootstrap_event(event)?;
+            }
+        }
         let mut plan = apply_transaction(
             admission,
             request,
@@ -662,6 +677,10 @@ impl StoreEngine for InMemoryStoreEngine {
         blobs: &[StoreSnapshotBlob],
         events: &[MemoryStoreEvent],
     ) -> Result<StoreSnapshotReplaceReport> {
+        super::platform::subject_authority::reject_replacement(
+            json_namespaces.iter().copied(),
+            json_docs,
+        )?;
         if events.len() > self.capacity.event_log_max_items {
             return Err(store_budget_error(format!(
                 "event log items {} exceed {}",

@@ -157,6 +157,18 @@ impl SqliteStoreEngine {
             .map_err(|e| Error::config(STAGE, e.to_string()))?;
         let mut tx = disk_capacity::WriteFence::new(&db)?.begin(sql)?;
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
+        crate::store_internal::platform::subject_authority::validate_live_authority(
+            admission,
+            |ns, key| {
+                super::cell::json(
+                    &tx,
+                    ns,
+                    key,
+                    admission.operation_capacity().snapshot_max_bytes,
+                    STAGE,
+                )
+            },
+        )?;
         tx.reserve(|bytes, unit| admission.sqlite_growth_budget(bytes, unit))?;
         let Some(result) = f(&tx)? else {
             return Ok(None);

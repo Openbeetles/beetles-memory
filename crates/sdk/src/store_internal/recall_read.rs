@@ -1520,13 +1520,14 @@ impl RecallImmutableReadContext<'_> {
     pub(crate) fn materialize_archive_catalog(
         &mut self,
         space: &str,
-        subject: &str,
+        scope: &bm_core::memory::PrivateFactScope,
         channel: &str,
         limit: usize,
     ) -> Result<Vec<ConversationKey>> {
         use super::transcript_query::{
             catalog_state_key, TranscriptCatalogState, TRANSCRIPT_CATALOG_STATE_NAMESPACE,
         };
+        let subject = scope.mounted().subject_id.as_str();
         let state_key = catalog_state_key(space, subject, Some(channel));
         let state: Option<TranscriptCatalogState> = self
             .read_json_value(TRANSCRIPT_CATALOG_STATE_NAMESPACE, &state_key)?
@@ -1539,7 +1540,7 @@ impl RecallImmutableReadContext<'_> {
         } else {
             0
         };
-        let heads = self
+        let mut heads = self
             .session
             .recent_catalog_heads(space, subject, channel, limit)?;
         if heads.len() as u64 != count.min(limit as u64) {
@@ -1548,6 +1549,7 @@ impl RecallImmutableReadContext<'_> {
                 "scoped directory window differs from the pinned catalog count",
             ));
         }
+        heads.retain(|head| head.may_contain(scope));
         let keys = heads.iter().map(|head| head.key.clone()).collect();
         self.archive_catalog = Some(MaterializedArchiveCatalog {
             space: space.to_owned(),

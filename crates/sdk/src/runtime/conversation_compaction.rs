@@ -34,6 +34,13 @@ impl MemoryRuntime {
             .map(|binding| binding.soul_id.as_str())
     }
 
+    pub(super) fn compaction_source_scope(&self) -> Result<bm_core::memory::PrivateFactScope> {
+        bm_core::memory::PrivateFactScope::resolve(
+            &self.config.subject_registry,
+            &self.config.scoped_runtime,
+        )
+    }
+
     pub(super) fn compaction_relationship(&self) -> Option<&str> {
         self.config
             .scoped_runtime
@@ -87,8 +94,7 @@ impl MemoryRuntime {
         };
         platform.visible_compaction(
             key,
-            self.subject_id(),
-            self.compaction_relationship(),
+            &self.compaction_source_scope()?,
             &self.config.scope.chat_id,
             self.compaction_soul_id(),
             &self.current_privacy_digest(),
@@ -97,8 +103,13 @@ impl MemoryRuntime {
         )
     }
 
-    fn check_compaction_turn(&self, turn: &TranscriptTurnRecord) -> Result<()> {
-        if turn.session_chat_id != self.config.scope.chat_id
+    fn check_compaction_turn(
+        &self,
+        scope: &bm_core::memory::PrivateFactScope,
+        turn: &TranscriptTurnRecord,
+    ) -> Result<()> {
+        if !scope.permits_turn(turn)
+            || turn.session_chat_id != self.config.scope.chat_id
             || turn.mounted_relationship_id.as_deref() != self.compaction_relationship()
         {
             return Err(Error::config_code(STAGE, "compaction_scope_not_authorized"));
@@ -117,6 +128,10 @@ impl MemoryRuntime {
         let platform = self.store_platform_for_memory_space(STAGE)?;
         let subject = self.subject_id();
         let source = platform.compaction_source(&req.key, subject)?;
+        let source_scope = self.compaction_source_scope()?;
+        if !source.catalog.exclusively_owned_by(&source_scope) {
+            return Err(Error::config_code(STAGE, "compaction_scope_not_authorized"));
+        }
         if req.through_sequence > source.head.last_sequence {
             return Err(Error::config_code(STAGE, "compaction_prefix_out_of_range"));
         }
@@ -126,7 +141,7 @@ impl MemoryRuntime {
             req.through_sequence,
             req.through_sequence,
             &budget,
-            |turn| self.check_compaction_turn(&turn),
+            |turn| self.check_compaction_turn(&source_scope, &turn),
         )?;
         let intent = req.intent_digest()?;
         let preflight = StoreMutationOperationPreflight::new(req.operation.clone(), &intent)?;
@@ -179,7 +194,8 @@ impl MemoryRuntime {
         let check_before_model = |links: &[CompactionVisualSource]| {
             self.authorize_compaction(&req)?;
             let current = platform.compaction_source(&req.key, subject)?;
-            if current.incarnation != source.incarnation
+            if !current.catalog.exclusively_owned_by(&source_scope)
+                || current.incarnation != source.incarnation
                 || current.catalog.content_generation != source.catalog.content_generation
                 || current.previous != source.previous
                 || platform.compaction_subject_generation(
@@ -205,7 +221,7 @@ impl MemoryRuntime {
             req.through_sequence,
             &budget,
             |turn| {
-                self.check_compaction_turn(&turn)?;
+                self.check_compaction_turn(&source_scope, &turn)?;
                 let accepted =
                     self.compaction_accept_visual(platform, &turn, &budget, &mut sources)?;
                 latest_source_at = latest_source_at.max(turn.created_at).max(turn.updated_at);
@@ -254,7 +270,7 @@ impl MemoryRuntime {
             req.through_sequence,
             &budget,
             |turn| {
-                self.check_compaction_turn(&turn)?;
+                self.check_compaction_turn(&source_scope, &turn)?;
                 let accepted =
                     self.compaction_accept_visual(platform, &turn, &budget, &mut verified_sources)?;
                 if can_govern
@@ -463,6 +479,7 @@ impl MemoryRuntime {
                 .is_some_and(|p| p.checkpoint.through_sequence >= req.through_sequence)
         {
             if let Some(sequence) = platform.replay_compaction_governance(req)? {
+                let source_scope = self.compaction_source_scope()?;
                 platform.visit_compaction_turns(
                     &req.key,
                     self.subject_id(),
@@ -470,7 +487,7 @@ impl MemoryRuntime {
                     sequence,
                     budget,
                     |turn| {
-                        self.check_compaction_turn(&turn)?;
+                        self.check_compaction_turn(&source_scope, &turn)?;
                         let accepted = self.compaction_accept_visual(
                             platform,
                             &turn,

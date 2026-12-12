@@ -14,6 +14,8 @@ mod governance_maint;
 mod long_term_skill_ops;
 mod paged_store;
 mod projection_recall;
+mod skill_access;
+mod soul_lineage;
 mod soul_ops;
 pub mod store;
 mod transcript_head;
@@ -26,9 +28,9 @@ use std::sync::{Arc, Mutex, Weak};
 use bm_core::budget::{RuntimeBudgetAuthority, RuntimeBudgetReport, RuntimeRetentionQuotaReport};
 use bm_core::feature_gate::{profile_capability_catalog, ProfileId};
 use bm_core::memory::{
-    default_agent_subject_id, default_memory_space_id, relationship_scope,
-    PostTurnGovernanceExecutionBindingV1, ProceduralApplicabilityContextV1, SubjectLifecycleState,
-    SubjectRegistry, SubjectRelationshipGraph, SubjectScopedRuntime,
+    default_agent_subject_id, default_memory_space_id, PostTurnGovernanceExecutionBindingV1,
+    ProceduralApplicabilityContextV1, SubjectLifecycleState, SubjectRegistry,
+    SubjectRelationshipGraph, SubjectScopedRuntime,
 };
 use bm_core::metrics::{
     OperatorReadinessReport, RuntimeMetricEvent, RuntimeMetricEventKind, RuntimeMetricsQuery,
@@ -67,6 +69,7 @@ pub struct MemoryRuntimeConfig {
     pub identity: MemoryIdentity,
     pub memory_space_id: String,
     pub subject_id: String,
+    fact_partition: long_term_skill_ops::FactPartition,
     pub scoped_runtime: Box<SubjectScopedRuntime>,
     pub subject_registry: Box<SubjectRegistry>,
     pub subject_relationship_graph: Box<SubjectRelationshipGraph>,
@@ -146,15 +149,31 @@ impl MemoryRuntime {
         RuntimeBudgetLease::issue(Arc::clone(&self.config.runtime_budget_authority))
     }
 
+    pub(crate) fn share_mount(&self) -> crate::Result<(&str, crate::ProfileId, u64)> {
+        self.ensure_subject_authority()?;
+        Ok((
+            self.config.store.bound_authority_digest()?,
+            self.config.profile,
+            self.config.clock.now_secs(),
+        ))
+    }
+
+    pub(crate) fn ensure_subject_authority(&self) -> Result<()> {
+        self.config.store.ensure_subject_authority()
+    }
+
     pub(crate) fn ensure_active_runtime_budget_lease(
         &self,
     ) -> Result<Option<RuntimeBudgetLeaseScope>> {
-        if RuntimeBudgetLease::active_report_shared(&self.config.runtime_budget_authority).is_some()
-        {
-            return Ok(None);
-        }
-        let lease = self.acquire_runtime_budget_lease()?;
-        lease.enter_scope(&self.config.runtime_budget_authority)
+        let authority = &self.config.runtime_budget_authority;
+        let scope = if RuntimeBudgetLease::active_report_shared(authority).is_some() {
+            None
+        } else {
+            self.acquire_runtime_budget_lease()?
+                .enter_scope(authority)?
+        };
+        self.ensure_subject_authority()?;
+        Ok(scope)
     }
 
     pub fn execute_with_runtime_budget_lease<T>(
@@ -306,6 +325,7 @@ impl MemoryRuntime {
         visibility: MemoryOperationVisibility,
     ) -> Result<()> {
         if visibility.visible {
+            self.ensure_subject_authority()?;
             self.shared_runtime_budget();
             self.record_audit(operation, true, "allowed");
             return Ok(());
@@ -634,10 +654,24 @@ impl MemoryRuntimeBuilder {
             .ok_or_else(|| Error::config_code("memory_runtime_config", "missing_store"))?;
         let profile = store.config().profile();
         let memory_space_id = default_memory_space_id(&identity.owner_id);
+        let expected = match store.subject_authority_root(&memory_space_id)? {
+            Some(root) => {
+                if this
+                    .subject_registry
+                    .as_ref()
+                    .is_some_and(|explicit| explicit != &root.registry)
+                {
+                    return Err(Error::config_code("subject_authority", "registry_mismatch"));
+                }
+                let stamp = root.read_stamp();
+                this.subject_registry = Some(root.registry);
+                Some(stamp)
+            }
+            None => None,
+        };
         let topology = Self::resolve_subject_topology(
             this,
             &identity,
-            &scope,
             &memory_space_id,
             &requested_subject_id,
         )?;
@@ -661,6 +695,7 @@ impl MemoryRuntimeBuilder {
             memory_space_id,
             topology,
             store,
+            expected,
             capabilities,
         )
     }
@@ -729,7 +764,8 @@ impl MemoryRuntimeBuilder {
             Box<SubjectScopedRuntime>,
             Box<SubjectRelationshipGraph>,
         )>,
-        store: Box<CompactEspStore>,
+        mut store: Box<CompactEspStore>,
+        expected: Option<bm_core::memory::authorization::ReadStamp>,
         capabilities: Box<MemoryCapabilityCatalog>,
     ) -> Result<MemoryRuntime> {
         let (subject_registry, scoped_runtime, subject_relationship_graph) = *topology;
@@ -751,6 +787,10 @@ impl MemoryRuntimeBuilder {
         for reg in &this.agent_tool_registries {
             validate_agent_tool_registry_snapshot(profile, reg)?;
         }
+        let partition =
+            bm_core::memory::PrivateFactScope::resolve(&subject_registry, &scoped_runtime)?;
+        let fact_partition = long_term_skill_ops::FactPartition::new(partition)?;
+        store.bind_registry(&subject_registry, expected)?;
         let procedural_selection_signer =
             if capabilities.procedural_learning.selection_receipt.visible {
                 store
@@ -766,6 +806,7 @@ impl MemoryRuntimeBuilder {
         );
         let tool_regs = std::mem::take(&mut this.agent_tool_registries);
         let config = Box::new(MemoryRuntimeConfig {
+            fact_partition,
             identity,
             memory_space_id,
             subject_id,
@@ -835,7 +876,6 @@ impl MemoryRuntimeBuilder {
     fn resolve_subject_topology(
         this: &mut Self,
         identity: &MemoryIdentity,
-        scope: &MemoryScope,
         memory_space_id: &str,
         requested_subject_id: &str,
     ) -> Result<
@@ -869,12 +909,8 @@ impl MemoryRuntimeBuilder {
                 mounted_subject_id: requested_subject_id.to_owned(),
                 actor_subject_id: requested_subject_id.to_owned(),
                 agent_id: identity.agent_id.clone(),
-                relationship_scope: Some(relationship_scope(
-                    requested_subject_id,
-                    &scope.channel,
-                    &scope.chat_id,
-                    Some(scope.conversation_id_or_chat_id().to_owned()),
-                )),
+                // The default chat locator is not an explicit relationship grant.
+                relationship_scope: None,
                 projection_policy: "subject_aware_default".to_owned(),
                 write_policy: "subject_candidate_then_space_governance".to_owned(),
             },

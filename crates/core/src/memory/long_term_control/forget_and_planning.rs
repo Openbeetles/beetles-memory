@@ -837,7 +837,7 @@ pub(super) fn apply_correct(
                 None,
                 MemoryProjectionImpactReport {
                     affected_record_ids: Vec::new(),
-                    subject_visibility: previous.subject_visibility.clone(),
+                    subject_visibility: Some(previous.subject_visibility.clone()),
                     recall_projection_must_refresh: false,
                     notes: vec!["noop".to_string()],
                 },
@@ -896,7 +896,7 @@ pub(super) fn apply_correct(
         audit_event_id,
         MemoryProjectionImpactReport {
             affected_record_ids: vec![previous.id.clone()],
-            subject_visibility: updated.subject_visibility.clone(),
+            subject_visibility: Some(updated.subject_visibility.clone()),
             recall_projection_must_refresh: true,
             notes: Vec::new(),
         },
@@ -920,6 +920,16 @@ pub(super) fn apply_supersede(
             None,
         ));
     };
+    if replacement.subject_visibility.private_scope() != previous.subject_visibility.private_scope()
+    {
+        return Ok(rejected_report(
+            "supersede",
+            request,
+            resolved.report,
+            "private_partition_mismatch",
+            None,
+        ));
+    }
     let Some(new_id) = replacement.stable_id() else {
         return Err(Error::config(
             "long_term_control_supersede",
@@ -944,6 +954,21 @@ pub(super) fn apply_supersede(
             None,
         ));
     }
+    // HostUi strips source_chat_id. A successor may inherit the exact chat
+    // from its authorized predecessor, never infer a broader default scope.
+    let mut bound;
+    let replacement = if previous.source_scope == LongTermMemorySourceScope::Chat
+        && (replacement.source_scope.is_none() || replacement.source_chat_id.is_none())
+    {
+        bound = replacement.clone();
+        bound.source_scope.get_or_insert(previous.source_scope);
+        if bound.source_chat_id.is_none() {
+            bound.source_chat_id.clone_from(&previous.source_chat_id);
+        }
+        &bound
+    } else {
+        replacement
+    };
     let replacement_plan = plan_long_term_memory_upsert(None, replacement, request.now_secs, None);
     let mut replacement_entry = match replacement_plan {
         LongTermMemoryEntryPlan::Created(entry) => entry,
@@ -963,7 +988,31 @@ pub(super) fn apply_supersede(
             ))
         }
     };
-    replacement_entry.subject_visibility = previous.subject_visibility.clone();
+    let Some(intersection) = previous
+        .subject_visibility
+        .intersection(&replacement_entry.subject_visibility)
+    else {
+        return Ok(rejected_report(
+            "supersede",
+            request,
+            resolved.report,
+            "disjoint_subject_visibility",
+            None,
+        ));
+    };
+    if !replacement_entry
+        .source_scope
+        .preserves_scope(replacement_entry.source_chat_id.as_deref(), &previous)
+    {
+        return Ok(rejected_report(
+            "supersede",
+            request,
+            resolved.report,
+            "source_scope_expansion",
+            None,
+        ));
+    }
+    replacement_entry.subject_visibility = intersection;
     replacement_entry.provenance = previous.provenance;
     replacement_entry.last_confirmed_at = None;
     let previous_digest = digest_entry(&previous)?;
@@ -1014,7 +1063,7 @@ pub(super) fn apply_supersede(
         audit_event_id,
         MemoryProjectionImpactReport {
             affected_record_ids: vec![previous.id.clone(), new_id],
-            subject_visibility: replacement_entry.subject_visibility.clone(),
+            subject_visibility: Some(replacement_entry.subject_visibility.clone()),
             recall_projection_must_refresh: true,
             notes: Vec::new(),
         },
@@ -1107,7 +1156,7 @@ pub(super) fn apply_invalidate(
         audit_event_id,
         MemoryProjectionImpactReport {
             affected_record_ids: vec![previous.id],
-            subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+            subject_visibility: Some(previous.subject_visibility.clone()),
             recall_projection_must_refresh: true,
             notes: vec!["retained_operator_only".to_string()],
         },
@@ -1178,7 +1227,7 @@ pub(super) fn apply_delete(
         audit_event_id,
         MemoryProjectionImpactReport {
             affected_record_ids: vec![previous.id.clone()],
-            subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+            subject_visibility: Some(previous.subject_visibility.clone()),
             recall_projection_must_refresh: true,
             notes: Vec::new(),
         },
@@ -1258,6 +1307,17 @@ pub(super) fn apply_forget_by_query(
         request,
         false,
     )?;
+    let common_visibility = resolved
+        .records
+        .first()
+        .map(|first| &first.subject_visibility)
+        .filter(|policy| {
+            resolved
+                .records
+                .iter()
+                .all(|entry| &entry.subject_visibility == *policy)
+        })
+        .cloned();
     Ok(accepted_record_report(
         "forget_by_query",
         request,
@@ -1267,7 +1327,7 @@ pub(super) fn apply_forget_by_query(
         audit_event_id,
         MemoryProjectionImpactReport {
             affected_record_ids: Vec::new(),
-            subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+            subject_visibility: common_visibility,
             recall_projection_must_refresh: true,
             notes: Vec::new(),
         },
@@ -1405,7 +1465,7 @@ pub(super) fn apply_owner_field_mutation(
                 None,
                 MemoryProjectionImpactReport {
                     affected_record_ids: Vec::new(),
-                    subject_visibility: previous.subject_visibility.clone(),
+                    subject_visibility: Some(previous.subject_visibility.clone()),
                     recall_projection_must_refresh: false,
                     notes: vec!["noop".to_string()],
                 },
@@ -1470,7 +1530,7 @@ pub(super) fn apply_owner_field_mutation(
         audit_event_id,
         MemoryProjectionImpactReport {
             affected_record_ids: vec![previous.id],
-            subject_visibility: updated.subject_visibility,
+            subject_visibility: Some(updated.subject_visibility),
             recall_projection_must_refresh: true,
             notes,
         },
@@ -1752,6 +1812,7 @@ pub(super) fn tombstone_for(
         last_owner_revision: entry.owner_revision,
         last_source_revision: entry.source_revision,
         previous_digest: digest_entry(entry)?,
+        source_scope: LongTermTombstoneScope::from_entry(entry, &memory_space_id)?,
         subject_visibility: entry.subject_visibility.clone(),
         reason: request.reason.clone(),
         factual_owner_id: request.factual_owner_id.clone(),

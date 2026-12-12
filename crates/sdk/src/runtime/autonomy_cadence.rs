@@ -53,6 +53,7 @@ impl MemoryRuntime {
     /// Returns a sanitized, operator-safe readout of autonomous idle cadence.
     /// Never exposes private `AutonomyStrategy` prose.
     pub fn read_autonomy_cadence(&self) -> Result<AutonomyCadenceReadoutV1> {
+        self.ensure_subject_authority()?;
         if !self.config.privacy_policy.operator_inspection_allowed {
             return Ok(AutonomyCadenceReadoutV1::inspection_denied());
         }
@@ -98,11 +99,19 @@ impl MemoryRuntime {
         let disposition = AutonomyIdleDisposition::from_u8(
             self.last_idle_cycle_disposition.load(Ordering::Relaxed),
         );
-        Ok(compile_autonomy_cadence_readout(
-            strategy.as_ref(),
-            continuity.as_ref(),
-            disposition,
-        ))
+        let mut report =
+            compile_autonomy_cadence_readout(strategy.as_ref(), continuity.as_ref(), disposition);
+        if self
+            .subject_registry()
+            .learning_controls(self.subject_id())
+            .idle_growth_block()
+            .is_some()
+        {
+            report.idle_enabled = false;
+            report.idle_interval_secs = None;
+            report.next_eligible_idle_at = None;
+        }
+        Ok(report)
     }
 
     /// Runs a single synchronous, budget-gated autonomous `IdleTick` cycle.
@@ -124,7 +133,15 @@ impl MemoryRuntime {
         request: MemoryIdleSelfRuntimeRequest,
         authority: Option<&dyn crate::GovernanceCommitAuthority>,
     ) -> Result<MemoryIdleSelfRuntimeReport> {
+        self.ensure_subject_authority()?;
         let _lease = self.ensure_active_runtime_budget_lease()?;
+        if let Some(reason) = self
+            .subject_registry()
+            .learning_controls(self.subject_id())
+            .idle_growth_block()
+        {
+            return Ok(self.idle_report(AutonomyIdleDisposition::SkippedDisabled, None, reason));
+        }
         if !self
             .config
             .privacy_policy
@@ -287,7 +304,7 @@ impl MemoryRuntime {
         };
         let memory_store = platform.memory_store();
         let execution_state_store = platform.execution_state_store();
-        let long_term_memory_store = self.config.long_term_memory_read_store.clone();
+        let long_term_memory_store = self.governed_fact_view();
         let continuity_capsule_store = platform.continuity_capsule_store();
         let world_sense_store = platform.world_sense_store();
         let remind_store = platform.remind_at_store();
@@ -320,8 +337,17 @@ impl MemoryRuntime {
                 planned_effects: Vec::new(),
             },
             http,
-            llm,
+            &super::subject_authority::AuthorizedModel::for_soul(
+                self,
+                llm,
+                &subject_soul_base,
+                None,
+            )?,
             SelfRuntimeContext {
+                learning: bm_core::memory::authorization::SubjectLearningScope::resolve(
+                    &self.config.subject_registry,
+                    &self.config.scoped_runtime,
+                )?,
                 perceptions: &perception_views,
                 resource_snapshot: Some(&resource_snapshot),
                 host_environment: host_environment.as_ref(),
@@ -338,7 +364,7 @@ impl MemoryRuntime {
                 memory_store: memory_store.as_ref(),
                 session_summary_store: &proven_session,
                 execution_state_store: execution_state_store.as_ref(),
-                long_term_memory_store: long_term_memory_store.as_ref(),
+                long_term_memory_store: &long_term_memory_store,
                 continuity_capsule_store: continuity_capsule_store.as_ref(),
                 self_model_store: &verified_stores,
                 self_authored_core_store: &verified_stores,

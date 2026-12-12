@@ -384,6 +384,73 @@ fn production_tool_experience_selection_is_task_relevant() {
 }
 
 #[test]
+fn withdrawal_removes_only_the_dependent_method_after_reconciliation() {
+    let store = support::empty_store_platform(support::host_test_profile());
+    let registry = registry("withdrawal-tools", AgentToolRegistryScope::Global);
+    let runtime = runtime(store, "chat-a", registry.clone(), applicability(None, None));
+    for (task, marker) in [
+        (
+            "invoice_extract",
+            "INVOICE_MARKER invoice extraction completed",
+        ),
+        (
+            "database_rotation",
+            "DATABASE_MARKER database snapshot rotation completed",
+        ),
+    ] {
+        learn(
+            runtime.clone(),
+            &registry,
+            task,
+            feedback(&registry, task, marker),
+        );
+    }
+    let hints = |query| {
+        projection(&runtime, query, registry.registry_ref())
+            .provider_payload()
+            .agent_tool_hints()
+            .iter()
+            .map(|hint| hint.reason.clone())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert!(hints("invoice extraction").contains("INVOICE_MARKER"));
+    assert!(hints("database snapshot").contains("DATABASE_MARKER"));
+    for stage in ["declaration", "independent-task-a", "independent-task-b"] {
+        runtime
+            .request_transcript_lifecycle(bm_sdk::MemoryTranscriptLifecycleRequest {
+                memory_space_id: runtime.memory_space_id().to_owned(),
+                channel_id: runtime.scope().channel.clone(),
+                conversation_id: runtime.scope().conversation_id_or_chat_id().to_owned(),
+                turn_id: Some(format!("invoice_extract-{stage}")),
+                transition: bm_sdk::TranscriptLifecycleTransition::DeleteRaw,
+                reason: "withdraw tool evidence".into(),
+            })
+            .unwrap();
+    }
+    assert!(!hints("invoice extraction").contains("INVOICE_MARKER"));
+    let engine = MemoryLearningEngine::attach(runtime.memory.clone()).unwrap();
+    let mut port = NoProviderPort::default();
+    for attempt in 0..8 {
+        engine
+            .run_due_cycle(
+                MemoryLearningCycleRequest {
+                    lease_owner: format!("withdrawal-worker-{attempt}"),
+                    lease_duration_secs: 60,
+                },
+                &mut port,
+            )
+            .unwrap();
+        if hints("database snapshot").contains("DATABASE_MARKER") {
+            break;
+        }
+    }
+    assert!(!hints("invoice extraction").contains("INVOICE_MARKER"));
+    assert!(hints("database snapshot").contains("DATABASE_MARKER"));
+    assert_eq!(port.calls, 0);
+}
+
+#[test]
 fn scoped_tool_experience_is_exactly_denied_outside_each_applicability() {
     let cases = [
         (

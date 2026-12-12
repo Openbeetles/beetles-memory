@@ -31,9 +31,9 @@ The desktop app and its transparent Ollama gateway share one SQLite database at 
 
 `open_report().mount_mode` reports the state observed during open. At the storage floor, an existing SQLite database can open in `ReadOnlyCapacity` mode so authorized history remains readable. The Store returns `open_event_id` only when it recorded an open event. After freeing space, call `runtime.refresh_runtime_resource_snapshot()?` on the same runtime and retry the write. Check `open_report().repair` for the findings from this open.
 
-## Current Source Schema Admission: Store v27
+## Current Source Schema Admission: Store v28
 
-The current source accepts **Store v27** only (`STORE_SCHEMA_VERSION = 27`), extending the Store v21 foundation documented in the [0.16.0 source release notes](release-notes-0.16.0.md) with incremental ownership manifests, CJK query facet indexing, append-only `wal.log` and injectable `EmbeddedStorageIo` flash support, cross-session working continuity, atomic batch turn finalization, explicit SQLite `verify_sqlite` / `repair_sqlite` maintenance entry points, and clean-break schema isolation. Older Store generations (including Store v26 and earlier) fail closed on open without writes or automatic migration.
+The current source accepts **Store v28** only (`STORE_SCHEMA_VERSION = 28`), extending the Store v21 foundation documented in the [0.16.0 source release notes](release-notes-0.16.0.md) with incremental ownership manifests, CJK query facet indexing, append-only `wal.log` and injectable `EmbeddedStorageIo` flash support, cross-session working continuity, atomic batch turn finalization, explicit SQLite `verify_sqlite` / `repair_sqlite` maintenance entry points, and clean-break schema isolation. Older Store generations (including Store v27 and earlier) fail closed on open without writes or automatic migration.
 
 ## Historical 0.12.0 Schema Admission: Store v17
 

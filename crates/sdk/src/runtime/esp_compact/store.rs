@@ -1,5 +1,6 @@
 //! Compact ESP Store. Persistent data lives in checked, immutable Flash pages.
 
+mod subject_authority;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -48,6 +49,7 @@ pub(crate) enum CompactMutation {
 
 #[derive(Default)]
 struct Gates {
+    authority: std::sync::RwLock<usize>,
     io: Arc<Mutex<PageGate>>,
     transcript: Arc<Mutex<()>>,
     learning_wake_registry: crate::learning_wake::LearningWakeRegistry,
@@ -62,6 +64,7 @@ struct CompactStoreRamState {
 }
 
 struct CompactEspStoreCore {
+    incarnation: u64,
     config: StoreBackendConfig,
     open_report: StoreOpenReport,
     capacity: StoreCapacityBudget,
@@ -77,6 +80,7 @@ struct CompactEspStoreCore {
 
 #[derive(Clone)]
 pub struct CompactEspStore {
+    binding: Option<Arc<subject_authority::Binding>>,
     core: Arc<CompactEspStoreCore>,
     event_scope: StoreEventScope,
 }
@@ -157,7 +161,15 @@ impl CompactEspStore {
                 Arc::clone(&gates.io),
                 Arc::clone(&authority),
             );
+            let mut epoch = gates
+                .authority
+                .write()
+                .map_err(|_| Error::config_code("subject_authority", "gate_poisoned"))?;
             let (mode, report, fresh) = pages.mount(&authority.current_report_shared(now_secs))?;
+            *epoch = epoch
+                .checked_add(1)
+                .ok_or_else(|| Error::config_code("subject_authority", "epoch_exhausted"))?;
+            drop(epoch);
             (gates, Some(pages), mode, report, fresh)
         } else {
             (
@@ -170,8 +182,19 @@ impl CompactEspStore {
         };
         let event_scope = config.event_scope().clone();
         let backend = config.backend().as_str().to_owned();
+        let incarnation = match &flash {
+            Some(pages) => pages.store_incarnation()?,
+            None => {
+                let mut bytes = [0; 8];
+                getrandom::fill(&mut bytes)
+                    .map_err(|_| Error::config_code("subject_authority", "entropy_unavailable"))?;
+                u64::from_be_bytes(bytes).max(1)
+            }
+        };
         let mut store = Self {
+            binding: None,
             core: Arc::new(CompactEspStoreCore {
+                incarnation,
                 config,
                 open_report: StoreOpenReport {
                     backend,
@@ -261,6 +284,7 @@ impl CompactEspStore {
     }
 
     pub fn checkpoint_wal_if_needed(&self, reclaim: bool) -> Result<bool> {
+        let _guard = self.authority_guard()?;
         match &self.core.flash {
             Some(pages) => pages.checkpoint(
                 self.admitted_budget()?.as_ref(),
@@ -276,6 +300,7 @@ impl CompactEspStore {
 
     pub fn with_runtime_event_scope(&self, event_scope: StoreEventScope) -> Self {
         Self {
+            binding: self.binding.clone(),
             core: Arc::clone(&self.core),
             event_scope,
         }
@@ -333,6 +358,7 @@ impl CompactEspStore {
         &self,
         capacity: StoreCapacityBudget,
     ) -> Result<StoreMetricEventSourceRead> {
+        let _guard = self.authority_guard()?;
         if let Some(pages) = &self.core.flash {
             let mut capacity = capacity;
             capacity.snapshot_max_bytes =
@@ -390,6 +416,11 @@ impl CompactEspStore {
         key: &str,
         max: usize,
     ) -> Result<Option<Box<[u8]>>> {
+        let _guard = self.authority_guard()?;
+        self.raw_locked(namespace, key, max)
+    }
+
+    fn raw_locked(&self, namespace: &str, key: &str, max: usize) -> Result<Option<Box<[u8]>>> {
         if let Some(pages) = &self.core.flash {
             return pages.raw(namespace, key, self.read_output_budget()?.min(max));
         }
@@ -448,6 +479,7 @@ impl CompactEspStore {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<(String, Box<[u8]>)>> {
+        let _guard = self.authority_guard()?;
         if let Some(pages) = &self.core.flash {
             return pages.list(namespace, prefix, after, limit, self.read_output_budget()?);
         }
@@ -495,6 +527,7 @@ impl CompactEspStore {
     }
 
     pub fn count_namespace(&self, namespace: &str, prefix: &str) -> Result<usize> {
+        let _guard = self.authority_guard()?;
         if let Some(pages) = &self.core.flash {
             self.read_output_budget()?;
             return pages.count(namespace, prefix);
@@ -509,6 +542,7 @@ impl CompactEspStore {
 
     #[inline(never)]
     pub fn state_digest(&self) -> Result<String> {
+        let _guard = self.authority_guard()?;
         if let Some(pages) = &self.core.flash {
             return pages.state_digest();
         }
@@ -557,6 +591,17 @@ impl CompactEspStore {
 
     #[inline(never)]
     fn apply_records(
+        &self,
+        records: Vec<CompactMutation>,
+        events: Vec<MemoryStoreEvent>,
+        purpose: WritePurpose,
+    ) -> Result<()> {
+        Self::check_namespace(&records)?;
+        let _guard = self.authority_guard()?;
+        self.apply_locked(records, events, purpose)
+    }
+
+    fn apply_locked(
         &self,
         records: Vec<CompactMutation>,
         events: Vec<MemoryStoreEvent>,
@@ -631,6 +676,7 @@ impl CompactEspStore {
 
     #[inline(never)]
     pub fn trim_ordinary_events(&self, keep_max: usize) -> Result<usize> {
+        let _guard = self.authority_guard()?;
         if let Some(pages) = &self.core.flash {
             return pages.trim(
                 self.admitted_budget()?.as_ref(),

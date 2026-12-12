@@ -635,6 +635,7 @@ fn derived_ref_for_turn(
         store_key: format!("long_term:{turn_id}"),
         subject_id: Some("subject-store".to_string()),
         source: TranscriptEvidenceRef {
+            canonical_turn_digest: None,
             memory_space_id: key.memory_space_id.clone(),
             channel_id: key.channel_id.clone(),
             conversation_id: key.conversation_id.clone(),
@@ -873,6 +874,25 @@ fn delete_raw_rolls_back_when_the_attached_summary_lost_its_owner_binding() {
     );
 }
 
+fn session_fixture_scope() -> bm_core::memory::PrivateFactScope {
+    use bm_core::memory::{
+        PrivateFactScope, SubjectDescriptor, SubjectRegistry, SubjectScopedRuntime,
+    };
+    let mut registry = SubjectRegistry::empty("space-store");
+    registry
+        .upsert_subject(SubjectDescriptor::agent_persona(
+            "subject-store",
+            "Session owner",
+        ))
+        .unwrap();
+    let mut runtime =
+        SubjectScopedRuntime::single_agent_default("owner-a", "agent-a", None).unwrap();
+    runtime.memory_space_id = registry.memory_space_id.clone();
+    runtime.mounted_subject_id = "subject-store".into();
+    runtime.actor_subject_id = "subject-store".into();
+    PrivateFactScope::resolve(&registry, &runtime).unwrap()
+}
+
 #[test]
 fn delete_raw_clears_transcript_summary_attrs_and_host_labels_without_touching_next_turn() {
     let scope = StoreEventScope::new("agent-a", "owner-a", "llm.gateway", "legacy-chat-a")
@@ -898,8 +918,10 @@ fn delete_raw_clears_transcript_summary_attrs_and_host_labels_without_touching_n
         visibility: HostRefVisibility::HostUi,
         label: Some(secret.into()),
     }];
-    let record = TranscriptTurnRecord::from_delta(&key, 1, &first, refs, 1_800_600_000).unwrap();
-    let next = TranscriptTurnRecord::from_delta(
+    let mut record =
+        TranscriptTurnRecord::from_delta(&key, 1, &first, refs, 1_800_600_000).unwrap();
+    record.source_scope = Some(Box::new(session_fixture_scope()));
+    let mut next = TranscriptTurnRecord::from_delta(
         &key,
         2,
         &delta("turn-next", "keep this turn"),
@@ -907,6 +929,7 @@ fn delete_raw_clears_transcript_summary_attrs_and_host_labels_without_touching_n
         1_800_600_001,
     )
     .unwrap();
+    next.source_scope = Some(Box::new(session_fixture_scope()));
     platform
         .session_summary_store()
         .set("legacy-chat-a", secret)
@@ -938,15 +961,17 @@ fn delete_raw_clears_transcript_summary_attrs_and_host_labels_without_touching_n
     let recent = store
         .recent_session_slice(
             &key,
-            "subject-store",
+            &session_fixture_scope(),
             TranscriptReplayView::ModelContext,
             10,
         )
         .unwrap();
-    assert_eq!(recent.turns.len(), 1);
-    assert_eq!(recent.turns[0].turn_id, next.turn_id);
+    assert_eq!(recent.redacted.turns.len(), 1);
+    assert_eq!(recent.redacted.turns[0].turn_id, next.turn_id);
     assert_eq!(
-        recent.turns[0].input_messages[0].content.as_deref(),
+        recent.redacted.turns[0].input_messages[0]
+            .content
+            .as_deref(),
         Some("keep this turn")
     );
     assert!(platform
@@ -1009,8 +1034,9 @@ fn sqlite_reopen_preserves_delete_raw_transcript_and_summary_erasure() {
         let store = platform.conversation_transcript_store();
         let mut turn = delta("turn-private", "persistent private user text");
         turn.assistant_messages[0].message.content = secret.into();
-        let record =
+        let mut record =
             TranscriptTurnRecord::from_delta(&key, 1, &turn, Vec::new(), 1_800_600_000).unwrap();
+        record.source_scope = Some(Box::new(session_fixture_scope()));
         platform
             .session_summary_store()
             .set("legacy-chat-a", secret)
@@ -1035,12 +1061,12 @@ fn sqlite_reopen_preserves_delete_raw_transcript_and_summary_erasure() {
     let recent = transcript
         .recent_session_slice(
             &key,
-            "subject-store",
+            &session_fixture_scope(),
             TranscriptReplayView::ModelContext,
             10,
         )
         .unwrap();
-    assert!(recent.turns.is_empty());
+    assert!(recent.redacted.turns.is_empty());
     let deleted = transcript
         .get_turn(&key, "subject-store", "turn-private")
         .unwrap()
@@ -1860,6 +1886,7 @@ fn lifecycle_report_includes_memory_owned_derived_refs_for_affected_turns() {
         store_key: "long_term:preference:response_style".to_string(),
         subject_id: Some("subject-store".to_string()),
         source: TranscriptEvidenceRef {
+            canonical_turn_digest: None,
             memory_space_id: key.memory_space_id.clone(),
             channel_id: key.channel_id.clone(),
             conversation_id: key.conversation_id.clone(),
@@ -1943,6 +1970,7 @@ fn transcript_repair_report_flags_missing_derived_source_turn() {
         store_key: "long_term:missing-source".to_string(),
         subject_id: Some("subject-store".to_string()),
         source: TranscriptEvidenceRef {
+            canonical_turn_digest: None,
             memory_space_id: key.memory_space_id.clone(),
             channel_id: key.channel_id.clone(),
             conversation_id: key.conversation_id.clone(),
@@ -1985,6 +2013,7 @@ fn transcript_repair_report_flags_missing_derived_source_message() {
         store_key: "long_term:missing-message".to_string(),
         subject_id: Some("subject-store".to_string()),
         source: TranscriptEvidenceRef {
+            canonical_turn_digest: None,
             memory_space_id: key.memory_space_id.clone(),
             channel_id: key.channel_id.clone(),
             conversation_id: key.conversation_id.clone(),
@@ -2164,6 +2193,7 @@ fn snapshot_export_import_carries_conversation_transcript_namespace() {
         store_key: "archive:conversation-store:turn-snapshot".to_string(),
         subject_id: Some("subject-store".to_string()),
         source: TranscriptEvidenceRef {
+            canonical_turn_digest: None,
             memory_space_id: key.memory_space_id.clone(),
             channel_id: key.channel_id.clone(),
             conversation_id: key.conversation_id.clone(),

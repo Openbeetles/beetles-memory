@@ -241,6 +241,7 @@ fn detailed_search_reports_candidates_and_miss_reason() {
 fn live_archive_transcript_hit_preserves_structured_transcript_evidence_ref() {
     let session_store = StubSessionStore::default();
     let transcript_ref = TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: "space-a".to_string(),
         channel_id: "llm.gateway".to_string(),
         conversation_id: "conversation-a".to_string(),

@@ -793,6 +793,7 @@ fn apply_extraction_runs_deletes_then_upserts() {
             Some("chat-1"),
         )],
         deletes: vec![LongTermMemorySlot {
+            scope: None,
             kind: LongTermMemoryKind::Task,
             topic: "old_focus".to_string(),
         }],
@@ -1052,6 +1053,7 @@ fn prepare_extraction_drops_delete_when_same_slot_is_upserted() {
             Some("chat-1"),
         )],
         deletes: vec![LongTermMemorySlot {
+            scope: None,
             kind: LongTermMemoryKind::Task,
             topic: "current_focus".to_string(),
         }],
@@ -1197,6 +1199,11 @@ fn extraction_deletes_parallel_conflicting_slot_only_after_upsert_admission() {
     };
     for entry in &mut store.recall_entries {
         entry.id = LongTermMemorySlot {
+            scope: entry
+                .subject_visibility
+                .private_scope()
+                .cloned()
+                .map(Box::new),
             kind: entry.kind.clone(),
             topic: entry.topic.clone(),
         }
@@ -1381,7 +1388,17 @@ fn refresh_runner_defers_without_hitting_llm_when_pressure_is_not_normal() {
         extraction_state_store: &extraction_state_store,
         turn_ledger_store: &turn_ledger_store,
         skill_storage: &skill_storage,
-        subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+        source_scope: crate::memory::PrivateFactScope::resolve(
+            &crate::memory::SubjectRegistry::single_agent_default("test-owner", "test-agent")
+                .unwrap(),
+            &crate::memory::SubjectScopedRuntime::single_agent_default(
+                "test-owner",
+                "test-agent",
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap(),
         draft_admission_policy: None,
     };
     let mut http = DummyHttpClient;

@@ -34,6 +34,8 @@ pub struct MemoryBriefProjectionRequest {
 #[derive(Clone, Debug, Default)]
 pub struct MemoryProjectionOptions<'a> {
     pub perception_host: Option<&'a crate::PerceptionHostHandle>,
+    /// Explicit suppression takes precedence over any selector.
+    pub omit_subject_soul: bool,
     pub subject_soul_selector: Option<bm_core::memory::SubjectSoulReadSelectorV1>,
     pub external_grounded_snippets: &'a [bm_core::memory::ExternalGroundedSnippetV1],
 }
@@ -52,8 +54,36 @@ impl<'a> MemoryProjectionOptions<'a> {
         mut self,
         selector: Option<bm_core::memory::SubjectSoulReadSelectorV1>,
     ) -> Self {
+        self.omit_subject_soul = false;
         self.subject_soul_selector = selector;
         self
+    }
+
+    /// Omit Soul material and the turn's Soul admission, preserving ordinary recall.
+    pub fn without_subject_soul(mut self) -> Self {
+        self.subject_soul_selector = None;
+        self.omit_subject_soul = true;
+        self
+    }
+
+    pub(crate) fn resolved_soul_selector(
+        &self,
+        temporal: MemoryRecallTemporalOperation,
+    ) -> crate::Result<Option<bm_core::memory::SubjectSoulReadSelectorV1>> {
+        use bm_core::memory::SubjectSoulReadSelectorV1 as Selector;
+        if self.omit_subject_soul {
+            return Ok(None);
+        }
+        match (temporal, self.subject_soul_selector.as_ref()) {
+            (MemoryRecallTemporalOperation::Current, None) => Ok(Some(Selector::Current)),
+            (MemoryRecallTemporalOperation::HistoricalAsOf { .. }, Some(Selector::Current)) => {
+                Err(crate::Error::invalid_input(
+                    "subject_soul_projection_selector",
+                    "historical projection requires an exact Subject Soul selector",
+                ))
+            }
+            (_, selector) => Ok(selector.cloned()),
+        }
     }
 
     pub fn external_snippets(

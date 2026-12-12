@@ -1124,10 +1124,10 @@ pub trait ConversationTranscriptStore: Send + Sync {
     fn recent_session_slice(
         &self,
         key: &ConversationKey,
-        mounted_subject_id: &str,
+        scope: &crate::memory::PrivateFactScope,
         view: TranscriptReplayView,
         message_limit: usize,
-    ) -> Result<RedactedTranscriptSlice>;
+    ) -> Result<TranscriptSessionSlice>;
 
     fn list_conversation_catalog(
         &self,
@@ -1137,17 +1137,19 @@ pub trait ConversationTranscriptStore: Send + Sync {
     /// Inspect at most two visible matches to distinguish a unique ID from ambiguous channels.
     fn conversation_keys_by_id(
         &self,
-        subject: &str,
+        scope: &crate::memory::PrivateFactScope,
         query: &TranscriptCatalogQuery,
         id: &str,
     ) -> Result<Vec<ConversationKey>> {
+        let subject = scope.mounted().subject_id.as_str();
         let mut page_query = query.clone();
         let mut keys = Vec::new();
         loop {
             let page = self.list_conversation_catalog(subject, &page_query)?;
             page.validate_for_query(subject, &page_query)?;
             for head in page.heads {
-                if head.key.conversation_id == id
+                if head.exclusively_owned_by(scope)
+                    && head.key.conversation_id == id
                     && head
                         .catalog_disclosure(query.view)
                         .last_observed_at(true)
@@ -1194,16 +1196,20 @@ pub trait ConversationTranscriptStore: Send + Sync {
     /// an ordered message index can stop as soon as the first source is found.
     fn first_catalog_source(
         &self,
-        subject: &str,
+        scope: &crate::memory::PrivateFactScope,
         query: &TranscriptActivityQuery,
         view: TranscriptReplayView,
     ) -> Result<(ConversationCatalogHead, bool, Option<TranscriptTurnRecord>)> {
+        let subject = scope.mounted().subject_id.as_str();
         let mut matched = false;
         let mut first = None;
         let mut position = None;
         let (head, limited) =
             self.visit_transcript_activity(subject, query, &mut |index, candidate| {
                 let turn = candidate.record;
+                if !scope.permits_turn(&turn) {
+                    return Ok(());
+                }
                 let Some(message) = turn
                     .visible_session_messages(view)
                     .find(|m| m.message_id == candidate.message_id)
@@ -1358,7 +1364,7 @@ pub trait ConversationTranscriptStore: Send + Sync {
     fn redacted_replay_page(
         &self,
         _key: &ConversationKey,
-        _mounted_subject_id: &str,
+        _scope: &crate::memory::PrivateFactScope,
         _cursor: Option<&str>,
         _limit: usize,
         _view: TranscriptReplayView,

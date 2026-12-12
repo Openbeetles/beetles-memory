@@ -385,6 +385,7 @@ pub struct TaskLearningMaintenanceContext<'a> {
 }
 
 pub struct TaskLearningMaintenanceInput<'a> {
+    pub controls: crate::memory::authorization::LearningControls,
     pub channel: &'a str,
     pub chat_id: &'a str,
     pub long_term_subject_visibility: MemorySubjectVisibilityPolicy,
@@ -552,7 +553,14 @@ pub fn run_task_learning_maintenance(
 
     let pending = all_chat_records
         .iter()
-        .filter(|record| record.route == TaskLearningRoute::Pending)
+        .filter(|record| {
+            record.route == TaskLearningRoute::Pending
+                && match record.kind {
+                    TaskLearningKind::DurableFact => input.controls.learn_facts,
+                    TaskLearningKind::ReusableProcedure => input.controls.learn_procedures,
+                    TaskLearningKind::TransientArtifact | TaskLearningKind::EvidenceOnly => true,
+                }
+        })
         .cloned()
         .collect::<Vec<_>>();
     if pending.is_empty() {

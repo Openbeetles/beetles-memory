@@ -101,28 +101,25 @@ impl MemoryRuntime {
                 source_count,
             ));
         let session_summary_store = platform.session_summary_store();
-        let mut disclosure_http = GovernanceDisclosureHttpClient {
-            runtime: self,
-            job_id: leased.job_id.clone(),
-            lease_owner: request.lease_owner.clone(),
-            lease_epoch: request.lease_epoch,
-            soul_expected: None,
-            inner: http,
-        };
-
         let mut subject_soul_base =
             self.read_subject_soul_autonomous_planning_base("post_turn.subject_soul_snapshot")?;
-        disclosure_http.soul_expected = subject_soul_base
-            .verified
-            .turn_source_admission()
-            .map_err(SubjectSoulStoreFailure::into_store_error)?
-            .map(|admission| admission.basis);
+        let governance_llm = &super::subject_authority::AuthorizedModel::for_soul(
+            self,
+            governance_llm,
+            &subject_soul_base,
+            None,
+        )?
+        .with_job(&leased);
+        let controls = transcript
+            .learning_ceiling
+            .intersect(subject_soul_base.learning_controls);
+        subject_soul_base.learning_controls = controls;
         self.prepare_persona_learning(
             &mut subject_soul_base,
             &finalize_request,
             &transcript,
             &leased.identity,
-            &mut disclosure_http,
+            http,
             governance_llm,
         )?;
         if !transcript.perception_source_uses.is_empty() {
@@ -228,7 +225,7 @@ impl MemoryRuntime {
         let (private_garden_self_work, private_garden_soul, mut autonomous_additional) = self
             .plan_post_turn_private_garden(PostTurnPrivateGardenPlanningInput {
                 base: &subject_soul_base,
-                http: &mut disclosure_http,
+                http,
                 governance_llm,
                 request: &finalize_request,
                 strict_model_contract: true,
@@ -267,7 +264,7 @@ impl MemoryRuntime {
             base: &subject_soul_base,
             operation_id: &autonomous_operation_id,
             initial_effects,
-            http: &mut disclosure_http,
+            http,
             governance_llm,
             request: &finalize_request,
         })?;
@@ -276,23 +273,26 @@ impl MemoryRuntime {
         let mut mutation_plan = self.plan_governance_method_extractions(
             &leased,
             &transcript,
-            &mut disclosure_http,
+            http,
             governance_llm,
             planned_at,
         )?;
-        let semantic_refresh_allowed = finalize_request.turn.source.ingress == IngressKind::User
+        let semantic_refresh_allowed = controls.learn_facts
+            && finalize_request.turn.source.ingress == IngressKind::User
             && finalize_request.turn.source.channel != "cron"
             && !finalize_request.turn.external_content_used
             && !latest_user_content(&finalize_request.turn).is_empty()
             && assistant_content(&finalize_request.turn).is_some();
         let long_term_refresh = if semantic_refresh_allowed {
+            let source_runtime = self.factual_learning_runtime(&transcript)?;
+            let planner = source_runtime.as_deref().unwrap_or(self);
             let draft_admission_policy =
-                self.long_term_draft_admission_policy(self.config.clock.now_secs())?;
-            let (outcome, plan) = self.plan_long_term_memory_refresh_transactional(
-                &mut disclosure_http,
+                planner.long_term_draft_admission_policy(self.config.clock.now_secs())?;
+            let (outcome, plan) = planner.plan_long_term_memory_refresh_transactional(
+                http,
                 governance_llm,
                 LongTermMemoryRefreshTransactionContext {
-                    admitted_turn: Some(&transcript),
+                    admitted_turn: &transcript,
                     chat_id: &self.config.scope.chat_id,
                     pressure: finalize_request.pressure,
                     profile: self.memory_profile(),
@@ -426,11 +426,13 @@ impl MemoryRuntime {
                 "StorePlatform authority is unavailable",
             )
         })?;
-        let registry = serde_json::to_vec(&self.config.subject_registry)
-            .map_err(|error| Error::config("memory_learning_attachment", error.to_string()))?;
+        self.ensure_subject_authority()?;
         Ok(crate::MemoryLearningAttachmentIdentity::new(
             store.learning_store_authority_digest(),
-            format!("sha256:{:x}", Sha256::digest(registry)),
+            format!(
+                "sha256:{}",
+                self.config.subject_authority_stamp.authority_digest
+            ),
             self.config.memory_space_id.clone(),
             self.config.subject_id.clone(),
             self.config.scope.channel.clone(),
@@ -595,15 +597,20 @@ impl MemoryRuntime {
         store_platform: &StorePlatform,
         leased: &PostTurnGovernanceJob,
     ) -> Result<()> {
+        self.ensure_subject_authority()?;
         let current = read_governance_job(store_platform, &leased.job_id)?.ok_or_else(|| {
             Error::not_found(
                 "post_turn_governance_disclosure",
                 "governance job not found",
             )
         })?;
+        if current.lease_owner != leased.lease_owner || current.lease_epoch != leased.lease_epoch {
+            return Err(Error::conflict(
+                "post_turn_governance_disclosure",
+                "network disclosure lease is stale",
+            ));
+        }
         if current.status != PostTurnGovernanceJobStatusV2::Leased
-            || current.lease_owner != leased.lease_owner
-            || current.lease_epoch != leased.lease_epoch
             || current.transcript_digest != leased.transcript_digest
             || current
                 .lease_until
@@ -671,6 +678,10 @@ impl MemoryRuntime {
             ));
         }
         Self::verify_governance_transcript_commitment(job, &record)?;
+        record.require_source_scope()?.authorize_learning_worker(
+            &self.config.subject_registry,
+            &self.config.scoped_runtime,
+        )?;
         Ok(record)
     }
 
@@ -736,32 +747,22 @@ impl MemoryRuntime {
         let memory_store = platform.memory_store();
         let session_summary_store = platform.session_summary_store();
         let turn_ledger_store = platform.turn_ledger_store();
-        let long_term_memory_store = self.config.long_term_memory_read_store.clone();
+        let long_term_memory_store = self.governed_fact_view();
         let skill_storage = platform.skill_storage();
         let before_count = long_term_memory_store.count().unwrap_or(0);
         let planning_long_term = PlanningLongTermMemoryStore::new(
-            long_term_memory_store.as_ref(),
+            &long_term_memory_store,
             &self.config.scoped_runtime.actor_subject_id,
-            LongTermSourceContext {
-                platform: self.config.store_platform.as_ref(),
-                memory_space_id: &self.config.memory_space_id,
-                mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
-                mounted_relationship_id: self
-                    .config
-                    .scoped_runtime
-                    .relationship_scope
-                    .as_ref()
-                    .map(|scope| scope.relationship_id.as_str()),
-                admitted_turn: None,
-            },
+            self.long_term_sources(None),
         )?;
         let hygiene = run_memory_retention_compaction(
             MemoryHygieneContext {
+                controls: self.subject_registry().learning_controls(self.subject_id()),
                 session_store: session_store.as_ref(),
                 session_summary_store: session_summary_store.as_ref(),
                 memory_store: memory_store.as_ref(),
                 turn_ledger_store: turn_ledger_store.as_ref(),
-                long_term_memory_store: long_term_memory_store.as_ref(),
+                long_term_memory_store: &long_term_memory_store,
                 skill_storage: skill_storage.as_ref(),
             },
             &self.config.scope.chat_id,
@@ -867,7 +868,7 @@ impl MemoryRuntime {
         );
         let memory_store = platform.memory_store();
         let session_summary_store = platform.session_summary_store();
-        let long_term_memory_store = self.config.long_term_memory_read_store.clone();
+        let long_term_memory_store = self.governed_fact_view();
         let active_work_store = platform.active_work_store();
         let continuity_capsule_store = platform.continuity_capsule_store();
         let turn_ledger_store = platform.turn_ledger_store();
@@ -889,7 +890,7 @@ impl MemoryRuntime {
             current_channel: Some(&self.config.scope.channel),
             session_store: session_store.as_ref(),
             memory_store: memory_store.as_ref(),
-            long_term_memory_store: long_term_memory_store.as_ref(),
+            long_term_memory_store: &long_term_memory_store,
             active_work_store: Some(active_work_store.as_ref()),
             continuity_capsule_store: continuity_capsule_store.as_ref(),
             turn_ledger_store: turn_ledger_store.as_ref(),
@@ -898,23 +899,13 @@ impl MemoryRuntime {
             task_learning_store: Some(task_learning_store.as_ref()),
         });
         let hygiene_long_term = PlanningLongTermMemoryStore::new(
-            long_term_memory_store.as_ref(),
+            &long_term_memory_store,
             &self.config.scoped_runtime.actor_subject_id,
-            LongTermSourceContext {
-                platform: self.config.store_platform.as_ref(),
-                memory_space_id: &self.config.memory_space_id,
-                mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
-                mounted_relationship_id: self
-                    .config
-                    .scoped_runtime
-                    .relationship_scope
-                    .as_ref()
-                    .map(|scope| scope.relationship_id.as_str()),
-                admitted_turn: None,
-            },
+            self.long_term_sources(None),
         )?;
         let hygiene = inspect_memory_hygiene(
             MemoryHygieneContext {
+                controls: self.subject_registry().learning_controls(self.subject_id()),
                 session_store: session_store.as_ref(),
                 session_summary_store: session_summary_store.as_ref(),
                 memory_store: memory_store.as_ref(),
@@ -931,7 +922,7 @@ impl MemoryRuntime {
         let surface = bm_core::platform::build_memory_operator_surface_with_capabilities(
             platform,
             &self.config.scoped_runtime.mounted_subject_id,
-            self.config.long_term_memory_read_store.as_ref(),
+            &long_term_memory_store,
             self.capabilities.export.visible || self.capabilities.import.visible,
             None,
         )?;
@@ -1031,6 +1022,12 @@ impl MemoryRuntime {
                 perception_retention: None,
                 perception_source_uses: Vec::new(),
                 external_content_manifest: None,
+                source_scope: Some(Box::new(
+                    bm_core::memory::authorization::SubjectLearningScope::resolve(
+                        &self.config.subject_registry,
+                        &self.config.scoped_runtime,
+                    )?,
+                )),
                 mounted_relationship_id: self
                     .config
                     .scoped_runtime
@@ -1094,7 +1091,7 @@ impl MemoryRuntime {
         )?;
         let (mut slice, next_cursor, has_more) = transcript_store.redacted_replay_page(
             &key,
-            &self.config.scoped_runtime.mounted_subject_id,
+            &self.transcript_access_scope()?,
             request.cursor.as_deref(),
             limit,
             request.view,
@@ -1195,9 +1192,11 @@ impl MemoryRuntime {
                 "search_candidate_hydration_budget_exceeded",
             ));
         }
+        let scope = self.transcript_access_scope()?;
         let mut hits = Vec::with_capacity(candidates.candidates.len());
         for candidate in candidates.candidates {
-            if !transcript_record_matches_search_lifecycle(&candidate.record, query.lifecycle)
+            if !scope.permits_turn(&candidate.record)
+                || !transcript_record_matches_search_lifecycle(&candidate.record, query.lifecycle)
                 || !candidate.record.is_searchable_for_presentation()
             {
                 continue;

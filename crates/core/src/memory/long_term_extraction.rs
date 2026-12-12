@@ -416,6 +416,7 @@ pub fn parse_long_term_memory_extraction_response(
                     continue;
                 };
                 ParsedLongTermMemoryAction::Delete(LongTermMemorySlot {
+                    scope: subject_visibility.private_scope().cloned().map(Box::new),
                     kind,
                     topic: parsed_item.topic,
                 })
@@ -1107,16 +1108,23 @@ fn accepted_upsert_superseded_slots(
             .iter()
             .find(|entry| entry_slot_id(entry).as_deref() == Some(draft_slot_id.as_str()));
         for entry in existing_entries {
-            if !should_delete_superseded_entry(
-                entry,
-                draft,
-                primary_entry,
-                &draft_slot_id,
-                draft.source_chat_id.as_deref().unwrap_or(""),
-            ) {
+            if entry.subject_visibility != draft.subject_visibility
+                || !should_delete_superseded_entry(
+                    entry,
+                    draft,
+                    primary_entry,
+                    &draft_slot_id,
+                    draft.source_chat_id.as_deref().unwrap_or(""),
+                )
+            {
                 continue;
             }
             let slot = LongTermMemorySlot {
+                scope: entry
+                    .subject_visibility
+                    .private_scope()
+                    .cloned()
+                    .map(Box::new),
                 kind: entry.kind.clone(),
                 topic: entry.topic.clone(),
             };
@@ -1152,7 +1160,7 @@ fn resolve_existing_slot_match<'a>(
     }
     let mut best: Option<(&LongTermMemoryEntry, u32)> = None;
     for existing in existing_entries {
-        if existing.kind != draft.kind {
+        if existing.kind != draft.kind || existing.subject_visibility != draft.subject_visibility {
             continue;
         }
         let score = draft_entry_affinity_score(draft, existing, chat_id);
@@ -1179,7 +1187,9 @@ fn resolve_singleton_active_context_slot<'a>(
         return None;
     }
     let mut candidates = existing_entries.iter().filter(|entry| {
-        entry.kind == draft.kind && entry_matches_chat_scope(entry, draft, chat_id)
+        entry.subject_visibility == draft.subject_visibility
+            && entry.kind == draft.kind
+            && entry_matches_chat_scope(entry, draft, chat_id)
     });
     let first = candidates.next()?;
     if candidates.next().is_some() {
@@ -1301,6 +1311,11 @@ fn should_delete_superseded_entry(
 
 fn entry_slot_id(entry: &LongTermMemoryEntry) -> Option<String> {
     LongTermMemorySlot {
+        scope: entry
+            .subject_visibility
+            .private_scope()
+            .cloned()
+            .map(Box::new),
         kind: entry.kind.clone(),
         topic: entry.topic.clone(),
     }
@@ -1517,7 +1532,7 @@ pub struct LongTermMemoryRefreshContext<'a> {
     pub extraction_state_store: &'a dyn LongTermMemoryExtractionStateStore,
     pub turn_ledger_store: &'a dyn TurnLedgerStore,
     pub skill_storage: &'a dyn SkillStorage,
-    pub subject_visibility: MemorySubjectVisibilityPolicy,
+    pub source_scope: super::PrivateFactScope,
     pub draft_admission_policy: Option<&'a dyn LongTermMemoryDraftAdmissionPolicy>,
 }
 
@@ -1732,18 +1747,15 @@ fn extract_long_term_memory(
     )?;
     let now_secs = crate::util::current_unix_secs();
     response.require_complete_text("long_term_extraction_output")?;
+    let visibility = MemorySubjectVisibilityPolicy::Private(Box::new(ctx.source_scope.clone()));
     let mut parsed = if strict_model_contract {
         parse_long_term_memory_extraction_response_strict(
             response.content.trim(),
             chat_id,
-            &ctx.subject_visibility,
+            &visibility,
         )?
     } else {
-        parse_long_term_memory_extraction_response(
-            response.content.trim(),
-            chat_id,
-            &ctx.subject_visibility,
-        )
+        parse_long_term_memory_extraction_response(response.content.trim(), chat_id, &visibility)
     };
     let source_revision = ctx.session_store.message_count(chat_id).unwrap_or(0) as u64;
     for draft in &mut parsed.upserts {

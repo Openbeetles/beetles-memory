@@ -100,7 +100,35 @@ impl ReplayStoreHarness<'_> {
     }
 }
 
+pub(crate) mod sharing;
+
 impl MemoryStoreHandle {
+    /// Trusted local administration only. Do not forward store handles to remote callers.
+    pub fn subject_authority_root(
+        &self,
+        space_id: &str,
+    ) -> Result<Option<crate::SubjectAuthorityRoot>> {
+        self.inner.subject_authority_root(space_id)
+    }
+
+    /// Provisions a new space. An existing root is never overwritten.
+    pub fn initialize_subject_registry(
+        &self,
+        registry: crate::SubjectRegistry,
+    ) -> Result<crate::SubjectAuthorityRoot> {
+        self.inner.initialize_subject_registry(registry)
+    }
+
+    /// Atomically replaces the registry at the expected revision. Remount after success.
+    pub fn compare_exchange_subject_registry(
+        &self,
+        expected: &crate::SubjectAuthorityRoot,
+        registry: crate::SubjectRegistry,
+    ) -> Result<crate::SubjectAuthorityRoot> {
+        self.inner
+            .compare_exchange_subject_registry(expected, registry)
+    }
+
     pub fn open(config: StoreBackendConfig) -> Result<Self> {
         Ok(Self {
             inner: StorePlatform::open(config)?,

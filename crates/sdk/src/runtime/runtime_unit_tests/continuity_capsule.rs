@@ -27,11 +27,42 @@ impl SqliteFixture {
         self.open_for("owner-default", "agent:capsule-agent")
     }
 
-    fn open_for(&self, owner: &str, subject: &str) -> (MemoryStoreHandle, MemoryRuntime) {
+    fn handle(&self) -> MemoryStoreHandle {
         let config =
             crate::StoreBackendConfig::sqlite(self.0.join("store.sqlite3"), test_host_profile())
                 .expect("SQLite config");
-        let store = MemoryStoreHandle::open(config).expect("open SQLite");
+        MemoryStoreHandle::open(config).expect("open SQLite")
+    }
+
+    fn register_space(&self, owner: &str, primary: &str, siblings: &[&str]) {
+        let mut registry = bm_core::memory::SubjectRegistry::single_agent_default_with_subject(
+            owner,
+            "capsule-agent",
+            None,
+            primary,
+        )
+        .unwrap();
+        let handle = self.handle();
+        let initial = handle
+            .initialize_subject_registry(registry.clone())
+            .unwrap();
+        if siblings.is_empty() {
+            return;
+        }
+        for &subject in siblings {
+            registry
+                .upsert_subject(bm_core::memory::SubjectDescriptor::agent_persona(
+                    subject, subject,
+                ))
+                .unwrap();
+        }
+        handle
+            .compare_exchange_subject_registry(&initial, registry)
+            .unwrap();
+    }
+
+    fn open_for(&self, owner: &str, subject: &str) -> (MemoryStoreHandle, MemoryRuntime) {
+        let store = self.handle();
         let runtime = MemoryRuntime::builder()
             .identity(MemoryIdentity::new("capsule-agent", owner).expect("identity"))
             .subject_id(subject)
@@ -382,6 +413,8 @@ fn mixed_writes_evict_only_the_oldest_capsule_in_the_full_scope() {
 #[test]
 fn identical_logical_capsules_are_isolated_by_memory_space_and_subject() {
     let fixture = SqliteFixture::new();
+    fixture.register_space("owner-default", "subject-a", &["subject-b"]);
+    fixture.register_space("another-owner", "subject-a", &[]);
     let mounts = [
         (
             "owner-default",
@@ -631,6 +664,7 @@ fn streamed_subject_archive_preserves_capsules_indexes_and_bindings_through_rest
     use std::ops::ControlFlow;
 
     let source = SqliteFixture::new();
+    source.register_space("owner-default", "agent:capsule-agent", &["sibling"]);
     let (store, runtime) = source.open();
     write_batch(
         WritePath::PostTurn,
@@ -675,6 +709,19 @@ fn streamed_subject_archive_preserves_capsules_indexes_and_bindings_through_rest
             |_| ControlFlow::Continue(()),
         )
         .expect("restore subject stream to new SQLite");
+    // Check the published store before a builder can initialize anything.
+    let authority = |fixture: &SqliteFixture| {
+        fixture
+            .handle()
+            .subject_authority_root(runtime.memory_space_id())
+            .unwrap()
+            .expect("persisted subject authority")
+    };
+    let original = authority(&source);
+    let recovered = authority(&restored);
+    assert_eq!(recovered.registry, original.registry);
+    assert_eq!(recovered.revision, original.revision);
+    assert_ne!(recovered.store_incarnation, original.store_incarnation);
     let (restored_store, _) = restored.open();
     assert_same_capsules(all(&restored_store), expected.clone());
     assert_scope_indexes_match_owners(&restored_store);
@@ -697,6 +744,7 @@ fn streamed_subject_archive_preserves_capsules_indexes_and_bindings_through_rest
     assert!(all(&restored.open_for("owner-default", "sibling").0).is_empty());
 
     let destination = SqliteFixture::new();
+    destination.register_space("owner-default", "agent:capsule-agent", &["sibling"]);
     let (other, other_runtime) = destination.open_for("owner-default", "sibling");
     write(WritePath::Direct, &other, &other_runtime, sibling, 21);
     let sibling_before = all(&other);

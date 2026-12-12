@@ -243,8 +243,7 @@ impl StorePlatform {
     pub(crate) fn visible_compaction(
         &self,
         key: &ConversationKey,
-        subject: &str,
-        relationship: Option<&str>,
+        scope: &bm_core::memory::PrivateFactScope,
         chat: &str,
         soul: Option<&str>,
         privacy: &str,
@@ -253,8 +252,7 @@ impl StorePlatform {
     ) -> Result<Option<StoredCheckpoint>> {
         visible_compaction_with_reader(
             key,
-            subject,
-            relationship,
+            scope,
             chat,
             soul,
             privacy,
@@ -269,14 +267,15 @@ impl StorePlatform {
     pub(crate) fn governed_session_window(
         &self,
         key: &ConversationKey,
-        subject: &str,
+        scope: &bm_core::memory::PrivateFactScope,
         view: TranscriptReplayView,
         window: SessionWindow,
         limit: usize,
-    ) -> Result<RedactedTranscriptSlice> {
+    ) -> Result<bm_core::memory::TranscriptSessionSlice> {
+        let subject = scope.mounted().subject_id.as_str();
         let (_, head, _) = self.load_conversation_recall_manifest(key, subject)?;
         let Some(head) = head else {
-            return Ok(RedactedTranscriptSlice::from_records(
+            return Ok(bm_core::memory::TranscriptSessionSlice::from_records(
                 key.clone(),
                 view,
                 &[],
@@ -286,6 +285,13 @@ impl StorePlatform {
             .load_catalog_head_exact(key, subject)?
             .filter(|c| c.revision == head.revision && c.head_digest == head.head_digest)
             .ok_or_else(conflict)?;
+        if !catalog.may_contain(scope) {
+            return Ok(bm_core::memory::TranscriptSessionSlice::from_records(
+                key.clone(),
+                view,
+                &[],
+            ));
+        }
         let limit = catalog.recent_visible_message_limit(view, limit);
         let (through, as_of) = match window {
             SessionWindow::Projection { through, as_of } => (through, as_of),
@@ -296,7 +302,7 @@ impl StorePlatform {
             ),
         };
         if head.last_sequence <= through || limit == 0 {
-            return Ok(RedactedTranscriptSlice::from_records(
+            return Ok(bm_core::memory::TranscriptSessionSlice::from_records(
                 key.clone(),
                 view,
                 &[],
@@ -305,6 +311,7 @@ impl StorePlatform {
         let first = Self::conversation_page_for_sequence(through + 1)?;
         let result = super::super::transcript_window::recent_session_slice(
             key,
+            scope,
             view,
             limit,
             head.page_count - first,
@@ -361,7 +368,9 @@ impl StorePlatform {
     ) -> Result<StoreOwnerMutationPlan> {
         let owner = req.operation.mounted_subject_id();
         let current = self.compaction_source(&req.key, owner)?;
-        if current.catalog.content_generation != initial.catalog.content_generation
+        if current.catalog.mixed_relationships
+            || current.catalog.source_scope != initial.catalog.source_scope
+            || current.catalog.content_generation != initial.catalog.content_generation
             || current.incarnation != initial.incarnation
             || current.previous != initial.previous
         {
@@ -511,7 +520,7 @@ fn compaction_subject_generation_with_reader(
     Ok(generation)
 }
 
-fn compaction_visual_authority_with_reader(
+pub(crate) fn compaction_visual_authority_with_reader(
     source: &PerceptionEpisodeSourceRef,
     max_entries: usize,
     now_secs: u64,
@@ -585,8 +594,7 @@ fn compaction_visual_authority_with_reader(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn visible_compaction_with_reader(
     key: &ConversationKey,
-    subject: &str,
-    relationship: Option<&str>,
+    scope: &bm_core::memory::PrivateFactScope,
     chat: &str,
     soul: Option<&str>,
     privacy: &str,
@@ -596,10 +604,22 @@ pub(crate) fn visible_compaction_with_reader(
     now_secs: u64,
     read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
 ) -> Result<Option<StoredCheckpoint>> {
+    let subject = scope.mounted().subject_id.as_str();
     let Some(row) = stored_compaction_with_reader(key, subject, read_json)? else {
         return Ok(None);
     };
-    if row.chat_id != chat
+    let head: ConversationCatalogHead = decode(
+        read_json(
+            TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+            &catalog_head_key(key, subject),
+        )?
+        .ok_or_else(conflict)?,
+    )?;
+    head.validate()?;
+    if head.key != *key
+        || !head.exclusively_owned_by(scope)
+        || head.content_generation != row.checkpoint.source_revision
+        || row.chat_id != chat
         || row.soul_id.as_deref() != soul
         || compaction_subject_generation_with_reader(
             &key.memory_space_id,
@@ -608,7 +628,10 @@ pub(crate) fn visible_compaction_with_reader(
             &mut Vec::new(),
             read_json,
         )? != Some(row.subject_generation)
-        || row.checkpoint.relationship_id.as_deref() != relationship
+        || row.checkpoint.relationship_id.as_deref()
+            != scope
+                .relationship()
+                .map(|edge| edge.relationship_id.as_str())
         || row.privacy_digest != privacy
         || as_of.is_some_and(|time| row.checkpoint.created_at > time || row.latest_source_at > time)
         || super::query_keyring::load_query_keyring_with_reader(&key.memory_space_id, read_json)?

@@ -12,10 +12,8 @@ use crate::util::{
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::hash::{Hash, Hasher};
 
 use super::recall_anchor::{
     canonical_recall_evidence_group, recall_source_authority_score,
@@ -24,7 +22,7 @@ use super::recall_anchor::{
 use super::{
     memory_policy, shared_long_term_governance_policy, GovernedMemoryOwnerPlane,
     GovernedOwnerRevisionRef, LongTermRecallPolicy, MemoryEvidenceAuthority, MemoryPrivacyClass,
-    MemoryProfile, SessionMessage, SubjectId,
+    MemoryProfile, SessionMessage,
 };
 
 /// 结构化长期记忆存储路径（相对状态根）。
@@ -126,78 +124,9 @@ const LONG_TERM_MEMORY_TASK_TTL_SECS: u64 = 45 * 86_400;
 /// 长期记忆治理：项目超时后视为陈旧。
 const LONG_TERM_MEMORY_PROJECT_TTL_SECS: u64 = 180 * 86_400;
 
-/// accepted long-term owner 对挂载主体的持久可见性策略。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum MemorySubjectVisibilityPolicy {
-    #[default]
-    AllSubjects,
-    OnlySubjects(Vec<SubjectId>),
-    HiddenFromSubjects(Vec<SubjectId>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MemorySubjectVisibilityDecision {
-    Allowed,
-    Denied,
-}
-
-impl MemorySubjectVisibilityPolicy {
-    pub fn validate_canonical(&self) -> Result<()> {
-        let subject_ids = match self {
-            Self::AllSubjects => return Ok(()),
-            Self::OnlySubjects(subject_ids) | Self::HiddenFromSubjects(subject_ids) => subject_ids,
-        };
-        if subject_ids.is_empty()
-            || subject_ids
-                .iter()
-                .any(|subject_id| subject_id.trim().is_empty() || subject_id != subject_id.trim())
-            || subject_ids.windows(2).any(|pair| pair[0] >= pair[1])
-        {
-            return Err(Error::config(
-                "long_term_subject_visibility",
-                "subject visibility sets must be non-empty, trimmed, unique, and strictly sorted",
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn decision_for_subject(
-        &self,
-        mounted_subject_id: &str,
-    ) -> Result<MemorySubjectVisibilityDecision> {
-        self.validate_canonical()?;
-        if mounted_subject_id.trim().is_empty() || mounted_subject_id != mounted_subject_id.trim() {
-            return Err(Error::config(
-                "long_term_subject_visibility",
-                "mounted subject id must be non-empty and canonical",
-            ));
-        }
-        Ok(match self {
-            Self::AllSubjects => MemorySubjectVisibilityDecision::Allowed,
-            Self::OnlySubjects(subject_ids) => {
-                if subject_ids
-                    .binary_search_by(|subject_id| subject_id.as_str().cmp(mounted_subject_id))
-                    .is_ok()
-                {
-                    MemorySubjectVisibilityDecision::Allowed
-                } else {
-                    MemorySubjectVisibilityDecision::Denied
-                }
-            }
-            Self::HiddenFromSubjects(subject_ids) => {
-                if subject_ids
-                    .binary_search_by(|subject_id| subject_id.as_str().cmp(mounted_subject_id))
-                    .is_ok()
-                {
-                    MemorySubjectVisibilityDecision::Denied
-                } else {
-                    MemorySubjectVisibilityDecision::Allowed
-                }
-            }
-        })
-    }
-}
+pub use super::authorization::{
+    MemorySubjectVisibilityDecision, MemorySubjectVisibilityPolicy, PrivateFactScope,
+};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -548,6 +477,24 @@ pub enum LongTermMemorySourceScope {
 }
 
 impl LongTermMemorySourceScope {
+    pub fn is_subset_of(self, prior: Self) -> bool {
+        self == prior || self == Self::Chat || prior == Self::World
+    }
+
+    pub fn permits_chat(self, source_chat_id: Option<&str>, chat_id: &str) -> bool {
+        self != Self::Chat || (!chat_id.trim().is_empty() && source_chat_id == Some(chat_id))
+    }
+
+    fn valid_chat_binding(self, chat: Option<&str>) -> bool {
+        self != Self::Chat || chat.is_some_and(|id| !id.trim().is_empty())
+    }
+
+    pub(super) fn preserves_scope(self, chat: Option<&str>, prior: &LongTermMemoryEntry) -> bool {
+        self.is_subset_of(prior.source_scope)
+            && self.valid_chat_binding(chat)
+            && (prior.source_scope != Self::Chat || chat == prior.source_chat_id.as_deref())
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Chat => "scope=chat",
@@ -737,17 +684,26 @@ pub struct LongTermMemoryEntry {
 
 /// 待写入的长期记忆草稿。
 impl LongTermMemoryEntry {
+    pub(super) fn compact_evidence_metadata(&mut self, citations: &[String], count: u32) {
+        self.supporting_citations = normalize_supporting_citations(citations);
+        self.evidence_count = effective_evidence_count(self.supporting_citations.len(), count);
+    }
+
     /// A withheld perception source invalidates the whole derived revision.
     pub fn redact_perception_derived(mut self) -> Self {
         if !self.perception_sources.is_empty() {
-            self.content.clear();
-            self.topic.clear();
-            self.keywords.clear();
-            self.canonical_entities.clear();
-            self.supporting_citations.clear();
-            self.evidence_count = 0;
+            self.redact_derived_content();
         }
         self
+    }
+
+    fn redact_derived_content(&mut self) {
+        self.content.clear();
+        self.topic.clear();
+        self.keywords.clear();
+        self.canonical_entities.clear();
+        self.supporting_citations.clear();
+        self.evidence_count = 0;
     }
 
     /// A read-only evidence projection. Accepted content and immutable provenance stay owned by the material.
@@ -780,13 +736,13 @@ impl LongTermMemoryEntry {
             .retain(|source| allowed.contains(&source.display_citation()));
         projected.evidence_count =
             u32::try_from(projected.supporting_citations.len()).unwrap_or(u32::MAX);
-        // A visual-derived owner is indivisible. Removing its last admissible
-        // transcript source also removes every readable fact and facet value.
-        if !projected.perception_sources.is_empty()
-            && !self.transcript_sources.is_empty()
+        // A remaining citation does not prove the whole mixed fact. Only a
+        // new, independently grounded version can restore its body.
+        if (!self.perception_sources.is_empty()
+            || self.subject_visibility.private_scope().is_some())
             && projected.transcript_sources.len() != self.transcript_sources.len()
         {
-            projected = projected.redact_perception_derived();
+            projected.redact_derived_content();
         }
         projected
     }
@@ -832,6 +788,8 @@ pub struct LongTermMemoryDraft {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct LongTermMemorySlot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Box<PrivateFactScope>>,
     pub kind: LongTermMemoryKind,
     pub topic: String,
 }
@@ -947,7 +905,11 @@ impl LongTermMemoryDraft {
 
     pub fn stable_id(&self) -> Option<String> {
         let normalized = self.normalized()?;
-        stable_id_for_kind_topic(&normalized.kind, &normalized.topic)
+        stable_id_for_kind_topic(
+            &normalized.kind,
+            &normalized.topic,
+            normalized.subject_visibility.private_scope(),
+        )
     }
 }
 
@@ -958,6 +920,7 @@ impl LongTermMemorySlot {
             return None;
         }
         Some(Self {
+            scope: self.scope.clone(),
             kind: self.kind.clone(),
             topic,
         })
@@ -965,7 +928,11 @@ impl LongTermMemorySlot {
 
     pub fn stable_id(&self) -> Option<String> {
         let normalized = self.normalized()?;
-        stable_id_for_kind_topic(&normalized.kind, &normalized.topic)
+        stable_id_for_kind_topic(
+            &normalized.kind,
+            &normalized.topic,
+            normalized.scope.as_deref(),
+        )
     }
 }
 
@@ -1017,18 +984,19 @@ impl LongTermMemoryQuery {
     }
 }
 
-fn stable_id_for_kind_topic(kind: &LongTermMemoryKind, topic: &str) -> Option<String> {
+fn stable_id_for_kind_topic(
+    kind: &LongTermMemoryKind,
+    topic: &str,
+    scope: Option<&PrivateFactScope>,
+) -> Option<String> {
+    if let Some(scope) = scope {
+        return scope.fact_id(kind.clone(), topic);
+    }
     if topic.is_empty() {
         return None;
     }
-    let mut hasher = DefaultHasher::new();
-    kind.hash(&mut hasher);
-    0x517c_c1b7_u32.hash(&mut hasher);
-    topic.hash(&mut hasher);
-    let mut id = String::with_capacity(20);
-    id.push_str("ltm-");
-    id.push_str(&format!("{:016x}", hasher.finish()));
-    Some(id)
+    let shared = domain_separated_sha256("bm/shared-fact-slot/1", &[kind.label(), topic]);
+    Some(format!("ltm-{shared}"))
 }
 
 fn normalize_supporting_citations(values: &[String]) -> Vec<String> {
@@ -1206,38 +1174,19 @@ struct LongTermMemoryResolvedMeta {
     stale_hint: LongTermMemoryStaleHint,
 }
 
-fn infer_long_term_memory_source_scope(
-    kind: &LongTermMemoryKind,
-    source_chat_id: Option<&str>,
-    requested: Option<LongTermMemorySourceScope>,
-) -> LongTermMemorySourceScope {
-    match requested {
-        Some(LongTermMemorySourceScope::Chat) if source_chat_id.is_some() => {
-            LongTermMemorySourceScope::Chat
-        }
-        Some(LongTermMemorySourceScope::Chat) => match kind {
-            LongTermMemoryKind::Project | LongTermMemoryKind::Task => {
-                LongTermMemorySourceScope::User
-            }
-            LongTermMemoryKind::Fact => LongTermMemorySourceScope::World,
-            LongTermMemoryKind::Preference
-            | LongTermMemoryKind::Profile
-            | LongTermMemoryKind::Relationship
-            | LongTermMemoryKind::Constraint => LongTermMemorySourceScope::User,
-        },
-        Some(scope) => scope,
-        None => match kind {
-            LongTermMemoryKind::Project | LongTermMemoryKind::Task if source_chat_id.is_some() => {
+impl LongTermMemoryDraft {
+    /// Keep admission, policy matching and the persisted scope in agreement.
+    /// A missing Chat binding is invalid and must never turn into User or World.
+    pub fn resolved_source_scope(&self) -> LongTermMemorySourceScope {
+        self.source_scope.unwrap_or(match self.kind {
+            LongTermMemoryKind::Project | LongTermMemoryKind::Task
+                if self.source_chat_id.is_some() =>
+            {
                 LongTermMemorySourceScope::Chat
             }
             LongTermMemoryKind::Fact => LongTermMemorySourceScope::World,
-            LongTermMemoryKind::Preference
-            | LongTermMemoryKind::Profile
-            | LongTermMemoryKind::Relationship
-            | LongTermMemoryKind::Constraint
-            | LongTermMemoryKind::Project
-            | LongTermMemoryKind::Task => LongTermMemorySourceScope::User,
-        },
+            _ => LongTermMemorySourceScope::User,
+        })
     }
 }
 
@@ -1292,11 +1241,7 @@ fn resolve_long_term_memory_meta(draft: &LongTermMemoryDraft) -> LongTermMemoryR
     let source_type = draft
         .source_type
         .unwrap_or(LongTermMemorySourceType::Conversation);
-    let source_scope = infer_long_term_memory_source_scope(
-        &draft.kind,
-        draft.source_chat_id.as_deref(),
-        draft.source_scope,
-    );
+    let source_scope = draft.resolved_source_scope();
     let freshness = infer_long_term_memory_freshness(&draft.kind, draft.freshness);
     let confidence = infer_long_term_memory_confidence(&draft.kind, source_type, draft.confidence);
     let stale_hint = infer_long_term_memory_stale_hint(freshness, draft.stale_hint);
@@ -1508,6 +1453,12 @@ pub fn plan_long_term_memory_upsert(
         return LongTermMemoryEntryPlan::Rejected(LongTermMemoryEntryRejection::InvalidDraft);
     };
     let Some(existing) = existing else {
+        if normalized
+            .source_scope
+            .is_some_and(|scope| !scope.valid_chat_binding(normalized.source_chat_id.as_deref()))
+        {
+            return LongTermMemoryEntryPlan::Rejected(LongTermMemoryEntryRejection::InvalidDraft);
+        }
         return LongTermMemoryEntryPlan::Created(long_term_memory_entry_from_normalized_draft(
             normalized, id, now_secs,
         ));
@@ -1579,6 +1530,14 @@ pub fn plan_long_term_memory_upsert(
         );
     }
 
+    if !meta
+        .source_scope
+        .preserves_scope(effective_source_chat_id.as_deref(), existing)
+    {
+        return LongTermMemoryEntryPlan::Rejected(
+            LongTermMemoryEntryRejection::SubjectVisibilityTransitionRequiresControl,
+        );
+    }
     let incoming_evidence_count = effective_evidence_count(
         normalized.supporting_citations.len(),
         normalized.evidence_count.unwrap_or(0),
@@ -1688,6 +1647,19 @@ pub fn plan_long_term_memory_owner_mutation(
                 );
             }
             let meta = resolve_long_term_memory_meta_for_existing(&normalized, existing);
+            if meta.source_scope != existing.source_scope
+                || !meta.source_scope.preserves_scope(
+                    normalized
+                        .source_chat_id
+                        .as_deref()
+                        .or(existing.source_chat_id.as_deref()),
+                    existing,
+                )
+            {
+                return LongTermMemoryEntryPlan::Rejected(
+                    LongTermMemoryEntryRejection::SubjectVisibilityTransitionRequiresControl,
+                );
+            }
             let content_changed = next.content != normalized.content;
             next.content = normalized.content;
             next.keywords = normalized.keywords;
@@ -1739,6 +1711,13 @@ pub fn plan_long_term_memory_owner_mutation(
                     LongTermMemoryEntryRejection::InvalidDraft,
                 );
             }
+            if !subject_visibility.is_narrowing_of(&existing.subject_visibility)
+                || !source_scope.preserves_scope(existing.source_chat_id.as_deref(), existing)
+            {
+                return LongTermMemoryEntryPlan::Rejected(
+                    LongTermMemoryEntryRejection::SubjectVisibilityTransitionRequiresControl,
+                );
+            }
             next.source_scope = *source_scope;
             next.subject_visibility = subject_visibility.clone();
         }
@@ -1747,9 +1726,7 @@ pub fn plan_long_term_memory_owner_mutation(
             supporting_citations,
             evidence_count,
         } => {
-            next.supporting_citations = normalize_supporting_citations(supporting_citations);
-            next.evidence_count =
-                effective_evidence_count(next.supporting_citations.len(), *evidence_count);
+            next.compact_evidence_metadata(supporting_citations, *evidence_count);
         }
     }
     next.source_revision = existing.source_revision;
@@ -1953,17 +1930,17 @@ pub fn canonicalize_long_term_memory_entry(
     if entry.observed_at == 0 {
         entry.observed_at = entry.updated_at.max(entry.created_at);
     }
-    let source_scope = infer_long_term_memory_source_scope(
-        &entry.kind,
-        entry.source_chat_id.as_deref(),
-        Some(entry.source_scope),
-    );
+    if !entry
+        .source_scope
+        .valid_chat_binding(entry.source_chat_id.as_deref())
+    {
+        return None;
+    }
     let freshness = infer_long_term_memory_freshness(&entry.kind, Some(entry.freshness));
     let source_type = entry.source_type;
     let confidence =
         infer_long_term_memory_confidence(&entry.kind, source_type, Some(entry.confidence));
     entry.source_type = source_type;
-    entry.source_scope = source_scope;
     entry.confidence = confidence;
     entry.freshness = freshness;
     entry.stale_hint = infer_long_term_memory_stale_hint(freshness, Some(entry.stale_hint));

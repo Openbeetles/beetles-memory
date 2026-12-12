@@ -176,34 +176,44 @@ fn active_snapshot() -> SubjectSoulVerifiedSnapshotV1 {
     }
 }
 
-fn add_source_layers(mut snapshot: SubjectSoulVerifiedSnapshotV1) -> SubjectSoulVerifiedSnapshotV1 {
-    let mutations = [
-        SubjectSoulGenerationLayerKindV1::TurnPersonaEvidence,
-        SubjectSoulGenerationLayerKindV1::PrivateGarden,
-        SubjectSoulGenerationLayerKindV1::MentalPrivacy,
-    ]
-    .into_iter()
-    .map(|layer| {
-        let doc = SubjectSoulOwnedDocumentV1::new(
-            &owner(),
-            snapshot.head.generation,
-            snapshot.head.current_revision,
-            &SubjectSoulManifestAddressV1 {
-                namespace: layer.canonical_namespace().into(),
-                physical_key: format!("{}:a", layer.canonical_namespace()),
-            },
-            &serde_json::json!({"private":"synthetic source quote"}),
-        )
-        .unwrap()
-        .with_source_lineage(vec![source(0)])
-        .unwrap();
-        SubjectSoulGenerationLayerMutationV1::Upsert {
-            layer,
-            expected_previous_digest: None,
-            document: Box::new(doc),
-        }
-    })
-    .collect();
+fn add_source_layers(snapshot: SubjectSoulVerifiedSnapshotV1) -> SubjectSoulVerifiedSnapshotV1 {
+    add_layers(
+        snapshot,
+        [
+            SubjectSoulGenerationLayerKindV1::TurnPersonaEvidence,
+            SubjectSoulGenerationLayerKindV1::PrivateGarden,
+            SubjectSoulGenerationLayerKindV1::MentalPrivacy,
+        ],
+    )
+}
+
+fn add_layers(
+    mut snapshot: SubjectSoulVerifiedSnapshotV1,
+    layers: impl IntoIterator<Item = SubjectSoulGenerationLayerKindV1>,
+) -> SubjectSoulVerifiedSnapshotV1 {
+    let mutations = layers
+        .into_iter()
+        .map(|layer| {
+            let doc = SubjectSoulOwnedDocumentV1::new(
+                &owner(),
+                snapshot.head.generation,
+                snapshot.head.current_revision,
+                &SubjectSoulManifestAddressV1 {
+                    namespace: layer.canonical_namespace().into(),
+                    physical_key: format!("{}:a", layer.canonical_namespace()),
+                },
+                &serde_json::json!({"private":"synthetic source quote"}),
+            )
+            .unwrap()
+            .with_source_lineage(vec![source(0)])
+            .unwrap();
+            SubjectSoulGenerationLayerMutationV1::Upsert {
+                layer,
+                expected_previous_digest: None,
+                document: Box::new(doc),
+            }
+        })
+        .collect();
     let plan = plan_subject_soul_generation_layer_delta_v1(
         &owner(),
         &SubjectSoulGenerationLayerBasisV1::Verified {
@@ -818,6 +828,13 @@ fn correction_recovers_same_generation_without_reauthorizing_history() {
         panic!("historical dependency still needs denial");
     };
     assert!(delete_addresses.is_empty());
+    post_manifest
+        .source_review
+        .validate_material_read(restored.current_material.as_ref().unwrap())
+        .expect("history-only withdrawal must preserve independent recovery");
+    assert!(post_manifest
+        .source_review
+        .denies_revision(grown.current_material.as_ref().unwrap()));
     assert_eq!(post_manifest.source_review.epoch, 2);
     assert!(post_manifest
         .source_review
@@ -1100,4 +1117,46 @@ fn reviewed_rejection_keeps_same_key_core_and_ledger_lineage_separate() {
         .find(|entry| entry.namespace == "core_revision_ledger")
         .unwrap();
     assert_eq!(ledger_entry.source_lineage, vec![source(3)]);
+}
+
+#[test]
+fn erasing_unused_persona_observation_does_not_suspend_independent_charter() {
+    let snapshot = add_layers(
+        active_snapshot(),
+        [SubjectSoulGenerationLayerKindV1::TurnPersonaEvidence],
+    );
+    let delta = plan_subject_soul_source_withdrawal_v1(
+        &owner(),
+        &snapshot,
+        &[],
+        &SubjectSoulSourceWithdrawalIntentV1 {
+            operation_id: "erase:unused".into(),
+            actor_subject_id: "human:a".into(),
+            withdrawn_sources: vec![source(0)],
+        },
+        4,
+    )
+    .unwrap();
+    let SubjectSoulGenerationLayerDeltaPlanV1::Commit {
+        post_head,
+        post_manifest,
+        delete_addresses,
+        ..
+    } = delta
+    else {
+        panic!("observation erasure")
+    };
+    assert_eq!(delete_addresses.len(), 1);
+    assert!(post_manifest
+        .source_review
+        .withdrawn_sources
+        .contains(&source(0)));
+    assert_eq!(
+        post_head.current_material_digest,
+        snapshot.head.current_material_digest
+    );
+    post_manifest
+        .source_review
+        .validate_material_read(snapshot.current_material.as_ref().unwrap())
+        .unwrap();
 }

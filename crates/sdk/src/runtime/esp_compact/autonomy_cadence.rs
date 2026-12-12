@@ -98,6 +98,13 @@ impl MemoryRuntime {
         _authority: Option<&dyn crate::GovernanceCommitAuthority>,
     ) -> Result<MemoryIdleSelfRuntimeReport> {
         self.shared_runtime_budget();
+        if let Some(reason) = self
+            .subject_registry()
+            .learning_controls(self.subject_id())
+            .idle_growth_block()
+        {
+            return Ok(self.idle_report(AutonomyIdleDisposition::SkippedDisabled, None, reason));
+        }
         if !(self.capabilities.maintenance.profile_allowed
             && self.capabilities.maintenance.compiled
             && self.capabilities.maintenance.config_enabled)

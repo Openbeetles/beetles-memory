@@ -13,14 +13,14 @@ use bm_core::memory::{
     LongTermMemoryProvenance, LongTermMemoryRefreshRequestOutcome, LongTermMemorySourceScope,
     LongTermMemorySourceType, LongTermMemoryStaleHint, MemoryEvidenceAuthority,
     MemoryHygieneInspection, MemoryHygieneOutcome, MemoryPrivacyClass,
-    MemorySemanticJudgmentSource, MemorySubjectVisibilityPolicy, MemorySystemKind, OuterVoice,
-    PostReplyMemoryMaintenanceOutcome, PostTurnGovernanceAttemptAuthorityV3,
-    PostTurnGovernanceBindingSnapshotV1, PostTurnGovernanceDecisionSummaryV1,
-    PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceIdentityV2, PostTurnGovernanceJob,
-    PostTurnGovernanceJobStatusV2, PostTurnGovernanceMethodApplicationV1,
-    PostTurnGovernanceReceiptV4, PostTurnPrivateGardenReport, PostTurnSemanticGovernanceReport,
-    SelfRuntimeJobPayload, SelfRuntimeTrigger, SessionSummaryRefreshOutcome,
-    SoulPulseL1InlinePatchV1, TranscriptTurnRecord,
+    MemorySemanticJudgmentSource, MemorySystemKind, OuterVoice, PostReplyMemoryMaintenanceOutcome,
+    PostTurnGovernanceAttemptAuthorityV3, PostTurnGovernanceBindingSnapshotV1,
+    PostTurnGovernanceDecisionSummaryV1, PostTurnGovernanceExecutionBindingV1,
+    PostTurnGovernanceIdentityV2, PostTurnGovernanceJob, PostTurnGovernanceJobStatusV2,
+    PostTurnGovernanceMethodApplicationV1, PostTurnGovernanceReceiptV4,
+    PostTurnPrivateGardenReport, PostTurnSemanticGovernanceReport, SelfRuntimeJobPayload,
+    SelfRuntimeTrigger, SessionSummaryRefreshOutcome, SoulPulseL1InlinePatchV1,
+    TranscriptTurnRecord,
 };
 use bm_core::platform::MemoryOperatorSurfaceSummary;
 use bm_core::runtime::{
@@ -31,7 +31,6 @@ use bm_core::runtime::{
 use bm_core::task_execution::TaskLearningMaintenanceOutcome;
 use bm_core::{Error, Result};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use crate::learning::{
     MemoryLearningAttachmentIdentity, MemoryLearningAttachmentStatusAuthority,
@@ -60,8 +59,8 @@ use crate::ops::{
 };
 use crate::store_internal::event::MemoryStoreEventKind;
 
-use super::long_term_skill_ops::{NS_LTM, NS_LTM_TOMB, NS_RSKILL};
-use super::soul_ops::{bare_hex_sha256, NS_SOUL_CONST, NS_SOUL_INWARD, NS_SOUL_REL};
+use super::long_term_skill_ops::{NS_LTM, NS_LTM_TOMB};
+use super::soul_ops::{bare_hex_sha256, NS_SOUL_CONST, NS_SOUL_INWARD};
 use super::store::CompactEspStore;
 use super::MemoryRuntime;
 
@@ -206,6 +205,7 @@ impl MemoryRuntime {
         self.config
             .store
             .commit_records(&format!("tx-bind-{bkey}"), vec![rec], Vec::new())?;
+        let gate = self.config.store.authority_guard()?;
         *self
             .governance_current_binding
             .lock()
@@ -214,11 +214,15 @@ impl MemoryRuntime {
                 binding_id: snapshot.binding_id.clone(),
                 binding_revision: snapshot.binding_revision,
             });
+        drop(gate);
         self.notify_wake_sinks();
         Ok(MemoryGovernanceBindingInstallReport { binding: snapshot })
     }
 
     pub fn clear_governance_binding(&self) {
+        let Ok(_gate) = self.config.store.authority_guard() else {
+            return;
+        };
         self.governance_current_binding
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -253,10 +257,8 @@ impl MemoryRuntime {
     pub(crate) fn governance_attachment_identity(
         &self,
     ) -> Result<MemoryLearningAttachmentIdentity> {
-        self.shared_runtime_budget();
-        let reg_bytes = bm_core::compact_runtime::json::to_vec(&self.config.subject_registry)
-            .unwrap_or_default();
-        let reg_digest = format!("sha256:{:x}", Sha256::digest(&reg_bytes));
+        self.ensure_subject_authority()?;
+        let reg_digest = format!("sha256:{}", self.config.store.bound_authority_digest()?);
         Ok(MemoryLearningAttachmentIdentity::new(
             self.config.store.store_authority_digest().to_owned(),
             reg_digest,
@@ -404,7 +406,7 @@ impl MemoryRuntime {
                     "source turn digest or sequence mismatch",
                 ));
             }
-            let head = self.read_head(&key)?;
+            let head = self.read_learning_head(&key)?;
             if receipt.sequence < head.visible_start() || receipt.sequence > head.last {
                 return Ok(false);
             }
@@ -919,7 +921,10 @@ impl MemoryRuntime {
             &job.identity.conversation_id,
         )?;
         let turn: Box<TranscriptTurnRecord> = self
-            .governed_turn(self.read_head(&key)?.as_ref(), &job.identity.turn_id)?
+            .governed_turn(
+                self.read_learning_head(&key)?.as_ref(),
+                &job.identity.turn_id,
+            )?
             .ok_or_else(|| Error::not_found("governance_transcript", "turn missing"))?;
         if turn.session_chat_id != job.identity.chat_id || turn.sequence != job.transcript_sequence
         {
@@ -933,7 +938,28 @@ impl MemoryRuntime {
         }
         let now = self.governance_now_secs();
         let mut redo_records = Vec::new();
-        let (user_text, reply_text, turn_msgs, soul_admitted) = Self::build_turn_gov_inputs(&turn);
+        let (user_text, reply_text, turn_msgs) = Self::build_turn_gov_inputs(&turn);
+        let controls = turn
+            .learning_ceiling
+            .intersect(self.subject_registry().learning_controls(self.subject_id()));
+        let soul_admitted = controls.grow_persona && self.soul_turn_current(&turn)?;
+        if !controls.learn_facts && !soul_admitted {
+            return crate::learning::commit_under_governance_authority(authority, || {
+                let _guard = self.config.store.transcript_guard()?;
+                self.revalidate_governance_egress_authority(
+                    &request.job_id,
+                    &request.lease_owner,
+                    request.lease_epoch,
+                )?;
+                self.finalize_claimed_gov_job(
+                    job,
+                    PostTurnPrivateGardenReport::skipped("subject_learning_disabled"),
+                    PostTurnSemanticGovernanceReport::skipped("subject_learning_disabled"),
+                    redo_records,
+                    now,
+                )
+            });
+        }
         struct EspEgressFencedHttp<'a> {
             inner: &'a mut dyn LlmHttpClient,
             runtime: &'a MemoryRuntime,
@@ -994,12 +1020,18 @@ impl MemoryRuntime {
                 &request.lease_owner,
                 request.lease_epoch,
             )?;
-            if !self.continuity_source_active(&key, &job.identity.turn_id)? {
+            if !self.continuity_source_active(
+                self.read_learning_head(&key)?.as_ref(),
+                &job.identity.turn_id,
+                job.transcript_sequence,
+            )? {
                 return self.cancel_withdrawn_governance(job);
             }
             let mut pulse = parse_consolidated_esp_pulse(&resp.content)?;
+            let soul_admitted = soul_admitted && self.soul_turn_current(&turn)?;
             let pg_report = self.apply_pg_patch(
                 pulse.private_garden.take(),
+                &turn,
                 soul_admitted,
                 now,
                 &mut redo_records,
@@ -1015,13 +1047,11 @@ impl MemoryRuntime {
                     &mut redo_records,
                 )?;
             }
-            let sem_report = self.apply_ltm_items(
-                &pulse.long_term,
-                &job.identity.chat_id,
-                &turn.turn_id,
-                now,
-                &mut redo_records,
-            )?;
+            let sem_report = if controls.learn_facts {
+                self.apply_ltm_items(&pulse.long_term, &turn, now, &mut redo_records)?
+            } else {
+                PostTurnSemanticGovernanceReport::skipped("subject_factual_learning_disabled")
+            };
             self.finalize_claimed_gov_job(job, pg_report, sem_report, redo_records, now)
         })
     }
@@ -1070,7 +1100,7 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn build_turn_gov_inputs(turn: &TranscriptTurnRecord) -> (String, String, [Message; 1], bool) {
+    fn build_turn_gov_inputs(turn: &TranscriptTurnRecord) -> (String, String, [Message; 1]) {
         let user_text: String = turn
             .input_messages
             .iter()
@@ -1087,19 +1117,14 @@ impl MemoryRuntime {
             role: std::borrow::Cow::Borrowed("user"),
             content: format!("User:\n{user_text}\nAssistant:\n{reply_text}"),
         }];
-        let soul_admitted = turn
-            .learning_evidence
-            .as_ref()
-            .and_then(|e| e.selection_receipt.as_ref())
-            .and_then(|r| r.soul_source_admission.as_ref())
-            .is_some();
-        (user_text, reply_text, turn_msgs, soul_admitted)
+        (user_text, reply_text, turn_msgs)
     }
 
     #[inline(never)]
     fn apply_pg_patch(
         &self,
         patch: Option<CompactPrivateGardenPatch>,
+        turn: &TranscriptTurnRecord,
         soul_admitted: bool,
         now: u64,
         redo_records: &mut Vec<super::store::CompactMutation>,
@@ -1116,7 +1141,7 @@ impl MemoryRuntime {
         };
         if let (Some(path), Some(content)) = (patch.path, patch.content) {
             if !path.trim().is_empty() && !content.trim().is_empty() {
-                let (rec, _) = self.upsert_private_garden_record(&path, &content, now)?;
+                let rec = self.upsert_private_garden_record(turn, &path, &content, now)?;
                 redo_records.push(rec);
                 return Ok(PostTurnPrivateGardenReport::applied(1, 0, 0));
             }
@@ -1144,14 +1169,22 @@ impl MemoryRuntime {
         {
             return Ok(());
         }
-        let mut inward = self.load_soul_inward()?;
+        let partition =
+            super::long_term_skill_ops::FactPartition::new(turn.require_source_scope()?.clone())?;
+        let mut row = self.load_inward_for(&partition)?;
+        let inward = &mut row.state;
+        let source = || {
+            Some(Box::new(bm_core::memory::TranscriptEvidenceRef::from_turn(
+                turn,
+            )))
+        };
         let relationship_id = bm_core::memory::resolve_relationship_id(
             &job.identity.mounted_subject_id,
             turn.mounted_relationship_id.as_deref(),
             &job.identity.channel_id,
             &job.identity.chat_id,
         )?;
-        let mut rel = self.load_soul_relationship(&relationship_id)?;
+
         let payload = SelfRuntimeJobPayload {
             trigger: SelfRuntimeTrigger::PostReply,
             user_content: user_text.to_owned(),
@@ -1186,39 +1219,42 @@ impl MemoryRuntime {
             il.emotional_drift = mood;
             il.updated_at = now;
             inward.inner_life = Some(il);
+            row.mood = source();
         }
         if let Some(bridge) = patch.continuity_bridge {
             let mut sc = inward.self_continuity.take().unwrap_or_default();
             sc.continuity_bridge = bridge.clone();
             sc.updated_at = now;
             inward.self_continuity = Some(sc);
+            row.bridge = source();
             let mut sm = inward.self_model.take().unwrap_or_default();
             if sm.self_narrative.is_empty() {
                 sm.self_narrative = bridge;
+                row.narrative = source();
             }
             inward.self_model = Some(sm);
         } else if inward.self_model.is_none() {
             inward.self_model = Some(Box::default());
+            row.narrative = source();
         }
         if let Some(tone) = patch.outer_voice_tone {
-            let mut ov = rel.outer_voice.take().unwrap_or_else(|| {
-                Box::new(OuterVoice {
+            let rel = bm_core::memory::SubjectRelationshipOverlayV1 {
+                outer_voice: Some(Box::new(OuterVoice {
                     expression_mode: String::new(),
-                    tone: String::new(),
+                    tone,
                     pacing: String::new(),
                     initiative: String::new(),
                     boundary_style: String::new(),
                     relational_response_style: String::new(),
                     updated_at: now,
-                })
-            });
-            ov.tone = tone;
-            ov.updated_at = now;
-            rel.outer_voice = Some(ov);
-            redo_records.push(CompactEspStore::put_json_serialized(
-                NS_SOUL_REL,
-                &self.soul_rel_key(&relationship_id),
-                &*rel,
+                })),
+                ..Default::default()
+            };
+            redo_records.push(Self::voice_record(
+                &partition,
+                &relationship_id,
+                turn,
+                &rel,
             )?);
         }
         inward.pulse_state.last_l1_pulse_at = now;
@@ -1233,8 +1269,8 @@ impl MemoryRuntime {
         }
         redo_records.push(CompactEspStore::put_json_serialized(
             NS_SOUL_INWARD,
-            &self.soul_inward_key(),
-            &*inward,
+            &super::soul_lineage::inward_key(&partition),
+            &*row,
         )?);
         Ok(())
     }
@@ -1272,11 +1308,12 @@ impl MemoryRuntime {
     fn apply_ltm_items(
         &self,
         items: &[CompactFactualItem],
-        chat_id: &str,
-        turn_id: &str,
+        turn: &TranscriptTurnRecord,
         now: u64,
         redo_records: &mut Vec<super::store::CompactMutation>,
     ) -> Result<PostTurnSemanticGovernanceReport> {
+        let partition =
+            super::long_term_skill_ops::FactPartition::new(turn.require_source_scope()?.clone())?;
         let mut accepted_count = 0usize;
         let mut batch_revs = std::collections::BTreeMap::new();
         for item in items {
@@ -1285,8 +1322,8 @@ impl MemoryRuntime {
             }
             let entry = match self.build_extracted_ltm_entry(
                 item,
-                chat_id,
-                turn_id,
+                &partition,
+                turn,
                 now,
                 &mut batch_revs,
             ) {
@@ -1296,12 +1333,12 @@ impl MemoryRuntime {
             };
             redo_records.push(CompactEspStore::put_json_serialized(
                 NS_LTM,
-                &self.ltm_key(&entry.id),
+                &partition.key(&entry.id),
                 &*entry,
             )?);
             redo_records.push(super::store::CompactMutation::DeleteJson {
                 namespace: NS_LTM_TOMB.to_owned(),
-                key: self.ltm_tomb_key(&entry.id),
+                key: partition.tomb_key(&entry.id),
             });
             accepted_count += 1;
         }
@@ -1323,21 +1360,22 @@ impl MemoryRuntime {
     fn build_extracted_ltm_entry(
         &self,
         item: &CompactFactualItem,
-        chat_id: &str,
-        turn_id: &str,
+        partition: &super::long_term_skill_ops::FactPartition,
+        turn: &TranscriptTurnRecord,
         now: u64,
-        batch_revs: &mut std::collections::BTreeMap<String, (u64, u64)>,
+        batch_revs: &mut super::long_term_skill_ops::FactRevisionBatch,
     ) -> Result<Box<bm_core::memory::LongTermMemoryEntry>> {
+        let source = bm_core::memory::TranscriptEvidenceRef::from_turn(turn);
         let draft = LongTermMemoryDraft {
             kind: LongTermMemoryKind::Fact,
             topic: item.topic.clone(),
             content: item.content.clone(),
             keywords: item.keywords.clone(),
             privacy: MemoryPrivacyClass::SharedWithSubject,
-            source_chat_id: Some(chat_id.to_owned()),
+            source_chat_id: Some(turn.session_chat_id.clone()),
             source_type: Some(LongTermMemorySourceType::Conversation),
             source_scope: Some(LongTermMemorySourceScope::User),
-            subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+            subject_visibility: partition.visibility(),
             provenance: LongTermMemoryProvenance {
                 source_authority: MemoryEvidenceAuthority::ModelInferred,
                 semantic_judgment_source: Some(MemorySemanticJudgmentSource::LlmGovernance),
@@ -1345,16 +1383,17 @@ impl MemoryRuntime {
             confidence: Some(LongTermMemoryConfidence::Medium),
             freshness: Some(LongTermMemoryFreshness::Stable),
             stale_hint: Some(LongTermMemoryStaleHint::None),
-            supporting_citations: vec![format!("turn:{turn_id}")],
+            supporting_citations: vec![source.display_citation()],
             canonical_entities: Vec::new(),
             evidence_count: Some(1),
             observed_at: Some(now),
             source_revision: Some(1),
             governed_evidence_refs: Vec::new(),
         };
-        Ok(Box::new(
-            self.draft_to_entry_with_batch(&draft, now, batch_revs)?,
-        ))
+        let mut entry =
+            Box::new(self.draft_to_entry_with_batch(partition, &draft, now, batch_revs)?);
+        entry.transcript_sources.push(source);
+        Ok(entry)
     }
 
     #[inline(never)]
@@ -1483,8 +1522,7 @@ impl MemoryRuntime {
     ) -> Result<MemoryRetentionCompactionReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("retention_compaction", self.capabilities.maintenance)?;
-        let prefix = format!("ltm:{}:", self.config.memory_space_id);
-        let ltm_count = self.config.store.count_namespace(NS_LTM, &prefix)?;
+        let ltm_count = self.visible_ltm_count()?;
         let max_keep = self
             .config
             .store
@@ -1565,10 +1603,7 @@ impl MemoryRuntime {
 
     #[inline(never)]
     fn build_hygiene_for_inspect(&self) -> Result<MemoryHygieneInspection> {
-        let rskill_count = self
-            .config
-            .store
-            .count_namespace(NS_RSKILL, &format!("rsk:{}:", self.config.memory_space_id))?;
+        let rskill_count = self.visible_runtime_skill_count()?;
         Ok(MemoryHygieneInspection {
             profile: self.config.profile.as_str().to_owned(),
             cadence: "esp_lightweight".to_owned(),

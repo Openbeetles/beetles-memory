@@ -735,6 +735,12 @@ pub struct TranscriptTurnRecord {
     /// scope to prevent visual evidence from crossing relationship boundaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mounted_relationship_id: Option<String>,
+    /// Trusted SDK intake, distinct from speaker attribution in the supplied delta.
+    /// Raw Core records without a registry cannot authorize derived learning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_scope: Option<Box<super::PrivateFactScope>>,
+    /// Maximum learning effects admitted at intake, committed by the governance digest.
+    pub learning_ceiling: super::authorization::LearningControls,
     pub actor: ActorAttribution,
     pub input_messages: Vec<TranscriptMessageRecord>,
     pub assistant_messages: Vec<TranscriptAssistantMessageRecord>,
@@ -1121,6 +1127,8 @@ impl TranscriptTurnRecord {
             source: delta.source.clone(),
             subject: delta.subject.clone(),
             mounted_relationship_id: None,
+            source_scope: None,
+            learning_ceiling: super::authorization::LearningControls::DISABLED,
             actor,
             input_messages,
             assistant_messages,
@@ -1284,6 +1292,8 @@ impl TranscriptTurnRecord {
             source: delta.source.clone(),
             subject: delta.subject.clone(),
             mounted_relationship_id: None,
+            source_scope: None,
+            learning_ceiling: super::authorization::LearningControls::DISABLED,
             actor,
             input_messages,
             assistant_messages,
@@ -1301,7 +1311,28 @@ impl TranscriptTurnRecord {
         })
     }
 
+    pub fn require_source_scope(&self) -> Result<&super::PrivateFactScope> {
+        self.source_scope
+            .as_deref()
+            .ok_or_else(|| Error::config_code("transcript_source_scope", "missing_trusted_source"))
+    }
+
     pub fn validate_canonical_intake(&self) -> Result<()> {
+        if let Some(scope) = self.source_scope.as_deref() {
+            scope.validate()?;
+            if scope.mounted().space_id != self.key.memory_space_id
+                || scope.mounted().subject_id != self.subject
+                || scope
+                    .relationship()
+                    .map(|edge| edge.relationship_id.as_str())
+                    != self.mounted_relationship_id.as_deref()
+            {
+                return Err(Error::config_code(
+                    "transcript_source_scope",
+                    "owner_mismatch",
+                ));
+            }
+        }
         if self
             .mounted_relationship_id
             .as_ref()
@@ -1508,6 +1539,10 @@ pub struct TranscriptLifecycleRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TranscriptEvidenceRef {
+    /// A display locator alone cannot attest to a specific intake. Private
+    /// factual sources pin the exact canonical turn when admitted by the SDK.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_turn_digest: Option<String>,
     pub memory_space_id: String,
     pub channel_id: String,
     pub conversation_id: String,
@@ -1521,8 +1556,32 @@ pub struct TranscriptEvidenceRef {
 }
 
 impl TranscriptEvidenceRef {
+    pub fn from_turn(turn: &TranscriptTurnRecord) -> Self {
+        Self {
+            canonical_turn_digest: Some(turn.canonical_turn_digest.clone()),
+            memory_space_id: turn.key.memory_space_id.clone(),
+            channel_id: turn.key.channel_id.clone(),
+            conversation_id: turn.key.conversation_id.clone(),
+            turn_id: turn.turn_id.clone(),
+            message_id: None,
+            subject_id: Some(turn.subject.clone()),
+            authority: None,
+        }
+    }
+
+    pub fn is_available_for_fact(
+        &self,
+        record: &TranscriptTurnRecord,
+        scope: Option<&super::PrivateFactScope>,
+    ) -> bool {
+        scope.is_none_or(|scope| self.canonical_turn_digest.is_some() && scope.permits_turn(record))
+            && self.is_available_in(record)
+    }
+
     pub fn is_available_in(&self, record: &TranscriptTurnRecord) -> bool {
-        self.memory_space_id == record.key.memory_space_id
+        self.canonical_turn_digest.as_ref().is_none_or(|digest| {
+            canonical_sha256_digest(digest) && digest == &record.canonical_turn_digest
+        }) && self.memory_space_id == record.key.memory_space_id
             && self.channel_id == record.key.channel_id
             && self.conversation_id == record.key.conversation_id
             && self.turn_id == record.turn_id
@@ -1550,6 +1609,7 @@ impl TranscriptEvidenceRef {
         message: &TranscriptMessageRecord,
     ) -> Self {
         Self {
+            canonical_turn_digest: None,
             memory_space_id: key.memory_space_id.clone(),
             channel_id: key.channel_id.clone(),
             conversation_id: key.conversation_id.clone(),
@@ -1597,6 +1657,7 @@ impl TranscriptEvidenceRef {
             return None;
         }
         Some(Self {
+            canonical_turn_digest: None,
             memory_space_id: memory_space_id.to_string(),
             channel_id: channel_id.to_string(),
             conversation_id: conversation_id.to_string(),
@@ -1736,6 +1797,42 @@ pub struct RedactedTranscriptSlice {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redactions: Vec<TranscriptRedactionReportItem>,
     pub audit: TranscriptReplayAudit,
+}
+
+/// Session-only locators travel with the redacted records so archive consumers
+/// do not need another raw turn lookup. Never serialize these into replay output.
+#[derive(Debug)]
+pub struct TranscriptSessionSlice {
+    pub redacted: RedactedTranscriptSlice,
+    chats_by_turn: std::collections::BTreeMap<String, String>,
+}
+
+impl TranscriptSessionSlice {
+    pub fn from_records(
+        key: ConversationKey,
+        view: TranscriptReplayView,
+        records: &[TranscriptTurnRecord],
+    ) -> Self {
+        Self {
+            redacted: RedactedTranscriptSlice::from_records(key, view, records),
+            chats_by_turn: records
+                .iter()
+                .map(|record| (record.turn_id.clone(), record.session_chat_id.clone()))
+                .collect(),
+        }
+    }
+
+    pub fn source_chat_id(&self, turn_id: &str) -> Result<&str> {
+        self.chats_by_turn
+            .get(turn_id)
+            .map(String::as_str)
+            .ok_or_else(|| {
+                Error::config_code(
+                    "conversation_transcript_archive_source",
+                    "missing_source_chat",
+                )
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

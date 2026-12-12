@@ -699,6 +699,9 @@ impl MemoryFacetOwnerObservations {
         image: &LongTermMemoryVersionMaterialImage,
         memory_space_id: &str,
         long_term_owner_id: &str,
+        // Physical material survives evidence withdrawal. Only its proven
+        // readable projection is required (and permitted) to own a facet.
+        projection_available: bool,
     ) {
         let Self { owners, failures } = self;
         if !image.has_exact_physical_closure(memory_space_id, long_term_owner_id) {
@@ -712,7 +715,7 @@ impl MemoryFacetOwnerObservations {
         {
             failures.push("memory_facet_owner_revision_successor_drift".to_string());
         }
-        if let Some(owner) = image.after.as_ref() {
+        if let Some(owner) = image.after.as_ref().filter(|_| projection_available) {
             if owners
                 .insert(
                     owner.owner_ref.clone(),
@@ -821,6 +824,7 @@ pub fn validate_memory_facet_post_image(
             image,
             closure.memory_space_id.trim(),
             closure.long_term_owner_id.trim(),
+            true,
         );
     }
     for image in &closure.evidence_document_owners {

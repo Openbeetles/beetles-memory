@@ -202,6 +202,7 @@ impl ArchiveRecordLocator {
                     self.turn_id.as_deref(),
                 ) {
                     return TranscriptEvidenceRef {
+                        canonical_turn_digest: None,
                         memory_space_id: memory_space_id.to_string(),
                         channel_id: channel_id.to_string(),
                         conversation_id: conversation_id.to_string(),

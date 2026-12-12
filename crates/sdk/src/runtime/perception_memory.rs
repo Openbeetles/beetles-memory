@@ -672,18 +672,7 @@ impl MemoryRuntime {
             let planning = PlanningLongTermMemoryStore::new(
                 self.config.long_term_memory_read_store.as_ref(),
                 &self.config.scoped_runtime.actor_subject_id,
-                LongTermSourceContext {
-                    platform: Some(platform),
-                    memory_space_id: &self.config.memory_space_id,
-                    mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
-                    mounted_relationship_id: self
-                        .config
-                        .scoped_runtime
-                        .relationship_scope
-                        .as_ref()
-                        .map(|scope| scope.relationship_id.as_str()),
-                    admitted_turn: None,
-                },
+                self.long_term_sources(None),
             )?;
             let owner_ids = long_term_owners.iter().cloned().collect::<Vec<_>>();
             planning.stage_delete_ids(&owner_ids)?;

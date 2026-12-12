@@ -111,19 +111,18 @@ use bm_core::memory::{
     plan_subject_soul_provision_v1, plan_subject_soul_relationship_projection_v1,
     plan_temporal_memory_graph_write, post_turn_governance_transcript_digest,
     project_current_long_term_recall_lifecycle_facts,
-    project_historical_long_term_recall_lifecycle_facts, relationship_scope,
-    rerank_recall_with_temporal_graph, rerank_recall_with_temporal_graph_and_facets,
-    run_long_term_memory_refresh, run_long_term_memory_refresh_strict,
-    run_memory_retention_compaction, run_post_reply_memory_maintenance,
-    run_private_garden_governance, run_private_garden_governance_strict,
-    scoped_governed_evidence_document_key, scoped_governed_evidence_source_ref_key,
-    scoped_long_term_control_storage_key, scoped_long_term_memory_storage_key,
-    scoped_memory_facet_owner_storage_key, score_recall_delivery_texts,
-    select_long_term_current_recall_query_time, select_long_term_historical_recall_query_time,
-    subject_soul_lifecycle_intent_digest_v1, subject_soul_provision_intent_digest_v1,
-    transcript_cursor_governance_context_digest, validate_governed_evidence_document,
-    validate_governed_evidence_source_ref, validate_memory_facet_manifest,
-    validate_memory_facet_owner_for_verified_postings,
+    project_historical_long_term_recall_lifecycle_facts, rerank_recall_with_temporal_graph,
+    rerank_recall_with_temporal_graph_and_facets, run_long_term_memory_refresh,
+    run_long_term_memory_refresh_strict, run_memory_retention_compaction,
+    run_post_reply_memory_maintenance, run_private_garden_governance,
+    run_private_garden_governance_strict, scoped_governed_evidence_document_key,
+    scoped_governed_evidence_source_ref_key, scoped_long_term_control_storage_key,
+    scoped_long_term_memory_storage_key, scoped_memory_facet_owner_storage_key,
+    score_recall_delivery_texts, select_long_term_current_recall_query_time,
+    select_long_term_historical_recall_query_time, subject_soul_lifecycle_intent_digest_v1,
+    subject_soul_provision_intent_digest_v1, transcript_cursor_governance_context_digest,
+    validate_governed_evidence_document, validate_governed_evidence_source_ref,
+    validate_memory_facet_manifest, validate_memory_facet_owner_for_verified_postings,
     validate_memory_facet_posting_with_verified_manifest, validate_memory_graph_read_chain,
     validate_memory_graph_revision_doc, validate_memory_graph_scope_manifest,
     verify_memory_facet_manifest, AutonomyStrategy, AutonomyStrategyStore, CanonicalTurnDelta,
@@ -496,6 +495,7 @@ pub struct MemoryRuntimeConfig {
     pub subject_id: String,
     pub scoped_runtime: SubjectScopedRuntime,
     pub subject_registry: SubjectRegistry,
+    subject_authority_stamp: bm_core::memory::authorization::ReadStamp,
     pub subject_relationship_graph: SubjectRelationshipGraph,
     pub scope: MemoryScope,
     pub profile: ProfileId,
@@ -557,18 +557,7 @@ impl MemoryRuntime {
                     &replacement.subject_visibility,
                 )?;
                 if !replacement.governed_evidence_refs.is_empty() {
-                    let sources = LongTermSourceContext {
-                        platform: self.config.store_platform.as_ref(),
-                        memory_space_id: &self.config.memory_space_id,
-                        mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
-                        mounted_relationship_id: self
-                            .config
-                            .scoped_runtime
-                            .relationship_scope
-                            .as_ref()
-                            .map(|scope| scope.relationship_id.as_str()),
-                        admitted_turn: None,
-                    };
+                    let sources = self.long_term_sources(None);
                     let mut dry_run_preconditions = Vec::new();
                     let _ = sources.admit_governed_evidence_refs(
                         &replacement.governed_evidence_refs,
@@ -590,7 +579,7 @@ impl MemoryRuntime {
             facet_store: self.config.store_platform.as_ref(),
         };
         let control_store = self.config.long_term_memory_control_store.clone();
-        let core_plan = plan_long_term_memory_control_mutation(
+        let core_plan = self.long_term_sources(None).plan_control_mutation(
             &governed_store,
             control_store.as_ref(),
             request,
@@ -605,13 +594,7 @@ impl MemoryRuntime {
                     memory_space_id: &self.config.memory_space_id,
                     factual_owner_id: &self.config.memory_space_id,
                     expected_actor_subject_id: &self.config.scoped_runtime.actor_subject_id,
-                    mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
-                    mounted_relationship_id: self
-                        .config
-                        .scoped_runtime
-                        .relationship_scope
-                        .as_ref()
-                        .map(|scope| scope.relationship_id.as_str()),
+                    sources: self.long_term_sources(None),
                     human_confirmation_authority: human_confirmation_authority.as_ref(),
                     store_platform: self.config.store_platform.as_ref().ok_or_else(|| {
                         Error::config("long_term_version_plan", "store platform is required")
@@ -670,12 +653,27 @@ impl MemoryRuntime {
         self.validate_subject_visibility_policy_registry_membership(policy)
     }
 
+    fn validate_draft_partition(&self, policy: &MemorySubjectVisibilityPolicy) -> Result<()> {
+        self.validate_subject_visibility_policy_registry_membership(policy)?;
+        if policy.private_scope().is_some()
+            && policy
+                .decision_for_runtime(&self.config.subject_registry, &self.config.scoped_runtime)?
+                != MemorySubjectVisibilityDecision::Allowed
+        {
+            return Err(Error::config_code(
+                "long_term_entry_plan",
+                "private_partition_mismatch",
+            ));
+        }
+        Ok(())
+    }
+
     fn validate_long_term_draft_subject_visibility_registry_membership(
         &self,
         drafts: &[LongTermMemoryDraft],
     ) -> Result<()> {
         for draft in drafts {
-            self.validate_subject_visibility_policy_registry_membership(&draft.subject_visibility)?;
+            self.validate_draft_partition(&draft.subject_visibility)?;
         }
         Ok(())
     }
@@ -711,7 +709,8 @@ impl MemoryRuntime {
     ) -> Result<()> {
         policy.validate_canonical()?;
         let subject_ids = match policy {
-            MemorySubjectVisibilityPolicy::AllSubjects => return Ok(()),
+            MemorySubjectVisibilityPolicy::AllSubjects
+            | MemorySubjectVisibilityPolicy::Private(_) => return Ok(()),
             MemorySubjectVisibilityPolicy::OnlySubjects(subject_ids)
             | MemorySubjectVisibilityPolicy::HiddenFromSubjects(subject_ids) => subject_ids,
         };
@@ -744,7 +743,10 @@ impl MemoryRuntime {
                 "mounted subject is absent from SubjectRegistry",
             ));
         }
-        policy.decision_for_subject(mounted_subject_id)
+        if mounted_subject_id != self.config.scoped_runtime.mounted_subject_id {
+            return Ok(MemorySubjectVisibilityDecision::Denied);
+        }
+        policy.decision_for_runtime(&self.config.subject_registry, &self.config.scoped_runtime)
     }
 
     fn long_term_control_affected_facet_docs(
@@ -1208,7 +1210,7 @@ impl MemoryRuntime {
         self.recall_with_feature_flags(
             request,
             RecallFeatureFlags::default(),
-            RecallReadPurpose::Query,
+            RecallReadPurpose::LocalQuery,
             RuntimeLifecycleTrigger::SdkCall,
         )
     }
@@ -1447,8 +1449,7 @@ use self::planning_soul_stores::VerifiedSubjectSoulProjectionStores;
 #[allow(unused_imports)]
 use self::planning_soul_stores::VerifiedSubjectSoulRelationshipRuntimeStore;
 mod runtime_core_ops;
-#[allow(unused_imports)]
-use self::runtime_core_ops::effective_subject_soul_projection_selector;
+mod subject_authority;
 #[allow(unused_imports)]
 use self::runtime_core_ops::render_governed_subject_soul_summary;
 #[cfg(feature = "sqlite-store")]
@@ -1486,13 +1487,11 @@ use self::transcript_and_space_archive_ops::memory_long_term_mutation_report_fro
 #[allow(unused_imports)]
 use self::transcript_and_space_archive_ops::reconcile_bound_long_term_control_report;
 #[allow(unused_imports)]
-use self::transcript_and_space_archive_ops::runtime_inferred_long_term_source_scope;
 #[allow(unused_imports)]
 use self::transcript_and_space_archive_ops::runtime_long_term_policy_matches_draft;
 #[allow(unused_imports)]
 use self::transcript_and_space_archive_ops::semantic_report_from_atomic_refresh;
 #[allow(unused_imports)]
-use self::transcript_and_space_archive_ops::GovernanceDisclosureHttpClient;
 #[allow(unused_imports)]
 use self::transcript_and_space_archive_ops::RuntimeLongTermDraftAdmissionPolicy;
 mod projection_render_and_audit;

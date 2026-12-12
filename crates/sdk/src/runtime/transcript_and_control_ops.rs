@@ -143,9 +143,13 @@ impl MemoryRuntime {
                 .query_budget()
                 .result_page_size,
         );
+        let source_scope = bm_core::memory::PrivateFactScope::resolve(
+            &self.config.subject_registry,
+            &self.config.scoped_runtime,
+        )?;
         let mut conversations = context.materialize_archive_catalog(
             memory_space_id,
-            mounted_subject_id,
+            &source_scope,
             channel_id,
             archive_limit,
         )?;
@@ -159,7 +163,7 @@ impl MemoryRuntime {
                 super::transcript_materialization::materialize_transcript_window(
                     context,
                     &key,
-                    mounted_subject_id,
+                    &source_scope,
                 )?
             else {
                 continue;

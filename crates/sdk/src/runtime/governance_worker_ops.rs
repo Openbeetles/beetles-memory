@@ -199,6 +199,7 @@ impl MemoryRuntime {
         &self,
         registry: AgentToolRegistrySnapshot,
     ) -> Result<AgentToolRegistryReport> {
+        self.ensure_subject_authority()?;
         validate_agent_tool_registry_snapshot(self.config.profile, &registry)
             .map_err(|error| Error::config(error.stage(), error.to_string()))?;
         {
@@ -219,6 +220,7 @@ impl MemoryRuntime {
     }
 
     pub fn delete_agent_tool_registry(&self, registry_id: &str) -> Result<AgentToolRegistryReport> {
+        self.ensure_subject_authority()?;
         self.agent_tool_registries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -227,6 +229,7 @@ impl MemoryRuntime {
     }
 
     pub fn agent_tool_registry_report(&self) -> Result<AgentToolRegistryReport> {
+        self.ensure_subject_authority()?;
         if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
             let lease = self.acquire_runtime_budget_lease()?;
             return self
@@ -549,7 +552,10 @@ impl MemoryRuntime {
                 transcript_store,
                 key,
                 active_chat_id: self.config.scope.chat_id.clone(),
-                mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
+                scope: bm_core::memory::PrivateFactScope::resolve(
+                    &self.config.subject_registry,
+                    &self.config.scoped_runtime,
+                )?,
                 view,
                 catalog_query,
                 session_window,
@@ -612,6 +618,7 @@ impl MemoryRuntime {
         &self,
         context: &MemoryMutationExecutionContext,
     ) -> Result<Option<MemoryMutationReceipt>> {
+        self.ensure_subject_authority()?;
         let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
                 "memory_mutation_operation_unavailable",

@@ -607,7 +607,7 @@ impl StorePlatform {
     ) -> Result<(StoreSnapshot, StoreSnapshotExportReport)> {
         let runtime_budget = self.current_runtime_budget(current_unix_secs());
         let mut json_docs = Vec::new();
-        for namespace in store_json_namespaces() {
+        for namespace in store_json_namespaces().filter(|ns| *ns != subject_authority::NAMESPACE) {
             for key in self.engine.list_json_keys(namespace)? {
                 if let Some(value) = self.engine.get_json_value(namespace, &key)? {
                     admit_store_json_document(namespace, &key, &value, "store_snapshot_export")?;
@@ -670,7 +670,9 @@ impl StorePlatform {
         enforce_snapshot_logical_budget(self.capacity, snapshot)?;
         self.enforce_snapshot_budget(snapshot, self.capacity.import_max_bytes, "import")?;
         let _transaction_guard = self.lock_transaction("store_snapshot_import")?;
-        let json_namespaces = store_json_namespaces().collect::<Vec<_>>();
+        let json_namespaces = store_json_namespaces()
+            .filter(|ns| *ns != subject_authority::NAMESPACE)
+            .collect::<Vec<_>>();
         let blob_namespaces = store_blob_namespaces().collect::<Vec<_>>();
         let replace_report = self.engine.replace_snapshot(
             &json_namespaces,

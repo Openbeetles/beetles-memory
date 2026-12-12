@@ -32,6 +32,9 @@ use super::{
     TranscriptEvidenceRef,
 };
 
+mod tombstone_scope;
+pub use tombstone_scope::LongTermTombstoneScope;
+
 fn plan_or_apply_owner_mutation(
     store: &dyn LongTermMemoryStore,
     previous: &LongTermMemoryEntry,
@@ -52,8 +55,8 @@ pub const LONG_TERM_CONTROL_REVISION_NAMESPACE: &str = "long_term_control_revisi
 pub const LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE: &str = "long_term_control_tombstone";
 pub const LONG_TERM_GOVERNANCE_POLICY_NAMESPACE: &str = "long_term_governance_policy";
 pub const LONG_TERM_CONTROL_AUDIT_NAMESPACE: &str = "long_term_control_audit";
-pub const LONG_TERM_CONTROL_SCHEMA_VERSION: u32 = 4;
-pub const LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION: u32 = 4;
+pub const LONG_TERM_CONTROL_SCHEMA_VERSION: u32 = 5;
+pub const LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -446,7 +449,8 @@ pub struct MemoryLongTermControlDecision {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryProjectionImpactReport {
     pub affected_record_ids: Vec<String>,
-    pub subject_visibility: MemorySubjectVisibilityPolicy,
+    /// Present only when all affected owners have the same audience.
+    pub subject_visibility: Option<MemorySubjectVisibilityPolicy>,
     pub recall_projection_must_refresh: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -456,7 +460,7 @@ impl Default for MemoryProjectionImpactReport {
     fn default() -> Self {
         Self {
             affected_record_ids: Vec::new(),
-            subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+            subject_visibility: None,
             recall_projection_must_refresh: false,
             notes: Vec::new(),
         }
@@ -839,7 +843,7 @@ impl LongTermMemoryControlRevision {
         })
         .map_err(|error| Error::config("long_term_control_revision", error.to_string()))?;
         let mut hasher = Sha256::new();
-        hash_control_field(&mut hasher, b"long_term_control_revision_v4");
+        hash_control_field(&mut hasher, b"long_term_control_revision_v5");
         hash_control_field(&mut hasher, &encoded);
         Ok(format!("{:x}", hasher.finalize()))
     }
@@ -899,6 +903,7 @@ pub struct LongTermMemoryTombstone {
     pub last_owner_revision: u64,
     pub last_source_revision: Option<u64>,
     pub previous_digest: String,
+    pub source_scope: LongTermTombstoneScope,
     pub subject_visibility: MemorySubjectVisibilityPolicy,
     pub reason: String,
     pub factual_owner_id: MemorySpaceId,
@@ -909,6 +914,11 @@ pub struct LongTermMemoryTombstone {
 }
 
 impl LongTermMemoryTombstone {
+    pub fn permits_chat(&self, chat: &str) -> bool {
+        self.source_scope
+            .permits(&self.memory_space_id, &self.record_id, chat)
+    }
+
     pub fn validate_contract(&self) -> Result<()> {
         if self.schema_version != LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION
             || self.tombstone_id.trim().is_empty()
@@ -923,6 +933,7 @@ impl LongTermMemoryTombstone {
             )
             || self.last_owner_revision == 0
             || !is_control_sha256(&self.previous_digest)
+            || !self.source_scope.valid()
             || self.subject_visibility.validate_canonical().is_err()
             || self.reason.trim().is_empty()
             || self.reason != self.reason.trim()
@@ -1498,6 +1509,7 @@ pub fn bind_long_term_version_mutation(
             last_owner_revision: predecessor.owner_revision,
             last_source_revision: predecessor.governed_content.source_revision,
             previous_digest: predecessor.content_digest.clone(),
+            source_scope: LongTermTombstoneScope::from_owner(&predecessor)?,
             subject_visibility: predecessor.subject_visibility.clone(),
             reason: control_revision.reason.clone(),
             factual_owner_id: predecessor.factual_owner_id.clone(),
@@ -1644,7 +1656,7 @@ fn canonical_long_term_tombstone_id(
     ))
     .map_err(|error| Error::config("long_term_control_tombstone", error.to_string()))?;
     let mut hasher = Sha256::new();
-    hash_control_field(&mut hasher, b"long_term_control_tombstone_v3");
+    hash_control_field(&mut hasher, b"long_term_control_tombstone_v5");
     hash_control_field(&mut hasher, &encoded);
     Ok(format!("ltmt-{:x}", hasher.finalize()))
 }
@@ -1846,6 +1858,8 @@ pub fn validate_long_term_control_post_image(
                 if owner.owner_revision == tombstone.last_owner_revision
                     && owner.governed_content.source_revision == tombstone.last_source_revision
                     && owner.content_digest == tombstone.previous_digest
+                    && LongTermTombstoneScope::from_owner(owner)
+                        .is_ok_and(|scope| scope == tombstone.source_scope)
                     && owner.subject_visibility == tombstone.subject_visibility => {}
             _ => failures
                 .push("long_term_control_tombstone_owner_version_or_digest_drift".to_string()),

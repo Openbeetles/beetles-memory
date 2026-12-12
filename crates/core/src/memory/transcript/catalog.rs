@@ -68,6 +68,8 @@ impl ConversationCatalogEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationCatalogHead {
+    pub mixed_relationships: bool,
+    pub source_scope: Option<Box<crate::memory::PrivateFactScope>>,
     pub key: ConversationKey,
     pub mounted_subject_id: SubjectId,
     pub revision: u64,
@@ -87,6 +89,17 @@ pub struct ConversationCatalogHead {
 }
 
 impl ConversationCatalogHead {
+    /// Apply this check only to locate candidates. Each turn must then pass permits_turn.
+    pub fn may_contain(&self, scope: &crate::memory::PrivateFactScope) -> bool {
+        self.source_scope.as_deref().is_some_and(|owner| {
+            owner == scope || (self.mixed_relationships && owner.same_account(scope))
+        })
+    }
+
+    pub fn exclusively_owned_by(&self, scope: &crate::memory::PrivateFactScope) -> bool {
+        !self.mixed_relationships && self.source_scope.as_deref() == Some(scope)
+    }
+
     /// Maximum number of recent messages the mounted view can obtain from this head.
     pub fn recent_visible_message_limit(
         &self,
@@ -232,6 +245,28 @@ impl ConversationCatalogHead {
             &self.mounted_subject_id,
             "mounted_subject_id",
         )?;
+        if self.mixed_relationships
+            && self
+                .source_scope
+                .as_ref()
+                .is_none_or(|scope| scope.relationship().is_some())
+        {
+            return Err(Error::config_code(
+                TRANSCRIPT_QUERY_STAGE,
+                "mixed_catalog_without_account",
+            ));
+        }
+        if let Some(scope) = &self.source_scope {
+            scope.validate()?;
+            if scope.mounted().subject_id != self.mounted_subject_id
+                || scope.mounted().space_id != self.key.memory_space_id
+            {
+                return Err(Error::config_code(
+                    TRANSCRIPT_QUERY_STAGE,
+                    "catalog_source_mismatch",
+                ));
+            }
+        }
         if self.revision == 0
             || !canonical_digest(&self.head_digest)
             || self.updated_at == 0

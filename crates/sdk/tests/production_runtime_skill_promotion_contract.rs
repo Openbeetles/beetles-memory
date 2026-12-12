@@ -3442,6 +3442,15 @@ fn sqlite_maintenance_rejects_forged_runtime_promotion_source_commitments() {
         let config = StoreBackendConfig::sqlite(&store_path, profile).unwrap();
         let store = support::open_memory_store(config.clone()).unwrap();
         let clock = Arc::new(Clock(AtomicU64::new(1_800_000_000)));
+        let mut subjects =
+            SubjectRegistry::single_agent_default("promotion-owner", "promotion-agent").unwrap();
+        subjects
+            .upsert_subject(SubjectDescriptor::agent_persona(
+                default_agent_subject_id("agent-b"),
+                "Agent B",
+            ))
+            .unwrap();
+        store.initialize_subject_registry(subjects.clone()).unwrap();
         let memory = Arc::new(runtime(store.clone(), clock.clone()));
         seed_method_candidate(&memory);
         for turn in ["open-first", "open-second"] {
@@ -3453,14 +3462,6 @@ fn sqlite_maintenance_rejects_forged_runtime_promotion_source_commitments() {
             1,
             "real production promotion positive"
         );
-        let mut subjects =
-            SubjectRegistry::single_agent_default("promotion-owner", "promotion-agent").unwrap();
-        subjects
-            .upsert_subject(SubjectDescriptor::agent_persona(
-                default_agent_subject_id("agent-b"),
-                "Agent B",
-            ))
-            .unwrap();
         let other = Arc::new(TestRuntime::new(
             MemoryRuntime::builder()
                 .identity(MemoryIdentity::new("agent-b", "promotion-owner").unwrap())

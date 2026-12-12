@@ -36,11 +36,11 @@ fn embedded_sdk_store_keeps_lightweight_runtime_paths_available() {
         support::open_store(StoreBackendConfig::embedded(ProfileId::EspEmbeddedSdk).unwrap())
             .unwrap();
 
+    let skill = support::seed_runtime_skill(&platform, "runtime-lite");
     platform
         .session_store()
         .append("chat-a", "user", "hello")
         .unwrap();
-    let skill = support::seed_runtime_skill(&platform, "runtime-lite");
 
     assert_eq!(platform.session_store().message_count("chat-a").unwrap(), 1);
     assert_eq!(
@@ -152,12 +152,12 @@ fn embedded_persistent_store_survives_power_cycle_within_littlefs_31_byte_path_l
 
     let (expected_skill, first_authority) = {
         let platform = support::open_store(config.clone()).unwrap();
+        let skill = support::seed_runtime_skill(&platform, "esp-flash-skill");
         platform
             .session_store()
             .append("chat-a", "user", "remember wifi ssid is beetle-lab")
             .unwrap();
         platform.state_fs().write("soul/anchor", b"steady").unwrap();
-        let skill = support::seed_runtime_skill(&platform, "esp-flash-skill");
         let runtime = support::runtime_for_scope(&platform, "space:test", 120);
         let engine = bm_sdk::MemoryLearningEngine::attach(std::sync::Arc::new(runtime))
             .expect("EspEmbeddedSdk should allow host-driven MemoryLearningEngine attachment");
@@ -353,11 +353,11 @@ fn embedded_persistent_store_survives_spiffs_compat_empty_lane_removal_and_inclu
 
     // 1. Open on pre-created empty `/storage/bm`, write blob + JSON, and verify `wal.log` + `b/` exist without `j/` scatter.
     let platform = support::open_store(config.clone()).unwrap();
+    let skill = support::seed_runtime_skill(&platform, "vfs-resilient-skill");
     platform
         .state_fs()
         .write("wifi/ssid", b"beetle-5g")
         .unwrap();
-    let skill = support::seed_runtime_skill(&platform, "vfs-resilient-skill");
     assert!(bm_root.join("wal.log").is_file());
     assert!(bm_root.join("b").is_dir());
     drop(platform);
@@ -527,4 +527,46 @@ fn custom_embedded_storage_io_routes_zero_os_fs_and_commits_in_single_append() {
         reopened.session_store().message_count("chat-sram").unwrap(),
         1
     );
+}
+
+#[test]
+fn previous_store_format_preserves_embedded_manifest_staging_and_data() {
+    let root = std::env::temp_dir().join(format!(
+        "bm-format-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let config = StoreBackendConfig::embedded_persistent(&root, ProfileId::EspEmbeddedSdk).unwrap();
+    let store = support::open_store(config.clone()).unwrap();
+    store.state_fs().write("anchor", b"keep").unwrap();
+    drop(store);
+    let manifest = root.join("mf.j");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(value["schema_version"], 28);
+    value["schema_version"] = 27.into();
+    std::fs::write(manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+    std::fs::write(root.join("mf.t"), b"unfinished old manifest").unwrap();
+    let snapshot = || {
+        let mut paths = Vec::new();
+        collect_relative_paths(&root, &root, &mut paths);
+        paths
+            .into_iter()
+            .map(|p| {
+                let path = root.join(&p);
+                let data = path.is_file().then(|| std::fs::read(path).unwrap());
+                (p, data)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = snapshot();
+    let error = support::open_store(config)
+        .err()
+        .expect("old schema denied");
+    assert_eq!(error.stage(), "store_rebuild_required");
+    assert_eq!(before, snapshot());
+    std::fs::remove_dir_all(root).unwrap();
 }

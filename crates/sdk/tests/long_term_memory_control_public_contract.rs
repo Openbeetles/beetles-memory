@@ -16,7 +16,7 @@ fn runtime_with_actor(
     subject_registry: SubjectRegistry,
     actor_subject_id: String,
     chat_id: &str,
-) -> MemoryRuntime {
+) -> bm_sdk::Result<MemoryRuntime> {
     let mounted_subject_id = default_agent_subject_id("agent-main");
     let subject_relationship_graph =
         SubjectRelationshipGraph::single_agent_default(&subject_registry)
@@ -37,7 +37,6 @@ fn runtime_with_actor(
             write_policy: "subject_candidate_then_space_governance".to_string(),
         })
         .build()
-        .expect("actor-scoped runtime")
 }
 
 #[test]
@@ -176,27 +175,23 @@ fn public_detail_returns_memory_space_scoped_human_tombstone_by_record_id() {
     suspended_registry
         .upsert_subject(suspended_human)
         .expect("replace human lifecycle");
-    let non_confirming_actors = [
-        (
-            runtime_with_actor(
-                platform.clone(),
-                suspended_registry,
-                human_subject_id.clone(),
-                "suspended-human-correction",
-            ),
-            "Suspended HumanUser",
-        ),
-        (
-            runtime_with_actor(
-                platform.clone(),
-                SubjectRegistry::single_agent_default("owner-default", "agent-main")
-                    .expect("registry"),
-                system_governor_subject_id("owner-default"),
-                "system-correction",
-            ),
-            "SystemGovernor",
-        ),
-    ];
+    assert!(runtime_with_actor(
+        platform.clone(),
+        suspended_registry,
+        human_subject_id.clone(),
+        "suspended-human-correction",
+    )
+    .is_err());
+    let non_confirming_actors = [(
+        runtime_with_actor(
+            platform.clone(),
+            SubjectRegistry::single_agent_default("owner-default", "agent-main").expect("registry"),
+            system_governor_subject_id("owner-default"),
+            "system-correction",
+        )
+        .unwrap(),
+        "SystemGovernor",
+    )];
     for (actor_runtime, actor_label) in non_confirming_actors {
         let current = actor_runtime
             .get_long_term_memory(MemoryLongTermDetailRequest {
@@ -311,6 +306,11 @@ fn public_detail_returns_memory_space_scoped_human_tombstone_by_record_id() {
     );
 
     let other_owner_subject = default_agent_subject_id("agent-other");
+    platform
+        .initialize_subject_registry(
+            SubjectRegistry::single_agent_default("owner-other", "agent-other").unwrap(),
+        )
+        .unwrap();
     let other_space_runtime = support::test_runtime_with_identity_scope_and_subject(
         platform,
         profile,
@@ -329,4 +329,62 @@ fn public_detail_returns_memory_space_scoped_human_tombstone_by_record_id() {
     assert!(cross_space.record.is_none());
     assert!(cross_space.revisions.is_empty());
     assert!(cross_space.tombstone.is_none());
+}
+
+#[test]
+fn deleted_chat_memory_keeps_its_boundary_without_revealing_the_chat_id() {
+    let profile = support::host_test_profile();
+    let platform = support::seeded_store_platform(profile);
+    let original = support::test_runtime_with_scope(platform.clone(), profile, "local", "chat-1");
+    let other = support::test_runtime_with_scope(platform, profile, "local", "chat-2");
+    let entry = original
+        .list_long_term_memory(MemoryLongTermListRequest {
+            query: LongTermMemoryQuery::default(),
+            cursor: None,
+            limit: 10,
+            view: MemoryLongTermControlView::HostUi,
+        })
+        .unwrap()
+        .records
+        .remove(0)
+        .record;
+    let target = MemoryLongTermTarget::RecordId(entry.id);
+    for operation in [
+        MemoryLongTermMutation::ChangeScope {
+            target: target.clone(),
+            source_scope: bm_sdk::LongTermMemorySourceScope::Chat,
+            subject_visibility: entry.subject_visibility,
+        },
+        MemoryLongTermMutation::Delete {
+            target: target.clone(),
+        },
+    ] {
+        let report = original
+            .mutate_long_term_memory(MemoryLongTermMutationRequest {
+                operation,
+                reason: "remove private item".into(),
+                dry_run: false,
+                mode_input: Default::default(),
+            })
+            .unwrap();
+        assert!(report.accepted, "{}", report.reason);
+    }
+    for view in [
+        MemoryLongTermControlView::HostUi,
+        MemoryLongTermControlView::Operator,
+    ] {
+        let detail = |rt: &MemoryRuntime| {
+            rt.get_long_term_memory(MemoryLongTermDetailRequest {
+                target: target.clone(),
+                view,
+            })
+            .unwrap()
+        };
+        let local = detail(&original).tombstone.unwrap();
+        assert!(!serde_json::to_string(&local).unwrap().contains("chat-1"));
+        let foreign = detail(&other);
+        assert!(foreign.tombstone.is_none());
+        assert!(foreign.revisions.is_empty());
+        assert!(foreign.transcript_refs.is_empty());
+    }
 }

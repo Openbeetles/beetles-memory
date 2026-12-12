@@ -10,16 +10,12 @@ use bm_core::memory::{
     MemoryLongTermMutationReport as CoreMemoryLongTermMutationReport, MemoryLongTermRecordReport,
     MemoryLongTermTargetResolutionReport, MemoryLongTermTombstoneRef, MemoryMutationEffect,
     MemoryMutationOperationIdentity, MemoryMutationOperationKind, MemoryMutationReceipt,
-    MemoryProjectionImpactReport, MemorySemanticJudgmentSource, MemorySubjectVisibilityPolicy,
-    ProceduralLearningReadAvailabilityV1, LONG_TERM_CONTROL_SCHEMA_VERSION,
+    MemoryPrivacyClass, MemoryProjectionImpactReport, MemorySemanticJudgmentSource,
+    MemorySubjectVisibilityPolicy, LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
 };
 use bm_core::runtime::{
     RuntimeLifecycleEffect, RuntimeLifecycleModeInput, RuntimeLifecycleOperation,
     RuntimeLifecycleTrigger,
-};
-use bm_core::skills::{
-    RuntimeSkillAvailability, RuntimeSkillLifecycleState, RuntimeSkillOwnerLocator,
-    RuntimeSkillOwnerRecord,
 };
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
@@ -33,11 +29,8 @@ use crate::ops::{
     MemoryLongTermMutationReport, MemoryLongTermMutationRequest, MemoryLongTermPolicyDetailReport,
     MemoryLongTermPolicyDetailRequest, MemoryLongTermPolicyListReport,
     MemoryLongTermPolicyListRequest, MemoryLongTermPolicyRequest, MemoryMutationExecution,
-    MemoryWriteReport, MemoryWriteRequest, MemoryWriteTransactionReport, RuntimeSkillDetailReport,
-    RuntimeSkillDetailRequest, RuntimeSkillEditRequest, RuntimeSkillListReport,
-    RuntimeSkillListRequest, RuntimeSkillMutationReport, RuntimeSkillRetireRequest,
-    RuntimeSkillSetEnabledRequest, RuntimeSkillSummary, TemporalMemoryGraphMutationReport,
-    TemporalMemoryGraphWriteRequest,
+    MemoryWriteReport, MemoryWriteRequest, MemoryWriteTransactionReport,
+    TemporalMemoryGraphMutationReport, TemporalMemoryGraphWriteRequest,
 };
 use crate::runtime_facade_types::validate_public_memory_write_authority;
 use crate::store_internal::event::MemoryStoreEventKind;
@@ -46,40 +39,172 @@ use crate::store_internal::mutation::StoreMutationBudgetReport;
 use super::store::CompactEspStore;
 use super::MemoryRuntime;
 
+pub(super) type FactRevisionBatch =
+    std::collections::BTreeMap<String, (u64, u64, MemoryPrivacyClass, LongTermMemorySourceScope)>;
+
 pub(super) const NS_LTM: &str = "ltm";
 pub(super) const NS_LTM_TOMB: &str = "ltm_tomb";
 pub(super) const NS_RSKILL: &str = "rskill";
 
+/// One source of truth for the physical partition and its allowed private scope.
+/// An internal worker may write a different partition only for a verified turn.
+pub(super) struct FactPartition {
+    scope: Box<bm_core::memory::PrivateFactScope>,
+    digest: String,
+}
+
+impl FactPartition {
+    pub(super) fn new(scope: bm_core::memory::PrivateFactScope) -> Result<Self> {
+        let digest = bm_core::compact_runtime::digest::digest_json_parts_hex(&[
+            &"bm/esp/fact-partition/1",
+            &scope,
+        ])
+        .map_err(|err| Error::config("esp_fact_partition", err.to_string()))?;
+        Ok(Self {
+            scope: Box::new(scope),
+            digest,
+        })
+    }
+
+    pub(super) fn scope(&self) -> &bm_core::memory::PrivateFactScope {
+        &self.scope
+    }
+    pub(super) fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    pub(super) fn visibility(&self) -> MemorySubjectVisibilityPolicy {
+        MemorySubjectVisibilityPolicy::Private(self.scope.clone())
+    }
+
+    fn prefix(&self) -> String {
+        format!("ltm:{}:", self.digest)
+    }
+
+    pub(super) fn key(&self, id: &str) -> String {
+        format!("{}{id}", self.prefix())
+    }
+
+    pub(super) fn tomb_key(&self, id: &str) -> String {
+        format!("tomb:{}:{id}", self.digest)
+    }
+
+    fn permits(&self, visibility: &MemorySubjectVisibilityPolicy) -> bool {
+        visibility.private_scope() == Some(self.scope.as_ref())
+    }
+
+    fn visible(
+        &self,
+        store: &CompactEspStore,
+        key: &str,
+        entry: &LongTermMemoryEntry,
+    ) -> Result<bool> {
+        Ok(key == self.key(&entry.id)
+            && entry.privacy.projection_content_allowed()
+            && self.permits(&entry.subject_visibility)
+            && store
+                .get_raw(NS_LTM_TOMB, &self.tomb_key(&entry.id))?
+                .is_none())
+    }
+}
+
 impl MemoryRuntime {
+    pub(super) fn ltm_prefix(&self) -> String {
+        self.config.fact_partition.prefix()
+    }
+
     pub(super) fn ltm_key(&self, record_id: &str) -> String {
-        format!("ltm:{}:{record_id}", self.config.memory_space_id)
+        self.config.fact_partition.key(record_id)
     }
 
     pub(super) fn ltm_tomb_key(&self, record_id: &str) -> String {
-        format!("tomb:{}:{record_id}", self.config.memory_space_id)
+        self.config.fact_partition.tomb_key(record_id)
     }
 
-    pub(super) fn rskill_key(&self, locator: &RuntimeSkillOwnerLocator) -> String {
-        let scope_tag = match locator.owning_scope() {
-            bm_core::skills::RuntimeSkillOwningScope::SharedProgram => "shared",
-            bm_core::skills::RuntimeSkillOwningScope::Subject { mounted_subject_id } => {
-                mounted_subject_id.as_str()
-            }
+    pub(super) fn visible_ltm_count(&self) -> Result<usize> {
+        self.config
+            .store
+            .count_namespace(NS_LTM, &self.ltm_prefix())
+    }
+
+    pub(super) fn visible_fact(&self, key: &str, entry: &LongTermMemoryEntry) -> Result<bool> {
+        if !self
+            .config
+            .fact_partition
+            .visible(&self.config.store, key, entry)?
+            || !entry
+                .source_scope
+                .permits_chat(entry.source_chat_id.as_deref(), &self.config.scope.chat_id)
+        {
+            return Ok(false);
+        }
+        // Compact extraction consumes exactly one whole turn. A citation
+        // string alone cannot prove that the source remains readable.
+        if entry.source_type != LongTermMemorySourceType::Conversation {
+            return Ok(entry.transcript_sources.is_empty());
+        }
+        let [source] = entry.transcript_sources.as_slice() else {
+            return Ok(false);
         };
-        format!(
-            "rsk:{}:{}:{}",
-            self.config.memory_space_id,
-            scope_tag,
-            locator.owner_id()
-        )
+        if source.memory_space_id != self.config.memory_space_id
+            || source.subject_id.as_deref() != Some(self.config.subject_id.as_str())
+            || source.message_id.is_some()
+            || source.authority.is_some()
+        {
+            return Ok(false);
+        }
+        let conversation = bm_core::memory::ConversationKey::new(
+            &source.memory_space_id,
+            &source.channel_id,
+            &source.conversation_id,
+        )?;
+        let head = self.read_head(&conversation)?;
+        let Some(turn) = self.governed_turn(&head, &source.turn_id)? else {
+            return Ok(false);
+        };
+        Ok(source.is_available_for_fact(&turn, entry.subject_visibility.private_scope()))
+    }
+
+    fn fact_intent_digest(
+        &self,
+        request: &dyn bm_core::compact_runtime::digest::JsonDigestPart,
+    ) -> Result<String> {
+        let digest = bm_core::compact_runtime::digest::digest_json_parts_hex(&[
+            &"bm/esp/fact-intent/1",
+            &self.config.fact_partition.digest,
+            request,
+        ])
+        .map_err(|err| Error::config("long_term_memory", err.to_string()))?;
+        Ok(format!("sha256:{digest}"))
+    }
+
+    fn check_privacy_change(current: MemoryPrivacyClass, next: MemoryPrivacyClass) -> Result<()> {
+        if !next.projection_content_allowed()
+            || (!current.shared_fact_surface_allowed() && next.shared_fact_surface_allowed())
+        {
+            return Err(Error::config_code(
+                "long_term_memory",
+                "privacy_change_not_authorized",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn draft_to_entry_with_batch(
         &self,
+        partition: &FactPartition,
         draft: &LongTermMemoryDraft,
         now_secs: u64,
-        batch_revs: &mut std::collections::BTreeMap<String, (u64, u64)>,
+        batch_revs: &mut FactRevisionBatch,
     ) -> Result<LongTermMemoryEntry> {
+        if !partition.permits(&draft.subject_visibility)
+            || !draft.privacy.projection_content_allowed()
+        {
+            return Err(Error::config_code(
+                "long_term_memory",
+                "private_fact_authority_required",
+            ));
+        }
         let normalized = draft.normalized().ok_or_else(|| {
             Error::invalid_input(
                 "long_term_memory",
@@ -92,18 +217,72 @@ impl MemoryRuntime {
                 "long-term memory draft failed canonical stable_id derivation",
             )
         })?;
-        let (prev_rev, created_at) = if let Some(&(rev, created)) = batch_revs.get(&id) {
-            (rev, created)
+        let scope = normalized.resolved_source_scope();
+        if !scope.permits_chat(
+            normalized.source_chat_id.as_deref(),
+            &self.config.scope.chat_id,
+        ) {
+            return Err(Error::config_code(
+                "long_term_memory",
+                "chat_scope_mismatch",
+            ));
+        }
+        let chat = normalized
+            .source_chat_id
+            .unwrap_or_else(|| self.config.scope.chat_id.clone());
+        let prior = if let Some(previous) = batch_revs.get(&id) {
+            Some(*previous)
         } else {
-            let existing: Option<LongTermMemoryEntry> =
-                self.config.store.get_json(NS_LTM, &self.ltm_key(&id))?;
-            (
-                existing.as_ref().map_or(0, |e| e.owner_revision),
-                existing.as_ref().map_or(now_secs, |e| e.created_at),
-            )
+            let key = partition.key(&id);
+            match self
+                .config
+                .store
+                .get_json_boxed::<LongTermMemoryEntry>(NS_LTM, &key)?
+            {
+                Some(entry) if partition.visible(&self.config.store, &key, &entry)? => {
+                    if !entry
+                        .source_scope
+                        .permits_chat(entry.source_chat_id.as_deref(), &self.config.scope.chat_id)
+                    {
+                        return Err(Error::config_code(
+                            "long_term_memory",
+                            "chat_scope_mismatch",
+                        ));
+                    }
+                    Some((
+                        entry.owner_revision,
+                        entry.created_at,
+                        entry.privacy,
+                        entry.source_scope,
+                    ))
+                }
+                Some(_) => {
+                    return Err(Error::config_code(
+                        "long_term_memory",
+                        "private_fact_authority_required",
+                    ))
+                }
+                None => None,
+            }
+        };
+        let (prev_rev, created_at) = match prior {
+            Some((revision, created, privacy, prior_scope)) => {
+                if !scope.is_subset_of(prior_scope) {
+                    return Err(Error::invalid_input_code(
+                        "long_term_memory",
+                        "scope_change_requires_authorized_publication",
+                    ));
+                }
+                Self::check_privacy_change(privacy, normalized.privacy)?;
+                (revision, created)
+            }
+            None => (0, now_secs),
         };
         let next_rev = prev_rev.saturating_add(1);
-        batch_revs.insert(id.clone(), (next_rev, created_at));
+        batch_revs.insert(
+            id.clone(),
+            (next_rev, created_at, normalized.privacy, scope),
+        );
         Ok(LongTermMemoryEntry {
             transcript_sources: Vec::new(),
             perception_sources: Vec::new(),
@@ -114,15 +293,11 @@ impl MemoryRuntime {
             content: normalized.content,
             keywords: normalized.keywords,
             privacy: normalized.privacy,
-            source_chat_id: normalized
-                .source_chat_id
-                .or_else(|| Some(self.config.scope.chat_id.clone())),
+            source_chat_id: Some(chat),
             source_type: normalized
                 .source_type
                 .unwrap_or(LongTermMemorySourceType::ManualTool),
-            source_scope: normalized
-                .source_scope
-                .unwrap_or(LongTermMemorySourceScope::User),
+            source_scope: scope,
             subject_visibility: normalized.subject_visibility,
             provenance: normalized.provenance,
             confidence: normalized
@@ -152,6 +327,7 @@ impl MemoryRuntime {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("write", self.capabilities.write)?;
         validate_public_memory_write_authority(&request)?;
+        let _guard = self.config.store.transcript_guard()?;
         let budget_report_id = self.shared_runtime_budget().report_id.clone();
         self.execute_write_inner(request, None, budget_report_id)
             .map(|(rep, _)| rep)
@@ -166,17 +342,16 @@ impl MemoryRuntime {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("write_operation", self.capabilities.write)?;
         validate_public_memory_write_authority(&request)?;
+        let _guard = self.config.store.transcript_guard()?;
         let op_id = operation_id.into();
         let identity = MemoryMutationOperationIdentity::new(
             &op_id,
             &self.config.memory_space_id,
             &self.config.subject_id,
-            &self.config.subject_id,
+            &self.config.scoped_runtime.actor_subject_id,
             MemoryMutationOperationKind::Write,
         )?;
-        let req_bytes = bm_core::compact_runtime::json::to_vec(&request)
-            .map_err(|e| Error::config("write_operation", e.to_string()))?;
-        let intent_digest = format!("sha256:{:x}", Sha256::digest(&req_bytes));
+        let intent_digest = self.fact_intent_digest(&request)?;
         if let Some(existing) = self.config.store.read_mor_receipt(&identity)? {
             if existing.intent_digest != intent_digest {
                 return Err(Error::conflict(
@@ -250,10 +425,10 @@ impl MemoryRuntime {
                         source_chat_id: Some(self.config.scope.chat_id.clone()),
                         source_type: Some(LongTermMemorySourceType::ManualTool),
                         source_scope: Some(LongTermMemorySourceScope::User),
-                        subject_visibility: cand
-                            .long_term_subject_visibility
-                            .clone()
-                            .unwrap_or(MemorySubjectVisibilityPolicy::AllSubjects),
+                        subject_visibility: match cand.long_term_subject_visibility {
+                            Some(policy) => policy,
+                            None => self.config.fact_partition.visibility(),
+                        },
                         provenance: LongTermMemoryProvenance {
                             source_authority: cand.authority,
                             semantic_judgment_source: cand
@@ -303,7 +478,30 @@ impl MemoryRuntime {
             if draft.topic.trim().is_empty() || draft.content.trim().is_empty() {
                 continue;
             }
-            let entry = self.draft_to_entry_with_batch(draft, now, &mut batch_revs)?;
+            if draft.source_type == Some(LongTermMemorySourceType::Conversation)
+                || draft
+                    .supporting_citations
+                    .iter()
+                    .map(String::as_str)
+                    .chain(draft.canonical_entities.iter().flat_map(|entity| {
+                        entity
+                            .evidence_refs
+                            .iter()
+                            .map(|reference| reference.source_ref.as_str())
+                    }))
+                    .any(|citation| citation.trim_start().starts_with("transcript:"))
+            {
+                return Err(Error::config_code(
+                    "long_term_memory",
+                    "trusted_transcript_source_required",
+                ));
+            }
+            let entry = self.draft_to_entry_with_batch(
+                &self.config.fact_partition,
+                draft,
+                now,
+                &mut batch_revs,
+            )?;
             let key = self.ltm_key(&entry.id);
             records.push(CompactEspStore::put_json_serialized(NS_LTM, &key, &entry)?);
             records.push(CompactMutation::DeleteJson {
@@ -313,17 +511,28 @@ impl MemoryRuntime {
             changed += 1;
         }
         for slot in &delete_topics {
+            if slot.scope.as_deref() != Some(self.config.fact_partition.scope.as_ref()) {
+                return Err(Error::config_code(
+                    "long_term_memory",
+                    "delete_scope_not_authorized",
+                ));
+            }
             let Some(id) = slot.stable_id() else {
                 continue;
             };
             let key = self.ltm_key(&id);
-            if self
+            let can_delete = if batch_revs.contains_key(&id) {
+                true
+            } else if let Some(entry) = self
                 .config
                 .store
-                .get_json::<LongTermMemoryEntry>(NS_LTM, &key)?
-                .is_some()
-                || batch_revs.contains_key(&id)
+                .get_json_boxed::<LongTermMemoryEntry>(NS_LTM, &key)?
             {
+                self.visible_fact(&key, &entry)?
+            } else {
+                false
+            };
+            if can_delete {
                 records.push(CompactMutation::DeleteJson {
                     namespace: NS_LTM.to_owned(),
                     key,
@@ -419,27 +628,15 @@ impl MemoryRuntime {
             "list_long_term_memory",
             self.capabilities.long_term_control_inspect,
         )?;
-        let prefix = format!("ltm:{}:", self.config.memory_space_id);
+        let _guard = self.config.store.transcript_guard()?;
+        let prefix = self.ltm_prefix();
         let rows: Vec<(String, LongTermMemoryEntry)> =
             self.config.store.list_json_prefix(NS_LTM, &prefix, 256)?;
         let mut entries = Vec::new();
-        for (_, entry) in rows {
-            if self
-                .config
-                .store
-                .get_raw(NS_LTM_TOMB, &self.ltm_tomb_key(&entry.id))?
-                .is_some()
-            {
-                continue;
+        for (key, entry) in rows {
+            if self.visible_fact(&key, &entry)? {
+                entries.push(entry);
             }
-            if entry
-                .subject_visibility
-                .decision_for_subject(&self.config.subject_id)?
-                != bm_core::memory::MemorySubjectVisibilityDecision::Allowed
-            {
-                continue;
-            }
-            entries.push(entry);
         }
         let filtered = request
             .query
@@ -472,6 +669,7 @@ impl MemoryRuntime {
             "get_long_term_memory",
             self.capabilities.long_term_control_inspect,
         )?;
+        let _guard = self.config.store.transcript_guard()?;
         let Some(id) = request.target.exact_record_id() else {
             return Ok(MemoryLongTermDetailReport {
                 record: None,
@@ -481,12 +679,31 @@ impl MemoryRuntime {
                 view: request.view,
             });
         };
-        let record: Option<LongTermMemoryEntry> =
-            self.config.store.get_json(NS_LTM, &self.ltm_key(&id))?;
+        let key = self.ltm_key(&id);
+        let record = match self
+            .config
+            .store
+            .get_json::<LongTermMemoryEntry>(NS_LTM, &key)?
+        {
+            Some(entry) if self.visible_fact(&key, &entry)? => Some(entry),
+            _ => None,
+        };
         let tombstone: Option<LongTermMemoryTombstone> = self
             .config
             .store
             .get_json(NS_LTM_TOMB, &self.ltm_tomb_key(&id))?;
+        let tombstone = match tombstone {
+            Some(tomb)
+                if tomb.record_id == id
+                    && tomb.memory_space_id == self.config.memory_space_id
+                    && tomb.permits_chat(&self.config.scope.chat_id)
+                    && self.config.fact_partition.permits(&tomb.subject_visibility) =>
+            {
+                tomb.validate_contract()?;
+                Some(tomb)
+            }
+            _ => None,
+        };
         let transcript_refs = record
             .as_ref()
             .map(|r| r.transcript_sources.clone())
@@ -510,6 +727,16 @@ impl MemoryRuntime {
             "mutate_long_term_memory",
             self.capabilities.long_term_control_mutation,
         )?;
+        let _guard = self.config.store.transcript_guard()?;
+        self.apply_fact_control(request, None)
+    }
+
+    #[inline(never)]
+    fn apply_fact_control(
+        &self,
+        request: MemoryLongTermMutationRequest,
+        receipt: Option<&MemoryMutationReceipt>,
+    ) -> Result<MemoryLongTermMutationReport> {
         if matches!(
             request.operation,
             MemoryLongTermMutation::ForgetByQuery { .. }
@@ -537,16 +764,22 @@ impl MemoryRuntime {
                 .get_json_boxed::<LongTermMemoryEntry>(NS_LTM, &self.ltm_key(id))?,
             None => None,
         };
+        let existing = match (existing, target_id) {
+            (Some(entry), Some(id)) if self.visible_fact(&self.ltm_key(&id), &entry)? => {
+                Some(entry)
+            }
+            _ => None,
+        };
         let Some(mut cur) = existing else {
             return Ok(
                 *self.build_not_found_ltm_mutation_report(request.dry_run, request.mode_input)
             );
         };
         let prev_rev = cur.owner_revision;
-        let prev_digest = format!(
-            "sha256:{:x}",
-            Sha256::digest(bm_core::compact_runtime::json::to_vec(&cur).unwrap_or_default())
-        );
+        let owner_digest = bm_core::compact_runtime::digest::digest_json_single(cur.as_ref())
+            .map_err(|error| Error::config("long_term_control_owner_digest", error.to_string()))?;
+        let owner_digest = bm_core::compact_runtime::digest::encode_hex_32(&owner_digest);
+        let prev_digest = format!("sha256:{owner_digest}");
         let mut records = Vec::new();
         let mut tombstones = Vec::new();
         let mut new_rev = None;
@@ -555,20 +788,25 @@ impl MemoryRuntime {
             MemoryLongTermMutation::Delete { .. } | MemoryLongTermMutation::Invalidate { .. } => {
                 let tomb_id = format!("tomb-{}", cur.id);
                 let tomb = LongTermMemoryTombstone {
-                    schema_version: LONG_TERM_CONTROL_SCHEMA_VERSION,
+                    schema_version: LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
                     tombstone_id: tomb_id.clone(),
                     record_id: cur.id.clone(),
                     operation: LongTermControlOperation::Delete,
                     last_owner_revision: prev_rev,
                     last_source_revision: cur.source_revision,
-                    previous_digest: prev_digest.clone(),
+                    previous_digest: owner_digest,
+                    source_scope: bm_core::memory::LongTermTombstoneScope::from_entry(
+                        &cur,
+                        &self.config.memory_space_id,
+                    )?,
                     subject_visibility: cur.subject_visibility.clone(),
                     reason: request.reason.clone(),
                     factual_owner_id: self.config.memory_space_id.clone(),
-                    actor_subject_id: Some(self.config.subject_id.clone()),
+                    actor_subject_id: Some(self.config.scoped_runtime.actor_subject_id.clone()),
                     memory_space_id: self.config.memory_space_id.clone(),
                     created_at: now,
                 };
+                tomb.validate_contract()?;
                 if !request.dry_run {
                     records.push(CompactMutation::DeleteJson {
                         namespace: NS_LTM.to_owned(),
@@ -616,7 +854,10 @@ impl MemoryRuntime {
                         "replacement draft failed canonical normalization",
                     )
                 })?;
-                if normalized.stable_id().as_deref() != Some(cur.id.as_str()) {
+                if normalized.subject_visibility != cur.subject_visibility
+                    || normalized.privacy != cur.privacy
+                    || normalized.stable_id().as_deref() != Some(cur.id.as_str())
+                {
                     return Err(Error::invalid_input(
                         "long_term_memory",
                         "replacement slot does not match existing long-term memory identity",
@@ -648,8 +889,17 @@ impl MemoryRuntime {
                 subject_visibility,
                 ..
             } => {
+                if subject_visibility != &cur.subject_visibility
+                    || !source_scope.is_subset_of(cur.source_scope)
+                    || !source_scope
+                        .permits_chat(cur.source_chat_id.as_deref(), &self.config.scope.chat_id)
+                {
+                    return Err(Error::config_code(
+                        "long_term_memory",
+                        "scope_change_requires_authorized_publication",
+                    ));
+                }
                 cur.source_scope = *source_scope;
-                cur.subject_visibility = subject_visibility.clone();
                 cur.owner_revision = prev_rev + 1;
                 cur.updated_at = now;
                 new_rev = Some(cur.owner_revision);
@@ -669,6 +919,7 @@ impl MemoryRuntime {
                 }
             }
             MemoryLongTermMutation::ChangePrivacy { privacy, .. } => {
+                Self::check_privacy_change(cur.privacy, *privacy)?;
                 cur.privacy = *privacy;
                 cur.owner_revision = prev_rev + 1;
                 cur.updated_at = now;
@@ -697,9 +948,18 @@ impl MemoryRuntime {
                 NS_LTM,
                 &cur.id,
             );
+            let tx_id = if let Some(receipt) = receipt {
+                records.push(CompactEspStore::build_mor_record(
+                    &receipt.identity,
+                    receipt,
+                )?);
+                receipt.transaction_id.clone()
+            } else {
+                format!("tx-ltm-mut-{now}")
+            };
             self.config
                 .store
-                .commit_records(&format!("tx-ltm-mut-{now}"), records, vec![ev])?;
+                .commit_records(&tx_id, records, vec![ev])?;
         }
         Ok(*self.finalize_ltm_mutation_report(
             cur,
@@ -808,7 +1068,7 @@ impl MemoryRuntime {
         };
         let impact = MemoryProjectionImpactReport {
             affected_record_ids: vec![cur.id],
-            subject_visibility: cur.subject_visibility,
+            subject_visibility: Some(cur.subject_visibility),
             recall_projection_must_refresh: true,
             notes: Vec::new(),
         };
@@ -861,6 +1121,12 @@ impl MemoryRuntime {
         operation_id: impl Into<String>,
         request: MemoryLongTermMutationRequest,
     ) -> Result<MemoryMutationExecution<MemoryLongTermMutationReport>> {
+        let _lease = self.ensure_active_runtime_budget_lease()?;
+        self.ensure_visible(
+            "mutate_long_term_memory",
+            self.capabilities.long_term_control_mutation,
+        )?;
+        let _guard = self.config.store.transcript_guard()?;
         let op_id = operation_id.into();
         let op_kind = match &request.operation {
             MemoryLongTermMutation::Correct { .. } => LongTermControlOperation::Correct,
@@ -876,12 +1142,10 @@ impl MemoryRuntime {
             &op_id,
             &self.config.memory_space_id,
             &self.config.subject_id,
-            &self.config.subject_id,
+            &self.config.scoped_runtime.actor_subject_id,
             MemoryMutationOperationKind::LongTermControl { operation: op_kind },
         )?;
-        let req_bytes = bm_core::compact_runtime::json::to_vec(&request)
-            .map_err(|e| Error::config("ltm_mutate_op", e.to_string()))?;
-        let intent_digest = format!("sha256:{:x}", Sha256::digest(&req_bytes));
+        let intent_digest = self.fact_intent_digest(&request)?;
         if let Some(existing) = self.config.store.read_mor_receipt(&identity)? {
             if existing.intent_digest != intent_digest {
                 return Err(Error::conflict(
@@ -891,9 +1155,11 @@ impl MemoryRuntime {
             }
             return Ok(MemoryMutationExecution::Replayed { receipt: existing });
         }
-        let report = self.mutate_long_term_memory(request)?;
-        if !report.accepted {
-            return Ok(MemoryMutationExecution::Rejected { report });
+        if request.dry_run {
+            return Err(Error::config_code(
+                "ltm_mutate_op",
+                "dry_run_requires_preview",
+            ));
         }
         let now = self.config.clock.now_secs().max(1);
         let tx_id = format!("sha256:{:x}", Sha256::digest(intent_digest.as_bytes()));
@@ -906,10 +1172,10 @@ impl MemoryRuntime {
             1,
             now,
         )?;
-        let rec = CompactEspStore::build_mor_record(&identity, &receipt)?;
-        self.config
-            .store
-            .commit_records(&tx_id, vec![rec], Vec::new())?;
+        let report = self.apply_fact_control(request, Some(&receipt))?;
+        if !report.accepted {
+            return Ok(MemoryMutationExecution::Rejected { report });
+        }
         Ok(MemoryMutationExecution::Committed { report, receipt })
     }
 
@@ -954,202 +1220,6 @@ impl MemoryRuntime {
             "long_term_policy",
             "forbidden_by_profile",
         ))
-    }
-
-    fn summary_from_rskill(
-        locator: RuntimeSkillOwnerLocator,
-        rec: &RuntimeSkillOwnerRecord,
-    ) -> RuntimeSkillSummary {
-        RuntimeSkillSummary {
-            locator,
-            owner_id: rec.owner_ref.owner_id.clone(),
-            title: rec.procedural_content.title.clone(),
-            topic: rec.procedural_content.topic.clone(),
-            status: format!("{:?}", rec.lifecycle.state).to_ascii_lowercase(),
-            enabled: rec.lifecycle.availability == RuntimeSkillAvailability::Enabled,
-            quality_score: None,
-            use_count: rec.lifecycle.usage_outcome.observation_count,
-            validated_success_count: rec.lifecycle.usage_outcome.succeeded_count,
-            mismatch_count: rec.lifecycle.usage_outcome.mismatch_count,
-            revision_pending: false,
-            updated_at: rec.lifecycle.updated_at,
-            last_used_at: rec.lifecycle.usage_outcome.last_outcome_at,
-        }
-    }
-
-    pub fn list_runtime_skills(
-        &self,
-        request: RuntimeSkillListRequest,
-    ) -> Result<RuntimeSkillListReport> {
-        let _lease = self.ensure_active_runtime_budget_lease()?;
-        let prefix = format!("rsk:{}:", self.config.memory_space_id);
-        let rows: Vec<(String, RuntimeSkillOwnerRecord)> = self
-            .config
-            .store
-            .list_json_prefix(NS_RSKILL, &prefix, 128)?;
-        let mut skills = Vec::new();
-        let mut active = 0usize;
-        let mut disabled = 0usize;
-        for (_, rec) in rows {
-            if rec.owning_scope != request.owning_scope {
-                continue;
-            }
-            if !request.include_retired
-                && rec.lifecycle.state == RuntimeSkillLifecycleState::Retired
-            {
-                continue;
-            }
-            let is_enabled = rec.lifecycle.availability == RuntimeSkillAvailability::Enabled;
-            if is_enabled {
-                active += 1;
-            } else {
-                disabled += 1;
-                if !request.include_disabled {
-                    continue;
-                }
-            }
-            let loc = RuntimeSkillOwnerLocator::from_record(&rec);
-            skills.push(Self::summary_from_rskill(loc, &rec));
-        }
-        let total = active + disabled;
-        skills.truncate(request.limit.clamp(1, 64));
-        Ok(RuntimeSkillListReport {
-            read_availability: ProceduralLearningReadAvailabilityV1::Ready,
-            total: Some(total),
-            active: Some(active),
-            disabled: Some(disabled),
-            runtime_skills: Some(skills.len()),
-            skills,
-        })
-    }
-
-    pub fn get_runtime_skill(
-        &self,
-        request: RuntimeSkillDetailRequest,
-    ) -> Result<RuntimeSkillDetailReport> {
-        let _lease = self.ensure_active_runtime_budget_lease()?;
-        let rec: RuntimeSkillOwnerRecord = self
-            .config
-            .store
-            .get_json(NS_RSKILL, &self.rskill_key(&request.locator))?
-            .ok_or_else(|| Error::not_found("runtime_skill", "runtime skill not found"))?;
-        let raw_content =
-            bm_core::compact_runtime::json::to_string(&rec.procedural_content).unwrap_or_default();
-        Ok(RuntimeSkillDetailReport {
-            summary: Self::summary_from_rskill(request.locator, &rec),
-            summary_text: rec.procedural_content.summary,
-            procedure_text: rec.procedural_content.procedure,
-            raw_content,
-            citations: Vec::new(),
-            source_chat_id: None,
-            lineage: Vec::new(),
-            strategy_diffs: Vec::new(),
-            last_outcome_note: String::new(),
-        })
-    }
-
-    pub fn edit_runtime_skill(
-        &self,
-        request: RuntimeSkillEditRequest,
-    ) -> Result<RuntimeSkillMutationReport> {
-        let _lease = self.ensure_active_runtime_budget_lease()?;
-        self.ensure_visible("edit_runtime_skill", self.capabilities.write)?;
-        let key = self.rskill_key(&request.locator);
-        let mut rec: RuntimeSkillOwnerRecord = self
-            .config
-            .store
-            .get_json(NS_RSKILL, &key)?
-            .ok_or_else(|| Error::not_found("runtime_skill", "runtime skill not found"))?;
-        rec.procedural_content.title = request.title;
-        rec.procedural_content.topic = request.topic;
-        rec.procedural_content.summary = request.summary;
-        rec.procedural_content.procedure = request.procedure;
-        rec.owner_revision = rec.owner_revision.saturating_add(1);
-        rec.lifecycle.updated_at = request.observed_at.max(rec.lifecycle.updated_at);
-        let put = CompactEspStore::put_json_serialized(NS_RSKILL, &key, &rec)?;
-        self.config.store.commit_records(
-            &format!("tx-rsk-edit-{}", rec.owner_revision),
-            vec![put],
-            Vec::new(),
-        )?;
-        Ok(RuntimeSkillMutationReport {
-            accepted: true,
-            changed: true,
-            previous_locator: request.locator.clone(),
-            current_locator: request.locator,
-            owner_id: rec.owner_ref.owner_id,
-            operation: "edit_runtime_skill",
-            reason: request.edit_reason,
-        })
-    }
-
-    pub fn set_runtime_skill_enabled(
-        &self,
-        request: RuntimeSkillSetEnabledRequest,
-    ) -> Result<RuntimeSkillMutationReport> {
-        let _lease = self.ensure_active_runtime_budget_lease()?;
-        self.ensure_visible("set_runtime_skill_enabled", self.capabilities.write)?;
-        let key = self.rskill_key(&request.locator);
-        let mut rec: RuntimeSkillOwnerRecord = self
-            .config
-            .store
-            .get_json(NS_RSKILL, &key)?
-            .ok_or_else(|| Error::not_found("runtime_skill", "runtime skill not found"))?;
-        rec.lifecycle.availability = if request.enabled {
-            RuntimeSkillAvailability::Enabled
-        } else {
-            RuntimeSkillAvailability::Disabled
-        };
-        rec.owner_revision = rec.owner_revision.saturating_add(1);
-        rec.lifecycle.updated_at = request.observed_at.max(rec.lifecycle.updated_at);
-        let put = CompactEspStore::put_json_serialized(NS_RSKILL, &key, &rec)?;
-        self.config.store.commit_records(
-            &format!("tx-rsk-en-{}", rec.owner_revision),
-            vec![put],
-            Vec::new(),
-        )?;
-        Ok(RuntimeSkillMutationReport {
-            accepted: true,
-            changed: true,
-            previous_locator: request.locator.clone(),
-            current_locator: request.locator,
-            owner_id: rec.owner_ref.owner_id,
-            operation: "set_runtime_skill_enabled",
-            reason: "updated".to_owned(),
-        })
-    }
-
-    pub fn retire_runtime_skill(
-        &self,
-        request: RuntimeSkillRetireRequest,
-    ) -> Result<RuntimeSkillMutationReport> {
-        let _lease = self.ensure_active_runtime_budget_lease()?;
-        self.ensure_visible("retire_runtime_skill", self.capabilities.write)?;
-        let key = self.rskill_key(&request.locator);
-        let mut rec: RuntimeSkillOwnerRecord = self
-            .config
-            .store
-            .get_json(NS_RSKILL, &key)?
-            .ok_or_else(|| Error::not_found("runtime_skill", "runtime skill not found"))?;
-        rec.lifecycle.state = RuntimeSkillLifecycleState::Retired;
-        rec.lifecycle.availability = RuntimeSkillAvailability::Disabled;
-        rec.owner_revision = rec.owner_revision.saturating_add(1);
-        rec.lifecycle.updated_at = request.observed_at.max(rec.lifecycle.updated_at);
-        let put = CompactEspStore::put_json_serialized(NS_RSKILL, &key, &rec)?;
-        self.config.store.commit_records(
-            &format!("tx-rsk-ret-{}", rec.owner_revision),
-            vec![put],
-            Vec::new(),
-        )?;
-        Ok(RuntimeSkillMutationReport {
-            accepted: true,
-            changed: true,
-            previous_locator: request.locator.clone(),
-            current_locator: request.locator,
-            owner_id: rec.owner_ref.owner_id,
-            operation: "retire_runtime_skill",
-            reason: "retired".to_owned(),
-        })
     }
 
     pub fn read_governed_evidence_documents(

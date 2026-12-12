@@ -8,6 +8,13 @@ impl MemoryRuntime {
         intent: RelationshipSourceControlIntentV1,
     ) -> RelationshipSourceSdkResult<RelationshipSourceControlReportV1> {
         let operation = RelationshipSourceSdkOperation::Control;
+        self.ensure_subject_authority().map_err(|_| {
+            relationship_source_sdk_error(
+                operation,
+                RelationshipSourceControlErrorKeyV1::AuthorityDenied,
+                SoulGovernanceSdkErrorDisposition::AuthorityRejected,
+            )
+        })?;
         intent.validate_contract().map_err(|error| {
             relationship_source_sdk_error(
                 operation,
@@ -477,6 +484,13 @@ impl MemoryRuntime {
         request: &RelationshipSourceReadRequestV1,
         operation: RelationshipSourceSdkOperation,
     ) -> RelationshipSourceSdkResult<RelationshipSourceVerifiedStoreRead> {
+        self.ensure_subject_authority().map_err(|_| {
+            relationship_source_sdk_error(
+                operation,
+                RelationshipSourceControlErrorKeyV1::AuthorityDenied,
+                SoulGovernanceSdkErrorDisposition::AuthorityRejected,
+            )
+        })?;
         request.validate_contract().map_err(|error| {
             relationship_source_sdk_error(
                 operation,
@@ -889,9 +903,10 @@ impl MemoryRuntime {
             return Ok(None);
         };
         if !entry.privacy.projection_content_allowed()
-            || self.subject_visibility_decision_for_subject(
+            || self.fact_visibility(
                 &entry.subject_visibility,
-                &self.config.scoped_runtime.mounted_subject_id,
+                entry.source_scope,
+                entry.source_chat_id.as_deref(),
             )? != MemorySubjectVisibilityDecision::Allowed
         {
             return Ok(None);
@@ -1113,10 +1128,11 @@ impl MemoryRuntime {
                 "terminal tombstone subject visibility is invalid",
             ));
         }
-        Ok(self.subject_visibility_decision_for_subject(
-            &tombstone.subject_visibility,
-            &self.config.scoped_runtime.mounted_subject_id,
-        )? == MemorySubjectVisibilityDecision::Allowed)
+        Ok(tombstone.permits_chat(&self.config.scope.chat_id)
+            && self.subject_visibility_decision_for_subject(
+                &tombstone.subject_visibility,
+                &self.config.scoped_runtime.mounted_subject_id,
+            )? == MemorySubjectVisibilityDecision::Allowed)
     }
 
     pub fn read_governed_evidence_documents(
@@ -1585,6 +1601,7 @@ impl MemoryRuntime {
     }
 
     pub(super) fn validate_policy_authority(&self) -> Result<()> {
+        self.ensure_subject_authority()?;
         let scoped = &self.config.scoped_runtime;
         let registry = &self.config.subject_registry;
         if !scoped.validate_against_registry(registry).accepted

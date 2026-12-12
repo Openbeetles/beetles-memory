@@ -12,7 +12,7 @@ impl MemoryRuntime {
         pinned_authority: Option<RecallOperationAuthoritySnapshot>,
         projection_soul_selector: Option<SubjectSoulReadSelectorV1>,
     ) -> Result<ProductionRecallClosure> {
-        self.ensure_visible("recall", self.capabilities.recall)?;
+        self.ensure_operation_visibility("recall", self.capabilities.recall)?;
         if let crate::MemoryRecallTemporalOperation::HistoricalAsOf { as_of_time } =
             request.temporal_operation
         {
@@ -65,6 +65,19 @@ impl MemoryRuntime {
                 "production recall requires StorePlatform immutable read authority",
             )
         })?;
+        // Resolve the mounted owner before entering the immutable read. Looking
+        // up the live authority through the engine inside this session would
+        // recursively acquire its reader lock.
+        let projection_soul = projection_soul_selector
+            .map(|selector| {
+                self.subject_soul_owner_for_mounted(SubjectSoulSdkOperation::Project)
+                    .map(|owner| (selector, owner))
+                    .map_err(|error| {
+                        Error::config("subject_soul_projection_read", error.to_string())
+                    })
+            })
+            .transpose()?;
+        let mut shared_selection = None;
         let session_outcome =
             store_platform.with_recall_immutable_read_session(&runtime_budget, |context| {
                 let (read_view, runtime_skill_materializer, conversation_key) = match self
@@ -279,19 +292,18 @@ impl MemoryRuntime {
                 let (compaction_checkpoint, subject_working_continuity) = if purpose
                     == RecallReadPurpose::SubjectProjection
                 {
+                    let as_of = match request.temporal_operation {
+                        crate::MemoryRecallTemporalOperation::Current => None,
+                        crate::MemoryRecallTemporalOperation::HistoricalAsOf { as_of_time } => {
+                            Some(as_of_time)
+                        }
+                    };
                     let checkpoint = if self.procedural_subject_active()
                         && self.config.privacy_policy.prompt_projection_allowed
                     {
-                        let as_of = match request.temporal_operation {
-                            crate::MemoryRecallTemporalOperation::Current => None,
-                            crate::MemoryRecallTemporalOperation::HistoricalAsOf { as_of_time } => {
-                                Some(as_of_time)
-                            }
-                        };
                         crate::store_internal::compaction::visible_compaction_with_reader(
                             &conversation_key,
-                            self.subject_id(),
-                            self.compaction_relationship(),
+                            &self.compaction_source_scope()?,
                             &self.config.scope.chat_id,
                             self.compaction_soul_id(),
                             &self.current_privacy_digest(),
@@ -312,26 +324,36 @@ impl MemoryRuntime {
                         bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE,
                         &swc_key,
                     )?;
+                    let swc = self.visible_working_continuity(
+                        swc,
+                        authority.operation_time,
+                        as_of,
+                        &mut |ns, key| context.read_json_value(ns, key),
+                    )?;
                     (checkpoint, swc)
                 } else {
                     (None, None)
                 };
+                if purpose == RecallReadPurpose::LocalQuery {
+                    shared_selection = crate::store::sharing::recall::select(
+                        context,
+                        self,
+                        store_platform.mounted_share_root()?,
+                        &request,
+                        self.config.clock.now_secs(),
+                    )?;
+                }
                 // Soul is the final read in this immutable projection session.
                 // Its typed receipt is therefore also the final exact read-set
                 // receipt reused by RecallImmutableReadContext::finish.
-                let subject_soul = if let Some(selector) = projection_soul_selector.as_ref() {
-                    let owner = self
-                        .subject_soul_owner_for_mounted(SubjectSoulSdkOperation::Project)
-                        .map_err(|error| {
-                            Error::config("subject_soul_projection_read", error.to_string())
-                        })?;
+                let subject_soul = if let Some((selector, owner)) = projection_soul.as_ref() {
                     Some(
                         context
                             .read_verified_subject_soul_with_relationship(
                                 &owner.memory_space_id,
                                 &owner.soul_id,
                                 &SubjectSoulReadRequestV1 {
-                                    target_subject_id: owner.subject_id,
+                                    target_subject_id: owner.subject_id.clone(),
                                     selector: selector.clone(),
                                     view: SubjectSoulReadViewV1::RuntimePrivate,
                                 },
@@ -351,6 +373,7 @@ impl MemoryRuntime {
                     agent_tool_selection_bindings: agent_tool_selection.selection_bindings,
                     agent_tool_audit: agent_tool_selection.audit,
                     report: MemoryRecallReport {
+                        shared_facts: Vec::new(),
                         query: request.query.clone(),
                         temporal_operation: request.temporal_operation,
                         procedural_delivery_reports,
@@ -487,6 +510,10 @@ impl MemoryRuntime {
             "recall_completed",
             &telemetry_payload,
         )?;
+        if let Some(selection) = shared_selection {
+            recall_closure.report.shared_facts =
+                selection.disclose(store_platform, store_platform.mounted_share_root()?, self)?;
+        }
         Ok(recall_closure)
     }
 

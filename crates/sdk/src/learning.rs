@@ -431,6 +431,7 @@ pub struct GovernanceEgressAuthority {
 
 impl GovernanceEgressAuthority {
     pub fn revalidate_before_egress(&self) -> Result<()> {
+        self.runtime.ensure_subject_authority()?;
         self.runtime.revalidate_governance_egress_authority(
             &self.job_id,
             &self.lease_owner,
@@ -623,6 +624,7 @@ impl MemoryLearningEngine {
     }
 
     fn attach_for_scope(runtime: Arc<MemoryRuntime>, subject_wide: bool) -> Result<Self> {
+        runtime.ensure_subject_authority()?;
         let engine = Self {
             runtime,
             next_lane: Arc::new(AtomicU8::new(0)),

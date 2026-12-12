@@ -13,7 +13,7 @@ use crate::store_internal::config::{profile_memory_system_kind, StoreBackendKind
 use crate::store_internal::event::{MemoryStoreEvent, StorePhysicalOwningScope};
 
 pub const STORE_SCHEMA_ID: &str = "beetle_memory_store_schema";
-pub const STORE_SCHEMA_VERSION: u32 = 27;
+pub const STORE_SCHEMA_VERSION: u32 = 28;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

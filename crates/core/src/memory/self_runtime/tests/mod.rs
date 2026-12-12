@@ -918,6 +918,7 @@ impl SubjectSoulRelationshipRuntimeReadStore for PlanningWriteSpy {
 
 fn planning_test_context(stores: &PlanningWriteSpy) -> SelfRuntimeContext<'_> {
     SelfRuntimeContext {
+        learning: crate::memory::authorization::SubjectLearningScope::fixture("test"),
         mounted_subject_id: "agent:test",
         active_relationship_id: None,
         perceptions: &[],

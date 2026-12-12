@@ -12,11 +12,10 @@ use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
     CompactMemoryGraph, FacetCoverageSelectionReport, FacetRankFusionReport,
     GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef, GraphRecallRerankReport, LongTermMemoryEntry,
-    MemoryPrivacyClass, MemoryTurnProjectionReceiptV2, ProceduralProjectionBindingV1,
-    ProceduralProjectionIdentityV1, PromptRecallIntent, RuntimeSkillSelectionV1, SessionMessage,
-    SharedFactualPlaneSnapshot, StandardAgentSkillSelectionV1, SubjectSoulReadSelectorV1,
-    TemporalMemoryGraphGateReport, TranscriptLifecycleState, WorkingRecallInspection,
-    PROCEDURAL_SELECTION_RECEIPT_SCHEMA_VERSION,
+    MemoryTurnProjectionReceiptV2, ProceduralProjectionBindingV1, ProceduralProjectionIdentityV1,
+    PromptRecallIntent, RuntimeSkillSelectionV1, SessionMessage, SharedFactualPlaneSnapshot,
+    StandardAgentSkillSelectionV1, SubjectSoulReadSelectorV1, TemporalMemoryGraphGateReport,
+    TranscriptLifecycleState, WorkingRecallInspection, PROCEDURAL_SELECTION_RECEIPT_SCHEMA_VERSION,
 };
 use bm_core::runtime::{
     RuntimeLifecycleEffect, RuntimeLifecycleModeInput, RuntimeLifecycleOperation,
@@ -24,8 +23,7 @@ use bm_core::runtime::{
 };
 use bm_core::skills::{
     build_projected_agent_skill_hints, retrieve_agent_skill_hits, AgentToolExperienceStatusReport,
-    RuntimeSkillAvailability, RuntimeSkillLifecycleState, RuntimeSkillOwnerLocator,
-    RuntimeSkillOwnerRecord, RuntimeSkillOwningScope,
+    RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord,
 };
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
@@ -51,7 +49,7 @@ use crate::ops::{
     ProceduralMemoryDeliveryView, ProviderProjectionPayload, MEMORY_RECALL_DELIVERY_SCHEMA_VERSION,
 };
 
-use super::long_term_skill_ops::{NS_LTM, NS_LTM_TOMB, NS_RSKILL};
+use super::long_term_skill_ops::NS_LTM;
 use super::MemoryRuntime;
 
 fn score_ltm_entry(entry: &LongTermMemoryEntry, query_lower: &str) -> u32 {
@@ -83,35 +81,41 @@ fn score_ltm_entry(entry: &LongTermMemoryEntry, query_lower: &str) -> u32 {
 }
 
 impl MemoryRuntime {
+    fn visible_agent_skill_hits(
+        &self,
+        query: &str,
+        applicability: &bm_core::memory::ProceduralApplicabilityContextV1,
+    ) -> Vec<bm_core::skills::AgentSkillRecallHit> {
+        if !self
+            .capabilities
+            .procedural_learning
+            .standard_agent_skill_mount
+            .visible
+            || !self.procedural_subject_active()
+        {
+            return Vec::new();
+        }
+        let registry = &self.config.agent_skill_registry;
+        let mut hits = retrieve_agent_skill_hits(registry, query, registry.packages.len());
+        hits.retain(|hit| applicability.permits_agent_skill_scope(&hit.scope));
+        hits.truncate(4);
+        hits
+    }
+
     pub(super) fn load_visible_ltm_entries(
         &self,
         query: &str,
         limit: usize,
     ) -> Result<Vec<LongTermMemoryEntry>> {
-        let prefix = format!("ltm:{}:", self.config.memory_space_id);
+        let prefix = self.ltm_prefix();
         let rows = self
             .config
             .store
             .list_json_prefix_boxed::<LongTermMemoryEntry>(NS_LTM, &prefix, 256)?;
         let query_lower = query.trim().to_ascii_lowercase();
         let mut scored = Vec::new();
-        for (_, entry) in rows {
-            let tomb_key = format!("tomb:{}:{}", self.config.memory_space_id, entry.id);
-            if self.config.store.get_raw(NS_LTM_TOMB, &tomb_key)?.is_some() {
-                continue;
-            }
-            if matches!(
-                entry.privacy,
-                MemoryPrivacyClass::PrivateGarden | MemoryPrivacyClass::SoulPrivate
-            ) && !self.config.privacy_policy.private_plane_projection_allowed
-            {
-                continue;
-            }
-            if entry
-                .subject_visibility
-                .decision_for_subject(&self.config.subject_id)?
-                != bm_core::memory::MemorySubjectVisibilityDecision::Allowed
-            {
+        for (key, entry) in rows {
+            if !self.visible_fact(&key, &entry)? {
                 continue;
             }
             let sc = score_ltm_entry(&entry, &query_lower);
@@ -124,40 +128,6 @@ impl MemoryRuntime {
         });
         scored.truncate(limit.max(1));
         Ok(scored.into_iter().map(|(_, e)| *e).collect())
-    }
-
-    pub(super) fn load_active_runtime_skills(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<(RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord)>> {
-        let prefix = format!("rsk:{}:", self.config.memory_space_id);
-        let rows: Vec<(String, RuntimeSkillOwnerRecord)> = self
-            .config
-            .store
-            .list_json_prefix(NS_RSKILL, &prefix, 128)?;
-        let mut out = Vec::new();
-        for (_, rec) in rows {
-            if rec.lifecycle.state != RuntimeSkillLifecycleState::Active
-                || rec.lifecycle.availability != RuntimeSkillAvailability::Enabled
-            {
-                continue;
-            }
-            let matches_scope = match &rec.owning_scope {
-                RuntimeSkillOwningScope::SharedProgram => true,
-                RuntimeSkillOwningScope::Subject { mounted_subject_id } => {
-                    mounted_subject_id == &self.config.subject_id
-                }
-            };
-            if !matches_scope {
-                continue;
-            }
-            let locator = RuntimeSkillOwnerLocator::from_record(&rec);
-            out.push((locator, rec));
-            if out.len() >= limit {
-                break;
-            }
-        }
-        Ok(out)
     }
 
     #[inline(never)]
@@ -387,7 +357,23 @@ impl MemoryRuntime {
 
     #[inline(never)]
     pub fn recall(&self, request: MemoryRecallRequest) -> Result<MemoryRecallReport> {
-        Ok(*self.recall_boxed(request)?)
+        let _lease = self.ensure_active_runtime_budget_lease()?;
+        let mut store = self.config.store.as_ref();
+        let root = store
+            .subject_authority_root(self.memory_space_id())?
+            .ok_or_else(|| Error::config_code("subject_authority", "missing_root"))?;
+        let selection = crate::store::sharing::recall::select(
+            &mut store,
+            self,
+            &root,
+            &request,
+            self.share_mount()?.2,
+        )?;
+        let mut report = self.recall_boxed(request)?;
+        if let Some(selection) = selection {
+            report.shared_facts = selection.disclose(store, &root, self)?;
+        }
+        Ok(*report)
     }
 
     #[inline(never)]
@@ -409,13 +395,18 @@ impl MemoryRuntime {
                 "unsupported_plane_on_esp",
             ));
         }
+        let _guard = self.config.store.transcript_guard()?;
         let limit = request.limit.clamp(1, 16);
         let mut entries = self.load_visible_ltm_entries(&request.query, limit.max(6))?;
         let working =
             self.working_from_selected(&request.query, &entries[..entries.len().min(6)])?;
         entries.truncate(limit);
-        let skill_hits =
-            retrieve_agent_skill_hits(&self.config.agent_skill_registry, &request.query, 4);
+        let skill_hits = self.visible_agent_skill_hits(
+            &request.query,
+            &self.procedural_applicability_for_conversation(
+                self.config.scope.conversation_id_or_chat_id(),
+            )?,
+        );
         let (delivery_report, source_candidate_ids) =
             Self::recall_delivery(&entries, request.limit);
         let recall_budget = self.shared_runtime_budget();
@@ -434,6 +425,7 @@ impl MemoryRuntime {
             "recall_completed",
         );
         Ok(Box::new(MemoryRecallReport {
+            shared_facts: Vec::new(),
             query: request.query,
             temporal_operation: request.temporal_operation,
             procedural_delivery_reports: Vec::new(),
@@ -552,6 +544,7 @@ impl MemoryRuntime {
         &self,
         query: &str,
     ) -> Result<Box<WorkingRecallInspection>> {
+        let _guard = self.config.store.transcript_guard()?;
         let entries = self.load_visible_ltm_entries(query, 6)?;
         self.working_from_selected(query, &entries)
     }
@@ -624,7 +617,8 @@ impl MemoryRuntime {
             ));
         }
         let _ = options.perception_host;
-        self.project_internal(request, options.subject_soul_selector, None)
+        let selector = options.resolved_soul_selector(request.temporal_operation)?;
+        self.project_internal(request, selector, None)
     }
 
     pub fn project_brief(
@@ -668,7 +662,7 @@ impl MemoryRuntime {
                     Vec::new()
                 },
             },
-            options.subject_soul_selector,
+            options.resolved_soul_selector(request.temporal_operation)?,
             Some(brief),
         )
     }
@@ -691,7 +685,13 @@ impl MemoryRuntime {
         }
         let _ = options.perception_host;
         Ok(self
-            .project_internal_boxed(&request, options.subject_soul_selector.as_ref(), None)?
+            .project_internal_boxed(
+                &request,
+                options
+                    .resolved_soul_selector(request.temporal_operation)?
+                    .as_ref(),
+                None,
+            )?
             .report)
     }
 
@@ -749,7 +749,8 @@ impl MemoryRuntime {
         recent_messages: Vec<SessionMessage>,
         summary: Option<&str>,
     ) -> Result<Box<MemoryProjectionOutput>> {
-        let include_proc = brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
+        let include_proc = self.procedural_subject_active()
+            && brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
         let active_rskills = if include_proc {
             self.load_active_runtime_skills(4)?
         } else {
@@ -764,7 +765,9 @@ impl MemoryRuntime {
         let max_len = request.system_max_len.clamp(128, 8192);
         let mut system_block = String::with_capacity(max_len.min(1536));
         let mut safe_ui_block = String::new();
-        self.append_soul_blocks(soul_selector, max_len, &mut system_block)?;
+        if soul_selector.is_some() {
+            self.append_soul_blocks(soul_selector, max_len, &mut system_block)?;
+        }
         self.append_continuity_blocks(
             max_len,
             brief_spec.map(|(pulses, _, _)| pulses),
@@ -774,6 +777,7 @@ impl MemoryRuntime {
         )?;
         let prep = self.prepare_esp_projection_parts(
             request,
+            soul_selector.is_some(),
             brief_spec,
             (max_len, system_block, safe_ui_block),
             entries,
@@ -793,6 +797,7 @@ impl MemoryRuntime {
     fn prepare_esp_projection_parts(
         &self,
         request: &MemoryProjectionRequest,
+        include_soul: bool,
         brief_spec: Option<(usize, usize, bool)>,
         text: (usize, String, String),
         mut entries: Vec<LongTermMemoryEntry>,
@@ -800,7 +805,8 @@ impl MemoryRuntime {
         active_rskills: &[(RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord)],
     ) -> Result<Box<PreparedEspProjection>> {
         let (max_len, mut system_block, mut safe_ui_block) = text;
-        let include_proc = brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
+        let include_proc = self.procedural_subject_active()
+            && brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
         let applicability = self.procedural_applicability_for_conversation(
             self.config.scope.conversation_id_or_chat_id(),
         )?;
@@ -830,6 +836,7 @@ impl MemoryRuntime {
             ProceduralProjectionBindingV1::Turn { turn_id } => self
                 .sign_turn_projection_receipt(
                     turn_id,
+                    include_soul,
                     &projection_id,
                     &delivery_digest,
                     applicability,
@@ -858,6 +865,7 @@ impl MemoryRuntime {
     fn sign_turn_projection_receipt(
         &self,
         turn_id: &str,
+        include_soul: bool,
         projection_id: &str,
         delivery_digest: &str,
         applicability: bm_core::memory::ProceduralApplicabilityContextV1,
@@ -876,7 +884,11 @@ impl MemoryRuntime {
                 .cmp(&(b.locator.owning_scope(), b.locator.owner_id()))
         });
         let mut receipt = Box::new(MemoryTurnProjectionReceiptV2 {
-            soul_source_admission: self.current_soul_turn_source_admission()?,
+            soul_source_admission: if include_soul {
+                self.current_soul_turn_source_admission()?
+            } else {
+                None
+            },
             schema_version: PROCEDURAL_SELECTION_RECEIPT_SCHEMA_VERSION,
             receipt_ref: String::new(),
             signing_key_id: String::new(),

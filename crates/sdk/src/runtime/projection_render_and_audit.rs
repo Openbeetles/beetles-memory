@@ -1703,6 +1703,7 @@ pub(super) struct RuntimeFacetRecallReport {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RecallReadPurpose {
+    LocalQuery,
     Query,
     SubjectProjection,
 }

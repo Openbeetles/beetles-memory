@@ -175,10 +175,11 @@ impl StorePlatform {
         batch: &mut StoreMutationBatch,
         preconditions: &mut Vec<StoreJsonPrecondition>,
         canonical_updated_at: u64,
-    ) -> Result<()> {
+    ) -> Result<BTreeSet<String>> {
+        let mut bound_aux = BTreeSet::new();
         let mut groups = BTreeMap::<
             (String, String, String, String, String),
-            Vec<(String, serde_json::Value)>,
+            Vec<(String, serde_json::Value, bool)>,
         >::new();
         for mutation in &batch.mutations {
             let StoreMutation::PutJson {
@@ -198,69 +199,29 @@ impl StorePlatform {
                     .map_err(|error| {
                         Error::config("conversation_recall_manifest", error.to_string())
                     })?;
-            let subject_id = derived
-                .subject_id
-                .as_deref()
-                .or(derived.source.subject_id.as_deref())
-                .ok_or_else(|| {
-                    Error::config(
-                        "conversation_recall_manifest",
-                        "derived memory ref requires an exact subject owner",
-                    )
-                })?;
-            let bound_factual_source = matches!(
-                derived.plane,
-                DerivedMemoryPlane::LongTerm | DerivedMemoryPlane::SharedFact
-            ) && batch.mutations.iter().any(|mutation| match mutation {
-                StoreMutation::PutJson {
-                    namespace, value, ..
-                } if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE => {
-                    bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionMaterial>(
-                        value.clone(),
-                    )
-                    .is_ok_and(|material| {
-                        derived.store_key
-                            == format!(
-                                "{}:{}",
-                                if derived.plane == DerivedMemoryPlane::SharedFact {
-                                    "shared_fact"
-                                } else {
-                                    "long_term"
-                                },
-                                material.owner_ref.owner_id
-                            )
-                            && material.memory_space_id == batch.scope.memory_space_id
-                            && material
-                                .governed_content
-                                .transcript_sources
-                                .contains(&derived.source)
-                    })
-                }
-                _ => false,
-            });
-            if derived
-                .subject_id
-                .as_deref()
-                .zip(derived.source.subject_id.as_deref())
-                .is_some_and(|(owner, source_owner)| owner != source_owner)
-                || derived.source.memory_space_id != batch.scope.memory_space_id
-                || (subject_id != batch.scope.subject_id && !bound_factual_source)
+            let subject_id = exact_derived_owner_subject(&derived)?.to_owned();
+            if derived.source.memory_space_id != batch.scope.memory_space_id
+                || subject_id != batch.scope.subject_id
             {
                 return Err(Error::config(
                     "conversation_recall_manifest",
                     "derived memory ref owner does not match the transaction scope",
                 ));
             }
+            let bound = (derived.source.channel_id != batch.scope.channel
+                || batch.scope.conversation_id.as_deref()
+                    != Some(derived.source.conversation_id.as_str()))
+                && private_fact_link_in_batch(batch, preconditions, &derived, key)?;
             groups
                 .entry((
                     derived.source.memory_space_id,
                     derived.source.channel_id,
                     derived.source.conversation_id,
                     derived.source.turn_id,
-                    subject_id.to_string(),
+                    subject_id,
                 ))
                 .or_default()
-                .push((key.clone(), value.clone()));
+                .push((key.clone(), value.clone(), bound));
         }
 
         for ((memory_space_id, channel_id, conversation_id, turn_id, source_subject), owners) in
@@ -308,7 +269,13 @@ impl StorePlatform {
                 (before, revision, entries)
             };
 
-            for (owner_key, value) in owners {
+            // Only an SDK-generated extension of the exact turn's CAS-protected
+            // before-image may cross a conversation boundary. Never authorize
+            // pre-supplied indexes, attributes or unrelated owners on that turn.
+            if existing_position.is_none() && owners.iter().all(|(_, _, bound)| *bound) {
+                bound_aux.insert(manifest_key.clone());
+            }
+            for (owner_key, value, _) in owners {
                 let address = RecallIndexAddress::json(
                     "conversation_transcript_derived_ref",
                     &owner_key,
@@ -361,7 +328,7 @@ impl StorePlatform {
                 });
             }
         }
-        Ok(())
+        Ok(bound_aux)
     }
 
     pub(super) fn load_conversation_recall_manifest(
@@ -761,11 +728,15 @@ impl StorePlatform {
                 "runtime budget report was not issued by the current store authority boundary",
             ));
         }
-        Ok(StoreTransactionAdmission::from_validated_runtime_budget(
+        let mut admission = StoreTransactionAdmission::from_validated_runtime_budget(
             runtime_budget,
             Arc::clone(&self.runtime_budget_authority),
             self.engine.admission_authority(),
-        ))
+        );
+        admission
+            .subject_authority
+            .clone_from(&self.subject_authority);
+        Ok(admission)
     }
 
     pub(super) fn build_batch_event(
@@ -1414,4 +1385,79 @@ pub(super) fn validate_subject_soul_mutation_root_preconditions(
         }
     }
     Ok(())
+}
+
+/// A fact revision can add new message evidence in an older conversation.
+/// Require the exact current source before-image as well as the new revision.
+fn private_fact_link_in_batch(
+    batch: &StoreMutationBatch,
+    preconditions: &[StoreJsonPrecondition],
+    derived: &DerivedMemoryRef,
+    physical_key: &str,
+) -> Result<bool> {
+    let prefix = match derived.plane {
+        DerivedMemoryPlane::LongTerm => "long_term:",
+        DerivedMemoryPlane::SharedFact => "shared_fact:",
+        _ => return Ok(false),
+    };
+    let Some(id) = derived.store_key.strip_prefix(prefix) else {
+        return Ok(false);
+    };
+    let source = &derived.source;
+    let conversation = ConversationKey::new(
+        &source.memory_space_id,
+        &source.channel_id,
+        &source.conversation_id,
+    )?;
+    let subject = &batch.scope.subject_id;
+    if transcript_derived_ref_storage_key(&conversation, subject, derived)? != physical_key {
+        return Ok(false);
+    }
+    let key = transcript_turn_storage_key(&conversation, subject, &source.turn_id);
+    let Some(value) = preconditions.iter().find_map(|pre| match pre {
+        StoreJsonPrecondition::Exact {
+            namespace,
+            key: actual,
+            value,
+        } if namespace == "conversation_transcript" && actual == &key => Some(value),
+        _ => None,
+    }) else {
+        return Ok(false);
+    };
+    let turn: TranscriptTurnRecord = bm_core::compact_runtime::json::from_value(value.clone())
+        .map_err(|error| Error::config("conversation_recall_manifest", error.to_string()))?;
+    for mutation in &batch.mutations {
+        let StoreMutation::PutJson {
+            namespace,
+            value,
+            record_key,
+            ..
+        } = mutation
+        else {
+            continue;
+        };
+        if namespace != crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE
+            || record_key != id
+        {
+            continue;
+        }
+        let material: LongTermMemoryVersionMaterial =
+            bm_core::compact_runtime::json::from_value(value.clone()).map_err(|error| {
+                Error::config("conversation_recall_manifest", error.to_string())
+            })?;
+        if material.owner_ref.owner_id == id
+            && material.memory_space_id == batch.scope.memory_space_id
+            && material
+                .governed_content
+                .transcript_sources
+                .contains(source)
+            && material
+                .subject_visibility
+                .private_scope()
+                .is_some_and(|private| source.is_available_for_fact(&turn, Some(private)))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

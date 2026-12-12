@@ -3,6 +3,13 @@ use super::*;
 use std::fmt::Write as _;
 
 impl MemoryRuntime {
+    pub(super) fn transcript_access_scope(&self) -> Result<bm_core::memory::PrivateFactScope> {
+        bm_core::memory::PrivateFactScope::resolve(
+            &self.config.subject_registry,
+            &self.config.scoped_runtime,
+        )
+    }
+
     pub fn query_transcript_activity(
         &self,
         request: MemoryTranscriptActivityRequest,
@@ -65,6 +72,7 @@ impl MemoryRuntime {
             last: Option<Endpoint>,
         }
         let mut extents: Vec<_> = query.ranges.iter().map(|_| Extent::default()).collect();
+        let scope = self.transcript_access_scope()?;
         let (head, budget_applied) = transcript_store.visit_transcript_activity(
             mounted_subject_id,
             &query,
@@ -75,7 +83,8 @@ impl MemoryRuntime {
                         "activity_candidate_bucket_shape_mismatch",
                     )
                 })?;
-                if candidate.record.key != query.key
+                if !scope.permits_turn(&candidate.record)
+                    || candidate.record.key != query.key
                     || candidate.record.subject != *mounted_subject_id
                     || !transcript_record_matches_search_lifecycle(
                         &candidate.record,
@@ -145,6 +154,12 @@ impl MemoryRuntime {
             Some(&query.key),
             "query.transcript.activity",
         )?;
+        if !head.exclusively_owned_by(&scope) {
+            return Err(Error::not_found(
+                "conversation_transcript_activity",
+                "conversation not found",
+            ));
+        }
         let (head_revision, head_digest) = head.presentation_identity(
             request.view,
             query.lifecycle == bm_core::memory::TranscriptSearchLifecycle::ActiveAndArchived,
@@ -216,6 +231,8 @@ impl MemoryRuntime {
             request.channel_id,
             request.conversation_id,
         )?;
+        self.store_platform_for_memory_space("conversation_transcript")?
+            .require_conversation_owner(&key, &self.transcript_access_scope()?)?;
         let transcript_store = self.config.platform.conversation_transcript_store();
         let transcript = if request.dry_run {
             validate_transcript_attr_write_request(
@@ -291,7 +308,7 @@ impl MemoryRuntime {
         )?;
         let (mut slice, next_cursor, has_more) = transcript_store.redacted_replay_page(
             &key,
-            &self.config.scoped_runtime.mounted_subject_id,
+            &self.transcript_access_scope()?,
             request.cursor.as_deref(),
             limit,
             TranscriptReplayView::Export,
@@ -343,6 +360,8 @@ impl MemoryRuntime {
             request.channel_id,
             request.conversation_id,
         )?;
+        self.store_platform_for_memory_space("conversation_transcript")?
+            .require_conversation_owner(&key, &self.transcript_access_scope()?)?;
 
         let (mut transcript, learning_work_enqueued) = self
             .store_platform_for_memory_space("transcript.lifecycle")?
@@ -403,6 +422,8 @@ impl MemoryRuntime {
             request.channel_id,
             request.conversation_id,
         )?;
+        self.store_platform_for_memory_space("conversation_transcript")?
+            .require_conversation_owner(&key, &self.transcript_access_scope()?)?;
         let transcript_store = self.config.platform.conversation_transcript_store();
         let mut transcript =
             transcript_store.repair_report(&key, &self.config.scoped_runtime.mounted_subject_id)?;
@@ -535,21 +556,11 @@ impl MemoryRuntime {
             )
         })?;
         let platform = self.config.platform.as_ref();
+        let facts = self.governed_fact_view();
         let planning_long_term = PlanningLongTermMemoryStore::new(
-            self.config.long_term_memory_read_store.as_ref(),
+            &facts,
             &self.config.scoped_runtime.actor_subject_id,
-            LongTermSourceContext {
-                platform: self.config.store_platform.as_ref(),
-                memory_space_id: &self.config.memory_space_id,
-                mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
-                mounted_relationship_id: self
-                    .config
-                    .scoped_runtime
-                    .relationship_scope
-                    .as_ref()
-                    .map(|scope| scope.relationship_id.as_str()),
-                admitted_turn: None,
-            },
+            self.long_term_sources(None),
         )?;
         let session_summary_store = platform.session_summary_store();
         let execution_state_store = platform.execution_state_store();
@@ -702,7 +713,7 @@ impl MemoryRuntime {
             subject_id: &self.config.scoped_runtime.mounted_subject_id,
             state_fs: platform.state_fs().as_ref(),
             session_store: session_store.as_ref(),
-            long_term_memory_store: self.config.long_term_memory_read_store.as_ref(),
+            long_term_memory_store: &self.governed_fact_view(),
             self_model_store: &sealed_empty_soul,
             self_authored_core_store: &sealed_empty_soul,
             core_revision_ledger_store: &sealed_empty_soul,
@@ -1028,6 +1039,16 @@ impl MemoryRuntime {
         operation: &'static str,
         visibility: MemoryOperationVisibility,
     ) -> Result<()> {
+        self.ensure_operation_visibility(operation, visibility)?;
+        self.ensure_subject_authority()
+    }
+
+    /// For reads which acquire authority inside the immutable Store session.
+    pub(super) fn ensure_operation_visibility(
+        &self,
+        operation: &'static str,
+        visibility: MemoryOperationVisibility,
+    ) -> Result<()> {
         if visibility.visible {
             return Ok(());
         }
@@ -1193,7 +1214,7 @@ impl MemoryRuntime {
         now_secs: u64,
     ) -> Option<&'a MemoryLongTermGovernancePolicy> {
         let normalized = draft.normalized()?;
-        let source_scope = runtime_inferred_long_term_source_scope(&normalized);
+        let source_scope = normalized.resolved_source_scope();
         let subject_ids = [self.config.scoped_runtime.mounted_subject_id.as_str()];
         policies.iter().find(|policy| {
             long_term_governance_policy_blocks_future_write(policy, now_secs)
@@ -1284,88 +1305,6 @@ impl MemoryRuntime {
             }
             MemoryRuntimeSystemKind::LinuxFull => PromptParticipationPlan::full(),
         }
-    }
-}
-
-pub(super) struct GovernanceDisclosureHttpClient<'a> {
-    pub(super) runtime: &'a MemoryRuntime,
-    pub(super) job_id: String,
-    pub(super) lease_owner: String,
-    pub(super) lease_epoch: u64,
-    pub(super) soul_expected: Option<SubjectSoulExpectedStateV1>,
-    pub(super) inner: &'a mut dyn LlmHttpClient,
-}
-
-impl GovernanceDisclosureHttpClient<'_> {
-    pub(super) fn revalidate_before_egress(&self) -> Result<()> {
-        let store = self.runtime.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_disclosure",
-                "StorePlatform authority is unavailable",
-            )
-        })?;
-        let job = read_governance_job(store, &self.job_id)?.ok_or_else(|| {
-            Error::not_found(
-                "post_turn_governance_disclosure",
-                "governance job not found",
-            )
-        })?;
-        if job.lease_owner.as_deref() != Some(self.lease_owner.as_str())
-            || job.lease_epoch != self.lease_epoch
-        {
-            return Err(Error::conflict(
-                "post_turn_governance_disclosure",
-                "network disclosure lease is stale",
-            ));
-        }
-        self.runtime
-            .ensure_governance_disclosure_authority(store, &job)?;
-        self.runtime.revalidate_method_extraction_egress(&job)?;
-        if let Some(expected) = &self.soul_expected {
-            let current = self
-                .runtime
-                .read_subject_soul_autonomous_planning_base("post_turn.soul_egress")?;
-            let actual = current
-                .verified
-                .turn_source_admission()
-                .map_err(SubjectSoulStoreFailure::into_store_error)?;
-            if actual.as_ref().map(|admission| &admission.basis) != Some(expected) {
-                return Err(Error::conflict(
-                    "post_turn.soul_egress",
-                    "Soul source read changed before disclosure",
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-impl LlmHttpClient for GovernanceDisclosureHttpClient<'_> {
-    fn do_post(
-        &mut self,
-        url: &str,
-        headers: &[(&str, &str)],
-        body: &[u8],
-    ) -> Result<(u16, bm_core::platform::ResponseBody)> {
-        self.revalidate_before_egress()?;
-        self.inner.do_post(url, headers, body)
-    }
-
-    fn do_post_streaming(
-        &mut self,
-        url: &str,
-        headers: &[(&str, &str)],
-        body: &[u8],
-        max_response_bytes: Option<usize>,
-        on_chunk: &mut dyn FnMut(&[u8]) -> Result<()>,
-    ) -> Result<u16> {
-        self.revalidate_before_egress()?;
-        self.inner
-            .do_post_streaming(url, headers, body, max_response_bytes, on_chunk)
-    }
-
-    fn reset_connection_for_retry(&mut self) {
-        self.inner.reset_connection_for_retry();
     }
 }
 
@@ -1690,7 +1629,7 @@ pub(super) fn runtime_long_term_policy_matches_draft(
     let Some(normalized) = draft.normalized() else {
         return false;
     };
-    let source_scope = runtime_inferred_long_term_source_scope(&normalized);
+    let source_scope = normalized.resolved_source_scope();
     subject_ids.iter().any(|subject_id| {
         policy.matches_candidate(
             Some(memory_space_id),
@@ -1701,40 +1640,6 @@ pub(super) fn runtime_long_term_policy_matches_draft(
             source_scope,
         )
     })
-}
-
-pub(super) fn runtime_inferred_long_term_source_scope(
-    draft: &LongTermMemoryDraft,
-) -> LongTermMemorySourceScope {
-    match draft.source_scope {
-        Some(LongTermMemorySourceScope::Chat) if draft.source_chat_id.is_some() => {
-            LongTermMemorySourceScope::Chat
-        }
-        Some(LongTermMemorySourceScope::Chat) => match draft.kind {
-            LongTermMemoryKind::Fact => LongTermMemorySourceScope::World,
-            LongTermMemoryKind::Preference
-            | LongTermMemoryKind::Profile
-            | LongTermMemoryKind::Relationship
-            | LongTermMemoryKind::Constraint
-            | LongTermMemoryKind::Project
-            | LongTermMemoryKind::Task => LongTermMemorySourceScope::User,
-        },
-        Some(scope) => scope,
-        None => match draft.kind {
-            LongTermMemoryKind::Project | LongTermMemoryKind::Task
-                if draft.source_chat_id.is_some() =>
-            {
-                LongTermMemorySourceScope::Chat
-            }
-            LongTermMemoryKind::Fact => LongTermMemorySourceScope::World,
-            LongTermMemoryKind::Preference
-            | LongTermMemoryKind::Profile
-            | LongTermMemoryKind::Relationship
-            | LongTermMemoryKind::Constraint
-            | LongTermMemoryKind::Project
-            | LongTermMemoryKind::Task => LongTermMemorySourceScope::User,
-        },
-    }
 }
 
 pub(super) fn memory_long_term_mutation_report_from_core(

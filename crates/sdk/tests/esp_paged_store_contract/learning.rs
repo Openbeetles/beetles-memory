@@ -93,6 +93,16 @@ fn reopened_compact_learning_waits_for_its_durable_deadline() {
 
 #[test]
 fn compact_subject_learning_writes_the_source_relationship_when_chat_ids_match() {
+    check_source_lifecycle(TranscriptLifecycleTransition::Mask);
+}
+
+#[test]
+fn compact_fact_disappears_when_source_is_deleted() {
+    check_source_lifecycle(TranscriptLifecycleTransition::DeleteRaw);
+}
+
+fn check_source_lifecycle(transition: TranscriptLifecycleTransition) {
+    use super::isolation::{control, detail, fact, list};
     struct LocalModel(AtomicU64);
     impl LlmClient for LocalModel {
         fn chat(
@@ -105,7 +115,7 @@ fn compact_subject_learning_writes_the_source_relationship_when_chat_ids_match()
         ) -> Result<LlmResponse> {
             self.0.fetch_add(1, SeqCst);
             Ok(LlmResponse {
-                content: r#"{"soul_pulse":{"outer_voice_tone":"channel-specific steady speech"}}"#
+                content: r#"{"long_term":[{"topic":"workshop plan","content":"Workshop plan marker CLOUD713"}],"soul_pulse":{"outer_voice_tone":"channel-specific steady speech","continuity_bridge":"steadiness bridge CLOUD714","inner_mood":"calm"}}"#
                     .into(),
                 stop_reason: StopReason::EndTurn,
                 tool_calls: None,
@@ -138,21 +148,25 @@ fn compact_subject_learning_writes_the_source_relationship_when_chat_ids_match()
         }
     }
 
-    let store = handle(Arc::new(Flash::default()), Arc::new(Firmware::default())).unwrap();
+    let flash = Arc::new(Flash::default());
+    let store = handle(flash.clone(), Arc::new(Firmware::default())).unwrap();
     let clock = Arc::new(TestClock(AtomicU64::new(1_800_000_001)));
     let worker = Arc::new(mount(store.clone(), clock.clone()));
-    let source = MemoryRuntime::builder()
-        .identity(MemoryIdentity::new("agent", "owner").unwrap())
-        .scope(
-            MemoryScope::new("web", "test")
-                .unwrap()
-                .with_conversation_id("long")
-                .unwrap(),
-        )
-        .clock(clock)
-        .store(store)
-        .build()
-        .unwrap();
+    let open_source = |store| {
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("agent", "owner").unwrap())
+            .scope(
+                MemoryScope::new("web", "test")
+                    .unwrap()
+                    .with_conversation_id("long")
+                    .unwrap(),
+            )
+            .clock(clock.clone())
+            .store(store)
+            .build()
+            .unwrap()
+    };
+    let source = open_source(store);
     source
         .provision_subject_soul(SubjectSoulProvisionIntentV1::Founding {
             operation_id: "foundation-cross-channel".into(),
@@ -183,23 +197,21 @@ fn compact_subject_learning_writes_the_source_relationship_when_chat_ids_match()
             provider_permission_generation: 1,
         })
         .unwrap();
-    let project = |runtime: &MemoryRuntime, turn_id: &str| {
-        runtime
-            .project(MemoryProjectionRequest {
-                binding: ProceduralProjectionBindingV1::Turn {
-                    turn_id: turn_id.into(),
-                },
-                temporal_operation: MemoryRecallTemporalOperation::Current,
-                user_query: "Please speak steadily when we discuss the workshop plan".into(),
-                system_max_len: 8192,
-                recent_messages_limit: 2,
-                pressure: PressureLevel::Normal,
-                mode_input: Default::default(),
-                structured_query_facets: Vec::new(),
-                tool_registry_refs: Vec::new(),
-            })
-            .unwrap()
+    let request = |turn_id: &str| MemoryProjectionRequest {
+        binding: ProceduralProjectionBindingV1::Turn {
+            turn_id: turn_id.into(),
+        },
+        temporal_operation: MemoryRecallTemporalOperation::Current,
+        user_query: "Please speak steadily when we discuss the workshop plan".into(),
+        system_max_len: 8192,
+        recent_messages_limit: 2,
+        pressure: PressureLevel::Normal,
+        mode_input: Default::default(),
+        structured_query_facets: Vec::new(),
+        tool_registry_refs: Vec::new(),
     };
+    let project =
+        |runtime: &MemoryRuntime, turn_id: &str| runtime.project(request(turn_id)).unwrap();
     let mut input = turn(&source, "long", 1);
     input.turn.conversation.channel = "web".into();
     input.turn.source.channel = "web".into();
@@ -211,6 +223,7 @@ fn compact_subject_learning_writes_the_source_relationship_when_chat_ids_match()
     let receipt = projected.report().selection_receipt().unwrap();
     assert!(receipt.soul_source_admission.is_some());
     input.learning.selection_receipt = Some(receipt.clone());
+    let turn_id = input.turn.turn_id.clone();
     source.finalize_turn(input).unwrap();
     let model = LocalModel(AtomicU64::new(0));
     let start = std::sync::Barrier::new(2);
@@ -248,6 +261,115 @@ fn compact_subject_learning_writes_the_source_relationship_when_chat_ids_match()
         .provider_payload()
         .system_memory_block()
         .contains("channel-specific steady speech"));
+    let no_soul = bm_sdk::MemoryProjectionOptions::new().without_subject_soul();
+    let isolated = source
+        .project_with_options(request("isolated"), no_soul.clone())
+        .unwrap();
+    let block = isolated.provider_payload().system_memory_block();
+    assert!(!block.contains("channel-specific steady speech"));
+    assert!(!block.contains("steady host assistant"));
+    assert!(!block.contains("CLOUD714"));
+    assert!(block.contains("CLOUD713"));
+    let req = request("isolated-brief");
+    let brief = source
+        .project_brief_with_options(
+            bm_sdk::MemoryBriefProjectionRequest {
+                binding: req.binding,
+                temporal_operation: req.temporal_operation,
+                user_query: req.user_query,
+                system_max_len: req.system_max_len,
+                max_episodic_pulses: 1,
+                max_factual_items: 2,
+                include_procedural_hints: false,
+                pressure: req.pressure,
+                mode_input: req.mode_input,
+                structured_query_facets: req.structured_query_facets,
+                tool_registry_refs: req.tool_registry_refs,
+            },
+            no_soul.clone(),
+        )
+        .unwrap();
+    let brief_block = brief.provider_payload().system_memory_block();
+    assert!(brief_block.contains("CLOUD713"));
+    assert!(!brief_block.contains("steady host assistant"));
+    assert!(!brief_block.contains("channel-specific steady speech"));
+    assert!(!brief_block.contains("CLOUD714"));
+    assert!(brief
+        .report()
+        .selection_receipt()
+        .unwrap()
+        .soul_source_admission
+        .is_none());
+    assert!(isolated
+        .report()
+        .selection_receipt()
+        .unwrap()
+        .soul_source_admission
+        .is_none());
+    assert!(source
+        .project_safe_with_options(request("isolated-safe"), no_soul)
+        .unwrap()
+        .selection_receipt()
+        .unwrap()
+        .soul_source_admission
+        .is_none());
+    assert!(project(&source, "bridge-live")
+        .provider_payload()
+        .system_memory_block()
+        .contains("CLOUD714"));
+    let learned = list(&source).records.remove(0).record;
+    assert!(learned.content.contains("CLOUD713"));
+    assert!(project(&source, "while-live")
+        .provider_payload()
+        .system_memory_block()
+        .contains("CLOUD713"));
+    let mut claimed = fact("forged", None);
+    if let MemoryWriteRequest::Candidates { candidates } = &mut claimed {
+        candidates[0].evidence_refs = learned.supporting_citations.clone();
+    }
+    assert!(source.write(claimed).is_err());
+    source.write(fact("independent", None)).unwrap();
+    source
+        .request_transcript_lifecycle(MemoryTranscriptLifecycleRequest {
+            memory_space_id: source.memory_space_id().into(),
+            channel_id: "web".into(),
+            conversation_id: "long".into(),
+            turn_id: Some(turn_id.clone()),
+            transition,
+            reason: "owner request".into(),
+        })
+        .unwrap();
+    let remaining = list(&source);
+    assert_eq!(remaining.records.len(), 1);
+    assert_eq!(remaining.records[0].record.content, "independent");
+    assert!(detail(&source, &learned.id).record.is_none());
+    assert!(
+        !source
+            .mutate_long_term_memory(control(MemoryLongTermMutation::Delete {
+                target: MemoryLongTermTarget::RecordId(learned.id.clone())
+            }))
+            .unwrap()
+            .accepted
+    );
+    assert!(!project(&source, "withdrawn")
+        .provider_payload()
+        .system_memory_block()
+        .contains("CLOUD713"));
+    let verify_withdrawal = |runtime: &MemoryRuntime| {
+        let result = project(runtime, "soul-withdrawn");
+        let block = result.provider_payload().system_memory_block();
+        assert!(!block.contains("channel-specific steady speech"));
+        assert!(!block.contains("CLOUD714"));
+        assert!(block.contains("steady host assistant"));
+    };
+    verify_withdrawal(&source);
+    assert_eq!(learned.transcript_sources[0].turn_id, turn_id);
+    drop(source);
+    drop(worker);
+    let reopened = open_source(handle(flash, Arc::new(Firmware::default())).unwrap());
+    verify_withdrawal(&reopened);
+    assert!(detail(&reopened, &learned.id).record.is_none());
+    assert_eq!(list(&reopened).records[0].record.content, "independent");
 }
 
 #[test]

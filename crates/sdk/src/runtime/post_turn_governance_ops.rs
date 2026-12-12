@@ -14,10 +14,6 @@ impl MemoryRuntime {
         PostTurnSemanticGovernanceReport,
     )> {
         let platform = self.config.platform.as_ref();
-        let session_store = self.transcript_backed_session_store(
-            platform.conversation_transcript_store(),
-            TranscriptReplayView::RawOwnerOnly,
-        );
         let session_summary_store = platform.session_summary_store();
         let finalize_user_content = latest_user_content(&request.turn);
         let finalize_assistant_content = assistant_content(&request.turn);
@@ -46,39 +42,49 @@ impl MemoryRuntime {
         )?;
         let mut subject_soul_base =
             self.read_subject_soul_autonomous_planning_base("post_turn.subject_soul_snapshot")?;
-        if self.turn_permits_soul_learning(&subject_soul_base, request)? {
-            let key = ConversationKey::new(
-                &self.config.memory_space_id,
-                &request.turn.conversation.channel,
-                request
-                    .turn
-                    .conversation
-                    .conversation_id
-                    .as_deref()
-                    .unwrap_or(&request.turn.conversation.chat_id),
-            )?;
-            let transcript = platform
-                .conversation_transcript_store()
-                .get_turn(&key, &request.turn.subject, &request.turn.turn_id)?
-                .ok_or_else(|| {
-                    Error::config(
-                        "post_turn.persona_evidence",
-                        "signed source transcript is missing",
-                    )
-                })?;
-            if !transcript.permits_post_turn_learning() {
-                return Err(Error::conflict(
+        let key = ConversationKey::new(
+            &self.config.memory_space_id,
+            &request.turn.conversation.channel,
+            request
+                .turn
+                .conversation
+                .conversation_id
+                .as_deref()
+                .unwrap_or(&request.turn.conversation.chat_id),
+        )?;
+        let transcript = platform
+            .conversation_transcript_store()
+            .get_turn(&key, &request.turn.subject, &request.turn.turn_id)?
+            .ok_or_else(|| {
+                Error::config(
                     "post_turn.persona_evidence",
-                    "signed source is no longer available",
-                ));
-            }
-            subject_soul_base.turn_transcript = Some(transcript);
+                    "signed source transcript is missing",
+                )
+            })?;
+        if !transcript.permits_post_turn_learning() {
+            return Err(Error::conflict(
+                "post_turn.persona_evidence",
+                "signed source is no longer available",
+            ));
         }
+        let controls = transcript
+            .learning_ceiling
+            .intersect(subject_soul_base.learning_controls);
+        subject_soul_base.learning_controls = controls;
+        if self.turn_permits_soul_learning(&subject_soul_base, request)? {
+            subject_soul_base.turn_transcript = Some(transcript.clone());
+        }
+        let soul_model = super::subject_authority::AuthorizedModel::for_soul(
+            self,
+            governance_llm,
+            &subject_soul_base,
+            Some(&transcript),
+        )?;
         let (private_garden_self_work, private_garden_soul, private_garden_additional) = self
             .plan_post_turn_private_garden(PostTurnPrivateGardenPlanningInput {
                 base: &subject_soul_base,
                 http,
-                governance_llm,
+                governance_llm: &soul_model,
                 request,
                 strict_model_contract: false,
             })?;
@@ -114,7 +120,7 @@ impl MemoryRuntime {
             operation_id: &autonomous_operation_id,
             initial_effects,
             http,
-            governance_llm,
+            governance_llm: &soul_model,
             request,
         })?;
         let mut autonomous_additional = private_garden_additional;
@@ -171,7 +177,8 @@ impl MemoryRuntime {
         let extraction_state_store = platform.long_term_memory_extraction_state_store();
         let turn_ledger_store = platform.turn_ledger_store();
         let skill_storage = platform.skill_storage();
-        let semantic_refresh_allowed = turn_ingress == IngressKind::User
+        let semantic_refresh_allowed = controls.learn_facts
+            && turn_ingress == IngressKind::User
             && turn_channel != "cron"
             && !external_content_used
             && maintenance.long_term_refresh_enqueued
@@ -180,19 +187,28 @@ impl MemoryRuntime {
                 .as_deref()
                 .is_some_and(|content| !content.trim().is_empty());
         let long_term_refresh = if semantic_refresh_allowed {
+            let store =
+                self.config.store_platform.as_ref().ok_or_else(|| {
+                    Error::config_code("long_term_source_authority", "missing_store")
+                })?;
+            let session_store = long_term_sources::GovernanceTurnSession::new(
+                &self.config.scope.chat_id,
+                &transcript,
+                store.governance_source_message_count(&transcript)?,
+            );
             let draft_admission_policy =
                 self.long_term_draft_admission_policy(self.config.clock.now_secs())?;
             let (outcome, plan) = self.plan_long_term_memory_refresh_transactional(
                 http,
-                governance_llm,
+                &super::subject_authority::AuthorizedModel::mounted(self, governance_llm),
                 LongTermMemoryRefreshTransactionContext {
-                    admitted_turn: None,
+                    admitted_turn: &transcript,
                     chat_id: &self.config.scope.chat_id,
                     pressure,
                     profile: self.memory_profile(),
                     strict_model_contract: false,
                     memory_store: memory_store.as_ref(),
-                    session_store: session_store.as_ref(),
+                    session_store: &session_store,
                     session_summary_store: session_summary_store.as_ref(),
                     long_term_memory_store: long_term_memory_store.as_ref(),
                     extraction_state_store: extraction_state_store.as_ref(),
@@ -504,6 +520,9 @@ impl MemoryRuntime {
 
     /// Stop assigning this provider to new jobs. Retained snapshots remain available for audit.
     pub fn clear_governance_binding(&self) {
+        if self.ensure_subject_authority().is_err() {
+            return;
+        }
         self.governance_current_binding
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -9,7 +9,7 @@ pub(super) struct TranscriptBackedSessionStore {
     pub(super) transcript_store: Arc<dyn ConversationTranscriptStore>,
     pub(super) key: ConversationKey,
     pub(super) active_chat_id: String,
-    pub(super) mounted_subject_id: String,
+    pub(super) scope: bm_core::memory::PrivateFactScope,
     pub(super) view: TranscriptReplayView,
     pub(super) session_window: Option<(
         StorePlatform,
@@ -25,7 +25,7 @@ impl TranscriptBackedSessionStore {
         }
         let alias = self.transcript_store.resolve_conversation_alias(
             &self.key.memory_space_id,
-            &self.mounted_subject_id,
+            &self.scope.mounted().subject_id,
             &self.key.channel_id,
             chat,
         )?;
@@ -45,34 +45,12 @@ impl TranscriptBackedSessionStore {
         let slice = if let Some((platform, window)) =
             self.session_window.as_ref().filter(|_| key == self.key)
         {
-            platform.governed_session_window(
-                &key,
-                &self.mounted_subject_id,
-                self.view,
-                *window,
-                limit,
-            )?
+            platform.governed_session_window(&key, &self.scope, self.view, *window, limit)?
         } else {
-            self.transcript_store.recent_session_slice(
-                &key,
-                &self.mounted_subject_id,
-                self.view,
-                limit,
-            )?
+            self.transcript_store
+                .recent_session_slice(&key, &self.scope, self.view, limit)?
         };
-        Ok((key, slice))
-    }
-
-    fn source_chat_id(&self, key: &ConversationKey, turn_id: &str) -> Result<String> {
-        self.transcript_store
-            .get_turn(key, &self.mounted_subject_id, turn_id)?
-            .map(|record| record.session_chat_id)
-            .ok_or_else(|| {
-                Error::config(
-                    "conversation_transcript_archive_source",
-                    "visible source turn is missing",
-                )
-            })
+        Ok((key, slice.redacted))
     }
 }
 
@@ -165,18 +143,15 @@ impl SessionStore for TranscriptBackedSessionStore {
         query.limit = archive_chat_limit(query.limit);
         let heads = self
             .transcript_store
-            .archive_candidate_heads(&self.mounted_subject_id, &query)?;
+            .archive_candidate_heads(&self.scope.mounted().subject_id, &query)?;
         let mut candidates = Vec::new();
         for head in heads {
-            let slice = self.transcript_store.recent_session_slice(
-                &head.key,
-                &self.mounted_subject_id,
-                self.view,
-                1,
-            )?;
-            if let Some(turn) = slice.turns.last() {
+            let slice =
+                self.transcript_store
+                    .recent_session_slice(&head.key, &self.scope, self.view, 1)?;
+            if let Some(turn) = slice.redacted.turns.last() {
                 candidates.push(ArchiveChatCandidate {
-                    chat_id: self.source_chat_id(&head.key, &turn.turn_id)?,
+                    chat_id: slice.source_chat_id(&turn.turn_id)?.to_owned(),
                     conversation: Some(head.key),
                 });
             }
@@ -203,21 +178,18 @@ impl SessionStore for TranscriptBackedSessionStore {
         {
             return Ok(Vec::new());
         }
-        let slice = self.transcript_store.recent_session_slice(
-            key,
-            &self.mounted_subject_id,
-            self.view,
-            limit,
-        )?;
+        let slice =
+            self.transcript_store
+                .recent_session_slice(key, &self.scope, self.view, limit)?;
         let mut messages = Vec::new();
-        for turn in &slice.turns {
+        for turn in &slice.redacted.turns {
             let mut records =
                 super::continuity_and_hygiene_helpers::session_records_for_turn(key, turn)
                     .peekable();
             if records.peek().is_some() {
-                let chat_id = self.source_chat_id(key, &turn.turn_id)?;
+                let chat_id = slice.source_chat_id(&turn.turn_id)?;
                 messages.extend(records.map(|message| ArchiveSessionMessage {
-                    chat_id: chat_id.clone(),
+                    chat_id: chat_id.to_owned(),
                     message,
                 }));
             }
@@ -236,17 +208,17 @@ impl SessionStore for TranscriptBackedSessionStore {
         loop {
             let page = self
                 .transcript_store
-                .list_conversation_catalog(&self.mounted_subject_id, &query)?;
-            page.validate_for_query(&self.mounted_subject_id, &query)?;
+                .list_conversation_catalog(&self.scope.mounted().subject_id, &query)?;
+            page.validate_for_query(&self.scope.mounted().subject_id, &query)?;
             for head in page.heads {
                 let slice = self.transcript_store.recent_session_slice(
                     &head.key,
-                    &self.mounted_subject_id,
+                    &self.scope,
                     self.view,
                     bm_core::memory::MAX_SESSION_ENTRIES,
                 )?;
-                for source in slice.turns.iter().rev() {
-                    let chat = self.source_chat_id(&head.key, &source.turn_id)?;
+                for source in slice.redacted.turns.iter().rev() {
+                    let chat = slice.source_chat_id(&source.turn_id)?.to_owned();
                     if seen.insert(chat.clone()) {
                         ids.push(chat);
                     }

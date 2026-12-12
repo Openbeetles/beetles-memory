@@ -489,11 +489,12 @@ fn store_manifest_rejects_unknown_fields() {
 }
 
 #[test]
-fn terminal_visibility_tombstone_admission_is_exact_v4_and_canonical() {
+fn terminal_visibility_tombstone_admission_is_exact_v5_and_canonical() {
     let tombstone = bm_core::memory::LongTermMemoryTombstone {
+        source_scope: bm_core::memory::LongTermTombstoneScope::User,
         schema_version: bm_core::memory::LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
-        tombstone_id: "tombstone-v4".to_string(),
-        record_id: "owner-v4".to_string(),
+        tombstone_id: "tombstone-v5".to_string(),
+        record_id: "owner-v5".to_string(),
         operation: bm_core::memory::LongTermControlOperation::Delete,
         last_owner_revision: 2,
         last_source_revision: Some(1),
@@ -502,15 +503,15 @@ fn terminal_visibility_tombstone_admission_is_exact_v4_and_canonical() {
             "agent-a".to_string(),
         ]),
         reason: "terminal visibility contract".to_string(),
-        factual_owner_id: "space-v4".to_string(),
+        factual_owner_id: "space-v5".to_string(),
         actor_subject_id: Some("agent-a".to_string()),
-        memory_space_id: "space-v4".to_string(),
+        memory_space_id: "space-v5".to_string(),
         created_at: 10,
     };
     let key = scoped_long_term_control_storage_key(
-        "space-v4",
+        "space-v5",
         LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-        "owner-v4",
+        "owner-v5",
     )
     .expect("tombstone key");
     let valid = bm_core::compact_runtime::json::to_value(tombstone).expect("tombstone value");
@@ -520,7 +521,7 @@ fn terminal_visibility_tombstone_admission_is_exact_v4_and_canonical() {
         &valid,
         "test_tombstone_admission",
     )
-    .expect("canonical v4 tombstone");
+    .expect("canonical v5 tombstone");
 
     let mut missing_policy = valid.clone();
     missing_policy
@@ -537,14 +538,14 @@ fn terminal_visibility_tombstone_admission_is_exact_v4_and_canonical() {
     assert_eq!(error.stage(), "test_tombstone_admission");
 
     let mut old_schema = valid.clone();
-    old_schema["schema_version"] = serde_json::json!(3);
+    old_schema["schema_version"] = serde_json::json!(4);
     admit_store_json_document(
         LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
         &key,
         &old_schema,
         "test_tombstone_admission",
     )
-    .expect_err("old v3 tombstone must fail closed");
+    .expect_err("old v4 tombstone must fail closed");
 
     let mut noncanonical = valid;
     noncanonical["subject_visibility"] = bm_core::compact_runtime::json::to_value(

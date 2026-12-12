@@ -384,12 +384,26 @@ impl SqliteStoreEngine {
                 .map_err(|e| map_transaction_error("memory_write_transaction", e))?;
             existing_event_ids.extend(exists);
         }
-        let usage = if admission.has_sqlite_growth_sample() {
-            StoreBackendUsage::touched(&touched)
-        } else {
-            // A bare replay engine has only its caller-supplied capacity.
-            store_root::usage(connection)?
-        };
+        if request.initializes_authority_directory() {
+            let mut statement = connection
+                .prepare("SELECT event_json FROM bm_event_log")
+                .map_err(|e| Error::storage(STAGE, e))?;
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| Error::storage(STAGE, e))?;
+            for row in rows {
+                let event =
+                    decode_current_event(&row.map_err(|e| Error::storage(STAGE, e))?, STAGE)?;
+                super::platform::subject_authority::require_bootstrap_event(&event)?;
+            }
+        }
+        let usage =
+            if admission.has_sqlite_growth_sample() && !request.initializes_authority_directory() {
+                StoreBackendUsage::touched(&touched)
+            } else {
+                // A bare replay engine has only its caller-supplied capacity.
+                store_root::usage(connection)?
+            };
         Ok(StoreTransactionContext {
             touched,
             usage,
@@ -404,6 +418,15 @@ impl SqliteStoreEngine {
         request: &StoreTransactionRequest,
         admission: &StoreTransactionAdmission,
     ) -> Result<StoreTransactionReport> {
+        super::platform::subject_authority::validate_live_authority(admission, |ns, key| {
+            cell::json(
+                tx,
+                ns,
+                key,
+                admission.operation_capacity().snapshot_max_bytes,
+                "memory_write_transaction",
+            )
+        })?;
         let context = Self::load_transaction_context(tx, request, admission)?;
         let plan = apply_transaction(admission, request, &context)?;
 
@@ -1058,6 +1081,10 @@ impl StoreEngine for SqliteStoreEngine {
         blobs: &[StoreSnapshotBlob],
         events: &[MemoryStoreEvent],
     ) -> Result<StoreSnapshotReplaceReport> {
+        super::platform::subject_authority::reject_replacement(
+            json_namespaces.iter().copied(),
+            json_docs,
+        )?;
         if events.len() > self.capacity.event_log_max_items {
             return Err(store_budget_error(format!(
                 "event log items {} exceed {}",

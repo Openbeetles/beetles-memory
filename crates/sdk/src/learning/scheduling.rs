@@ -126,6 +126,7 @@ impl MemoryLearningEngine {
         port: &mut dyn GovernanceExecutionPort,
     ) -> Result<(Box<MemoryLearningCycleOutcome>, MemoryLearningWake)> {
         request.validate()?;
+        self.runtime.ensure_subject_authority()?;
         let now = self.runtime.governance_now_secs();
         let (semantic, procedural) =
             self.discover_learning_lanes(now, port.execution_available())?;
@@ -198,14 +199,12 @@ impl MemoryLearningEngine {
         now_secs: u64,
         port: &mut dyn GovernanceExecutionPort,
     ) -> Result<Box<MemoryLearningCycleOutcome>> {
-        let scoped = if self.subject_wide {
-            self.with_runtime(
-                self.runtime
-                    .runtime_for_subject_governance_job_or_unverified_scope(&job)?,
-            )
-        } else {
-            self.clone()
-        };
+        // Discovery limits the scanned scopes. Even a single chat can serve
+        // multiple actors, so verify the source before any lease or policy write.
+        let scoped = self.with_runtime(
+            self.runtime
+                .runtime_for_subject_governance_job_or_unverified_scope(&job)?,
+        );
         match scoped.claim_due_semantic_governance_job(job, request, now_secs)? {
             ClaimSemanticOutcome::Claimed(claimed, binding) => scoped
                 .execute_claimed_semantic_governance_job_boxed(claimed, binding, request, port),

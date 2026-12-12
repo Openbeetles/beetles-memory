@@ -160,6 +160,7 @@ mod learning_wake;
 pub mod local_knowledge_sync;
 mod local_time;
 mod semantic_discovery;
+pub use bm_core::memory::authorization::{LearningControls, SubjectAuthorityRoot};
 pub use bm_core::memory::{
     derive_contextual_user_attribution, AdmittedMethodLearningInputV1, ExternalContentCategoryV1,
     ExternalContentCompletenessV1, HostEnvironmentSnapshot, MethodAdoptionEvidenceV1,
@@ -215,6 +216,11 @@ pub use runtime::perception_memory::{
 };
 mod conversation_lookup;
 mod store;
+pub use store::sharing::recall::SharedFactHit;
+pub use store::sharing::{
+    ShareAction, ShareController, ShareDraft, ShareFactDraft, ShareReceipt, ShareRecipient,
+    ShareReview, ShareSource,
+};
 mod store_internal;
 pub use conversation_lookup::ConversationIdResolution;
 

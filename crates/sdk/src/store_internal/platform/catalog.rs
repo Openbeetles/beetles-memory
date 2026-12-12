@@ -8,6 +8,24 @@ const STAGE: &str = "conversation_transcript_catalog_index";
 const STALE: &str = "conversation_transcript_query_cursor_stale";
 
 impl StorePlatform {
+    pub(crate) fn require_conversation_owner(
+        &self,
+        key: &ConversationKey,
+        scope: &bm_core::memory::PrivateFactScope,
+    ) -> Result<()> {
+        let head = self.load_catalog_head_exact(key, &scope.mounted().subject_id)?;
+        if !head
+            .as_ref()
+            .is_some_and(|head| head.exclusively_owned_by(scope))
+        {
+            return Err(Error::not_found(
+                "conversation_transcript",
+                "conversation not found",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn load_catalog_head_exact(
         &self,
         key: &ConversationKey,

@@ -142,7 +142,7 @@ fn subject_visibility_policy_is_canonical_and_exact_subject_bound() {
 }
 
 #[test]
-fn version_v5_requires_confirmation_evidence_visibility_and_provenance() {
+fn version_requires_confirmation_evidence_visibility_and_provenance() {
     let all = material(1, 10, None, "visibility-bound material");
     let mut only_a = all.clone();
     only_a.subject_visibility = MemorySubjectVisibilityPolicy::OnlySubjects(vec!["agent-a".into()]);
@@ -172,12 +172,12 @@ fn version_v5_requires_confirmation_evidence_visibility_and_provenance() {
         .remove("subject_visibility");
     assert!(serde_json::from_value::<LongTermMemoryVersionMaterial>(missing).is_err());
 
-    let mut old_v4 = only_a.clone();
-    old_v4.schema_version = 4;
-    old_v4.content_digest = old_v4
+    let mut previous = only_a.clone();
+    previous.schema_version = 7;
+    previous.content_digest = previous
         .canonical_content_digest()
         .expect("old schema still has deterministic bytes");
-    assert!(!old_v4.validate_contract().accepted);
+    assert!(!previous.validate_contract().accepted);
 
     let mut invalid = only_a;
     invalid.subject_visibility = MemorySubjectVisibilityPolicy::OnlySubjects(Vec::new());

@@ -70,21 +70,13 @@ impl MemoryRuntime {
         let Some(applicability) = applicability else {
             return out;
         };
-        if self
-            .capabilities
-            .procedural_learning
-            .standard_agent_skill_mount
-            .visible
-        {
+        let hits = self.visible_agent_skill_hits(query, applicability);
+        if !hits.is_empty() {
             let registry = &self.config.agent_skill_registry;
-            let hits = retrieve_agent_skill_hits(registry, query, 4);
             let (hints, audit) = build_projected_agent_skill_hints(registry, &hits, max_len / 3);
             out.truncated |= audit.budget_limited;
             let mut header = "Methods I can use when permitted:\n";
             for hint in hints {
-                if !applicability.permits_agent_skill_scope(&hint.scope) {
-                    continue;
-                }
                 if !append_item(
                     system,
                     &mut room,
@@ -171,7 +163,7 @@ impl Selection {
 fn projection_budget_admits_runtime_skill_only_as_a_whole() {
     let mut selected = Selection::default();
     let locator = RuntimeSkillOwnerLocator::try_new(
-        RuntimeSkillOwningScope::SharedProgram,
+        bm_core::skills::RuntimeSkillOwningScope::SharedProgram,
         format!("runtime_skill:sha256:{}", "a".repeat(64)),
         1,
     )

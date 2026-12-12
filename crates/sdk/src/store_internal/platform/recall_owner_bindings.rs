@@ -5,6 +5,7 @@ impl StorePlatform {
         &self,
         batch: &StoreMutationBatch,
         preconditions: &[StoreJsonPrecondition],
+        bound_aux: &BTreeSet<String>,
     ) -> Result<()> {
         // Validate the planned transition against the same before-images the engine will
         // compare under its write fence. A later writer can only cause a CAS conflict.
@@ -14,6 +15,7 @@ impl StorePlatform {
             .collect();
         validate_recall_index_mutation_closure(
             batch,
+            bound_aux,
             |namespace, key| match expected_json.get(&(namespace, key)) {
                 Some(value) => Ok(value.cloned()),
                 None => self.engine.get_json_value(namespace, key),

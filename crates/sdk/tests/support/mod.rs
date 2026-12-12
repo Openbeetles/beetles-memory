@@ -253,7 +253,7 @@ pub fn seed_long_term_memory(platform: &MemoryStoreHandle, profile: ProfileId) {
                     privacy: MemoryPrivacyClass::SharedWithSubject,
                     source_chat_id: Some("chat-1".to_string()),
                     source_type: None,
-                    source_scope: None,
+                    source_scope: Some(bm_sdk::LongTermMemorySourceScope::User),
                     subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
                     provenance: LongTermMemoryProvenance {
                         source_authority: MemoryEvidenceAuthority::ProgramMemoryCanonical,

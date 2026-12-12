@@ -9,14 +9,101 @@ use bm_core::memory::{
 
 #[derive(Clone, Copy)]
 pub(super) struct LongTermSourceContext<'a> {
+    registry: &'a bm_core::memory::SubjectRegistry,
+    runtime: &'a bm_core::memory::SubjectScopedRuntime,
     pub platform: Option<&'a StorePlatform>,
     pub memory_space_id: &'a str,
     pub mounted_subject_id: &'a str,
     pub mounted_relationship_id: Option<&'a str>,
+    chat_id: &'a str,
     pub admitted_turn: Option<&'a TranscriptTurnRecord>,
 }
 
+impl MemoryRuntime {
+    pub(super) fn long_term_sources<'a>(
+        &'a self,
+        admitted_turn: Option<&'a TranscriptTurnRecord>,
+    ) -> LongTermSourceContext<'a> {
+        let runtime = &self.config.scoped_runtime;
+        LongTermSourceContext {
+            registry: &self.config.subject_registry,
+            runtime,
+            platform: self.config.store_platform.as_ref(),
+            memory_space_id: &self.config.memory_space_id,
+            mounted_subject_id: &runtime.mounted_subject_id,
+            mounted_relationship_id: runtime
+                .relationship_scope
+                .as_ref()
+                .map(|scope| scope.relationship_id.as_str()),
+            // Queued learning follows the admitted turn, not a worker's foreground chat.
+            chat_id: admitted_turn.map_or(self.config.scope.chat_id.as_str(), |turn| {
+                turn.session_chat_id.as_str()
+            }),
+            admitted_turn,
+        }
+    }
+}
+
 impl LongTermSourceContext<'_> {
+    pub(super) fn require_chat(
+        &self,
+        scope: LongTermMemorySourceScope,
+        source_chat_id: Option<&str>,
+    ) -> Result<()> {
+        if !scope.permits_chat(source_chat_id, self.chat_id) {
+            return Err(Error::config_code(
+                "long_term_source_authority",
+                "chat_scope_mismatch",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn plan_control_mutation(
+        &self,
+        store: &dyn LongTermMemoryReadStore,
+        control_store: &dyn LongTermMemoryControlReadStore,
+        request: CoreLongTermMemoryControlMutationRequest,
+    ) -> Result<bm_core::memory::LongTermMemoryControlMutationPlan> {
+        // Commits check staged owners. Previews have no staged owners, so
+        // check the proposed successor or its exact inherited chat here.
+        // Correct always retains the governed predecessor’s scope in Core.
+        let mut inherits_chat = false;
+        if request.dry_run {
+            match &request.operation {
+                MemoryLongTermMutation::Supersede { replacement, .. }
+                    if replacement.source_chat_id.is_some() =>
+                {
+                    self.require_chat(
+                        replacement.resolved_source_scope(),
+                        replacement.source_chat_id.as_deref(),
+                    )?;
+                }
+                MemoryLongTermMutation::ChangeScope {
+                    source_scope: LongTermMemorySourceScope::Chat,
+                    ..
+                } => inherits_chat = true,
+                _ => {}
+            }
+        }
+        let plan = plan_long_term_memory_control_mutation(store, control_store, request)?;
+        if inherits_chat {
+            for affected in &plan.report.affected_records {
+                let current = store
+                    .get(&affected.record_id)?
+                    .filter(|entry| entry.owner_revision == affected.previous_owner_revision)
+                    .ok_or_else(|| {
+                        Error::conflict("long_term_control_plan", "stale_chat_preview")
+                    })?;
+                self.require_chat(
+                    LongTermMemorySourceScope::Chat,
+                    current.source_chat_id.as_deref(),
+                )?;
+            }
+        }
+        Ok(plan)
+    }
+
     fn load_perception_observation(
         &self,
         source: &PerceptionEpisodeSourceRef,
@@ -145,6 +232,9 @@ impl LongTermSourceContext<'_> {
                 ));
             }
             if doc.scope == EvidenceDocumentScope::SubjectPrivate
+                && !subject_visibility
+                    .private_scope()
+                    .is_some_and(|scope| scope.mounted().subject_id == doc.mounted_subject_id)
                 && !matches!(
                     subject_visibility,
                     MemorySubjectVisibilityPolicy::OnlySubjects(ids)
@@ -283,6 +373,13 @@ impl LongTermSourceContext<'_> {
                     "exact mounted source is unavailable",
                 )
             })?;
+        let scope = bm_core::memory::PrivateFactScope::resolve(self.registry, self.runtime)?;
+        if !scope.permits_turn(&record) {
+            return Err(Error::config_code(
+                "long_term_source_authority",
+                "private_partition_mismatch",
+            ));
+        }
         if record.redaction_state != bm_core::memory::TranscriptRedactionState::RawAvailable
             || record.lifecycle_state == bm_core::memory::TranscriptLifecycleState::RawDeleted
         {
@@ -292,6 +389,7 @@ impl LongTermSourceContext<'_> {
             ));
         }
         source.subject_id = Some(record.subject.clone());
+        source.canonical_turn_digest = Some(record.canonical_turn_digest.clone());
         if let Some(message_id) = &source.message_id {
             let message = record
                 .input_messages
@@ -325,7 +423,7 @@ impl LongTermSourceContext<'_> {
             }
             append_source_precondition(turn, preconditions)?;
             return Ok((
-                vec![turn_source(turn)],
+                vec![TranscriptEvidenceRef::from_turn(turn)],
                 Some(turn.factual_admission_revision),
             ));
         }
@@ -357,6 +455,15 @@ impl LongTermSourceContext<'_> {
         prior: Option<&LongTermMemoryEntry>,
         preconditions: &mut Vec<StoreJsonPrecondition>,
     ) -> Result<()> {
+        if let Some(private) = entry.subject_visibility.private_scope() {
+            if private != &bm_core::memory::PrivateFactScope::resolve(self.registry, self.runtime)?
+            {
+                return Err(Error::config_code(
+                    "long_term_source_authority",
+                    "private_partition_mismatch",
+                ));
+            }
+        }
         let mut sources = Vec::new();
         let direct_sources = entry.perception_sources.clone();
         let mut perception_sources = prior
@@ -403,13 +510,27 @@ impl LongTermSourceContext<'_> {
                     "visual Transcript cannot enter generic long-term learning",
                 ));
             }
-            let source = turn_source(turn);
+            let source = TranscriptEvidenceRef::from_turn(turn);
             let citation = source.display_citation();
             if !entry.supporting_citations.contains(&citation) {
                 entry.supporting_citations.push(citation);
             }
             sources.push(source);
             append_source_precondition(turn, preconditions)?;
+        }
+        // A caller-supplied citation is evidence, never a publication grant.
+        // An agent acting as itself may anchor a manually curated, agent-only
+        // fact. Human and relationship predicates need the exact private scope.
+        if !sources.is_empty() && entry.subject_visibility.private_scope().is_none() {
+            let scope = bm_core::memory::PrivateFactScope::resolve(self.registry, self.runtime)?;
+            if self.admitted_turn.is_some()
+                || !scope.permits_fact_audience(&entry.subject_visibility)
+            {
+                return Err(Error::config_code(
+                    "long_term_source_authority",
+                    "transcript_audience_expansion",
+                ));
+            }
         }
         sources.compact_sort_by_key(TranscriptEvidenceRef::display_citation);
         sources.dedup();
@@ -418,18 +539,6 @@ impl LongTermSourceContext<'_> {
         perception_sources.dedup();
         entry.perception_sources = perception_sources;
         Ok(())
-    }
-}
-
-fn turn_source(turn: &TranscriptTurnRecord) -> TranscriptEvidenceRef {
-    TranscriptEvidenceRef {
-        memory_space_id: turn.key.memory_space_id.clone(),
-        channel_id: turn.key.channel_id.clone(),
-        conversation_id: turn.key.conversation_id.clone(),
-        turn_id: turn.turn_id.clone(),
-        message_id: None,
-        subject_id: Some(turn.subject.clone()),
-        authority: None,
     }
 }
 

@@ -64,12 +64,15 @@ fn preferred_editor_draft(content: &str, source_revision: u64) -> LongTermMemory
         source_chat_id: Some("chat-a".to_string()),
         source_type: Some(LongTermMemorySourceType::Conversation),
         source_scope: Some(LongTermMemorySourceScope::User),
-        subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+        subject_visibility: MemorySubjectVisibilityPolicy::OnlySubjects(vec![
+            MOUNTED_SUBJECT_ID.into()
+        ]),
         provenance: LongTermMemoryProvenance::new(MemoryEvidenceAuthority::UserAsserted),
         confidence: Some(LongTermMemoryConfidence::High),
         freshness: Some(LongTermMemoryFreshness::Dynamic),
         stale_hint: Some(LongTermMemoryStaleHint::ReviewBeforeUse),
         supporting_citations: vec![TranscriptEvidenceRef {
+            canonical_turn_digest: None,
             memory_space_id: MEMORY_SPACE_ID.into(),
             channel_id: "test".into(),
             conversation_id: "chat-a".into(),

@@ -260,14 +260,25 @@ pub(in super::super) fn facet_post_image(
                     before,
                     after,
                 )?;
-                observed.observe_long_term(&image, memory_space_id, memory_space_id);
-                if let Some(material) = image.after.as_ref() {
+                let projection = image
+                    .after
+                    .as_ref()
+                    .map(|material| project_long_term_evidence_from_image(after, material))
+                    .transpose()?;
+                observed.observe_long_term(
+                    &image,
+                    memory_space_id,
+                    memory_space_id,
+                    projection
+                        .as_ref()
+                        .is_some_and(|entry| !entry.content.is_empty()),
+                );
+                if let Some(projected) = projection {
                     if let Some(facet) = facet_owners
                         .iter()
                         .filter_map(|im| im.after.as_ref())
-                        .find(|f| f.owner_ref == material.owner_ref)
+                        .find(|f| f.owner_ref == owner_ref)
                     {
-                        let projected = project_long_term_evidence_from_image(after, material)?;
                         let expected = build_long_term_memory_facet_index_doc(
                             &projected,
                             memory_space_id.to_string(),

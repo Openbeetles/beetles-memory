@@ -33,7 +33,7 @@ impl MemoryRuntime {
             })
             .collect::<Vec<_>>();
         for (_, draft) in &accepted_draft_pairs {
-            self.validate_subject_visibility_policy_registry_membership(&draft.subject_visibility)?;
+            self.validate_draft_partition(&draft.subject_visibility)?;
         }
         let policy_filter =
             self.filter_long_term_draft_pairs_by_policy(accepted_draft_pairs, now_secs)?;
@@ -49,22 +49,11 @@ impl MemoryRuntime {
         let shared_fact_governance = if accepted_drafts.is_empty() {
             None
         } else {
-            let store = self.config.long_term_memory_read_store.clone();
+            let store = self.governed_fact_view();
             let planning_store = PlanningLongTermMemoryStore::new(
-                store.as_ref(),
+                &store,
                 &self.config.scoped_runtime.actor_subject_id,
-                LongTermSourceContext {
-                    platform: self.config.store_platform.as_ref(),
-                    memory_space_id: &self.config.memory_space_id,
-                    mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
-                    mounted_relationship_id: self
-                        .config
-                        .scoped_runtime
-                        .relationship_scope
-                        .as_ref()
-                        .map(|scope| scope.relationship_id.as_str()),
-                    admitted_turn: None,
-                },
+                self.long_term_sources(None),
             )?;
             let mut context = SharedFactWriteGovernanceContext::new(
                 self.config.memory_space_id.clone(),
@@ -397,9 +386,10 @@ impl MemoryRuntime {
         let mut visible_owner_refs = BTreeSet::new();
         for entry in &entries {
             if !entry.privacy.projection_content_allowed()
-                || self.subject_visibility_decision_for_subject(
+                || self.fact_visibility(
                     &entry.subject_visibility,
-                    &self.config.scoped_runtime.mounted_subject_id,
+                    entry.source_scope,
+                    entry.source_chat_id.as_deref(),
                 )? != MemorySubjectVisibilityDecision::Allowed
             {
                 continue;
@@ -463,10 +453,7 @@ impl MemoryRuntime {
                     GovernedRecallEligibility::EligibleHistoricalAsOf
                 }
             };
-            let subject_visibility = self.subject_visibility_decision_for_subject(
-                &state.projection.material.subject_visibility,
-                &self.config.scoped_runtime.mounted_subject_id,
-            )?;
+            let subject_visibility = self.material_visibility(&state.projection.material)?;
             if state.selected_decision.eligibility != expected_eligibility
                 || owner_ref != &state.projection.material.owner_ref
                 || !state
@@ -542,10 +529,7 @@ impl MemoryRuntime {
                 let states = projections
                     .into_iter()
                     .filter_map(|(owner_ref, authority)| {
-                        match self.subject_visibility_decision_for_subject(
-                            &authority.projection().material.subject_visibility,
-                            &self.config.scoped_runtime.mounted_subject_id,
-                        ) {
+                        match self.material_visibility(&authority.projection().material) {
                             Ok(MemorySubjectVisibilityDecision::Allowed) => {
                                 Some(Ok((owner_ref, authority)))
                             }
@@ -656,10 +640,16 @@ impl MemoryRuntime {
                 let states = authorities
                     .into_iter()
                     .filter_map(|(owner_ref, authority)| {
-                        match self.subject_visibility_decision_for_subject(
-                            &authority.projection().material.subject_visibility,
-                            &self.config.scoped_runtime.mounted_subject_id,
-                        ) {
+                        let decision = authority.lineage_materials().try_fold(
+                            MemorySubjectVisibilityDecision::Allowed,
+                            |prior, material| {
+                                if prior == MemorySubjectVisibilityDecision::Denied {
+                                    return Ok(prior);
+                                }
+                                self.material_visibility(material)
+                            },
+                        );
+                        match decision {
                             Ok(MemorySubjectVisibilityDecision::Allowed) => {
                                 Some(Ok((owner_ref, authority)))
                             }

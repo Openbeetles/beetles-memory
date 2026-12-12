@@ -23,7 +23,10 @@ const NOW_SECS: u64 = 1_780_000_000;
 #[test]
 fn production_memory_api_does_not_export_writable_control_capabilities() {
     let memory_module = include_str!("../src/memory/mod.rs");
-    let control_module = include_str!("../src/memory/long_term_control.rs");
+    let control_module = concat!(
+        include_str!("../src/memory/long_term_control.rs"),
+        include_str!("../src/memory/long_term_control/forget_and_planning.rs")
+    );
     let control_exports = memory_module
         .split("pub use long_term_control::{")
         .nth(1)
@@ -472,6 +475,7 @@ fn transcript_ref() -> TranscriptEvidenceRef {
 
 fn transcript_ref_for(turn_id: &str, message_id: Option<&str>) -> TranscriptEvidenceRef {
     TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: "space-user".to_string(),
         channel_id: "chat".to_string(),
         conversation_id: "conversation-a".to_string(),
@@ -1072,10 +1076,10 @@ fn change_scope_persists_subject_visibility_and_owner_revision_without_host_role
     assert!(report.accepted);
     assert_eq!(
         report.projection_impact.subject_visibility,
-        MemorySubjectVisibilityPolicy::OnlySubjects(vec![
+        Some(MemorySubjectVisibilityPolicy::OnlySubjects(vec![
             "agent:assistant-main".to_string(),
             "subject-human".to_string()
-        ])
+        ]))
     );
     assert_ne!(
         report.affected_records[0].previous_digest,
@@ -1172,7 +1176,10 @@ fn supersede_inherits_restricted_subject_visibility_without_implicit_widening() 
     .expect("supersede restricted owner");
 
     assert!(supersede.accepted, "{supersede:#?}");
-    assert_eq!(supersede.projection_impact.subject_visibility, restricted);
+    assert_eq!(
+        supersede.projection_impact.subject_visibility,
+        Some(restricted.clone())
+    );
     assert!(store.get(&old_id).expect("old owner read").is_none());
     let successor = store
         .get(&successor_id)
@@ -1356,7 +1363,10 @@ fn non_scope_owner_mutation_reports_match_the_persisted_restricted_policy() {
             apply_long_term_memory_control_mutation(&store, &control, request(operation, now_secs))
                 .expect("mutate restricted owner");
         assert!(report.accepted, "{report:#?}");
-        assert_eq!(report.projection_impact.subject_visibility, restricted);
+        assert_eq!(
+            report.projection_impact.subject_visibility,
+            Some(restricted.clone())
+        );
         assert_eq!(
             store
                 .get(&record_id)

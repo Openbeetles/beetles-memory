@@ -134,6 +134,22 @@ pub struct MemoryStoreEvent {
 }
 
 impl MemoryStoreEvent {
+    /// Revision-only notification. No actor names, relationship metadata or source bodies.
+    pub(crate) fn authority_changed(
+        root: &bm_core::memory::authorization::SubjectAuthorityRoot,
+        now: u64,
+    ) -> Self {
+        Self::new(
+            format!("subject-authority:{}", root.digest),
+            MemoryStoreEventKind::MemoryPolicy,
+            StoreEventScope::system("subject_authority_changed")
+                .with_memory_space(root.registry.memory_space_id.clone()),
+            now,
+        )
+        .with_content_hash(root.digest.clone())
+        .with_payload("revision", root.revision.to_string())
+    }
+
     pub fn new(
         event_id: impl Into<String>,
         kind: MemoryStoreEventKind,

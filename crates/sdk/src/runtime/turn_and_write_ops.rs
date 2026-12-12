@@ -1003,6 +1003,13 @@ impl MemoryRuntime {
         relationship_id: &str,
     ) -> RelationshipSourceSdkResult<RelationshipSourceExpectedStateV1> {
         let operation = RelationshipSourceSdkOperation::Control;
+        self.ensure_subject_authority().map_err(|_| {
+            relationship_source_sdk_error(
+                operation,
+                RelationshipSourceControlErrorKeyV1::AuthorityDenied,
+                SoulGovernanceSdkErrorDisposition::AuthorityRejected,
+            )
+        })?;
         let relationship_id = relationship_id.trim();
         if relationship_id.is_empty() {
             return Err(relationship_source_sdk_error(

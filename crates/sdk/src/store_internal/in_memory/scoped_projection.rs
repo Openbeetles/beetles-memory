@@ -58,13 +58,17 @@ impl InMemoryStoreEngine {
                 }
             }
         }
-        transaction::validate_visual_archive_import_against_live(request, |namespace, key| {
-            let value = state.json.get(&(namespace.into(), key.into()));
-            if let Some(value) = value {
-                memory.charge_read(json_row(namespace, key, value))?;
-            }
-            Ok(value.cloned())
-        })?;
+        crate::store_internal::platform::subject_authority::validate_scoped_replacement(
+            admission,
+            request,
+            |namespace, key| {
+                let value = state.json.get(&(namespace.into(), key.into()));
+                if let Some(value) = value {
+                    memory.charge_read(json_row(namespace, key, value))?;
+                }
+                Ok(value.cloned())
+            },
+        )?;
         let actual = transaction::scoped_projection_from_addresses(
             &request.scope,
             true,

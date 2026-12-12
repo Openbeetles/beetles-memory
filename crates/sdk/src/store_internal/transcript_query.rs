@@ -232,6 +232,9 @@ pub(crate) fn message_locators(
 /// Fold the same metadata for a live append and for an offline rebuild.
 #[derive(Default)]
 pub(crate) struct CatalogAccumulator {
+    source_scope: Option<Box<bm_core::memory::PrivateFactScope>>,
+    mixed_owners: bool,
+    mixed_relationships: bool,
     turns: u64,
     messages: u64,
     lifecycle: bm_core::memory::TranscriptLifecycleAggregate,
@@ -242,6 +245,9 @@ pub(crate) struct CatalogAccumulator {
 impl CatalogAccumulator {
     pub(crate) fn from_head(head: &bm_core::memory::ConversationCatalogHead) -> Self {
         Self {
+            source_scope: head.source_scope.clone(),
+            mixed_owners: false,
+            mixed_relationships: head.mixed_relationships,
             turns: head.turn_count,
             messages: head.message_count,
             lifecycle: head.lifecycle,
@@ -265,6 +271,17 @@ impl CatalogAccumulator {
     /// its physical key order need not match the transcript sequence.
     pub(crate) fn observe(&mut self, record: &TranscriptTurnRecord) {
         use bm_core::memory::{TranscriptLifecycleState::*, TranscriptReplayView};
+        if self.turns == 0 {
+            self.source_scope = record.source_scope.clone();
+        } else if self.source_scope != record.source_scope {
+            match (self.source_scope.as_deref(), record.source_scope.as_deref()) {
+                (Some(first), Some(current)) if first.same_account(current) => {
+                    self.source_scope = Some(Box::new(first.account_partition()));
+                    self.mixed_relationships = true;
+                }
+                _ => self.mixed_owners = true,
+            }
+        }
         self.turns += 1;
         self.updated_at = self.updated_at.max(record.updated_at);
         let (all, mut shown) = match record.lifecycle_state {
@@ -305,6 +322,12 @@ impl CatalogAccumulator {
         manifest: &super::recall_index::ConversationRecallManifest,
         generation: u64,
     ) -> Result<bm_core::memory::ConversationCatalogHead> {
+        if self.mixed_owners {
+            return Err(Error::config_code(
+                "conversation_transcript_catalog_index",
+                "conversation_owner_mismatch",
+            ));
+        }
         if self.turns != manifest.turn_count {
             return Err(Error::config(
                 "conversation_transcript_catalog_index",
@@ -312,6 +335,8 @@ impl CatalogAccumulator {
             ));
         }
         let head = bm_core::memory::ConversationCatalogHead {
+            source_scope: self.source_scope,
+            mixed_relationships: self.mixed_relationships,
             key: ConversationKey::new(
                 &manifest.memory_space_id,
                 &manifest.channel_id,

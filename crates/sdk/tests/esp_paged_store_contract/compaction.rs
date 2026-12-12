@@ -503,7 +503,7 @@ fn projection_budget_binds_only_visible_memory_and_skills_through_finalize() {
                 topic: "calibration".into(),
             },
             authority: MemoryEvidenceAuthority::UserAsserted,
-            long_term_subject_visibility: Some(MemorySubjectVisibilityPolicy::AllSubjects),
+            long_term_subject_visibility: None,
             privacy: MemoryPrivacyClass::PublicRuntime,
             content: MemoryCandidateContent::Text {
                 topic: "calibration".into(),

@@ -98,6 +98,13 @@ impl MemoryRuntime {
         Ok(())
     }
 
+    fn summary_key(&self, key: &ConversationKey) -> String {
+        bare_hex_sha256(
+            "esp_transcript_summary",
+            &[self.owner_key().as_bytes(), self.head_key(key).as_bytes()],
+        )
+    }
+
     fn read_checkpoint(
         &self,
         key: &ConversationKey,
@@ -105,7 +112,7 @@ impl MemoryRuntime {
         let row = self
             .config
             .store
-            .get_json_boxed::<TranscriptCompactionCheckpoint>(CHECKPOINT, &self.head_key(key))?;
+            .get_json_boxed::<TranscriptCompactionCheckpoint>(CHECKPOINT, &self.summary_key(key))?;
         if let Some(cp) = &row {
             cp.validate()?;
             if cp.key != *key || cp.mounted_subject_id != self.config.subject_id {
@@ -406,7 +413,7 @@ impl MemoryRuntime {
         if let Some(checkpoint) = next {
             rows.push(CompactEspStore::put_json_serialized(
                 CHECKPOINT,
-                &self.head_key(&req.key),
+                &self.summary_key(&req.key),
                 checkpoint,
             )?);
         }
@@ -550,7 +557,7 @@ impl MemoryRuntime {
         {
             rows.push(CompactMutation::DeleteJson {
                 namespace: CHECKPOINT.into(),
-                key: self.head_key(key),
+                key: self.summary_key(key),
             });
         }
         self.retract_maintenance_summary(key, affected, rows)

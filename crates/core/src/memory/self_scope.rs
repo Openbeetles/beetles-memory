@@ -9,7 +9,7 @@ pub type MemorySpaceId = String;
 pub type SubjectId = String;
 pub type RelationshipId = String;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RelationshipScope {
     pub relationship_id: RelationshipId,
     pub channel: String,

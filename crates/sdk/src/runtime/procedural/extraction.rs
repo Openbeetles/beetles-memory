@@ -232,6 +232,13 @@ impl MemoryRuntime {
         llm: &(dyn CoreLlmClient + Send + Sync),
         now: u64,
     ) -> Result<MemoryStoreMutationPlan> {
+        if !transcript
+            .learning_ceiling
+            .intersect(self.subject_registry().learning_controls(self.subject_id()))
+            .learn_procedures
+        {
+            return Ok(MemoryStoreMutationPlan::default());
+        }
         let Some(evidence) = transcript.learning_evidence.as_ref() else {
             return Ok(MemoryStoreMutationPlan::default());
         };

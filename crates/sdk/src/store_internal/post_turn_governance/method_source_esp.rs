@@ -104,6 +104,7 @@ pub(crate) fn dependencies(
 pub(crate) fn verify_governed_method_material_sources(
     _space: &str,
     _subject: &str,
+    _chat_id: &str,
     _materials: &[MethodLearningMaterialRefV1],
     _read: impl FnMut(&str, &str) -> Result<serde_json::Value>,
 ) -> Result<bool> {
@@ -114,6 +115,7 @@ pub(crate) fn verify_governed_method_material_sources(
 pub(crate) fn verify_governed_producer_sources(
     _space: &str,
     _subject: &str,
+    _chat_id: &str,
     _historical: &ProceduralProducerSourceAuthorityV1,
     _current: &ProceduralProducerSourceAuthorityV1,
     _read: impl FnMut(&str, &str) -> Result<serde_json::Value>,

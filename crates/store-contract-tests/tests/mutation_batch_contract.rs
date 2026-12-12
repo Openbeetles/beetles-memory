@@ -367,8 +367,8 @@ fn typed_long_term_scope_docs_without_facets(
 }
 
 #[test]
-fn snapshot_import_rejects_pre_v5_or_missing_provenance_material_without_partial_state() {
-    for case in ["pre-v5-schema", "missing-provenance"] {
+fn snapshot_import_rejects_previous_schema_or_missing_provenance_material_without_partial_state() {
+    for case in ["previous-schema", "missing-provenance"] {
         let source = support::open_store_in_memory(
             StoreBackendConfig::in_memory(
                 ProfileId::native_dev_full().expect("native dev-full profile"),
@@ -388,7 +388,7 @@ fn snapshot_import_rejects_pre_v5_or_missing_provenance_material_without_partial
             .find(|doc| doc.namespace == LONG_TERM_VERSION_MATERIAL_NAMESPACE)
             .expect("typed material");
         match case {
-            "pre-v5-schema" => material.value["schema_version"] = json!(4),
+            "previous-schema" => material.value["schema_version"] = json!(7),
             "missing-provenance" => {
                 material.value["governed_content"]
                     .as_object_mut()
@@ -3078,6 +3078,7 @@ fn long_term_control_namespaces_require_read_set_preconditions() {
                 .expect("revision value"),
                 LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE => {
                     serde_json::to_value(LongTermMemoryTombstone {
+                        source_scope: bm_core::memory::LongTermTombstoneScope::User,
                         schema_version: LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
                         tombstone_id: "tombstone-precondition".to_string(),
                         record_id: logical_key.clone(),
@@ -3161,6 +3162,7 @@ fn long_term_control_namespaces_require_read_set_preconditions() {
 #[test]
 fn invalid_terminal_visibility_tombstones_fail_preflight_without_partial_state() {
     let valid = serde_json::to_value(LongTermMemoryTombstone {
+        source_scope: bm_core::memory::LongTermTombstoneScope::User,
         schema_version: LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
         tombstone_id: "tombstone-invalid-preflight".to_string(),
         record_id: "owner-invalid-preflight".to_string(),
@@ -3184,7 +3186,7 @@ fn invalid_terminal_visibility_tombstones_fail_preflight_without_partial_state()
         .expect("tombstone object")
         .remove("subject_visibility");
     let mut old_schema = valid.clone();
-    old_schema["schema_version"] = json!(3);
+    old_schema["schema_version"] = json!(4);
     let mut noncanonical = valid;
     noncanonical["subject_visibility"] =
         serde_json::to_value(MemorySubjectVisibilityPolicy::OnlySubjects(Vec::new()))

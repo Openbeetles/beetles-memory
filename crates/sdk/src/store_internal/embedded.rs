@@ -407,6 +407,9 @@ impl EmbeddedStoreEngine {
         admission: &StoreTransactionAdmission,
     ) -> Result<StoreTransactionReport> {
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
+        super::platform::subject_authority::validate_live_authority(admission, |ns, key| {
+            get_decoded_json(state, ns, key, "memory_write_transaction")
+        })?;
         let touched_blobs = request
             .read_set()
             .blobs
@@ -522,6 +525,11 @@ impl EmbeddedStoreEngine {
             .filter(|event_id| state.event_ids.contains(*event_id))
             .map(str::to_string)
             .collect();
+        if request.initializes_authority_directory() {
+            for event in &state.events {
+                super::platform::subject_authority::require_bootstrap_event(event)?;
+            }
+        }
         let plan = apply_transaction(
             admission,
             request,
@@ -899,6 +907,10 @@ impl StoreEngine for EmbeddedStoreEngine {
         blobs: &[StoreSnapshotBlob],
         events: &[MemoryStoreEvent],
     ) -> Result<StoreSnapshotReplaceReport> {
+        super::platform::subject_authority::reject_replacement(
+            json_namespaces.iter().copied(),
+            json_docs,
+        )?;
         if events.len() > self.capacity.event_log_max_items {
             return Err(store_budget_error(format!(
                 "event lineage items {} exceed {}",
@@ -1064,7 +1076,8 @@ impl EmbeddedStoreEngine {
             super::engine::reject_visual_episode_in_plain_scoped_replace(request)?;
         }
         let json_map = materialize_value_map(&state.json, "store_scoped_projection")?;
-        crate::store_internal::transaction::validate_visual_archive_import_against_live(
+        crate::store_internal::platform::subject_authority::validate_scoped_replacement(
+            admission,
             request,
             |namespace, key| Ok(json_map.get(&(namespace.into(), key.into())).cloned()),
         )?;

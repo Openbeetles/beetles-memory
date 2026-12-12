@@ -35,6 +35,13 @@ impl MemoryRuntime {
         source: &PerceptionEpisodeSourceRef,
     ) -> Result<bool> {
         self.ensure_visible("visual_memory.consolidate", self.capabilities.write)?;
+        if !self
+            .subject_registry()
+            .learning_controls(self.subject_id())
+            .learn_facts
+        {
+            return Ok(false);
+        }
         source.validate_contract()?;
         if source.memory_space_id != self.config.memory_space_id
             || source.subject_id != self.config.scoped_runtime.mounted_subject_id
@@ -95,18 +102,7 @@ impl MemoryRuntime {
         else {
             return Ok(false);
         };
-        let sources = LongTermSourceContext {
-            platform: Some(platform),
-            memory_space_id: &self.config.memory_space_id,
-            mounted_subject_id: &self.config.scoped_runtime.mounted_subject_id,
-            mounted_relationship_id: self
-                .config
-                .scoped_runtime
-                .relationship_scope
-                .as_ref()
-                .map(|scope| scope.relationship_id.as_str()),
-            admitted_turn: None,
-        };
+        let sources = self.long_term_sources(None);
         let mut source_preconditions = Vec::new();
         let admitted_source = sources.admit_visual_draft(&visual, &mut source_preconditions)?;
         let policy_precondition =

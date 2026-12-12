@@ -211,10 +211,11 @@ impl ConversationTranscriptStore for StorePlatform {
     fn recent_session_slice(
         &self,
         key: &ConversationKey,
-        mounted_subject_id: &str,
+        scope: &bm_core::memory::PrivateFactScope,
         view: TranscriptReplayView,
         limit: usize,
-    ) -> Result<RedactedTranscriptSlice> {
+    ) -> Result<bm_core::memory::TranscriptSessionSlice> {
+        let mounted_subject_id = scope.mounted().subject_id.as_str();
         let (_, head, _) = self.load_conversation_recall_manifest(key, mounted_subject_id)?;
         let Some(head) = head else {
             if self
@@ -226,7 +227,7 @@ impl ConversationTranscriptStore for StorePlatform {
                     "catalog references a missing transcript head",
                 ));
             }
-            return Ok(RedactedTranscriptSlice::from_records(
+            return Ok(bm_core::memory::TranscriptSessionSlice::from_records(
                 key.clone(),
                 view,
                 &[],
@@ -244,9 +245,16 @@ impl ConversationTranscriptStore for StorePlatform {
                     "transcript window changed or lost its catalog binding",
                 )
             })?;
+        if !catalog.may_contain(scope) {
+            return Ok(bm_core::memory::TranscriptSessionSlice::from_records(
+                key.clone(),
+                view,
+                &[],
+            ));
+        }
         let limit = catalog.recent_visible_message_limit(view, limit);
         if limit == 0 {
-            return Ok(RedactedTranscriptSlice::from_records(
+            return Ok(bm_core::memory::TranscriptSessionSlice::from_records(
                 key.clone(),
                 view,
                 &[],
@@ -254,6 +262,7 @@ impl ConversationTranscriptStore for StorePlatform {
         }
         let slice = super::super::transcript_window::recent_session_slice(
             key,
+            scope,
             view,
             limit,
             head.page_count,
@@ -283,13 +292,13 @@ impl ConversationTranscriptStore for StorePlatform {
 
     fn conversation_keys_by_id(
         &self,
-        subject: &str,
+        scope: &bm_core::memory::PrivateFactScope,
         query: &TranscriptCatalogQuery,
         id: &str,
     ) -> Result<Vec<ConversationKey>> {
         let selection = CatalogSelection {
             space: &query.memory_space_id,
-            subject,
+            subject: &scope.mounted().subject_id,
             channel: None,
             conversation: Some(id),
             view: query.view,
@@ -299,6 +308,7 @@ impl ConversationTranscriptStore for StorePlatform {
             .engine
             .catalog_window(&selection, None, 2)?
             .into_iter()
+            .filter(|head| head.exclusively_owned_by(scope))
             .map(|head| head.key)
             .collect())
     }
@@ -329,13 +339,17 @@ impl ConversationTranscriptStore for StorePlatform {
 
     fn first_catalog_source(
         &self,
-        subject: &str,
+        scope: &bm_core::memory::PrivateFactScope,
         query: &TranscriptActivityQuery,
         view: TranscriptReplayView,
     ) -> Result<(ConversationCatalogHead, bool, Option<TranscriptTurnRecord>)> {
+        let subject = scope.mounted().subject_id.as_str();
         let mut matched = false;
         let mut first = None;
         let (head, _) = self.visit_activity_rows(query, subject, &mut |index, candidate| {
+            if !scope.permits_turn(&candidate.record) {
+                return Ok(std::ops::ControlFlow::Continue(()));
+            }
             let visible = candidate
                 .record
                 .visible_session_messages(view)
@@ -390,13 +404,13 @@ impl ConversationTranscriptStore for StorePlatform {
     fn redacted_replay_page(
         &self,
         key: &ConversationKey,
-        subject: &str,
+        scope: &bm_core::memory::PrivateFactScope,
         cursor: Option<&str>,
         limit: usize,
         view: TranscriptReplayView,
         governance_context_digest: &str,
     ) -> Result<(RedactedTranscriptSlice, Option<String>, bool)> {
-        self.disclosed_replay_page(key, subject, cursor, limit, view, governance_context_digest)
+        self.disclosed_replay_page(key, scope, cursor, limit, view, governance_context_digest)
     }
 
     fn list_turns_page(

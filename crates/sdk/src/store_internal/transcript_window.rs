@@ -1,7 +1,7 @@
 use bm_core::memory::SessionMessage;
 use bm_core::memory::{
-    ConversationKey, RedactedTranscriptSlice, TranscriptReplayView, TranscriptTurnRecord,
-    MAX_SESSION_ENTRIES,
+    ConversationKey, PrivateFactScope, TranscriptReplayView, TranscriptSessionSlice,
+    TranscriptTurnRecord, MAX_SESSION_ENTRIES,
 };
 use bm_core::Result;
 
@@ -9,11 +9,12 @@ use bm_core::Result;
 /// can precede the oldest visible message, so raw turn count is not a limit.
 pub(crate) fn recent_session_slice(
     key: &ConversationKey,
+    scope: &PrivateFactScope,
     view: TranscriptReplayView,
     message_limit: usize,
     page_count: u64,
     mut page: impl FnMut(u64) -> Result<Vec<TranscriptTurnRecord>>,
-) -> Result<RedactedTranscriptSlice> {
+) -> Result<TranscriptSessionSlice> {
     let limit = message_limit.min(MAX_SESSION_ENTRIES);
     let mut selected = Vec::new();
     let mut visible = 0;
@@ -22,6 +23,9 @@ pub(crate) fn recent_session_slice(
             break;
         }
         for turn in page(id)?.into_iter().rev() {
+            if !scope.permits_turn(&turn) {
+                continue;
+            }
             let count = turn.visible_session_message_count(view);
             if count > 0 {
                 visible += count;
@@ -33,7 +37,7 @@ pub(crate) fn recent_session_slice(
         }
     }
     selected.reverse();
-    Ok(RedactedTranscriptSlice::from_records(
+    Ok(TranscriptSessionSlice::from_records(
         key.clone(),
         view,
         &selected,

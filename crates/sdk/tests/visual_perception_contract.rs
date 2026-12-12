@@ -105,10 +105,28 @@ impl BeetleVisualInferenceClient for VisualInferenceFixture {
     }
 }
 
+fn visual_scope() -> SubjectScopedRuntime {
+    SubjectScopedRuntime {
+        memory_space_id: default_memory_space_id("owner-default"),
+        mounted_subject_id: "subject-default".into(),
+        actor_subject_id: "subject-default".into(),
+        agent_id: "agent-main".into(),
+        relationship_scope: Some(relationship_scope(
+            "subject-default",
+            "llm.gateway",
+            "chat-a",
+            Some("chat-a".into()),
+        )),
+        projection_policy: "subject_aware_default".into(),
+        write_policy: "subject_candidate_then_space_governance".into(),
+    }
+}
+
 fn runtime(store: bm_sdk::MemoryStoreHandle) -> MemoryRuntime {
     MemoryRuntime::builder()
         .identity(MemoryIdentity::new("agent-main", "owner-default").unwrap())
         .subject_id("subject-default")
+        .scoped_runtime(visual_scope())
         .scope(MemoryScope::new("llm.gateway", "chat-a").unwrap())
         .store(store)
         .capability_policy(MemoryCapabilityPolicy::strict_profile())
@@ -125,6 +143,7 @@ fn runtime_in_conversation(
     MemoryRuntime::builder()
         .identity(MemoryIdentity::new("agent-main", "owner-default").unwrap())
         .subject_id("subject-default")
+        .scoped_runtime(visual_scope())
         .scope(
             MemoryScope::new("llm.gateway", "chat-a")
                 .unwrap()

@@ -112,6 +112,7 @@ pub(crate) fn merge_json_preconditions(
 
 #[derive(Clone)]
 pub struct StoreTransactionAdmission {
+    pub(super) subject_authority: Option<Arc<bm_core::memory::authorization::SubjectAuthorityRoot>>,
     authority: StoreAdmissionAuthority,
     runtime_budget_authority: Option<Arc<bm_core::budget::RuntimeBudgetAuthority>>,
     report_id: String,
@@ -163,6 +164,7 @@ impl StoreTransactionAdmission {
                 .min(report.store_working_set.max_transaction_events);
         }
         Self {
+            subject_authority: None,
             authority: authority.clone(),
             #[cfg(not(target_os = "espidf"))]
             memory_sample: (report.store_medium
@@ -196,6 +198,7 @@ impl StoreTransactionAdmission {
         authority: &StoreAdmissionAuthority,
     ) -> Self {
         Self {
+            subject_authority: None,
             authority: authority.clone(),
             runtime_budget_authority: None,
             #[cfg(not(target_os = "espidf"))]
@@ -502,6 +505,7 @@ pub struct StoreTransactionRequest {
     pub blob_preconditions: Vec<StoreBlobPrecondition>,
     pub mutations: Vec<StoreEngineMutation>,
     pub governed_batch: Option<Box<StoreMutationBatch>>,
+    authority_write: Option<super::platform::subject_authority::AuthorityWrite>,
     graph_repair_authority: Option<GraphRepairAuthority>,
     long_term_control_authority: Option<crate::runtime::LongTermControlAuthorization>,
     procedural_authority_initialization: bool,
@@ -529,6 +533,7 @@ impl StoreTransactionRequest {
             blob_preconditions: Vec::new(),
             mutations,
             governed_batch,
+            authority_write: None,
             graph_repair_authority: None,
             long_term_control_authority: None,
             procedural_authority_initialization: false,
@@ -539,6 +544,20 @@ impl StoreTransactionRequest {
             agent_tool_experience_budget: None,
             read_set,
         }
+    }
+
+    pub(super) fn with_authority_write(
+        mut self,
+        permit: super::platform::subject_authority::AuthorityWrite,
+    ) -> Self {
+        self.authority_write = Some(permit);
+        self
+    }
+
+    pub(super) fn initializes_authority_directory(&self) -> bool {
+        self.authority_write
+            .as_ref()
+            .is_some_and(|write| write.first_space)
     }
 
     pub(crate) fn authorize_long_term_control(
@@ -1450,6 +1469,12 @@ pub(crate) fn apply_transaction(
     validate_preconditions(capacity, &request.preconditions, &current.json)?;
     validate_blob_preconditions(capacity, &request.blob_preconditions, &current.blobs)?;
 
+    if request.initializes_authority_directory() && context.usage.kv_entries != 0 {
+        return Err(Error::config_code(
+            "subject_authority_store",
+            "nonempty_store_without_authority",
+        ));
+    }
     let mut next = current.clone();
     let mut changed_json = BTreeSet::new();
     let mut new_semantic_job = false;
@@ -1460,6 +1485,18 @@ pub(crate) fn apply_transaction(
     let mut mutated_blobs = BTreeSet::new();
 
     for mutation in &effective_mutations {
+        if let StoreEngineMutation::PutJson { namespace, .. }
+        | StoreEngineMutation::DeleteJson { namespace, .. } = mutation
+        {
+            if namespace == super::platform::subject_authority::NAMESPACE
+                && request.authority_write.is_none()
+            {
+                return Err(Error::config_code(
+                    "subject_authority_store",
+                    "reserved_namespace",
+                ));
+            }
+        }
         match mutation {
             StoreEngineMutation::PutJson {
                 namespace,

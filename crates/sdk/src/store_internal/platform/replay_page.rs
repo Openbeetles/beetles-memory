@@ -12,12 +12,13 @@ impl StorePlatform {
     pub(super) fn disclosed_replay_page(
         &self,
         key: &ConversationKey,
-        subject: &str,
+        scope: &bm_core::memory::PrivateFactScope,
         cursor: Option<&str>,
         limit: usize,
         view: TranscriptReplayView,
         disclosure: &str,
     ) -> Result<(RedactedTranscriptSlice, Option<String>, bool)> {
+        let subject = scope.mounted().subject_id.as_str();
         let (_, manifest, _) = self.load_conversation_recall_manifest(key, subject)?;
         let Some(manifest) = manifest else {
             if cursor.is_some() {
@@ -33,13 +34,23 @@ impl StorePlatform {
             .load_catalog_head_exact(key, subject)?
             .filter(|h| h.revision == manifest.revision && h.head_digest == manifest.head_digest)
             .ok_or_else(stale_page)?;
+        if !catalog.may_contain(scope) {
+            if cursor.is_some() {
+                return Err(stale_page());
+            }
+            return Ok((
+                RedactedTranscriptSlice::from_records(key.clone(), view, &[]),
+                None,
+                false,
+            ));
+        }
         let ring =
             self.ensure_query_keyring(&key.memory_space_id, subject, Some(&key.channel_id))?;
         let now = current_unix_secs();
         let query_digest = crate::store_internal::transcript_query::digest(&(
             "transcript.disclosed_page.v1",
             key,
-            subject,
+            scope,
             view,
             disclosure,
             limit,
@@ -103,7 +114,7 @@ impl StorePlatform {
                 for turn in
                     self.load_validated_conversation_page_records(key, subject, &manifest, page)?
                 {
-                    if (start..=end).contains(&turn.sequence) {
+                    if (start..=end).contains(&turn.sequence) && scope.permits_turn(&turn) {
                         attrs.extend(self.list_transcript_attrs(
                             key,
                             subject,

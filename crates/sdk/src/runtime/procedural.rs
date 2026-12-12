@@ -539,8 +539,7 @@ impl MemoryRuntime {
                     }
                     for material in [exact, &current.material] {
                         if !Source::permits_governed_method_source(material.governed_content.provenance.source_authority, material.privacy_class, false)
-                            || self.subject_visibility_decision_for_subject(&material.subject_visibility,
-                                &self.config.scoped_runtime.mounted_subject_id)? != MemorySubjectVisibilityDecision::Allowed {
+                            || self.material_visibility(material)? != MemorySubjectVisibilityDecision::Allowed {
                             return Err(feedback_error(Key::ProducerAuthorityDenied));
                         }
                     }
@@ -605,8 +604,12 @@ impl MemoryRuntime {
                     key,
                 )
             };
-            self.ensure_visible("write.procedural_submission", self.capabilities.write)
-                .map_err(|_| reject(crate::ProceduralLearningErrorKeyV1::CapabilityUnavailable))?;
+            self.ensure_operation_visibility(
+                "write.procedural_submission",
+                self.capabilities.write,
+            )
+            .map_err(|_| reject(crate::ProceduralLearningErrorKeyV1::CapabilityUnavailable))?;
+            self.ensure_subject_authority()?;
             self.exact_system_governor_actor("procedural_submission_capability")
                 .map_err(|_| {
                     reject(crate::ProceduralLearningErrorKeyV1::ProducerAuthorityDenied)
@@ -656,10 +659,11 @@ impl MemoryRuntime {
         request: MemoryTurnFinalizeRequest,
     ) -> Result<MemoryTurnFinalizeReport> {
         (|| {
-            self.ensure_visible("write.turn", self.capabilities.write)
+            self.ensure_operation_visibility("write.turn", self.capabilities.write)
                 .map_err(|_| {
                     feedback_error(crate::ProceduralLearningErrorKeyV1::CapabilityUnavailable)
                 })?;
+            self.ensure_subject_authority()?;
             validate_turn_scope(
                 &self.config.scope,
                 &self.config.scoped_runtime,
@@ -885,6 +889,12 @@ impl MemoryRuntime {
                 perception_retention: None,
                 perception_source_uses: Vec::new(),
                 external_content_manifest: None,
+                source_scope: Some(Box::new(
+                    bm_core::memory::authorization::SubjectLearningScope::resolve(
+                        &self.config.subject_registry,
+                        &self.config.scoped_runtime,
+                    )?,
+                )),
                 mounted_relationship_id: self
                     .config
                     .scoped_runtime
@@ -1029,8 +1039,9 @@ impl MemoryRuntime {
         (|| {
             let reject =
                 |key| procedural_error(crate::ProceduralLearningSdkOperation::ProducerControl, key);
-            self.ensure_visible("write.procedural_producer", self.capabilities.write)
+            self.ensure_operation_visibility("write.procedural_producer", self.capabilities.write)
                 .map_err(|_| reject(crate::ProceduralLearningErrorKeyV1::CapabilityUnavailable))?;
+            self.ensure_subject_authority()?;
             let governor = self
                 .exact_system_governor_actor("procedural_producer_control")
                 .map_err(|_| {

@@ -3,8 +3,9 @@ use super::*;
 pub(super) fn materialize_transcript_window(
     context: &mut RecallImmutableReadContext<'_>,
     conversation_key: &ConversationKey,
-    mounted_subject_id: &str,
+    scope: &bm_core::memory::PrivateFactScope,
 ) -> Result<Option<String>> {
+    let mounted_subject_id = scope.mounted().subject_id.as_str();
     let memory_space_id = conversation_key.memory_space_id.as_str();
     let channel_id = conversation_key.channel_id.as_str();
     let conversation_id = conversation_key.conversation_id.as_str();
@@ -43,6 +44,12 @@ pub(super) fn materialize_transcript_window(
             "production_recall_materialize",
             "conversation and catalog heads do not match",
         ));
+    }
+    if catalog
+        .as_ref()
+        .is_some_and(|head| !head.may_contain(scope))
+    {
+        return Ok(None);
     }
     let mut latest_visible_chat = None;
     let visible_limit = catalog.as_ref().map_or(0, |head| {
@@ -109,6 +116,9 @@ pub(super) fn materialize_transcript_window(
                         "production_recall_materialize",
                         "conversation transcript owner scope or address drift",
                     ));
+                }
+                if !scope.permits_turn(&record) {
+                    continue;
                 }
                 let visible =
                     record.visible_session_message_count(TranscriptReplayView::ModelContext);

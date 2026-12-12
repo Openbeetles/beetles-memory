@@ -109,6 +109,7 @@ fn requests() -> Vec<MemoryWriteRequest> {
             extraction: ParsedLongTermMemoryExtraction {
                 upserts: vec![draft],
                 deletes: vec![LongTermMemorySlot {
+                    scope: None,
                     kind: LongTermMemoryKind::Fact,
                     topic: "superseded-wire-fact".into(),
                 }],

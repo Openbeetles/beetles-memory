@@ -738,6 +738,16 @@ pub(super) struct GovernedLongTermMemoryReadView<'a> {
     pub(super) facet_store: Option<&'a StorePlatform>,
 }
 
+impl MemoryRuntime {
+    pub(super) fn governed_fact_view(&self) -> GovernedLongTermMemoryReadView<'_> {
+        GovernedLongTermMemoryReadView {
+            runtime: self,
+            inner: self.config.long_term_memory_read_store.as_ref(),
+            facet_store: self.config.store_platform.as_ref(),
+        }
+    }
+}
+
 impl LongTermMemoryReadStore for GovernedLongTermMemoryReadView<'_> {
     fn recall(
         &self,

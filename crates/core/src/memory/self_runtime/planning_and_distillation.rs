@@ -1252,6 +1252,7 @@ pub(super) fn execute_self_runtime_with_context(
         if idle_memory_hygiene_budget_allows_run(ctx.resource_snapshot, ctx.host_environment) {
             let _ = run_memory_hygiene_jobs(
                 MemoryHygieneContext {
+                    controls: ctx.learning.controls,
                     session_store: ctx.session_store,
                     session_summary_store: ctx.session_summary_store,
                     memory_store: ctx.memory_store,
@@ -1420,6 +1421,7 @@ pub(super) fn plan_self_runtime_inner(
     };
 
     let planning_context = SelfRuntimeContext {
+        learning: ctx.learning.clone(),
         mounted_subject_id: ctx.mounted_subject_id,
         active_relationship_id: ctx.active_relationship_id,
         perceptions: ctx.perceptions,

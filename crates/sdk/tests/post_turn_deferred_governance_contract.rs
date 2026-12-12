@@ -954,6 +954,27 @@ fn assert_persistent_atomic_completion(config: StoreBackendConfig) {
     assert!(encoded.contains("Persistent atomic governance completed."));
 }
 
+fn deferred_registry() -> SubjectRegistry {
+    SubjectRegistry::single_agent_default_with_subject(
+        "owner-default",
+        "agent-main",
+        None,
+        "subject-default",
+    )
+    .unwrap()
+}
+
+fn register_experience_subjects(store: &MemoryStoreHandle) {
+    let mut registry = deferred_registry();
+    registry
+        .upsert_subject(bm_sdk::SubjectDescriptor::agent_persona(
+            "subject-b",
+            "Agent B",
+        ))
+        .unwrap();
+    store.initialize_subject_registry(registry).unwrap();
+}
+
 fn autonomous_relationship_runtime(
     platform: MemoryStoreHandle,
     clock: Arc<AdjustableMemoryClock>,
@@ -962,7 +983,11 @@ fn autonomous_relationship_runtime(
 ) -> (MemoryRuntime, String, String) {
     let agent = "agent-main";
     let mounted_subject_id = default_agent_subject_id(agent);
-    let registry = SubjectRegistry::single_agent_default(owner, agent).expect("registry");
+    let registry = platform
+        .subject_authority_root(&default_memory_space_id(owner))
+        .expect("read registered relationship subjects")
+        .map(|root| root.registry)
+        .unwrap_or_else(|| SubjectRegistry::single_agent_default(owner, agent).expect("registry"));
     let human_subject_id = primary_human_subject_id(owner);
     let mut graph = SubjectRelationshipGraph::single_agent_default(&registry).expect("graph");
     for edge in &mut graph.edges {
@@ -2531,6 +2556,9 @@ fn legacy_raw_turn_queue_requires_explicit_reset_and_is_never_auto_consumed() {
     let profile = support::host_test_profile();
     let platform = empty_store_platform(profile);
     platform
+        .initialize_subject_registry(deferred_registry())
+        .unwrap();
+    platform
         .replay_harness()
         .state_fs()
         .write(
@@ -3567,17 +3595,9 @@ fn assert_experience_history_and_isolation(store: MemoryStoreHandle) {
             "{time:?}"
         );
     }
-    let mut shared_registry = runtime.subject_registry().clone();
-    shared_registry
-        .upsert_subject(bm_sdk::SubjectDescriptor::agent_persona(
-            "subject-b",
-            "Agent B",
-        ))
-        .expect("register B");
     let other = MemoryRuntime::builder()
         .identity(runtime.identity().clone())
         .subject_id("subject-b")
-        .subject_registry(shared_registry)
         .scope(runtime.scope().clone())
         .store(store.clone())
         .agent_tool_registry(registry.clone())
@@ -3701,6 +3721,7 @@ fn assert_experience_history_and_isolation(store: MemoryStoreHandle) {
 #[test]
 fn production_experience_memory_reopen_history_and_isolation() {
     let store = empty_store_platform(support::host_test_profile());
+    register_experience_subjects(&store);
     let (id, registry) = seed_reopen_procedural_job(store.clone());
     complete_reopened_procedural_job(store.clone(), &id, registry);
     assert_experience_history_and_isolation(store);
@@ -3715,6 +3736,7 @@ fn production_experience_sqlite_reopen_history_and_isolation() {
             .expect("config");
     {
         let store = MemoryStoreHandle::open(config.clone()).expect("first open");
+        register_experience_subjects(&store);
         let (id, registry) = seed_reopen_procedural_job(store.clone());
         complete_reopened_procedural_job(store, &id, registry);
     }
@@ -4119,6 +4141,9 @@ fn reconciliation_repairs_missing_semantic_and_procedural_intents_from_transcrip
     }
 
     let target = empty_store_platform(profile);
+    target
+        .initialize_subject_registry(deferred_registry())
+        .unwrap();
     target
         .import_replay_snapshot(&transcript_only)
         .expect("import transcript-only crash image");
@@ -4533,6 +4558,9 @@ fn binding_retention_preserves_referenced_revision_and_backpressures_when_all_ar
     )
     .expect("all-pinned Store");
     pinned_store
+        .initialize_subject_registry(deferred_registry())
+        .unwrap();
+    pinned_store
         .import_replay_snapshot(&all_pinned)
         .expect("import all-pinned binding authority");
     let pinned_runtime = test_runtime_with_scope_and_subject(
@@ -4757,6 +4785,15 @@ fn retry_requires_current_lease_and_enforces_runtime_backoff() {
 fn exact_job_query_rejects_another_memory_space_and_subject() {
     let profile = support::host_test_profile();
     let platform = empty_store_platform(profile);
+    for (owner, agent, subject) in [
+        ("owner-a", "agent-a", "subject-a"),
+        ("owner-b", "agent-b", "subject-b"),
+    ] {
+        let registry =
+            SubjectRegistry::single_agent_default_with_subject(owner, agent, None, subject)
+                .unwrap();
+        platform.initialize_subject_registry(registry).unwrap();
+    }
     let runtime_a = test_runtime_with_identity_scope_and_subject(
         platform.clone(),
         profile,
@@ -5357,17 +5394,9 @@ fn assert_governed_derived_projection(
             "private policy leaked {marker}"
         );
     }
-    let mut registry = base.config().subject_registry.clone();
-    registry
-        .upsert_subject(bm_sdk::SubjectDescriptor::agent_persona(
-            default_agent_subject_id("agent-other"),
-            "Synthetic other agent",
-        ))
-        .unwrap();
     let other = MemoryRuntime::builder()
         .identity(MemoryIdentity::new("agent-other", owner).unwrap())
         .scope(base.config().scope.clone())
-        .subject_registry(registry)
         .privacy_policy(runtime.config().privacy_policy.clone())
         .store(platform)
         .clock(clock)
@@ -5435,6 +5464,15 @@ fn prepare_governed_derived_projection(
     platform: MemoryStoreHandle,
     clock: Arc<AdjustableMemoryClock>,
 ) -> String {
+    let mut registry =
+        SubjectRegistry::single_agent_default("derived-projection-owner", "agent-main").unwrap();
+    registry
+        .upsert_subject(bm_sdk::SubjectDescriptor::agent_persona(
+            default_agent_subject_id("agent-other"),
+            "Synthetic other agent",
+        ))
+        .unwrap();
+    platform.initialize_subject_registry(registry).unwrap();
     let (_, founding_digest, _, _) = assert_production_autonomous_revision(
         platform.clone(),
         clock.clone(),

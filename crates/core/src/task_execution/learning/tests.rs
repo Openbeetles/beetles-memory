@@ -674,6 +674,7 @@ fn task_learning_maintenance_routes_pending_records_across_all_destinations() {
             memory_store: &memory_store,
         },
         TaskLearningMaintenanceInput {
+            controls: crate::memory::authorization::LearningControls::STANDARD,
             channel: "chat_channel",
             chat_id: "chat-1",
             long_term_subject_visibility: MemorySubjectVisibilityPolicy::OnlySubjects(vec![
@@ -820,6 +821,7 @@ fn task_learning_maintenance_archives_weak_procedure_when_skill_governance_rejec
             memory_store: &memory_store,
         },
         TaskLearningMaintenanceInput {
+            controls: crate::memory::authorization::LearningControls::STANDARD,
             channel: "chat_channel",
             chat_id: "chat-1",
             long_term_subject_visibility: MemorySubjectVisibilityPolicy::OnlySubjects(vec![

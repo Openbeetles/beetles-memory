@@ -889,9 +889,17 @@ impl MemoryRuntimeBuilder {
             )
         })?;
         let memory_space_id = default_memory_space_id(&identity.owner_id);
-        let subject_registry = match self.subject_registry {
-            Some(registry) => registry,
-            None => SubjectRegistry::single_agent_default_with_subject(
+        let observed = store_platform.read_subject_authority(&memory_space_id)?;
+        let subject_registry = match (observed.as_ref(), self.subject_registry) {
+            (Some(root), Some(expected)) if root.registry != expected => {
+                return Err(Error::conflict(
+                    "subject_authority",
+                    "registry_expectation_mismatch",
+                ));
+            }
+            (Some(root), _) => root.registry.clone(),
+            (None, Some(registry)) => registry,
+            (None, None) => SubjectRegistry::single_agent_default_with_subject(
                 &identity.owner_id,
                 &identity.agent_id,
                 None,
@@ -916,12 +924,8 @@ impl MemoryRuntimeBuilder {
                 mounted_subject_id: requested_subject_id.clone(),
                 actor_subject_id: requested_subject_id.clone(),
                 agent_id: identity.agent_id.clone(),
-                relationship_scope: Some(relationship_scope(
-                    &requested_subject_id,
-                    &scope.channel,
-                    &scope.chat_id,
-                    Some(scope.conversation_id_or_chat_id().to_string()),
-                )),
+                // The default chat locator is not an explicit relationship grant.
+                relationship_scope: None,
                 projection_policy: "subject_aware_default".to_string(),
                 write_policy: "subject_candidate_then_space_governance".to_string(),
             },
@@ -969,7 +973,7 @@ impl MemoryRuntimeBuilder {
         let mount = store_platform.open_report();
         let initialize_on_mount = mount.mount_mode != crate::StoreMountMode::ReadOnlyCapacity
             && !mount.sqlite.is_some_and(|sqlite| !sqlite.created);
-        let platform = store_platform.clone().into_arc();
+
         let clock = self
             .clock
             .ok_or_else(|| Error::config("memory_runtime_config", "clock must be configured"))?;
@@ -1022,6 +1026,9 @@ impl MemoryRuntimeBuilder {
             validate_agent_tool_registry_snapshot(profile, registry)
                 .map_err(|error| Error::config(error.stage(), error.to_string()))?;
         }
+        let (store_platform, subject_authority_stamp) =
+            store_platform.bind_authority(observed, &subject_registry)?;
+        let platform = store_platform.clone().into_arc();
         let long_term_memory_read_store = store_platform
             .memory_space_long_term_memory_read_store(&memory_space_id)
             .map_err(|error| Error::config(error.stage(), error.to_string()))?;
@@ -1045,6 +1052,7 @@ impl MemoryRuntimeBuilder {
             subject_id,
             scoped_runtime,
             subject_registry,
+            subject_authority_stamp,
             subject_relationship_graph,
             scope,
             profile,

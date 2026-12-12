@@ -5,14 +5,20 @@
 
 #[path = "support/allocation.rs"]
 mod allocation;
+#[path = "esp_paged_store_contract/authority.rs"]
+mod authority;
 #[path = "esp_paged_store_contract/catalog_preview.rs"]
 mod catalog_preview;
 #[path = "esp_paged_store_contract/compaction.rs"]
 mod compaction;
 #[path = "esp_paged_store_contract/flash.rs"]
 mod flash;
+#[path = "esp_paged_store_contract/isolation.rs"]
+mod isolation;
 #[path = "esp_paged_store_contract/learning.rs"]
 mod learning;
+#[path = "esp_paged_store_contract/schema.rs"]
+mod schema;
 
 use bm_sdk::*;
 use flash::{Cut, Firmware, Flash};
@@ -835,3 +841,6 @@ fn esp_compact_rejects_non_empty_external_grounded_snippets_and_forwards_empty()
     assert_eq!(brief_err.stage(), "external_grounded_snippets");
     assert!(brief_err.to_string().contains("unsupported_plane_on_esp"));
 }
+
+#[path = "esp_paged_store_contract/publication.rs"]
+mod publication;

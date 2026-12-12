@@ -8,7 +8,11 @@ fn check_streams(store: MemoryStoreHandle, root: &std::path::Path) {
         MemoryArchiveScope, MemorySpaceExportRequest, MemorySpacePrivateMaterialPolicy as Policy,
     };
     use std::ops::ControlFlow;
-    let runtime = super::runtime(store);
+    let runtime = super::runtime(store.clone());
+    let live = store
+        .subject_authority_root(runtime.memory_space_id())
+        .unwrap()
+        .unwrap();
     let scope =
         MemoryArchiveScope::subject(runtime.memory_space_id(), runtime.subject_id()).unwrap();
     let requester = super::primary_human_subject_id("owner-default");
@@ -50,7 +54,15 @@ fn check_streams(store: MemoryStoreHandle, root: &std::path::Path) {
             .unwrap();
         assert_eq!(stream, report);
         let config = StoreBackendConfig::sqlite(&target, support::host_test_profile()).unwrap();
-        let restored = super::runtime(support::open_memory_store(config).unwrap());
+        let target_store = support::open_memory_store(config).unwrap();
+        let authority = target_store
+            .subject_authority_root(runtime.memory_space_id())
+            .unwrap()
+            .unwrap();
+        assert_eq!(authority.registry, live.registry);
+        assert_eq!(authority.revision, live.revision);
+        assert_ne!(authority.store_incarnation, live.store_incarnation);
+        let restored = super::runtime(target_store);
         let mounted_path = root.join(format!("{name}-mounted.sqlite3"));
         let mounted_config =
             StoreBackendConfig::sqlite(&mounted_path, support::host_test_profile()).unwrap();

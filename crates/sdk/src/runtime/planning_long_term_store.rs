@@ -535,9 +535,17 @@ fn prepare_long_term_intent_context(
     value: &mut PlanningLongTermVersionIntent,
     plan: &mut MemoryStoreMutationPlan,
 ) -> Result<()> {
+    if let Some(after) = value.current_projection() {
+        sources.require_chat(after.source_scope, after.source_chat_id.as_deref())?;
+    }
     let transition = match value {
-        PlanningLongTermVersionIntent::Advance { transition, .. }
-        | PlanningLongTermVersionIntent::Terminal { transition, .. } => Some(transition),
+        PlanningLongTermVersionIntent::Advance {
+            before, transition, ..
+        }
+        | PlanningLongTermVersionIntent::Terminal { before, transition } => {
+            sources.require_chat(before.source_scope, before.source_chat_id.as_deref())?;
+            Some(transition)
+        }
         PlanningLongTermVersionIntent::Create { .. } => None,
     };
     if let Some(transition) = transition {
@@ -560,8 +568,23 @@ fn prepare_long_term_intent_context(
         }
         PlanningLongTermVersionIntent::Terminal { .. } => {}
     }
+    // A source link addresses a fact owner, not a revision. A refresh from a
+    // different chat must not rewrite the old conversation's auxiliary index.
+    let inherited = match &*value {
+        PlanningLongTermVersionIntent::Advance { before, after, .. }
+            if before.id == after.id
+                && before.kind == after.kind
+                && before.source_scope == after.source_scope =>
+        {
+            Some(before.as_ref())
+        }
+        _ => None,
+    };
     if let Some(entry) = value.current_projection() {
         for source in &entry.transcript_sources {
+            if inherited.is_some_and(|prior| prior.transcript_sources.contains(source)) {
+                continue;
+            }
             let subject = source.subject_id.as_deref().ok_or_else(|| {
                 Error::config("long_term_source_authority", "bound source has no subject")
             })?;
@@ -1535,8 +1558,7 @@ pub(super) struct LongTermOwnerPlanningContext<'a> {
     pub(super) memory_space_id: &'a str,
     pub(super) factual_owner_id: &'a str,
     pub(super) expected_actor_subject_id: &'a str,
-    pub(super) mounted_subject_id: &'a str,
-    pub(super) mounted_relationship_id: Option<&'a str>,
+    pub(super) sources: LongTermSourceContext<'a>,
     pub(super) human_confirmation_authority:
         Option<&'a bm_core::memory::LongTermMemoryHumanConfirmationAuthority>,
     pub(super) store_platform: &'a StorePlatform,
@@ -1554,8 +1576,7 @@ pub(super) fn plan_owner_writes(
         memory_space_id,
         factual_owner_id,
         expected_actor_subject_id,
-        mounted_subject_id,
-        mounted_relationship_id,
+        sources,
         human_confirmation_authority,
         store_platform,
         max_retained_revisions_per_owner,
@@ -1683,13 +1704,7 @@ pub(super) fn plan_owner_writes(
     let planning_store = PlanningLongTermMemoryStore {
         base,
         actor_subject_id: Some(expected_actor_subject_id),
-        sources: LongTermSourceContext {
-            platform: Some(store_platform),
-            memory_space_id,
-            mounted_subject_id,
-            mounted_relationship_id,
-            admitted_turn: None,
-        },
+        sources,
         state: Mutex::new(PlanningLongTermState {
             changes,
             read_set,

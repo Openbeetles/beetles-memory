@@ -715,7 +715,9 @@ mod projection_budget_truncation_tests {
                         source_chat_id: Some("chat-a".to_string()),
                         source_type: None,
                         source_scope: None,
-                        subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+                        subject_visibility: MemorySubjectVisibilityPolicy::OnlySubjects(vec![
+                            runtime.subject_id().to_owned(),
+                        ]),
                         provenance: LongTermMemoryProvenance::new(
                             MemoryEvidenceAuthority::ProgramMemoryCanonical,
                         ),

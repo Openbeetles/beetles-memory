@@ -268,6 +268,7 @@ fn check_row(
         | bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE
         | bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE
         | bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE
+        | crate::store_internal::platform::subject_authority::NAMESPACE
         | crate::store_internal::compaction::CHECKPOINT
         | crate::store_internal::compaction::GOVERNANCE
         | "conversation_transcript_alias"

@@ -55,6 +55,7 @@ impl<F: FnMut(&str, &str) -> Result<serde_json::Value>> SourceRead<'_, F> {
 pub(crate) fn verify_governed_method_material_sources(
     space: &str,
     subject: &str,
+    chat_id: &str,
     materials: &[MethodLearningMaterialRefV1],
     read: impl FnMut(&str, &str) -> Result<serde_json::Value>,
 ) -> Result<bool> {
@@ -74,12 +75,13 @@ pub(crate) fn verify_governed_method_material_sources(
             _ => None,
         })
         .collect::<Vec<_>>();
-    verify_governed_revisions(space, subject, &revisions, read)
+    verify_governed_revisions(space, subject, chat_id, &revisions, read)
 }
 
 pub(crate) fn verify_governed_producer_sources(
     space: &str,
     subject: &str,
+    chat_id: &str,
     historical: &ProceduralProducerSourceAuthorityV1,
     current: &ProceduralProducerSourceAuthorityV1,
     read: impl FnMut(&str, &str) -> Result<serde_json::Value>,
@@ -93,12 +95,13 @@ pub(crate) fn verify_governed_producer_sources(
             _ => None,
         })
         .collect::<Vec<_>>();
-    verify_governed_revisions(space, subject, &revisions, read)
+    verify_governed_revisions(space, subject, chat_id, &revisions, read)
 }
 
 fn verify_governed_revisions(
     space: &str,
     subject: &str,
+    chat_id: &str,
     revisions: &[(&GovernedOwnerRevisionRef, Option<&str>)],
     mut read: impl FnMut(&str, &str) -> Result<serde_json::Value>,
 ) -> Result<bool> {
@@ -124,9 +127,14 @@ fn verify_governed_revisions(
                 snapshot.required(MEMORY_MUTATION_AUDIT_NAMESPACE, &operation.storage_key())?;
         }
         permitted &= match revision.owner_ref.owner_plane {
-            GovernedMemoryOwnerPlane::LongTerm => {
-                long_term_source(&mut snapshot, space, subject, revision, content_digest)?
-            }
+            GovernedMemoryOwnerPlane::LongTerm => long_term_source(
+                &mut snapshot,
+                space,
+                subject,
+                chat_id,
+                revision,
+                content_digest,
+            )?,
             GovernedMemoryOwnerPlane::EvidenceDocument => {
                 evidence_source(&mut snapshot, space, subject, revision, content_digest)?
             }
@@ -147,6 +155,7 @@ fn long_term_source<F: FnMut(&str, &str) -> Result<serde_json::Value>>(
     read: &mut SourceRead<'_, F>,
     space: &str,
     subject: &str,
+    chat_id: &str,
     reference: &GovernedOwnerRevisionRef,
     digest: Option<&str>,
 ) -> Result<bool> {
@@ -323,8 +332,12 @@ fn long_term_source<F: FnMut(&str, &str) -> Result<serde_json::Value>>(
             material.governed_content.provenance.source_authority,
             material.privacy_class,
             false,
-        ) || material.subject_visibility.decision_for_subject(subject)?
-            != MemorySubjectVisibilityDecision::Allowed
+        ) || !material
+            .governed_content
+            .source_scope
+            .permits_chat(material.governed_content.source_chat_id.as_deref(), chat_id)
+            || material.subject_visibility.decision_for_subject(subject)?
+                != MemorySubjectVisibilityDecision::Allowed
         {
             return Ok(false);
         }

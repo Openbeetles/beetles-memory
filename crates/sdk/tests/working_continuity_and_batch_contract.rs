@@ -193,6 +193,26 @@ fn cross_channel_continuity_bridges_same_owner_and_withdraws_exact_zero_on_delet
         .build()
         .unwrap();
 
+    let before = web_runtime
+        .project(MemoryProjectionRequest {
+            binding: ProceduralProjectionBindingV1::Preview,
+            temporal_operation: MemoryRecallTemporalOperation::HistoricalAsOf {
+                as_of_time: 1_800_000_099,
+            },
+            user_query: "How is the staging rollout going?".to_owned(),
+            system_max_len: 4096,
+            recent_messages_limit: 4,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    assert!(!before
+        .provider_payload()
+        .system_memory_block()
+        .contains("4299-alpha"));
+
     let projected = web_runtime
         .project(MemoryProjectionRequest {
             binding: ProceduralProjectionBindingV1::Turn {
@@ -230,6 +250,22 @@ fn cross_channel_continuity_bridges_same_owner_and_withdraws_exact_zero_on_delet
     );
 
     cli_runtime
+        .finalize_turn(MemoryTurnFinalizeRequest {
+            turn: make_turn(
+                "turn-cli-2",
+                "cli",
+                "conv-cli",
+                cli_runtime.subject_id(),
+                "Check independent build 6401-beta",
+                "I will inspect 6401-beta.",
+            ),
+            learning: PostTurnLearningInputV3::empty(),
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .unwrap();
+
+    cli_runtime
         .request_transcript_lifecycle(MemoryTranscriptLifecycleRequest {
             memory_space_id: cli_runtime.memory_space_id().to_owned(),
             channel_id: "cli".to_owned(),
@@ -262,6 +298,11 @@ fn cross_channel_continuity_bridges_same_owner_and_withdraws_exact_zero_on_delet
             .contains("4299-alpha"),
         "DeleteRaw must withdraw working continuity pulse to exact-zero"
     );
+
+    assert!(after_delete
+        .provider_payload()
+        .system_memory_block()
+        .contains("6401-beta"));
 
     drop(cli_runtime);
     drop(web_runtime);

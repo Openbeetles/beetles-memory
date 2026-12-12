@@ -1456,6 +1456,7 @@ mod tests {
                 perception_retention: None,
                 perception_source_uses: vec![],
                 external_content_manifest: None,
+                source_scope: None,
                 mounted_relationship_id: None,
                 now_secs,
             },

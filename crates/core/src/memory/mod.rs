@@ -18,6 +18,7 @@ mod archive_benchmark;
 mod archive_plane;
 mod archive_search;
 mod archive_selector;
+pub mod authorization;
 mod autonomy_strategy;
 mod context_window;
 mod continuity_capsule;
@@ -299,7 +300,7 @@ pub use long_term::{
     LongTermMemorySlotLookup, LongTermMemorySourceScope, LongTermMemorySourceType,
     LongTermMemoryStaleHint, LongTermMemoryStore, LongTermVisualReplayLineage,
     MemorySemanticJudgmentSource, MemorySubjectVisibilityDecision, MemorySubjectVisibilityPolicy,
-    MAX_LONG_TERM_GOVERNED_EVIDENCE_REFS, MAX_LONG_TERM_MEMORY_BLOCK_LEN,
+    PrivateFactScope, MAX_LONG_TERM_GOVERNED_EVIDENCE_REFS, MAX_LONG_TERM_MEMORY_BLOCK_LEN,
     MAX_LONG_TERM_MEMORY_CONTENT_LEN, MAX_LONG_TERM_MEMORY_ITEMS, MAX_LONG_TERM_MEMORY_KEYWORDS,
     MAX_LONG_TERM_MEMORY_KEYWORD_LEN, REL_PATH_LONG_TERM_MEMORIES,
 };
@@ -329,17 +330,18 @@ pub use long_term_control::{
     LongTermMemoryControlRevision, LongTermMemoryControlRevisionIntent, LongTermMemoryControlWrite,
     LongTermMemoryGovernancePolicyMutationPlan, LongTermMemoryHumanConfirmationAuthority,
     LongTermMemoryOwnerWrite, LongTermMemoryTombstone, LongTermMemoryVersionMutationIntent,
-    LongTermTransitionBasis, LongTermVersionOwnerSnapshot, MemoryDeferredGovernanceImpactReport,
-    MemoryGovernancePolicyMutation, MemoryGovernancePolicyMutationReport,
-    MemoryGovernancePolicyRef, MemoryGovernanceSelector, MemoryGovernanceSuppressionDuration,
-    MemoryLongTermAffectedFacetDoc, MemoryLongTermAffectedRecord, MemoryLongTermControlDecision,
-    MemoryLongTermControlView, MemoryLongTermDetailReport, MemoryLongTermGovernancePolicy,
-    MemoryLongTermListReport, MemoryLongTermMutation, MemoryLongTermMutationReport,
-    MemoryLongTermRecordReport, MemoryLongTermSelector, MemoryLongTermTarget,
-    MemoryLongTermTargetResolutionReport, MemoryLongTermTombstoneRef, MemoryProjectionImpactReport,
-    LONG_TERM_CONTROL_AUDIT_NAMESPACE, LONG_TERM_CONTROL_REVISION_NAMESPACE,
-    LONG_TERM_CONTROL_SCHEMA_VERSION, LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-    LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION, LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+    LongTermTombstoneScope, LongTermTransitionBasis, LongTermVersionOwnerSnapshot,
+    MemoryDeferredGovernanceImpactReport, MemoryGovernancePolicyMutation,
+    MemoryGovernancePolicyMutationReport, MemoryGovernancePolicyRef, MemoryGovernanceSelector,
+    MemoryGovernanceSuppressionDuration, MemoryLongTermAffectedFacetDoc,
+    MemoryLongTermAffectedRecord, MemoryLongTermControlDecision, MemoryLongTermControlView,
+    MemoryLongTermDetailReport, MemoryLongTermGovernancePolicy, MemoryLongTermListReport,
+    MemoryLongTermMutation, MemoryLongTermMutationReport, MemoryLongTermRecordReport,
+    MemoryLongTermSelector, MemoryLongTermTarget, MemoryLongTermTargetResolutionReport,
+    MemoryLongTermTombstoneRef, MemoryProjectionImpactReport, LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+    LONG_TERM_CONTROL_REVISION_NAMESPACE, LONG_TERM_CONTROL_SCHEMA_VERSION,
+    LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
+    LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
 };
 #[cfg(any(test, feature = "nonproduction-replay-harness"))]
 pub(crate) use long_term_extraction::{
@@ -918,13 +920,13 @@ pub use transcript::{
     TranscriptSearchCandidate, TranscriptSearchCandidatePage, TranscriptSearchExcerpt,
     TranscriptSearchHit, TranscriptSearchLifecycle, TranscriptSearchNormalizerV1,
     TranscriptSearchPage, TranscriptSearchQuery, TranscriptSearchScope, TranscriptSearchSort,
-    TranscriptTextHighlight, TranscriptTimelineAnchor, TranscriptTimelineCandidatePage,
-    TranscriptTimelinePage, TranscriptTimelineQuery, TranscriptTurnCursor, TranscriptTurnPage,
-    TranscriptTurnRecord, TranscriptUtcRange, MAX_TRANSCRIPT_ACTIVITY_BUCKETS,
-    MAX_TRANSCRIPT_INDEX_TERMS_PER_MESSAGE, MAX_TRANSCRIPT_QUERY_CURSOR_BYTES,
-    MAX_TRANSCRIPT_SEARCH_EXCERPT_CHARS, MAX_TRANSCRIPT_SEARCH_QUERY_BYTES,
-    MAX_TRANSCRIPT_SEARCH_QUERY_CHARS, MAX_TRANSCRIPT_SEARCH_TERMS,
-    TRANSCRIPT_CURSOR_DISCLOSURE_POLICY_SCHEMA_V1,
+    TranscriptSessionSlice, TranscriptTextHighlight, TranscriptTimelineAnchor,
+    TranscriptTimelineCandidatePage, TranscriptTimelinePage, TranscriptTimelineQuery,
+    TranscriptTurnCursor, TranscriptTurnPage, TranscriptTurnRecord, TranscriptUtcRange,
+    MAX_TRANSCRIPT_ACTIVITY_BUCKETS, MAX_TRANSCRIPT_INDEX_TERMS_PER_MESSAGE,
+    MAX_TRANSCRIPT_QUERY_CURSOR_BYTES, MAX_TRANSCRIPT_SEARCH_EXCERPT_CHARS,
+    MAX_TRANSCRIPT_SEARCH_QUERY_BYTES, MAX_TRANSCRIPT_SEARCH_QUERY_CHARS,
+    MAX_TRANSCRIPT_SEARCH_TERMS, TRANSCRIPT_CURSOR_DISCLOSURE_POLICY_SCHEMA_V1,
 };
 pub use turn_commit::{
     canonical_turn_learning_digest, commit_canonical_turn_delta_with_transcript,
@@ -1429,6 +1431,7 @@ mod session_replay_lineage_tests {
         let mut record =
             SessionMessageRecord::from(SessionMessage::synthetic("assistant", "saw red"));
         record.transcript_ref = Some(TranscriptEvidenceRef {
+            canonical_turn_digest: None,
             memory_space_id: "space".into(),
             channel_id: "local".into(),
             conversation_id: "conversation".into(),

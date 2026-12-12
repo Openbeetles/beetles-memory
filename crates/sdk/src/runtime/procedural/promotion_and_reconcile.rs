@@ -419,7 +419,12 @@ impl MemoryRuntime {
         job: &ProceduralFeedbackJobV2,
         lease_owner: &str,
     ) -> Result<ProceduralFeedbackCompletionOutcome> {
-        if !self.capabilities.procedural_learning.worker.visible {
+        if !self
+            .subject_registry()
+            .learning_controls(self.subject_id())
+            .learn_procedures
+            || !self.capabilities.procedural_learning.worker.visible
+        {
             return Err(feedback_error(
                 crate::ProceduralLearningErrorKeyV1::CapabilityUnavailable,
             ));

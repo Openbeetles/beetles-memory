@@ -5,7 +5,7 @@ use super::turn_transcript_ops::NS_TX_CONV;
 use super::MemoryRuntime;
 use bm_core::memory::{
     canonical_turn_learning_digest, CanonicalTurnDelta, ConversationCatalogEntry, ConversationKey,
-    HostOpaqueRef, PostTurnLearningEvidenceV3, TranscriptCatalogLifecycle,
+    HostOpaqueRef, PostTurnLearningEvidenceV3, PrivateFactScope, TranscriptCatalogLifecycle,
     TranscriptLifecycleState, TranscriptLifecycleTransition, TranscriptRedactionState,
     TranscriptReplayView, TranscriptTurnRecord,
 };
@@ -77,7 +77,13 @@ mod catalog_tests {
     #[test]
     fn older_catalog_slot_requires_a_verified_source_before_exposing_a_later_preview() {
         let key = ConversationKey::new("space", "channel", "conversation").unwrap();
-        let mut old = Head::empty(&key);
+        let registry =
+            bm_core::memory::SubjectRegistry::single_agent_default("owner", "agent").unwrap();
+        let runtime =
+            bm_core::memory::SubjectScopedRuntime::single_agent_default("owner", "agent", None)
+                .unwrap();
+        let scope = PrivateFactScope::resolve(&registry, &runtime).unwrap();
+        let mut old = Head::empty(&key, &scope);
         old.views[0] = bm_core::compact_runtime::json::from_slice(
             br#"{"turns":2,"messages":3,"active":2,"first":36,"last":48}"#,
         )
@@ -161,6 +167,7 @@ fn state_slot(state: TurnState) -> Result<usize> {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Head {
+    source_scope: Box<PrivateFactScope>,
     pub key: ConversationKey,
     pub revision: u64,
     pub digest: String,
@@ -209,8 +216,9 @@ impl Head {
             PreviewOrigin::Unindexed => view.first.map(|t| (self.visible_start(), t)),
         }
     }
-    fn empty(key: &ConversationKey) -> Self {
+    fn empty(key: &ConversationKey, scope: &PrivateFactScope) -> Self {
         Self {
+            source_scope: Box::new(scope.clone()),
             key: key.clone(),
             revision: 0,
             digest: String::new(),
@@ -230,7 +238,10 @@ impl Head {
         self.last.checked_add(1).ok_or_else(invalid)
     }
     pub fn append(&mut self, turn: &TranscriptTurnRecord, digest: &str) -> Result<()> {
-        if turn.sequence != self.next()? || turn.key != self.key {
+        if turn.sequence != self.next()?
+            || turn.key != self.key
+            || !self.source_scope.permits_turn(turn)
+        {
             return Err(invalid());
         }
         self.last = turn.sequence;
@@ -397,38 +408,137 @@ pub(super) struct TurnReceipt {
     pub digest: String,
 }
 
+fn transcript_head_key(key: &ConversationKey, subject_id: &str) -> String {
+    bare_hex_sha256(
+        "esp_transcript_head",
+        &[
+            key.memory_space_id.as_bytes(),
+            subject_id.as_bytes(),
+            key.channel_id.as_bytes(),
+            key.conversation_id.as_bytes(),
+        ],
+    )
+}
+
+fn sequence_key(head: &str, sequence: u64) -> String {
+    format!("{head}:{sequence:016x}")
+}
+
+fn receipt_key(head: &str, id: &str) -> String {
+    bare_hex_sha256("esp_transcript_turn_id", &[head.as_bytes(), id.as_bytes()])
+}
+
+impl Head {
+    fn verified_sequence(
+        &self,
+        seq: u64,
+        mut turn: Box<TranscriptTurnRecord>,
+        applied: Option<AppliedState>,
+    ) -> Result<Box<TranscriptTurnRecord>> {
+        if turn.sequence != seq || turn.key != self.key || !self.source_scope.permits_turn(&turn) {
+            return Err(invalid());
+        }
+        if self.generation != 0 {
+            self.apply(&mut turn, applied.map_or(0, |state| state.generation));
+        }
+        Ok(turn)
+    }
+}
+
+/// Resolve one sealed source under the caller's exclusive authority lock.
+/// The recipient is never mounted on the sender's private transcript.
+pub(super) fn share_source_locked(
+    i: &crate::store::sharing::Source,
+    mut read: impl FnMut(&str, &str) -> Result<Option<Box<[u8]>>>,
+) -> Result<Box<TranscriptTurnRecord>> {
+    use super::compact_turn_doc::{into_turn_record_boxed, CompactStoredTurnV1};
+    use super::turn_transcript_ops::NS_TX_TURN;
+    use bm_core::compact_runtime::json::from_slice;
+
+    let address = transcript_head_key(&i.key, &i.sender.agent.subject_id);
+    let head = from_slice::<Box<Head>>(&read(NS_TX_CONV, &address)?.ok_or_else(invalid)?)
+        .map_err(|_| invalid())?;
+    if head.key != i.key
+        || i.sequence == 0
+        || i.sequence > head.last
+        || head.source_scope.mounted() != &i.sender.agent
+        || head.source_scope.actor() != &i.sender.human
+        || head.source_scope.relationship().is_some()
+    {
+        return Err(invalid());
+    }
+    let receipt = from_slice::<TurnReceipt>(
+        &read(NS_TURN_ID, &receipt_key(&address, &i.turn_id))?.ok_or_else(invalid)?,
+    )
+    .map_err(|_| invalid())?;
+    if receipt.sequence != i.sequence {
+        return Err(invalid());
+    }
+    let key = sequence_key(&address, i.sequence);
+    let state = read(NS_APPLIED, &key)?
+        .map(|raw| from_slice::<AppliedState>(&raw).map_err(|_| invalid()))
+        .transpose()?;
+    let stored =
+        from_slice::<Box<CompactStoredTurnV1>>(&read(NS_TX_TURN, &key)?.ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+    let turn = head.verified_sequence(i.sequence, into_turn_record_boxed(*stored), state)?;
+    // Bulk withdrawals leave valid source references below the visible floor.
+    // Resolve the lifecycle overlay before checking that no raw source survived.
+    if turn.turn_id != i.turn_id
+        || (i.sequence < head.visible_start()
+            && turn.redaction_state == TranscriptRedactionState::RawAvailable)
+    {
+        return Err(invalid());
+    }
+    Ok(turn)
+}
+
 impl MemoryRuntime {
     pub(super) fn head_key(&self, key: &ConversationKey) -> String {
-        bare_hex_sha256(
-            "esp_transcript_head",
-            &[
-                key.memory_space_id.as_bytes(),
-                self.config.subject_id.as_bytes(),
-                key.channel_id.as_bytes(),
-                key.conversation_id.as_bytes(),
-            ],
-        )
+        transcript_head_key(key, &self.config.subject_id)
     }
     pub(super) fn owner_key(&self) -> String {
         bare_hex_sha256(
             "esp_transcript_owner",
             &[
                 self.config.memory_space_id.as_bytes(),
-                self.config.subject_id.as_bytes(),
+                self.config.fact_partition.digest().as_bytes(),
             ],
         )
     }
     pub(super) fn seq_key(&self, key: &ConversationKey, sequence: u64) -> String {
-        format!("{}:{sequence:016x}", self.head_key(key))
+        sequence_key(&self.head_key(key), sequence)
     }
     fn id_key(&self, key: &ConversationKey, id: &str) -> String {
-        bare_hex_sha256(
-            "esp_transcript_turn_id",
-            &[self.head_key(key).as_bytes(), id.as_bytes()],
-        )
+        receipt_key(&self.head_key(key), id)
     }
     #[inline(never)]
     pub(super) fn read_head(&self, key: &ConversationKey) -> Result<Box<Head>> {
+        let head = self.load_head(key)?;
+        self.authorize_transcript_head(&head)?;
+        Ok(head)
+    }
+
+    pub(super) fn authorize_transcript_head(&self, head: &Head) -> Result<()> {
+        if head.source_scope.as_ref() != self.config.fact_partition.scope() {
+            return Err(Error::config_code(
+                "conversation_transcript_scope",
+                "source_scope_mismatch",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn read_learning_head(&self, key: &ConversationKey) -> Result<Box<Head>> {
+        let head = self.load_head(key)?;
+        head.source_scope.authorize_learning_worker(
+            &self.config.subject_registry,
+            &self.config.scoped_runtime,
+        )?;
+        Ok(head)
+    }
+
+    fn load_head(&self, key: &ConversationKey) -> Result<Box<Head>> {
         if key.memory_space_id != self.config.memory_space_id {
             return Err(Error::config_code(
                 "conversation_transcript_scope",
@@ -439,7 +549,7 @@ impl MemoryRuntime {
             .config
             .store
             .get_json_boxed::<Head>(NS_TX_CONV, &self.head_key(key))?
-            .unwrap_or_else(|| Box::new(Head::empty(key)));
+            .unwrap_or_else(|| Box::new(Head::empty(key, self.config.fact_partition.scope())));
         if &head.key != key {
             return Err(invalid());
         }
@@ -451,11 +561,14 @@ impl MemoryRuntime {
             .get_json(NS_TURN_ID, &self.id_key(key, id))
     }
     pub(super) fn input_digest(
+        &self,
         delta: &CanonicalTurnDelta,
         refs: &[HostOpaqueRef],
         evidence: Option<&PostTurnLearningEvidenceV3>,
     ) -> Result<String> {
-        let host = bm_core::compact_runtime::json::to_vec(refs).map_err(|_| invalid())?;
+        let source = self.config.fact_partition.scope();
+        let host =
+            bm_core::compact_runtime::json::to_vec(&(refs, source)).map_err(|_| invalid())?;
         Ok(bare_hex_sha256(
             "esp_transcript_operation",
             &[
@@ -599,21 +712,17 @@ impl MemoryRuntime {
     ) -> Result<Box<TranscriptTurnRecord>> {
         let key = &head.key;
         let skey = self.seq_key(key, seq);
-        let mut turn = self
+        let turn = self
             .load_stored_turn_boxed(&skey, limit)?
             .ok_or_else(invalid)?;
-        if turn.sequence != seq || turn.key != *key || turn.subject != self.config.subject_id {
-            return Err(invalid());
-        }
-        if head.generation != 0 {
-            let seen = self
-                .config
+        let applied = if head.generation != 0 {
+            self.config
                 .store
                 .get_json::<AppliedState>(NS_APPLIED, &skey)?
-                .map_or(0, |state| state.generation);
-            head.apply(&mut turn, seen);
-        }
-        Ok(turn)
+        } else {
+            None
+        };
+        head.verified_sequence(seq, turn, applied)
     }
     pub(super) fn materialize_turn(
         &self,
@@ -644,12 +753,20 @@ impl MemoryRuntime {
     /// A projection references an already committed turn. Its indexed identity
     /// and withdrawal marks are sufficient to decide source eligibility.
     #[inline(never)]
-    pub(super) fn continuity_source_active(&self, key: &ConversationKey, id: &str) -> Result<bool> {
+    pub(super) fn continuity_source_active(
+        &self,
+        head: &Head,
+        id: &str,
+        sequence: u64,
+    ) -> Result<bool> {
+        let key = &head.key;
         let Some(receipt) = self.receipt(key, id)? else {
             return Ok(false);
         };
-        let head = self.read_head(key)?;
-        if receipt.sequence < head.visible_start() || receipt.sequence > head.last {
+        if receipt.sequence != sequence
+            || receipt.sequence < head.visible_start()
+            || receipt.sequence > head.last
+        {
             return Ok(false);
         }
         let state = self

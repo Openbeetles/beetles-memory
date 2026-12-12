@@ -313,6 +313,7 @@ impl StorePlatform {
             schema_manifest,
             open_report: report,
             read_only_cursor_seed: None,
+            subject_authority: None,
             runtime_budget_authority,
             subject_soul_open_closure_certificate,
         };
@@ -511,6 +512,12 @@ impl StorePlatform {
         let mut context = context.with_subject_soul_open_closure_certificate(
             self.subject_soul_open_closure_certificate().clone(),
         );
+        // Read authority and content under the same engine snapshot. Include
+        // the exact authority key in the receipt and the operation budget.
+        super::subject_authority::validate_mounted_authority(
+            self.subject_authority.as_deref(),
+            |ns, key| context.read_json_value(ns, key),
+        )?;
         let output = read(&mut context)?;
         let mut receipt_count = 0u64;
         let (receipt, read_set) = context.finish()?;
@@ -1161,7 +1168,7 @@ impl StorePlatform {
         let blob_preconditions = commit_preconditions.blobs;
         let transaction_timestamp =
             canonical_transaction_timestamp(&batch, runtime_timestamp_unix_secs)?;
-        self.append_conversation_derived_ref_recall_index_closure(
+        let bound_aux = self.append_conversation_derived_ref_recall_index_closure(
             &mut batch,
             &mut preconditions,
             transaction_timestamp,
@@ -1252,7 +1259,7 @@ impl StorePlatform {
             &batch,
             &preconditions,
         )?;
-        self.validate_planned_recall_indexes(&batch, &preconditions)?;
+        self.validate_planned_recall_indexes(&batch, &preconditions, &bound_aux)?;
         validate_evidence_effect_address_closure(&batch, &preconditions)?;
         validate_governed_owner_facet_closure(&batch, &preconditions)?;
         validate_graph_manifest_closure(&batch, &preconditions)?;

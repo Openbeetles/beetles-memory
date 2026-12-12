@@ -19,7 +19,8 @@ impl SqliteStoreEngine {
         if media_blobs.is_none() {
             super::super::engine::reject_visual_episode_in_plain_scoped_replace(request)?;
         }
-        crate::store_internal::transaction::validate_visual_archive_import_against_live(
+        crate::store_internal::platform::subject_authority::validate_scoped_replacement(
+            admission,
             request,
             |namespace, key| {
                 tx.query_row(

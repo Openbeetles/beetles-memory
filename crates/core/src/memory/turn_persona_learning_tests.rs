@@ -486,6 +486,10 @@ fn persona_value_observation_is_distinct_from_governance_order() {
 #[test]
 fn subject_values_are_canonical_and_cannot_cross_relationship_scope() {
     let (_, _, transcript, proposal) = fixture();
+    proposal.validate_against(&transcript, None).unwrap();
+    assert!(proposal
+        .validate_against(&transcript, Some("relationship-a"))
+        .is_err());
     let original = serde_json::to_value(proposal).unwrap();
     for value in [
         "",

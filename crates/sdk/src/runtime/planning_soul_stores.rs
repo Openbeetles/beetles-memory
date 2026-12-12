@@ -882,6 +882,7 @@ pub(super) struct SubjectSoulAutonomousPlanningBase {
     pub(super) include_current_generation_layers: bool,
     pub(super) selected_core: Option<SelfAuthoredCore>,
     pub(super) turn_transcript: Option<TranscriptTurnRecord>,
+    pub(super) learning_controls: bm_core::memory::authorization::LearningControls,
     pub(super) persona_evidence: Option<bm_core::memory::GovernedTurnPersonaEvidenceV1>,
     pub(super) inherited_sources: Vec<bm_core::memory::SubjectSoulSourceRefV1>,
 }

@@ -564,6 +564,11 @@ fn control_post_image_rejects_terminal_visibility_drift_from_exact_predecessor()
         .failures
         .contains(&"long_term_control_tombstone_owner_version_or_digest_drift".to_string()));
 
+    let mut widened = closure.clone();
+    widened.tombstones[0].after.as_mut().unwrap().source_scope =
+        bm_core::memory::LongTermTombstoneScope::User;
+    assert!(!validate_long_term_control_post_image(&widened).accepted);
+
     let mut old_schema = closure;
     old_schema.tombstones[0]
         .after

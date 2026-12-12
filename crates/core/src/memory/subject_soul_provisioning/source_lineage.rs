@@ -1128,17 +1128,32 @@ pub fn plan_subject_soul_source_withdrawal_v1(
             "one Soul generation cannot have multiple founding charters",
         ));
     }
-    let mut pending = SubjectSoulPendingSourceReviewV1 {
-        epoch: review.epoch,
-        withdrawal_operation_id: intent.operation_id.clone(),
-        withdrawal_intent_digest: intent_digest.clone(),
-        basis_head_digest: snapshot.head.head_digest.clone(),
-        founding_material_digest: founding_digests.into_iter().next(),
-        recorded_at,
-        content_digest: String::new(),
-    };
-    pending.content_digest = pending.digest(owner, snapshot.head.generation)?;
-    review.pending = Some(pending);
+    // Removing an unused observation or denying a retained revision is
+    // deterministic. Never freeze a proven independent current revision for
+    // those effects alone. A prior hold, lost derived state or privacy layer
+    // still requires a fresh review bound to this withdrawal epoch.
+    if review.requires_review()
+        || snapshot
+            .current_material
+            .as_ref()
+            .is_none_or(|material| review.denies_revision(material))
+        || delete_addresses.iter().any(|address| {
+            address.namespace
+                != SubjectSoulGenerationLayerKindV1::TurnPersonaEvidence.canonical_namespace()
+        })
+    {
+        let mut pending = SubjectSoulPendingSourceReviewV1 {
+            epoch: review.epoch,
+            withdrawal_operation_id: intent.operation_id.clone(),
+            withdrawal_intent_digest: intent_digest.clone(),
+            basis_head_digest: snapshot.head.head_digest.clone(),
+            founding_material_digest: founding_digests.into_iter().next(),
+            recorded_at,
+            content_digest: String::new(),
+        };
+        pending.content_digest = pending.digest(owner, snapshot.head.generation)?;
+        review.pending = Some(pending);
+    }
     post_manifest.manifest_revision =
         next_subject_soul_manifest_revision(post_manifest.manifest_revision)?;
     post_manifest.refresh_digest()?;

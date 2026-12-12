@@ -54,6 +54,10 @@ impl LlmClient for LearningModel {
                 "model must interpret canonical observations, not its own previous interpretation"
             );
             if self.growth {
+                assert!(
+                    input["relationship_id"].is_null(),
+                    "subject-wide growth requires a subject source"
+                );
                 serde_json::json!({
                     "decision": "growth", "scope": "subject", "priority_order": [], "value_orientation": GROWTH,
                     "relationship_posture": "", "supporting_observations": [{
@@ -150,7 +154,7 @@ fn review_runtime_for_store(store: MemoryStoreHandle) -> Arc<MemoryRuntime> {
     Arc::new(
         MemoryRuntime::builder()
             .identity(MemoryIdentity::new(agent, owner).unwrap())
-            .scope(MemoryScope::new("sdk.direct", "learning-chat-review-persona").unwrap())
+            .scope(MemoryScope::new("sdk.direct", "relationship-chat-review-persona").unwrap())
             .store(store)
             .subject_registry(registry)
             .subject_relationship_graph(graph)
@@ -162,7 +166,7 @@ fn review_runtime_for_store(store: MemoryStoreHandle) -> Arc<MemoryRuntime> {
                 relationship_scope: Some(bm_core::memory::RelationshipScope {
                     relationship_id: RELATIONSHIP.into(),
                     channel: "sdk.direct".into(),
-                    conversation_id: Some("learning-chat-review-persona".into()),
+                    conversation_id: Some("relationship-chat-review-persona".into()),
                 }),
                 projection_policy: "subject_aware_default".into(),
                 write_policy: "subject_candidate_then_space_governance".into(),
@@ -440,6 +444,20 @@ fn reopen_proof(config: StoreBackendConfig, persistent: bool) {
     );
     assert_metadata_private(&reopened);
     drop(reopened);
+    let active = store
+        .subject_authority_root(&default_memory_space_id("persona-learning-owner"))
+        .unwrap()
+        .unwrap();
+    let mut registry = active.registry.clone();
+    registry
+        .upsert_subject(SubjectDescriptor::agent_persona(
+            default_agent_subject_id("other-persona"),
+            "Other persona",
+        ))
+        .unwrap();
+    store
+        .compare_exchange_subject_registry(&active, registry)
+        .unwrap();
     let other = runtime_for_store(store, "other-persona");
     install(&other);
     let foreign = LearningModel::new(false);
@@ -574,11 +592,14 @@ fn four_independent_production_observations_form_governed_core_and_project() {
 
 fn source_review_recovery_proof(config: StoreBackendConfig, persistent: bool) {
     let store = support::open_memory_store(config.clone()).unwrap();
+    // Subject growth and the independent relationship floor have separate sources.
+    let subject = runtime_for_store(store.clone(), "review-persona");
+    install(&subject);
     let mut runtime = review_runtime_for_store(store.clone());
     install(&runtime);
     for index in 0..4 {
         run_turn(
-            &runtime,
+            &subject,
             &format!("review-source-{index}"),
             &LearningModel::new(true),
         );
@@ -642,6 +663,7 @@ fn source_review_recovery_proof(config: StoreBackendConfig, persistent: bool) {
     let source_message = &source_turn.input_messages[0];
     assert_eq!(source_message.content.as_deref(), Some(INDEPENDENT_FACT));
     let independent_citation = TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: independent.key.memory_space_id,
         channel_id: independent.key.channel_id,
         conversation_id: independent.key.conversation_id,
@@ -667,7 +689,11 @@ fn source_review_recovery_proof(config: StoreBackendConfig, persistent: bool) {
                     source_chat_id: Some(runtime.scope().chat_id.clone()),
                     source_type: None,
                     source_scope: None,
-                    subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+                    subject_visibility: MemorySubjectVisibilityPolicy::private_for(
+                        runtime.subject_registry(),
+                        runtime.scoped_runtime(),
+                    )
+                    .unwrap(),
                     provenance: LongTermMemoryProvenance::new(
                         MemoryEvidenceAuthority::UserAsserted,
                     ),
@@ -752,16 +778,17 @@ fn source_review_recovery_proof(config: StoreBackendConfig, persistent: bool) {
         .provider_payload()
         .system_memory_block()
         .contains(GROWTH));
-    runtime
+    subject
         .request_transcript_lifecycle(MemoryTranscriptLifecycleRequest {
-            memory_space_id: runtime.memory_space_id().into(),
+            memory_space_id: subject.memory_space_id().into(),
             channel_id: "sdk.direct".into(),
-            conversation_id: runtime.scope().chat_id.clone(),
+            conversation_id: subject.scope().chat_id.clone(),
             turn_id: Some("review-source-0".into()),
             transition: TranscriptLifecycleTransition::DeleteRaw,
             reason: "withdraw_observation_source".into(),
         })
         .unwrap();
+    drop(subject);
     drop(runtime);
     let store = if persistent {
         drop(store);
@@ -819,11 +846,14 @@ fn source_review_recovery_proof(config: StoreBackendConfig, persistent: bool) {
             .purpose,
         bm_core::memory::SoulTurnSourcePurposeV1::SourceReview { .. }
     ));
+    let subject = runtime_for_store(store.clone(), "review-persona");
+    install(&subject);
     run_turn(
-        &runtime,
+        &subject,
         "review-new-observation",
         &LearningModel::new(true),
     );
+    drop(subject);
     drop(runtime);
     let store = if persistent {
         drop(store);

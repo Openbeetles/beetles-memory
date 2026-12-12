@@ -11,10 +11,10 @@ use std::fmt::Write as _;
 
 use super::{
     build_archive_reconcile_drafts, maintain_archive_search_backend, memory_capability_profile,
-    plan_governed_shared_memory, plan_long_term_memory_owner_mutation, LongTermMemoryDraft,
-    LongTermMemoryEntry, LongTermMemoryEntryPlan, LongTermMemoryOwnerMutation,
-    LongTermMemoryReadStore, MemoryProfile, MemoryStore, SessionMessage, SessionStore,
-    SessionSummaryStore, SharedMemoryWriteSource, TurnLedgerStore, MAX_SESSION_ENTRIES,
+    plan_governed_shared_memory, plan_long_term_memory_owner_mutation, LongTermMemoryEntry,
+    LongTermMemoryEntryPlan, LongTermMemoryOwnerMutation, LongTermMemoryReadStore, MemoryProfile,
+    MemoryStore, SessionMessage, SessionStore, SessionSummaryStore, SharedMemoryWriteSource,
+    TurnLedgerStore, MAX_SESSION_ENTRIES,
 };
 
 const DAILY_AGGREGATE_MARKER: &str = "<!-- beetle:hygiene:daily-aggregate -->";
@@ -25,6 +25,7 @@ pub(super) fn is_retired_transcript_note(name: &str) -> bool {
 const DAILY_AGGREGATE_MIN_AGE_DAYS: u64 = 7;
 
 pub struct MemoryHygieneContext<'a> {
+    pub controls: crate::memory::authorization::LearningControls,
     pub session_store: &'a dyn SessionStore,
     pub session_summary_store: &'a dyn SessionSummaryStore,
     pub memory_store: &'a dyn MemoryStore,
@@ -93,50 +94,46 @@ pub fn run_memory_hygiene_jobs(
         daily_aggregate_targets: daily_report.aggregate_targets,
         ..MemoryHygieneOutcome::default()
     };
-    let factual_drafts = build_archive_reconcile_drafts(
-        ctx.session_store,
-        ctx.long_term_memory_store,
-        ctx.memory_store,
-        ctx.turn_ledger_store,
-        current_chat_id,
-        profile,
-        6,
-    );
-    let mut reconciled_entries = Vec::new();
-    if !factual_drafts.is_empty() {
-        let factual_topics = factual_drafts
-            .iter()
-            .map(|draft| draft.topic.clone())
-            .collect::<Vec<_>>();
-        let plan = plan_governed_shared_memory(
+    if ctx.controls.learn_facts {
+        let factual_drafts = build_archive_reconcile_drafts(
+            ctx.session_store,
             ctx.long_term_memory_store,
-            &factual_drafts,
+            ctx.memory_store,
+            ctx.turn_ledger_store,
+            current_chat_id,
+            profile,
+            6,
+        );
+        if !factual_drafts.is_empty() {
+            let plan = plan_governed_shared_memory(
+                ctx.long_term_memory_store,
+                &factual_drafts,
+                effective_now_secs,
+                SharedMemoryWriteSource::HygieneReconcile,
+            )
+            .unwrap_or_default();
+            outcome.factual_metadata_updates = plan.outcome.changed;
+            outcome.planned_long_term_entries = plan.accepted_entries;
+            outcome.factual_reconcile_topics = factual_drafts
+                .into_iter()
+                .map(|draft| draft.topic)
+                .collect();
+        }
+        outcome.factual_compaction_topics = compact_factual_evidence_metadata(
+            ctx.long_term_memory_store,
+            &mut outcome.planned_long_term_entries,
             effective_now_secs,
-            SharedMemoryWriteSource::HygieneReconcile,
         )
         .unwrap_or_default();
-        outcome.factual_metadata_updates = plan.outcome.changed;
-        reconciled_entries = plan.accepted_entries;
-        outcome
-            .planned_long_term_entries
-            .extend(reconciled_entries.iter().cloned());
-        outcome.factual_reconcile_topics = factual_topics;
+        outcome.factual_evidence_compacted = outcome.factual_compaction_topics.len();
     }
-    let (compacted_entries, compacted_topics) = compact_factual_evidence_metadata(
-        ctx.long_term_memory_store,
-        &factual_drafts,
-        &reconciled_entries,
-        effective_now_secs,
-    )
-    .unwrap_or_default();
-    outcome.factual_evidence_compacted = compacted_entries.len();
-    outcome.planned_long_term_entries.extend(compacted_entries);
-    outcome.factual_compaction_topics = compacted_topics;
     outcome.archive_index_maintained =
         maintain_archive_search_backend(ctx.session_store, ctx.memory_store, ctx.turn_ledger_store)
             .unwrap_or(false);
-    outcome.runtime_skill_governance =
-        govern_runtime_skills(ctx.skill_storage, effective_now_secs).unwrap_or_default();
+    if ctx.controls.learn_procedures {
+        outcome.runtime_skill_governance =
+            govern_runtime_skills(ctx.skill_storage, effective_now_secs).unwrap_or_default();
+    }
     outcome
 }
 
@@ -183,12 +180,24 @@ pub fn inspect_memory_hygiene(
         .cloned()
         .map(|draft| draft.topic)
         .collect::<Vec<_>>();
-    let factual_compaction_candidates =
-        collect_factual_compaction_candidates(ctx.long_term_memory_store, &reconcile_drafts)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|draft| draft.topic)
-            .collect::<Vec<_>>();
+    let mut planned = if reconcile_drafts.is_empty() {
+        Vec::new()
+    } else {
+        plan_governed_shared_memory(
+            ctx.long_term_memory_store,
+            &reconcile_drafts,
+            effective_now_secs,
+            SharedMemoryWriteSource::HygieneReconcile,
+        )
+        .unwrap_or_default()
+        .accepted_entries
+    };
+    let factual_compaction_candidates = compact_factual_evidence_metadata(
+        ctx.long_term_memory_store,
+        &mut planned,
+        effective_now_secs,
+    )
+    .unwrap_or_default();
     let report_only_repair_candidates = collect_report_only_repair_candidates(
         ctx.session_store,
         ctx.session_summary_store,
@@ -284,55 +293,50 @@ pub fn render_memory_hygiene_inspection_markdown(inspection: &MemoryHygieneInspe
     out.trim_end().to_string()
 }
 
+/// Reconciliation and compaction share one commit. Compact the accepted projection
+/// in place so neither a rejected draft nor a discarded revision can become evidence.
 fn compact_factual_evidence_metadata(
     store: &dyn LongTermMemoryReadStore,
-    reconcile_drafts: &[LongTermMemoryDraft],
-    reconciled_entries: &[LongTermMemoryEntry],
+    planned: &mut Vec<LongTermMemoryEntry>,
     now_secs: u64,
-) -> Result<(Vec<LongTermMemoryEntry>, Vec<String>)> {
-    let compacted = collect_factual_compaction_candidates(store, reconcile_drafts)?;
-    if compacted.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let mut changed = Vec::new();
-    let mut topics = Vec::with_capacity(compacted.len());
-    for draft in compacted {
-        let Some(id) = draft.stable_id() else {
+) -> Result<Vec<String>> {
+    use super::long_term::MAX_LONG_TERM_MEMORY_SUPPORTING_CITATIONS as LIMIT;
+    let mut topics = Vec::new();
+    let list_limit = store.count().unwrap_or(24).max(24);
+    let reconciled_len = planned.len();
+    for persisted in store.list(list_limit)? {
+        let staged = planned[..reconciled_len]
+            .iter_mut()
+            .find(|entry| entry.id == persisted.id);
+        let current = staged.as_deref().unwrap_or(&persisted);
+        let mut citations = current.supporting_citations.clone();
+        citations.compact_sort();
+        citations.dedup();
+        citations.truncate(LIMIT);
+        let count = current
+            .evidence_count
+            .max(current.supporting_citations.len() as u32)
+            .min(LIMIT as u32);
+        if citations == current.supporting_citations && count == current.evidence_count {
             continue;
-        };
-        let mutation = LongTermMemoryOwnerMutation::CompactEvidenceMetadata {
-            supporting_citations: draft.supporting_citations,
-            evidence_count: draft.evidence_count.unwrap_or(0),
-        };
-        let existing = reconciled_entries
-            .iter()
-            .find(|entry| entry.id == id)
-            .cloned()
-            .or(store.get(&id)?);
-        let Some(existing) = existing else {
-            continue;
-        };
-        match plan_long_term_memory_owner_mutation(&existing, &mutation, now_secs) {
-            LongTermMemoryEntryPlan::Updated(entry) => {
-                changed.push(entry);
-                topics.push(draft.topic);
-            }
-            LongTermMemoryEntryPlan::Noop => {}
-            LongTermMemoryEntryPlan::Created(_) => {
-                return Err(crate::error::Error::config(
-                    "factual_evidence_compaction",
-                    "owner compaction unexpectedly created a record",
-                ))
-            }
-            LongTermMemoryEntryPlan::Rejected(reason) => {
-                return Err(crate::error::Error::config(
-                    "factual_evidence_compaction",
-                    format!("owner compaction rejected: {reason:?}"),
-                ))
+        }
+        if let Some(entry) = staged {
+            entry.compact_evidence_metadata(&citations, count);
+            topics.push(entry.topic.clone());
+        } else {
+            let mutation = LongTermMemoryOwnerMutation::CompactEvidenceMetadata {
+                supporting_citations: citations,
+                evidence_count: count,
+            };
+            if let LongTermMemoryEntryPlan::Updated(entry) =
+                plan_long_term_memory_owner_mutation(&persisted, &mutation, now_secs)
+            {
+                topics.push(entry.topic.clone());
+                planned.push(entry);
             }
         }
     }
-    Ok((changed, topics))
+    Ok(topics)
 }
 
 fn retained_daily_notes(
@@ -426,63 +430,6 @@ fn aggregate_old_daily_notes(
         }
     }
     Ok(report)
-}
-
-fn collect_factual_compaction_candidates(
-    store: &dyn LongTermMemoryReadStore,
-    reconcile_drafts: &[LongTermMemoryDraft],
-) -> Result<Vec<LongTermMemoryDraft>> {
-    let mut compacted = Vec::new();
-    let list_limit = store.count().unwrap_or(24).max(24);
-    for entry in store.list(list_limit)? {
-        let mut citations = entry.supporting_citations.clone();
-        citations.compact_sort();
-        citations.dedup();
-        citations.truncate(6);
-        let mut should_compact = citations != entry.supporting_citations;
-        let mut draft = LongTermMemoryDraft {
-            kind: entry.kind.clone(),
-            topic: entry.topic.clone(),
-            content: entry.content.clone(),
-            keywords: entry.keywords.clone(),
-            privacy: entry.privacy,
-            source_chat_id: entry.source_chat_id.clone(),
-            source_type: Some(entry.source_type),
-            source_scope: Some(entry.source_scope),
-            subject_visibility: entry.subject_visibility.clone(),
-            provenance: entry.provenance,
-            confidence: Some(entry.confidence),
-            freshness: Some(entry.freshness),
-            stale_hint: Some(entry.stale_hint),
-            supporting_citations: citations,
-            canonical_entities: entry.canonical_entities.clone(),
-            evidence_count: Some(
-                entry
-                    .evidence_count
-                    .min(6)
-                    .max(entry.supporting_citations.len().min(6) as u32),
-            ),
-            observed_at: Some(entry.observed_at),
-            source_revision: entry.source_revision,
-            governed_evidence_refs: Vec::new(),
-        };
-        if draft.evidence_count != Some(entry.evidence_count) {
-            should_compact = true;
-        }
-        if let Some(reconcile) = reconcile_drafts
-            .iter()
-            .find(|candidate| candidate.kind == entry.kind && candidate.topic == entry.topic)
-        {
-            if reconcile.evidence_count.unwrap_or(0) > draft.evidence_count.unwrap_or(0) {
-                draft.evidence_count = reconcile.evidence_count;
-                should_compact = true;
-            }
-        }
-        if should_compact {
-            compacted.push(draft);
-        }
-    }
-    Ok(compacted)
 }
 
 fn collect_report_only_repair_candidates(
@@ -956,6 +903,7 @@ mod tests {
             .unwrap();
         let outcome = run_memory_hygiene_jobs(
             MemoryHygieneContext {
+                controls: crate::memory::authorization::LearningControls::STANDARD,
                 session_store: &StubSessionStore,
                 session_summary_store: &StubSummaryStore,
                 memory_store: &store,
@@ -982,6 +930,7 @@ mod tests {
     #[test]
     fn factual_evidence_compaction_preserves_observed_at_and_deduplicates_citations() {
         let owner_id = LongTermMemorySlot {
+            scope: None,
             kind: LongTermMemoryKind::Fact,
             topic: "router_position".to_string(),
         }
@@ -1028,7 +977,8 @@ mod tests {
             upserts: Mutex::new(Vec::new()),
         };
 
-        let (changed, topics) = compact_factual_evidence_metadata(&store, &[], &[], 100).unwrap();
+        let mut changed = Vec::new();
+        let topics = compact_factual_evidence_metadata(&store, &mut changed, 100).unwrap();
         assert_eq!(changed.len(), 1);
         assert_eq!(topics, vec!["router_position".to_string()]);
         let entry = &changed[0];
@@ -1037,6 +987,20 @@ mod tests {
         assert_eq!(entry.supporting_citations.len(), 2);
         assert_eq!(entry.evidence_count, 3);
         assert_eq!(entry.owner_revision, 2);
+        // Reconciliation has already produced revision 2. Its new evidence
+        // must survive compaction without a second transition from revision 1.
+        let mut reconciled = entry.clone();
+        reconciled
+            .supporting_citations
+            .push("archive:additional".into());
+        reconciled.evidence_count = 10;
+        let mut staged = vec![reconciled];
+        let topics = compact_factual_evidence_metadata(&store, &mut staged, 100).unwrap();
+        assert_eq!(topics, vec!["router_position"]);
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].owner_revision, 2);
+        assert_eq!(staged[0].evidence_count, 6);
+        assert_eq!(staged[0].supporting_citations[0], "archive:additional");
         assert_eq!(
             LongTermMemoryStore::get(&store, &owner_id)
                 .unwrap()
@@ -1078,6 +1042,7 @@ probe"#,
 
         let outcome = run_memory_hygiene_jobs(
             MemoryHygieneContext {
+                controls: crate::memory::authorization::LearningControls::STANDARD,
                 session_store: &session_store,
                 session_summary_store: &summary_store,
                 memory_store: &memory_store,
@@ -1121,6 +1086,7 @@ probe"#,
 
         let inspection = inspect_memory_hygiene(
             MemoryHygieneContext {
+                controls: crate::memory::authorization::LearningControls::STANDARD,
                 session_store: &session_store,
                 session_summary_store: &summary_store,
                 memory_store: &memory_store,

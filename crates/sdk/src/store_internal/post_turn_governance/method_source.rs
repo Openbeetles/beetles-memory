@@ -293,12 +293,14 @@ pub(crate) fn verify_semantic_method_source(
     let sources_permitted = super::verify_governed_method_material_sources(
         &scope.memory_space_id,
         &scope.mounted_subject_id,
+        &scope.chat_id,
         &source.materials,
         &mut read,
     )?;
     let producer_permitted = super::verify_governed_producer_sources(
         &scope.memory_space_id,
         &scope.mounted_subject_id,
+        &scope.chat_id,
         &producer.historical.spec.source_authority,
         &producer.current.spec.source_authority,
         &mut read,
@@ -646,6 +648,7 @@ pub(crate) fn derive_method_application(
     if !verify_governed_producer_sources(
         &scope.memory_space_id,
         &scope.mounted_subject_id,
+        &job.identity.chat_id,
         &producer.historical.spec.source_authority,
         &producer.current.spec.source_authority,
         |namespace, key| {
@@ -696,6 +699,7 @@ pub(crate) fn derive_method_application(
             if !verify_governed_method_material_sources(
                 &job.identity.memory_space_id,
                 &job.identity.mounted_subject_id,
+                &job.identity.chat_id,
                 &source.materials,
                 |namespace, key| {
                     let document = platform
@@ -976,6 +980,7 @@ pub(crate) fn validate_semantic_method_completion(
             if !verify_governed_method_material_sources(
                 &job.identity.memory_space_id,
                 &job.identity.mounted_subject_id,
+                &job.identity.chat_id,
                 &source.materials,
                 |namespace, key| {
                     Ok(after

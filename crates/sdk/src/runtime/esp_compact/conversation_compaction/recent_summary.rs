@@ -31,7 +31,7 @@ impl MemoryRuntime {
         let automatic = self
             .config
             .store
-            .get_json::<RecentSummary>(NS_SESS_SUM, &self.head_key(key))?;
+            .get_json::<RecentSummary>(NS_SESS_SUM, &self.summary_key(key))?;
         Ok((
             0,
             automatic
@@ -48,7 +48,7 @@ impl MemoryRuntime {
         affected: Option<u64>,
         rows: &mut Vec<CompactMutation>,
     ) -> Result<()> {
-        let address = self.head_key(key);
+        let address = self.summary_key(key);
         if self
             .config
             .store
@@ -147,7 +147,7 @@ impl MemoryRuntime {
         if head.generation != generation || head.last != sequence {
             return Err(conflict());
         }
-        let address = self.head_key(&key);
+        let address = self.summary_key(&key);
         let record = CompactEspStore::put_json_serialized(NS_SESS_SUM, &address, &summary)?;
         let event = self.make_store_event(
             "maint-sum",

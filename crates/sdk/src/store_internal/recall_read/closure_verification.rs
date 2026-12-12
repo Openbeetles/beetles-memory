@@ -766,10 +766,11 @@ impl ConversationTranscriptStore for RecallReadView {
     fn recent_session_slice(
         &self,
         key: &ConversationKey,
-        mounted_subject_id: &str,
+        scope: &bm_core::memory::PrivateFactScope,
         view: TranscriptReplayView,
         limit: usize,
-    ) -> Result<RedactedTranscriptSlice> {
+    ) -> Result<bm_core::memory::TranscriptSessionSlice> {
+        let mounted_subject_id = scope.mounted().subject_id.as_str();
         let physical_key = ConversationRecallManifest::build(
             1,
             &key.memory_space_id,
@@ -785,7 +786,7 @@ impl ConversationTranscriptStore for RecallReadView {
             &physical_key,
         )?;
         let Some(head) = head else {
-            return Ok(RedactedTranscriptSlice::from_records(
+            return Ok(bm_core::memory::TranscriptSessionSlice::from_records(
                 key.clone(),
                 view,
                 &[],
@@ -802,10 +803,18 @@ impl ConversationTranscriptStore for RecallReadView {
             .ok_or_else(|| {
                 Error::config("recall_read_view", "pinned transcript has no catalog head")
             })?;
+        if !catalog.may_contain(scope) {
+            return Ok(bm_core::memory::TranscriptSessionSlice::from_records(
+                key.clone(),
+                view,
+                &[],
+            ));
+        }
         let limit = catalog.recent_visible_message_limit(view, limit);
         let page_count = head.page_count;
         crate::store_internal::transcript_window::recent_session_slice(
             key,
+            scope,
             view,
             limit,
             page_count,

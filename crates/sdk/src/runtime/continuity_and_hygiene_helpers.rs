@@ -979,6 +979,7 @@ pub(super) fn session_record_from_transcript_message(
     let mut record =
         SessionMessageRecord::from(session_message_from_transcript_message(message, content));
     record.transcript_ref = Some(TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: key.memory_space_id.clone(),
         channel_id: key.channel_id.clone(),
         conversation_id: key.conversation_id.clone(),
@@ -1007,6 +1008,7 @@ pub(super) fn plan_private_garden_derived_memory_ref_mutations(
         .clone()
         .unwrap_or_else(|| turn.conversation.chat_id.clone());
     let source = TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: memory_space_id.to_string(),
         channel_id: turn.conversation.channel.clone(),
         conversation_id,
@@ -1162,7 +1164,7 @@ pub(super) struct MemoryLongTermExtractionTransactionPlan {
 }
 
 pub(super) struct LongTermMemoryRefreshTransactionContext<'a> {
-    pub(super) admitted_turn: Option<&'a TranscriptTurnRecord>,
+    pub(super) admitted_turn: &'a TranscriptTurnRecord,
     pub(super) chat_id: &'a str,
     pub(super) pressure: PressureLevel,
     pub(super) profile: MemoryProfile,

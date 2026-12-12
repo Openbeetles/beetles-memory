@@ -30,7 +30,20 @@ pub enum ContinuityPulseKind {
 }
 
 pub fn subject_working_continuity_key(memory_space_id: &str, mounted_subject_id: &str) -> String {
-    format!("swc:{memory_space_id}:{mounted_subject_id}")
+    format!(
+        "swc:{}:{memory_space_id}:{mounted_subject_id}",
+        memory_space_id.len()
+    )
+}
+
+fn pulse_id(key: &ConversationKey, turn_id: &str) -> String {
+    format!(
+        "ep:{}:{}:{}:{}:{turn_id}",
+        key.channel_id.len(),
+        key.channel_id,
+        key.conversation_id.len(),
+        key.conversation_id,
+    )
 }
 
 /// Resolves an explicit multi-subject relationship edge while collapsing single-agent
@@ -282,6 +295,7 @@ pub fn distill_episodic_pulse_from_turn(
     sequence: u64,
     mounted_relationship_id: Option<&str>,
     now_secs: u64,
+    controls: super::authorization::LearningControls,
 ) -> Option<EpisodicContinuityPulseV1> {
     if !matches!(
         delta.delivery_status,
@@ -323,10 +337,7 @@ pub fn distill_episodic_pulse_from_turn(
             return None;
         }
         return Some(EpisodicContinuityPulseV1 {
-            pulse_id: format!(
-                "ep:{}:{}:{}",
-                key.channel_id, key.conversation_id, delta.turn_id
-            ),
+            pulse_id: pulse_id(key, &delta.turn_id),
             kind: ContinuityPulseKind::SystemEvent,
             source_channel_id: key.channel_id.clone(),
             source_conversation_id: key.conversation_id.clone(),
@@ -338,6 +349,10 @@ pub fn distill_episodic_pulse_from_turn(
             situation_gist,
             outcome_or_commitment,
         });
+    }
+    // A chat-local transcript must never enter the cross-chat ring while frozen.
+    if !controls.learn_facts || !controls.grow_persona {
+        return None;
     }
     let mut speaker: Option<&str> = None;
     let mut multi_speaker = false;
@@ -364,10 +379,7 @@ pub fn distill_episodic_pulse_from_turn(
     }
     let outcome_or_commitment = compact_single_line(&reply_parts.join(" "), MAX_PULSE_GIST_CHARS);
     Some(EpisodicContinuityPulseV1 {
-        pulse_id: format!(
-            "ep:{}:{}:{}",
-            key.channel_id, key.conversation_id, delta.turn_id
-        ),
+        pulse_id: pulse_id(key, &delta.turn_id),
         kind: ContinuityPulseKind::UserExchange,
         source_channel_id: key.channel_id.clone(),
         source_conversation_id: key.conversation_id.clone(),
@@ -397,6 +409,17 @@ mod tests {
         ConversationScope, MemoryEvidenceAuthority, MemoryTurnProtocol, MemoryTurnSource,
         TranscriptAssistantMessage, TranscriptInputMessage,
     };
+
+    #[test]
+    fn continuity_keys_keep_colons_inside_their_original_component() {
+        assert_ne!(
+            subject_working_continuity_key("space:a", "b"),
+            subject_working_continuity_key("space", "a:b")
+        );
+        let a = ConversationKey::new("space", "cli", "a:b").unwrap();
+        let b = ConversationKey::new("space", "cli", "a").unwrap();
+        assert_ne!(pulse_id(&a, "c"), pulse_id(&b, "b:c"));
+    }
 
     fn sample_delta(
         turn_id: &str,
@@ -464,7 +487,11 @@ mod tests {
             "tick",
             "ok",
         );
-        assert!(distill_episodic_pulse_from_turn(&cron_key, &cron_delta, 1, None, 10).is_none());
+        let controls = crate::memory::authorization::LearningControls::STANDARD;
+        assert!(
+            distill_episodic_pulse_from_turn(&cron_key, &cron_delta, 1, None, 10, controls)
+                .is_none()
+        );
 
         let sys_key = ConversationKey::new("space", "daemon", "c1").unwrap();
         let sys_delta = sample_delta(
@@ -475,9 +502,15 @@ mod tests {
             "service crashed",
             "restarted cleanly",
         );
-        let sys_pulse =
-            distill_episodic_pulse_from_turn(&sys_key, &sys_delta, 2, Some("rel:ext"), 20)
-                .expect("system event pulse");
+        let sys_pulse = distill_episodic_pulse_from_turn(
+            &sys_key,
+            &sys_delta,
+            2,
+            Some("rel:ext"),
+            20,
+            controls,
+        )
+        .expect("system event pulse");
         assert_eq!(sys_pulse.kind, ContinuityPulseKind::SystemEvent);
         assert_eq!(sys_pulse.actor_speaker_id, None);
         assert_eq!(sys_pulse.relationship_id, None);
@@ -496,7 +529,8 @@ mod tests {
             "all good",
         );
         let user_pulse =
-            distill_episodic_pulse_from_turn(&user_key, &user_delta, 1, None, 15).unwrap();
+            distill_episodic_pulse_from_turn(&user_key, &user_delta, 1, None, 15, controls)
+                .unwrap();
         swc.record_pulse(
             user_pulse,
             MAX_WORKING_CONTINUITY_PULSES_HOST,
@@ -511,9 +545,15 @@ mod tests {
                 &format!("event {i}"),
                 "recovered",
             );
-            let p =
-                distill_episodic_pulse_from_turn(&sys_key, &d, (i + 2) as u64, None, 30 + i as u64)
-                    .unwrap();
+            let p = distill_episodic_pulse_from_turn(
+                &sys_key,
+                &d,
+                (i + 2) as u64,
+                None,
+                30 + i as u64,
+                controls,
+            )
+            .unwrap();
             swc.record_pulse(
                 p,
                 MAX_WORKING_CONTINUITY_PULSES_HOST,

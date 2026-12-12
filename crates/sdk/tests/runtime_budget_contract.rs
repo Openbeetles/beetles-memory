@@ -250,6 +250,7 @@ fn transcript_report_budgets_limit_derived_refs_and_repair_issues() {
                     store_key: format!("long_term:budget:{index}"),
                     subject_id: Some("subject-budget".to_string()),
                     source: TranscriptEvidenceRef {
+                        canonical_turn_digest: None,
                         memory_space_id: runtime.memory_space_id().to_string(),
                         channel_id: "llm.gateway".to_string(),
                         conversation_id: "budget-conversation".to_string(),
@@ -272,6 +273,7 @@ fn transcript_report_budgets_limit_derived_refs_and_repair_issues() {
                     store_key: format!("runtime_skill:missing:{index}"),
                     subject_id: Some("subject-budget".to_string()),
                     source: TranscriptEvidenceRef {
+                        canonical_turn_digest: None,
                         memory_space_id: runtime.memory_space_id().to_string(),
                         channel_id: "llm.gateway".to_string(),
                         conversation_id: "budget-conversation".to_string(),

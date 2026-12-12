@@ -14,7 +14,7 @@ fn exercise(count: usize, linked: usize, transition: TranscriptLifecycleTransiti
         let runtime = support::test_runtime_with_subject_registry(
             store.clone(),
             "agent-a",
-            &primary_human_subject_id("owner-default"),
+            &default_agent_subject_id("agent-a"),
             "chat-source-a",
             SubjectRegistry::single_agent_default("owner-default", "agent-a").unwrap(),
         );
@@ -43,6 +43,8 @@ fn exercise(count: usize, linked: usize, transition: TranscriptLifecycleTransiti
         .collect::<Vec<_>>();
     facts.sort_by_key(|f| f.stable_id().unwrap());
     for fact in facts.iter_mut().rev().take(linked) {
+        fact.subject_visibility =
+            MemorySubjectVisibilityPolicy::OnlySubjects(vec![runtime.subject_id().to_owned()]);
         fact.supporting_citations.push(reference.display_citation());
     }
     for chunk in facts.chunks(10) {

@@ -3,6 +3,30 @@ use super::*;
 use std::fmt::Write as _;
 
 impl MemoryRuntime {
+    // A cascade rewrites sibling manifests internally. Its caller cannot use
+    // the initiating actor's disclosure decision to delete sibling anchors.
+    // Read views and graphs on this mount still require actor-level clearance.
+    fn graph_owner_retained_for_subject(
+        &self,
+        policy: &MemorySubjectVisibilityPolicy,
+        mounted_subject_id: &str,
+    ) -> Result<bool> {
+        // The same mounted agent may serve multiple humans. Maintenance
+        // preserves their anchors too, even when the actor initiating it differs.
+        self.validate_subject_visibility_policy_registry_membership(policy)?;
+        let registry = &self.config.subject_registry;
+        let Ok(mounted) = registry.active_ref(mounted_subject_id) else {
+            return Ok(false);
+        };
+        if let Some(scope) = policy.private_scope() {
+            return Ok(scope.mounted() == &mounted
+                && registry.active_ref(&scope.actor().subject_id).as_ref().ok()
+                    == Some(scope.actor()));
+        }
+        Ok(policy.decision_for_subject(mounted_subject_id)?
+            == MemorySubjectVisibilityDecision::Allowed)
+    }
+
     pub(super) fn graph_owner_bindings_from_store_for_subject(
         &self,
         inner: &dyn LongTermMemoryReadStore,
@@ -23,10 +47,10 @@ impl MemoryRuntime {
                         owner_ref: membership.owner_ref.clone(),
                         owner_revision: owner.owner_revision,
                         visible: owner.privacy.projection_content_allowed()
-                            && self.subject_visibility_decision_for_subject(
+                            && self.graph_owner_retained_for_subject(
                                 &owner.subject_visibility,
                                 mounted_subject_id,
-                            )? == MemorySubjectVisibilityDecision::Allowed,
+                            )?,
                     });
                 }
                 GovernedMemoryOwnerPlane::EvidenceDocument => {
@@ -73,9 +97,10 @@ impl MemoryRuntime {
                         owner_ref: membership.owner_ref.clone(),
                         owner_revision: owner.owner_revision,
                         visible: owner.privacy.projection_content_allowed()
-                            && self.subject_visibility_decision_for_subject(
+                            && self.fact_visibility(
                                 &owner.subject_visibility,
-                                &self.config.scoped_runtime.mounted_subject_id,
+                                owner.source_scope,
+                                owner.source_chat_id.as_deref(),
                             )? == MemorySubjectVisibilityDecision::Allowed,
                     });
                 }
@@ -945,9 +970,10 @@ impl MemoryRuntime {
         request: MemoryProjectionRequest,
         options: crate::MemoryProjectionOptions<'_>,
     ) -> Result<MemoryProjectionOutput> {
+        let selector = options.resolved_soul_selector(request.temporal_operation)?;
         self.project_with_perception_host_and_brief(
             request,
-            options.subject_soul_selector,
+            selector,
             options.perception_host,
             None,
             options.external_grounded_snippets,
@@ -1123,6 +1149,7 @@ impl MemoryRuntime {
             governed_public_report,
             governed_operator_report,
         };
+        self.ensure_subject_authority()?;
         Ok(MemoryProjectionOutput {
             provider_payload,
             report,
@@ -1134,7 +1161,7 @@ impl MemoryRuntime {
         request: &MemoryProjectionRequest,
         external_snippets: &[bm_core::memory::ExternalGroundedSnippetV1],
     ) -> Result<()> {
-        self.ensure_visible("project", self.capabilities.projection)?;
+        self.ensure_operation_visibility("project", self.capabilities.projection)?;
         if !external_snippets.is_empty() {
             if request.temporal_operation != crate::MemoryRecallTemporalOperation::Current {
                 return Err(Error::config(
@@ -1182,10 +1209,6 @@ impl MemoryRuntime {
         subject_soul_selector: Option<&SubjectSoulReadSelectorV1>,
         brief_spec: Option<(usize, usize, bool)>,
     ) -> Result<LoadedProjectionRecallContext> {
-        let effective_soul_selector = effective_subject_soul_projection_selector(
-            request.temporal_operation,
-            subject_soul_selector,
-        )?;
         let default_recall_limit = runtime_budget
             .recall_delivery_budget
             .max_selected_candidates;
@@ -1214,7 +1237,7 @@ impl MemoryRuntime {
             RecallReadPurpose::SubjectProjection,
             RuntimeLifecycleTrigger::ProjectionDependency,
             Some(authority),
-            effective_soul_selector.clone(),
+            subject_soul_selector.cloned(),
         )?;
         let ProductionRecallClosure {
             agent_tool_selection_bindings,
@@ -1283,7 +1306,7 @@ impl MemoryRuntime {
             operation_time: authority.operation_time,
             user_local_time: user_local_time.as_ref(),
             host_environment: host_environment.as_ref(),
-            subject_soul_selector: effective_soul_selector.as_ref(),
+            subject_soul_selector,
             subject_soul_read: subject_soul.as_ref(),
             subject_working_continuity: subject_working_continuity.as_ref(),
             brief_episodic_pulses: brief_spec.map(|(pulses, _, _)| pulses),

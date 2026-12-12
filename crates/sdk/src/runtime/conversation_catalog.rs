@@ -39,7 +39,7 @@ impl MemoryRuntime {
         self.config
             .platform
             .conversation_transcript_store()
-            .conversation_keys_by_id(self.subject_id(), &query, id)
+            .conversation_keys_by_id(&self.transcript_access_scope()?, &query, id)
     }
 
     pub fn list_conversations(
@@ -128,7 +128,11 @@ impl MemoryRuntime {
         let mut conversations = Vec::with_capacity(candidates.heads.len());
         let include_archived =
             query.lifecycle == bm_core::memory::TranscriptCatalogLifecycle::ActiveAndArchived;
+        let scope = self.transcript_access_scope()?;
         for head in candidates.heads {
+            if !head.exclusively_owned_by(&scope) {
+                continue;
+            }
             let mut entry = head
                 .catalog_entry(query.view, include_archived)?
                 .ok_or_else(|| {
@@ -163,7 +167,7 @@ impl MemoryRuntime {
                     },
                 };
                 let (current, matched, source) =
-                    store.first_catalog_source(mounted_subject_id, &source_query, query.view)?;
+                    store.first_catalog_source(&scope, &source_query, query.view)?;
                 if current.key != entry.key
                     || &current.mounted_subject_id != mounted_subject_id
                     || current.presentation_identity(query.view, include_archived)?
@@ -245,7 +249,9 @@ impl MemoryRuntime {
         };
         query.validate()?;
         let transcript_store = self.config.platform.conversation_transcript_store();
-        let candidates = transcript_store.query_transcript_timeline(mounted_subject_id, &query)?;
+        let scope = self.transcript_access_scope()?;
+        let mut candidates =
+            transcript_store.query_transcript_timeline(mounted_subject_id, &query)?;
         validate_transcript_candidate_head(
             &candidates.head,
             &query.key.memory_space_id,
@@ -253,7 +259,14 @@ impl MemoryRuntime {
             Some(&query.key),
             "query.transcript.timeline",
         )?;
-        validate_timeline_source(transcript_store.as_ref(), &candidates.head, &query)?;
+        if !candidates.head.may_contain(&scope) {
+            return Err(Error::not_found(
+                "conversation_transcript_timeline",
+                "conversation not found",
+            ));
+        }
+        validate_timeline_source(transcript_store.as_ref(), &candidates.head, &query, &scope)?;
+        candidates.turns.retain(|turn| scope.permits_turn(turn));
         if candidates
             .head
             .catalog_disclosure(query.view)
@@ -315,6 +328,7 @@ fn validate_timeline_source(
     store: &dyn bm_core::memory::ConversationTranscriptStore,
     head: &bm_core::memory::ConversationCatalogHead,
     query: &bm_core::memory::TranscriptTimelineQuery,
+    scope: &bm_core::memory::PrivateFactScope,
 ) -> Result<()> {
     let anchor = match &query.anchor {
         TranscriptTimelineAnchor::Before(anchor)
@@ -340,7 +354,8 @@ fn validate_timeline_source(
     let turn = store
         .get_turn(&query.key, &head.mounted_subject_id, &locator.turn_id)?
         .ok_or_else(stale)?;
-    if turn.sequence != locator.turn_sequence
+    if !scope.permits_turn(&turn)
+        || turn.sequence != locator.turn_sequence
         || !turn.is_searchable_for_presentation()
         || !turn.visible_session_messages(query.view).any(|message| {
             locator

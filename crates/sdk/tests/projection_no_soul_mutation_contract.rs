@@ -150,10 +150,10 @@ fn projection_composer_does_not_mutate_either_subject_soul_or_private_surfaces()
     assert!(prompt_b.contains("agent-b-SOUL-PROVIDER-ONLY"));
     assert!(!prompt_b.contains("agent-a-SOUL-PROVIDER-ONLY"));
     for projection in [&projection_a, &projection_b] {
-        assert!(projection
-            .provider_payload()
-            .system_memory_block()
-            .contains("## Soul Private Runtime Context"));
+        let audit = projection.report().audit();
+        assert!(audit.faithfulness_passed);
+        assert!(audit.disclosure_integrity_passed);
+        assert!(!audit.foreground_disclosure_allowed);
         assert!(projection.report().audit().runtime_private_context_allowed);
         assert_eq!(projection.report().audit().raw_private_violation_count, 0);
     }

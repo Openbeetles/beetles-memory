@@ -453,3 +453,4 @@ fn empty_scoped_replace() -> StoreScopedProjectionReplaceRequest {
 
 mod part1;
 mod part2;
+mod subject_authority_contract;

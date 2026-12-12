@@ -47,13 +47,27 @@ impl MemoryRuntime {
         now: u64,
     ) -> Option<EpisodicContinuityPulseV1> {
         let rel_id = self.active_continuity_relationship_id();
-        let mut pulse = distill_episodic_pulse_from_turn(key, delta, sequence, rel_id, now)?;
+        let mut pulse = distill_episodic_pulse_from_turn(
+            key,
+            delta,
+            sequence,
+            rel_id,
+            now,
+            self.subject_registry().learning_controls(self.subject_id()),
+        )?;
         if pulse.actor_speaker_id.as_deref() == Some("user") {
             if let Some(actor_id) = self.active_human_actor_id() {
                 pulse.actor_speaker_id = Some(actor_id.to_owned());
             }
         }
         Some(pulse)
+    }
+
+    fn continuity_partition_key(&self) -> String {
+        subject_working_continuity_key(
+            &self.config.memory_space_id,
+            self.config.fact_partition.digest(),
+        )
     }
 
     pub(super) fn build_swc_redo_for_pulses(
@@ -63,8 +77,7 @@ impl MemoryRuntime {
         if pulses.is_empty() {
             return Ok(None);
         }
-        let swc_key =
-            subject_working_continuity_key(&self.config.memory_space_id, &self.config.subject_id);
+        let swc_key = self.continuity_partition_key();
         let mut swc = self
             .config
             .store
@@ -102,8 +115,7 @@ impl MemoryRuntime {
         ) {
             return Ok(None);
         }
-        let swc_key =
-            subject_working_continuity_key(&self.config.memory_space_id, &self.config.subject_id);
+        let swc_key = self.continuity_partition_key();
         let Some(mut swc) = self.config.store.get_json::<SubjectWorkingContinuityV1>(
             SUBJECT_WORKING_CONTINUITY_NAMESPACE,
             &swc_key,
@@ -151,8 +163,7 @@ impl MemoryRuntime {
         if !runtime_private_allowed || max_pulses == 0 {
             return Ok(None);
         }
-        let swc_key =
-            subject_working_continuity_key(&self.config.memory_space_id, &self.config.subject_id);
+        let swc_key = self.continuity_partition_key();
         let Some(mut swc) = self.config.store.get_json::<SubjectWorkingContinuityV1>(
             SUBJECT_WORKING_CONTINUITY_NAMESPACE,
             &swc_key,
@@ -167,7 +178,11 @@ impl MemoryRuntime {
                 &pulse.source_channel_id,
                 &pulse.source_conversation_id,
             )?;
-            if self.continuity_source_active(&key, &pulse.source_turn_id)? {
+            if self.continuity_source_active(
+                self.read_head(&key)?.as_ref(),
+                &pulse.source_turn_id,
+                pulse.source_sequence,
+            )? {
                 swc.pulses.push(pulse);
             }
         }
@@ -323,7 +338,7 @@ impl MemoryRuntime {
             ));
         }
         let evidence = self.verify_and_build_learning_evidence(&item.turn, &item.learning)?;
-        let input = Self::input_digest(&item.turn, &[], Some(&evidence))?;
+        let input = self.input_digest(&item.turn, &[], Some(&evidence))?;
         if let Some(existing) = self.check_receipt(&acc.head, &item.turn.turn_id, &input)? {
             acc.replayed_count += 1;
             acc.turn_reports.push(TranscriptCommitReport {

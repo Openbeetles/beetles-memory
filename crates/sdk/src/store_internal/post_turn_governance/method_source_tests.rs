@@ -153,6 +153,30 @@ fn revoked_source_admission(config: StoreBackendConfig, reopen: bool, contract: 
             .value,
     )
     .unwrap();
+    if matches!(contract, SourceContract::WireAllowed) {
+        let governed = ProceduralProducerSourceAuthorityV1::GovernedSource {
+            source_revision: source.owner_revision_ref(),
+        };
+        for (chat, allowed) in [("source-chat", true), ("other-chat", false)] {
+            let permitted = verify_governed_producer_sources(
+                runtime.memory_space_id(),
+                runtime.subject_id(),
+                chat,
+                &governed,
+                &governed,
+                |ns, k| {
+                    Ok(store
+                        .platform()
+                        .read_json_docs_by_keys(ns, &[k.to_string()])?
+                        .pop()
+                        .map(|doc| doc.value)
+                        .unwrap_or(serde_json::Value::Null))
+                },
+            )
+            .unwrap();
+            assert_eq!(permitted, allowed, "method source permission for {chat}");
+        }
+    }
     let mut scoped = runtime.scoped_runtime().clone();
     scoped.actor_subject_id = runtime
         .subject_registry()
@@ -675,14 +699,15 @@ impl LlmClient for SourceBoundaryModel {
             None
         };
         if !matches!(self.contract, SourceContract::WireAllowed) {
-            self.runtime
+            let withdrawal = self
+                .runtime
                 .mutate_long_term_memory(MemoryLongTermMutationRequest {
                     operation: if matches!(self.contract, SourceContract::LockedCommit) {
                         // Keep a structurally valid Present source root so the
                         // primitive reaches its semantic read-authority gate.
                         MemoryLongTermMutation::ChangeScope {
                             target: MemoryLongTermTarget::RecordId(self.source_id.clone()),
-                            source_scope: bm_core::memory::LongTermMemorySourceScope::User,
+                            source_scope: bm_core::memory::LongTermMemorySourceScope::Chat,
                             subject_visibility: MemorySubjectVisibilityPolicy::HiddenFromSubjects(
                                 vec![self.runtime.subject_id().to_string()],
                             ),
@@ -697,6 +722,11 @@ impl LlmClient for SourceBoundaryModel {
                     mode_input: RuntimeLifecycleModeInput::default(),
                 })
                 .unwrap();
+            assert!(
+                withdrawal.accepted,
+                "withdrawal failed: {}",
+                withdrawal.reason
+            );
         }
         if let Some(mut prepared) = prepared {
             // Exercise the Store's own authority, independently of SDK's extra

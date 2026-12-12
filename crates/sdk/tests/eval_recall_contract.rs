@@ -594,6 +594,7 @@ fn delivery_and_loss_reports_never_expose_archive_or_transcript_locators() {
         })
         .expect("persist the authoritative transcript source");
     let transcript_locator = bm_sdk::TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: runtime.memory_space_id().into(),
         channel_id: "llm.gateway".into(),
         conversation_id: "private-chat".into(),
@@ -611,11 +612,16 @@ fn delivery_and_loss_reports_never_expose_archive_or_transcript_locators() {
                 "Opaque report evidence alpha remains governed and attributable.",
                 archive_locator,
             ),
-            long_term_draft(
-                "opaque report transcript evidence",
-                "Opaque report evidence beta remains governed and attributable.",
-                &transcript_locator,
-            ),
+            LongTermMemoryDraft {
+                subject_visibility: MemorySubjectVisibilityPolicy::OnlySubjects(vec![runtime
+                    .subject_id()
+                    .to_string()]),
+                ..long_term_draft(
+                    "opaque report transcript evidence",
+                    "Opaque report evidence beta remains governed and attributable.",
+                    &transcript_locator,
+                )
+            },
         ],
     );
 
@@ -2006,10 +2012,30 @@ fn persistent_graph_write_expands_default_and_eval_recall_without_render_growth(
         .contains("Release manifest check"));
 }
 
+fn provision_subjects(
+    store: &bm_sdk::MemoryStoreHandle,
+    owner: &str,
+    agent: &str,
+    primary: &str,
+    others: &[&str],
+) {
+    let mut registry =
+        bm_sdk::SubjectRegistry::single_agent_default_with_subject(owner, agent, None, primary)
+            .unwrap();
+    for id in others {
+        registry
+            .upsert_subject(bm_sdk::SubjectDescriptor::agent_persona(*id, *id))
+            .unwrap();
+    }
+    store.initialize_subject_registry(registry).unwrap();
+}
+
 #[test]
 fn persistent_graph_storage_is_isolated_by_memory_space_and_subject() {
     let profile = support::host_test_profile();
     let platform = empty_store_platform(profile);
+    provision_subjects(&platform, "owner-a", "agent-a", "subject-a", &["subject-b"]);
+    provision_subjects(&platform, "owner-c", "agent-c", "subject-a", &[]);
     let runtime_a = test_runtime_with_identity_scope_and_subject(
         platform.clone(),
         profile,
@@ -3086,6 +3112,13 @@ fn facet_recall_respects_memory_space_shared_owner_and_profile_budget() {
         .try_with_facet_recall_budget(budget.facet_recall_budget)
         .expect("valid facet recall budget");
     let platform = empty_store_platform_with_budget(profile, limits);
+    provision_subjects(
+        &platform,
+        "owner-default",
+        "agent-main",
+        "subject-alpha",
+        &["subject-beta"],
+    );
     let runtime = test_runtime_with_scope_and_subject(
         platform.clone(),
         profile,
@@ -3895,6 +3928,13 @@ fn zero_gold_is_typed_not_applicable_without_ablation_blockers() {
 fn facet_recall_exposes_memory_space_shared_fact_without_privacy_failure() {
     let profile = support::host_test_profile();
     let platform = empty_store_platform(profile);
+    provision_subjects(
+        &platform,
+        "owner-default",
+        "agent-main",
+        "subject-alpha",
+        &["subject-beta"],
+    );
     let alpha_runtime = test_runtime_with_scope_and_subject(
         platform.clone(),
         profile,

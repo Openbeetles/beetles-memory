@@ -344,6 +344,7 @@ pub struct CanonicalTurnTranscriptCommitOptions {
     pub perception_source_uses: Vec<super::TranscriptPerceptionSourceUseV1>,
     pub external_content_manifest: Option<super::TranscriptExternalContentManifestV1>,
     pub mounted_relationship_id: Option<String>,
+    pub source_scope: Option<Box<super::authorization::SubjectLearningScope>>,
     pub now_secs: u64,
 }
 
@@ -494,8 +495,13 @@ pub fn plan_canonical_turn_delta_with_transcript<'store>(
         perception_source_uses,
         external_content_manifest,
         mounted_relationship_id,
+        source_scope,
         now_secs,
     } = options;
+    let (source_scope, learning_ceiling) = match source_scope {
+        Some(admitted) => (Some(Box::new(admitted.source)), admitted.controls),
+        None => (None, super::authorization::LearningControls::DISABLED),
+    };
     if perception_retention.is_none() && !perception_source_uses.is_empty() {
         return Err(crate::error::Error::config(
             "turn_transcript_commit",
@@ -539,6 +545,7 @@ pub fn plan_canonical_turn_delta_with_transcript<'store>(
         existing.validate_canonical_intake()?;
         if existing.canonical_turn_digest != canonical_turn_learning_digest(delta)?
             || existing.mounted_relationship_id != mounted_relationship_id
+            || existing.source_scope != source_scope
             || existing.host_refs != host_refs
             || existing.learning_evidence != learning_evidence
             || existing.perception_source_uses != perception_source_uses
@@ -623,7 +630,7 @@ pub fn plan_canonical_turn_delta_with_transcript<'store>(
             "session commit and transcript commit message count diverged",
         ));
     }
-    let record = TranscriptTurnRecord::from_committed_messages(
+    let mut record = TranscriptTurnRecord::from_committed_messages(
         &key,
         0,
         delta,
@@ -638,6 +645,8 @@ pub fn plan_canonical_turn_delta_with_transcript<'store>(
     .with_mounted_relationship_id(mounted_relationship_id)?
     .with_perception_source_uses(perception_source_uses)?
     .with_external_content_manifest(external_content_manifest)?;
+    record.source_scope = source_scope;
+    record.learning_ceiling = learning_ceiling;
     let intent = TranscriptAppendIntent {
         record,
         conversation_alias,

@@ -364,30 +364,6 @@ pub(super) fn render_governed_subject_soul_summary(
     )
 }
 
-pub(super) fn effective_subject_soul_projection_selector(
-    temporal_operation: crate::MemoryRecallTemporalOperation,
-    requested: Option<&SubjectSoulReadSelectorV1>,
-) -> Result<Option<SubjectSoulReadSelectorV1>> {
-    match (temporal_operation, requested) {
-        (crate::MemoryRecallTemporalOperation::Current, None) => {
-            Ok(Some(SubjectSoulReadSelectorV1::Current))
-        }
-        (_, Some(SubjectSoulReadSelectorV1::Exact { .. })) => Ok(requested.cloned()),
-        (
-            crate::MemoryRecallTemporalOperation::Current,
-            Some(SubjectSoulReadSelectorV1::Current),
-        ) => Ok(Some(SubjectSoulReadSelectorV1::Current)),
-        (crate::MemoryRecallTemporalOperation::HistoricalAsOf { .. }, None) => Ok(None),
-        (
-            crate::MemoryRecallTemporalOperation::HistoricalAsOf { .. },
-            Some(SubjectSoulReadSelectorV1::Current),
-        ) => Err(Error::invalid_input(
-            "subject_soul_projection_selector",
-            "historical projection requires an exact Subject Soul selector",
-        )),
-    }
-}
-
 impl MemoryRuntime {
     #[cfg(feature = "nonproduction-replay-harness")]
     pub fn replay_harness(&self) -> crate::store::ReplayStoreHarness<'_> {
@@ -699,11 +675,26 @@ impl MemoryRuntime {
         })
     }
 
+    fn ensure_soul_authority(
+        &self,
+        operation: SubjectSoulSdkOperation,
+    ) -> SubjectSoulSdkResult<()> {
+        self.ensure_subject_authority().map_err(|_| {
+            subject_soul_sdk_error(
+                operation,
+                SubjectSoulLifecycleErrorKey::AuthorityDenied,
+                SoulGovernanceSdkErrorDisposition::AuthorityRejected,
+            )
+        })?;
+        Ok(())
+    }
+
     pub(super) fn read_verified_subject_soul(
         &self,
         request: SubjectSoulReadRequestV1,
         operation: SubjectSoulSdkOperation,
     ) -> SubjectSoulSdkResult<SubjectSoulVerifiedStoreRead> {
+        self.ensure_soul_authority(operation)?;
         let soul_id = self.subject_soul_id_for_target(&request.target_subject_id, operation)?;
         request.validate_contract().map_err(|error| {
             subject_soul_sdk_error(
@@ -862,6 +853,7 @@ impl MemoryRuntime {
         request: &SubjectSoulLifecycleMutationRequestV1,
         operation: SubjectSoulSdkOperation,
     ) -> SubjectSoulSdkResult<(String, MemoryMutationOperationKind)> {
+        self.ensure_soul_authority(operation)?;
         let target = self.config.scoped_runtime.mounted_subject_id.as_str();
         let graph = &self.config.subject_relationship_graph;
         if !graph
@@ -1043,6 +1035,7 @@ impl MemoryRuntime {
         intent: SubjectSoulProvisionIntentV1,
     ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
         let operation = SubjectSoulSdkOperation::Provision;
+        self.ensure_soul_authority(operation)?;
         intent.validate_canonical().map_err(|error| {
             subject_soul_sdk_error(
                 operation,

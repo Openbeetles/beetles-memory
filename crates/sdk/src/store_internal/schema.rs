@@ -270,7 +270,7 @@ pub(crate) fn subject_soul_relationship_projection_key(
     )
 }
 
-fn canonical_scoped_store_key(domain: &str, components: &[&str]) -> Result<String> {
+pub(super) fn canonical_scoped_store_key(domain: &str, components: &[&str]) -> Result<String> {
     let mut hasher = Sha256::new();
     hash_field(&mut hasher, domain.as_bytes());
     for component in components {
@@ -288,6 +288,7 @@ const LEGACY_AGENT_TOOL_EXPERIENCE_KEY_PREFIX: &str = "agent_tool_experience__";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StoreJsonDecoderKind {
+    SubjectAuthority,
     ConversationCompaction,
     OpaqueExisting,
     SubjectSoulOwnedDocument,
@@ -428,6 +429,10 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
     subject_soul_json_namespace(bm_core::memory::SOUL_CONSTITUTIONAL_ROOT_NAMESPACE),
     subject_soul_json_namespace(bm_core::memory::SUBJECT_INWARD_RECORD_NAMESPACE),
     subject_soul_json_namespace(bm_core::memory::SUBJECT_RELATIONSHIP_OVERLAY_NAMESPACE),
+    typed_json_namespace(
+        super::platform::subject_authority::NAMESPACE,
+        StoreJsonDecoderKind::SubjectAuthority,
+    ),
     opaque_json_namespace("conversation_transcript"),
     typed_json_namespace(
         super::compaction::CHECKPOINT,
@@ -1000,7 +1005,9 @@ pub(crate) fn store_memory_space_archive_json_namespaces() -> impl Iterator<Item
     store_json_namespaces().filter(|namespace| {
         !matches!(
             *namespace,
-            super::compaction::CHECKPOINT | super::compaction::GOVERNANCE
+            super::compaction::CHECKPOINT
+                | super::compaction::GOVERNANCE
+                | super::platform::subject_authority::NAMESPACE
         ) && *namespace != super::procedural_selection::NAMESPACE
             && *namespace != PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE
             && *namespace != PERCEPTION_SOURCE_FENCE_NAMESPACE
@@ -1095,6 +1102,9 @@ fn validate_store_json_value(
 ) -> Result<()> {
     let invalid = |detail: String| Error::config(stage, format!("{key}: {detail}"));
     match decoder {
+        StoreJsonDecoderKind::SubjectAuthority => {
+            super::platform::subject_authority::validate(key, value)
+        }
         StoreJsonDecoderKind::ConversationCompaction => {
             super::compaction::validate_document(namespace, key, value)
         }

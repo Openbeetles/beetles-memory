@@ -307,7 +307,7 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
             .rendered_capsules
             .iter()
             .any(|capsule| capsule.content.contains(HIDDEN_CONTENT)));
-        runtime_a
+        let rejected = runtime_a
             .mutate_long_term_memory(MemoryLongTermMutationRequest {
                 operation: MemoryLongTermMutation::ChangeScope {
                     target: MemoryLongTermTarget::RecordId(owner_id.clone()),
@@ -316,11 +316,13 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
                         subject_b.clone(),
                     ]),
                 },
-                reason: "persist HiddenFromSubjects across reopen".to_string(),
+                reason: "attempt to authorize future subjects without approval".to_string(),
                 dry_run: false,
                 mode_input: RuntimeLifecycleModeInput::default(),
             })
-            .expect("persist HiddenFromSubjects");
+            .expect("scope decision");
+        assert!(!rejected.accepted);
+        assert!(rejected.affected_records.is_empty());
     }
 
     let platform = open();
@@ -367,11 +369,12 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
     let denied_provider_block = denied_projection.provider_payload().system_memory_block();
     assert!(!denied_provider_block.contains(CONTENT));
     assert!(!denied_provider_block.contains(PRIVATE_EVIDENCE));
-    assert!(current_recall(&runtime_c)
-        .delivery_report
-        .rendered_capsules
-        .iter()
-        .any(|capsule| capsule.content.contains(CONTENT)));
+    assert_owner_exact_zero(
+        &current_recall(&runtime_c),
+        &owner_id,
+        CONTENT,
+        PRIVATE_EVIDENCE,
+    );
     let persisted = platform
         .replay_harness()
         .read_json_namespace("long_term_version_materials")
@@ -386,7 +389,7 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
         .expect("persisted hidden owner material");
     assert_eq!(
         persisted.subject_visibility,
-        MemorySubjectVisibilityPolicy::HiddenFromSubjects(vec![subject_b.clone()])
+        MemorySubjectVisibilityPolicy::OnlySubjects(vec![subject_a.clone()])
     );
     assert!(persisted.governed_content.correction_evidence.is_some());
     assert!(persisted.governed_content.confirmation_evidence.is_none());
@@ -408,7 +411,8 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
     let reopened_a = runtime(reopened.clone(), registry(), "agent-a");
     let reopened_b = runtime(reopened.clone(), registry(), "agent-b");
     let reopened_c = runtime(reopened, registry(), "agent-c");
-    for allowed in [&reopened_a, &reopened_c] {
+    {
+        let allowed = &reopened_a;
         let detail = allowed
             .get_long_term_memory(MemoryLongTermDetailRequest {
                 target: MemoryLongTermTarget::RecordId(owner_id.clone()),
@@ -424,23 +428,25 @@ fn assert_subject_visibility(open: impl Fn() -> MemoryStoreHandle) {
         );
         assert_eq!(
             tombstone.subject_visibility,
-            MemorySubjectVisibilityPolicy::HiddenFromSubjects(vec![subject_b.clone()])
+            MemorySubjectVisibilityPolicy::OnlySubjects(vec![subject_a.clone()])
         );
     }
-    let denied_detail = reopened_b
-        .get_long_term_memory(MemoryLongTermDetailRequest {
-            target: MemoryLongTermTarget::RecordId(owner_id.clone()),
-            view: MemoryLongTermControlView::HostUi,
-        })
-        .expect("denied terminal detail fails closed after reopen");
-    assert!(denied_detail.record.is_none());
-    assert!(denied_detail.revisions.is_empty());
-    assert!(denied_detail.tombstone.is_none());
-    assert!(denied_detail.transcript_refs.is_empty());
-    let safe_detail = format!("{denied_detail:#?}");
-    assert!(!safe_detail.contains(&owner_id), "{safe_detail}");
-    assert!(!safe_detail.contains(CONTENT), "{safe_detail}");
-    assert!(!safe_detail.contains(PRIVATE_EVIDENCE), "{safe_detail}");
+    for denied in [&reopened_b, &reopened_c] {
+        let denied_detail = denied
+            .get_long_term_memory(MemoryLongTermDetailRequest {
+                target: MemoryLongTermTarget::RecordId(owner_id.clone()),
+                view: MemoryLongTermControlView::HostUi,
+            })
+            .expect("denied terminal detail fails closed after reopen");
+        assert!(denied_detail.record.is_none());
+        assert!(denied_detail.revisions.is_empty());
+        assert!(denied_detail.tombstone.is_none());
+        assert!(denied_detail.transcript_refs.is_empty());
+        let safe_detail = format!("{denied_detail:#?}");
+        assert!(!safe_detail.contains(&owner_id), "{safe_detail}");
+        assert!(!safe_detail.contains(CONTENT), "{safe_detail}");
+        assert!(!safe_detail.contains(PRIVATE_EVIDENCE), "{safe_detail}");
+    }
 }
 
 #[cfg(feature = "sqlite-store")]
@@ -770,6 +776,7 @@ fn assert_cross_subject_source_proof(open: impl Fn() -> MemoryStoreHandle) {
                 "missing own positive: {recall:#?}"
             );
             let foreign_id = bm_core::memory::LongTermMemorySlot {
+                scope: None,
                 kind: LongTermMemoryKind::Preference,
                 topic: format!("{foreign_agent}_preference"),
             }
@@ -853,6 +860,7 @@ fn assert_cross_subject_source_proof(open: impl Fn() -> MemoryStoreHandle) {
         bm_sdk::MemoryMutationExecution::Committed { .. }
     ));
     let a_id = bm_core::memory::LongTermMemorySlot {
+        scope: None,
         kind: LongTermMemoryKind::Preference,
         topic: "agent-a_preference".into(),
     }

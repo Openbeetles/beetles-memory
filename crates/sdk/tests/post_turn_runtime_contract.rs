@@ -92,6 +92,33 @@ fn stable_suffix(user: &str, assistant: &str) -> u64 {
     hash
 }
 
+fn canonical_replay(runtime: &bm_sdk::MemoryRuntime) -> bm_sdk::MemoryTranscriptReplayReport {
+    runtime
+        .replay_transcript(MemoryTranscriptReplayRequest {
+            memory_space_id: runtime.memory_space_id().to_owned(),
+            channel_id: "llm.gateway".into(),
+            conversation_id: "ollama-window".into(),
+            limit: 4,
+            cursor: None,
+            view: TranscriptReplayView::HostUi,
+        })
+        .expect("replay committed canonical turns")
+}
+
+fn assert_committed_pair(runtime: &bm_sdk::MemoryRuntime) {
+    let replay = canonical_replay(runtime);
+    assert!(!replay.has_more);
+    assert_eq!(replay.slice.turns.len(), 1);
+    let turn = &replay.slice.turns[0];
+    assert_eq!(turn.input_messages.len(), 1);
+    assert_eq!(turn.input_messages[0].content.as_deref(), Some("叫我青川"));
+    assert_eq!(turn.assistant_messages.len(), 1);
+    assert_eq!(
+        turn.assistant_messages[0].message.content.as_deref(),
+        Some("你好，青川。")
+    );
+}
+
 #[test]
 fn finalize_turn_rejects_canonical_turn_scope_mismatch() {
     let profile = support::host_test_profile();
@@ -112,22 +139,7 @@ fn finalize_turn_rejects_canonical_turn_scope_mismatch() {
     };
 
     assert!(err.to_string().contains("chat_id"));
-    assert_eq!(
-        platform
-            .replay_harness()
-            .session_store()
-            .message_count("chat-a")
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        platform
-            .replay_harness()
-            .session_store()
-            .message_count("chat-b")
-            .unwrap(),
-        0
-    );
+    assert!(canonical_replay(&runtime).slice.turns.is_empty());
 }
 
 #[test]
@@ -155,14 +167,7 @@ fn finalize_turn_commits_before_maintenance() {
     assert!(report.session_commit.committed);
     assert_eq!(report.session_commit.after_count, 2);
     assert!(report.maintenance.is_some());
-    assert_eq!(
-        platform
-            .replay_harness()
-            .session_store()
-            .message_count("chat-a")
-            .unwrap(),
-        2
-    );
+    assert_committed_pair(&runtime);
 }
 
 #[test]
@@ -188,14 +193,7 @@ fn finalize_turn_commits_transcript_and_reports_semantic_governance_boundary() {
         .expect("finalize turn");
 
     assert!(report.session_commit.committed);
-    assert_eq!(
-        platform
-            .replay_harness()
-            .session_store()
-            .message_count("chat-a")
-            .unwrap(),
-        2
-    );
+    assert_committed_pair(&runtime);
     assert!(report.semantic_governance.attempted);
     assert!(report.semantic_governance.executed);
     assert_eq!(report.semantic_governance.accepted_count, 0);
@@ -227,14 +225,7 @@ fn finalize_turn_commits_transcript_when_maintenance_services_are_unavailable() 
 
     assert!(report.session_commit.committed);
     assert!(report.maintenance.is_none());
-    assert_eq!(
-        platform
-            .replay_harness()
-            .session_store()
-            .message_count("chat-a")
-            .unwrap(),
-        2
-    );
+    assert_committed_pair(&runtime);
     assert_eq!(
         report.semantic_governance.skipped_reason.as_deref(),
         Some("maintenance_http_unavailable")
@@ -265,14 +256,7 @@ fn desktop_embedded_profile_runs_host_triggered_maintenance() {
 
     assert!(report.session_commit.committed);
     assert!(report.maintenance.is_some());
-    assert_eq!(
-        platform
-            .replay_harness()
-            .session_store()
-            .message_count("chat-a")
-            .unwrap(),
-        2
-    );
+    assert_committed_pair(&runtime);
     assert!(report.semantic_governance.executed);
 }
 

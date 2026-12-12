@@ -30,10 +30,16 @@ pub(super) fn verify(platform: &StorePlatform) -> Result<()> {
     ))
 }
 
+pub(super) enum Destination {
+    Mounted,
+    NewStore,
+}
+
 pub(super) fn load(
     platform: &StorePlatform,
     source: &mut reader::GovernedHistory,
     staging: &staging::Staging,
+    destination: Destination,
     capacity: StoreCapacityBudget,
     on_progress: &mut impl FnMut(u64) -> ControlFlow<()>,
 ) -> Result<SubjectCandidate> {
@@ -48,6 +54,9 @@ pub(super) fn load(
     let mut config = platform.config().clone();
     config.data_path = Some(staging.payload());
     let target = StorePlatform::open(config)?;
+    if matches!(destination, Destination::NewStore) {
+        target.initialize_restored_authority(platform)?;
+    }
     let mut batch = DocumentBatch::new(capacity);
     let mut counts = (0, 0);
     while let Some((row, bytes)) =

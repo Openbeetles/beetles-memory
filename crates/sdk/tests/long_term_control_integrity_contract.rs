@@ -340,6 +340,7 @@ fn commit_source(runtime: &MemoryRuntime, subject: &str, chat: &str) -> Transcri
         })
         .unwrap();
     TranscriptEvidenceRef {
+        canonical_turn_digest: None,
         memory_space_id: runtime.memory_space_id().into(),
         channel_id: "llm.gateway".into(),
         conversation_id: "identical-conversation".into(),
@@ -380,7 +381,8 @@ fn source_withdrawal_integrity(
     transition: TranscriptLifecycleTransition,
 ) {
     let store = support::open_memory_store(config.clone()).unwrap();
-    let human = primary_human_subject_id("owner-default");
+    // These independently curated records retain operator evidence after
+    // removing citations. Each agent manages its own non-delegated record.
     let sa = default_agent_subject_id("agent-a");
     let sb = default_agent_subject_id("agent-b");
     let mut registry = SubjectRegistry::single_agent_default("owner-default", "agent-a").unwrap();
@@ -390,14 +392,14 @@ fn source_withdrawal_integrity(
     let a = support::test_runtime_with_subject_registry(
         store.clone(),
         "agent-a",
-        &human,
+        &sa,
         "chat-source-a",
         registry.clone(),
     );
     let b = support::test_runtime_with_subject_registry(
         store.clone(),
         "agent-b",
-        &human,
+        &sb,
         "chat-source-b",
         registry.clone(),
     );
@@ -704,14 +706,14 @@ fn source_withdrawal_integrity(
     let a = support::test_runtime_with_subject_registry(
         store.clone(),
         "agent-a",
-        &human,
+        &sa,
         "chat-source-a",
         registry.clone(),
     );
     let b = support::test_runtime_with_subject_registry(
         store,
         "agent-b",
-        &human,
+        &sb,
         "chat-source-b",
         registry,
     );

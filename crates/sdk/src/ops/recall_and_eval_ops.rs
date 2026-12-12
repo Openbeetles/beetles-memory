@@ -551,6 +551,8 @@ pub struct ProceduralMemoryDeliveryView {
 
 #[derive(Clone, Debug)]
 pub struct MemoryRecallReport {
+    /// Approved local-only facts. Never forward these to providers or learning.
+    pub shared_facts: Vec<crate::SharedFactHit>,
     pub query: String,
     pub temporal_operation: MemoryRecallTemporalOperation,
     pub procedural_delivery_reports: Vec<ProceduralMemoryDeliveryView>,
