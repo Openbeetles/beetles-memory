@@ -1169,6 +1169,57 @@ fn prepare_extraction_reuses_current_unscoped_project_slot() {
 }
 
 #[test]
+fn private_refresh_reports_conflict_with_existing_shared_slot() {
+    let mut previous = test_entry(
+        "previous",
+        LongTermMemoryKind::Preference,
+        "response_style",
+        "Prefer short answers.",
+        vec!["short"],
+        Some("chat-1"),
+        1,
+        10,
+    );
+    previous.id = LongTermMemorySlot {
+        kind: previous.kind.clone(),
+        topic: previous.topic.clone(),
+    }
+    .stable_id()
+    .unwrap();
+    let store = StubLongTermMemoryStore {
+        recall_entries: vec![previous],
+        ..Default::default()
+    };
+    let mut private = test_draft(
+        LongTermMemoryKind::Preference,
+        "response_style",
+        "Prefer detailed answers.",
+        vec!["detailed"],
+        Some("chat-1"),
+    );
+    private.subject_visibility =
+        MemorySubjectVisibilityPolicy::OnlySubjects(vec!["agent:a".into()]);
+    let extraction = ParsedLongTermMemoryExtraction {
+        upserts: vec![private],
+        deletes: vec![],
+        skill_writes: vec![],
+    };
+    let report = plan_long_term_memory_extraction_with_report(
+        &store,
+        &StubSkillStorage::default(),
+        &extraction,
+        30,
+    )
+    .unwrap();
+    assert_eq!(
+        report.rejected_causal_upserts,
+        vec![crate::memory::SharedMemoryWriteReason::SubjectVisibilityTransitionRequiresControl]
+    );
+    assert!(report.accepted_entries.is_empty());
+    assert!(report.deleted_entry_ids.is_empty());
+}
+
+#[test]
 fn extraction_deletes_parallel_conflicting_slot_only_after_upsert_admission() {
     let mut store = StubLongTermMemoryStore {
         recall_entries: vec![

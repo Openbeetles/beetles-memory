@@ -1528,7 +1528,13 @@ impl MemoryRuntime {
             skill_storage: ctx.skill_storage,
             draft_admission_policy: ctx.draft_admission_policy,
             canonical_turn_only: ctx.admitted_turn.is_some(),
-            subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+            // A conversation supplies evidence for its mounted subject. Sharing
+            // with other subjects requires a separate governed decision.
+            subject_visibility: MemorySubjectVisibilityPolicy::OnlySubjects(vec![self
+                .config
+                .scoped_runtime
+                .mounted_subject_id
+                .clone()]),
         };
         let outcome = if ctx.strict_model_contract {
             run_long_term_memory_refresh_strict(

@@ -952,6 +952,7 @@ pub fn plan_long_term_memory_extraction_with_report(
                     item.reason,
                     super::SharedMemoryWriteReason::SourcePredatesExplicitControl
                         | super::SharedMemoryWriteReason::FactualSourceAuthorityRequired
+                        | super::SharedMemoryWriteReason::SubjectVisibilityTransitionRequiresControl
                 )
                 .then_some(item.reason)
             })

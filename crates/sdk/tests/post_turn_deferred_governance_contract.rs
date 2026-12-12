@@ -4870,13 +4870,31 @@ fn due_query_does_not_starve_pending_work_behind_future_retries() {
 fn claimed_governance_commits_memory_and_terminal_receipt_once() {
     let profile = support::host_test_profile();
     let platform = empty_store_platform(profile);
-    let runtime = test_runtime_with_scope_and_subject(
-        platform.clone(),
-        profile,
-        "llm.gateway",
-        "chat-a",
+    let mut registry = SubjectRegistry::single_agent_default_with_subject(
+        "owner-default",
+        "agent-main",
+        None,
         "subject-default",
-    );
+    )
+    .expect("registry");
+    registry
+        .upsert_subject(bm_core::memory::SubjectDescriptor::agent_persona(
+            default_agent_subject_id("agent-other"),
+            "Other",
+        ))
+        .expect("second subject");
+    let mount = |agent: &str, subject: &str, channel: &str, chat: &str| {
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new(agent, "owner-default").unwrap())
+            .scope(MemoryScope::new(channel, chat).unwrap())
+            .subject_id(subject)
+            .store(platform.clone())
+            .subject_registry(registry.clone())
+            .clock(support::fixed_clock(1_800_000_000))
+            .build()
+            .expect("mount")
+    };
+    let runtime = mount("agent-main", "subject-default", "llm.gateway", "chat-a");
     install_learning_binding(&runtime, 1);
     let finalized = runtime
         .finalize_turn_with_inline_governance(
@@ -4983,6 +5001,41 @@ fn claimed_governance_commits_memory_and_terminal_receipt_once() {
         .export_store_snapshot()
         .expect("second snapshot");
     assert_eq!(second_snapshot.json_docs, first_snapshot.json_docs);
+
+    // Exercise the actual provider payload, including a fresh channel of the same subject.
+    let sees_preference = |reader: MemoryRuntime| {
+        let projection = reader
+            .project(bm_sdk::MemoryProjectionRequest {
+                binding: bm_sdk::ProceduralProjectionBindingV1::Preview,
+                temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+                structured_query_facets: vec![bm_sdk::QueryFacetInput::Keyword(
+                    "preferred name".into(),
+                )],
+                user_query: "preferred name".into(),
+                system_max_len: 4096,
+                recent_messages_limit: 4,
+                pressure: PressureLevel::Normal,
+                mode_input: RuntimeLifecycleModeInput::default(),
+                tool_registry_refs: Vec::new(),
+            })
+            .expect("project after learning");
+        projection
+            .provider_payload()
+            .system_memory_block()
+            .contains("Qingchuan")
+    };
+    assert!(sees_preference(mount(
+        "agent-main",
+        "subject-default",
+        "web",
+        "chat-b"
+    )));
+    assert!(!sees_preference(mount(
+        "agent-other",
+        &default_agent_subject_id("agent-other"),
+        "web",
+        "chat-c"
+    )));
 }
 
 #[test]
