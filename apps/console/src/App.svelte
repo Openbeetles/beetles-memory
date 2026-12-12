@@ -97,7 +97,7 @@
   const t = $derived(copy[lang]);
   const systemInfo = $derived(displaySystemInfo(overviewData?.systemInfo, lang));
   const enabledTransportCount = $derived(transports.filter((transport) => transport.enabled).length);
-  const activeDeviceCount = $derived(devices.filter((device) => device.status !== "disabled").length);
+  const activeDeviceCount = $derived(devices.filter((device) => device.desiredStatus === "allowed").length);
   const skillCount = $derived(skillReport?.total ?? skills.length);
   const pages = $derived(pagesWithCounts(t, skillCount, transports.length, devices.length));
   const currentPage = $derived(pages.find((page) => page.id === activePage) ?? pages[0]);
@@ -346,7 +346,7 @@
     if (!backendConnected || deviceBusy !== null) return;
     const current = devices.find((device) => device.deviceId === deviceId);
     if (!current) return;
-    if (current.status !== "disabled") {
+    if (current.desiredStatus !== "disabled") {
       openDeviceConfirm("disable", deviceId);
       return;
     }

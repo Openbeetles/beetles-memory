@@ -45,6 +45,9 @@ use crate::{
     EntryTransportContext,
 };
 
+mod learning_registration;
+use learning_registration::LearningSlot;
+
 const FACET_AUDIT_MARKDOWN_FORMAT: &str = "obsidian-style-facet-audit-markdown";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,6 +286,12 @@ impl EntryRuntimeManager {
     }
 
     pub fn runtime_for_scope(&self, scope: EntryRuntimeScope) -> Result<Arc<EntryRuntime>> {
+        let runtime = self.cached_runtime_for_scope(scope)?;
+        runtime.retry_learning_registration()?;
+        Ok(runtime)
+    }
+
+    fn cached_runtime_for_scope(&self, scope: EntryRuntimeScope) -> Result<Arc<EntryRuntime>> {
         let report = self.factory.runtime_budget();
         if report.resource_snapshot.stale {
             return Err(Error::config(
@@ -428,7 +437,7 @@ impl EntryRuntimeManagerState {
 fn close_entry_runtimes(runtimes: Vec<Arc<EntryRuntime>>) -> Result<()> {
     let mut first_error = None;
     for runtime in runtimes {
-        if let Some(attachment) = runtime.learning_attachment.as_ref() {
+        if let Ok(attachment) = runtime.learning_attachment.current().as_ref() {
             if let Err(err) = attachment.detach() {
                 if first_error.is_none() {
                     first_error = Some(err);
@@ -481,7 +490,7 @@ fn governor_control_runtime(
 
 pub struct EntryRuntime {
     learning_service: Option<crate::MemoryLearningService>,
-    learning_attachment: Option<crate::MemoryLearningAttachment>,
+    learning_attachment: LearningSlot,
     learning_service_status_authority: Option<bm_sdk::MemoryLearningServiceStatusAuthority>,
     config: EntryRuntimeConfig,
     store: MemoryStoreHandle,
@@ -669,13 +678,12 @@ impl EntryRuntime {
                 group.source_owner_id == config.identity.owner_id
                     && learning_identity.shares_store_and_registry_with(&group.identity)
             }) {
-                let attachment = group
-                    .service
-                    .attach_runtime(Arc::clone(&runtime), control_authorities)?;
+                let attachment =
+                    LearningSlot::join(&group.service, Arc::clone(&runtime), control_authorities)?;
                 (
                     Arc::clone(&group.governance_model),
                     Some(group.service.clone()),
-                    Some(attachment),
+                    attachment,
                     service_status_authority,
                 )
             } else {
@@ -701,12 +709,17 @@ impl EntryRuntime {
                 (
                     governance_model,
                     Some(service),
-                    Some(attachment),
+                    LearningSlot::settled(Ok(attachment)),
                     service_status_authority,
                 )
             }
         } else {
-            (preload_governance_model, None, None, None)
+            (
+                preload_governance_model,
+                None,
+                LearningSlot::settled(Err(crate::MemoryLearningUnavailable::ProfileDisabled)),
+                None,
+            )
         };
         Ok(Self {
             learning_service,
@@ -1759,12 +1772,10 @@ impl EntryRuntime {
     }
 
     fn learning_attachment(&self) -> Result<&crate::MemoryLearningAttachment> {
-        self.learning_attachment.as_ref().ok_or_else(|| {
-            Error::config(
-                "memory_learning_attachment",
-                "memory learning is not visible for current profile",
-            )
-        })
+        self.learning_attachment
+            .current()
+            .as_ref()
+            .map_err(|reason| reason.error())
     }
 }
 

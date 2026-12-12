@@ -8,18 +8,7 @@ use bm_core::memory::{
 };
 
 pub(super) fn is_graph_namespace(namespace: &str) -> bool {
-    matches!(
-        namespace,
-        MEMORY_GRAPH_MANIFEST_NAMESPACE
-            | MEMORY_GRAPH_REVISION_NAMESPACE
-            | MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE
-            | MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE
-            | MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE
-            | MEMORY_GRAPH_INDEX_NAMESPACE
-            | MEMORY_GRAPH_NODE_NAMESPACE
-            | MEMORY_GRAPH_EDGE_NAMESPACE
-            | MEMORY_GRAPH_BACKLINK_NAMESPACE
-    )
+    GRAPH_NAMESPACES.contains(&namespace)
 }
 
 pub(super) fn graph_effect_event_scope(
@@ -136,17 +125,7 @@ pub(super) fn graph_post_image(
     source: Option<&dyn FactualSnapshotAuthority>,
     external_owners: &BTreeSet<GovernedMemoryOwnerRef>,
 ) -> Result<()> {
-    let graph_namespaces = [
-        MEMORY_GRAPH_MANIFEST_NAMESPACE,
-        MEMORY_GRAPH_REVISION_NAMESPACE,
-        MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_INDEX_NAMESPACE,
-        MEMORY_GRAPH_NODE_NAMESPACE,
-        MEMORY_GRAPH_EDGE_NAMESPACE,
-        MEMORY_GRAPH_BACKLINK_NAMESPACE,
-    ];
+    let graph_namespaces = GRAPH_NAMESPACES;
     let graph_touched = graph_namespaces
         .iter()
         .any(|namespace| batch_mutates_namespace(batch, namespace));
@@ -231,17 +210,7 @@ fn validate_graph_scope_post_image(
     source: Option<&dyn FactualSnapshotAuthority>,
     external_owners: &BTreeSet<GovernedMemoryOwnerRef>,
 ) -> Result<()> {
-    let graph_namespaces = [
-        MEMORY_GRAPH_MANIFEST_NAMESPACE,
-        MEMORY_GRAPH_REVISION_NAMESPACE,
-        MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
-        MEMORY_GRAPH_INDEX_NAMESPACE,
-        MEMORY_GRAPH_NODE_NAMESPACE,
-        MEMORY_GRAPH_EDGE_NAMESPACE,
-        MEMORY_GRAPH_BACKLINK_NAMESPACE,
-    ];
+    let graph_namespaces = GRAPH_NAMESPACES;
     let scope_digest = memory_graph_scope_digest(memory_space_id, subject_id);
     let graph_touched = graph_namespaces
         .iter()
@@ -887,17 +856,6 @@ pub(super) fn validate_graph_manifest_closure(
     batch: &StoreMutationBatch,
     preconditions: &[StoreJsonPrecondition],
 ) -> Result<()> {
-    const GRAPH_NAMESPACES: &[&str] = &[
-        "memory_graph_nodes",
-        "memory_graph_edges",
-        "memory_graph_backlinks",
-        "memory_graph_indexes",
-        "memory_graph_revisions",
-        "memory_graph_manifests",
-        "memory_graph_node_memberships",
-        "memory_graph_edge_memberships",
-        "memory_graph_backlink_memberships",
-    ];
     let graph_mutations = batch
         .mutations
         .iter()

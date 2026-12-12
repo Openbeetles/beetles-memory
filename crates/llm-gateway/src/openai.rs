@@ -368,10 +368,9 @@ pub(crate) fn required_openai_capabilities(
     path: &str,
 ) -> &'static [EntryOperationCapability] {
     match (method, path) {
-        (OpenAiGatewayMethod::Post, "/v1/chat/completions" | "/v1/responses") => &[
-            EntryOperationCapability::Project,
-            EntryOperationCapability::Maintain,
-        ],
+        (OpenAiGatewayMethod::Post, "/v1/chat/completions" | "/v1/responses") => {
+            crate::maintenance::TURN_CAPABILITIES
+        }
         (OpenAiGatewayMethod::Get, "/v1/models" | "/v1/bm/provider-capabilities") => {
             &[EntryOperationCapability::Capabilities]
         }
@@ -511,6 +510,7 @@ fn handle_chat_completion(
         &model,
     )?;
     let maintenance_plan = GatewayMaintenancePlan::new(GatewayMaintenancePlanInput {
+        auth: request.scope.auth,
         runtime,
         input_messages: input_transcript.messages.clone(),
         conversation,
@@ -665,6 +665,7 @@ fn handle_responses(
         &model,
     )?;
     let maintenance_plan = GatewayMaintenancePlan::new(GatewayMaintenancePlanInput {
+        auth: request.scope.auth,
         runtime,
         input_messages: input_transcript.messages,
         conversation,

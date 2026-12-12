@@ -454,6 +454,15 @@ impl EmbeddedStoreEngine {
             request,
             admission.operation_capacity(),
             &mut touched,
+            |ns, prefix, after, count| {
+                Ok(super::transaction::json_prefix_keys(
+                    &state.json,
+                    ns,
+                    prefix,
+                    after,
+                    count,
+                ))
+            },
             |namespace, key, _remaining| {
                 get_decoded_json(state, namespace, key, "memory_write_transaction")
             },

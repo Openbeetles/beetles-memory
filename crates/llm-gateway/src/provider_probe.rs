@@ -50,7 +50,7 @@ pub fn probe_openai_provider_capabilities(
                     "upstream models endpoint returned HTTP {status_code}"
                 )));
             }
-            model_capabilities_from_body(provider, &body)
+            model_capabilities_from_body(provider, &body)?
         }
         OpenAiUpstreamResponse::Sse { status_code, .. } => {
             return Err(crate::GatewayError::upstream_unavailable(format!(
@@ -108,23 +108,31 @@ fn selected_openai_provider_name(
 fn model_capabilities_from_body(
     provider: &GatewayProviderConfig,
     body: &Value,
-) -> Vec<GatewayModelCapabilityReport> {
-    body.get("data")
-        .and_then(Value::as_array)
-        .map(|models| {
-            models
-                .iter()
-                .filter_map(|model| model.get("id").and_then(Value::as_str))
-                .map(|model| GatewayModelCapabilityReport {
-                    model: model.to_string(),
-                    chat_completions: true,
-                    responses: provider.openai_responses_supported,
-                    stateful_responses: provider.openai_stateful_responses_supported,
-                    embeddings: provider.openai_embeddings_supported,
-                    tools: provider.openai_tools_supported,
-                    streaming: provider.openai_streaming_supported,
-                })
-                .collect()
+) -> Result<Vec<GatewayModelCapabilityReport>> {
+    let models = body.get("data").and_then(Value::as_array).ok_or_else(|| {
+        crate::GatewayError::upstream_unavailable("upstream models response requires a data array")
+    })?;
+    models
+        .iter()
+        .map(|entry| {
+            let model = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| {
+                    crate::GatewayError::upstream_unavailable(
+                        "upstream model requires a nonempty string id",
+                    )
+                })?;
+            Ok(GatewayModelCapabilityReport {
+                model: model.to_string(),
+                chat_completions: true,
+                responses: provider.openai_responses_supported,
+                stateful_responses: provider.openai_stateful_responses_supported,
+                embeddings: provider.openai_embeddings_supported,
+                tools: provider.openai_tools_supported,
+                streaming: provider.openai_streaming_supported,
+            })
         })
-        .unwrap_or_default()
+        .collect()
 }

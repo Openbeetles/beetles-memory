@@ -48,6 +48,18 @@ Ollama native route：
 
 Chat、generate 和无状态 responses 请求会在上游模型请求前注入确定性的 Beetle Memory projection。Embeddings 和模型管理 route 是 passthrough，不触发 projection 或 maintenance。
 
+## HTTP 网关权限
+
+启用 Bearer 鉴权时，请求头需包含 `Authorization: Bearer <token>`。为调用方授予 `llm_gateway_protocol`，再按下表补充权限。网关在读取请求体之前检查权限，缺少权限时返回 HTTP 403。
+
+| 路由 | 额外权限 |
+| --- | --- |
+| `POST /v1/chat/completions`、`POST /v1/responses`、`POST /api/chat`、`POST /api/generate` | `project`、`maintain`、`finalize_turn` |
+| `GET /v1/models`、`GET /v1/bm/provider-capabilities` | `capabilities` |
+| `POST /v1/embeddings` 和 Ollama 透传路由 | 无 |
+
+流式和非流式对话均使用请求已验证的身份提交回合。Responses 流以 `response.completed` 标记完成。上游显式失败时仅保留用户输入，未完成或中断的流不会将助手片段写成完整回复。
+
 ## Console 操作面
 
 共享配置台提供独立的 LLM 网关页面，数据来自 `GET /console/llm-gateway`。页面只展示协议端点、`bm agent-rules export` 命令和本地 smoke gate；系统级记忆上下文归首页总览的 `GET /console/overview` 持有。模型协议仍由 `bm-llm-gateway` 持有，配置台不实现 OpenAI 或 Ollama 协议逻辑。

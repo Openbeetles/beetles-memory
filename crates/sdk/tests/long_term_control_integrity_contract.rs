@@ -580,15 +580,50 @@ fn source_withdrawal_integrity(
         store.replay_harness().export_store_snapshot().unwrap(),
         before_withdrawal
     );
-    a.request_transcript_lifecycle(MemoryTranscriptLifecycleRequest {
-        memory_space_id: a.memory_space_id().into(),
-        channel_id: "llm.gateway".into(),
-        conversation_id: "identical-conversation".into(),
-        turn_id: Some("identical-turn".into()),
-        transition,
-        reason: "synthetic factual source withdrawal".into(),
-    })
-    .unwrap();
+    let withdraw = || {
+        a.request_transcript_lifecycle(MemoryTranscriptLifecycleRequest {
+            memory_space_id: a.memory_space_id().into(),
+            channel_id: "llm.gateway".into(),
+            conversation_id: "identical-conversation".into(),
+            turn_id: Some("identical-turn".into()),
+            transition,
+            reason: "synthetic factual source withdrawal".into(),
+        })
+    };
+    #[cfg(feature = "sqlite-store")]
+    if let Some(path) = config.data_path() {
+        use bm_core::memory::{
+            governed_memory_recall_candidate_id, memory_graph_recall_index_key,
+            MEMORY_GRAPH_INDEX_NAMESPACE,
+        };
+        let db = rusqlite::Connection::open(path).unwrap();
+        let owner = GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, &aid);
+        let index = memory_graph_recall_index_key(
+            a.memory_space_id(),
+            &sa,
+            &governed_memory_recall_candidate_id(&owner),
+        );
+        let hidden = format!("{index}-hidden");
+        let rename = |from: &str, to: &str| {
+            assert_eq!(
+                db.execute(
+                    "UPDATE bm_kv_rows SET key=?1 WHERE namespace=?2 AND key=?3 AND removed=0",
+                    rusqlite::params![to, MEMORY_GRAPH_INDEX_NAMESPACE, from]
+                )
+                .unwrap(),
+                1
+            );
+        };
+        rename(&index, &hidden);
+        let error = withdraw().expect_err("the missing index must not hide a consumer");
+        rename(&hidden, &index);
+        assert_eq!(error.stage(), "transcript_factual_source_graph");
+        assert_eq!(
+            store.replay_harness().export_store_snapshot().unwrap(),
+            before_withdrawal
+        );
+    }
+    withdraw().unwrap();
     let assert_views = |a: &MemoryRuntime, b: &MemoryRuntime| {
         recall_views(a, true);
         let report = detail(a, &aid);
@@ -908,3 +943,7 @@ fn suppression_expires_at_the_exact_boundary_without_deleting_the_rule() {
     assert_eq!(write(&runtime, "expiring-water").changed, 1);
     assert_eq!(policies(&runtime).len(), 1);
 }
+
+#[cfg(all(feature = "sqlite-store", feature = "nonproduction-replay-harness"))]
+#[path = "long_term_control_integrity_contract/withdrawal.rs"]
+mod withdrawal;

@@ -32,6 +32,7 @@ fn scope_request() -> GatewayScopeRequest {
 #[derive(Default)]
 struct MockOpenAiUpstream {
     model_calls: usize,
+    models_body: Option<Value>,
     response_calls: Vec<OpenAiUpstreamRequest>,
     embedding_calls: Vec<OpenAiUpstreamRequest>,
 }
@@ -44,7 +45,9 @@ impl OpenAiCompatibleUpstream for MockOpenAiUpstream {
         self.model_calls += 1;
         Ok(OpenAiUpstreamResponse::json(
             200,
-            json!({ "data": [{ "id": "qwen-local" }, { "id": "embed-local" }] }),
+            self.models_body.take().unwrap_or_else(
+                || json!({ "data": [{ "id": "qwen-local" }, { "id": "embed-local" }] }),
+            ),
         ))
     }
 
@@ -376,4 +379,29 @@ fn probe_openai_provider_capabilities_rejects_non_2xx_json_upstream_error() {
         err.to_string().contains("HTTP 401"),
         "unexpected error: {err}"
     );
+}
+
+#[test]
+fn models_probe_distinguishes_empty_catalog_from_malformed_success() {
+    let config = gateway_config();
+    let probe = |body| {
+        let mut upstream = MockOpenAiUpstream {
+            models_body: Some(body),
+            ..Default::default()
+        };
+        probe_openai_provider_capabilities(&config, Some("local"), &mut upstream)
+    };
+    for invalid in [
+        json!({}),
+        json!({"data":null}),
+        json!({"data":[{"id":1}]}),
+        json!({"data":[{"id":"  "}]}),
+        json!({"data":[{"id":"valid"},{}]}),
+    ] {
+        assert_eq!(
+            probe(invalid).unwrap_err().key(),
+            GatewayErrorKey::UpstreamUnavailable
+        );
+    }
+    assert!(probe(json!({"data":[]})).unwrap().models.is_empty());
 }

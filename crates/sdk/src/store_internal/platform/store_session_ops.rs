@@ -1331,40 +1331,13 @@ impl StorePlatform {
         {
             request = request.authorize_procedural_mutation(authority.clone());
         }
-        if batch_withdraws_transcript_sources(&batch) {
-            request = request.include_governed_json_prefix_reads(
-                [
-                    MEMORY_GRAPH_MANIFEST_NAMESPACE,
-                    MEMORY_GRAPH_REVISION_NAMESPACE,
-                    MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
-                    MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
-                    MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
-                    MEMORY_GRAPH_INDEX_NAMESPACE,
-                    MEMORY_GRAPH_NODE_NAMESPACE,
-                    MEMORY_GRAPH_EDGE_NAMESPACE,
-                    MEMORY_GRAPH_BACKLINK_NAMESPACE,
-                ]
-                .into_iter()
-                .map(|namespace| (namespace.to_string(), String::new())),
-            );
-        }
         if !graph_scopes.is_empty() {
             for (_, _, scope_digest) in &graph_scopes {
                 let prefix = format!("scope:{scope_digest}:doc:");
                 request = request.include_governed_json_prefix_reads(
-                    [
-                        MEMORY_GRAPH_MANIFEST_NAMESPACE,
-                        MEMORY_GRAPH_REVISION_NAMESPACE,
-                        MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
-                        MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
-                        MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
-                        MEMORY_GRAPH_INDEX_NAMESPACE,
-                        MEMORY_GRAPH_NODE_NAMESPACE,
-                        MEMORY_GRAPH_EDGE_NAMESPACE,
-                        MEMORY_GRAPH_BACKLINK_NAMESPACE,
-                    ]
-                    .into_iter()
-                    .map(|namespace| (namespace.to_string(), prefix.clone())),
+                    GRAPH_NAMESPACES
+                        .into_iter()
+                        .map(|namespace| (namespace.to_string(), prefix.clone())),
                 );
             }
         }

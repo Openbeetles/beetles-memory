@@ -1125,14 +1125,14 @@ pub(super) fn batch_withdraws_transcript_sources(batch: &StoreMutationBatch) -> 
     batch.mutations.iter().any(|mutation| {
         matches!(mutation,
         StoreMutation::PutJson { namespace, value, .. } if namespace == "conversation_transcript"
-            && bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value.clone()).is_ok_and(|record|
-                record.redaction_state != TranscriptRedactionState::RawAvailable))
+            && withdrawal::withdraws_source(value))
     })
 }
 
 pub(crate) fn long_term_source_dependency_addresses(
     namespace: &str,
     value: &serde_json::Value,
+    withdrawal: &mut withdrawal::Withdrawal<'_>,
 ) -> Result<Vec<(String, String)>> {
     let mut reads = Vec::new();
     match namespace {
@@ -1178,10 +1178,9 @@ pub(crate) fn long_term_source_dependency_addresses(
                     &source.channel_id,
                     &source.conversation_id,
                 )?;
-                reads.push((
-                    "conversation_transcript".to_string(),
-                    transcript_turn_storage_key(&key, subject, &source.turn_id),
-                ));
+                let source_key = transcript_turn_storage_key(&key, subject, &source.turn_id);
+                withdrawal.observe(&material.owner_ref, &source_key);
+                reads.push(("conversation_transcript".to_string(), source_key));
             }
         }
         crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
@@ -1196,7 +1195,15 @@ pub(crate) fn long_term_source_dependency_addresses(
                 )
                 .map_err(|error| Error::config("long_term_source_closure", error.to_string()))?,
             ));
+            // A pure withdrawal validates current facets and graph consumers.
+            // A combined factual write still requires the complete version chain.
             for retained in head.retained_revision_digests {
+                if withdrawal.current_only()
+                    && (head.terminal_transition_ref.is_some()
+                        || retained.owner_revision != head.current_revision)
+                {
+                    continue;
+                }
                 reads.push((
                     crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
                     long_term_version_material_key(
@@ -1223,12 +1230,14 @@ pub(crate) fn long_term_source_dependency_addresses(
                     binding.head_physical_key,
                 )
             }));
-            reads.extend(root.transition_bindings.into_iter().map(|binding| {
-                (
-                    LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string(),
-                    binding.control_revision_physical_key,
-                )
-            }));
+            if !withdrawal.current_only() {
+                reads.extend(root.transition_bindings.into_iter().map(|binding| {
+                    (
+                        LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string(),
+                        binding.control_revision_physical_key,
+                    )
+                }));
+            }
         }
         LONG_TERM_CONTROL_REVISION_NAMESPACE => {
             let revision: LongTermMemoryControlRevision =
@@ -1596,19 +1605,22 @@ pub(super) fn validate_long_term_factual_clock_post_image(
     Ok(())
 }
 
+pub(super) fn mutates_factual_versions(batch: &StoreMutationBatch) -> bool {
+    let material_namespace = crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
+    let head_namespace = crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE;
+    let root_namespace = crate::store_internal::schema::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
+    batch_mutates_namespace(batch, material_namespace)
+        || batch_mutates_namespace(batch, head_namespace)
+        || batch_mutates_namespace(batch, root_namespace)
+        || batch_mutates_namespace(batch, LONG_TERM_CONTROL_REVISION_NAMESPACE)
+}
+
 pub(super) fn validate_long_term_version_root_post_image(
     batch: &StoreMutationBatch,
     after: &BackendTransactionState,
     governed_long_term_retention_limit: Option<usize>,
 ) -> Result<()> {
-    let material_namespace = crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
-    let head_namespace = crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE;
-    let root_namespace = crate::store_internal::schema::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
-    if !batch_mutates_namespace(batch, material_namespace)
-        && !batch_mutates_namespace(batch, head_namespace)
-        && !batch_mutates_namespace(batch, root_namespace)
-        && !batch_mutates_namespace(batch, LONG_TERM_CONTROL_REVISION_NAMESPACE)
-    {
+    if !mutates_factual_versions(batch) {
         return Ok(());
     }
     let max_retained = governed_long_term_retention_limit

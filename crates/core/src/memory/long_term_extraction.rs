@@ -1731,6 +1731,7 @@ fn extract_long_term_memory(
         ToolChoicePolicy::Auto,
     )?;
     let now_secs = crate::util::current_unix_secs();
+    response.require_complete_text("long_term_extraction_output")?;
     let mut parsed = if strict_model_contract {
         parse_long_term_memory_extraction_response_strict(
             response.content.trim(),

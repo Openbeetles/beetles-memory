@@ -458,13 +458,14 @@ mod tests {
                 reconciliation: false,
             }),
             identity,
-            control_authorities,
+            control_authorities: Arc::new(control_authorities),
             subject_wide: false,
             host_handles: AtomicU64::new(1),
             active: Arc::new(AtomicBool::new(true)),
             schedule: AttachmentSchedule::attach(&runtime, &wake, false).unwrap(),
         });
         let inner = Arc::new(ServiceInner {
+            authority: registration.identity.clone(),
             attachments: Mutex::new(vec![registration]),
             binding_source: Arc::new(EmptyBindingSource),
             credential_resolver: Arc::new(EnvironmentGovernanceCredentialResolver),

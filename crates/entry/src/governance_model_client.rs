@@ -161,9 +161,7 @@ impl GovernanceModelConnectionProbe for HttpClientGovernanceModelConnectionProbe
         let value: serde_json::Value = serde_json::from_slice(bytes)
             .map_err(|error| bm_sdk::Error::config("governance_model_probe", error.to_string()))?;
         if plan.protocol == EntryGovernanceModelProtocol::OpenAiResponses {
-            if let Some(reason) = openai_responses_error_reason(&value) {
-                return Err(bm_sdk::Error::config("governance_model_probe", reason));
-            }
+            require_completed_response(&value, "governance_model_probe")?;
         }
         let has_content = match plan.protocol {
             EntryGovernanceModelProtocol::OpenAiCompatible => value
@@ -676,34 +674,14 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
                 (content.to_string(), stop_reason)
             }
             EntryGovernanceModelProtocol::OpenAiResponses => {
-                if let Some(reason) = openai_responses_error_reason(&value) {
-                    return Err(bm_sdk::Error::Other {
-                        source: Box::new(std::io::Error::other(reason)),
-                        stage: "governance_model_response",
-                    });
-                }
+                require_completed_response(&value, "governance_model_response")?;
                 let content = extract_openai_responses_text(&value).ok_or_else(|| {
                     bm_sdk::Error::malformed_model_output(
                         "governance_model_response",
                         "openai_responses_content_missing",
                     )
                 })?;
-                let stop_reason = match value.get("status").and_then(serde_json::Value::as_str) {
-                    Some("completed") | None => bm_sdk::StopReason::EndTurn,
-                    Some("incomplete") => {
-                        let reason = value
-                            .get("incomplete_details")
-                            .and_then(|details| details.get("reason"))
-                            .and_then(serde_json::Value::as_str);
-                        if reason == Some("max_output_tokens") {
-                            bm_sdk::StopReason::MaxTokens
-                        } else {
-                            bm_sdk::StopReason::Other
-                        }
-                    }
-                    Some(_) => bm_sdk::StopReason::Other,
-                };
-                (content, stop_reason)
+                (content, bm_sdk::StopReason::EndTurn)
             }
             EntryGovernanceModelProtocol::OllamaNative => {
                 let content = value
@@ -747,6 +725,33 @@ impl bm_sdk::LlmClient for ConfiguredGovernanceLlmClient {
             tool_calls: None,
         })
     }
+}
+
+fn require_completed_response(
+    value: &serde_json::Value,
+    stage: &'static str,
+) -> bm_sdk::Result<()> {
+    if let Some(reason) = openai_responses_error_reason(value) {
+        return Err(bm_sdk::Error::Other {
+            source: Box::new(std::io::Error::other(reason)),
+            stage,
+        });
+    }
+    let reason = match value.get("status").and_then(serde_json::Value::as_str) {
+        Some("completed") => return Ok(()),
+        Some("incomplete")
+            if value
+                .pointer("/incomplete_details/reason")
+                .and_then(serde_json::Value::as_str)
+                == Some("max_output_tokens") =>
+        {
+            "openai_responses_max_output_tokens"
+        }
+        Some("incomplete") => "openai_responses_incomplete",
+        Some(_) => "openai_responses_not_completed",
+        None => "openai_responses_status_missing",
+    };
+    Err(bm_sdk::Error::malformed_model_output(stage, reason))
 }
 
 fn openai_responses_error_reason(value: &serde_json::Value) -> Option<String> {

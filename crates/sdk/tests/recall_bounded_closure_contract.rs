@@ -21,20 +21,7 @@ use bm_sdk::{
 use support::{empty_store_platform, test_runtime_with_scope_and_subject};
 
 #[cfg(feature = "sqlite-store")]
-fn host_embedded_profile() -> ProfileId {
-    #[cfg(target_os = "macos")]
-    {
-        ProfileId::DesktopMacosEmbeddedSdk
-    }
-    #[cfg(target_os = "linux")]
-    {
-        ProfileId::DesktopLinuxEmbeddedSdk
-    }
-    #[cfg(target_os = "windows")]
-    {
-        ProfileId::DesktopWindowsEmbeddedSdk
-    }
-}
+use support::host_embedded_profile;
 
 #[cfg(feature = "sqlite-store")]
 struct TempSqliteDb {
@@ -307,6 +294,16 @@ fn recall_and_project_truncate_cleanly_above_validity_join_budget() {
         recall.facet_index_report
     );
     assert!(recall.facet_index_report.manifest_integrity_verified);
+    assert!(
+        recall
+            .facet_index_report
+            .failures
+            .iter()
+            .any(|reason| reason == "memory_facet_long_term_join_budget_truncated"),
+        "{:?}",
+        recall.facet_index_report
+    );
+    assert_eq!(recall.facet_index_report.owner_key_lookup_count, 49);
     assert!(recall
         .facet_index_report
         .exact_facet_candidate_ids

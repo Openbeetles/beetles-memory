@@ -59,7 +59,8 @@ fn console_surface_exposes_process_config_without_app_key_plaintext() {
     let devices = runtime.console_devices();
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].device_id, "console-agent");
-    assert!(devices[0].app_key_fingerprint.starts_with("fp:"));
+    assert_eq!(devices[0].app_key_fingerprint, "N/A");
+    assert_eq!(devices[0].status, "draft");
     assert!(!devices[0].app_key_fingerprint.contains("owner-default"));
 }
 
@@ -243,7 +244,7 @@ fn console_updates_transports_and_devices() {
         )
         .expect("http transport");
     assert!(http.enabled);
-    assert_eq!(http.status, "ready");
+    assert_eq!(http.status, "draft");
     assert_eq!(http.endpoint, "127.0.0.1:8718");
 
     let updated = runtime
@@ -256,7 +257,8 @@ fn console_updates_transports_and_devices() {
         )
         .expect("device update");
     assert_eq!(updated.label, "Console owner");
-    assert_eq!(updated.status, "disabled");
+    assert_eq!(updated.status, "draft");
+    assert_eq!(updated.desired_status, "disabled");
 }
 
 #[test]
@@ -268,7 +270,7 @@ fn console_llm_gateway_surface_reports_protocols_rules_and_smoke_checks() {
     let gateway = runtime.console_llm_gateway();
 
     assert!(gateway.enabled);
-    assert_eq!(gateway.status, "ready");
+    assert_eq!(gateway.status, "draft");
     assert_eq!(gateway.openai_base_url, "http://127.0.0.1:8787/v1");
     assert_eq!(gateway.ollama_base_url, "http://127.0.0.1:8787/api");
     assert_eq!(
@@ -278,11 +280,11 @@ fn console_llm_gateway_surface_reports_protocols_rules_and_smoke_checks() {
     assert!(gateway
         .protocols
         .iter()
-        .any(|protocol| protocol.id == "openai-compatible" && protocol.status == "ready"));
+        .any(|protocol| protocol.id == "openai-compatible" && protocol.status == "draft"));
     assert!(gateway
         .protocols
         .iter()
-        .any(|protocol| protocol.id == "ollama-native" && protocol.status == "ready"));
+        .any(|protocol| protocol.id == "ollama-native" && protocol.status == "draft"));
     assert!(gateway
         .rule_exports
         .iter()

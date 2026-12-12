@@ -433,6 +433,82 @@ fn serve_memory_request_result_with_console(
 }
 
 #[test]
+fn console_drafts_leave_http_data_plane_and_bearer_auth_unchanged() {
+    use EntryOperationCapability::{Capabilities, ConsoleRead, ConsoleWrite};
+    let open = || remote_runtime([Capabilities, ConsoleRead, ConsoleWrite]);
+    let request = |runtime: &EntryRuntime, method: &str, path: &str, token: &str, body: &str| {
+        serve_memory_request(runtime, format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ))
+    };
+    let admin = |runtime: &EntryRuntime, method: &str, path: &str, body: &str| {
+        let response = request(runtime, method, path, "secret-token", body);
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        serde_json::from_str::<serde_json::Value>(response.split_once("\r\n\r\n").unwrap().1)
+            .unwrap()
+    };
+    let check = |runtime: &EntryRuntime, token: &str, status: &str| {
+        let response = request(runtime, "GET", "/memory/profile/capabilities", token, "");
+        assert!(response.starts_with(status), "{response}");
+    };
+    let runtime = open();
+    check(&runtime, "secret-token", "HTTP/1.1 200");
+    let created = admin(
+        &runtime,
+        "POST",
+        "/console/devices",
+        r#"{"deviceId":"http-wire-principal","label":"wire"}"#,
+    );
+    assert_eq!(created["device"]["status"], "draft");
+    check(
+        &runtime,
+        created["appKeyOnce"].as_str().unwrap(),
+        "HTTP/1.1 401",
+    );
+    let rotated = admin(
+        &runtime,
+        "POST",
+        "/console/devices/http-wire-principal/rotate-key",
+        "{}",
+    );
+    assert_eq!(rotated["device"]["status"], "draft");
+    let draft_key = rotated["appKeyOnce"].as_str().unwrap();
+    check(&runtime, draft_key, "HTTP/1.1 401");
+    let disabled = admin(
+        &runtime,
+        "PATCH",
+        "/console/devices/http-wire-principal",
+        r#"{"status":"disabled"}"#,
+    );
+    assert_eq!(disabled["device"]["status"], "draft");
+    assert_eq!(disabled["device"]["desiredStatus"], "disabled");
+    let transport = admin(
+        &runtime,
+        "PATCH",
+        "/console/transports/http",
+        r#"{"enabled":false,"endpoint":"127.0.0.1:8998"}"#,
+    );
+    assert_eq!(transport["transport"]["status"], "draft");
+    check(&runtime, "secret-token", "HTTP/1.1 200");
+    drop(runtime);
+    let reopened = open();
+    check(&reopened, "secret-token", "HTTP/1.1 200");
+    check(&reopened, draft_key, "HTTP/1.1 401");
+    let devices = admin(&reopened, "GET", "/console/devices", "");
+    assert_eq!(devices["devices"].as_array().unwrap().len(), 1);
+    let entries = admin(&reopened, "GET", "/console/transports", "");
+    let http = entries["transports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "http")
+        .unwrap();
+    assert_eq!(http["enabled"], true);
+    assert_ne!(http["endpoint"], "127.0.0.1:8998");
+}
+
+#[test]
 fn console_metric_failure_is_a_sanitized_structured_wire_response() {
     let runtime = runtime();
     let private_path_marker =

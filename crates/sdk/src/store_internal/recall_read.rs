@@ -1796,7 +1796,7 @@ impl RecallImmutableReadContext<'_> {
     }
 }
 
-fn validate_long_term_scope_root_shape(
+pub(super) fn validate_long_term_scope_root_shape(
     root: &LongTermMemoryVersionScopeManifest,
     expected_key: &str,
     memory_space_id: &str,

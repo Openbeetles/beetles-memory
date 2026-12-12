@@ -1,6 +1,6 @@
 # 快速开始
 
-Rust 宿主接入当前 SDK 源码合同（工作区版本 `0.16.0`，当前持久化为 **Store v27**）时，从本文开始。[0.16.0 源码说明](release-notes-0.16.0.md)记录 Store v26 追加式 `wal.log` / `EmbeddedStorageIo`、跨会话近期连续体、`finalize_turn_batch`、`project_brief` 与后台协作让权，[0.15.2 源码说明](release-notes-0.15.2.md)记录 Anthropic 治理协议绑定、进程内恢复/归档能力与受控归档字节编解码，[0.15.1 源码说明](release-notes-0.15.1.md)记录嵌入式持久化与跨平台 SDK 合同，[0.15.0 源码说明](release-notes-0.15.0.md)记录后台治理故障恢复，[0.14.0 说明](release-notes-0.14.0.md)记录感知合同。`v0.16.0` Git tag 须完成验证后才能视为已发布。协议部署场景先读本文，再读 [Adapter 合同](adapters.md)。
+Rust 宿主接入当前 SDK 源码合同（工作区版本 `0.16.0`，当前持久化为 **Store v27**）时，从本文开始。[0.16.0 源码说明](release-notes-0.16.0.md)记录 Store v21 追加式 `wal.log` / `EmbeddedStorageIo`、跨会话近期连续体、`finalize_turn_batch`、`project_brief` 与后台协作让权，[0.15.2 源码说明](release-notes-0.15.2.md)记录 Anthropic 治理协议绑定、进程内恢复/归档能力与受控归档字节编解码，[0.15.1 源码说明](release-notes-0.15.1.md)记录嵌入式持久化与跨平台 SDK 合同，[0.15.0 源码说明](release-notes-0.15.0.md)记录后台治理故障恢复，[0.14.0 说明](release-notes-0.14.0.md)记录感知合同。`v0.16.0` Git tag 须完成验证后才能视为已发布。协议部署场景先读本文，再读 [Adapter 合同](adapters.md)。
 
 ## 依赖
 

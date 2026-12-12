@@ -1264,7 +1264,11 @@ impl MemoryRuntime {
             })
             .collect::<Vec<_>>();
         let owner_key_lookup_count = owner_refs.len();
+        if owner_key_lookup_count < doc_count {
+            failures.push("memory_facet_long_term_join_budget_truncated".to_string());
+        }
         if owner_key_lookup_count > doc_limit {
+            failures.push("memory_facet_governed_owner_read_budget_exceeded".to_string());
             return passthrough(
                 MemoryFacetRecallIndexReport {
                     owner: "bm-sdk::MemoryRuntime".to_string(),
@@ -1287,9 +1291,9 @@ impl MemoryRuntime {
                     manifest_integrity_verified: false,
                     index_revision: revisions.last().cloned(),
                     render_growth: 0,
-                    failures: vec!["memory_facet_governed_owner_read_budget_exceeded".to_string()],
+                    failures: failures.clone(),
                 },
-                vec!["memory_facet_governed_owner_read_budget_exceeded".to_string()],
+                failures,
             );
         }
         if owner_refs.is_empty() {

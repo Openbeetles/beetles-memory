@@ -183,15 +183,15 @@ npm --prefix apps/console run dev
 | `/console/overview` | `GET` | System info, runtime shape, observable metrics, capability summary, kernel summary, and current memory context. |
 | `/console/llm-gateway` | `GET` | LLM Gateway protocol endpoints, rule export commands, and smoke checks. |
 | `/console/llm-gateway/smoke-checks/{id}/run` | `POST` | Run a backend-whitelisted LLM Gateway smoke check and return bounded output plus exit status. |
-| `/console/transports` | `GET` | Communication entry list. |
-| `/console/transports/{id}` | `PATCH` | Update a communication entry. |
-| `/console/devices` | `GET` | Allowed device list with app_key fingerprints only. |
-| `/console/devices` | `POST` | Add a device and return one-time `appKeyOnce`. |
-| `/console/devices/{id}` | `PATCH` | Update device state. |
-| `/console/devices/{id}/rotate-key` | `POST` | Rotate a device key and return one-time `appKeyOnce`. |
+| `/console/transports` | `GET` | List transport drafts. |
+| `/console/transports/{id}` | `PATCH` | Edit a draft endpoint or switch. |
+| `/console/devices` | `GET` | List device drafts and key fingerprints. |
+| `/console/devices` | `POST` | Create a device draft and return `appKeyOnce` once. |
+| `/console/devices/{id}` | `PATCH` | Edit a draft access setting or label. |
+| `/console/devices/{id}/rotate-key` | `POST` | Rotate a draft key and return `appKeyOnce` once. |
 | `/console/session` | `GET` | Current paired session summary. |
 
-The HTTP console entry cannot be disabled by the communication page's HTTP switch. That switch only controls whether the external memory HTTP API is exposed.
+Transport and device changes with `status: "draft"` last only for the current runtime. Draft switches and endpoints leave listeners unchanged. Device `desiredStatus` and draft keys have no effect on authentication or existing credentials. Configure listeners and credentials when starting the host.
 
 ## WebSocket
 

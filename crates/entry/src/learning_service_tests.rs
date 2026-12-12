@@ -677,8 +677,7 @@ mod http_client_tests {
     }
 
     #[test]
-    fn openai_responses_protocol_builds_responses_payload_and_parses_native_or_incomplete_replies()
-    {
+    fn openai_responses_protocol_builds_native_payload_and_rejects_incomplete_replies() {
         let binding = ImmutableGovernanceExecutionBinding {
             source_owner_id: "fixture-owner".into(),
             source_config_id: "fixture-config".into(),
@@ -766,7 +765,7 @@ mod http_client_tests {
             response_body: br#"{
                 "status": "incomplete",
                 "incomplete_details": {"reason": "max_output_tokens"},
-                "output_text": "partial-ok"
+                "output_text": "{}"
             }"#
             .to_vec(),
             ..RecordingHttpClient::default()
@@ -793,9 +792,14 @@ mod http_client_tests {
                 None,
                 ToolChoicePolicy::Auto,
             )
-            .expect("incomplete fallback");
-        assert_eq!(incomplete_reply.content, "partial-ok");
-        assert_eq!(incomplete_reply.stop_reason, bm_sdk::StopReason::MaxTokens);
+            .expect_err("valid JSON cannot override incomplete status");
+        assert!(matches!(
+            incomplete_reply,
+            bm_sdk::Error::MalformedModelOutput {
+                reason_code: "openai_responses_max_output_tokens",
+                ..
+            }
+        ));
 
         let mut reasoning_only = RecordingHttpClient {
             response_body: br#"{"status":"completed","output":[{"type":"reasoning","id":"rs_2"}]}"#
@@ -832,17 +836,24 @@ mod http_client_tests {
                 response_body: br#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}"#.to_vec(),
             },
         ));
-        let report = ok_probe
-            .probe(&EntryGovernanceModelProbePlan {
-                url: "https://api.openai.com/v1/responses".to_string(),
-                protocol: EntryGovernanceModelProtocol::OpenAiResponses,
-                model: "gpt-5.4-mini".to_string(),
-                auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
-                request_timeout_ms: 2_000,
-                response_max_bytes: 64 * 1024,
-                body: b"{}".to_vec(),
-            })
-            .expect("responses probe should pass");
+        let plan = EntryGovernanceModelProbePlan {
+            url: "https://api.openai.com/v1/responses".to_string(),
+            protocol: EntryGovernanceModelProtocol::OpenAiResponses,
+            model: "gpt-5.4-mini".to_string(),
+            auth_mode: EntryGovernanceModelAuthMode::LocalUnauthenticated,
+            request_timeout_ms: 2_000,
+            response_max_bytes: 64 * 1024,
+            body: b"{}".to_vec(),
+        };
+        let interrupted =
+            HttpClientGovernanceModelConnectionProbe::new(Arc::new(FixedHttpClientFactory {
+                response_body: br#"{"status":"incomplete","output_text":"{}"}"#.to_vec(),
+            }));
+        assert_eq!(
+            interrupted.probe(&plan).unwrap_err().stage(),
+            "governance_model_probe"
+        );
+        let report = ok_probe.probe(&plan).expect("responses probe should pass");
         assert_eq!(report.status, "ready");
         assert_eq!(
             report.protocol,

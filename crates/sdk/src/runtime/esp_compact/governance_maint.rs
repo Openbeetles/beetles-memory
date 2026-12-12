@@ -986,6 +986,7 @@ impl MemoryRuntime {
             None,
             ToolChoicePolicy::Auto,
         )?;
+        resp.require_complete_text("esp_governance_output")?;
         crate::learning::commit_under_governance_authority(authority, || {
             let _guard = self.config.store.transcript_guard()?;
             self.revalidate_governance_egress_authority(

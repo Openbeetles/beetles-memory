@@ -4,7 +4,7 @@ The SDK API is the primary entry point. Host projects should enter through `bm-s
 
 ## 0.16.0 SDK continuity, batch commit, cooperative yield, and embedded storage contracts
 
-`bm-sdk` 0.16.0 current source upgrades persistence to **Store v27** (`STORE_SCHEMA_VERSION = 27`, rejecting Store v26 and older stores without automatic migration) and provides unified `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` (`MemoryProjectionOptions`), `EntryRuntime::builder`, `EmbeddedStorageIo` (`StoreBackendConfig::with_embedded_storage_io`) with CRC32 append-only `wal.log` commits, cross-session relationship-gated `SubjectWorkingContinuityV1`, sibling `MemoryRuntime::finalize_turn_batch` and `MemoryRuntime::project_brief` entry points, and cooperative learning yield (`GovernanceExecutionPortFailure::Yielded`, `MemoryLearningCycleOutcome::Yielded`, and `MemoryLearningEngine::attach_subject_wide`). It retains all 0.15.2 contracts: bounded governance retry ownership, `PostTurnGovernanceProviderProtocolV1::AnthropicMessages` (`/v1/messages`) bindings, in-process `recover` / `export_memory_space` / `import_memory_space` across `*-embedded-sdk` profiles, and `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`. See the historical [0.16.0 source notes](release-notes-0.16.0.md), [0.15.2 source notes](release-notes-0.15.2.md), [0.15.1 source notes](release-notes-0.15.1.md), and [0.15.0 source notes](release-notes-0.15.0.md).
+The `v0.16.0` tag uses Store v21. The current `bm-sdk` working tree uses **Store v27** (`STORE_SCHEMA_VERSION = 27`, rejecting Store v26 and older stores without automatic migration) and provides unified `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` (`MemoryProjectionOptions`), `EntryRuntime::builder`, `EmbeddedStorageIo` (`StoreBackendConfig::with_embedded_storage_io`) with CRC32 append-only `wal.log` commits, cross-session relationship-gated `SubjectWorkingContinuityV1`, sibling `MemoryRuntime::finalize_turn_batch` and `MemoryRuntime::project_brief` entry points, and cooperative learning yield (`GovernanceExecutionPortFailure::Yielded`, `MemoryLearningCycleOutcome::Yielded`, and `MemoryLearningEngine::attach_subject_wide`). It retains all 0.15.2 contracts: bounded governance retry ownership, `PostTurnGovernanceProviderProtocolV1::AnthropicMessages` (`/v1/messages`) bindings, in-process `recover` / `export_memory_space` / `import_memory_space` across `*-embedded-sdk` profiles, and `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`. See the historical [0.16.0 source notes](release-notes-0.16.0.md), [0.15.2 source notes](release-notes-0.15.2.md), [0.15.1 source notes](release-notes-0.15.1.md), and [0.15.0 source notes](release-notes-0.15.0.md).
 
 ## 0.14.0 Visual Perception macOS SDK
 
@@ -378,19 +378,19 @@ The Console API is only for standalone deployments that serve the Beetle Memory 
 | `/console/skills/retire` | `POST` | Append a retired revision by typed owner locator. |
 | `/console/llm-gateway` | `GET` | Return the LLM Gateway operator surface: OpenAI/Ollama/MCP endpoints, rule export commands, and smoke checks. |
 | `/console/llm-gateway/smoke-checks/{id}/run` | `POST` | Run a backend-whitelisted LLM Gateway smoke check and return exit code, duration, and bounded stdout/stderr. |
-| `/console/transports` | `GET` | List configurable communication entries. |
-| `/console/transports/{id}` | `PATCH` | Update a communication entry's enabled state or endpoint. |
-| `/console/devices` | `GET` | List allowed devices with app_key fingerprints only. |
-| `/console/devices` | `POST` | Add a device and let the runtime generate a one-time app_key. |
-| `/console/devices/{id}` | `PATCH` | Update device state or label. |
-| `/console/devices/{id}/rotate-key` | `POST` | Rotate a device app_key and return the plaintext once. |
+| `/console/transports` | `GET` | List transport drafts. |
+| `/console/transports/{id}` | `PATCH` | Edit a draft endpoint or switch. |
+| `/console/devices` | `GET` | List device drafts and key fingerprints. |
+| `/console/devices` | `POST` | Create a device draft and return `appKeyOnce` once. |
+| `/console/devices/{id}` | `PATCH` | Edit a draft access setting or label. |
+| `/console/devices/{id}/rotate-key` | `POST` | Rotate a draft key and return `appKeyOnce` once. |
 | `/console/session` | `GET` | Return paired session account and owner summary. |
 
 Security boundaries:
 
 - List endpoints never return plaintext app_keys; they return `appKeyFingerprint`.
 - Device creation and key rotation return `appKeyOnce` only in that response.
-- The HTTP switch in the communication page controls the external memory HTTP API, not the HTTP console entry itself.
+- Transport and device changes with `status: "draft"` last only for the current runtime. Draft switches and endpoints leave listeners unchanged. Device `desiredStatus` and draft keys have no effect on authentication or existing credentials. Configure listeners and credentials when starting the host.
 - The Skill page manages runtime procedural memory only. It does not create or import standard Agent Skills and does not provide a marketplace, executor, or workflow runner.
 - Standard Agent Skills are mounted read-only through the SDK builder or the standalone `BM_AGENT_SKILL_DIRS` deployment setting. Runtime scanning reads `SKILL.md` summaries, resource counts, and fingerprints; recall does not read or execute scripts/assets.
 - The LLM Gateway smoke runner accepts only backend-known smoke check IDs; it never executes arbitrary command strings supplied by the frontend.

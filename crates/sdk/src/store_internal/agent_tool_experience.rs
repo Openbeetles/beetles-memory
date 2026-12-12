@@ -1068,6 +1068,7 @@ mod lifecycle_tests {
             ),
             crate::StoreCapacityBudget::embedded_sdk(),
             &mut image,
+            |_, _, _, _| panic!("unexpected graph read"),
             |namespace, key, _| {
                 if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
                     && key == material.physical_key

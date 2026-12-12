@@ -277,13 +277,7 @@ impl MemoryRuntime {
                 None,
                 bm_core::llm::ToolChoicePolicy::Auto,
             )?;
-            if response.stop_reason != bm_core::llm::StopReason::EndTurn
-                || response
-                    .tool_calls
-                    .as_ref()
-                    .is_some_and(|calls| !calls.is_empty())
-                || response.content.len() > 24_576
-            {
+            if !response.is_complete_text() || response.content.len() > 24_576 {
                 return Err(invalid());
             }
             let extracted: Vec<MethodLearningProposalV1> =

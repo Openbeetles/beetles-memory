@@ -345,6 +345,7 @@ impl SqliteStoreEngine {
             request,
             capacity,
             &mut touched,
+            |ns, prefix, after, count| json_prefix_keys(connection, ns, prefix, after, count),
             |namespace, key, remaining| {
                 Ok(
                     cell::json_with_size(connection, namespace, key, remaining, STAGE, exhausted)?

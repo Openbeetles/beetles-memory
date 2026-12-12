@@ -29,7 +29,7 @@ export type Transport = {
   endpoint: string;
   editable?: boolean;
 };
-export type Device = { deviceId: string; appKey: string; status: StatusKind; label?: string };
+export type Device = { deviceId: string; appKey: string; desiredStatus: "allowed" | "disabled"; status: StatusKind; label?: string };
 export type KVRow = { label: string; value: string };
 export type CapRow = { title: string; status: StatusKind; desc: string };
 export type TimelineEvent = { time: string; text: string; tone: string };
@@ -247,6 +247,7 @@ export type ConsoleApiDevice = {
   deviceId: string;
   label: string;
   appKeyFingerprint: string;
+  desiredStatus: "allowed" | "disabled";
   status: StatusKind;
   persistence?: string;
 };

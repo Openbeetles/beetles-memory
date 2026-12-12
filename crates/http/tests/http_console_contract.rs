@@ -1022,7 +1022,7 @@ fn console_http_routes_are_served_outside_memory_operation_routes() {
         .any(|row| row["title"] == "Soul and subject memory"));
     assert!(capabilities
         .iter()
-        .any(|row| row["title"] == "Device allowlist"));
+        .any(|row| row["title"] == "Device allowlist" && row["status"] == "draft"));
     let kernel = overview["overview"]["kernel"].as_array().expect("kernel");
     assert!(kernel.iter().any(|row| row["label"] == "Profile"));
     assert!(kernel.iter().any(|row| row["label"] == "Store backend"));
@@ -1137,6 +1137,8 @@ fn console_http_device_keys_are_only_returned_on_create_or_rotate() {
         .bytes()
         .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     assert_eq!(created["device"]["persistence"], "ephemeral_runtime");
+    assert_eq!(created["device"]["status"], "draft");
+    assert_eq!(created["device"]["desiredStatus"], "allowed");
     assert_ne!(
         created["device"]["appKeyFingerprint"].as_str(),
         Some(app_key_once)
@@ -1177,6 +1179,10 @@ fn console_http_updates_transport_and_device_state() {
     )
     .expect("transport patch");
     assert_eq!(transport.status_code, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&transport.body).unwrap()["transport"]["status"],
+        "draft"
+    );
     assert!(transport.body.contains("\"endpoint\":\"127.0.0.1:8718\""));
 
     let device = handle_http_in_process_request(
@@ -1188,7 +1194,9 @@ fn console_http_updates_transport_and_device_state() {
     )
     .expect("device patch");
     assert_eq!(device.status_code, 200);
-    assert!(device.body.contains("\"status\":\"disabled\""));
+    let response: Value = serde_json::from_str(&device.body).unwrap();
+    assert_eq!(response["device"]["status"], "draft");
+    assert_eq!(response["device"]["desiredStatus"], "disabled");
 }
 
 #[test]

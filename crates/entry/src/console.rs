@@ -511,6 +511,7 @@ pub struct EntryConsoleDevice {
     pub device_id: String,
     pub label: String,
     pub app_key_fingerprint: String,
+    pub desired_status: String,
     pub status: String,
     pub persistence: String,
 }
@@ -687,7 +688,7 @@ impl EntryConsoleState {
         let active_devices = inner
             .devices
             .iter()
-            .filter(|device| device.status != "disabled")
+            .filter(|device| device.desired_status == "allowed")
             .count();
         let enabled_transports = inner
             .transports
@@ -735,7 +736,7 @@ impl EntryConsoleState {
             deferred_governance,
             devices: EntryConsoleMetric {
                 value: format!("{active_devices}/{}", inner.devices.len()),
-                desc: "Allowed device access state".to_string(),
+                desc: "Draft permissions only, not applied to authentication".to_string(),
                 progress: percentage(active_devices, inner.devices.len()),
             },
             recent_events: recent_events(&inner, enabled_transports),
@@ -752,8 +753,8 @@ impl EntryConsoleState {
                 },
                 EntryConsoleCapabilityRow {
                     title: "Device allowlist".to_string(),
-                    status: "ready".to_string(),
-                    desc: format!("{} devices configured", inner.devices.len()),
+                    status: "draft".to_string(),
+                    desc: "Draft changes do not affect authentication".to_string(),
                 },
             ],
             kernel: vec![
@@ -815,8 +816,8 @@ impl EntryConsoleState {
         let ollama_base_url = join_url(&base_url, "api");
         let provider_capabilities_url = join_url(&openai_base_url, "bm/provider-capabilities");
         let mcp_streamable_http_url = mcp_streamable_http_url(&mcp.endpoint);
-        let gateway_status = if gateway.enabled { "ready" } else { "draft" }.to_string();
-        let mcp_status = if mcp.enabled { "ready" } else { "draft" }.to_string();
+        let gateway_status = gateway.status;
+        let mcp_status = mcp.status;
 
         EntryConsoleLlmGateway {
             enabled: gateway.enabled,
@@ -921,13 +922,12 @@ impl EntryConsoleState {
                     transport.enabled = enabled;
                 }
             }
-            transport.status = if transport.enabled { "ready" } else { "draft" }.to_string();
             transport.clone()
         };
         push_event(
             &mut inner,
-            format!("Transport {} updated", updated.id),
-            if updated.enabled { "ready" } else { "limited" },
+            format!("Transport draft {} updated", updated.id),
+            "limited",
         );
         Some(updated)
     }
@@ -969,14 +969,15 @@ impl EntryConsoleState {
             device_id,
             label: label.to_string(),
             app_key_fingerprint: fingerprint(&app_key_once),
-            status: "allowed".to_string(),
+            desired_status: "allowed".to_string(),
+            status: "draft".to_string(),
             persistence: "ephemeral_runtime".to_string(),
         };
         inner.devices.push(device.clone());
         push_event(
             &mut inner,
-            format!("Device {} added", device.device_id),
-            "ready",
+            format!("Device draft {} added", device.device_id),
+            "limited",
         );
         Ok(EntryConsoleDeviceKeyReport {
             device,
@@ -1005,19 +1006,15 @@ impl EntryConsoleState {
             }
             if let Some(status) = update.status.as_deref() {
                 if matches!(status, "allowed" | "disabled") {
-                    device.status = status.to_string();
+                    device.desired_status = status.to_string();
                 }
             }
             device.clone()
         };
         push_event(
             &mut inner,
-            format!("Device {} updated", device_id),
-            if updated.status == "disabled" {
-                "blocked"
-            } else {
-                "ready"
-            },
+            format!("Device draft {} updated", device_id),
+            "limited",
         );
         Some(updated)
     }
@@ -1039,8 +1036,8 @@ impl EntryConsoleState {
         let device_id = inner.devices[index].device_id.clone();
         push_event(
             &mut inner,
-            format!("Device {device_id} key rotated"),
-            "ready",
+            format!("Device draft {device_id} key rotated"),
+            "limited",
         );
         Ok(Some(EntryConsoleDeviceKeyReport {
             device: inner.devices[index].clone(),
@@ -1516,7 +1513,7 @@ fn transport(id: &str, enabled: bool, endpoint: &str) -> EntryConsoleTransport {
     EntryConsoleTransport {
         id: id.to_string(),
         enabled,
-        status: if enabled { "ready" } else { "draft" }.to_string(),
+        status: "draft".to_string(),
         endpoint: endpoint.to_string(),
         editable: true,
         persistence: "ephemeral_runtime".to_string(),
@@ -1527,11 +1524,9 @@ fn default_devices(config: &EntryRuntimeConfig) -> Vec<EntryConsoleDevice> {
     vec![EntryConsoleDevice {
         device_id: config.identity.agent_id.clone(),
         label: "Runtime owner device".to_string(),
-        app_key_fingerprint: fingerprint(&format!(
-            "{}:{}",
-            config.identity.owner_id, config.identity.agent_id
-        )),
-        status: "allowed".to_string(),
+        app_key_fingerprint: "N/A".to_string(),
+        desired_status: "allowed".to_string(),
+        status: "draft".to_string(),
         persistence: "ephemeral_runtime".to_string(),
     }]
 }
@@ -1606,15 +1601,10 @@ fn recent_events(inner: &EntryConsoleInner, enabled_transports: usize) -> Vec<En
     let mut events = vec![EntryConsoleEvent {
         time: "now".to_string(),
         text: format!(
-            "{enabled_transports}/{} communication entries enabled",
+            "{enabled_transports}/{} communication entries enabled in draft",
             inner.transports.len()
         ),
-        tone: if enabled_transports == inner.transports.len() {
-            "ready"
-        } else {
-            "limited"
-        }
-        .to_string(),
+        tone: "limited".to_string(),
     }];
     events.extend(inner.events.iter().rev().take(5).cloned());
     events

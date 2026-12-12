@@ -33,7 +33,7 @@ The desktop app and its transparent Ollama gateway share one SQLite database at 
 
 ## Current Source Schema Admission: Store v27
 
-The current source accepts **Store v27** only (`STORE_SCHEMA_VERSION = 27`), extending the Store v26 foundation documented in the [0.16.0 source release notes](release-notes-0.16.0.md) with incremental ownership manifests, CJK query facet indexing, append-only `wal.log` and injectable `EmbeddedStorageIo` flash support, cross-session working continuity, atomic batch turn finalization, explicit SQLite `verify_sqlite` / `repair_sqlite` maintenance entry points, and clean-break schema isolation. Older Store generations (including Store v26 and earlier) fail closed on open without writes or automatic migration.
+The current source accepts **Store v27** only (`STORE_SCHEMA_VERSION = 27`), extending the Store v21 foundation documented in the [0.16.0 source release notes](release-notes-0.16.0.md) with incremental ownership manifests, CJK query facet indexing, append-only `wal.log` and injectable `EmbeddedStorageIo` flash support, cross-session working continuity, atomic batch turn finalization, explicit SQLite `verify_sqlite` / `repair_sqlite` maintenance entry points, and clean-break schema isolation. Older Store generations (including Store v26 and earlier) fail closed on open without writes or automatic migration.
 
 ## Historical 0.12.0 Schema Admission: Store v17
 

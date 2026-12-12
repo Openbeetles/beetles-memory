@@ -35,7 +35,7 @@ SQLite v27 将全库检查放在显式维护入口。可直接对数据库配置
 
 ## 当前源码 Schema 准入：Store v27
 
-当前源码仅接受 **Store v27**（`STORE_SCHEMA_VERSION = 27`），在 [0.16.0 源码发布说明](release-notes-0.16.0.md) 记录的 Store v26 基础上补齐增量归属清单、中文查询切面、可注入 `EmbeddedStorageIo` 与追加式 `wal.log`、跨会话近期情景连续体、原子批量回合提交以及 SQLite 显式核验修复入口。旧代次 Store（含 Store v26 及更早代次）在打开时只读拒绝，不提供自动迁移或静默重建。
+当前源码仅接受 **Store v27**（`STORE_SCHEMA_VERSION = 27`），在 [0.16.0 源码发布说明](release-notes-0.16.0.md) 记录的 Store v21 基础上补齐增量归属清单、中文查询切面、可注入 `EmbeddedStorageIo` 与追加式 `wal.log`、跨会话近期情景连续体、原子批量回合提交以及 SQLite 显式核验修复入口。旧代次 Store（含 Store v26 及更早代次）在打开时只读拒绝，不提供自动迁移或静默重建。
 
 ## 历史 0.12.0 Schema 准入：Store v17
 

@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod ownership;
 use crate::store_internal::schema::{
     GovernedEvidenceOwnerClaimBinding, GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
     LONG_TERM_HEAD_MANIFEST_NAMESPACE, LONG_TERM_VERSION_MATERIAL_NAMESPACE,
@@ -42,6 +43,36 @@ fn read_evidence_claim_manifests_for_subjects(
         manifests.push((manifest.mounted_subject_id.clone(), manifest));
     }
     Ok(manifests)
+}
+
+fn summary_from_binding(
+    space: &str,
+    subject_id: &str,
+    binding: GovernedEvidenceOwnerClaimBinding,
+) -> crate::MemoryEvidenceDocumentSummary {
+    crate::MemoryEvidenceDocumentSummary {
+        owner_ref: GovernedMemoryOwnerRef::new(
+            GovernedMemoryOwnerPlane::EvidenceDocument,
+            binding.document_id.clone(),
+        ),
+        memory_space_id: space.to_string(),
+        mounted_subject_id: subject_id.to_string(),
+        document_id: binding.document_id,
+        scope: binding.scope,
+        collection_id: binding.collection_id,
+        logical_document_id: binding.logical_document_id,
+        part_index: binding.part_index,
+        part_count: binding.part_count,
+        source_kind: binding.source_kind,
+        source_locator_digest: binding.source_locator_digest,
+        owner_revision: binding.owner_revision,
+        source_revision: binding.source_revision,
+        content_digest: binding.content_digest,
+        privacy: binding.privacy,
+        valid_from: binding.valid_from,
+        valid_until: binding.valid_until,
+        updated_at: binding.updated_at,
+    }
 }
 
 fn binding_valid_at(binding: &GovernedEvidenceOwnerClaimBinding, now_secs: u64) -> bool {
@@ -138,29 +169,11 @@ impl MemoryRuntime {
                 if !request.include_expired && !binding_valid_at(&binding, now_secs) {
                     continue;
                 }
-                summaries.push(crate::MemoryEvidenceDocumentSummary {
-                    owner_ref: GovernedMemoryOwnerRef::new(
-                        GovernedMemoryOwnerPlane::EvidenceDocument,
-                        binding.document_id.clone(),
-                    ),
-                    memory_space_id: self.config.memory_space_id.clone(),
-                    mounted_subject_id: subject_id.clone(),
-                    document_id: binding.document_id,
-                    scope: binding.scope,
-                    collection_id: binding.collection_id,
-                    logical_document_id: binding.logical_document_id,
-                    part_index: binding.part_index,
-                    part_count: binding.part_count,
-                    source_kind: binding.source_kind,
-                    source_locator_digest: binding.source_locator_digest,
-                    owner_revision: binding.owner_revision,
-                    source_revision: binding.source_revision,
-                    content_digest: binding.content_digest,
-                    privacy: binding.privacy,
-                    valid_from: binding.valid_from,
-                    valid_until: binding.valid_until,
-                    updated_at: binding.updated_at,
-                });
+                summaries.push(summary_from_binding(
+                    &self.config.memory_space_id,
+                    &subject_id,
+                    binding,
+                ));
             }
         }
         summaries.sort_by(|left, right| left.document_id.cmp(&right.document_id));
@@ -193,10 +206,18 @@ impl MemoryRuntime {
         &self,
         request: crate::MemoryLogicalEvidenceDocumentReplaceRequest,
     ) -> Result<crate::MemoryLogicalEvidenceDocumentReplaceReport> {
+        self.replace_evidence_from_snapshot(request, None)
+    }
+
+    pub(crate) fn replace_evidence_from_snapshot(
+        &self,
+        request: crate::MemoryLogicalEvidenceDocumentReplaceRequest,
+        local_snapshot: Option<&[crate::MemoryEvidenceDocumentSummary]>,
+    ) -> Result<crate::MemoryLogicalEvidenceDocumentReplaceReport> {
         if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
             let lease = self.acquire_runtime_budget_lease()?;
             return self.execute_with_runtime_budget_lease(&lease, || {
-                self.replace_logical_evidence_document(request)
+                self.replace_evidence_from_snapshot(request, local_snapshot)
             });
         }
         self.ensure_visible("write", self.capabilities.write)?;
@@ -267,7 +288,7 @@ impl MemoryRuntime {
             ));
         };
         let budget = self.runtime_budget().evidence_document_budget;
-        let mut incoming_ids = BTreeSet::new();
+        let mut incoming_ids = BTreeMap::new();
         let mut part_bytes = Vec::with_capacity(request.parts.len());
         let mut total_upsert_bytes = 0usize;
         for (idx, part) in request.parts.iter().enumerate() {
@@ -295,7 +316,9 @@ impl MemoryRuntime {
                 || part.part_count != Some(parts_count_u16)
                 || part.document_id.trim().is_empty()
                 || part.document_id != part.document_id.trim()
-                || !incoming_ids.insert(part.document_id.clone())
+                || incoming_ids
+                    .insert(part.document_id.as_str(), part)
+                    .is_some()
             {
                 return Err(Error::config(
                     "evidence_document_replace_logical",
@@ -348,6 +371,13 @@ impl MemoryRuntime {
             &self.config.memory_space_id,
             std::slice::from_ref(&target_subject_id),
         )?;
+        let mut fence = ownership::replacement_fence(
+            &request,
+            target_collection_id.as_deref(),
+            manifests.first().map(|(_, manifest)| manifest),
+            local_snapshot,
+            &incoming_ids,
+        )?;
         let deletes: Vec<MemoryEvidenceDocumentMutation> = manifests
             .into_iter()
             .flat_map(|(_, manifest)| manifest.owner_claim_bindings)
@@ -355,7 +385,7 @@ impl MemoryRuntime {
                 binding.scope == request.scope
                     && binding.logical_document_id.as_deref() == Some(logical_document_id.as_str())
                     && binding.collection_id == target_collection_id
-                    && !incoming_ids.contains(&binding.document_id)
+                    && !incoming_ids.contains_key(binding.document_id.as_str())
             })
             .map(|binding| MemoryEvidenceDocumentMutation::Delete {
                 document_id: binding.document_id,
@@ -368,6 +398,7 @@ impl MemoryRuntime {
                 accepted: true,
                 logical_document_id,
                 single_transaction_atomic: true,
+                failure_stage: None,
                 transactions_committed: 0,
                 created: 0,
                 updated: 0,
@@ -386,6 +417,7 @@ impl MemoryRuntime {
             accepted: true,
             logical_document_id,
             single_transaction_atomic: fits_single_txn,
+            failure_stage: None,
             transactions_committed: 0,
             created: 0,
             updated: 0,
@@ -393,14 +425,25 @@ impl MemoryRuntime {
             deleted: 0,
             owner_refs: Vec::new(),
         };
-        let mut apply_batch = |mutations: Vec<MemoryEvidenceDocumentMutation>| -> Result<()> {
+        let mut apply_batch = |mutations: Vec<MemoryEvidenceDocumentMutation>| -> Result<bool> {
             if mutations.is_empty() {
-                return Ok(());
+                return Ok(true);
             }
-            let write_report =
-                self.write(MemoryWriteRequest::GovernedEvidenceDocuments { mutations })?;
+            let write_report = match self.write_internal(
+                MemoryWriteRequest::GovernedEvidenceDocuments { mutations },
+                None,
+                Some(&mut fence),
+            ) {
+                Ok(write) => write,
+                Err(error) if report.transactions_committed > 0 => {
+                    report.accepted = false;
+                    report.failure_stage = Some(error.stage().to_owned());
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            };
             report.accepted &= write_report.accepted;
-            report.transactions_committed = report.transactions_committed.saturating_add(1);
+            report.transactions_committed += usize::from(write_report.transaction.is_some());
             if let Some(summary) = write_report.evidence_documents {
                 report.created = report.created.saturating_add(summary.created);
                 report.updated = report.updated.saturating_add(summary.updated);
@@ -408,7 +451,7 @@ impl MemoryRuntime {
                 report.deleted = report.deleted.saturating_add(summary.deleted);
                 report.owner_refs.extend(summary.owner_refs);
             }
-            Ok(())
+            Ok(report.accepted)
         };
 
         if fits_single_txn {
@@ -429,7 +472,9 @@ impl MemoryRuntime {
             if !chunk.is_empty()
                 && (chunk.len() >= max_docs || chunk_bytes.saturating_add(bytes) > max_bytes)
             {
-                apply_batch(std::mem::take(&mut chunk))?;
+                if !apply_batch(std::mem::take(&mut chunk))? {
+                    return Ok(report);
+                }
                 chunk_bytes = 0;
             }
             chunk_bytes = chunk_bytes.saturating_add(bytes);
@@ -437,9 +482,13 @@ impl MemoryRuntime {
                 draft: Box::new(draft),
             });
         }
-        apply_batch(chunk)?;
+        if !apply_batch(chunk)? {
+            return Ok(report);
+        }
         for delete_chunk in deletes.chunks(max_docs) {
-            apply_batch(delete_chunk.to_vec())?;
+            if !apply_batch(delete_chunk.to_vec())? {
+                break;
+            }
         }
         Ok(report)
     }

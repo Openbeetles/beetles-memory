@@ -465,3 +465,137 @@ fn automatic_summary_is_bound_to_the_canonical_turn_and_withdrawn_in_the_source_
         assert!(project(&rt, 8).is_empty());
     }
 }
+
+#[test]
+fn projection_budget_binds_only_visible_memory_and_skills_through_finalize() {
+    use sha2::{Digest, Sha256};
+    let root = std::env::temp_dir().join(format!(
+        "bm-esp-budget-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let skill = root.join("inspect-sensor");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"),
+        "---\nname: inspect-sensor\ndescription: Inspect sensor calibration history and identify missing data.\n---\n# Inspect sensor\nRead every sensor measurement and verify each recorded time against the expected interval.\n").unwrap();
+    let rt = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent", "owner").unwrap())
+        .scope(
+            MemoryScope::new("chat", "test")
+                .unwrap()
+                .with_conversation_id("long")
+                .unwrap(),
+        )
+        .clock(Arc::new(TestClock(AtomicU64::new(1_800_000_001))))
+        .store(handle(Arc::new(Flash::default()), Arc::new(Firmware::default())).unwrap())
+        .add_agent_skill_dir(AgentSkillDirConfig::read_only(&root, "sensor-pack"))
+        .build()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    rt.write(MemoryWriteRequest::Candidates {
+        candidates: vec![MemoryWriteCandidate {
+            candidate_id: "sensor-notes".into(),
+            target: MemoryCandidateTarget::LongTermMemory {
+                kind: LongTermMemoryKind::Fact,
+                topic: "calibration".into(),
+            },
+            authority: MemoryEvidenceAuthority::UserAsserted,
+            long_term_subject_visibility: Some(MemorySubjectVisibilityPolicy::AllSubjects),
+            privacy: MemoryPrivacyClass::PublicRuntime,
+            content: MemoryCandidateContent::Text {
+                topic: "calibration".into(),
+                body: "sensor-marker 每次校准都要记录。".repeat(12),
+                keywords: vec!["sensor".into()],
+            },
+            evidence_refs: vec!["citation:sensor".into()],
+            canonical_entities: Vec::new(),
+            semantic_judgment: None,
+            governed_evidence_refs: Vec::new(),
+        }],
+    })
+    .unwrap();
+    for (i, (brief, limit)) in [
+        (false, 4096),
+        (false, 380),
+        (false, 128),
+        (true, 4096),
+        (true, 380),
+        (true, 128),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut input = turn(&rt, "long", i + 1);
+        let binding = ProceduralProjectionBindingV1::Turn {
+            turn_id: input.turn.turn_id.clone(),
+        };
+        let user_query = "Inspect sensor calibration".to_owned();
+        let output = if brief {
+            rt.project_brief(MemoryBriefProjectionRequest {
+                binding,
+                user_query,
+                system_max_len: limit,
+                max_episodic_pulses: 0,
+                max_factual_items: 2,
+                include_procedural_hints: true,
+                temporal_operation: MemoryRecallTemporalOperation::Current,
+                pressure: PressureLevel::Normal,
+                mode_input: Default::default(),
+                structured_query_facets: Vec::new(),
+                tool_registry_refs: Vec::new(),
+            })
+        } else {
+            rt.project(MemoryProjectionRequest {
+                binding,
+                user_query,
+                system_max_len: limit,
+                recent_messages_limit: 0,
+                temporal_operation: MemoryRecallTemporalOperation::Current,
+                pressure: PressureLevel::Normal,
+                mode_input: Default::default(),
+                structured_query_facets: Vec::new(),
+                tool_registry_refs: Vec::new(),
+            })
+        }
+        .unwrap();
+        let block = output.provider_payload().system_memory_block();
+        let report = output.report();
+        let receipt = report.selection_receipt().unwrap();
+        let memory_fits = limit >= 380;
+        let skill_fits = limit == 4096;
+        assert!(block.chars().count() <= limit);
+        assert_eq!(
+            receipt.delivery_digest,
+            format!("sha256:{:x}", Sha256::digest(block.as_bytes()))
+        );
+        assert_eq!(block.contains("sensor-marker"), memory_fits, "{block}");
+        assert_eq!(
+            report.ui_api_projection().contains("sensor-marker"),
+            memory_fits
+        );
+        assert_eq!(block.contains("inspect-sensor"), skill_fits, "{block}");
+        assert_eq!(
+            report.audit().agent_skill_selected_count,
+            usize::from(skill_fits)
+        );
+        assert_eq!(receipt.standard_agent_skills.len(), usize::from(skill_fits));
+        assert_eq!(
+            report.recall_delivery().rendered_count,
+            usize::from(memory_fits)
+        );
+        assert_eq!(
+            report.recall_delivery().delivery_drop_reasons.len(),
+            usize::from(!memory_fits)
+        );
+        assert_eq!(
+            report.audit().dropped_candidate_count,
+            usize::from(!memory_fits) + usize::from(!skill_fits)
+        );
+        assert_eq!(report.audit().truncated, !skill_fits);
+        input.learning.selection_receipt = Some(receipt.clone());
+        rt.finalize_turn(input).unwrap();
+    }
+}

@@ -183,15 +183,15 @@ npm --prefix apps/console run dev
 | `/console/overview` | `GET` | 系统信息、运行形态、观测指标、能力摘要、内核摘要和当前记忆上下文。 |
 | `/console/llm-gateway` | `GET` | LLM Gateway 协议端点、规则导出命令和 smoke checks。 |
 | `/console/llm-gateway/smoke-checks/{id}/run` | `POST` | 运行后端白名单中的 LLM Gateway smoke check，返回受限输出和退出状态。 |
-| `/console/transports` | `GET` | 通信入口列表。 |
-| `/console/transports/{id}` | `PATCH` | 更新通信入口。 |
-| `/console/devices` | `GET` | 开放设备列表，仅返回 app_key 指纹。 |
-| `/console/devices` | `POST` | 添加设备并返回一次性 `appKeyOnce`。 |
-| `/console/devices/{id}` | `PATCH` | 更新设备状态。 |
-| `/console/devices/{id}/rotate-key` | `POST` | 轮换设备密钥并返回一次性 `appKeyOnce`。 |
+| `/console/transports` | `GET` | 列出通信草稿。 |
+| `/console/transports/{id}` | `PATCH` | 修改草稿的开关或地址。 |
+| `/console/devices` | `GET` | 列出设备草稿及密钥指纹。 |
+| `/console/devices` | `POST` | 创建设备草稿并返回一次性 `appKeyOnce`。 |
+| `/console/devices/{id}` | `PATCH` | 修改草稿的目标权限或名称。 |
+| `/console/devices/{id}/rotate-key` | `POST` | 更换草稿密钥并返回一次性 `appKeyOnce`。 |
 | `/console/session` | `GET` | 当前已配对 session 摘要。 |
 
-配置台 HTTP 入口不能被通信页的 HTTP 开关关闭。通信页中的 HTTP 开关只控制外部 memory HTTP API 是否对外开放。
+通信和设备的 `status: "draft"` 表示修改仅在当前运行时保留。通信开关与地址不会改变监听，设备的 `desiredStatus` 和草稿密钥不会改变鉴权或使现有凭据失效。请通过宿主启动配置设置监听和访问凭据。
 
 ## WebSocket
 

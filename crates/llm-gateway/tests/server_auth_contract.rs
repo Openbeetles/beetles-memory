@@ -90,7 +90,7 @@ fn runtime_owned_config_a_cannot_be_replaced_by_external_config_b() {
 }
 
 #[test]
-fn route_capabilities_are_rejected_before_declared_body_is_read() {
+fn responses_requires_finalize_turn_before_declared_body_is_read() {
     let mut config = GatewayConfig::default_for_local_dev();
     config.server.bind_addr = "0.0.0.0:8787".to_string();
     config.entry.auth = EntryAuthConfig::required_bearer_principal(
@@ -101,11 +101,12 @@ fn route_capabilities_are_rejected_before_declared_body_is_read() {
             [
                 EntryOperationCapability::LlmGatewayProtocol,
                 EntryOperationCapability::Project,
+                EntryOperationCapability::Maintain,
             ],
         ),
     );
     let runtime = GatewayRuntime::open(config.clone()).expect("gateway runtime");
-    let request = "POST /v1/chat/completions HTTP/1.1\r\nhost: gateway\r\ncontent-type: application/json\r\nauthorization: Bearer gateway-token\r\ncontent-length: 4096\r\n\r\n";
+    let request = "POST /v1/responses HTTP/1.1\r\nhost: gateway\r\ncontent-type: application/json\r\nauthorization: Bearer gateway-token\r\ncontent-length: 4096\r\n\r\n";
     let (mut stream, client) = support::accepted_request(request);
 
     serve_llm_gateway_http_accepted_stream(
@@ -119,7 +120,10 @@ fn route_capabilities_are_rejected_before_declared_body_is_read() {
     drop(stream);
     let output = support::finish_request(client);
     assert!(output.contains("403 Forbidden"), "{output}");
-    assert!(output.contains("required capability: maintain"), "{output}");
+    assert!(
+        output.contains("required capability: finalize_turn"),
+        "{output}"
+    );
     assert!(!output.contains("truncated HTTP body"), "{output}");
 }
 

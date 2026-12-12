@@ -747,12 +747,21 @@ impl ScopedLongTermMemoryStore {
                     "head current material is missing",
                 )
             })?;
+        Self::verified_projection(head, material)
+    }
+
+    pub(super) fn verified_projection(
+        head: &LongTermMemoryHeadManifest,
+        material: LongTermMemoryVersionMaterial,
+    ) -> Result<LongTermMemoryEntry> {
         let expected_digest = head
             .retained_revision_digests
             .iter()
             .find(|entry| entry.owner_revision == head.current_revision)
             .map(|entry| entry.content_digest.as_str());
-        if material.owner_ref != head.owner_ref
+        if material.memory_space_id != head.memory_space_id
+            || material.factual_owner_id != head.factual_owner_id
+            || material.owner_ref != head.owner_ref
             || material.owner_revision != head.current_revision
             || expected_digest != Some(material.content_digest.as_str())
         {

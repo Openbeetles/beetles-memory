@@ -513,12 +513,7 @@ impl MemoryRuntime {
             None,
             bm_core::llm::ToolChoicePolicy::Auto,
         )?;
-        if response.stop_reason != bm_core::llm::StopReason::EndTurn
-            || response
-                .tool_calls
-                .as_ref()
-                .is_some_and(|calls| !calls.is_empty())
-        {
+        if !response.is_complete_text() {
             return Err(Error::malformed_model_output(
                 "turn_persona_interpretation_output",
                 "incomplete_or_tool_call_response",

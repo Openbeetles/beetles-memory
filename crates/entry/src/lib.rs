@@ -70,7 +70,7 @@ pub use learning_service::{
     GovernanceCredentialResolver, GovernanceProviderBinding, MemoryLearningAttachment,
     MemoryLearningAttachmentReport, MemoryLearningAttachmentStatusRequest, MemoryLearningService,
     MemoryLearningServiceBuilder, MemoryLearningServiceReport, MemoryLearningServiceStatusRequest,
-    MemoryLearningWorkerLimits, ResolvedGovernanceCredential,
+    MemoryLearningUnavailable, MemoryLearningWorkerLimits, ResolvedGovernanceCredential,
 };
 pub use network_front::{
     EntryTcpDispatchOutcome, EntryTcpNetworkFront, EntryTcpNetworkFrontConfig,

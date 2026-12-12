@@ -4,7 +4,7 @@ SDK API 是主要入口。宿主项目应通过 `bm-sdk` 进入，或通过 `bm-
 
 ## 0.16.0 SDK 连续体、批量提交、协作让权与嵌入式存储合同
 
-`bm-sdk` 0.16.0 当前源码将持久化升级至 **Store v27**（`STORE_SCHEMA_VERSION = 27`，拒绝读取 Store v26 及更早旧代次数据，无自动迁移），提供 `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` 与 `MemoryProjectionOptions` 统一投影选项、`EntryRuntime::builder` 构造器、可注入 `EmbeddedStorageIo`（`StoreBackendConfig::with_embedded_storage_io`）与追加式 `wal.log`、跨会话受关系门禁约束的 `SubjectWorkingContinuityV1`、平级 `MemoryRuntime::finalize_turn_batch` 与 `MemoryRuntime::project_brief` 入口，以及后台治理协作让权（`GovernanceExecutionPortFailure::Yielded`、`MemoryLearningCycleOutcome::Yielded` 与 `MemoryLearningEngine::attach_subject_wide`）。同时完整保留 0.15.2 的有界重试 owner、`PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`。历史 tag 发布说明见[0.16.0 源码说明](release-notes-0.16.0.md)、[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
+`v0.16.0` 标签使用 Store v21。当前 `bm-sdk` 工作区使用 **Store v27**（`STORE_SCHEMA_VERSION = 27`，拒绝读取 Store v26 及更早旧代次数据，无自动迁移），提供 `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` 与 `MemoryProjectionOptions` 统一投影选项、`EntryRuntime::builder` 构造器、可注入 `EmbeddedStorageIo`（`StoreBackendConfig::with_embedded_storage_io`）与追加式 `wal.log`、跨会话受关系门禁约束的 `SubjectWorkingContinuityV1`、平级 `MemoryRuntime::finalize_turn_batch` 与 `MemoryRuntime::project_brief` 入口，以及后台治理协作让权（`GovernanceExecutionPortFailure::Yielded`、`MemoryLearningCycleOutcome::Yielded` 与 `MemoryLearningEngine::attach_subject_wide`）。同时完整保留 0.15.2 的有界重试 owner、`PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`。历史 tag 发布说明见[0.16.0 源码说明](release-notes-0.16.0.md)、[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
 
 ## 0.14.0 macOS SDK 视觉感知
 
@@ -372,19 +372,19 @@ Console API 只服务独立部署形态的配置台，不属于 SDK 集成方必
 | `/console/skills/retire` | `POST` | 按 typed owner locator 将运行时 Skill 追加为 retired 修订。 |
 | `/console/llm-gateway` | `GET` | 返回 LLM Gateway 操作面：OpenAI/Ollama/MCP 端点、规则导出命令和 smoke checks。 |
 | `/console/llm-gateway/smoke-checks/{id}/run` | `POST` | 运行后端白名单中的 LLM Gateway 验收项，并返回退出码、耗时和受限 stdout/stderr。 |
-| `/console/transports` | `GET` | 返回可配置通信入口。 |
-| `/console/transports/{id}` | `PATCH` | 更新通信入口开关或 endpoint。 |
-| `/console/devices` | `GET` | 返回允许访问设备列表，只包含 app_key 指纹。 |
-| `/console/devices` | `POST` | 添加设备，由 runtime 生成一次性 app_key。 |
-| `/console/devices/{id}` | `PATCH` | 更新设备状态或名称。 |
-| `/console/devices/{id}/rotate-key` | `POST` | 轮换设备 app_key，并仅在响应中返回一次明文。 |
+| `/console/transports` | `GET` | 列出通信草稿。 |
+| `/console/transports/{id}` | `PATCH` | 修改草稿的开关或地址。 |
+| `/console/devices` | `GET` | 列出设备草稿及密钥指纹。 |
+| `/console/devices` | `POST` | 创建设备草稿并返回一次性 `appKeyOnce`。 |
+| `/console/devices/{id}` | `PATCH` | 修改草稿的目标权限或名称。 |
+| `/console/devices/{id}/rotate-key` | `POST` | 更换草稿密钥并返回一次性 `appKeyOnce`。 |
 | `/console/session` | `GET` | 返回已配对 session 的账户和主体摘要。 |
 
 安全边界：
 
 - 列表接口永远不返回 app_key 明文，只返回 `appKeyFingerprint`。
 - 新增和轮换设备时，`appKeyOnce` 只在该次响应中返回。
-- 通信页的 HTTP 开关表示外部 memory HTTP API，不表示配置台自身的 HTTP console 入口。
+- 通信和设备的 `status: "draft"` 表示修改仅在当前运行时保留。通信开关与地址不会改变监听，设备的 `desiredStatus` 和草稿密钥不会改变鉴权或使现有凭据失效。请通过宿主启动配置设置监听和访问凭据。
 - Skill 管理页只管理运行时 procedural memory，不新增、不导入标准 Agent Skill，不提供 marketplace、executor 或 workflow runner。
 - 标准 Agent Skill 通过 SDK builder 或独立部署的 `BM_AGENT_SKILL_DIRS` 配置只读挂载；运行时只扫描 `SKILL.md` 摘要、资源计数和指纹，召回时不读取或执行 scripts/assets。
 - LLM Gateway 验收运行接口只接受后端已知的 smoke check `id`，不执行前端传入的任意命令。

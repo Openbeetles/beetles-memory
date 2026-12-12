@@ -3,7 +3,7 @@
     feature = "profile-esp-standalone-memory"
 ))]
 
-#[path = "esp_paged_store_contract/allocation.rs"]
+#[path = "support/allocation.rs"]
 mod allocation;
 #[path = "esp_paged_store_contract/catalog_preview.rs"]
 mod catalog_preview;

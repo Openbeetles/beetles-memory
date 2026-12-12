@@ -3,6 +3,10 @@
     any(feature = "tls-ring", feature = "tls-aws-lc")
 ))]
 
+#[path = "post_turn_learning_worker_contract/capacity.rs"]
+mod capacity;
+#[path = "post_turn_learning_worker_contract/responses.rs"]
+mod responses;
 mod support;
 
 use std::io::{Read, Write};
@@ -86,8 +90,12 @@ fn temp_store(label: &str) -> std::path::PathBuf {
 }
 
 fn runtime(path: &std::path::Path) -> EntryRuntime {
+    EntryRuntime::open(runtime_config(path)).expect("entry runtime")
+}
+
+fn runtime_config(path: &std::path::Path) -> EntryRuntimeConfig {
     let profile = support::host_production_profile();
-    EntryRuntime::open(EntryRuntimeConfig {
+    EntryRuntimeConfig {
         identity: EntryIdentity {
             agent_id: "pl1c-agent".to_string(),
             owner_id: "owner-default".to_string(),
@@ -105,8 +113,7 @@ fn runtime(path: &std::path::Path) -> EntryRuntime {
         idempotency: EntryIdempotencyConfig { max_keys: 32 },
         privacy: MemoryPrivacyPolicy::standard_private_boundary(),
         capability: MemoryCapabilityPolicy::strict_profile(),
-    })
-    .expect("entry runtime")
+    }
 }
 
 fn finalize_request(conversation_id: &str, turn_id: &str) -> MemoryTurnFinalizeRequest {
@@ -289,13 +296,16 @@ impl FakeOpenAiServer {
                         } else {
                             "[]".to_string()
                         };
-                        let response_body = serde_json::json!({
-                            "choices": [{
-                                "message": {"content": content},
-                                "finish_reason": "stop"
-                            }]
-                        })
-                        .to_string();
+                        let response_body = responses::native_reply(&body, &content)
+                            .unwrap_or_else(|| {
+                                serde_json::json!({
+                                    "choices": [{
+                                        "message": {"content": content},
+                                        "finish_reason": "stop"
+                                    }]
+                                })
+                            })
+                            .to_string();
                         let response = format!(
                             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                             response_body.len(),

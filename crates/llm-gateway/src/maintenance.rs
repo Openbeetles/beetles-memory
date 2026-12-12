@@ -4,7 +4,7 @@ use bm_adapter::{
     AdapterCommand, AdapterOperation, AdapterResponse, AdapterSdkReport, TransportKind,
     TransportMode,
 };
-use bm_entry::EntryRuntime;
+use bm_entry::{EntryAuthDecision, EntryOperationCapability, EntryRuntime};
 use bm_sdk::{
     CanonicalTurnDelta, ConversationScope, MaintenanceBudget, MemoryTurnDeliveryStatus,
     MemoryTurnFinalizeRequest, MemoryTurnProjectionReceiptV2, MemoryTurnProtocol, MemoryTurnSource,
@@ -16,6 +16,7 @@ use serde_json::json;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::budget_io::{SseFraming, SsePart};
 use crate::{GatewayAuditOutcome, Result};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,7 +39,14 @@ impl GatewayInputTranscript {
     }
 }
 
+pub(crate) const TURN_CAPABILITIES: &[EntryOperationCapability] = &[
+    EntryOperationCapability::Project,
+    EntryOperationCapability::Maintain,
+    EntryOperationCapability::FinalizeTurn,
+];
+
 pub(crate) struct GatewayMaintenancePlan {
+    auth: EntryAuthDecision,
     runtime: Arc<EntryRuntime>,
     input_messages: Vec<TranscriptInputMessage>,
     conversation: ConversationScope,
@@ -52,6 +60,7 @@ pub(crate) struct GatewayMaintenancePlan {
 }
 
 pub(crate) struct GatewayMaintenancePlanInput {
+    pub(crate) auth: EntryAuthDecision,
     pub(crate) runtime: Arc<EntryRuntime>,
     pub(crate) input_messages: Vec<TranscriptInputMessage>,
     pub(crate) conversation: ConversationScope,
@@ -68,6 +77,7 @@ impl GatewayMaintenancePlan {
     pub(crate) fn new(input: GatewayMaintenancePlanInput) -> Self {
         let budget = input.budget;
         Self {
+            auth: input.auth,
             runtime: input.runtime,
             input_messages: input.input_messages,
             conversation: input.conversation,
@@ -85,18 +95,20 @@ impl GatewayMaintenancePlan {
         self.budget
     }
 
-    fn task_from_snapshot(&self, snapshot: MaintenanceSnapshot) -> GatewayMaintenanceTask {
+    fn task_from_snapshot(self, snapshot: MaintenanceSnapshot) -> GatewayMaintenanceTask {
+        let subject = self.runtime.runtime().subject_id().to_string();
         GatewayMaintenanceTask {
-            runtime: Arc::clone(&self.runtime),
+            auth: self.auth,
+            runtime: self.runtime,
             request: MemoryTurnFinalizeRequest {
                 turn: CanonicalTurnDelta {
-                    turn_id: self.turn_id.clone(),
-                    conversation: self.conversation.clone(),
-                    subject: self.runtime.runtime().subject_id().to_string(),
+                    turn_id: self.turn_id,
+                    conversation: self.conversation,
+                    subject,
                     delivery_status: snapshot.delivery_status,
-                    source: self.turn_source.clone(),
+                    source: self.turn_source,
                     actor: None,
-                    input_messages: self.input_messages.clone(),
+                    input_messages: self.input_messages,
                     assistant_messages: if snapshot.reply_content.trim().is_empty()
                         || snapshot.delivery_status != MemoryTurnDeliveryStatus::Delivered
                     {
@@ -115,7 +127,7 @@ impl GatewayMaintenancePlan {
                     method_adoptions: Vec::new(),
                     method_task_evaluations: Vec::new(),
                     // Model tool-call proposals are passthrough, not executed observations.
-                    selection_receipt: self.selection_receipt.clone(),
+                    selection_receipt: self.selection_receipt,
                     ..PostTurnLearningInputV3::empty()
                 },
                 pressure: self.pressure,
@@ -230,6 +242,7 @@ impl From<GatewayMaintenanceRunOutcome> for GatewayAuditOutcome {
 }
 
 pub(crate) struct GatewayMaintenanceTask {
+    auth: EntryAuthDecision,
     runtime: Arc<EntryRuntime>,
     request: MemoryTurnFinalizeRequest,
 }
@@ -246,9 +259,6 @@ impl GatewayMaintenanceTask {
     pub(crate) fn run(self) -> GatewayMaintenanceRunOutcome {
         let turn_id = self.request.turn.turn_id.clone();
         let request_id = format!("llm-gateway-finalize:{turn_id}");
-        let auth = self
-            .runtime
-            .authenticate_local_transport(bm_entry::EntryLocalTransport::InProcess, "llm-gateway");
         let context = bm_entry::EntryTransportContext::new(
             request_id.clone(),
             TransportKind::Sdk,
@@ -258,7 +268,7 @@ impl GatewayMaintenanceTask {
             "llm_gateway",
             request_id.clone(),
             format!("audit:{request_id}"),
-            auth,
+            self.auth,
         );
         match self.runtime.handle(
             context,
@@ -297,10 +307,9 @@ pub(crate) struct OpenAiDeferredMaintenance {
 
 impl OpenAiDeferredMaintenance {
     pub(crate) fn new(plan: GatewayMaintenancePlan) -> Self {
-        let budget = plan.budget;
         Self {
+            accumulator: OpenAiReplyAccumulator::new(plan.budget, plan.turn_source.protocol),
             plan,
-            accumulator: OpenAiReplyAccumulator::new(budget),
         }
     }
 
@@ -319,7 +328,7 @@ pub(crate) fn run_json_maintenance(
     plan: GatewayMaintenancePlan,
     body: &Value,
 ) -> GatewayMaintenanceRunOutcome {
-    let mut accumulator = OpenAiReplyAccumulator::new(plan.budget);
+    let mut accumulator = OpenAiReplyAccumulator::new(plan.budget, plan.turn_source.protocol);
     accumulator.observe_json_response(body);
     plan.task_from_snapshot(accumulator.into_snapshot()).run()
 }
@@ -349,24 +358,31 @@ struct MaintenanceSnapshot {
 struct OpenAiReplyAccumulator {
     reply: BoundedText,
     sse_buffer: String,
+    framing: SseFraming,
     sse_event_parts: Vec<String>,
-    saw_sse_done: bool,
-    observed_sse: bool,
+    protocol: MemoryTurnProtocol,
+    terminal: Option<MemoryTurnDeliveryStatus>,
 }
 
 impl OpenAiReplyAccumulator {
-    fn new(budget: MaintenanceBudget) -> Self {
+    fn new(budget: MaintenanceBudget, protocol: MemoryTurnProtocol) -> Self {
         Self {
             reply: BoundedText::new(budget.reply_input_max_chars, budget.reply_input_max_bytes),
             sse_buffer: String::new(),
+            framing: SseFraming::default(),
             sse_event_parts: Vec::new(),
-            saw_sse_done: false,
-            observed_sse: false,
+            protocol,
+            terminal: None,
         }
     }
 
     fn observe_json_response(&mut self, body: &Value) {
-        self.observe_responses_json(body);
+        if self.protocol == MemoryTurnProtocol::OpenAiResponses {
+            self.terminal = Some(Self::response_status(body));
+            self.observe_responses_json(body);
+            return;
+        }
+        self.terminal = Some(MemoryTurnDeliveryStatus::Delivered);
         let Some(choices) = body.get("choices").and_then(Value::as_array) else {
             return;
         };
@@ -404,23 +420,26 @@ impl OpenAiReplyAccumulator {
     }
 
     fn observe_sse_chunk(&mut self, chunk: &str) {
-        self.observed_sse = true;
-        self.sse_buffer.push_str(chunk);
-        while let Some(line_end) = self.sse_buffer.find('\n') {
-            let line = self.sse_buffer[..line_end]
-                .trim_end_matches('\r')
-                .to_string();
-            self.sse_buffer.drain(..=line_end);
-            self.observe_sse_line(&line);
+        let mut start = 0;
+        for (index, byte) in chunk.bytes().enumerate() {
+            match self.framing.push(byte) {
+                SsePart::Data => continue,
+                SsePart::Continuation => {}
+                SsePart::EventEnd => self.flush_sse_event(),
+                SsePart::LineEnd => {
+                    self.sse_buffer.push_str(&chunk[start..index]);
+                    if let Some(data) = self.sse_buffer.strip_prefix("data:") {
+                        self.sse_event_parts
+                            .push(data.strip_prefix(' ').unwrap_or(data).to_owned());
+                    } else if self.sse_buffer == "data" {
+                        self.sse_event_parts.push(String::new());
+                    }
+                    self.sse_buffer.clear();
+                }
+            }
+            start = index + 1;
         }
-    }
-
-    fn observe_sse_line(&mut self, line: &str) {
-        if let Some(data) = line.strip_prefix("data:") {
-            self.sse_event_parts.push(data.trim_start().to_string());
-        } else if line.trim().is_empty() {
-            self.flush_sse_event();
-        }
+        self.sse_buffer.push_str(&chunk[start..]);
     }
 
     fn flush_sse_event(&mut self) {
@@ -429,14 +448,61 @@ impl OpenAiReplyAccumulator {
         }
         let data = self.sse_event_parts.join("\n");
         self.sse_event_parts.clear();
+        if self.terminal.is_some() {
+            return;
+        }
         if data.trim() == "[DONE]" {
-            self.saw_sse_done = true;
+            if self.protocol == MemoryTurnProtocol::OpenAiChat {
+                self.terminal = Some(MemoryTurnDeliveryStatus::Delivered);
+            }
             return;
         }
         let Ok(value) = serde_json::from_str::<Value>(&data) else {
             return;
         };
-        self.observe_stream_delta(&value);
+        if self.protocol == MemoryTurnProtocol::OpenAiResponses {
+            self.observe_response_event(&value);
+        } else {
+            self.observe_stream_delta(&value);
+        }
+    }
+
+    fn response_status(response: &Value) -> MemoryTurnDeliveryStatus {
+        match response.get("status") {
+            None => MemoryTurnDeliveryStatus::Delivered,
+            Some(value) => match value.as_str() {
+                Some("completed") => MemoryTurnDeliveryStatus::Delivered,
+                Some("failed") => MemoryTurnDeliveryStatus::UpstreamFailed,
+                Some("cancelled") => MemoryTurnDeliveryStatus::Cancelled,
+                _ => MemoryTurnDeliveryStatus::IncompleteStream,
+            },
+        }
+    }
+
+    fn observe_response_event(&mut self, event: &Value) {
+        match event.get("type").and_then(Value::as_str) {
+            Some("response.output_text.delta") => {
+                if let Some(text) = event.get("delta").and_then(Value::as_str) {
+                    self.reply.push_str(text);
+                }
+            }
+            Some("response.completed") => {
+                let response = &event["response"];
+                self.terminal = Some(Self::response_status(response));
+                // The terminal response repeats deltas. Use it only for snapshot-only streams.
+                if self.reply.text.is_empty() {
+                    self.observe_responses_json(response);
+                }
+            }
+            Some("response.failed" | "error") => {
+                self.terminal = Some(MemoryTurnDeliveryStatus::UpstreamFailed)
+            }
+            Some("response.incomplete") => {
+                self.terminal = Some(MemoryTurnDeliveryStatus::IncompleteStream)
+            }
+            Some("response.cancelled") => self.terminal = Some(MemoryTurnDeliveryStatus::Cancelled),
+            _ => {}
+        }
     }
 
     fn observe_stream_delta(&mut self, value: &Value) {
@@ -453,14 +519,11 @@ impl OpenAiReplyAccumulator {
         }
     }
 
-    fn into_snapshot(mut self) -> MaintenanceSnapshot {
-        self.flush_sse_event();
+    fn into_snapshot(self) -> MaintenanceSnapshot {
         MaintenanceSnapshot {
-            delivery_status: if self.observed_sse && !self.saw_sse_done {
-                MemoryTurnDeliveryStatus::IncompleteStream
-            } else {
-                MemoryTurnDeliveryStatus::Delivered
-            },
+            delivery_status: self
+                .terminal
+                .unwrap_or(MemoryTurnDeliveryStatus::IncompleteStream),
             reply_content: self.reply.into_string(),
         }
     }
@@ -612,8 +675,70 @@ mod tests {
     }
 
     #[test]
+    fn chat_done_requires_a_real_blank_line_even_across_chunks() {
+        for (ending, complete) in [
+            ("", false),
+            ("\r", false),
+            ("\n", false),
+            ("\r\n", false),
+            ("\n \n", false),
+            ("\n\n", true),
+            ("\r\r", true),
+            ("\r\n\r\n", true),
+            ("\n\r", true),
+        ] {
+            let mut accumulator =
+                OpenAiReplyAccumulator::new(small_budget(), MemoryTurnProtocol::OpenAiChat);
+            accumulator.observe_sse_chunk("data: [DONE]");
+            for part in ending.as_bytes().chunks(1) {
+                accumulator.observe_sse_chunk(std::str::from_utf8(part).unwrap());
+            }
+            let expected = if complete {
+                MemoryTurnDeliveryStatus::Delivered
+            } else {
+                MemoryTurnDeliveryStatus::IncompleteStream
+            };
+            assert_eq!(
+                accumulator.into_snapshot().delivery_status,
+                expected,
+                "{ending:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn responses_stream_terminals_are_protocol_specific_and_sticky() {
+        use MemoryTurnDeliveryStatus::*;
+        for (event, expected) in [
+            (json!({"type":"response.failed"}), UpstreamFailed),
+            (json!({"type":"response.incomplete"}), IncompleteStream),
+            (json!({"type":"response.cancelled"}), Cancelled),
+            (
+                json!({"type":"response.completed","response":{"status":"incomplete"}}),
+                IncompleteStream,
+            ),
+            (json!({"type":"error"}), UpstreamFailed),
+        ] {
+            let mut accumulator =
+                OpenAiReplyAccumulator::new(small_budget(), MemoryTurnProtocol::OpenAiResponses);
+            accumulator.observe_sse_chunk(&format!(
+                "data: {event}\n\ndata: {{\"type\":\"response.completed\"}}\n\ndata: [DONE]\n\n"
+            ));
+            assert_eq!(accumulator.into_snapshot().delivery_status, expected);
+        }
+        let mut accumulator =
+            OpenAiReplyAccumulator::new(small_budget(), MemoryTurnProtocol::OpenAiResponses);
+        let event = json!({"type":"response.completed","response":{"output":[{"content":[{"type":"output_text","text":"abcdef"}]}]}});
+        accumulator.observe_sse_chunk(&format!("data: {event}\n\n"));
+        let snapshot = accumulator.into_snapshot();
+        assert_eq!(snapshot.delivery_status, Delivered);
+        assert_eq!(snapshot.reply_content, "abcde");
+    }
+
+    #[test]
     fn sse_accumulator_retains_bounded_reply_without_interpreting_tool_proposals() {
-        let mut accumulator = OpenAiReplyAccumulator::new(small_budget());
+        let mut accumulator =
+            OpenAiReplyAccumulator::new(small_budget(), MemoryTurnProtocol::OpenAiChat);
 
         accumulator.observe_sse_chunk(
             "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hel\"}}]}\n\n",
@@ -636,7 +761,8 @@ mod tests {
 
     #[test]
     fn sse_accumulator_keeps_partial_events_until_json_is_complete() {
-        let mut accumulator = OpenAiReplyAccumulator::new(small_budget());
+        let mut accumulator =
+            OpenAiReplyAccumulator::new(small_budget(), MemoryTurnProtocol::OpenAiChat);
 
         accumulator
             .observe_sse_chunk("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"he");
@@ -648,7 +774,8 @@ mod tests {
 
     #[test]
     fn json_accumulator_retains_reply_without_collecting_tool_arguments() {
-        let mut accumulator = OpenAiReplyAccumulator::new(small_budget());
+        let mut accumulator =
+            OpenAiReplyAccumulator::new(small_budget(), MemoryTurnProtocol::OpenAiChat);
 
         accumulator.observe_json_response(&json!({
             "choices": [{

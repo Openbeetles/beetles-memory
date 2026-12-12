@@ -111,6 +111,7 @@ export const fromApiDevice = (device: ConsoleApiDevice): Device => ({
   label: device.label,
   appKey: device.appKeyFingerprint,
   status: device.status,
+  desiredStatus: device.desiredStatus,
 });
 
 export function pagesWithCounts(t: ConsoleCopy, skillCount: number, transportsLength: number, devicesLength: number): Page[] {
@@ -279,7 +280,7 @@ function localizedMetricDesc(
     return text || "相关记忆检索命中情况";
   }
   if (kind === "projection") return localizedMemoryContextDesc(desc, fallback);
-  if (kind === "devices") return "已授权 / 设备总数";
+  if (kind === "devices") return "拟允许 / 设备总数，未应用于鉴权";
   return fallback;
 }
 
@@ -300,12 +301,12 @@ export function localizedEvents(events: TimelineEvent[] | undefined, fallback: T
 }
 
 function localizeEventText(text: string): string {
-  if (text.startsWith("Transport ")) return text.replace("Transport ", "通信方式 ").replace(" updated", " 已更新");
-  if (text.startsWith("Device ") && text.endsWith(" key rotated")) {
-    return text.replace("Device ", "设备 ").replace(" key rotated", " 已更换访问密钥");
+  if (text.startsWith("Transport draft ")) return text.replace("Transport draft ", "通信草稿 ").replace(" updated", " 已更新");
+  if (text.startsWith("Device draft ") && text.endsWith(" key rotated")) {
+    return text.replace("Device draft ", "设备草稿 ").replace(" key rotated", " 已更换访问密钥");
   }
-  if (text.startsWith("Device ") && text.endsWith(" added")) return text.replace("Device ", "设备 ").replace(" added", " 已添加");
-  if (text.startsWith("Device ") && text.endsWith(" updated")) return text.replace("Device ", "设备 ").replace(" updated", " 已更新");
+  if (text.startsWith("Device draft ") && text.endsWith(" added")) return text.replace("Device draft ", "设备草稿 ").replace(" added", " 已添加");
+  if (text.startsWith("Device draft ") && text.endsWith(" updated")) return text.replace("Device draft ", "设备草稿 ").replace(" updated", " 已更新");
   if (text.startsWith("Skill ")) {
     return text
       .replace("Skill ", "经验记忆 ")
@@ -319,7 +320,7 @@ function localizeEventText(text: string): string {
   if (text.startsWith("Recall served for")) return text.replace("Recall served for", "记忆检索：").replace(" with ", "，命中 ").replace(" hits", " 条");
   if (text.startsWith("Projection served")) return text.replace("Projection served,", "已补充对话上下文，").replace(" chars", " 字");
   if (text.startsWith("Memory context added")) return text.replace("Memory context added,", "已补充对话上下文，").replace(" characters", " 字");
-  if (text.endsWith("communication entries enabled")) return text.replace("communication entries enabled", "个通信入口已启用");
+  if (text.endsWith("communication entries enabled in draft")) return text.replace("communication entries enabled in draft", "个通信入口拟启用");
   if (text === "Console runtime opened") return "管理台运行时已打开";
   return text;
 }

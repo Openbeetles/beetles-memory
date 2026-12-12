@@ -330,6 +330,15 @@ impl StoreEngine for InMemoryStoreEngine {
             request,
             admission.operation_capacity(),
             &mut touched,
+            |ns, prefix, after, count| {
+                Ok(super::transaction::json_prefix_keys(
+                    &state.json,
+                    ns,
+                    prefix,
+                    after,
+                    count,
+                ))
+            },
             |namespace, key, _remaining| {
                 let value = state.json.get(&(namespace.to_owned(), key.to_owned()));
                 if let Some(value) = value {

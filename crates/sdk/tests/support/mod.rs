@@ -33,28 +33,32 @@ pub fn fixed_clock(now_secs: u64) -> Arc<dyn MemoryClock> {
     Arc::new(FixedMemoryClock::new(now_secs))
 }
 
+pub fn host_embedded_profile() -> ProfileId {
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    compile_error!("SDK host contract tests require macOS, Windows, or Linux");
+    #[cfg(target_os = "macos")]
+    {
+        ProfileId::DesktopMacosEmbeddedSdk
+    }
+    #[cfg(target_os = "linux")]
+    {
+        ProfileId::DesktopLinuxEmbeddedSdk
+    }
+    #[cfg(target_os = "windows")]
+    {
+        ProfileId::DesktopWindowsEmbeddedSdk
+    }
+}
+
 pub fn host_test_profile() -> ProfileId {
     #[cfg(feature = "nonproduction-replay-harness")]
     {
         ProfileId::native_dev_full().expect("native dev-full profile")
     }
-    #[cfg(all(not(feature = "nonproduction-replay-harness"), target_os = "macos"))]
+    #[cfg(not(feature = "nonproduction-replay-harness"))]
     {
-        ProfileId::DesktopMacosEmbeddedSdk
+        host_embedded_profile()
     }
-    #[cfg(all(not(feature = "nonproduction-replay-harness"), target_os = "windows"))]
-    {
-        ProfileId::DesktopWindowsEmbeddedSdk
-    }
-    #[cfg(all(not(feature = "nonproduction-replay-harness"), target_os = "linux"))]
-    {
-        ProfileId::DesktopLinuxEmbeddedSdk
-    }
-    #[cfg(all(
-        not(feature = "nonproduction-replay-harness"),
-        not(any(target_os = "macos", target_os = "windows", target_os = "linux"))
-    ))]
-    compile_error!("SDK host contract tests require macOS, Windows, or Linux");
 }
 
 pub fn runtime_skill_subject_scope() -> RuntimeSkillOwningScope {

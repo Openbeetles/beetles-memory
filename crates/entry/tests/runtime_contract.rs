@@ -326,6 +326,162 @@ fn entry_runtime_factory_builds_scoped_runtimes_on_shared_store() {
 }
 
 #[test]
+fn learning_admission_preserves_new_and_existing_foreground_scopes() {
+    let config = config();
+    let manager = EntryRuntimeManager::open(config.base_config()).unwrap();
+    let open = |channel: &str, chat: &str| {
+        let mut scope = config.runtime_scope();
+        scope.scope.channel = channel.to_string();
+        scope.scope.chat_id = chat.to_string();
+        manager.runtime_for_scope(scope).unwrap()
+    };
+    let write = |runtime: &EntryRuntime, marker: &str| {
+        let response = runtime
+            .handle(
+                context(AdapterOperation::Write, marker),
+                write_command(marker, &runtime.runtime().scope().chat_id, marker),
+            )
+            .unwrap();
+        assert!(matches!(response.adapter, AdapterResponse::Accepted {
+            report: AdapterSdkReport::Write(report), ..
+        } if report.changed == 1));
+    };
+    let limit = bm_entry::MemoryLearningWorkerLimits::default().max_attachments;
+    let active: Vec<_> = (0..limit)
+        .map(|i| open("local", &format!("chat-{i}")))
+        .collect();
+    assert_eq!(service_report(&active[0]).attachment_count, limit);
+    let overflow = open("local", "overflow");
+    assert_eq!(
+        overflow.memory_learning_unavailable_at_open(),
+        Some(bm_entry::MemoryLearningUnavailable::AtCapacity)
+    );
+    assert_eq!(service_report(&overflow).attachment_count, limit);
+    write(&overflow, "capacity_write");
+    write(&active[0], "existing_write");
+    active[0]
+        .shutdown_memory_learning_service(
+            std::time::Instant::now() + std::time::Duration::from_secs(2),
+        )
+        .unwrap();
+    for (channel, chat) in [("local", "new_chat"), ("another", "new_channel")] {
+        let new_runtime = open(channel, chat);
+        assert_eq!(
+            new_runtime.memory_learning_unavailable_at_open(),
+            Some(bm_entry::MemoryLearningUnavailable::Stopped)
+        );
+        assert_eq!(service_report(&new_runtime).state, "stopped");
+        write(&new_runtime, chat);
+    }
+    write(&active[0], "stopped_write");
+}
+
+#[test]
+fn learning_capacity_retries_after_eviction_and_concurrent_cache_hits() {
+    use std::sync::{Arc, Barrier};
+    let config = config();
+    let limit = bm_entry::MemoryLearningWorkerLimits::default().max_attachments;
+    let manager = EntryRuntimeManager::from_factory(
+        EntryRuntimeFactory::open(config.base_config()).unwrap(),
+        Some(limit),
+    )
+    .unwrap();
+    let open = |chat: &str| {
+        let mut scope = config.runtime_scope();
+        scope.scope.chat_id = chat.into();
+        manager.runtime_for_scope(scope).unwrap()
+    };
+    let report = |runtime: &EntryRuntime| {
+        let authority = runtime
+            .runtime()
+            .learning_attachment_status_authority()
+            .unwrap();
+        runtime.memory_learning_attachment_report(bm_entry::MemoryLearningAttachmentStatusRequest {
+            authority,
+        })
+    };
+    // Smaller profiles keep enough evicted runtimes live to fill the same service.
+    let mut held: Vec<_> = (0..limit - manager.max_runtimes())
+        .map(|i| open(&format!("held-{i}")))
+        .collect();
+    for i in 0..manager.max_runtimes() {
+        drop(open(&format!("cached-{i}")));
+    }
+    let immediate = open("immediate");
+    assert_eq!(
+        immediate.memory_learning_unavailable_at_open(),
+        Some(bm_entry::MemoryLearningUnavailable::AtCapacity)
+    );
+    report(&immediate).expect("attachment recovered during eviction");
+    assert_eq!(service_report(&immediate).attachment_count, limit);
+    held.push(immediate);
+    for i in 1..manager.max_runtimes() {
+        held.push(open(&format!("active-{i}")));
+    }
+    let delayed = open("delayed");
+    assert_eq!(
+        delayed.memory_learning_unavailable_at_open(),
+        Some(bm_entry::MemoryLearningUnavailable::AtCapacity)
+    );
+    assert!(report(&delayed).is_err());
+    let write = |runtime: &EntryRuntime| {
+        runtime
+            .handle(
+                context(AdapterOperation::Write, "deferred-idem"),
+                write_command("deferred", "delayed", "DEFERRED"),
+            )
+            .unwrap()
+            .adapter
+    };
+    assert!(matches!(write(&delayed), AdapterResponse::Accepted { .. }));
+    drop(held.remove(limit - manager.max_runtimes()));
+    assert_eq!(service_report(&delayed).attachment_count, limit - 1);
+    let barrier = Barrier::new(6);
+    std::thread::scope(|threads| {
+        for _ in 0..6 {
+            threads.spawn(|| {
+                barrier.wait();
+                let same = open("delayed");
+                assert!(Arc::ptr_eq(&same, &delayed));
+                report(&same).expect("recovered in place");
+            });
+        }
+    });
+    assert_eq!(service_report(&delayed).attachment_count, limit);
+    assert_eq!(
+        delayed.memory_learning_unavailable_at_open(),
+        Some(bm_entry::MemoryLearningUnavailable::AtCapacity)
+    );
+    assert!(matches!(write(&delayed), AdapterResponse::Replayed { .. }));
+    let recalled = delayed
+        .handle(
+            context(AdapterOperation::Recall, "recovered-recall"),
+            AdapterCommand::Recall(MemoryRecallRequest {
+                temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+                structured_query_facets: Vec::new(),
+                query: "entry runtime".into(),
+                limit: 4,
+                tool_registry_refs: vec![],
+            }),
+        )
+        .unwrap();
+    assert!(matches!(recalled.adapter, AdapterResponse::Accepted {
+        report: AdapterSdkReport::Recall(report), ..
+    } if !report.delivery_report.selected_candidate_ids.is_empty()));
+}
+
+#[test]
+fn learning_group_reopens_after_its_last_attachment_is_released() {
+    let config = config();
+    let factory = EntryRuntimeFactory::open(config.base_config()).unwrap();
+    let first = factory.runtime_for_scope(config.runtime_scope()).unwrap();
+    drop(first);
+    let next = factory.runtime_for_scope(config.runtime_scope()).unwrap();
+    assert_eq!(service_report(&next).attachment_count, 1);
+    assert_eq!(next.memory_learning_unavailable_at_open(), None);
+}
+
+#[test]
 fn entry_runtime_manager_reuses_scoped_runtime_idempotency_cache() {
     let config = config();
     let manager = EntryRuntimeManager::open(config.base_config()).expect("manager");

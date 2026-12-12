@@ -73,6 +73,25 @@ pub struct LlmResponse {
     pub tool_calls: Option<Vec<ToolCall>>,
 }
 
+impl LlmResponse {
+    /// Structured governance decisions require a complete, tool-free response.
+    pub fn is_complete_text(&self) -> bool {
+        self.stop_reason == StopReason::EndTurn
+            && self.tool_calls.as_ref().is_none_or(Vec::is_empty)
+    }
+
+    pub fn require_complete_text(&self, stage: &'static str) -> Result<()> {
+        if self.is_complete_text() {
+            Ok(())
+        } else {
+            Err(Error::malformed_model_output(
+                stage,
+                "incomplete_or_tool_call_response",
+            ))
+        }
+    }
+}
+
 pub trait LlmHttpClient {
     fn do_post(
         &mut self,

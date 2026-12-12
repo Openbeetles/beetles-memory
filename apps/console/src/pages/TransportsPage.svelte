@@ -42,7 +42,7 @@
       <span class="module-squircle" aria-hidden="true"><Radio size={19} strokeWidth={2} /></span>
       <div class="module-banner-main">
         <h2>{t.transportsPanel.title}</h2>
-        <span class="module-kicker">{t.labels.addressMode}</span>
+        <span class="module-kicker">{t.transportsPanel.notice}</span>
       </div>
     </div>
     <div class="module-banner-metrics">

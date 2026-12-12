@@ -137,7 +137,11 @@ impl platform::FactualSnapshotAuthority for Reader<'_> {
                     image.read(material)?;
                     image.follow(|ns, v| {
                         if ns == schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE {
-                            platform::long_term_source_dependency_addresses(ns, v)
+                            platform::long_term_source_dependency_addresses(
+                                ns,
+                                v,
+                                &mut Default::default(),
+                            )
                         } else {
                             Ok(Vec::new())
                         }

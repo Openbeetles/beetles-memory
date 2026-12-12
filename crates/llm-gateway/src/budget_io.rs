@@ -74,10 +74,78 @@ pub(crate) enum StreamProtocol {
     Ndjson,
 }
 
+// Both the upstream reader and maintenance must see exactly the same SSE
+// boundaries. CR dispatches immediately; a subsequent LF only extends that
+// terminator's wire length, even across reads.
+#[derive(Default)]
+pub(crate) struct SseFraming {
+    after_cr: bool,
+    line_ended: bool,
+    event_ended: bool,
+    line_bytes: usize,
+    event_bytes: usize,
+    events: usize,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum SsePart {
+    Data,
+    LineEnd,
+    EventEnd,
+    Continuation,
+}
+
+impl SseFraming {
+    pub(crate) fn push(&mut self, byte: u8) -> SsePart {
+        let continuation = self.after_cr && byte == b'\n';
+        self.after_cr = byte == b'\r';
+        if continuation {
+            self.line_bytes += 1;
+            self.event_bytes += 1;
+            return SsePart::Continuation;
+        }
+        if self.line_ended {
+            self.line_bytes = 0;
+        }
+        if self.event_ended {
+            self.event_bytes = 0;
+        }
+        self.line_ended = matches!(byte, b'\r' | b'\n');
+        self.event_ended = self.line_ended && self.line_bytes == 0;
+        self.line_bytes += 1;
+        self.event_bytes += 1;
+        if self.event_bytes == 1 {
+            self.events += 1;
+        }
+        if self.event_ended {
+            SsePart::EventEnd
+        } else if self.line_ended {
+            SsePart::LineEnd
+        } else {
+            SsePart::Data
+        }
+    }
+
+    fn push_bounded(&mut self, byte: u8, limits: &LlmGatewayBudget) -> Result<SsePart> {
+        let part = self.push(byte);
+        if self.line_bytes > limits.stream_chunk_max_bytes {
+            return Err(response_budget_error("SSE line"));
+        }
+        if self.event_bytes > limits.stream_event_max_bytes {
+            return Err(response_budget_error("SSE event"));
+        }
+        if self.events > limits.stream_max_events {
+            return Err(response_budget_error("cumulative stream events"));
+        }
+        Ok(part)
+    }
+}
+
 pub(crate) struct StreamBudgetTracker {
     budget: GatewayUpstreamResponseBudget,
     protocol: StreamProtocol,
     response_bytes: usize,
+    sse: SseFraming,
     events: usize,
 }
 
@@ -87,12 +155,24 @@ impl StreamBudgetTracker {
             budget,
             protocol,
             response_bytes: 0,
+            sse: SseFraming::default(),
             events: 0,
         }
     }
 
     pub(crate) fn observe_chunk(&mut self, chunk: &str) -> Result<()> {
         let limits = self.budget.limits;
+        self.response_bytes = self
+            .response_bytes
+            .checked_add(chunk.len())
+            .filter(|total| *total <= limits.response_body_max_bytes)
+            .ok_or_else(|| response_budget_error("cumulative response body"))?;
+        if matches!(self.protocol, StreamProtocol::Sse) {
+            for byte in chunk.bytes() {
+                self.sse.push_bounded(byte, &limits)?;
+            }
+            return Ok(());
+        }
         if chunk.len() > limits.stream_event_max_bytes {
             return Err(response_budget_error("stream event"));
         }
@@ -101,16 +181,8 @@ impl StreamBudgetTracker {
             .split_inclusive(|byte| *byte == b'\n')
             .any(|line| line.len() > limits.stream_chunk_max_bytes)
         {
-            return Err(response_budget_error(match self.protocol {
-                StreamProtocol::Sse => "SSE line",
-                StreamProtocol::Ndjson => "NDJSON line",
-            }));
+            return Err(response_budget_error("NDJSON line"));
         }
-        self.response_bytes = self
-            .response_bytes
-            .checked_add(chunk.len())
-            .filter(|total| *total <= limits.response_body_max_bytes)
-            .ok_or_else(|| response_budget_error("cumulative response body"))?;
         self.events = self
             .events
             .checked_add(1)
@@ -219,6 +291,7 @@ pub(crate) struct BoundedStreamReader<R> {
     reader: BufReader<R>,
     budget: GatewayUpstreamResponseBudget,
     response_bytes: usize,
+    sse: SseFraming,
     events: usize,
 }
 
@@ -229,32 +302,42 @@ impl<R: Read> BoundedStreamReader<R> {
             reader: BufReader::new(reader),
             budget,
             response_bytes: 0,
+            sse: SseFraming::default(),
             events: 0,
         }
     }
 
     pub(crate) fn next_sse_event(&mut self) -> Result<Option<String>> {
+        let limits = &self.budget.limits;
         let mut event = Vec::new();
         loop {
-            let Some(line) = self.read_bounded_line(self.budget.limits.stream_chunk_max_bytes)?
-            else {
+            let available = self
+                .reader
+                .fill_buf()
+                .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
+            if available.is_empty() {
                 return if event.is_empty() {
                     Ok(None)
                 } else {
-                    self.finish_event()?;
                     decode_stream_item(event)
                 };
-            };
-            let event_bytes = event
-                .len()
-                .checked_add(line.len())
-                .filter(|bytes| *bytes <= self.budget.limits.stream_event_max_bytes)
-                .ok_or_else(|| response_budget_error("SSE event"))?;
-            let ended = line == b"\n" || line == b"\r\n";
-            event.reserve(event_bytes - event.len());
-            event.extend_from_slice(&line);
+            }
+            let mut take = 0;
+            let mut ended = false;
+            for &byte in available {
+                if ended && !(self.sse.after_cr && byte == b'\n') {
+                    break;
+                }
+                if self.response_bytes >= limits.response_body_max_bytes {
+                    return Err(response_budget_error("cumulative response body"));
+                }
+                self.response_bytes += 1;
+                take += 1;
+                ended |= self.sse.push_bounded(byte, limits)? == SsePart::EventEnd;
+            }
+            event.extend_from_slice(&available[..take]);
+            self.reader.consume(take);
             if ended {
-                self.finish_event()?;
                 return decode_stream_item(event);
             }
         }
@@ -383,6 +466,21 @@ mod tests {
 
         let mut streamed = Cursor::new(b"00");
         assert!(read_bounded_json_body(&mut streamed, None, &response_budget).is_err());
+    }
+
+    #[test]
+    fn sse_reader_counts_wire_bytes_across_cr_and_split_crlf() {
+        let input = b"a\r\rb\r\n\r\n";
+        for capacity in 1..=input.len() {
+            let mut stream = BoundedStreamReader::new(Cursor::new(input), budget(1, 3, 5, 2, 8));
+            stream.reader = BufReader::with_capacity(capacity, Cursor::new(input));
+            let mut wire = stream.next_sse_event().unwrap().unwrap();
+            assert_eq!(wire, "a\r\r");
+            while let Some(chunk) = stream.next_sse_event().unwrap() {
+                wire.push_str(&chunk);
+            }
+            assert_eq!(wire.as_bytes(), input);
+        }
     }
 
     #[test]

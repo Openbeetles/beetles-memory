@@ -1285,9 +1285,12 @@ pub(crate) fn expand_owner_transaction_dependencies(
     request: &StoreTransactionRequest,
     capacity: StoreCapacityBudget,
     touched: &mut BackendTransactionState,
+    mut page: impl FnMut(&str, &str, &str, usize) -> Result<Vec<String>>,
     mut read_json: impl FnMut(&str, &str, usize) -> Result<Option<Value>>,
 ) -> Result<()> {
+    use super::platform::withdrawal::Withdrawal;
     fn enqueue(
+        withdrawal: &mut Withdrawal<'_>,
         namespace: &str,
         value: &Value,
         capacity: StoreCapacityBudget,
@@ -1316,7 +1319,9 @@ pub(crate) fn expand_owner_transaction_dependencies(
             }
             Ok(())
         };
-        for address in super::platform::long_term_source_dependency_addresses(namespace, value)? {
+        for address in
+            super::platform::long_term_source_dependency_addresses(namespace, value, withdrawal)?
+        {
             emit(address)?;
         }
         for address in
@@ -1331,6 +1336,7 @@ pub(crate) fn expand_owner_transaction_dependencies(
         }
         Ok(())
     }
+    let mut withdrawal = Withdrawal::new(request);
     let mut visited = request.read_set().json.clone();
     visited.extend(touched.json.keys().cloned());
     let mut bytes = touched.json.values().try_fold(0usize, |total, value| {
@@ -1345,38 +1351,71 @@ pub(crate) fn expand_owner_transaction_dependencies(
     }
     let mut pending = BTreeSet::new();
     for ((namespace, _), value) in &touched.json {
-        enqueue(namespace, value, capacity, &visited, &mut pending)?;
+        enqueue(
+            &mut withdrawal,
+            namespace,
+            value,
+            capacity,
+            &visited,
+            &mut pending,
+        )?;
     }
     for mutation in &request.mutations {
         if let StoreEngineMutation::PutJson {
             namespace, value, ..
         } = mutation
         {
-            enqueue(namespace, value, capacity, &visited, &mut pending)?;
+            enqueue(
+                &mut withdrawal,
+                namespace,
+                value,
+                capacity,
+                &visited,
+                &mut pending,
+            )?;
         }
     }
-    while let Some(address) = pending.pop_first() {
-        if !visited.insert(address.clone()) {
-            continue;
+    // First resolve factual material under the same fence, then its graph consumers.
+    for graph_phase in [false, true] {
+        if graph_phase {
+            withdrawal.enqueue_graph_scopes(
+                capacity,
+                &visited,
+                &mut pending,
+                &mut page,
+                &mut read_json,
+            )?;
         }
-        if visited.len() > capacity.kv_max_entries || bytes > capacity.snapshot_max_bytes {
-            return Err(store_budget_error(
-                "Soul dependency read-set exceeds operation budget",
-            ));
-        }
-        let (namespace, key) = &address;
-        enforce_logical_key_budget(capacity, namespace, key, "memory_write_transaction")?;
-        if let Some(value) = read_json(namespace, key, capacity.snapshot_max_bytes - bytes)? {
-            bytes = bytes
-                .checked_add(serialized_json_len(&value)?)
-                .ok_or_else(|| store_budget_error("Soul dependency read bytes overflow"))?;
-            if bytes > capacity.snapshot_max_bytes {
+        while let Some(address) = pending.pop_first() {
+            if !visited.insert(address.clone()) {
+                continue;
+            }
+            if visited.len() > capacity.kv_max_entries || bytes > capacity.snapshot_max_bytes {
                 return Err(store_budget_error(
-                    "Soul dependency read-set exceeds byte budget",
+                    "Soul dependency read-set exceeds operation budget",
                 ));
             }
-            enqueue(namespace, &value, capacity, &visited, &mut pending)?;
-            touched.json.insert(address, value);
+            let (namespace, key) = &address;
+            enforce_logical_key_budget(capacity, namespace, key, "memory_write_transaction")?;
+            if let Some(value) = read_json(namespace, key, capacity.snapshot_max_bytes - bytes)? {
+                bytes = bytes
+                    .checked_add(serialized_json_len(&value)?)
+                    .ok_or_else(|| store_budget_error("Soul dependency read bytes overflow"))?;
+                if bytes > capacity.snapshot_max_bytes {
+                    return Err(store_budget_error(
+                        "Soul dependency read-set exceeds byte budget",
+                    ));
+                }
+                enqueue(
+                    &mut withdrawal,
+                    namespace,
+                    &value,
+                    capacity,
+                    &visited,
+                    &mut pending,
+                )?;
+                touched.json.insert(address, value);
+            }
         }
     }
     Ok(())

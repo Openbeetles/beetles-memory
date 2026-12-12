@@ -48,6 +48,18 @@ Ollama native routes:
 
 Chat, generate, and stateless responses requests receive deterministic Beetle Memory projection before the upstream model request. Embeddings and model-management routes are passthrough and do not trigger projection or maintenance.
 
+## HTTP gateway permissions
+
+When Bearer authentication is enabled, send `Authorization: Bearer <token>`. Grant the caller `llm_gateway_protocol` plus the permissions listed below. The gateway checks permissions before reading the request body and returns HTTP 403 if a required permission is missing.
+
+| Route | Additional permissions |
+| --- | --- |
+| `POST /v1/chat/completions`, `POST /v1/responses`, `POST /api/chat`, `POST /api/generate` | `project`, `maintain`, `finalize_turn` |
+| `GET /v1/models`, `GET /v1/bm/provider-capabilities` | `capabilities` |
+| `POST /v1/embeddings` and Ollama passthrough routes | None |
+
+Streaming and non-streaming conversations use the authenticated caller’s identity to finalize each turn. A Responses stream completes on `response.completed`. An explicit upstream failure retains only the user input. Incomplete or interrupted streams never save a partial assistant reply as complete.
+
 ## Console Surface
 
 The shared console includes a dedicated LLM Gateway page backed by `GET /console/llm-gateway`. The page only reports protocol endpoints, `bm agent-rules export` commands, and local smoke gates; the system-wide memory context is owned by Overview through `GET /console/overview`. `bm-llm-gateway` still owns the OpenAI and Ollama protocol logic.

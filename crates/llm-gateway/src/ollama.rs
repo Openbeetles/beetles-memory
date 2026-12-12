@@ -499,10 +499,7 @@ pub(crate) fn required_ollama_capabilities(
         (
             OllamaRouteAction::Intercept,
             Some(OllamaKnownEndpoint::Chat | OllamaKnownEndpoint::Generate),
-        ) => &[
-            EntryOperationCapability::Project,
-            EntryOperationCapability::Maintain,
-        ],
+        ) => crate::maintenance::TURN_CAPABILITIES,
         _ => &[],
     }
 }
@@ -648,6 +645,7 @@ fn handle_chat(
         audit.record_note("ollama_thinking_request_forced_false");
     }
     let maintenance_plan = GatewayMaintenancePlan::new(GatewayMaintenancePlanInput {
+        auth: request.scope.auth,
         runtime,
         input_messages: input_transcript.messages.clone(),
         conversation,
@@ -802,6 +800,7 @@ fn handle_generate(
         audit.record_note("ollama_generate_prompt_prefix_fallback");
     }
     let maintenance_plan = GatewayMaintenancePlan::new(GatewayMaintenancePlanInput {
+        auth: request.scope.auth,
         runtime,
         input_messages: input_transcript.messages,
         conversation,

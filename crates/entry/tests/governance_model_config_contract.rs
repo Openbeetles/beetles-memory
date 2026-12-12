@@ -480,6 +480,21 @@ fn missing_credential_is_configuration_failure_before_network_egress() {
 fn malformed_provider_responses_have_typed_safe_failure_codes() {
     for (protocol, response, expected_code) in [
         (
+            EntryGovernanceModelProtocol::OpenAiResponses,
+            br#"{"output_text":"{}"}"#.as_slice(),
+            "openai_responses_status_missing",
+        ),
+        (
+            EntryGovernanceModelProtocol::OpenAiResponses,
+            br#"{"status":"incomplete","output_text":"{}"}"#.as_slice(),
+            "openai_responses_incomplete",
+        ),
+        (
+            EntryGovernanceModelProtocol::OpenAiResponses,
+            br#"{"status":"in_progress","output_text":"{}"}"#.as_slice(),
+            "openai_responses_not_completed",
+        ),
+        (
             EntryGovernanceModelProtocol::OpenAiCompatible,
             b"{".as_slice(),
             "response_json_invalid",

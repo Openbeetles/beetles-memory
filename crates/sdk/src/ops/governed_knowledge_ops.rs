@@ -67,6 +67,7 @@ pub struct MemoryLogicalEvidenceDocumentReplaceReport {
     pub accepted: bool,
     pub logical_document_id: String,
     pub single_transaction_atomic: bool,
+    pub failure_stage: Option<String>,
     pub transactions_committed: usize,
     pub created: usize,
     pub updated: usize,

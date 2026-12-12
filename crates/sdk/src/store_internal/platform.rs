@@ -12,6 +12,18 @@ use thick_search_and_evidence::{
 
 #[cfg(not(feature = "target-esp"))]
 mod factual_snapshot;
+pub(super) mod withdrawal;
+const GRAPH_NAMESPACES: [&str; 9] = [
+    MEMORY_GRAPH_MANIFEST_NAMESPACE,
+    MEMORY_GRAPH_REVISION_NAMESPACE,
+    MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
+    MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
+    MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
+    MEMORY_GRAPH_INDEX_NAMESPACE,
+    MEMORY_GRAPH_NODE_NAMESPACE,
+    MEMORY_GRAPH_EDGE_NAMESPACE,
+    MEMORY_GRAPH_BACKLINK_NAMESPACE,
+];
 #[cfg_attr(
     feature = "target-esp",
     path = "platform/graph_facet_post_image_esp.rs"

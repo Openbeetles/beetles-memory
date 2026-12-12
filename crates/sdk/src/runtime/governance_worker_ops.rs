@@ -1,4 +1,5 @@
 #![allow(unused_imports)]
+use super::governed_knowledge_ops::ownership::{validate_batch, ReplacementFence};
 use super::*;
 use std::fmt::Write as _;
 
@@ -629,7 +630,7 @@ impl MemoryRuntime {
             let lease = self.acquire_runtime_budget_lease()?;
             return self.execute_with_runtime_budget_lease(&lease, || self.write(request));
         }
-        self.write_internal(request, None)
+        self.write_internal(request, None, None)
     }
 
     /// Synthetic fixture admission. This capability is absent from production builds.
@@ -754,7 +755,7 @@ impl MemoryRuntime {
         if let Some(receipt) = self.preflight_memory_mutation_operation(&context)? {
             return Ok(MemoryMutationExecution::Replayed { receipt });
         }
-        let report = self.write_internal(request, Some(context))?;
+        let report = self.write_internal(request, Some(context), None)?;
         if !report.accepted {
             return Ok(MemoryMutationExecution::Rejected { report });
         }
@@ -781,6 +782,7 @@ impl MemoryRuntime {
         &self,
         request: MemoryWriteRequest,
         mutation_operation: Option<MemoryMutationExecutionContext>,
+        fence: Option<&mut ReplacementFence>,
     ) -> Result<MemoryWriteReport> {
         self.ensure_visible("write", self.capabilities.write)?;
         let now_secs = self.config.clock.now_secs();
@@ -858,6 +860,7 @@ impl MemoryRuntime {
                     lifecycle,
                     now_secs,
                     mutation_operation.clone(),
+                    fence,
                 )?,
         };
         self.audit("write", true, &report.reason);
@@ -872,6 +875,7 @@ impl MemoryRuntime {
         lifecycle: RuntimeLifecycleReport,
         now_secs: u64,
         mutation_operation: Option<MemoryMutationExecutionContext>,
+        fence: Option<&mut ReplacementFence>,
     ) -> Result<MemoryWriteReport> {
         let store = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
@@ -887,6 +891,11 @@ impl MemoryRuntime {
             &runtime_budget,
             &prepared,
             &mutations,
+        )?;
+        validate_batch(
+            loaded.existing_manifest.as_ref(),
+            &mutations,
+            fence.as_deref(),
         )?;
         let planned_batch =
             self.plan_evidence_document_mutations(&prepared, &loaded, mutations, now_secs)?;
@@ -959,6 +968,9 @@ impl MemoryRuntime {
                 mutation_operation,
                 None,
             )?;
+        if let Some(fence) = fence {
+            fence.expected = Some(next_manifest.closure_digest);
+        }
         Ok(MemoryWriteReport {
             accepted: true,
             changed,

@@ -1,6 +1,9 @@
+#[path = "support/allocation.rs"]
+pub mod allocation;
+#[path = "governed_knowledge_k2_contract/ownership.rs"]
+mod ownership;
 mod support;
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bm_core::memory::canonical_recall_evidence_group;
@@ -656,6 +659,7 @@ fn source_doc_drift_blocks_recall_and_projection_immediately_then_reconciles_in_
 }
 
 #[test]
+#[cfg(feature = "sqlite-store")]
 fn list_evidence_documents_paginates_200_large_documents_under_2mb_desktop_budget() {
     struct TempDirGuard(std::path::PathBuf);
     impl Drop for TempDirGuard {
@@ -672,7 +676,7 @@ fn list_evidence_documents_paginates_200_large_documents_under_2mb_desktop_budge
         std::env::temp_dir().join(format!("bm-k2-200-docs-{}-{unique}", std::process::id())),
     );
     std::fs::create_dir_all(&temp_dir.0).expect("create temp dir");
-    let profile = support::host_test_profile();
+    let profile = support::host_embedded_profile();
     let platform = support::open_memory_store(
         bm_sdk::StoreBackendConfig::sqlite(temp_dir.0.join("k2_200_docs.db"), profile)
             .expect("sqlite config"),
@@ -692,6 +696,37 @@ fn list_evidence_documents_paginates_200_large_documents_under_2mb_desktop_budge
     let body = "Handbook standard shared rule clause padding entry. ".repeat(320);
     assert!(body.len() > 15_000);
 
+    let measure_page = |count| {
+        let db = rusqlite::Connection::open_with_flags(
+            temp_dir.0.join("k2_200_docs.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let manifest_bytes: i64 = db.query_row(
+            "SELECT SUM(octet_length(value_json)) FROM bm_kv WHERE namespace='governed_evidence_source_claim_manifests'",
+            [], |row| row.get(0),
+        ).unwrap();
+        let start = std::time::Instant::now();
+        let (page, peak, largest) = allocation::measure(|| {
+            writer
+                .list_evidence_documents(MemoryEvidenceDocumentListRequest {
+                    memory_space_id: default_memory_space_id("owner-default"),
+                    scope: None,
+                    collection_id: None,
+                    logical_document_id: None,
+                    include_expired: true,
+                    cursor: None,
+                    limit: 10,
+                })
+                .unwrap()
+        });
+        let elapsed = start.elapsed();
+        assert_eq!(page.total_matched, count);
+        assert_eq!(page.documents.len(), 10);
+        eprintln!("documents={count} page=10 manifest_bytes={manifest_bytes} peak_heap={peak} largest_allocation={largest} elapsed={elapsed:?}");
+        manifest_bytes
+    };
+    let mut previous_bytes = 0;
     for batch_start in (0..100usize).step_by(10) {
         writer
             .refresh_runtime_resource_snapshot()
@@ -719,6 +754,11 @@ fn list_evidence_documents_paginates_200_large_documents_under_2mb_desktop_budge
         writer
             .write(MemoryWriteRequest::GovernedEvidenceDocuments { mutations })
             .expect("write private bulk batch");
+        if matches!(batch_start, 0 | 40 | 90) {
+            let bytes = measure_page(batch_start + 10);
+            assert!(bytes > previous_bytes);
+            previous_bytes = bytes;
+        }
     }
 
     for batch_start in (0..100usize).step_by(10) {
@@ -746,8 +786,9 @@ fn list_evidence_documents_paginates_200_large_documents_under_2mb_desktop_budge
             .write(MemoryWriteRequest::GovernedEvidenceDocuments { mutations })
             .expect("write shared bulk batch");
     }
+    assert!(measure_page(200) > previous_bytes);
 
-    let mut seen_ids = BTreeSet::new();
+    let mut seen_ids = std::collections::BTreeSet::new();
     let mut cursor = None;
     loop {
         let page = writer
@@ -802,7 +843,7 @@ fn list_evidence_documents_paginates_200_large_documents_under_2mb_desktop_budge
 
 #[test]
 fn replace_logical_evidence_document_shrinks_parts_atomically_and_chunks_oversized_batches() {
-    let profile = support::host_test_profile();
+    let profile = support::host_embedded_profile();
     let platform = support::empty_store_platform(profile);
     let now_secs = 1_800_000_000;
     let registry =
@@ -886,6 +927,13 @@ fn replace_logical_evidence_document_shrinks_parts_atomically_and_chunks_oversiz
     assert_eq!(after_shrink.documents.len(), 1);
     assert_eq!(after_shrink.documents[0].part_count, Some(1));
 
+    assert_eq!(
+        writer
+            .runtime_budget()
+            .evidence_document_budget
+            .max_total_bytes_per_transaction,
+        1024 * 1024
+    );
     // 7 parts x ~180 KB > 1 MB desktop max_total_bytes_per_transaction -> chunks cleanly.
     let big_body = "Large handbook shared filler block for chunked logical replace. ".repeat(2750);
     assert!(big_body.len() > 175_000);

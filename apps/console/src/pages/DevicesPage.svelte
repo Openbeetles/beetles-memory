@@ -3,7 +3,7 @@
   import StatusBadge from "../components/StatusBadge.svelte";
   import type { ConsoleCopy } from "../lib/i18n";
   import type { Device } from "../lib/types";
-  import { deviceLabel, statusLabel } from "../lib/view-model";
+  import { deviceLabel } from "../lib/view-model";
 
   type DeviceBusyAction = "rotate_key" | "disable" | "enable";
 
@@ -29,7 +29,7 @@
     onToggleDevice: (deviceId: string) => void;
   } = $props();
 
-  const allowedCount = $derived(devices.filter((d) => d.status === "allowed").length);
+  const allowedCount = $derived(devices.filter((d) => d.desiredStatus === "allowed").length);
   const disabledCount = $derived(devices.length - allowedCount);
 </script>
 
@@ -39,16 +39,16 @@
       <span class="module-squircle amber" aria-hidden="true"><Shield size={19} strokeWidth={2} /></span>
       <div class="module-banner-main">
         <h2>{t.devicesPanel.title}</h2>
-        <span class="module-kicker">AppKey · HMAC</span>
+        <span class="module-kicker">{t.devicesPanel.notice}</span>
       </div>
     </div>
     <div class="module-banner-metrics">
       <div class="mini-readout">
-        <span>{statusLabel(t, "allowed")}</span>
+        <span>{t.devicesPanel.allow}</span>
         <strong>{allowedCount}</strong>
       </div>
       <div class="mini-readout">
-        <span>{statusLabel(t, "disabled")}</span>
+        <span>{t.devicesPanel.disable}</span>
         <strong>{disabledCount}</strong>
       </div>
       <button class="primary-button" type="button" onclick={onOpenAddDevice} disabled={!backendConnected || busyDeviceId !== null}>
@@ -71,7 +71,7 @@
         {@const toggleBusy = busyDeviceId === device.deviceId && (busyDeviceAction === "disable" || busyDeviceAction === "enable")}
         <div class="device-ledger-row">
           <div class="node-ident-cell">
-            <span class={`node-slot-badge ${device.status === "allowed" ? "ok" : "off"}`}>
+            <span class={`node-slot-badge ${device.desiredStatus === "allowed" ? "ok" : "off"}`}>
               <Laptop size={15} strokeWidth={2} />
             </span>
             <div>
@@ -83,7 +83,7 @@
             <Fingerprint size={13} />
             <code class="mono">{device.appKey}</code>
           </div>
-          <span><StatusBadge {t} status={device.status} /></span>
+          <span><StatusBadge {t} status={device.status} label={device.desiredStatus === "allowed" ? t.devicesPanel.allow : t.devicesPanel.disable} /></span>
           <span class="row-actions">
             <button type="button" disabled={!backendConnected || busyDeviceId !== null} onclick={() => onRotateAppKey(device.deviceId)}>
               {#if rotateBusy}<LoaderCircle class="spin-icon" size={12} />{:else}<KeyRound size={11} />{/if}
@@ -91,7 +91,7 @@
             </button>
             <button type="button" disabled={!backendConnected || busyDeviceId !== null} onclick={() => onToggleDevice(device.deviceId)}>
               {#if toggleBusy}<LoaderCircle class="spin-icon" size={12} />{/if}
-              {device.status === "allowed" ? t.actions.disable : t.actions.enable}
+              {device.desiredStatus === "allowed" ? t.actions.disable : t.actions.enable}
             </button>
           </span>
         </div>

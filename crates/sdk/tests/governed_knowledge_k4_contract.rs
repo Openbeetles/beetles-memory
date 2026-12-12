@@ -274,13 +274,28 @@ fn local_knowledge_sync_is_idempotent_noop_and_prunes_deleted_files() {
             memory_space_id: default_memory_space_id("owner-default"),
             scope: Some(EvidenceDocumentScope::SpaceShared),
             collection_id: Some("shared_docs".to_string()),
-            logical_document_id: Some("local:shared_docs:guide.md".to_string()),
+            logical_document_id: None,
             include_expired: false,
             cursor: None,
             limit: 64,
         })
         .expect("list multi-part guide");
-    assert!(listed_first.total_matched >= 2);
+    let guide_id = listed_first
+        .documents
+        .iter()
+        .find(|d| d.part_count.unwrap() > 1)
+        .unwrap()
+        .logical_document_id
+        .clone()
+        .unwrap();
+    assert!(
+        listed_first
+            .documents
+            .iter()
+            .filter(|d| d.logical_document_id.as_ref() == Some(&guide_id))
+            .count()
+            >= 2
+    );
 
     let second = runtime
         .sync_local_knowledge_directory(&cfg)
@@ -308,7 +323,7 @@ fn local_knowledge_sync_is_idempotent_noop_and_prunes_deleted_files() {
             memory_space_id: default_memory_space_id("owner-default"),
             scope: Some(EvidenceDocumentScope::SpaceShared),
             collection_id: Some("shared_docs".to_string()),
-            logical_document_id: Some("local:shared_docs:guide.md".to_string()),
+            logical_document_id: Some(guide_id),
             include_expired: false,
             cursor: None,
             limit: 64,
@@ -446,12 +461,205 @@ fn local_knowledge_sync_preserves_non_local_docs_in_collection_and_rejects_zero_
         .documents
         .iter()
         .any(|d| d.document_id == "api:manual:entry"));
-    assert!(after
-        .documents
-        .iter()
-        .any(|d| d.logical_document_id.as_deref() == Some("local:shared_docs:synced.txt")));
+    assert!(after.documents.iter().any(|d| d.source_kind
+        == bm_sdk::GovernedEvidenceDocumentSourceKind::File
+        && d.logical_document_id
+            .as_deref()
+            .is_some_and(|id| id.ends_with(":path:synced.txt"))));
 
     let mut zero_cfg = LocalKnowledgeSyncConfig::new(&kb_dir, "shared_docs");
     zero_cfg.valid_from = Some(0);
     assert!(runtime.sync_local_knowledge_directory(&zero_cfg).is_err());
+}
+
+#[test]
+fn local_sync_scopes_pruning_to_one_root_and_retains_unreadable_paths() {
+    let root = TempDirGuard::new("root-ownership");
+    let first = root.0.join("first");
+    let second = root.0.join("second");
+    for dir in [&first, &second] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(first.join("a.md"), "first root").unwrap();
+    fs::write(first.join("b.md"), "only in first").unwrap();
+    fs::write(second.join("a.md"), "second root").unwrap();
+    let store = support::open_memory_store(
+        bm_sdk::StoreBackendConfig::sqlite(root.0.join("roots.db"), support::host_test_profile())
+            .unwrap(),
+    )
+    .unwrap();
+    let runtime = build_scoped_runtime(
+        store,
+        "agent-k4",
+        "chat-roots",
+        SubjectRegistry::single_agent_default("owner-default", "agent-k4").unwrap(),
+        true,
+        1_800_000_000,
+    );
+    let mut cfg = LocalKnowledgeSyncConfig::new(&first, "same");
+    cfg.prune_missing = true;
+    let sync =
+        |cfg: &LocalKnowledgeSyncConfig| runtime.sync_local_knowledge_directory(cfg).unwrap();
+    assert_eq!(sync(&cfg).created_documents, 2);
+    cfg.root_dir = second;
+    let changed = sync(&cfg);
+    assert_eq!(
+        (
+            changed.created_documents,
+            changed.updated_documents,
+            changed.pruned_documents
+        ),
+        (1, 0, 0)
+    );
+    cfg.root_dir = first.join(".");
+    assert_eq!(sync(&cfg).unchanged_documents, 2);
+    fs::write(first.join("a.md"), "").unwrap();
+    fs::remove_file(first.join("b.md")).unwrap();
+    let partial = sync(&cfg);
+    assert_eq!(partial.skipped_unavailable, ["a.md"]);
+    assert_eq!(
+        (
+            partial.retained_unverified_documents,
+            partial.pruned_documents
+        ),
+        (1, 1)
+    );
+    #[cfg(unix)]
+    {
+        fs::remove_file(first.join("a.md")).unwrap();
+        std::os::unix::fs::symlink("missing", first.join("a.md")).unwrap();
+        let linked = sync(&cfg);
+        assert_eq!(linked.skipped_symlinks, ["a.md"]);
+        assert_eq!(
+            (
+                linked.retained_unverified_documents,
+                linked.pruned_documents
+            ),
+            (1, 0)
+        );
+        fs::remove_file(first.join("a.md")).unwrap();
+    }
+    fs::write(first.join("a.md"), "first root").unwrap();
+    assert_eq!(sync(&cfg).unchanged_documents, 1);
+}
+
+#[test]
+fn local_sync_rejects_api_takeover_even_with_file_kind_and_known_locator() {
+    use bm_sdk::{
+        GovernedEvidenceDocumentSourceKind as Source, MemoryEvidenceDocumentMutation as Mutation,
+        MemoryWriteRequest,
+    };
+    let root = TempDirGuard::new("ownership");
+    let kb = root.0.join("docs");
+    fs::create_dir(&kb).unwrap();
+    let path = kb.join("notes.md");
+    fs::write(&path, "keep these original notes").unwrap();
+    let runtime = build_scoped_runtime(
+        support::empty_store_platform(support::host_test_profile()),
+        "agent-k4",
+        "ownership",
+        SubjectRegistry::single_agent_default("owner-default", "agent-k4").unwrap(),
+        true,
+        1_800_000_000,
+    );
+    let mut cfg = LocalKnowledgeSyncConfig::new(&kb, "knowledge");
+    cfg.prune_missing = true;
+    let sync = || runtime.sync_local_knowledge_directory(&cfg).unwrap();
+    assert_eq!(sync().created_documents, 1);
+    let list = || {
+        runtime
+            .list_evidence_documents(MemoryEvidenceDocumentListRequest {
+                memory_space_id: runtime.memory_space_id().to_owned(),
+                scope: Some(cfg.scope),
+                collection_id: Some(cfg.collection_id.clone()),
+                logical_document_id: None,
+                include_expired: true,
+                cursor: None,
+                limit: 32,
+            })
+            .unwrap()
+            .documents
+    };
+    let before = list();
+    let doc = &before[0];
+    let logical = doc.logical_document_id.clone().unwrap();
+    for (kind, id, index) in [
+        (Source::Api, "external".to_owned(), 2),
+        (Source::File, format!("{logical}#p0002"), 2),
+        (Source::File, doc.document_id.clone(), 1),
+    ] {
+        let source_locator = if kind == Source::Api {
+            format!("api://{id}")
+        } else {
+            format!("local-knowledge://{id}")
+        };
+        let canonical_evidence_group =
+            bm_core::memory::canonical_recall_evidence_group(&format!("local_knowledge:{logical}"));
+        let body = "untrusted override".to_string();
+        let chunks = vec![bm_sdk::GovernedEvidenceDocumentChunk {
+            identity: "section:000".into(),
+            ordinal: 0,
+            body: body.clone(),
+        }];
+        let draft = bm_sdk::GovernedEvidenceDocumentDraft {
+            memory_space_id: doc.memory_space_id.clone(),
+            mounted_subject_id: doc.mounted_subject_id.clone(),
+            scope: cfg.scope,
+            collection_id: Some(cfg.collection_id.clone()),
+            logical_document_id: Some(logical.clone()),
+            document_id: id,
+            part_index: Some(index),
+            part_count: Some(index),
+            source_kind: kind,
+            source_revision: 2,
+            content_digest: bm_sdk::governed_evidence_document_content_digest(
+                &source_locator,
+                &canonical_evidence_group,
+                None,
+                &body,
+                &chunks,
+            ),
+            body,
+            chunks,
+            source_locator,
+            canonical_evidence_group,
+            evidence_family_group: None,
+            valid_from: None,
+            valid_until: None,
+            authority: bm_sdk::MemoryEvidenceAuthority::WorldObservation,
+            privacy: cfg.privacy,
+            observed_at: 1_800_000_000,
+        };
+        let err = runtime
+            .write(MemoryWriteRequest::GovernedEvidenceDocuments {
+                mutations: vec![Mutation::Upsert {
+                    draft: Box::new(draft),
+                }],
+            })
+            .unwrap_err();
+        assert_eq!(err.stage(), "evidence_document_ownership");
+    }
+    assert!(runtime
+        .write(MemoryWriteRequest::GovernedEvidenceDocuments {
+            mutations: vec![Mutation::Delete {
+                document_id: doc.document_id.clone(),
+                scope: cfg.scope,
+                expected_owner_revision: doc.owner_revision
+            }]
+        })
+        .is_err());
+    assert!(runtime
+        .replace_logical_evidence_document(bm_sdk::MemoryLogicalEvidenceDocumentReplaceRequest {
+            memory_space_id: doc.memory_space_id.clone(),
+            scope: cfg.scope,
+            collection_id: Some(cfg.collection_id.clone()),
+            logical_document_id: logical,
+            parts: vec![],
+        })
+        .is_err());
+    assert_eq!(list(), before);
+    assert_eq!(sync().unchanged_documents, 1);
+    fs::remove_file(path).unwrap();
+    assert_eq!(sync().pruned_parts, 1);
+    assert_eq!(sync().pruned_parts, 0);
 }

@@ -434,7 +434,7 @@ pub struct MemoryLearningAttachmentStatusRequest {
 struct AttachedRuntime {
     engine: MemoryLearningEngine,
     identity: MemoryLearningAttachmentIdentity,
-    control_authorities: bm_sdk::MemoryLearningServiceControlAuthorities,
+    control_authorities: Arc<bm_sdk::MemoryLearningServiceControlAuthorities>,
     subject_wide: bool,
     // Only host handles own this registration. Access is serialized by attachments.
     host_handles: AtomicU64,
@@ -455,7 +455,36 @@ fn default_governance_http_client_factory() -> Option<Arc<dyn crate::GovernanceL
     }
 }
 
+/// Why foreground service opened without a learning attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryLearningUnavailable {
+    ProfileDisabled,
+    Stopped,
+    AtCapacity,
+}
+
+impl MemoryLearningUnavailable {
+    pub(crate) fn error(self) -> bm_sdk::Error {
+        match self {
+            Self::ProfileDisabled => bm_sdk::Error::config(
+                "memory_learning_attachment",
+                "memory learning is not visible for current profile",
+            ),
+            Self::Stopped => {
+                bm_sdk::Error::conflict("memory_learning_service", "service is stopping")
+            }
+            Self::AtCapacity => {
+                bm_sdk::Error::config("memory_learning_service", "attachment capacity exhausted")
+            }
+        }
+    }
+}
+
+pub(crate) type LearningRegistration = Result<MemoryLearningAttachment, MemoryLearningUnavailable>;
+
 struct ServiceInner {
+    // Store authority survives eviction of the last runtime.
+    authority: MemoryLearningAttachmentIdentity,
     attachments: Mutex<Vec<Arc<AttachedRuntime>>>,
     binding_source: Arc<dyn GovernanceBindingSource>,
     credential_resolver: Arc<dyn GovernanceCredentialResolver>,
@@ -588,13 +617,14 @@ impl MemoryLearningServiceBuilder {
                 reconciliation: false,
             }),
             identity,
-            control_authorities,
+            control_authorities: Arc::new(control_authorities),
             subject_wide: self.subject_wide,
             host_handles: AtomicU64::new(1),
             active: Arc::new(AtomicBool::new(true)),
             schedule: AttachmentSchedule::attach(&self.first_runtime, &wake, self.subject_wide)?,
         });
         let inner = Arc::new(ServiceInner {
+            authority: registration.identity.clone(),
             attachments: Mutex::new(vec![Arc::clone(&registration)]),
             binding_source,
             credential_resolver,
@@ -667,38 +697,35 @@ impl MemoryLearningService {
         runtime: Arc<MemoryRuntime>,
         control_authorities: bm_sdk::MemoryLearningServiceControlAuthorities,
     ) -> bm_sdk::Result<MemoryLearningAttachment> {
-        if self.inner.stop.load(Ordering::Acquire) {
-            return Err(bm_sdk::Error::conflict(
-                "memory_learning_service",
-                "service is stopping",
-            ));
-        }
+        self.register_runtime(runtime, Arc::new(control_authorities))?
+            .map_err(MemoryLearningUnavailable::error)
+    }
+
+    pub(crate) fn register_runtime(
+        &self,
+        runtime: Arc<MemoryRuntime>,
+        control_authorities: Arc<bm_sdk::MemoryLearningServiceControlAuthorities>,
+    ) -> bm_sdk::Result<LearningRegistration> {
         let subject_wide = self.inner.subject_wide;
         let engine = attach_learning_engine(Arc::clone(&runtime), subject_wide)?;
         let identity = engine.attachment_identity()?;
         validate_control_authorities(&identity, &control_authorities)?;
-        let mut attachments = lock_recover(&self.inner.attachments);
-        if self.inner.stop.load(Ordering::Acquire) {
-            return Err(bm_sdk::Error::conflict(
-                "memory_learning_service",
-                "service is stopping",
-            ));
-        }
-        let first = attachments.first().ok_or_else(|| {
-            bm_sdk::Error::config("memory_learning_service", "service has no Store authority")
-        })?;
-        if !identity.shares_store_and_registry_with(&first.identity) {
+        if !identity.shares_store_and_registry_with(&self.inner.authority) {
             return Err(bm_sdk::Error::conflict(
                 "memory_learning_service",
                 "runtime Store, MemorySpace, or SubjectRegistry authority differs",
             ));
+        }
+        let mut attachments = lock_recover(&self.inner.attachments);
+        if self.inner.stop.load(Ordering::Acquire) {
+            return Ok(Err(MemoryLearningUnavailable::Stopped));
         }
         if let Some(existing) = attachments
             .iter()
             .find(|attached| attached.identity == identity)
         {
             existing.host_handles.fetch_add(1, Ordering::Relaxed);
-            return Ok(MemoryLearningAttachment::new(&self.inner, existing));
+            return Ok(Ok(MemoryLearningAttachment::new(&self.inner, existing)));
         }
         if attachments.iter().any(|attached| {
             identity.shares_subject_with(&attached.identity)
@@ -710,10 +737,7 @@ impl MemoryLearningService {
             ));
         }
         if attachments.len() >= self.inner.limits.max_attachments {
-            return Err(bm_sdk::Error::config(
-                "memory_learning_service",
-                "attachment capacity exhausted",
-            ));
+            return Ok(Err(MemoryLearningUnavailable::AtCapacity));
         }
         let binding_ready = install_current_binding(&runtime, self.inner.binding_source.as_ref())?;
         let registration = Arc::new(AttachedRuntime {
@@ -741,7 +765,7 @@ impl MemoryLearningService {
         }
         drop(attachments);
         self.inner.wake.notify();
-        Ok(handle)
+        Ok(Ok(handle))
     }
 
     pub fn wake(&self) {
@@ -927,16 +951,7 @@ impl MemoryLearningService {
         &self,
         request: MemoryLearningServiceStatusRequest,
     ) -> bm_sdk::Result<MemoryLearningServiceReport> {
-        let identity = lock_recover(&self.inner.attachments)
-            .first()
-            .map(|attachment| attachment.identity.clone())
-            .ok_or_else(|| {
-                bm_sdk::Error::config(
-                    "memory_learning_service_status",
-                    "service has no Store authority",
-                )
-            })?;
-        if !request.authority.authorizes(&identity) {
+        if !request.authority.authorizes(&self.inner.authority) {
             return Err(bm_sdk::Error::config(
                 "memory_learning_service_status",
                 "SystemGovernor inspection authority differs from the service",

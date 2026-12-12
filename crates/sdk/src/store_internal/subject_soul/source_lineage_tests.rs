@@ -143,6 +143,7 @@ mod source_lineage_owner_tests {
                 request,
                 capacity,
                 &mut touched,
+                |_, _, _, _| panic!("unexpected graph read"),
                 |namespace, key, _| Ok(before.json.get(&(namespace.into(), key.into())).cloned()),
             )
             .unwrap();
@@ -234,6 +235,7 @@ mod source_lineage_owner_tests {
             &request,
             capacity,
             &mut initial.clone(),
+            |_, _, _, _| panic!("unexpected graph read"),
             |_, _, _| panic!("address budget must reject before fetch")
         )
         .is_err());
@@ -243,6 +245,7 @@ mod source_lineage_owner_tests {
             &request,
             capacity,
             &mut initial.clone(),
+            |_, _, _, _| panic!("unexpected graph read"),
             |_, _, _| panic!("initial byte budget must reject before fetch")
         )
         .is_err());

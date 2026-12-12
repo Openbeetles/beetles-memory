@@ -346,6 +346,7 @@ pub(crate) fn run_private_garden_governance_with_state(
     ) {
         Ok(response) => {
             crate::platform::task_wdt::feed_current_task();
+            response.require_complete_text("private_garden_governance_output")?;
             let raw = if strict_model_contract {
                 parse_private_garden_governance_response_strict(response.content.trim())?
             } else {

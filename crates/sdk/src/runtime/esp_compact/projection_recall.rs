@@ -4,6 +4,8 @@
 //! `LongTermMemoryEntry` recall, read-only `SKILL.md` package mounting, dynamic
 //! `RuntimeSkill` (`CompactTypedDirect`), and HMAC-signed `selection_receipt`.
 
+mod selection;
+
 use std::fmt::Write as _;
 
 use bm_core::compact_runtime::CompactSortExt;
@@ -793,23 +795,24 @@ impl MemoryRuntime {
         request: &MemoryProjectionRequest,
         brief_spec: Option<(usize, usize, bool)>,
         text: (usize, String, String),
-        entries: Vec<LongTermMemoryEntry>,
+        mut entries: Vec<LongTermMemoryEntry>,
         recent_messages: Vec<SessionMessage>,
         active_rskills: &[(RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord)],
     ) -> Result<Box<PreparedEspProjection>> {
         let (max_len, mut system_block, mut safe_ui_block) = text;
         let include_proc = brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
-        let (skill_hits, skill_hint_count, rskill_selections, procedural_delivery) = self
-            .append_memory_and_skill_blocks(
-                &request.user_query,
-                max_len,
-                include_proc,
-                &entries,
-                active_rskills,
-                &mut system_block,
-                &mut safe_ui_block,
-            )?;
-        let truncated = truncate_esp_block_at_line_boundary(&mut system_block, max_len);
+        let applicability = self.procedural_applicability_for_conversation(
+            self.config.scope.conversation_id_or_chat_id(),
+        )?;
+        let selected = self.append_memory_and_skill_blocks(
+            &request.user_query,
+            max_len,
+            include_proc.then_some(&applicability),
+            &mut entries,
+            active_rskills,
+            (&mut system_block, &mut safe_ui_block),
+        );
+        let skill_hint_count = selected.standard.len();
         let projection_id = format!(
             "proj-{}",
             &domain_separated_sha256(
@@ -829,117 +832,26 @@ impl MemoryRuntime {
                     turn_id,
                     &projection_id,
                     &delivery_digest,
-                    &skill_hits,
-                    rskill_selections,
+                    applicability,
+                    selected.standard,
+                    selected.runtime,
                 )?
                 .map(|b| *b),
         };
         Ok(Box::new(PreparedEspProjection {
             max_len,
-            truncated,
+            truncated: selected.truncated,
+            dropped: selected.dropped,
+            dropped_entries: selected.dropped_entries,
             system_block,
             safe_ui_block,
             recent_messages,
             projection_id,
             skill_hint_count,
             entries,
-            procedural_delivery,
+            procedural_delivery: selected.delivery,
             selection_receipt,
         }))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[inline(never)]
-    fn append_memory_and_skill_blocks(
-        &self,
-        user_query: &str,
-        max_len: usize,
-        include_procedural: bool,
-        entries: &[LongTermMemoryEntry],
-        rskills: &[(RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord)],
-        system_block: &mut String,
-        safe_ui_block: &mut String,
-    ) -> Result<(
-        Vec<bm_core::skills::AgentSkillRecallHit>,
-        usize,
-        Vec<RuntimeSkillSelectionV1>,
-        Vec<ProceduralMemoryDeliveryView>,
-    )> {
-        if !entries.is_empty() {
-            system_block.push_str("What I remember and notice:\n");
-            let mut ui_has_header = false;
-            for e in entries {
-                let _ = writeln!(system_block, "- I remember ({}): {}", e.topic, e.content);
-                if e.privacy.shared_fact_surface_allowed() {
-                    if !ui_has_header {
-                        safe_ui_block.push_str("What I remember and notice:\n");
-                        ui_has_header = true;
-                    }
-                    let _ = writeln!(safe_ui_block, "- {}: {}", e.topic, e.content);
-                }
-            }
-        }
-        if !include_procedural {
-            return Ok((Vec::new(), 0, Vec::new(), Vec::new()));
-        }
-        let skill_hits = if self
-            .capabilities
-            .procedural_learning
-            .standard_agent_skill_mount
-            .visible
-        {
-            retrieve_agent_skill_hits(&self.config.agent_skill_registry, user_query, 4)
-        } else {
-            Vec::new()
-        };
-        let (skill_hints, _) = build_projected_agent_skill_hints(
-            &self.config.agent_skill_registry,
-            &skill_hits,
-            max_len / 3,
-        );
-        if !skill_hints.is_empty() {
-            system_block.push_str("Methods I can use when permitted:\n");
-            for hint in &skill_hints {
-                let _ = writeln!(system_block, "- {}: {}", hint.name, hint.prompt_snippet);
-            }
-        }
-        let mut rskill_selections = Vec::new();
-        let mut procedural_delivery = Vec::new();
-        if !rskills.is_empty() {
-            system_block.push_str("Methods I have learned:\n");
-        }
-        for (locator, rec) in rskills {
-            let _ = writeln!(
-                system_block,
-                "- I have learned this method ({}): {}",
-                rec.procedural_content.title, rec.procedural_content.procedure
-            );
-            let cbytes =
-                bm_core::compact_runtime::json::to_vec(&rec.procedural_content).unwrap_or_default();
-            let cdigest = format!("sha256:{:x}", Sha256::digest(&cbytes));
-            let cref = format!(
-                "runtime_skill_projection_candidate:sha256:{}",
-                domain_separated_sha256("esp_rskill_cand_v1", &[&cbytes])
-            );
-            procedural_delivery.push(ProceduralMemoryDeliveryView {
-                candidate_ref: cref,
-                matched: true,
-                selected: true,
-                rendered: true,
-                drop_reasons: Vec::new(),
-            });
-            rskill_selections.push(RuntimeSkillSelectionV1 {
-                locator: locator.clone(),
-                content_digest: cdigest,
-            });
-        }
-        procedural_delivery.compact_sort_by(|a, b| a.candidate_ref.cmp(&b.candidate_ref));
-        Ok((
-            skill_hits,
-            skill_hints.len(),
-            rskill_selections,
-            procedural_delivery,
-        ))
     }
 
     #[inline(never)]
@@ -948,7 +860,8 @@ impl MemoryRuntime {
         turn_id: &str,
         projection_id: &str,
         delivery_digest: &str,
-        skill_hits: &[bm_core::skills::AgentSkillRecallHit],
+        applicability: bm_core::memory::ProceduralApplicabilityContextV1,
+        mut std_skills: Vec<StandardAgentSkillSelectionV1>,
         mut rskill_selections: Vec<RuntimeSkillSelectionV1>,
     ) -> Result<Option<Box<MemoryTurnProjectionReceiptV2>>> {
         let Some(signer) = &self.config.procedural_selection_signer else {
@@ -956,27 +869,6 @@ impl MemoryRuntime {
         };
         let now = self.config.clock.now_secs().max(1);
         let conv_id = self.config.scope.conversation_id_or_chat_id().to_owned();
-        let applicability = self.procedural_applicability_for_conversation(&conv_id)?;
-        let mut std_skills = Vec::new();
-        for hit in skill_hits {
-            if let Some(pkg) = self
-                .config
-                .agent_skill_registry
-                .packages
-                .iter()
-                .find(|p| p.id == hit.package_id)
-            {
-                if applicability.permits_agent_skill_scope(&pkg.scope) {
-                    std_skills.push(StandardAgentSkillSelectionV1 {
-                        package_id: pkg.id.clone(),
-                        package_fingerprint: pkg.fingerprint.clone(),
-                        package_binding: format!("sha256:{:x}", Sha256::digest(pkg.id.as_bytes())),
-                        scope: pkg.scope.clone(),
-                        trust: pkg.trust,
-                    });
-                }
-            }
-        }
         std_skills.compact_sort_by(|a, b| a.package_id.cmp(&b.package_id));
         std_skills.dedup_by(|a, b| a.package_id == b.package_id);
         rskill_selections.compact_sort_by(|a, b| {
@@ -1023,6 +915,8 @@ impl MemoryRuntime {
         let PreparedEspProjection {
             max_len,
             truncated,
+            dropped,
+            dropped_entries,
             system_block,
             safe_ui_block,
             recent_messages,
@@ -1061,7 +955,7 @@ impl MemoryRuntime {
             evidence_ref_count: entry_count,
             budget_decision_count: 1,
             privacy_decision_count: 1,
-            dropped_candidate_count: 0,
+            dropped_candidate_count: dropped,
             faithfulness_passed: true,
             unsupported_claim_count: 0,
             disclosure_integrity_passed: true,
@@ -1084,13 +978,16 @@ impl MemoryRuntime {
             redacted_source_count: 1,
         };
         let recall_delivery = MemoryRecallDeliverySafeView {
-            selected_count: entry_count,
+            selected_count: entry_count + dropped_entries,
             rendered_count: entry_count,
             redacted_candidate_count: 0,
             rendered_chars: safe_ui_block.chars().count(),
             render_growth: 0,
             integrity_failures: Vec::new(),
-            delivery_drop_reasons: Vec::new(),
+            delivery_drop_reasons: vec![
+                "projection_render_budget_exceeded".to_owned();
+                dropped_entries
+            ],
         };
         Ok(Box::new(MemoryProjectionOutput {
             provider_payload: ProviderProjectionPayload {
@@ -1197,6 +1094,8 @@ impl MemoryRuntime {
 struct PreparedEspProjection {
     max_len: usize,
     truncated: bool,
+    dropped: usize,
+    dropped_entries: usize,
     system_block: String,
     safe_ui_block: String,
     recent_messages: Vec<SessionMessage>,

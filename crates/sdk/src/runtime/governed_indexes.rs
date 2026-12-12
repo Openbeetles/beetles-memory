@@ -101,36 +101,28 @@ pub(crate) fn plan_transcript_factual_source_withdrawal_excluding(
             before.redaction_state == bm_core::memory::TranscriptRedactionState::RawAvailable
                 && after.redaction_state != bm_core::memory::TranscriptRedactionState::RawAvailable
         })
-        .collect::<Vec<_>>();
+        .map(|(before, _)| {
+            crate::store_internal::transcript_turn_storage_key(
+                &before.key,
+                &before.subject,
+                &before.turn_id,
+            )
+        })
+        .collect_btree_set();
     if withdrawn.is_empty() {
         return Ok(MemoryStoreMutationPlan::default());
     }
-    let owners = store.memory_space_long_term_memory_read_store(space)?;
-    let entries = owners.list(usize::MAX)?;
-    if entries.len() > budget.governed_state_budget.max_validity_joins {
-        return Err(Error::config(
-            "transcript_factual_source_budget",
-            "factual owner withdrawal exceeds the pinned join budget",
-        ));
-    }
+    let mut preconditions = Vec::new();
+    let entries = store.withdrawal_facts(
+        space,
+        &withdrawn,
+        purged_owner_ids,
+        budget.governed_state_budget.max_validity_joins,
+        &mut preconditions,
+    )?;
     let mut changes = BTreeMap::new();
     let mut rejected_by_owner = BTreeMap::new();
     for entry in entries {
-        if purged_owner_ids.contains(&entry.id) {
-            continue;
-        }
-        let affected = entry.transcript_sources.iter().any(|source| {
-            withdrawn.iter().any(|(_, after)| {
-                source.memory_space_id == after.key.memory_space_id
-                    && source.channel_id == after.key.channel_id
-                    && source.conversation_id == after.key.conversation_id
-                    && source.subject_id.as_deref() == Some(after.subject.as_str())
-                    && source.turn_id == after.turn_id
-            })
-        });
-        if !affected {
-            continue;
-        }
         let projected = project_long_term_evidence(store, &entry, changed)?;
         let rejected = entry
             .transcript_sources
@@ -163,24 +155,16 @@ pub(crate) fn plan_transcript_factual_source_withdrawal_excluding(
         );
     }
     let mut plan = plan_governed_owner_facet_index_changes(store, space, changes, space)?;
+    plan.preconditions.extend(preconditions);
     if rejected_by_owner.is_empty() {
         return Ok(plan);
     }
-    let manifests = store.read_json_namespace(MEMORY_GRAPH_MANIFEST_NAMESPACE)?;
-    if manifests.len() > budget.governed_state_budget.max_validity_joins {
-        return Err(Error::config(
-            "transcript_factual_source_budget",
-            "graph scopes exceed the pinned join budget",
-        ));
-    }
-    for document in manifests {
-        let manifest: MemoryGraphScopeManifest =
-            bm_core::compact_runtime::json::from_value(document.value).map_err(|error| {
-                Error::config("transcript_factual_source_graph", error.to_string())
-            })?;
-        if manifest.memory_space_id != space {
-            continue;
-        }
+    let manifests = store.withdrawal_graph_manifests(
+        space,
+        rejected_by_owner.keys(),
+        budget.governed_state_budget.max_validity_joins,
+    )?;
+    for manifest in manifests {
         let closure = load_memory_graph_closure(
             store,
             &manifest,

@@ -74,6 +74,9 @@ pub struct LocalKnowledgeSyncReport {
     pub pruned_parts: usize,
     pub skipped_symlinks: Vec<String>,
     pub skipped_outside_root: Vec<String>,
+    pub skipped_unavailable: Vec<String>,
+    pub retained_unverified_documents: usize,
+    pub conflicted_documents: Vec<String>,
     pub truncated_files: Vec<String>,
     pub transactions_committed: usize,
 }
@@ -159,7 +162,25 @@ pub fn sync_local_knowledge_directory(
         &mut report,
     )?;
 
-    let existing_by_logical = load_existing_collection_parts(runtime, config.scope, collection_id)?;
+    // Neither a caller-controlled collection label nor a relative path identifies a root.
+    // The NUL separator cannot occur in a validated collection or in an OS path.
+    let mut owner = Sha256::new();
+    for component in [
+        runtime.memory_space_id(),
+        config.scope.as_str(),
+        collection_id,
+    ] {
+        owner.update(component.as_bytes());
+        owner.update([0]);
+    }
+    if config.scope == EvidenceDocumentScope::SubjectPrivate {
+        owner.update(runtime.subject_id().as_bytes());
+    }
+    owner.update([0]);
+    owner.update(canonical_root.as_os_str().as_encoded_bytes());
+    let owned_prefix = format!("local:{:x}:", owner.finalize());
+    let existing_by_logical =
+        load_existing_collection_parts(runtime, config.scope, collection_id, &owned_prefix)?;
     let observed_at = runtime.config().clock.now_secs().max(1);
     let target_part_bytes = config
         .target_part_bytes
@@ -167,7 +188,7 @@ pub fn sync_local_knowledge_directory(
 
     let mut scanned_logical_ids = BTreeSet::new();
     for (relative_posix, content) in raw_files {
-        let logical_document_id = build_logical_document_id(collection_id, &relative_posix);
+        let logical_document_id = build_logical_document_id(&owned_prefix, &relative_posix);
         scanned_logical_ids.insert(logical_document_id.clone());
         let existing_parts = existing_by_logical.get(&logical_document_id);
         let source_revision = existing_parts
@@ -191,18 +212,15 @@ pub fn sync_local_knowledge_directory(
             continue;
         }
         runtime.refresh_runtime_resource_snapshot()?;
-        let replace = runtime.replace_logical_evidence_document(
-            MemoryLogicalEvidenceDocumentReplaceRequest {
-                memory_space_id: runtime.memory_space_id().to_string(),
-                scope: config.scope,
-                collection_id: Some(collection_id.to_string()),
-                logical_document_id: scanned.logical_document_id,
-                parts: scanned.parts,
-            },
-        )?;
-        report.transactions_committed = report
-            .transactions_committed
-            .saturating_add(replace.transactions_committed);
+        if !apply_local_change(
+            runtime,
+            config,
+            scanned,
+            existing_parts.map(Vec::as_slice).unwrap_or_default(),
+            &mut report,
+        )? {
+            continue;
+        }
         if existing_parts.is_none_or(Vec::is_empty) {
             report.created_documents = report.created_documents.saturating_add(1);
         } else {
@@ -211,29 +229,91 @@ pub fn sync_local_knowledge_directory(
     }
 
     if config.prune_missing {
+        let skipped: BTreeSet<PathBuf> = report
+            .skipped_symlinks
+            .iter()
+            .chain(&report.skipped_outside_root)
+            .chain(&report.skipped_unavailable)
+            .map(PathBuf::from)
+            .collect();
         for (logical_document_id, parts) in existing_by_logical {
             if scanned_logical_ids.contains(&logical_document_id) || parts.is_empty() {
                 continue;
             }
+            // Long IDs cannot prove that a skipped subtree did not contain this file.
+            let suffix = &logical_document_id[owned_prefix.len()..];
+            if !skipped.is_empty()
+                && suffix.strip_prefix("path:").is_none_or(|path| {
+                    Path::new(path)
+                        .ancestors()
+                        .any(|ancestor| skipped.contains(ancestor))
+                })
+            {
+                report.retained_unverified_documents += 1;
+                continue;
+            }
             runtime.refresh_runtime_resource_snapshot()?;
-            let replace = runtime.replace_logical_evidence_document(
-                MemoryLogicalEvidenceDocumentReplaceRequest {
-                    memory_space_id: runtime.memory_space_id().to_string(),
-                    scope: config.scope,
-                    collection_id: Some(collection_id.to_string()),
+            if apply_local_change(
+                runtime,
+                config,
+                ScannedKnowledgeFile {
                     logical_document_id,
                     parts: Vec::new(),
                 },
-            )?;
-            report.pruned_documents = report.pruned_documents.saturating_add(1);
-            report.pruned_parts = report.pruned_parts.saturating_add(replace.deleted);
-            report.transactions_committed = report
-                .transactions_committed
-                .saturating_add(replace.transactions_committed);
+                &parts,
+                &mut report,
+            )? {
+                report.pruned_documents += 1;
+            }
         }
     }
 
     Ok(report)
+}
+
+fn apply_local_change(
+    runtime: &MemoryRuntime,
+    config: &LocalKnowledgeSyncConfig,
+    change: ScannedKnowledgeFile,
+    previous: &[MemoryEvidenceDocumentSummary],
+    report: &mut LocalKnowledgeSyncReport,
+) -> Result<bool> {
+    let pruning = change.parts.is_empty();
+    let id = change.logical_document_id;
+    let result = runtime.replace_evidence_from_snapshot(
+        MemoryLogicalEvidenceDocumentReplaceRequest {
+            memory_space_id: runtime.memory_space_id().to_string(),
+            scope: config.scope,
+            collection_id: Some(config.collection_id.clone()),
+            logical_document_id: id.clone(),
+            parts: change.parts,
+        },
+        Some(previous),
+    );
+    match result {
+        Ok(replace) => {
+            report.transactions_committed += replace.transactions_committed;
+            if replace.accepted {
+                if pruning {
+                    report.pruned_parts += replace.deleted;
+                }
+                return Ok(true);
+            }
+            if replace.failure_stage.as_deref() != Some("evidence_document_ownership") {
+                return Err(Error::config(
+                    "local_knowledge_sync",
+                    format!(
+                        "partial replacement after {} commits: {:?}",
+                        replace.transactions_committed, replace.failure_stage
+                    ),
+                ));
+            }
+        }
+        Err(Error::Conflict { .. }) => {}
+        Err(err) => return Err(err),
+    }
+    report.conflicted_documents.push(id);
+    Ok(false)
 }
 
 impl MemoryRuntime {
@@ -268,7 +348,7 @@ fn collect_supported_files(
 
     for entry in entries {
         let rel_path = rel_prefix.join(entry.file_name());
-        let rel_posix = path_to_posix(&rel_path);
+        let rel_posix = path_to_posix(&rel_path)?;
         let file_type = entry
             .file_type()
             .map_err(|error| Error::config("local_knowledge_sync", error.to_string()))?;
@@ -277,7 +357,7 @@ fn collect_supported_files(
             continue;
         }
         let Ok(canonical_entry) = fs::canonicalize(entry.path()) else {
-            report.skipped_outside_root.push(rel_posix);
+            report.skipped_unavailable.push(rel_posix);
             continue;
         };
         if !canonical_entry.starts_with(canonical_root) {
@@ -296,7 +376,11 @@ fn collect_supported_files(
             )?;
             continue;
         }
-        if !file_type.is_file() || !is_supported_extension(&rel_path) {
+        if !file_type.is_file() {
+            report.skipped_unavailable.push(rel_posix);
+            continue;
+        }
+        if !is_supported_extension(&rel_path) {
             continue;
         }
         if report.scanned_files >= config.max_files {
@@ -311,6 +395,7 @@ fn collect_supported_files(
             report.truncated_files.push(rel_posix.clone());
         }
         if text.trim().is_empty() {
+            report.skipped_unavailable.push(rel_posix);
             continue;
         }
         out.push((rel_posix, text));
@@ -318,11 +403,13 @@ fn collect_supported_files(
     Ok(())
 }
 
-fn path_to_posix(path: &Path) -> String {
-    path.components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
+fn path_to_posix(path: &Path) -> Result<String> {
+    let components = path
+        .components()
+        .map(|component| component.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| Error::config("local_knowledge_sync", "non_utf8_relative_path"))?;
+    Ok(components.join("/"))
 }
 
 fn is_supported_extension(path: &Path) -> bool {
@@ -391,8 +478,8 @@ fn load_existing_collection_parts(
     runtime: &MemoryRuntime,
     scope: EvidenceDocumentScope,
     collection_id: &str,
+    owned_prefix: &str,
 ) -> Result<BTreeMap<String, Vec<MemoryEvidenceDocumentSummary>>> {
-    let owned_prefix = format!("local:{collection_id}:");
     let mut by_logical: BTreeMap<String, Vec<MemoryEvidenceDocumentSummary>> = BTreeMap::new();
     let mut cursor = None;
     loop {
@@ -406,11 +493,8 @@ fn load_existing_collection_parts(
             limit: 256,
         })?;
         for doc in page.documents {
-            if doc.source_kind != GovernedEvidenceDocumentSourceKind::File {
-                continue;
-            }
             if let Some(logical_id) = &doc.logical_document_id {
-                if logical_id.starts_with(&owned_prefix) {
+                if logical_id.starts_with(owned_prefix) {
                     by_logical.entry(logical_id.clone()).or_default().push(doc);
                 }
             }
@@ -426,37 +510,16 @@ fn load_existing_collection_parts(
     Ok(by_logical)
 }
 
-fn build_logical_document_id(collection_id: &str, relative_posix: &str) -> String {
-    let candidate = format!("local:{collection_id}:{relative_posix}");
+fn build_logical_document_id(owned_prefix: &str, relative_posix: &str) -> String {
+    let candidate = format!("{owned_prefix}path:{relative_posix}");
     if candidate.len() <= GovernedEvidenceDocumentDraft::MAX_LOGICAL_DOCUMENT_ID_BYTES {
-        return candidate;
-    }
-    let digest = sha256_hex(candidate.as_bytes());
-    let hashed = format!("local:{collection_id}:sha256:{digest}");
-    if hashed.len() <= GovernedEvidenceDocumentDraft::MAX_LOGICAL_DOCUMENT_ID_BYTES {
-        hashed
+        candidate
     } else {
-        format!("local:sha256:{digest}")
+        format!(
+            "{owned_prefix}sha256:{:x}",
+            Sha256::digest(relative_posix.as_bytes())
+        )
     }
-}
-
-fn build_part_document_id(logical_document_id: &str, part_index: u16) -> String {
-    let candidate = format!("{logical_document_id}#p{part_index:04}");
-    if candidate.len() <= GovernedEvidenceDocumentDraft::MAX_DOCUMENT_ID_BYTES {
-        return candidate;
-    }
-    let digest = sha256_hex(candidate.as_bytes());
-    format!("local:part:sha256:{digest}#p{part_index:04}")
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -506,8 +569,8 @@ fn build_scanned_knowledge_file(
         let part_index = u16::try_from(idx + 1).map_err(|_| {
             Error::config("local_knowledge_sync", "local_knowledge_sync_part_overflow")
         })?;
-        let document_id = build_part_document_id(&logical_document_id, part_index);
-        let source_locator = build_part_source_locator(collection_id, &relative_posix, part_index);
+        let (document_id, source_locator) =
+            MemoryRuntime::local_part_identity(&logical_document_id, part_index);
         let body = chunk_texts.join("\n\n");
         let chunks = chunk_texts
             .into_iter()
@@ -554,16 +617,6 @@ fn build_scanned_knowledge_file(
         logical_document_id,
         parts,
     })
-}
-
-fn build_part_source_locator(collection_id: &str, relative_posix: &str, part_index: u16) -> String {
-    let candidate =
-        format!("local-knowledge://{collection_id}/{relative_posix}#part-{part_index:04}");
-    if candidate.len() <= GovernedEvidenceDocumentDraft::MAX_SOURCE_LOCATOR_BYTES {
-        return candidate;
-    }
-    let digest = sha256_hex(candidate.as_bytes());
-    format!("local-knowledge://sha256/{digest}#part-{part_index:04}")
 }
 
 fn split_text_into_chunks(text: &str, markdown: bool) -> Vec<String> {
@@ -636,7 +689,10 @@ fn parts_match_existing(
         return false;
     }
     existing.iter().zip(incoming.iter()).all(|(old, new)| {
-        old.document_id == new.document_id
+        old.source_kind == new.source_kind
+            && old.source_locator_digest
+                == bm_core::memory::governed_evidence_source_locator_digest(&new.source_locator)
+            && old.document_id == new.document_id
             && old.part_index == new.part_index
             && old.part_count == new.part_count
             && old.content_digest == new.content_digest
