@@ -115,6 +115,9 @@ pub(super) fn evidence(
             GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
             &expected.physical_key,
         )?)?;
+        if exact != expected {
+            return Err(invalid("evidence_source_owner_mismatch"));
+        }
         let binding = GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &exact)?;
         claim(s, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE, owner_key)?;
         claim(

@@ -30,6 +30,7 @@ const LAYER: Layer = Layer::AutonomyReview;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Review {
+    revision_nonce: [u8; 32],
     at: u64,
     focus: String,
 }
@@ -38,7 +39,7 @@ impl Review {
     pub(super) fn decode(body: &serde_json::Value) -> Result<Self> {
         let value: Self = serde_json::from_value(body.clone())
             .map_err(|_| Error::config(STAGE, "invalid private review"))?;
-        if value.at == 0 || !Context::valid_focus(&value.focus) {
+        if value.revision_nonce == [0; 32] || value.at == 0 || !Context::valid_focus(&value.focus) {
             return Err(Error::config(STAGE, "invalid private review"));
         }
         Ok(value)
@@ -65,6 +66,18 @@ impl Change {
 }
 
 impl Attention {
+    fn revision_id(&self) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        self.prior.as_ref().map(|r| {
+            Sha256::new()
+                .chain_update(b"subject-attention-revision-v1")
+                .chain_update(self.key.as_bytes())
+                .chain_update(r.revision_nonce)
+                .finalize()
+                .into()
+        })
+    }
+
     pub(super) fn at(&self) -> Option<u64> {
         self.prior.as_ref().map(|r| r.at)
     }
@@ -96,8 +109,18 @@ impl Attention {
                 .checked_add(secs)
                 .ok_or_else(|| Error::config(STAGE, "review time overflow"))
         };
+        let nonce = || -> Result<[u8; 32]> {
+            let mut value = [0; 32];
+            getrandom::fill(&mut value)
+                .map_err(|_| Error::config(STAGE, "revision entropy unavailable"))?;
+            if value == [0; 32] {
+                return Err(Error::config(STAGE, "invalid revision entropy"));
+            }
+            Ok(value)
+        };
         let value = match choice {
             Choice::Revisit { focus, after_secs } => Some(Review {
+                revision_nonce: nonce()?,
                 at: at(*after_secs)?,
                 focus: focus.clone(),
             }),
@@ -105,6 +128,7 @@ impl Attention {
                 let mut prior = self
                     .prior
                     .ok_or_else(|| Error::conflict(STAGE, "missing review"))?;
+                prior.revision_nonce = nonce()?;
                 prior.at = at(*after_secs)?;
                 Some(prior)
             }
@@ -118,13 +142,7 @@ impl Attention {
 }
 
 impl MemoryRuntime {
-    pub(super) fn attention(
-        &self,
-        base: &Base,
-        stores: &Stores,
-        now: u64,
-        include_scheduled: bool,
-    ) -> Result<Option<Attention>> {
+    pub(super) fn allows_private_review(&self, base: &Base, now: u64) -> bool {
         let c = &self.config;
         if now == 0
             || !c.privacy_policy.governance_model_disclosure_allowed
@@ -136,7 +154,7 @@ impl MemoryRuntime {
                 .as_ref()
                 .is_some_and(|m| m.source_review.pending_basis().is_some())
         {
-            return Ok(None);
+            return false;
         }
         let scope = &c.scope;
         let relationship = c.scoped_runtime.relationship_scope.as_ref();
@@ -146,8 +164,24 @@ impl MemoryRuntime {
                     .as_deref()
                     .is_some_and(|id| id != scope.conversation_id_or_chat_id())
         }) {
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn attention(
+        &self,
+        base: &Base,
+        stores: &Stores,
+        now: u64,
+        include_scheduled: bool,
+    ) -> Result<Option<Attention>> {
+        if !self.allows_private_review(base, now) {
             return Ok(None);
         }
+        let c = &self.config;
+        let scope = &c.scope;
+        let relationship = c.scoped_runtime.relationship_scope.as_ref();
         // A relationship is an explicit continuity boundary. Never infer one
         // from the owner alone when the mount has no relationship grant.
         let owner = bm_core::memory::resolve_relationship_id(
@@ -409,6 +443,7 @@ impl MemoryRuntime {
         }
         let mut http =
             factory().map_err(|_| Error::config(STAGE, "subject transport unavailable"))?;
+        let mut dependencies = super::subject_cognition::Dependencies::default();
         let response = match driver {
             Some(driver) => super::SubjectCognitionTurn::execute(
                 self,
@@ -417,6 +452,9 @@ impl MemoryRuntime {
                 http.as_mut(),
                 &input,
                 base.generation,
+                attention.revision_id(),
+                &stores.persona,
+                &mut dependencies,
                 now,
                 budget,
             )
@@ -442,6 +480,12 @@ impl MemoryRuntime {
             },
             Decision::Hold {} => return Ok(()),
         };
+        if dependencies.ephemeral && matches!(choice, Choice::Revisit { .. }) {
+            return Err(Error::conflict(
+                STAGE,
+                "temporary evidence cannot author a focus",
+            ));
+        }
         if !context.allows(&choice, now) {
             return Err(malformed());
         }
@@ -471,6 +515,7 @@ impl MemoryRuntime {
         } else {
             None
         };
+        dependencies.check(self)?;
         let source_lineage = stores.persona.read_sources()?;
         let planner = PlanningSubjectSoulGenerationStores::new(stores);
         attention
@@ -506,5 +551,45 @@ impl MemoryRuntime {
             })?;
         self.notify_learning_wake_sinks();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use super::*;
+
+    #[test]
+    fn same_second_same_text_replacement_cannot_alias_an_earlier_decision() {
+        let choice = Choice::Revisit {
+            focus: "same material".into(),
+            after_secs: 60,
+        };
+        let mut current = Attention {
+            key: "one".into(),
+            prior: None,
+        };
+        let mut revisions = std::collections::BTreeSet::new();
+        for _ in 0..3 {
+            let change = current.change(&choice, 120, 120).unwrap();
+            let encoded = serde_json::to_value(change.value.unwrap()).unwrap();
+            current = Attention {
+                key: change.key,
+                prior: Some(Review::decode(&encoded).unwrap()),
+            };
+            assert_eq!(current.at(), Some(180));
+            let id = current.revision_id().unwrap();
+            assert!(revisions.insert(id));
+            assert_eq!(current.revision_id(), Some(id));
+            let other = Attention {
+                key: "other-instance".into(),
+                prior: Some(Review::decode(&encoded).unwrap()),
+            };
+            assert_ne!(other.revision_id(), Some(id));
+        }
+        assert!(current
+            .change(&Choice::Release {}, 120, 120)
+            .unwrap()
+            .value
+            .is_none());
     }
 }

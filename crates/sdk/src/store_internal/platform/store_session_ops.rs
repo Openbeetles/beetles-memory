@@ -1208,6 +1208,15 @@ impl StorePlatform {
         let operation_capacity =
             StoreCapacityBudget::from_runtime_budget(runtime_budget.store_budget);
 
+        // Resolve the owner's address set before deriving any dependent writes.
+        validate_evidence_effect_address_closure(&batch, &preconditions)?;
+        let evidence_withdrawal = super::super::subject_soul::append_evidence_withdrawal(
+            self,
+            &mut batch,
+            &mut preconditions,
+            transaction_timestamp,
+            runtime_budget,
+        )?;
         super::super::procedural_feedback::source_dependents::append(
             self,
             &mut batch,
@@ -1247,8 +1256,8 @@ impl StorePlatform {
             && mutation_operation.is_none_or(|plan|plan.identity().operation_kind()!=MemoryMutationOperationKind::ConversationCompaction) {
             return Err(Error::config_code(super::compaction::STAGE,"checkpoint_requires_governed_operation"));
         }
-        let subject_soul_authorized =
-            mutation_operation.is_some_and(StoreMutationOperationPlan::subject_soul_authorized);
+        let subject_soul_authorized = evidence_withdrawal.is_some()
+            || mutation_operation.is_some_and(StoreMutationOperationPlan::subject_soul_authorized);
         validate_protected_json_mutation_preconditions(
             &batch,
             &preconditions,
@@ -1260,7 +1269,6 @@ impl StorePlatform {
             &preconditions,
         )?;
         self.validate_planned_recall_indexes(&batch, &preconditions, &bound_aux)?;
-        validate_evidence_effect_address_closure(&batch, &preconditions)?;
         validate_governed_owner_facet_closure(&batch, &preconditions)?;
         validate_graph_manifest_closure(&batch, &preconditions)?;
         validate_control_audit_closure(&batch, &preconditions)?;

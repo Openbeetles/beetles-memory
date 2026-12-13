@@ -122,3 +122,7 @@ fn signed_response_depends_on_current_mount_and_survives_as_an_experience() {
     }
     assert_ne!(replies[0], replies[1]);
 }
+
+#[cfg(feature = "sqlite-store")]
+#[path = "life/three_routes.rs"]
+mod three_routes;

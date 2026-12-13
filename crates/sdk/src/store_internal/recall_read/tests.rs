@@ -627,7 +627,7 @@ fn governed_environment_document(document_id: &str) -> GovernedEvidenceDocument 
         observed_at: 90,
     };
     let GovernedEvidenceDocumentPlan::Created(document) =
-        plan_governed_evidence_document_upsert(None, &draft, 100)
+        plan_governed_evidence_document_upsert(None, &draft, 100, 1)
     else {
         panic!("governed environment document");
     };
@@ -1314,7 +1314,7 @@ fn runtime_skill_governed_premise_evidence_is_an_exact_session_read() {
         .materialize_runtime_skill_scopes("space-1", "subject-1", 1)
         .expect("runtime skill closure");
     context
-        .materialize_runtime_skill_premise_evidence("space-1", "subject-1", 1)
+        .materialize_runtime_skill_premise_evidence("space-1", "subject-1", 1, 1)
         .expect("exact missing evidence read");
     let mut expected_reads = runtime_skill_expected_reads(
         &[
@@ -1357,7 +1357,7 @@ fn runtime_skill_governed_premise_evidence_is_an_exact_session_read() {
         .materialize_runtime_skill_scopes("space-1", "subject-1", 1)
         .expect("runtime skill closure");
     present_context
-        .materialize_runtime_skill_premise_evidence("space-1", "subject-1", 1)
+        .materialize_runtime_skill_premise_evidence("space-1", "subject-1", 1, 1)
         .expect("exact present evidence read");
     let present_view = present_context.take_materialized_view();
     assert_eq!(
@@ -1412,7 +1412,7 @@ fn runtime_skill_premise_evidence_budget_rejects_n_plus_one_before_evidence_io()
         .expect("runtime skill closure");
     let before_reads = context.json_observations.clone();
     let error = context
-        .materialize_runtime_skill_premise_evidence("space-1", "subject-1", 1)
+        .materialize_runtime_skill_premise_evidence("space-1", "subject-1", 1, 1)
         .expect_err("two evidence refs cannot fit one read slot");
     assert_eq!(error.stage(), "recall_runtime_skill_premise_evidence");
     assert_eq!(

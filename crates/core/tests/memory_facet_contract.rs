@@ -233,6 +233,7 @@ fn fixture_evidence_document() -> GovernedEvidenceDocument {
         .expect("evidence owner key"),
         memory_space_id: "space:main".to_string(),
         mounted_subject_id: "subject:user".to_string(),
+        owner_incarnation: 1,
         document_id: "shared-owner-id".to_string(),
         scope: bm_core::memory::EvidenceDocumentScope::SubjectPrivate,
         collection_id: None,

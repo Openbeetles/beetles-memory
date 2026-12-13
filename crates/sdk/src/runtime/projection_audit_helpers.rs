@@ -68,8 +68,12 @@ impl MemoryRuntime {
                         node_id: membership.node_id.clone(),
                         owner_ref: membership.owner_ref.clone(),
                         owner_revision: document.owner_revision,
-                        visible: self
-                            .evidence_document_visible_to_subject(&document, mounted_subject_id),
+                        // Physical maintenance must retain every valid anchor in
+                        // this scope, including one owned by a retired instance.
+                        // Read views below still require the active incarnation.
+                        visible: document.memory_space_id == self.config.memory_space_id
+                            && document.mounted_subject_id == mounted_subject_id
+                            && document.privacy.projection_content_allowed(),
                     });
                 }
                 _ => {}

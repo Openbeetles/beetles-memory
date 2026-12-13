@@ -224,7 +224,11 @@ impl LongTermSourceContext<'_> {
                 doc.scope,
                 doc.privacy,
                 &doc.mounted_subject_id,
+                doc.owner_incarnation,
                 self.mounted_subject_id,
+                self.registry
+                    .active_ref(self.mounted_subject_id)?
+                    .incarnation,
             ) {
                 return Err(Error::config(
                     "long_term_governed_evidence",

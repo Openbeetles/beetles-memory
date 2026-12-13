@@ -22,6 +22,11 @@ const DOMAIN: &[u8] = b"beetle.turn-projection.authority.v2\0";
 #[path = "procedural_selection/producer_intake.rs"]
 mod producer_intake;
 
+#[cfg(all(feature = "deferred-source-proof", not(feature = "target-esp")))]
+mod deferred_sources;
+#[cfg(all(feature = "deferred-source-proof", not(feature = "target-esp")))]
+pub(crate) use deferred_sources::MAX_SEALED_DEFERRED_SOURCES_BYTES;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProceduralSelectionAuthority {

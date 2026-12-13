@@ -42,6 +42,7 @@ impl<'a> RecallImmutableReadContext<'a> {
         &mut self,
         _memory_space_id: &str,
         _mounted_subject_id: &str,
+        _viewer_incarnation: u64,
         max_evidence_reads_per_owner: usize,
     ) -> Result<()> {
         if max_evidence_reads_per_owner == 0 {

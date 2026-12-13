@@ -11,6 +11,7 @@ pub const SUBJECT_SOUL_MAX_SOURCE_LINEAGE: usize = 64;
 pub enum SubjectSoulSourceRefV1 {
     Transcript(SubjectSoulTranscriptSourceRefV1),
     Perception(crate::memory::PerceptionEpisodeSourceRef),
+    Evidence(crate::memory::GovernedEvidenceSourceRef),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -86,6 +87,7 @@ impl SubjectSoulSourceRefV1 {
         match self {
             Self::Transcript(source) => &source.memory_space_id,
             Self::Perception(source) => &source.memory_space_id,
+            Self::Evidence(source) => &source.memory_space_id,
         }
     }
 
@@ -93,19 +95,20 @@ impl SubjectSoulSourceRefV1 {
         match self {
             Self::Transcript(source) => &source.subject_id,
             Self::Perception(source) => &source.subject_id,
+            Self::Evidence(source) => &source.mounted_subject_id,
         }
     }
 
     pub fn transcript(&self) -> Option<&SubjectSoulTranscriptSourceRefV1> {
         match self {
             Self::Transcript(source) => Some(source),
-            Self::Perception(_) => None,
+            Self::Perception(_) | Self::Evidence(_) => None,
         }
     }
 
     pub fn perception(&self) -> Option<&crate::memory::PerceptionEpisodeSourceRef> {
         match self {
-            Self::Transcript(_) => None,
+            Self::Transcript(_) | Self::Evidence(_) => None,
             Self::Perception(source) => Some(source),
         }
     }
@@ -113,6 +116,25 @@ impl SubjectSoulSourceRefV1 {
     pub fn validate(&self) -> SubjectSoulContractResult<()> {
         match self {
             Self::Transcript(source) => source.validate(),
+            Self::Evidence(source) => {
+                if source.schema_version
+                    != crate::memory::GOVERNED_EVIDENCE_SOURCE_REF_SCHEMA_VERSION
+                    || !source.source_kind.supports_private_observation()
+                    || source.owner_ref.owner_plane
+                        != crate::memory::GovernedMemoryOwnerPlane::EvidenceDocument
+                    || source.owner_incarnation == 0
+                    || source.owner_revision == 0
+                    || source.source_revision == 0
+                    || source.owner_ref.owner_id.trim().is_empty()
+                    || source.physical_key.trim().is_empty()
+                {
+                    return Err(SubjectSoulContractError::repair(
+                        "invalid governed observation source",
+                    ));
+                }
+                validate_digest(&source.source_locator_digest, "source_locator_digest")?;
+                validate_digest(&source.content_digest, "content_digest")
+            }
             Self::Perception(source) => source.validate_contract().map_err(|error| {
                 SubjectSoulContractError::repair(format!("invalid perception source: {error}"))
             }),
@@ -1105,54 +1127,69 @@ pub fn plan_subject_soul_source_withdrawal_v1(
             address.namespace == entry.namespace && address.physical_key == entry.physical_key
         })
     });
-    let review = &mut post_manifest.source_review;
-    review.epoch = review
-        .epoch
-        .checked_add(1)
-        .ok_or_else(|| SubjectSoulContractError::repair("source review epoch overflow"))?;
-    review.withdrawn_sources = merge_subject_soul_source_lineage_v1(
-        owner,
-        [&review.withdrawn_sources[..], &intent.withdrawn_sources[..]],
-    )?;
-    review.denied_revisions.extend(affected);
-    review.denied_revisions.compact_sort();
-    review.denied_revisions.dedup();
-    if review.denied_revisions.len() > SUBJECT_SOUL_MAX_SOURCE_LINEAGE {
-        return Err(SubjectSoulContractError {
-            key: SubjectSoulLifecycleErrorKey::CapacityExceeded,
-            reason: "retained Soul denial capacity exhausted".into(),
-        });
-    }
     if founding_digests.len() > 1 {
         return Err(SubjectSoulContractError::repair(
             "one Soul generation cannot have multiple founding charters",
         ));
     }
-    // Removing an unused observation or denying a retained revision is
-    // deterministic. Never freeze a proven independent current revision for
-    // those effects alone. A prior hold, lost derived state or privacy layer
-    // still requires a fresh review bound to this withdrawal epoch.
-    if review.requires_review()
-        || snapshot
-            .current_material
-            .as_ref()
-            .is_none_or(|material| review.denies_revision(material))
-        || delete_addresses.iter().any(|address| {
+    // A document revision or deletion is already irreversible in the owner
+    // store. If the only dependent was a disposable review, removing it in
+    // that transaction leaves no historical personality material to deny.
+    let review_only = affected.is_empty()
+        && !delete_addresses.is_empty()
+        && delete_addresses.iter().all(|address| {
             address.namespace
-                != SubjectSoulGenerationLayerKindV1::TurnPersonaEvidence.canonical_namespace()
+                == SubjectSoulGenerationLayerKindV1::AutonomyReview.canonical_namespace()
         })
-    {
-        let mut pending = SubjectSoulPendingSourceReviewV1 {
-            epoch: review.epoch,
-            withdrawal_operation_id: intent.operation_id.clone(),
-            withdrawal_intent_digest: intent_digest.clone(),
-            basis_head_digest: snapshot.head.head_digest.clone(),
-            founding_material_digest: founding_digests.into_iter().next(),
-            recorded_at,
-            content_digest: String::new(),
-        };
-        pending.content_digest = pending.digest(owner, snapshot.head.generation)?;
-        review.pending = Some(pending);
+        && intent
+            .withdrawn_sources
+            .iter()
+            .all(|source| matches!(source, SubjectSoulSourceRefV1::Evidence(_)));
+    if !review_only {
+        let review = &mut post_manifest.source_review;
+        review.epoch = review
+            .epoch
+            .checked_add(1)
+            .ok_or_else(|| SubjectSoulContractError::repair("source review epoch overflow"))?;
+        review.withdrawn_sources = merge_subject_soul_source_lineage_v1(
+            owner,
+            [&review.withdrawn_sources[..], &intent.withdrawn_sources[..]],
+        )?;
+        review.denied_revisions.extend(affected);
+        review.denied_revisions.compact_sort();
+        review.denied_revisions.dedup();
+        if review.denied_revisions.len() > SUBJECT_SOUL_MAX_SOURCE_LINEAGE {
+            return Err(SubjectSoulContractError {
+                key: SubjectSoulLifecycleErrorKey::CapacityExceeded,
+                reason: "retained Soul denial capacity exhausted".into(),
+            });
+        }
+        // Removing an unused observation or denying a retained revision is
+        // deterministic. Never freeze a proven independent current revision for
+        // those effects alone. A prior hold, lost derived state or privacy layer
+        // still requires a fresh review bound to this withdrawal epoch.
+        if review.requires_review()
+            || snapshot
+                .current_material
+                .as_ref()
+                .is_none_or(|material| review.denies_revision(material))
+            || delete_addresses.iter().any(|address| {
+                address.namespace
+                    != SubjectSoulGenerationLayerKindV1::TurnPersonaEvidence.canonical_namespace()
+            })
+        {
+            let mut pending = SubjectSoulPendingSourceReviewV1 {
+                epoch: review.epoch,
+                withdrawal_operation_id: intent.operation_id.clone(),
+                withdrawal_intent_digest: intent_digest.clone(),
+                basis_head_digest: snapshot.head.head_digest.clone(),
+                founding_material_digest: founding_digests.into_iter().next(),
+                recorded_at,
+                content_digest: String::new(),
+            };
+            pending.content_digest = pending.digest(owner, snapshot.head.generation)?;
+            review.pending = Some(pending);
+        }
     }
     post_manifest.manifest_revision =
         next_subject_soul_manifest_revision(post_manifest.manifest_revision)?;

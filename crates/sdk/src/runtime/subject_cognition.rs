@@ -1,6 +1,27 @@
 //! One synchronous private context. The trusted host owns the loop, capability
 //! discovery, real execution and recovery. Neither prompts nor responses are
 //! returned to the scheduler. No authority survives this borrow.
+#[cfg(feature = "deferred-source-proof")]
+mod deferred;
+#[cfg(feature = "deferred-source-proof")]
+pub use deferred::{DeferredDestination, DeferredEffect, DeferredSourceProof};
+mod tool;
+pub use tool::{
+    SubjectToolGuard, SubjectToolResult, SubjectToolResultKind, VerifiedSubjectEvidence,
+};
+
+#[derive(Default)]
+pub(super) struct Dependencies {
+    sources: Vec<bm_core::memory::SubjectSoulSourceRefV1>,
+    pub(super) ephemeral: bool,
+}
+
+impl Dependencies {
+    pub(super) fn check(&self, runtime: &MemoryRuntime) -> Result<()> {
+        tool::recheck(runtime, &self.sources)
+    }
+}
+
 use super::subject_authority::AuthorizedModel;
 use super::{MemoryRuntime, MemoryRuntimeBuilder};
 use crate::{
@@ -12,6 +33,8 @@ use std::sync::Arc;
 
 /// Authoritative mount identity for the trusted policy, never a tool grant.
 pub struct SubjectCognitionScope<'a> {
+    /// Opaque private reconciliation key. Neither a grant nor an action ID.
+    pub attention_revision_id: Option<[u8; 32]>,
     pub subject: SubjectRef,
     pub actor: SubjectRef,
     pub generation: u64,
@@ -43,6 +66,7 @@ pub enum SubjectCognitionBoundary<'a> {
         history: &'a [Message],
         call: &'a ToolCall,
         output: &'a str,
+        kind: SubjectToolResultKind<'a>,
     },
     Finish {
         history: &'a [Message],
@@ -58,6 +82,16 @@ pub trait SubjectCognition {
         scope: &SubjectCognitionScope<'_>,
         boundary: SubjectCognitionBoundary<'_>,
     ) -> Result<()>;
+    /// Validate the exact mapping from this call to the approved operation.
+    #[cfg(feature = "deferred-source-proof")]
+    fn authorize_deferred(
+        &self,
+        _scope: &SubjectCognitionScope<'_>,
+        _call: &ToolCall,
+        _effect: &DeferredEffect<'_>,
+    ) -> Result<()> {
+        Err(denied())
+    }
     fn run(&self, turn: &mut SubjectCognitionTurn<'_>) -> Result<()>;
 }
 
@@ -132,6 +166,8 @@ impl CognitionBudget {
 
 pub struct SubjectCognitionTurn<'a> {
     scope: SubjectCognitionScope<'a>,
+    lineage: &'a super::persona_learning::VerifiedPersonaEvidenceView,
+    dependencies: &'a mut Dependencies,
     policy: &'a dyn SubjectCognition,
     model: &'a AuthorizedModel<'a>,
     http: &'a mut dyn LlmHttpClient,
@@ -157,11 +193,15 @@ impl<'a> SubjectCognitionTurn<'a> {
         http: &'a mut dyn LlmHttpClient,
         system: &'a str,
         generation: u64,
+        attention_revision_id: Option<[u8; 32]>,
+        lineage: &'a super::persona_learning::VerifiedPersonaEvidenceView,
+        dependencies: &'a mut Dependencies,
         started: u64,
         budget: CognitionBudget,
     ) -> Result<LlmResponse> {
         let mount = runtime.scoped_runtime();
         let scope = SubjectCognitionScope {
+            attention_revision_id,
             subject: runtime
                 .subject_registry()
                 .active_ref(runtime.subject_id())?,
@@ -173,6 +213,8 @@ impl<'a> SubjectCognitionTurn<'a> {
             scope: runtime.scope(),
         };
         let mut turn = Self {
+            lineage,
+            dependencies,
             runtime,
             policy,
             scope,
@@ -203,7 +245,9 @@ impl<'a> SubjectCognitionTurn<'a> {
 
     fn check(&self, boundary: SubjectCognitionBoundary<'_>) -> Result<()> {
         self.model.check()?;
+        self.dependencies.check(self.runtime)?;
         self.policy.authorize(&self.scope, boundary)?;
+        self.dependencies.check(self.runtime)?;
         self.budget.admit(self.runtime, self.started)?;
         // The host policy may have waited or observed a concurrent withdrawal.
         self.model.check()
@@ -250,6 +294,7 @@ impl<'a> SubjectCognitionTurn<'a> {
             history: &self.history,
             tools,
         })?;
+        let dependencies = &self.dependencies;
         let history = &self.history;
         let policy = self.policy;
         let scope = &self.scope;
@@ -267,6 +312,7 @@ impl<'a> SubjectCognitionTurn<'a> {
                             tools,
                         },
                     )?;
+                    dependencies.check(runtime)?;
                     budget.admit(runtime, started).map(drop)
                 })?;
         self.model.check()?;
@@ -300,24 +346,35 @@ impl<'a> SubjectCognitionTurn<'a> {
     /// and durable effect identity before acting. Unknown outcome => error.
     /// The trusted model adapter receives assistant {id,name,input} and tool
     /// {id,result} JSON envelopes; input and result are the original strings.
-    pub fn with_tool(&mut self, execute: impl FnOnce(&ToolCall) -> Result<String>) -> Result<()> {
+    pub fn with_tool(
+        &mut self,
+        execute: impl FnOnce(&ToolCall, &SubjectToolGuard<'_>) -> Result<SubjectToolResult>,
+    ) -> Result<()> {
         let State::Pending(spec, call) = std::mem::replace(&mut self.state, State::Stopped) else {
             return Err(denied());
         };
-        self.check(SubjectCognitionBoundary::Tool {
-            history: &self.history,
-            spec: &spec,
-            call: &call,
-        })?;
-        let output = execute(&call)?;
-        if output.len() > self.budget.limit {
-            return Err(denied());
+        let check = |boundary: SubjectCognitionBoundary<'_>| self.check(boundary);
+        let guard = SubjectToolGuard::new(
+            #[cfg(feature = "deferred-source-proof")]
+            self,
+            self.runtime,
+            &check,
+            &self.history,
+            self.budget.limit,
+            &spec,
+            &call,
+        );
+        guard.check()?;
+        let (output, source, ephemeral) = guard.resolve(execute(&call, &guard)?)?;
+        if let Some(source) = source {
+            if !self.dependencies.sources.contains(&source) {
+                // Reserve against the entire inherited lineage before allowing
+                // another model call. Only this turn's reads need live rechecks.
+                self.lineage.mark_sources(std::slice::from_ref(&source))?;
+                self.dependencies.sources.push(source);
+            }
         }
-        self.check(SubjectCognitionBoundary::Result {
-            history: &self.history,
-            call: &call,
-            output: &output,
-        })?;
+        self.dependencies.ephemeral |= ephemeral;
         self.history.push(Message {
             role: "assistant".into(),
             content: serde_json::json!({"id":call.id,"name":call.name,"input":call.input})

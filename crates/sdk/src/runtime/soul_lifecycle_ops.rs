@@ -1139,10 +1139,18 @@ impl MemoryRuntime {
         &self,
         request: MemoryEvidenceDocumentReadRequest,
     ) -> Result<MemoryEvidenceDocumentReadReport> {
+        self.read_evidence_with_sources(request, |_, _| Ok(()))
+    }
+
+    pub(super) fn read_evidence_with_sources(
+        &self,
+        request: MemoryEvidenceDocumentReadRequest,
+        mut verified: impl FnMut(&GovernedEvidenceDocument, &GovernedEvidenceSourceRef) -> Result<()>,
+    ) -> Result<MemoryEvidenceDocumentReadReport> {
         if RuntimeBudgetLease::active_report(&self.config.runtime_budget_authority).is_none() {
             let lease = self.acquire_runtime_budget_lease()?;
             return self.execute_with_runtime_budget_lease(&lease, || {
-                self.read_governed_evidence_documents(request)
+                self.read_evidence_with_sources(request, verified)
             });
         }
         self.ensure_visible("evidence_document.inspect", self.capabilities.recall)?;
@@ -1315,6 +1323,7 @@ impl MemoryRuntime {
                 missing_document_ids.push(document_id);
                 continue;
             }
+            verified(&document, &source_ref)?;
             documents.push(MemoryEvidenceDocumentView {
                 owner_ref: GovernedMemoryOwnerRef::new(
                     GovernedMemoryOwnerPlane::EvidenceDocument,

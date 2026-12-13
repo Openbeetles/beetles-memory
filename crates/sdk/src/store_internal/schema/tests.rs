@@ -111,6 +111,7 @@ fn binding(owner: &str, claim: &str, revision: u64) -> GovernedEvidenceOwnerClai
         revision,
         format!("content:{revision}"),
         crate::store_internal::schema::namespace_validators::GovernedEvidenceOwnerClaimMetadata {
+            owner_incarnation: 1,
             document_id: owner.to_string(),
             scope: bm_core::memory::EvidenceDocumentScope::SubjectPrivate,
             collection_id: None,
@@ -174,6 +175,113 @@ fn source_claim_manifest_is_order_independent_and_rejects_extra_claims() {
         8,
     )
     .is_err());
+}
+
+#[test]
+fn source_claim_manifest_binds_each_incarnation_and_rejects_replayed_identity() {
+    use crate::store_internal::{
+        GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE, GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
+    };
+    use bm_core::memory::*;
+    let locator = "opaque://probe/1";
+    let group = canonical_recall_evidence_group("observation:probe");
+    let body = "temperature: 42 C";
+    let draft = GovernedEvidenceDocumentDraft {
+        memory_space_id: "space-a".into(),
+        mounted_subject_id: "subject-a".into(),
+        document_id: "probe-1".into(),
+        scope: EvidenceDocumentScope::SubjectPrivate,
+        collection_id: None,
+        logical_document_id: None,
+        part_index: None,
+        part_count: None,
+        valid_from: None,
+        valid_until: None,
+        source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
+        source_locator: locator.into(),
+        content_digest: governed_evidence_document_content_digest(locator, &group, None, body, &[]),
+        canonical_evidence_group: group,
+        evidence_family_group: None,
+        source_revision: 1,
+        body: body.into(),
+        chunks: Vec::new(),
+        authority: MemoryEvidenceAuthority::WorldObservation,
+        privacy: MemoryPrivacyClass::SharedWithSubject,
+        observed_at: 90,
+    };
+    let GovernedEvidenceDocumentPlan::Created(owner) =
+        plan_governed_evidence_document_upsert(None, &draft, 100, 7)
+    else {
+        panic!("expected a canonical observation")
+    };
+    let claim = governed_evidence_source_ref_from_document(&owner).unwrap();
+    let original = GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &claim).unwrap();
+    assert_eq!(original.owner_incarnation, 7);
+    let mut other = owner.clone();
+    other.owner_incarnation += 1;
+    let replacement = governed_evidence_source_ref_from_document(&other).unwrap();
+    assert!(GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &replacement).is_err());
+    let rebound =
+        GovernedEvidenceOwnerClaimBinding::from_document_claim(&other, &replacement).unwrap();
+    assert_ne!(original.binding_digest, rebound.binding_digest);
+    let root = |binding| {
+        GovernedEvidenceSourceClaimManifest::build(
+            &owner.memory_space_id,
+            &owner.mounted_subject_id,
+            [binding],
+            8,
+        )
+        .unwrap()
+    };
+    let manifest = root(original);
+    assert_ne!(
+        manifest.closure_digest,
+        root(rebound.clone()).closure_digest
+    );
+    assert!(manifest
+        .validate_exact(
+            &owner.memory_space_id,
+            &owner.mounted_subject_id,
+            [rebound],
+            8
+        )
+        .is_err());
+
+    for (namespace, key, mut value) in [
+        (
+            GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+            &owner.physical_key,
+            serde_json::to_value(&owner).unwrap(),
+        ),
+        (
+            GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
+            &claim.physical_key,
+            serde_json::to_value(&claim).unwrap(),
+        ),
+        (
+            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
+            &manifest.physical_key,
+            serde_json::to_value(&manifest).unwrap(),
+        ),
+    ] {
+        let admit = |v: &serde_json::Value| {
+            admit_store_json_document(namespace, key, v, "evidence_identity")
+        };
+        admit(&value).unwrap();
+        let identity = |v: &mut serde_json::Value, n: u64| {
+            if namespace == GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE {
+                v["owner_claim_bindings"][0]["owner_incarnation"] = n.into();
+            } else {
+                v["owner_incarnation"] = n.into();
+            }
+        };
+        identity(&mut value, 0);
+        assert!(admit(&value).is_err());
+        if namespace == GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE {
+            identity(&mut value, 8);
+            assert!(admit(&value).is_err());
+        }
+    }
 }
 
 #[test]

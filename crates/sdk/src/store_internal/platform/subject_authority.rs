@@ -18,7 +18,7 @@ fn invalid() -> Error {
     Error::config_code(STAGE, "invalid_subject_authority")
 }
 
-fn key(space: &str) -> Result<String> {
+pub(in crate::store_internal) fn key(space: &str) -> Result<String> {
     crate::store_internal::schema::canonical_scoped_store_key(NAMESPACE, &[space])
 }
 
@@ -67,7 +67,10 @@ impl Directory {
     }
 }
 
-fn decode_root(address: &str, value: &Value) -> Result<SubjectAuthorityRoot> {
+pub(in crate::store_internal) fn decode_root(
+    address: &str,
+    value: &Value,
+) -> Result<SubjectAuthorityRoot> {
     let root: SubjectAuthorityRoot = decode(value)?;
     root.validate().map_err(|_| invalid())?;
     if key(&root.registry.memory_space_id)? != address {

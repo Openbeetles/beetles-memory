@@ -627,6 +627,8 @@ pub(crate) use ops::{
 };
 #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
 pub use runtime::MemorySpaceArchiveStreamReport;
+#[cfg(all(feature = "deferred-source-proof", not(feature = "target-esp")))]
+pub use runtime::{DeferredDestination, DeferredEffect, DeferredSourceProof};
 pub use runtime::{
     MemoryAuditEvent, MemoryAuditSink, MemoryClock, MemoryIdentity, MemoryRuntime,
     MemoryRuntimeBuilder, MemoryRuntimeConfig, MemoryScope, NoopMemoryAuditSink,
@@ -635,7 +637,8 @@ pub use runtime::{
 #[cfg(not(feature = "target-esp"))]
 pub use runtime::{
     SubjectAttentionOpportunity, SubjectCognition, SubjectCognitionBoundary, SubjectCognitionScope,
-    SubjectCognitionStep, SubjectCognitionTurn,
+    SubjectCognitionStep, SubjectCognitionTurn, SubjectToolGuard, SubjectToolResult,
+    SubjectToolResultKind, VerifiedSubjectEvidence,
 };
 #[cfg(feature = "nonproduction-replay-harness")]
 pub use store::NonproductionStorePreparation;

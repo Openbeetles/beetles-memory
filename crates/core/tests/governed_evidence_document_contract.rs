@@ -72,7 +72,7 @@ fn refresh_digest(draft: &mut GovernedEvidenceDocumentDraft) {
 
 fn create_fixture() -> bm_core::memory::GovernedEvidenceDocument {
     let GovernedEvidenceDocumentPlan::Created(document) =
-        plan_governed_evidence_document_upsert(None, &fixture_draft(), NOW)
+        plan_governed_evidence_document_upsert(None, &fixture_draft(), NOW, 1)
     else {
         panic!("fixture must create");
     };
@@ -96,7 +96,7 @@ fn physical_key_is_owned_by_memory_space_and_document_not_mounted_subject() {
     other_subject.mounted_subject_id = "subject-b".to_string();
     refresh_digest(&mut other_subject);
     let GovernedEvidenceDocumentPlan::Created(document) =
-        plan_governed_evidence_document_upsert(None, &other_subject, NOW)
+        plan_governed_evidence_document_upsert(None, &other_subject, NOW, 1)
     else {
         panic!("other subject fixture must create");
     };
@@ -161,7 +161,7 @@ fn owner_material_closes_safe_binding_family_and_chunk_excerpt_once() {
     no_family.evidence_family_group = None;
     refresh_digest(&mut no_family);
     let GovernedEvidenceDocumentPlan::Created(no_family) =
-        plan_governed_evidence_document_upsert(None, &no_family, NOW)
+        plan_governed_evidence_document_upsert(None, &no_family, NOW, 1)
     else {
         panic!("family-less owner must create");
     };
@@ -264,7 +264,7 @@ fn identity_body_digest_and_metadata_drift_fail_closed() {
             );
         }
         assert_eq!(
-            plan_governed_evidence_document_upsert(Some(&existing), &changed, NOW + 1),
+            plan_governed_evidence_document_upsert(Some(&existing), &changed, NOW + 1, 1),
             GovernedEvidenceDocumentPlan::Rejected(
                 GovernedEvidenceDocumentRejection::SourceRevisionConflict
             ),
@@ -313,7 +313,7 @@ fn authority_uses_an_explicit_allowlist_and_privacy_uses_projection_gate() {
         draft.privacy = privacy;
         assert_eq!(validate_governed_evidence_document_draft(&draft), Ok(()));
         let GovernedEvidenceDocumentPlan::Created(document) =
-            plan_governed_evidence_document_upsert(None, &draft, NOW)
+            plan_governed_evidence_document_upsert(None, &draft, NOW, 1)
         else {
             panic!("projection-visible privacy must create");
         };
@@ -427,7 +427,7 @@ fn revisions_and_timestamps_are_linear_and_source_lineage_is_stable() {
     let existing = create_fixture();
     let draft = fixture_draft();
     assert_eq!(
-        plan_governed_evidence_document_upsert(Some(&existing), &draft, NOW + 1),
+        plan_governed_evidence_document_upsert(Some(&existing), &draft, NOW + 1, 1),
         GovernedEvidenceDocumentPlan::Noop
     );
 
@@ -435,7 +435,7 @@ fn revisions_and_timestamps_are_linear_and_source_lineage_is_stable() {
     conflict.body.push_str("\n冲突内容");
     refresh_digest(&mut conflict);
     assert_eq!(
-        plan_governed_evidence_document_upsert(Some(&existing), &conflict, NOW + 1),
+        plan_governed_evidence_document_upsert(Some(&existing), &conflict, NOW + 1, 1),
         GovernedEvidenceDocumentPlan::Rejected(
             GovernedEvidenceDocumentRejection::SourceRevisionConflict
         )
@@ -446,7 +446,7 @@ fn revisions_and_timestamps_are_linear_and_source_lineage_is_stable() {
     newer.observed_at = NOW + 5;
     refresh_digest(&mut newer);
     let GovernedEvidenceDocumentPlan::Updated(updated) =
-        plan_governed_evidence_document_upsert(Some(&existing), &newer, NOW + 2)
+        plan_governed_evidence_document_upsert(Some(&existing), &newer, NOW + 2, 1)
     else {
         panic!("newer source revision must update");
     };
@@ -459,7 +459,7 @@ fn revisions_and_timestamps_are_linear_and_source_lineage_is_stable() {
     different_lineage.source_locator.push_str("/other");
     refresh_digest(&mut different_lineage);
     assert_eq!(
-        plan_governed_evidence_document_upsert(Some(&existing), &different_lineage, NOW + 10),
+        plan_governed_evidence_document_upsert(Some(&existing), &different_lineage, NOW + 10, 1),
         GovernedEvidenceDocumentPlan::Rejected(
             GovernedEvidenceDocumentRejection::SourceLineageMismatch
         )
@@ -468,7 +468,7 @@ fn revisions_and_timestamps_are_linear_and_source_lineage_is_stable() {
     let mut different_subject = newer.clone();
     different_subject.mounted_subject_id = "agent:other-subject".to_string();
     assert_eq!(
-        plan_governed_evidence_document_upsert(Some(&existing), &different_subject, NOW + 10),
+        plan_governed_evidence_document_upsert(Some(&existing), &different_subject, NOW + 10, 1),
         GovernedEvidenceDocumentPlan::Rejected(
             GovernedEvidenceDocumentRejection::MountedSubjectMismatch
         )
@@ -477,7 +477,7 @@ fn revisions_and_timestamps_are_linear_and_source_lineage_is_stable() {
     let mut older = draft;
     older.source_revision -= 1;
     assert_eq!(
-        plan_governed_evidence_document_upsert(Some(&existing), &older, NOW + 1),
+        plan_governed_evidence_document_upsert(Some(&existing), &older, NOW + 1, 1),
         GovernedEvidenceDocumentPlan::Rejected(
             GovernedEvidenceDocumentRejection::OlderSourceRevision
         )
@@ -622,7 +622,7 @@ fn k1_scope_parts_and_validity_window_enforce_fail_closed_contracts() {
     valid_shared.valid_from = Some(NOW - 10);
     valid_shared.valid_until = Some(NOW + 100);
     let GovernedEvidenceDocumentPlan::Created(doc) =
-        plan_governed_evidence_document_upsert(None, &valid_shared, NOW)
+        plan_governed_evidence_document_upsert(None, &valid_shared, NOW, 1)
     else {
         panic!("valid shared part must create");
     };
@@ -633,7 +633,7 @@ fn k1_scope_parts_and_validity_window_enforce_fail_closed_contracts() {
     let mut shortened_same_rev = valid_shared.clone();
     shortened_same_rev.valid_until = Some(NOW + 10);
     assert_eq!(
-        plan_governed_evidence_document_upsert(Some(&doc), &shortened_same_rev, NOW + 1),
+        plan_governed_evidence_document_upsert(Some(&doc), &shortened_same_rev, NOW + 1, 1),
         GovernedEvidenceDocumentPlan::Rejected(
             GovernedEvidenceDocumentRejection::SourceRevisionConflict
         )
@@ -642,7 +642,111 @@ fn k1_scope_parts_and_validity_window_enforce_fail_closed_contracts() {
     let mut shortened_next_rev = shortened_same_rev;
     shortened_next_rev.source_revision += 1;
     assert!(matches!(
-        plan_governed_evidence_document_upsert(Some(&doc), &shortened_next_rev, NOW + 1),
+        plan_governed_evidence_document_upsert(Some(&doc), &shortened_next_rev, NOW + 1, 1),
         GovernedEvidenceDocumentPlan::Updated(_)
     ));
+}
+
+#[test]
+fn private_owner_is_bound_before_replay_or_scope_changes() {
+    use bm_core::memory::{
+        evidence_document_visible_to_subject, EvidenceDocumentScope, GovernedEvidenceSourceRef,
+        SubjectSoulSourceRefV1,
+    };
+
+    let private = create_fixture();
+    let viewer = private.mounted_subject_id.as_str();
+    let visible = |subject, incarnation| {
+        evidence_document_visible_to_subject(
+            private.scope,
+            private.privacy,
+            viewer,
+            private.owner_incarnation,
+            subject,
+            incarnation,
+        )
+    };
+    assert!(visible(viewer, 1));
+    assert!(!visible(viewer, 2));
+    assert!(!visible("another-subject", 1));
+    assert!(!visible(viewer, 0));
+
+    let draft = fixture_draft();
+    assert_eq!(
+        plan_governed_evidence_document_upsert(None, &draft, NOW, 0),
+        GovernedEvidenceDocumentPlan::Rejected(
+            GovernedEvidenceDocumentRejection::InvalidOwnerIncarnation
+        )
+    );
+    let mut promoted = draft.clone();
+    promoted.scope = EvidenceDocumentScope::SpaceShared;
+    promoted.privacy = MemoryPrivacyClass::PublicRuntime;
+    promoted.source_revision += 1;
+    for draft in [draft, promoted] {
+        assert_eq!(
+            plan_governed_evidence_document_upsert(Some(&private), &draft, NOW + 1, 2),
+            GovernedEvidenceDocumentPlan::Rejected(
+                GovernedEvidenceDocumentRejection::MountedSubjectMismatch
+            )
+        );
+    }
+    let claim = governed_evidence_source_ref_from_document(&private).unwrap();
+    assert_eq!((private.schema_version, claim.schema_version), (5, 5));
+    assert_eq!(claim.owner_incarnation, 1);
+    let mut next = private.clone();
+    next.owner_incarnation = 2;
+    let new_claim = governed_evidence_source_ref_from_document(&next).unwrap();
+    assert_eq!(claim.physical_key, new_claim.physical_key);
+    assert_eq!(
+        validate_governed_evidence_source_ref(&next, &claim),
+        Err(GovernedEvidenceDocumentRejection::SourceRefMismatch)
+    );
+    validate_governed_evidence_source_ref(&next, &new_claim).unwrap();
+    SubjectSoulSourceRefV1::Evidence(claim.clone())
+        .validate()
+        .unwrap();
+    let mut forged = claim.clone();
+    forged.owner_incarnation = 0;
+    assert!(SubjectSoulSourceRefV1::Evidence(forged).validate().is_err());
+    next.owner_incarnation = 0;
+    assert_eq!(
+        validate_governed_evidence_document(&next),
+        Err(GovernedEvidenceDocumentRejection::InvalidOwnerIncarnation)
+    );
+    assert!(governed_evidence_source_ref_from_document(&next).is_err());
+    next.owner_incarnation = 1;
+    next.schema_version = 4;
+    assert!(governed_evidence_source_ref_from_document(&next).is_err());
+    let mut raw = serde_json::to_value(&private).unwrap();
+    raw.as_object_mut().unwrap().remove("owner_incarnation");
+    assert!(serde_json::from_value::<GovernedEvidenceDocument>(raw).is_err());
+    let mut raw = serde_json::to_value(&claim).unwrap();
+    raw.as_object_mut().unwrap().remove("owner_incarnation");
+    assert!(serde_json::from_value::<GovernedEvidenceSourceRef>(raw).is_err());
+}
+
+#[test]
+fn shared_public_evidence_remains_visible_after_recreation() {
+    use bm_core::memory::{evidence_document_visible_to_subject, EvidenceDocumentScope};
+
+    let mut draft = fixture_draft();
+    draft.scope = EvidenceDocumentScope::SpaceShared;
+    draft.privacy = MemoryPrivacyClass::PublicRuntime;
+    let initial = plan_governed_evidence_document_upsert(None, &draft, NOW, 1);
+    let shared = initial.changed_document().unwrap();
+    for viewer in [draft.mounted_subject_id.as_str(), "another-subject"] {
+        assert!(evidence_document_visible_to_subject(
+            shared.scope,
+            shared.privacy,
+            &shared.mounted_subject_id,
+            shared.owner_incarnation,
+            viewer,
+            2
+        ));
+    }
+    draft.source_revision += 1;
+    let next = plan_governed_evidence_document_upsert(Some(shared), &draft, NOW + 1, 2);
+    let updated = next.changed_document().unwrap();
+    assert_eq!(updated.owner_incarnation, 2);
+    assert_eq!(updated.owner_revision, shared.owner_revision + 1);
 }

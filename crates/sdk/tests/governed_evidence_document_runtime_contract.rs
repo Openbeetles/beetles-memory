@@ -381,13 +381,28 @@ fn typed_source_ref_drift_is_rejected_by_snapshot_import_with_zero_delta() {
         .replay_harness()
         .export_store_snapshot()
         .expect("export evidence snapshot");
+    let before = state_and_event_fingerprints(&platform);
+    for namespace in [EVIDENCE_NAMESPACE, EVIDENCE_SOURCE_REF_NAMESPACE] {
+        let mut changed = corrupted.clone();
+        let row = changed
+            .json_docs
+            .iter_mut()
+            .find(|doc| doc.namespace == namespace)
+            .unwrap();
+        assert_eq!(row.value["owner_incarnation"], 1);
+        row.value["owner_incarnation"] = serde_json::json!(2);
+        platform
+            .replay_harness()
+            .import_store_snapshot(&changed)
+            .expect_err("an owner or claim cannot transfer independently to a new incarnation");
+        assert_eq!(state_and_event_fingerprints(&platform), before);
+    }
     let source_ref = corrupted
         .json_docs
         .iter_mut()
         .find(|doc| doc.namespace == EVIDENCE_SOURCE_REF_NAMESPACE)
         .expect("typed evidence source ref");
     source_ref.value["owner_revision"] = serde_json::json!(99);
-    let before = state_and_event_fingerprints(&platform);
 
     platform
         .replay_harness()

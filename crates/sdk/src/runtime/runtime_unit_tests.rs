@@ -378,44 +378,70 @@ mod projection_budget_truncation_tests {
                 },
             })
             .expect("seed governed visible record");
-        let hidden = (0..120)
-            .map(|index| LongTermMemoryDraft {
-                kind: LongTermMemoryKind::Fact,
-                topic: format!("governed_scan_hidden_{index}"),
-                content: format!(
-                    "governed scan sentinel hidden private record {index} must be filtered"
-                ),
-                keywords: vec!["governed".to_string(), "scan".to_string()],
-                privacy: MemoryPrivacyClass::SoulPrivate,
-                source_chat_id: Some("chat-a".to_string()),
-                source_type: None,
-                source_scope: None,
-                subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
-                provenance: LongTermMemoryProvenance::new(MemoryEvidenceAuthority::ArchiveEvidence),
-                confidence: None,
-                freshness: None,
-                stale_hint: None,
-                supporting_citations: vec![format!("archive:/private/{index}#turn=1")],
-                canonical_entities: Vec::new(),
-                evidence_count: Some(1),
-                observed_at: Some(1_900_000_000 + index),
-                source_revision: Some(1),
-                governed_evidence_refs: Vec::new(),
-            })
-            .collect::<Vec<_>>();
+        let mut hidden = (0..120).map(|index| LongTermMemoryDraft {
+            kind: LongTermMemoryKind::Fact,
+            topic: format!("governed_scan_hidden_{index}"),
+            content: format!(
+                "governed scan sentinel hidden private record {index} must be filtered"
+            ),
+            keywords: vec!["governed".to_string(), "scan".to_string()],
+            privacy: MemoryPrivacyClass::SoulPrivate,
+            source_chat_id: Some("chat-a".to_string()),
+            source_type: None,
+            source_scope: None,
+            subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+            provenance: LongTermMemoryProvenance::new(MemoryEvidenceAuthority::ArchiveEvidence),
+            confidence: None,
+            freshness: None,
+            stale_hint: None,
+            supporting_citations: vec![format!("archive:/private/{index}#turn=1")],
+            canonical_entities: Vec::new(),
+            evidence_count: Some(1),
+            observed_at: Some(1_900_000_000 + index),
+            source_revision: Some(1),
+            governed_evidence_refs: Vec::new(),
+        });
         runtime
             .write(MemoryWriteRequest::LongTermExtraction {
                 extraction: ParsedLongTermMemoryExtraction {
-                    upserts: hidden,
+                    upserts: vec![hidden.next().unwrap()],
                     deletes: Vec::new(),
                     skill_writes: Vec::new(),
                 },
             })
             .expect("seed hidden source prefix");
-        let inner = runtime.config.long_term_memory_read_store.clone();
+        // Keep a real facet for both privacy classes. Exercise read-side
+        // truncation independently of the in-memory transaction staging cap.
+        let mut entries = runtime
+            .config
+            .long_term_memory_read_store
+            .list(usize::MAX)
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        entries.sort_by_key(|entry| entry.topic != visible_topic);
+        let visible = entries.remove(0);
+        entries.extend(hidden.map(|draft| {
+            let LongTermMemoryEntryPlan::Created(entry) =
+                plan_long_term_memory_upsert(None, &draft, FixedClock.now_secs(), None)
+            else {
+                panic!("private fixture must be a valid new fact");
+            };
+            entry
+        }));
+        entries.push(visible);
+        let inner = long_term_sources::LongTermInspectionSnapshot {
+            entries,
+            operation_time: FixedClock.now_secs(),
+        };
+        let raw = inner.list(usize::MAX).expect("unfiltered source");
+        assert_eq!(raw.len(), 121);
+        assert!(raw[..120]
+            .iter()
+            .all(|entry| entry.privacy == MemoryPrivacyClass::SoulPrivate));
+        assert_eq!(raw[120].topic, visible_topic);
         let view = GovernedLongTermMemoryReadView {
             runtime: &runtime,
-            inner: inner.as_ref(),
+            inner: &inner,
             facet_store: runtime.config.store_platform.as_ref(),
         };
 

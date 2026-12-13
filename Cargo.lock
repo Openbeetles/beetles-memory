@@ -326,6 +326,7 @@ dependencies = [
  "iana-time-zone",
  "jiff",
  "libc",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

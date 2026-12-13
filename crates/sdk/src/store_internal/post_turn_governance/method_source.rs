@@ -503,6 +503,11 @@ pub(crate) fn dependencies(
             bm_core::memory::validate_governed_evidence_document(&document)
                 .map_err(|_| invalid())?;
             let claim = bm_core::memory::governed_evidence_source_ref_from_document(&document)?;
+            use crate::store_internal::platform::subject_authority;
+            addresses.push((
+                subject_authority::NAMESPACE.into(),
+                subject_authority::key(&document.memory_space_id)?,
+            ));
             addresses.push((
                 super::super::GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.into(),
                 claim.physical_key,

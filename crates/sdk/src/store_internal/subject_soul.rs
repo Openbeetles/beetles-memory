@@ -1674,6 +1674,11 @@ pub(crate) struct SubjectSoulVerifiedStoreRead {
     pub(crate) receipt: StoreReadReceipt,
 }
 
+#[cfg(feature = "deferred-source-proof")]
+mod deferred_source;
+mod evidence_withdrawal;
+pub(crate) use evidence_withdrawal::append_evidence_withdrawal;
+use evidence_withdrawal::{stage_source_withdrawal, validate_evidence_source, StagedWithdrawal};
 mod verified_store_read;
 #[allow(unused_imports)]
 use self::verified_store_read::current_unix_secs;

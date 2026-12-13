@@ -145,6 +145,7 @@ impl<'a> RecallImmutableReadContext<'a> {
         &mut self,
         memory_space_id: &str,
         mounted_subject_id: &str,
+        viewer_incarnation: u64,
         max_evidence_reads_per_owner: usize,
     ) -> Result<()> {
         if max_evidence_reads_per_owner == 0 {
@@ -205,7 +206,9 @@ impl<'a> RecallImmutableReadContext<'a> {
                             document.scope,
                             document.privacy,
                             &document.mounted_subject_id,
+                            document.owner_incarnation,
                             mounted_subject_id,
+                            viewer_incarnation,
                         )
                         && document.document_id == evidence_ref.owner_ref.owner_id
                         && document.owner_revision == evidence_ref.owner_revision

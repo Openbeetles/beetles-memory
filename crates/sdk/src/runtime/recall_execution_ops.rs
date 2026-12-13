@@ -272,7 +272,11 @@ impl MemoryRuntime {
                 binding.scope,
                 binding.privacy,
                 subject_id,
+                binding.owner_incarnation,
                 mounted_subject_id,
+                self.subject_registry()
+                    .active_ref(mounted_subject_id)?
+                    .incarnation,
             ) {
                 return Ok(GovernedRequiredPremiseGate::Blocked {
                     decision_ref: bounded_ref("evidence_private", &ev_ref.owner_ref.owner_id),
@@ -776,12 +780,19 @@ impl MemoryRuntime {
     ) -> bool {
         validate_governed_evidence_document(document).is_ok()
             && document.memory_space_id == self.config.memory_space_id
-            && bm_core::memory::evidence_document_visible_to_subject(
-                document.scope,
-                document.privacy,
-                &document.mounted_subject_id,
-                mounted_subject_id.trim(),
-            )
+            && self
+                .subject_registry()
+                .active_ref(mounted_subject_id.trim())
+                .is_ok_and(|viewer| {
+                    bm_core::memory::evidence_document_visible_to_subject(
+                        document.scope,
+                        document.privacy,
+                        &document.mounted_subject_id,
+                        document.owner_incarnation,
+                        &viewer.subject_id,
+                        viewer.incarnation,
+                    )
+                })
     }
 
     pub(super) fn evidence_document_visible_to_runtime(

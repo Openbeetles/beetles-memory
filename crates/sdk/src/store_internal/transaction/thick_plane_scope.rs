@@ -501,6 +501,8 @@ pub fn read_governed_evidence_exact_in_session(
         let actual_binding =
             GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &claim)?;
         if &actual_binding != binding
+            || owner.memory_space_id != manifest.memory_space_id
+            || owner.mounted_subject_id != manifest.mounted_subject_id
             || owner.physical_key != owner_key
             || governed_evidence_source_ref_from_document(&owner)?.physical_key
                 != binding.claim_physical_key

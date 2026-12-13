@@ -121,6 +121,7 @@ fn governed_fixture() -> GovernedFixture {
                 None,
                 &draft(document_id, revision),
                 1_800_000_000,
+                1,
             ) {
                 GovernedEvidenceDocumentPlan::Created(owner) => owner,
                 other => panic!("fixture owner must be created: {other:?}"),
@@ -540,4 +541,30 @@ fn legacy_v1_and_unknown_manifest_shapes_fail_closed() {
     let mut unknown = serde_json::to_value(&fixture.manifest).expect("manifest JSON");
     unknown["unknown_owner_projection"] = Value::Bool(true);
     assert!(serde_json::from_value::<GovernedEvidenceSourceClaimManifest>(unknown).is_err());
+}
+
+#[test]
+fn owner_claim_manifest_rejects_instance_substitution_at_a_stable_address() {
+    let fixture = governed_fixture();
+    let mut owner = fixture.owners[0].clone();
+    owner.owner_incarnation += 1;
+    assert!(
+        GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &fixture.claims[0]).is_err()
+    );
+
+    let replacement = governed_evidence_source_ref_from_document(&owner).unwrap();
+    assert_eq!(replacement.physical_key, fixture.claims[0].physical_key);
+    let next =
+        GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &replacement).unwrap();
+    let mut bindings = fixture.manifest.owner_claim_bindings.clone();
+    let slot = bindings
+        .iter_mut()
+        .find(|entry| entry.owner_physical_key == owner.physical_key)
+        .unwrap();
+    assert_ne!(slot.binding_digest, next.binding_digest);
+    *slot = next;
+    assert!(fixture
+        .manifest
+        .validate_exact(MEMORY_SPACE_ID, MOUNTED_SUBJECT_ID, bindings, 16)
+        .is_err());
 }

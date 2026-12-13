@@ -496,6 +496,7 @@ pub(super) fn validate_thick_plane_decoder(
                     "canonical_evidence_group",
                     "evidence_family_group",
                     "source_revision",
+                    "owner_incarnation",
                     "owner_revision",
                     "body",
                     "chunks",
@@ -643,6 +644,7 @@ pub(super) fn validate_thick_plane_decoder(
             if source_ref.schema_version != GOVERNED_EVIDENCE_SOURCE_REF_SCHEMA_VERSION
                 || source_ref.physical_key != key
                 || !source_ref.owner_ref.is_valid()
+                || source_ref.owner_incarnation == 0
                 || source_ref.owner_revision == 0
                 || source_ref.source_revision == 0
                 || !canonical_nonempty(&source_ref.memory_space_id)

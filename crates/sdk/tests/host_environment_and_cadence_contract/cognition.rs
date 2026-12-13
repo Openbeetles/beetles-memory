@@ -3,7 +3,7 @@ use super::*;
 use bm_sdk::{
     Error, LlmClient, LlmHttpClient, LlmResponse, Message, StopReason, SubjectCognition,
     SubjectCognitionBoundary as Boundary, SubjectCognitionScope, SubjectCognitionStep as Step,
-    SubjectCognitionTurn, ToolCall, ToolChoicePolicy, ToolSpec,
+    SubjectCognitionTurn, SubjectToolResult, ToolCall, ToolChoicePolicy, ToolSpec,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -25,6 +25,7 @@ struct Consumer {
     after_answer: Hook,
     before_model: Hook,
     in_network: Hook,
+    waiting_approval: Hook,
     during_execution: Hook,
     during_result: Hook,
     deny_result: bool,
@@ -210,29 +211,36 @@ impl SubjectCognition for Consumer {
                 parameters_json: r#"{"type":"object"}"#.into(),
             };
             assert_eq!(turn.chat(&[read])?, Step::Tool);
-            turn.with_tool(|call| {
+            turn.with_tool(|call, guard| {
                 assert_eq!(call.name, "read_skill");
-                Ok("Read the available measurement.".into())
+                guard.check()?;
+                Ok(SubjectToolResult::Control(
+                    "Read the available measurement.".into(),
+                ))
             })?;
         }
         if turn.chat(&tools)? == Step::Tool {
             fire(&self.before_tool);
-            turn.with_tool(|call| {
+            turn.with_tool(|call, guard| {
                 assert_eq!(call.input, r#"{"fresh":true}"#);
+                fire(&self.waiting_approval);
+                guard.check()?;
                 self.effects.lock().unwrap().push(call.name.clone());
                 fire(&self.during_execution);
                 if self.unknown {
                     return Err(Error::config("unknown", "PRIVATE unknown"));
                 }
-                Ok(match call.name.as_str() {
-                    "sensor" => "37",
-                    "report" => "73",
-                    _ => unreachable!(),
-                }
-                .into())
+                Ok(SubjectToolResult::Ephemeral(
+                    match call.name.as_str() {
+                        "sensor" => "37",
+                        "report" => "73",
+                        _ => unreachable!(),
+                    }
+                    .into(),
+                ))
             })?;
             if self.repeat {
-                let _ = turn.with_tool(|_| panic!("second dispatch"));
+                let _ = turn.with_tool(|_, _| panic!("second dispatch"));
             }
             fire(&self.after_tool);
             assert_eq!(turn.chat(&tools)?, Step::Finished);
@@ -303,7 +311,7 @@ fn one_blind_consumer_uses_the_same_capabilities_and_reconsiders_real_results() 
 
 #[test]
 fn withdrawal_at_each_boundary_stops_further_disclosure() {
-    for point in 0..7 {
+    for point in 0..8 {
         let f = seed(Some("PRIVATE check light"));
         let c = Arc::new(Consumer {
             network: point == 6,
@@ -318,7 +326,8 @@ fn withdrawal_at_each_boundary_stops_further_disclosure() {
             3 => &c.during_execution,
             4 => &c.during_result,
             5 => &c.after_tool,
-            _ => &c.in_network,
+            6 => &c.in_network,
+            _ => &c.waiting_approval,
         };
         *hook.lock().unwrap() = Some(Box::new(move || {
             super::standard_idle::future::withdraw(&other)
@@ -740,3 +749,9 @@ fn admission_busy_during_policy_stops_tool_network_and_result() {
         assert_eq!(super::subject_turn::review_at(&f, DUE), Some(DUE));
     }
 }
+
+#[path = "cognition/evidence.rs"]
+mod evidence;
+
+#[path = "cognition/commit.rs"]
+mod commit;

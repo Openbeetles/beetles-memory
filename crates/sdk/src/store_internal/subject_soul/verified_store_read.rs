@@ -1579,6 +1579,9 @@ pub(super) fn read_verified_subject_soul_in_session_with_receipt(
     }
     for entry in &manifest.entries {
         for source in &entry.source_lineage {
+            if manifest.source_review.withdrawn_sources.contains(source) {
+                continue;
+            }
             closure_addresses.insert(
                 subject_soul_source_address(source).map_err(SubjectSoulStoreFailure::from_store)?,
             );

@@ -199,7 +199,7 @@ pub(super) fn legacy_runtime_skill_marker_matches(value: &[u8]) -> bool {
     })
 }
 
-pub const GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_SCHEMA_VERSION: u32 = 3;
+pub const GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_SCHEMA_VERSION: u32 = 4;
 
 pub const GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE: &str =
     "governed_evidence_source_claim_manifests";
@@ -219,10 +219,10 @@ pub(super) const GOVERNED_EVIDENCE_SOURCE_CLAIM_KEYS_DIGEST_DOMAIN: &[u8] =
     b"governed_evidence_source_claim_keys_digest_v2";
 
 pub(super) const GOVERNED_EVIDENCE_SOURCE_CLAIM_BINDING_DIGEST_DOMAIN: &[u8] =
-    b"governed_evidence_source_claim_binding_digest_v2";
+    b"governed_evidence_source_claim_binding_digest_v3";
 
 pub(super) const GOVERNED_EVIDENCE_SOURCE_CLAIM_CLOSURE_DIGEST_DOMAIN: &[u8] =
-    b"governed_evidence_source_claim_closure_digest_v2";
+    b"governed_evidence_source_claim_closure_digest_v3";
 
 pub(super) const CONTROL_PLANE_SCOPE_MANIFEST_KEY_DOMAIN: &[u8] =
     b"control_plane_scope_manifest_key_v1";
@@ -548,6 +548,7 @@ pub(super) fn digest_fields(domain: &[u8], fields: &[&[u8]]) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "target-esp", allow(dead_code))]
 pub struct GovernedEvidenceOwnerClaimMetadata {
+    pub owner_incarnation: u64,
     pub document_id: String,
     pub scope: EvidenceDocumentScope,
     pub collection_id: Option<String>,
@@ -565,6 +566,7 @@ pub struct GovernedEvidenceOwnerClaimMetadata {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GovernedEvidenceOwnerClaimBinding {
+    pub owner_incarnation: u64,
     pub owner_physical_key: String,
     pub claim_physical_key: String,
     pub owner_revision: u64,
@@ -592,6 +594,7 @@ impl GovernedEvidenceOwnerClaimBinding {
     ) -> Result<Self> {
         if document.memory_space_id != claim.memory_space_id
             || document.mounted_subject_id != claim.mounted_subject_id
+            || document.owner_incarnation != claim.owner_incarnation
             || document.owner_revision != claim.owner_revision
             || document.source_revision != claim.source_revision
             || document.content_digest != claim.content_digest
@@ -611,6 +614,7 @@ impl GovernedEvidenceOwnerClaimBinding {
             document.source_revision,
             document.content_digest.clone(),
             GovernedEvidenceOwnerClaimMetadata {
+                owner_incarnation: document.owner_incarnation,
                 document_id: document.document_id.clone(),
                 scope: document.scope,
                 collection_id: document.collection_id.clone(),
@@ -641,6 +645,7 @@ impl GovernedEvidenceOwnerClaimBinding {
         if owner_physical_key.trim().is_empty()
             || claim_physical_key.trim().is_empty()
             || content_digest.trim().is_empty()
+            || metadata.owner_incarnation == 0
             || metadata.document_id.trim().is_empty()
             || metadata.source_locator_digest.trim().is_empty()
             || owner_physical_key != owner_physical_key.trim()
@@ -671,6 +676,7 @@ impl GovernedEvidenceOwnerClaimBinding {
             owner_revision,
             source_revision,
             content_digest,
+            owner_incarnation: metadata.owner_incarnation,
             document_id: metadata.document_id,
             scope: metadata.scope,
             collection_id: metadata.collection_id,
@@ -695,6 +701,7 @@ impl GovernedEvidenceOwnerClaimBinding {
             self.source_revision,
             self.content_digest.clone(),
             GovernedEvidenceOwnerClaimMetadata {
+                owner_incarnation: self.owner_incarnation,
                 document_id: self.document_id.clone(),
                 scope: self.scope,
                 collection_id: self.collection_id.clone(),
@@ -733,6 +740,8 @@ pub struct GovernedEvidenceSourceClaimManifest {
     pub claim_keys: Vec<String>,
     pub owner_keys_digest: String,
     pub claim_keys_digest: String,
+    // A name can be retired and reused. Incarnation belongs to each immutable
+    // owner identity, so old and new documents can coexist under this root.
     pub owner_claim_bindings: Vec<GovernedEvidenceOwnerClaimBinding>,
     pub closure_digest: String,
 }
@@ -929,6 +938,7 @@ pub(super) fn governed_evidence_source_claim_binding_digest(
     );
     hash_field(&mut hasher, owner_physical_key.as_bytes());
     hash_field(&mut hasher, claim_physical_key.as_bytes());
+    hash_field(&mut hasher, &metadata.owner_incarnation.to_be_bytes());
     hash_field(&mut hasher, &owner_revision.to_be_bytes());
     hash_field(&mut hasher, &source_revision.to_be_bytes());
     hash_field(&mut hasher, content_digest.as_bytes());

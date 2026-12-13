@@ -576,6 +576,7 @@ fn governed_evidence_document(document_id: &str, owner_revision: u64) -> Governe
             .expect("evidence owner key"),
         memory_space_id: memory_space_id.to_string(),
         mounted_subject_id: "system".to_string(),
+        owner_incarnation: 1,
         document_id: document_id.to_string(),
         scope: bm_core::memory::EvidenceDocumentScope::SubjectPrivate,
         collection_id: None,

@@ -1,6 +1,31 @@
 #![allow(unused_imports)]
 use super::*;
 
+#[cfg(all(feature = "deferred-source-proof", not(feature = "target-esp")))]
+impl StorePlatform {
+    // Only read a validated, already prepared authority. A proof must never
+    // initialize a missing key or persist a second source of store identity.
+    pub(crate) fn seal_deferred_sources(
+        &self,
+        space: &str,
+        plaintext: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>> {
+        self.procedural_selection_authority(space)?
+            .seal_deferred_sources(plaintext, aad)
+    }
+
+    pub(crate) fn open_deferred_sources(
+        &self,
+        space: &str,
+        sealed: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>> {
+        self.procedural_selection_authority(space)?
+            .open_deferred_sources(sealed, aad)
+    }
+}
+
 impl StorePlatform {
     #[inline(never)]
     pub(super) fn append_control_plane_scope_manifest_closure(

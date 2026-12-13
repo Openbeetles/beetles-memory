@@ -117,6 +117,7 @@ impl MemoryRuntime {
             )
         })?;
         let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
+        let viewer = self.subject_registry().active_ref(mounted_subject_id)?;
         let subject_ids = match request.scope {
             Some(EvidenceDocumentScope::SubjectPrivate) => vec![mounted_subject_id.to_string()],
             Some(EvidenceDocumentScope::SpaceShared) => self
@@ -161,7 +162,9 @@ impl MemoryRuntime {
                     binding.scope,
                     binding.privacy,
                     &subject_id,
+                    binding.owner_incarnation,
                     mounted_subject_id,
+                    viewer.incarnation,
                 );
                 if !visible {
                     continue;
@@ -371,6 +374,14 @@ impl MemoryRuntime {
             &self.config.memory_space_id,
             std::slice::from_ref(&target_subject_id),
         )?;
+        let target = self.subject_registry().active_ref(&target_subject_id)?;
+        let mut manifests = manifests;
+        for (_, manifest) in &mut manifests {
+            manifest.owner_claim_bindings.retain(|binding| {
+                binding.scope != EvidenceDocumentScope::SubjectPrivate
+                    || binding.owner_incarnation == target.incarnation
+            });
+        }
         let mut fence = ownership::replacement_fence(
             &request,
             target_collection_id.as_deref(),
@@ -580,6 +591,7 @@ impl MemoryRuntime {
             }
         }
         let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
+        let viewer = self.subject_registry().active_ref(mounted_subject_id)?;
         let now_secs = self.config.clock.now_secs();
         let mut scanned_long_term_records = 0usize;
         let mut all_drifted_ids = Vec::new();
@@ -625,7 +637,9 @@ impl MemoryRuntime {
                     binding.scope,
                     binding.privacy,
                     subject_id,
+                    binding.owner_incarnation,
                     mounted_subject_id,
+                    viewer.incarnation,
                 );
                 if binding.owner_revision != ev_ref.owner_revision
                     || !visible

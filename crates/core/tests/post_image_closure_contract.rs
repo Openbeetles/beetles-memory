@@ -263,6 +263,7 @@ fn evidence_owner_entry(id: &str, owner_revision: u64) -> GovernedEvidenceDocume
         physical_key: scoped_governed_evidence_document_key(SPACE, id).expect("evidence key"),
         memory_space_id: SPACE.to_string(),
         mounted_subject_id: SUBJECT.to_string(),
+        owner_incarnation: 1,
         document_id: id.to_string(),
         scope: bm_core::memory::EvidenceDocumentScope::SubjectPrivate,
         collection_id: None,

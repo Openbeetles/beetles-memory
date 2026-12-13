@@ -19,13 +19,13 @@ pub const MAX_GOVERNED_EVIDENCE_DOCUMENT_BYTES: usize = 256 * 1024;
 pub const MAX_GOVERNED_EVIDENCE_DOCUMENT_BODY_BYTES: usize = 256 * 1024;
 pub const MAX_GOVERNED_EVIDENCE_DOCUMENT_CHUNK_BYTES: usize = 32 * 1024;
 pub const MAX_GOVERNED_EVIDENCE_DOCUMENT_CHUNKS: usize = 64;
-pub const GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION: u32 = 4;
+pub const GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION: u32 = 5;
 
 const EVIDENCE_DOCUMENT_KEY_DOMAIN: &str = "governed_evidence_document_key_v1";
 const EVIDENCE_DOCUMENT_CONTENT_DOMAIN: &str = "governed_evidence_document_content_v2";
 const EVIDENCE_SOURCE_REF_KEY_DOMAIN: &str = "governed_evidence_source_ref_key_v2";
 const EVIDENCE_SOURCE_LOCATOR_DIGEST_DOMAIN: &str = "governed_evidence_source_locator_digest_v1";
-pub const GOVERNED_EVIDENCE_SOURCE_REF_SCHEMA_VERSION: u32 = 4;
+pub const GOVERNED_EVIDENCE_SOURCE_REF_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -49,15 +49,20 @@ pub fn evidence_document_visible_to_subject(
     scope: EvidenceDocumentScope,
     privacy: MemoryPrivacyClass,
     document_mounted_subject_id: &str,
+    owner_incarnation: u64,
     viewer_subject_id: &str,
+    viewer_incarnation: u64,
 ) -> bool {
-    privacy.projection_content_allowed()
-        && (document_mounted_subject_id == viewer_subject_id
+    owner_incarnation != 0
+        && viewer_incarnation != 0
+        && privacy.projection_content_allowed()
+        && ((document_mounted_subject_id == viewer_subject_id
+            && owner_incarnation == viewer_incarnation)
             || (scope == EvidenceDocumentScope::SpaceShared
                 && privacy == MemoryPrivacyClass::PublicRuntime))
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum GovernedEvidenceDocumentSourceKind {
     ConversationTranscript,
@@ -70,6 +75,10 @@ pub enum GovernedEvidenceDocumentSourceKind {
 }
 
 impl GovernedEvidenceDocumentSourceKind {
+    pub(crate) const fn supports_private_observation(self) -> bool {
+        matches!(self, Self::StructuredMaterial)
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ConversationTranscript => "conversation_transcript",
@@ -178,6 +187,7 @@ pub struct GovernedEvidenceDocument {
     pub physical_key: String,
     pub memory_space_id: String,
     pub mounted_subject_id: String,
+    pub owner_incarnation: u64,
     pub document_id: String,
     pub scope: EvidenceDocumentScope,
     pub collection_id: Option<String>,
@@ -202,7 +212,7 @@ pub struct GovernedEvidenceDocument {
     pub updated_at: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 pub struct GovernedEvidenceSourceRef {
     pub schema_version: u32,
@@ -210,6 +220,7 @@ pub struct GovernedEvidenceSourceRef {
     pub owner_ref: GovernedMemoryOwnerRef,
     pub memory_space_id: String,
     pub mounted_subject_id: String,
+    pub owner_incarnation: u64,
     pub source_kind: GovernedEvidenceDocumentSourceKind,
     pub source_locator_digest: String,
     pub canonical_evidence_group: String,
@@ -221,6 +232,17 @@ pub struct GovernedEvidenceSourceRef {
 }
 
 impl GovernedEvidenceDocument {
+    /// Source refs do not carry a relationship grant or an expiration clock.
+    pub fn permits_subject_cognition(&self) -> bool {
+        self.scope == EvidenceDocumentScope::SubjectPrivate
+            && self.source_kind.supports_private_observation()
+            && self.authority == MemoryEvidenceAuthority::WorldObservation
+            && self.privacy == MemoryPrivacyClass::SharedWithSubject
+            && self.valid_from.is_none()
+            && self.valid_until.is_none()
+            && !self.body.trim().is_empty()
+    }
+
     pub const fn shared_fact_surface_allowed(&self) -> bool {
         false
     }
@@ -341,6 +363,7 @@ pub enum GovernedEvidenceDocumentRejection {
     DuplicateChunkIdentity,
     InvalidSourceRevision,
     InvalidOwnerRevision,
+    InvalidOwnerIncarnation,
     InvalidAuthority,
     PrivacyNotProjectionVisible,
     InvalidObservedAt,
@@ -453,6 +476,14 @@ pub fn scoped_governed_evidence_source_ref_key(
 pub fn governed_evidence_source_ref_from_document(
     document: &GovernedEvidenceDocument,
 ) -> Result<GovernedEvidenceSourceRef> {
+    if document.schema_version != GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION
+        || document.owner_incarnation == 0
+    {
+        return Err(Error::config(
+            "governed_evidence_source_ref_scope",
+            "evidence source ref requires a current document with an owner incarnation",
+        ));
+    }
     let owner_ref = GovernedMemoryOwnerRef::new(
         GovernedMemoryOwnerPlane::EvidenceDocument,
         document.document_id.clone(),
@@ -470,6 +501,7 @@ pub fn governed_evidence_source_ref_from_document(
         owner_ref,
         memory_space_id: document.memory_space_id.clone(),
         mounted_subject_id: document.mounted_subject_id.clone(),
+        owner_incarnation: document.owner_incarnation,
         source_kind: document.source_kind,
         source_locator_digest: governed_evidence_source_locator_digest(&document.source_locator),
         canonical_evidence_group: document.canonical_evidence_group.clone(),
@@ -534,6 +566,9 @@ pub fn validate_governed_evidence_document(
     if document.schema_version != GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION {
         return Err(GovernedEvidenceDocumentRejection::InvalidSchemaVersion);
     }
+    if document.owner_incarnation == 0 {
+        return Err(GovernedEvidenceDocumentRejection::InvalidOwnerIncarnation);
+    }
     if document.owner_revision == 0 {
         return Err(GovernedEvidenceDocumentRejection::InvalidOwnerRevision);
     }
@@ -558,7 +593,13 @@ pub fn plan_governed_evidence_document_upsert(
     existing: Option<&GovernedEvidenceDocument>,
     draft: &GovernedEvidenceDocumentDraft,
     now_secs: u64,
+    owner_incarnation: u64,
 ) -> GovernedEvidenceDocumentPlan {
+    if owner_incarnation == 0 {
+        return GovernedEvidenceDocumentPlan::Rejected(
+            GovernedEvidenceDocumentRejection::InvalidOwnerIncarnation,
+        );
+    }
     if let Err(rejection) = validate_governed_evidence_document_draft(draft) {
         return GovernedEvidenceDocumentPlan::Rejected(rejection);
     }
@@ -571,6 +612,7 @@ pub fn plan_governed_evidence_document_upsert(
         return GovernedEvidenceDocumentPlan::Created(document_from_draft(
             draft,
             physical_key,
+            owner_incarnation,
             1,
             updated_at,
             updated_at,
@@ -586,7 +628,10 @@ pub fn plan_governed_evidence_document_upsert(
             GovernedEvidenceDocumentRejection::IdentityMismatch,
         );
     }
-    if existing.mounted_subject_id != draft.mounted_subject_id {
+    if existing.mounted_subject_id != draft.mounted_subject_id
+        || (existing.scope == EvidenceDocumentScope::SubjectPrivate
+            && existing.owner_incarnation != owner_incarnation)
+    {
         return GovernedEvidenceDocumentPlan::Rejected(
             GovernedEvidenceDocumentRejection::MountedSubjectMismatch,
         );
@@ -625,6 +670,7 @@ pub fn plan_governed_evidence_document_upsert(
     GovernedEvidenceDocumentPlan::Updated(document_from_draft(
         draft,
         physical_key,
+        owner_incarnation,
         owner_revision,
         existing.created_at,
         updated_at,
@@ -865,6 +911,7 @@ fn same_source_payload(
 fn document_from_draft(
     draft: &GovernedEvidenceDocumentDraft,
     physical_key: String,
+    owner_incarnation: u64,
     owner_revision: u64,
     created_at: u64,
     updated_at: u64,
@@ -874,6 +921,7 @@ fn document_from_draft(
         physical_key,
         memory_space_id: draft.memory_space_id.clone(),
         mounted_subject_id: draft.mounted_subject_id.clone(),
+        owner_incarnation,
         document_id: draft.document_id.clone(),
         scope: draft.scope,
         collection_id: draft.collection_id.clone(),

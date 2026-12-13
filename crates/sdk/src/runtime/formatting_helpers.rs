@@ -9,7 +9,13 @@ impl MemoryRuntime {
         llm: Option<&(dyn CoreLlmClient + Send + Sync + '_)>,
         request: MemoryGovernanceJobRunRequest,
     ) -> Result<MemoryGovernanceJobRunReport> {
-        self.run_claimed_governance_with_authority(http, llm, request, None)
+        // Direct callers cannot replace a model selected by the runtime owner.
+        let model: Option<&(dyn CoreLlmClient + Send + Sync + '_)> =
+            match self.config.llm.as_deref() {
+                Some(configured) => Some(configured),
+                None => llm,
+            };
+        self.run_claimed_governance_with_authority(http, model, request, None)
     }
 
     pub(crate) fn run_claimed_governance_with_authority(
@@ -27,14 +33,11 @@ impl MemoryRuntime {
         }
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         reject_legacy_governance_queue(self.config.platform.as_ref())?;
-        let governance_llm: &(dyn CoreLlmClient + Send + Sync) =
-            if let Some(configured) = self.config.llm.as_deref() {
-                configured
-            } else {
-                llm.ok_or_else(|| {
-                    Error::config("post_turn_governance_run", "governance llm is unavailable")
-                })?
-            };
+        // The learning port supplies the model for the authorized binding.
+        // Never route that job through a separately mounted subject model.
+        let governance_llm = llm.ok_or_else(|| {
+            Error::config("post_turn_governance_run", "governance llm is unavailable")
+        })?;
         let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
                 "post_turn_governance_run",

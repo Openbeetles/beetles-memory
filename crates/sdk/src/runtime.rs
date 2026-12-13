@@ -8,11 +8,14 @@ mod visual_long_term;
 
 mod autonomy_cadence;
 mod autonomy_review;
+#[cfg(feature = "deferred-source-proof")]
+pub use subject_cognition::{DeferredDestination, DeferredEffect, DeferredSourceProof};
 mod subject_cognition;
 pub use autonomy_review::SubjectAttentionOpportunity;
 pub use subject_cognition::{
     SubjectCognition, SubjectCognitionBoundary, SubjectCognitionScope, SubjectCognitionStep,
-    SubjectCognitionTurn,
+    SubjectCognitionTurn, SubjectToolGuard, SubjectToolResult, SubjectToolResultKind,
+    VerifiedSubjectEvidence,
 };
 mod governance_yield_and_subject_discovery;
 mod working_continuity_and_batch;
@@ -413,7 +416,7 @@ fn open_test_memory_store(
 }
 
 #[cfg(test)]
-fn test_host_profile() -> ProfileId {
+pub(crate) fn test_host_profile() -> ProfileId {
     #[cfg(feature = "nonproduction-replay-harness")]
     {
         ProfileId::native_dev_full().expect("native dev-full profile")

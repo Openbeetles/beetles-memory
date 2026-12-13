@@ -891,6 +891,13 @@ pub(super) fn subject_soul_source_address(
                 &source.episode_id,
             )?,
         )),
+        bm_core::memory::SubjectSoulSourceRefV1::Evidence(source) => Ok((
+            super::super::GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.into(),
+            bm_core::memory::scoped_governed_evidence_document_key(
+                &source.memory_space_id,
+                &source.owner_ref.owner_id,
+            )?,
+        )),
     }
 }
 
@@ -1055,7 +1062,9 @@ pub(super) fn subject_soul_source_addresses(
             .map_err(|error| closure_error(error.to_string()))?;
         for entry in &manifest.entries {
             for source in &entry.source_lineage {
-                addresses.insert(subject_soul_source_address(source)?);
+                if !manifest.source_review.withdrawn_sources.contains(source) {
+                    addresses.insert(subject_soul_source_address(source)?);
+                }
             }
         }
     }
@@ -1273,6 +1282,9 @@ pub(super) fn validate_subject_soul_sources(
                             ));
                         }
                     }
+                    bm_core::memory::SubjectSoulSourceRefV1::Evidence(expected) => {
+                        validate_evidence_source(value, expected)?;
+                    }
                 }
             }
         }
@@ -1309,6 +1321,10 @@ pub(super) fn validate_subject_soul_sources(
                         crate::store_internal::perception::decode_episode_source_identity(value)
                             .map_err(|_| closure_error("invalid perception source episode"))?;
                     source_ref == *expected
+                }
+                bm_core::memory::SubjectSoulSourceRefV1::Evidence(expected) => {
+                    validate_evidence_source(value, expected)?;
+                    true
                 }
             };
             if !exact {
@@ -1551,10 +1567,8 @@ pub(crate) fn plan_transcript_subject_soul_withdrawal(
     } = context;
     use super::super::{MemoryStoreEvent, MemoryStoreEventKind};
     use bm_core::memory::{
-        plan_subject_soul_source_withdrawal_v1, MemoryMutationEffect,
-        MemoryMutationOperationIdentity, MemoryMutationOperationKind,
-        SubjectSoulGenerationLayerDeltaPlanV1, SubjectSoulSourceRefV1,
-        SubjectSoulSourceWithdrawalIntentV1,
+        MemoryMutationEffect, MemoryMutationOperationIdentity, MemoryMutationOperationKind,
+        SubjectSoulSourceRefV1, SubjectSoulSourceWithdrawalIntentV1,
     };
     let mut owners = BTreeMap::<(String, String, String, u64), Vec<SubjectSoulSourceRefV1>>::new();
     let withdrawn_perception_sources = withdrawn_perception_sources
@@ -1623,21 +1637,12 @@ pub(crate) fn plan_transcript_subject_soul_withdrawal(
                 runtime_budget,
             )
             .map_err(SubjectSoulStoreFailure::into_store_error)?;
-        let (Some(head), Some(manifest)) = (&current.head, &current.manifest) else {
+        let Some(head) = &current.head else {
             continue;
         };
         if head.generation != generation {
             continue;
         } // A completed reset already erased this source generation.
-        let snapshot = SubjectSoulVerifiedSnapshotV1 {
-            head: head.clone(),
-            manifest: manifest.clone(),
-            current_material: current.current_material.clone(),
-            current_core: current.current_core.clone(),
-            current_core_document: current.current_core_document.clone(),
-            current_revision_ledger: current.current_ledger.clone(),
-            current_revision_ledger_document: current.current_ledger_document.clone(),
-        };
         let sources = bm_core::memory::merge_subject_soul_source_lineage_v1(&owner, [&sources[..]])
             .map_err(|error| closure_error(error.to_string()))?;
         let request_bytes = bm_core::compact_runtime::json::to_vec(&(request, &sources))
@@ -1648,40 +1653,22 @@ pub(crate) fn plan_transcript_subject_soul_withdrawal(
             actor_subject_id: request.requested_by.clone(),
             withdrawn_sources: sources,
         };
-        let retained = head
-            .retained_revision_refs
-            .iter()
-            .map(|key| {
-                let value = current
-                    .closure_documents
-                    .iter()
-                    .find(|((namespace, physical_key), _)| {
-                        namespace == SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE && physical_key == key
-                    })
-                    .map(|(_, value)| value)
-                    .ok_or_else(|| closure_error("retained Soul source material is missing"))?;
-                Ok(bm_core::memory::SubjectSoulRetainedMaterialV1 {
-                    physical_key: key.clone(),
-                    material: decode_value(value)?,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let delta = plan_subject_soul_source_withdrawal_v1(
-            &owner,
-            &snapshot,
-            &retained,
-            &intent,
-            request.requested_at,
-        )
-        .map_err(|error| closure_error(error.to_string()))?;
-        let SubjectSoulGenerationLayerDeltaPlanV1::Commit {
+        let Some(StagedWithdrawal {
             expected_state,
             intent_digest,
             post_head,
             post_manifest,
-            delete_addresses,
-            ..
-        } = delta
+            snapshot,
+            root,
+            mut preconditions,
+            mut mutations,
+        }) = stage_source_withdrawal(
+            &owner,
+            &current,
+            &current.retained_withdrawal_materials()?,
+            &intent,
+            request.requested_at,
+        )?
         else {
             continue;
         };
@@ -1689,58 +1676,6 @@ pub(crate) fn plan_transcript_subject_soul_withdrawal(
             return Err(closure_error(
                 "one Transcript withdrawal exceeds its single exact Soul owner transaction",
             ));
-        }
-        let root =
-            subject_soul_scope_key(&owner.memory_space_id, &owner.subject_id, &owner.soul_id)?;
-        let mut preconditions = Vec::new();
-        let mut mutations = Vec::new();
-        for (namespace, before, after) in [
-            (
-                SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
-                bm_core::compact_runtime::json::to_value(head),
-                bm_core::compact_runtime::json::to_value(&post_head),
-            ),
-            (
-                SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
-                bm_core::compact_runtime::json::to_value(manifest),
-                bm_core::compact_runtime::json::to_value(&post_manifest),
-            ),
-        ] {
-            preconditions.push(StoreJsonPrecondition::Exact {
-                namespace: namespace.into(),
-                key: root.clone(),
-                value: before.map_err(|error| closure_error(error.to_string()))?,
-            });
-            mutations.push(StoreMutation::PutJson {
-                namespace: namespace.into(),
-                key: root.clone(),
-                value: after.map_err(|error| closure_error(error.to_string()))?,
-                event_kind: MemoryStoreEventKind::MemoryControl,
-                plane: namespace.into(),
-                record_key: root.clone(),
-            });
-        }
-        for address in delete_addresses {
-            let prior = current
-                .closure_documents
-                .iter()
-                .find(|((namespace, key), _)| {
-                    namespace == &address.namespace && key == &address.physical_key
-                })
-                .map(|(_, value)| value.clone())
-                .ok_or_else(|| closure_error("withdrawal manifest body disappeared"))?;
-            preconditions.push(StoreJsonPrecondition::Exact {
-                namespace: address.namespace.clone(),
-                key: address.physical_key.clone(),
-                value: prior,
-            });
-            mutations.push(StoreMutation::DeleteJson {
-                namespace: address.namespace.clone(),
-                key: address.physical_key.clone(),
-                event_kind: MemoryStoreEventKind::MemoryControl,
-                plane: address.namespace,
-                record_key: address.physical_key,
-            });
         }
         let full_digest = canonical_subject_soul_full_intent_digest(
             &intent_digest,

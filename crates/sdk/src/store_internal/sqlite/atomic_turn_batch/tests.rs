@@ -12,8 +12,7 @@ fn private_writes_roll_back_and_publish_to_peer_only_after_commit() {
             .as_nanos()
     ));
     let path = root.join("memory.db");
-    let config =
-        StoreBackendConfig::sqlite(&path, crate::ProfileId::native_dev_full().unwrap()).unwrap();
+    let config = StoreBackendConfig::sqlite(&path, crate::runtime::test_host_profile()).unwrap();
     let store = StorePlatform::open(config.clone()).unwrap();
     let other_store = StorePlatform::open(config).unwrap();
     let writer = store.sqlite_archive_source().unwrap();

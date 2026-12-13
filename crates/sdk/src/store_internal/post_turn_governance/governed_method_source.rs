@@ -394,11 +394,24 @@ fn evidence_source<F: FnMut(&str, &str) -> Result<serde_json::Value>>(
     if digest.is_some_and(|digest| document.content_digest != digest) {
         return Err(invalid());
     }
-    Ok((document.privacy == MemoryPrivacyClass::PublicRuntime
-        || document.mounted_subject_id == subject)
-        && ProceduralProducerSourceAuthorityV1::permits_governed_method_source(
-            document.authority,
-            document.privacy,
-            document.source_kind == GovernedEvidenceDocumentSourceKind::ExternalContent,
-        ))
+    // Resolve the current consumer from this same snapshot or conditional write.
+    use crate::store_internal::platform::subject_authority;
+    let address = subject_authority::key(space)?;
+    let value = read.required(subject_authority::NAMESPACE, &address)?;
+    let root = subject_authority::decode_root(&address, &value)?;
+    let Ok(viewer) = root.registry.active_ref(subject) else {
+        return Ok(false);
+    };
+    Ok(evidence_document_visible_to_subject(
+        document.scope,
+        document.privacy,
+        &document.mounted_subject_id,
+        document.owner_incarnation,
+        subject,
+        viewer.incarnation,
+    ) && ProceduralProducerSourceAuthorityV1::permits_governed_method_source(
+        document.authority,
+        document.privacy,
+        document.source_kind == GovernedEvidenceDocumentSourceKind::ExternalContent,
+    ))
 }

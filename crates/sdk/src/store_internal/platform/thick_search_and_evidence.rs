@@ -167,6 +167,16 @@ pub(super) fn validate_evidence_source_ref_post_image(
         )?;
 
         if let Some(before_owner) = before_owner.as_ref() {
+            if before_owner.scope == EvidenceDocumentScope::SubjectPrivate
+                && after_owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.owner_incarnation != before_owner.owner_incarnation)
+            {
+                return Err(Error::config(
+                    stage,
+                    "private evidence cannot transfer to another subject incarnation",
+                ));
+            }
             validate_evidence_owner_source_ref_image(
                 before_owner,
                 &owner_address.1,

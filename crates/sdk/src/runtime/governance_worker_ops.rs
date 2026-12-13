@@ -1199,6 +1199,10 @@ impl MemoryRuntime {
             &target_subject_id,
         )?;
         Ok(PreparedEvidenceDocumentBatch {
+            owner_incarnation: self
+                .subject_registry()
+                .active_ref(&target_subject_id)?
+                .incarnation,
             target_subject_id,
             document_ids,
             physical_keys,
@@ -1223,6 +1227,20 @@ impl MemoryRuntime {
                 allow_missing_manifest_for_empty_scope: true,
             },
         )?;
+        // Reject a retired owner's private address before any no-op, update or deletion.
+        if exact_scope.manifest.as_ref().is_some_and(|manifest| {
+            prepared.physical_keys.iter().any(|key| {
+                manifest.binding_for_owner(key).is_some_and(|binding| {
+                    binding.scope == EvidenceDocumentScope::SubjectPrivate
+                        && binding.owner_incarnation != prepared.owner_incarnation
+                })
+            })
+        }) {
+            return Err(Error::config(
+                "evidence_document_write_scope",
+                "evidence_document_owned_by_other_subject",
+            ));
+        }
         let missing_owner_keys = prepared
             .physical_keys
             .iter()
@@ -1538,6 +1556,7 @@ fn plan_evidence_document_upsert_mutation(
         loaded.existing_by_id.get(document_id),
         draft,
         now_secs,
+        prepared.owner_incarnation,
     ) {
         GovernedEvidenceDocumentPlan::Created(document) => {
             let new_source_ref = governed_evidence_source_ref_from_document(&document)?;
@@ -1732,6 +1751,7 @@ fn plan_evidence_document_delete_mutation(
 }
 
 struct PreparedEvidenceDocumentBatch {
+    owner_incarnation: u64,
     target_subject_id: String,
     document_ids: Vec<String>,
     physical_keys: Vec<String>,

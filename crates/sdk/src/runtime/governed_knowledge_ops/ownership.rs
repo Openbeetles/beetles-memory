@@ -279,7 +279,7 @@ fn existing_mixed_manifest_blocks_cleanup_even_if_file_kind_is_spoofed() {
             observed_at: 1_800_000_000,
         };
         let GovernedEvidenceDocumentPlan::Created(doc) =
-            plan_governed_evidence_document_upsert(None, &draft, 1_800_000_000)
+            plan_governed_evidence_document_upsert(None, &draft, 1_800_000_000, 1)
         else {
             panic!("invalid fixture")
         };

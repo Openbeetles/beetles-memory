@@ -188,8 +188,16 @@ fn add_source_layers(snapshot: SubjectSoulVerifiedSnapshotV1) -> SubjectSoulVeri
 }
 
 fn add_layers(
+    snapshot: SubjectSoulVerifiedSnapshotV1,
+    layers: impl IntoIterator<Item = SubjectSoulGenerationLayerKindV1>,
+) -> SubjectSoulVerifiedSnapshotV1 {
+    add_sourced_layers(snapshot, layers, source(0))
+}
+
+fn add_sourced_layers(
     mut snapshot: SubjectSoulVerifiedSnapshotV1,
     layers: impl IntoIterator<Item = SubjectSoulGenerationLayerKindV1>,
+    dependency: SubjectSoulSourceRefV1,
 ) -> SubjectSoulVerifiedSnapshotV1 {
     let mutations = layers
         .into_iter()
@@ -205,7 +213,7 @@ fn add_layers(
                 &serde_json::json!({"private":"synthetic source quote"}),
             )
             .unwrap()
-            .with_source_lineage(vec![source(0)])
+            .with_source_lineage(vec![dependency.clone()])
             .unwrap();
             SubjectSoulGenerationLayerMutationV1::Upsert {
                 layer,
@@ -1159,4 +1167,57 @@ fn erasing_unused_persona_observation_does_not_suspend_independent_charter() {
         .source_review
         .validate_material_read(snapshot.current_material.as_ref().unwrap())
         .unwrap();
+}
+
+#[test]
+fn isolated_reading_revisions_do_not_consume_personality_denial_capacity() {
+    use crate::memory::{
+        GovernedEvidenceDocumentSourceKind, GovernedEvidenceSourceRef, GovernedMemoryOwnerPlane,
+        GovernedMemoryOwnerRef, GOVERNED_EVIDENCE_SOURCE_REF_SCHEMA_VERSION,
+    };
+    let mut snapshot = active_snapshot();
+    for version in 1..=SUBJECT_SOUL_MAX_SOURCE_LINEAGE as u64 + 1 {
+        let source = SubjectSoulSourceRefV1::Evidence(GovernedEvidenceSourceRef {
+            schema_version: GOVERNED_EVIDENCE_SOURCE_REF_SCHEMA_VERSION,
+            physical_key: format!("scope:{version:064x}:evidence_source_ref"),
+            owner_ref: GovernedMemoryOwnerRef::new(
+                GovernedMemoryOwnerPlane::EvidenceDocument,
+                "meter".to_owned(),
+            ),
+            memory_space_id: owner().memory_space_id,
+            mounted_subject_id: owner().subject_id,
+            owner_incarnation: 1,
+            source_kind: GovernedEvidenceDocumentSourceKind::StructuredMaterial,
+            source_locator_digest: "a".repeat(64),
+            canonical_evidence_group: "meter".into(),
+            evidence_family_group: None,
+            source_revision: version,
+            owner_revision: version,
+            content_digest: format!("{version:064x}"),
+            observed_at: 2,
+        });
+        snapshot = add_sourced_layers(
+            snapshot,
+            [SubjectSoulGenerationLayerKindV1::AutonomyReview],
+            source.clone(),
+        );
+        let intent = SubjectSoulSourceWithdrawalIntentV1 {
+            operation_id: format!("reading:{version}"),
+            actor_subject_id: owner().subject_id,
+            withdrawn_sources: vec![source],
+        };
+        let SubjectSoulGenerationLayerDeltaPlanV1::Commit {
+            post_head,
+            post_manifest,
+            delete_addresses,
+            ..
+        } = plan_subject_soul_source_withdrawal_v1(&owner(), &snapshot, &[], &intent, 3).unwrap()
+        else {
+            panic!("must remove the expired review")
+        };
+        assert_eq!(delete_addresses.len(), 1);
+        assert_eq!(post_manifest.source_review, snapshot.manifest.source_review);
+        snapshot.head = *post_head;
+        snapshot.manifest = *post_manifest;
+    }
 }
