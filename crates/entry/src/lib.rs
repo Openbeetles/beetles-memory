@@ -67,10 +67,11 @@ pub use http_ingress::{
 pub use idempotency::EntryIdempotencyCache;
 pub use learning_service::{
     EnvironmentGovernanceCredentialResolver, GovernanceBindingSource, GovernanceCredentialRequest,
-    GovernanceCredentialResolver, GovernanceProviderBinding, MemoryLearningAttachment,
-    MemoryLearningAttachmentReport, MemoryLearningAttachmentStatusRequest, MemoryLearningService,
-    MemoryLearningServiceBuilder, MemoryLearningServiceReport, MemoryLearningServiceStatusRequest,
-    MemoryLearningUnavailable, MemoryLearningWorkerLimits, ResolvedGovernanceCredential,
+    GovernanceCredentialResolver, GovernanceProviderBinding, IdleReviewOffer,
+    MemoryLearningAttachment, MemoryLearningAttachmentReport,
+    MemoryLearningAttachmentStatusRequest, MemoryLearningService, MemoryLearningServiceBuilder,
+    MemoryLearningServiceReport, MemoryLearningServiceStatusRequest, MemoryLearningUnavailable,
+    MemoryLearningWorkerLimits, ResolvedGovernanceCredential,
 };
 pub use network_front::{
     EntryTcpDispatchOutcome, EntryTcpNetworkFront, EntryTcpNetworkFrontConfig,

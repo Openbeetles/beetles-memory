@@ -181,6 +181,10 @@ fn run_attachment_cycle(
         stop: Arc::clone(&inner.stop),
         attachment_active: Arc::clone(&attachment.active),
     };
+    let review = inner.review_for(attachment);
+    if let Some(gate) = review {
+        gate.begin_discovery();
+    }
     let outcome = attachment.engine.run_due_cycle(
         MemoryLearningCycleRequest {
             lease_owner: format!("memory-learning-service:{sequence}"),
@@ -194,13 +198,16 @@ fn run_attachment_cycle(
     };
     let mut outcome = outcome.map(|cycle| cycle.outcome);
     let mut idle_reason = None;
-    if inner.limits.idle_autonomy_tick_enabled
-        && matches!(
-            outcome.as_deref(),
-            Ok(MemoryLearningCycleOutcome::Idle { reason }) if reason == "no_due_learning_job"
-        )
-    {
-        match super::run_idle_autonomy_tick_if_due(inner, attachment) {
+    let idle = matches!(
+        outcome.as_deref(),
+        Ok(MemoryLearningCycleOutcome::Idle { reason }) if reason == "no_due_learning_job"
+    );
+    if !idle {
+        if let Some(gate) = review {
+            gate.cancel_scan();
+        }
+    } else if inner.limits.idle_autonomy_tick_enabled {
+        match idle_review::coordinate(inner, attachment) {
             Ok(Some((wake, reason))) => {
                 idle_reason = Some(reason);
                 let idle_wake = wake.unwrap_or(MemoryLearningWake::OnNotification);
@@ -465,6 +472,7 @@ mod tests {
             schedule: AttachmentSchedule::attach(&runtime, &wake, false).unwrap(),
         });
         let inner = Arc::new(ServiceInner {
+            review: None,
             authority: registration.identity.clone(),
             attachments: Mutex::new(vec![registration]),
             binding_source: Arc::new(EmptyBindingSource),

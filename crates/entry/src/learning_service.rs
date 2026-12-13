@@ -13,6 +13,8 @@ use bm_sdk::{
 };
 use sha2::{Digest, Sha256};
 
+mod idle_review;
+pub use idle_review::IdleReviewOffer;
 mod scheduler;
 use scheduler::{service_loop, AttachmentSchedule, WakeState};
 
@@ -483,6 +485,7 @@ impl MemoryLearningUnavailable {
 pub(crate) type LearningRegistration = Result<MemoryLearningAttachment, MemoryLearningUnavailable>;
 
 struct ServiceInner {
+    review: Option<idle_review::Gate>,
     // Store authority survives eviction of the last runtime.
     authority: MemoryLearningAttachmentIdentity,
     attachments: Mutex<Vec<Arc<AttachedRuntime>>>,
@@ -503,6 +506,7 @@ struct ServiceInner {
 }
 
 pub struct MemoryLearningServiceBuilder {
+    review_window: Option<Duration>,
     first_runtime: Arc<MemoryRuntime>,
     control_authorities: Option<bm_sdk::MemoryLearningServiceControlAuthorities>,
     binding_source: Option<Arc<dyn GovernanceBindingSource>>,
@@ -587,6 +591,16 @@ impl MemoryLearningServiceBuilder {
 
     pub fn start(self) -> bm_sdk::Result<(MemoryLearningService, MemoryLearningAttachment)> {
         let limits = self.limits.validate()?;
+        let review = self
+            .review_window
+            .map(|duration| {
+                idle_review::Gate::new(
+                    duration,
+                    self.subject_wide,
+                    limits.idle_autonomy_tick_enabled,
+                )
+            })
+            .transpose()?;
         let binding_source = self.binding_source.ok_or_else(|| {
             bm_sdk::Error::config("memory_learning_service", "binding source is required")
         })?;
@@ -624,6 +638,7 @@ impl MemoryLearningServiceBuilder {
             schedule: AttachmentSchedule::attach(&self.first_runtime, &wake, self.subject_wide)?,
         });
         let inner = Arc::new(ServiceInner {
+            review,
             authority: registration.identity.clone(),
             attachments: Mutex::new(vec![Arc::clone(&registration)]),
             binding_source,
@@ -682,6 +697,7 @@ impl Clone for MemoryLearningService {
 impl MemoryLearningService {
     pub fn builder(runtime: Arc<MemoryRuntime>) -> MemoryLearningServiceBuilder {
         MemoryLearningServiceBuilder {
+            review_window: None,
             first_runtime: runtime,
             control_authorities: None,
             binding_source: None,

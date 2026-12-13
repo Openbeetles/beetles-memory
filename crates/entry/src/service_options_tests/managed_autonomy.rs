@@ -238,3 +238,5 @@ fn exercise_focus(thought: &str, withdraw: bool) {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+mod idle_review;
