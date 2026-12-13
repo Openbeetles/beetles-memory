@@ -1,6 +1,9 @@
 // The compact runtime explicitly declines idle execution. Keep common
 // environment and cadence inspection coverage on both profiles.
 #[cfg(not(feature = "target-esp"))]
+#[path = "host_environment_and_cadence_contract/cognition.rs"]
+mod cognition;
+#[cfg(not(feature = "target-esp"))]
 #[path = "host_environment_and_cadence_contract/standard_idle.rs"]
 mod standard_idle;
 #[cfg(not(feature = "target-esp"))]

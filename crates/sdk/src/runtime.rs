@@ -8,7 +8,12 @@ mod visual_long_term;
 
 mod autonomy_cadence;
 mod autonomy_review;
+mod subject_cognition;
 pub use autonomy_review::SubjectAttentionOpportunity;
+pub use subject_cognition::{
+    SubjectCognition, SubjectCognitionBoundary, SubjectCognitionScope, SubjectCognitionStep,
+    SubjectCognitionTurn,
+};
 mod governance_yield_and_subject_discovery;
 mod working_continuity_and_batch;
 
@@ -510,6 +515,7 @@ pub struct MemoryRuntimeConfig {
     >,
     pub llm: Option<Arc<dyn LlmClient>>,
     subject_model_transport: Option<autonomy_review::Transport>,
+    subject_cognition: Option<subject_cognition::Driver>,
     pub clock: Arc<dyn MemoryClock>,
     pub user_local_time_provider: Arc<dyn crate::UserLocalTimeProvider>,
     pub host_environment_provider: Arc<dyn crate::HostEnvironmentProvider>,

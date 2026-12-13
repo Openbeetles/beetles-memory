@@ -67,7 +67,42 @@ impl<'a> AuthorizedModel<'a> {
         self
     }
 
-    fn check(&self) -> Result<()> {
+    pub(in crate::runtime) fn cognition_chat(
+        &self,
+        http: &mut dyn LlmHttpClient,
+        system: &str,
+        messages: &[Message],
+        tools: &[ToolSpec],
+        before_send: &dyn Fn(&str) -> Result<()>,
+    ) -> Result<LlmResponse> {
+        self.check()?;
+        // A provider may catch a transport error and return a fallback reply.
+        // A denied disclosure invalidates the whole inference, including retries.
+        let mut denied = false;
+        let response = self.model.chat(
+            &mut AuthorizedHttp {
+                http,
+                check: &mut |url| {
+                    if denied {
+                        return Err(Error::conflict(STAGE, "disclosure denied"));
+                    }
+                    let result = before_send(url).and_then(|_| self.check());
+                    denied = result.is_err();
+                    result
+                },
+            },
+            system,
+            messages,
+            (!tools.is_empty()).then_some(tools),
+            ToolChoicePolicy::Auto,
+        );
+        if denied {
+            return Err(Error::conflict(STAGE, "disclosure denied"));
+        }
+        response
+    }
+
+    pub(in crate::runtime) fn check(&self) -> Result<()> {
         if let Some(job) = self.job {
             let store = self
                 .runtime
@@ -131,7 +166,10 @@ impl LlmClient for AuthorizedModel<'_> {
     ) -> Result<LlmResponse> {
         self.check()?;
         self.model.chat(
-            &mut AuthorizedHttp { guard: self, http },
+            &mut AuthorizedHttp {
+                http,
+                check: &mut |_| self.check(),
+            },
             system,
             messages,
             tools,
@@ -149,7 +187,10 @@ impl LlmClient for AuthorizedModel<'_> {
     ) -> Result<LlmResponse> {
         self.check()?;
         self.model.chat_with_progress(
-            &mut AuthorizedHttp { guard: self, http },
+            &mut AuthorizedHttp {
+                http,
+                check: &mut |_| self.check(),
+            },
             system,
             messages,
             tools,
@@ -158,18 +199,18 @@ impl LlmClient for AuthorizedModel<'_> {
         )
     }
 }
-struct AuthorizedHttp<'a, 'b> {
-    guard: &'a AuthorizedModel<'b>,
+struct AuthorizedHttp<'a> {
     http: &'a mut dyn LlmHttpClient,
+    check: &'a mut dyn FnMut(&str) -> Result<()>,
 }
-impl LlmHttpClient for AuthorizedHttp<'_, '_> {
+impl LlmHttpClient for AuthorizedHttp<'_> {
     fn do_post(
         &mut self,
         url: &str,
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<(u16, bm_core::platform::ResponseBody)> {
-        self.guard.check()?;
+        (self.check)(url)?;
         self.http.do_post(url, headers, body)
     }
     fn do_post_streaming(
@@ -180,7 +221,7 @@ impl LlmHttpClient for AuthorizedHttp<'_, '_> {
         max_response_bytes: Option<usize>,
         on_chunk: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<u16> {
-        self.guard.check()?;
+        (self.check)(url)?;
         self.http
             .do_post_streaming(url, headers, body, max_response_bytes, on_chunk)
     }

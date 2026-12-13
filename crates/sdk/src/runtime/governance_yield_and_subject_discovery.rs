@@ -462,6 +462,7 @@ impl MemoryRuntime {
         Ok(Arc::new(MemoryRuntime {
             config: MemoryRuntimeConfig {
                 scoped_runtime: next_scoped_rt,
+                subject_cognition: None,
                 subject_model_transport: None,
                 scope: next_scope,
                 platform: store.clone().into_arc(),

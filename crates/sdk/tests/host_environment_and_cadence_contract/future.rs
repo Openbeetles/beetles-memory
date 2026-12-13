@@ -297,7 +297,7 @@ fn judge(
     )
 }
 
-fn tick(runtime: &MemoryRuntime, response: &str) -> Vec<String> {
+pub(crate) fn tick(runtime: &MemoryRuntime, response: &str) -> Vec<String> {
     let reader = Reader::new(response);
     judge(runtime, &reader, None).unwrap();
     reader.received()
@@ -491,6 +491,54 @@ fn explicit_relationship_cannot_inherit_the_default_mounts_private_concern() {
 fn withdrawing_the_revision_source_blocks_review_after_reopen() {
     let fixture = seed(Some(TWO));
     let runtime = fixture.mount(DUE - 100);
+    withdraw(&runtime);
+    drop(runtime);
+    assert!(tick(&fixture.mount(DUE), RELEASE).is_empty());
+}
+
+#[test]
+fn reset_prevents_old_focus_recovery() {
+    let fixture = seed(Some(ONE));
+    let runtime = fixture.mount(DUE - 100);
+    reset(&runtime);
+    drop(runtime);
+    assert!(tick(&fixture.mount(DUE), RELEASE).is_empty());
+}
+
+#[test]
+fn decision_time_post_reply_revision_uses_completion() {
+    let fixture = seed_delayed(Some(ONE), 7);
+    assert_eq!(
+        super::super::subject_turn::review_at(&fixture, DUE),
+        Some(DUE + 7)
+    );
+    assert_eq!(tick(&fixture.mount(DUE + 7), RELEASE), [ONE]);
+}
+
+#[test]
+fn decision_time_idle_reschedule_uses_completion() {
+    let fixture = seed(Some(ONE));
+    let now = Arc::new(AtomicU64::new(DUE));
+    let runtime = fixture.scoped_clock(
+        Arc::new(MutableClock(now.clone())),
+        "idle-contract",
+        &bm_sdk::default_agent_subject_id("idle-agent"),
+    );
+    let reader = Reader {
+        clock: Some(now),
+        ..Reader::new(LATER)
+    };
+    judge(&runtime, &reader, None).unwrap();
+    assert_eq!(reader.received(), [ONE]);
+    drop(runtime);
+    assert_eq!(
+        super::super::subject_turn::review_at(&fixture, DUE + 3600),
+        Some(DUE + 3607)
+    );
+    assert_eq!(tick(&fixture.mount(DUE + 3607), RELEASE), [ONE]);
+}
+
+pub(crate) fn withdraw(runtime: &MemoryRuntime) {
     runtime
         .request_transcript_lifecycle(bm_sdk::MemoryTranscriptLifecycleRequest {
             memory_space_id: runtime.memory_space_id().into(),
@@ -501,14 +549,9 @@ fn withdrawing_the_revision_source_blocks_review_after_reopen() {
             reason: "withdraw private revision source".into(),
         })
         .unwrap();
-    drop(runtime);
-    assert!(tick(&fixture.mount(DUE), RELEASE).is_empty());
 }
 
-#[test]
-fn reset_prevents_old_focus_recovery() {
-    let fixture = seed(Some(ONE));
-    let runtime = fixture.mount(DUE - 100);
+pub(crate) fn reset(runtime: &MemoryRuntime) {
     let SubjectSoulReadOutcomeV1::Verified { view } = runtime
         .read_subject_soul(SubjectSoulReadRequestV1 {
             target_subject_id: runtime.subject_id().into(),
@@ -547,39 +590,4 @@ fn reset_prevents_old_focus_recovery() {
             },
         })
         .unwrap();
-    drop(runtime);
-    assert!(tick(&fixture.mount(DUE), RELEASE).is_empty());
-}
-
-#[test]
-fn decision_time_post_reply_revision_uses_completion() {
-    let fixture = seed_delayed(Some(ONE), 7);
-    assert_eq!(
-        super::super::subject_turn::review_at(&fixture, DUE),
-        Some(DUE + 7)
-    );
-    assert_eq!(tick(&fixture.mount(DUE + 7), RELEASE), [ONE]);
-}
-
-#[test]
-fn decision_time_idle_reschedule_uses_completion() {
-    let fixture = seed(Some(ONE));
-    let now = Arc::new(AtomicU64::new(DUE));
-    let runtime = fixture.scoped_clock(
-        Arc::new(MutableClock(now.clone())),
-        "idle-contract",
-        &bm_sdk::default_agent_subject_id("idle-agent"),
-    );
-    let reader = Reader {
-        clock: Some(now),
-        ..Reader::new(LATER)
-    };
-    judge(&runtime, &reader, None).unwrap();
-    assert_eq!(reader.received(), [ONE]);
-    drop(runtime);
-    assert_eq!(
-        super::super::subject_turn::review_at(&fixture, DUE + 3600),
-        Some(DUE + 3607)
-    );
-    assert_eq!(tick(&fixture.mount(DUE + 3607), RELEASE), [ONE]);
 }

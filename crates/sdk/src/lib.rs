@@ -258,8 +258,8 @@ pub use bm_core::budget::{
 };
 pub use bm_core::feature_gate::{ProfileId, RoleFeature, TargetFeature};
 pub use bm_core::llm::{
-    LlmClient, LlmHttpClient, LlmModelCompat, LlmResponse, Message, StopReason, ToolChoicePolicy,
-    ToolSpec,
+    LlmClient, LlmHttpClient, LlmModelCompat, LlmResponse, Message, StopReason, ToolCall,
+    ToolChoicePolicy, ToolSpec,
 };
 pub use bm_core::memory::SubjectExpressionDiscipline;
 pub use bm_core::memory::{
@@ -627,12 +627,15 @@ pub(crate) use ops::{
 };
 #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
 pub use runtime::MemorySpaceArchiveStreamReport;
-#[cfg(not(feature = "target-esp"))]
-pub use runtime::SubjectAttentionOpportunity;
 pub use runtime::{
     MemoryAuditEvent, MemoryAuditSink, MemoryClock, MemoryIdentity, MemoryRuntime,
     MemoryRuntimeBuilder, MemoryRuntimeConfig, MemoryScope, NoopMemoryAuditSink,
     RuntimeBudgetLease, SystemMemoryClock,
+};
+#[cfg(not(feature = "target-esp"))]
+pub use runtime::{
+    SubjectAttentionOpportunity, SubjectCognition, SubjectCognitionBoundary, SubjectCognitionScope,
+    SubjectCognitionStep, SubjectCognitionTurn,
 };
 #[cfg(feature = "nonproduction-replay-harness")]
 pub use store::NonproductionStorePreparation;

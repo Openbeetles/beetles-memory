@@ -625,6 +625,7 @@ pub struct MemoryRuntimeBuilder {
     pub(super) scope: Option<MemoryScope>,
     pub(super) platform: Option<Arc<dyn Platform>>,
     pub(super) llm: Option<Arc<dyn LlmClient>>,
+    pub(super) subject_cognition: Option<super::subject_cognition::Driver>,
     pub(super) subject_model_transport: Option<super::autonomy_review::Transport>,
     pub(super) clock: Option<Arc<dyn MemoryClock>>,
     pub(super) user_local_time_provider: Option<Arc<dyn crate::UserLocalTimeProvider>>,
@@ -655,6 +656,7 @@ impl Default for MemoryRuntimeBuilder {
             scope: None,
             platform: None,
             llm: None,
+            subject_cognition: None,
             subject_model_transport: None,
             clock: Some(Arc::new(SystemMemoryClock)),
             user_local_time_provider: None,
@@ -1065,6 +1067,7 @@ impl MemoryRuntimeBuilder {
             procedural_selection_signer,
             llm: self.llm,
             subject_model_transport: self.subject_model_transport,
+            subject_cognition: self.subject_cognition,
             clock,
             user_local_time_provider: self
                 .user_local_time_provider
