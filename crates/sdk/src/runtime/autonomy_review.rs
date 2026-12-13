@@ -338,7 +338,7 @@ impl MemoryRuntime {
         pressure: PressureLevel,
         driver: Option<&dyn super::SubjectCognition>,
     ) -> Result<()> {
-        let _lease = self.ensure_active_runtime_budget_lease()?;
+        let mut lease = self.ensure_active_runtime_budget_lease()?;
         let now = self.config.clock.now_secs();
         let unavailable = || Error::conflict(STAGE, "subject opportunity unavailable");
         let current = self.current_attention(now)?.ok_or_else(unavailable)?;
@@ -377,9 +377,8 @@ impl MemoryRuntime {
             input.push_str(&serde_json::to_string(&environment).map_err(|_| unavailable())?);
             input.push('\n');
         }
-        let limit = self
-            .runtime_budget()
-            .projection_render_chars_for_request(0, None);
+        let budget = super::subject_cognition::CognitionBudget::new(&self.runtime_budget());
+        let limit = budget.limit;
         let core = base.selected_core.as_ref().ok_or_else(unavailable)?;
         let block = render_persistent_self_authored_core_block(
             core,
@@ -404,6 +403,10 @@ impl MemoryRuntime {
             .subject_model_transport
             .as_ref()
             .ok_or_else(unavailable)?;
+        if driver.is_some() {
+            // Drop only our own scope before entering the trusted host.
+            drop(lease.take());
+        }
         let mut http =
             factory().map_err(|_| Error::config(STAGE, "subject transport unavailable"))?;
         let response = match driver {
@@ -415,7 +418,7 @@ impl MemoryRuntime {
                 &input,
                 base.generation,
                 now,
-                limit,
+                budget,
             )
             .map_err(|_| Error::config(STAGE, "subject cognition unavailable"))?,
             None => model
@@ -443,6 +446,31 @@ impl MemoryRuntime {
             return Err(malformed());
         }
         let decided_at = self.config.clock.now_secs();
+        // The decision belongs to the original head and completion time.
+        // Re-admit before planning, never retry an ambiguous commit.
+        let _commit_lease = if driver.is_some() {
+            let scope = budget
+                .admit(self, decided_at)
+                .and_then(|admission| admission.enter_scope(&self.config.runtime_budget_authority))
+                .map_err(|_| {
+                    Error::conflict(
+                        "subject_cognition_readmission",
+                        "resource admission changed",
+                    )
+                })?;
+            let verified = self
+                .current_attention(decided_at)?
+                .ok_or_else(unavailable)?;
+            if !verified.opportunity.mount.ptr_eq(&opportunity.mount)
+                || verified.opportunity.version != opportunity.version
+                || decided_at < verified.earliest
+            {
+                return Err(unavailable());
+            }
+            scope
+        } else {
+            None
+        };
         let source_lineage = stores.persona.read_sources()?;
         let planner = PlanningSubjectSoulGenerationStores::new(stores);
         attention
@@ -469,7 +497,13 @@ impl MemoryRuntime {
             .as_ref()
             .ok_or_else(unavailable)?
             .commit_subject_soul_mutation_with_runtime_budget(plan, &self.runtime_budget())
-            .map_err(|_| unavailable())?;
+            .map_err(|_| {
+                if driver.is_some() {
+                    Error::conflict("subject_cognition_commit", "commit not confirmed")
+                } else {
+                    unavailable()
+                }
+            })?;
         self.notify_learning_wake_sinks();
         Ok(())
     }

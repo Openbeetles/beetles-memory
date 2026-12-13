@@ -83,6 +83,53 @@ enum State {
     Stopped,
 }
 
+// A turn may outlive multiple observations. Retain its limits, never the
+// authority to use an earlier report for a later disclosure or write.
+#[derive(Clone, Copy)]
+pub(super) struct CognitionBudget {
+    pub(super) limit: usize,
+    pressure: crate::PressureLevel,
+}
+
+impl CognitionBudget {
+    pub(super) fn new(report: &super::RuntimeBudgetReport) -> Self {
+        Self {
+            limit: report.projection_render_chars_for_request(0, None),
+            pressure: report.resource_snapshot.pressure,
+        }
+    }
+
+    pub(super) fn admit(
+        self,
+        runtime: &MemoryRuntime,
+        started: u64,
+    ) -> Result<super::RuntimeBudgetLease> {
+        let env = crate::host_environment::resolve(
+            runtime.config.host_environment_provider.as_ref(),
+            runtime.config.clock.now_secs(),
+        )
+        .map_err(|_| denied())?;
+        let authority = &runtime.config.runtime_budget_authority;
+        // A caller-owned scope is binding. It cannot be replaced even when
+        // another sample would allow the turn to proceed.
+        let lease = runtime.acquire_runtime_budget_lease()?;
+        let report = lease.report();
+        let snapshot = &report.resource_snapshot;
+        if runtime.config.clock.now_secs() < started
+            || snapshot.stale
+            || snapshot.unavailable_reason.is_some()
+            || snapshot.pressure as u8 > self.pressure as u8
+            || report.projection_render_chars_for_request(0, None) < self.limit
+            || bm_core::memory::idle_resource_pressure_blocks_run(Some(snapshot), env.as_ref())
+        {
+            return Err(denied());
+        }
+        authority
+            .validate_cached_admission(&report.report_id, super::current_resource_unix_secs())?;
+        Ok(lease)
+    }
+}
+
 pub struct SubjectCognitionTurn<'a> {
     scope: SubjectCognitionScope<'a>,
     policy: &'a dyn SubjectCognition,
@@ -92,7 +139,7 @@ pub struct SubjectCognitionTurn<'a> {
     history: Vec<Message>,
     ids: Vec<String>,
     state: State,
-    limit: usize,
+    budget: CognitionBudget,
     runtime: &'a MemoryRuntime,
     started: u64,
 }
@@ -111,7 +158,7 @@ impl<'a> SubjectCognitionTurn<'a> {
         system: &'a str,
         generation: u64,
         started: u64,
-        limit: usize,
+        budget: CognitionBudget,
     ) -> Result<LlmResponse> {
         let mount = runtime.scoped_runtime();
         let scope = SubjectCognitionScope {
@@ -136,8 +183,9 @@ impl<'a> SubjectCognitionTurn<'a> {
             history: Vec::new(),
             ids: Vec::new(),
             state: State::Ready,
-            limit,
+            budget,
         };
+        budget.admit(runtime, started)?;
         model.check()?;
         policy.run(&mut turn)?;
         turn.check(SubjectCognitionBoundary::Finish {
@@ -156,9 +204,7 @@ impl<'a> SubjectCognitionTurn<'a> {
     fn check(&self, boundary: SubjectCognitionBoundary<'_>) -> Result<()> {
         self.model.check()?;
         self.policy.authorize(&self.scope, boundary)?;
-        if self.runtime.config.clock.now_secs() < self.started {
-            return Err(denied());
-        }
+        self.budget.admit(self.runtime, self.started)?;
         // The host policy may have waited or observed a concurrent withdrawal.
         self.model.check()
     }
@@ -173,7 +219,10 @@ impl<'a> SubjectCognitionTurn<'a> {
         ) {
             return Err(denied());
         }
-        let mut remaining = self.limit.saturating_sub(self.system.chars().count());
+        let mut remaining = self
+            .budget
+            .limit
+            .saturating_sub(self.system.chars().count());
         for part in self
             .history
             .iter()
@@ -204,7 +253,8 @@ impl<'a> SubjectCognitionTurn<'a> {
         let history = &self.history;
         let policy = self.policy;
         let scope = &self.scope;
-        let clock = &self.runtime.config.clock;
+        let runtime = self.runtime;
+        let budget = self.budget;
         let started = self.started;
         let mut answer =
             self.model
@@ -217,10 +267,7 @@ impl<'a> SubjectCognitionTurn<'a> {
                             tools,
                         },
                     )?;
-                    if clock.now_secs() < started {
-                        return Err(denied());
-                    }
-                    Ok(())
+                    budget.admit(runtime, started).map(drop)
                 })?;
         self.model.check()?;
         if answer.is_complete_text() {
@@ -238,7 +285,7 @@ impl<'a> SubjectCognitionTurn<'a> {
             .ok_or_else(denied)?;
         if call.id.trim().is_empty()
             || self.ids.contains(&call.id)
-            || call.id.len().saturating_add(call.input.len()) > self.limit
+            || call.id.len().saturating_add(call.input.len()) > self.budget.limit
             || !serde_json::from_str::<serde_json::Value>(&call.input).is_ok_and(|v| v.is_object())
         {
             return Err(denied());
@@ -263,7 +310,7 @@ impl<'a> SubjectCognitionTurn<'a> {
             call: &call,
         })?;
         let output = execute(&call)?;
-        if output.len() > self.limit {
+        if output.len() > self.budget.limit {
             return Err(denied());
         }
         self.check(SubjectCognitionBoundary::Result {

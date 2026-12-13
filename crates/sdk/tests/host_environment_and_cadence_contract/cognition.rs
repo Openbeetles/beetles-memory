@@ -246,6 +246,19 @@ fn open(f: &Fixture, c: Arc<Consumer>) -> MemoryRuntime {
     mount(f, c, "idle-contract")
 }
 fn mount(f: &Fixture, c: Arc<Consumer>, chat: &str) -> MemoryRuntime {
+    with_environment(
+        f,
+        c,
+        chat,
+        Arc::new(SyntheticHostEnvironment(Mutex::new(None))),
+    )
+}
+fn with_environment(
+    f: &Fixture,
+    c: Arc<Consumer>,
+    chat: &str,
+    env: Arc<SyntheticHostEnvironment>,
+) -> MemoryRuntime {
     let mut cap = MemoryCapabilityPolicy::strict_profile();
     cap.maintenance_enabled = true;
     let sent = c.sent.clone();
@@ -253,6 +266,7 @@ fn mount(f: &Fixture, c: Arc<Consumer>, chat: &str) -> MemoryRuntime {
         .identity(MemoryIdentity::new("idle-agent", "idle-owner").unwrap())
         .scope(MemoryScope::new("local", chat).unwrap())
         .store(f.store())
+        .host_environment_provider(env)
         .clock(support::fixed_clock(DUE))
         .llm(c.clone())
         .subject_cognition(c)
@@ -546,4 +560,183 @@ fn same_identity_remount_requires_a_new_opportunity() {
     assert_eq!(c.runs.load(Ordering::SeqCst), 0);
     run(&fresh).unwrap();
     assert_eq!(c.runs.load(Ordering::SeqCst), 1);
+}
+
+fn wall_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn rotate(runtime: &MemoryRuntime) {
+    let old = runtime.runtime_budget();
+    // Report identity covers the sample timestamp. Force a distinct sample
+    // even when all resource measurements happen to be identical.
+    if wall_secs() == old.resource_snapshot.observed_at_unix_secs {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    runtime.refresh_runtime_resource_snapshot().unwrap();
+    let current = std::thread::scope(|s| s.spawn(|| runtime.runtime_budget()).join().unwrap());
+    old.validate_for_admission(wall_secs()).unwrap();
+    current.validate_for_admission(wall_secs()).unwrap();
+    assert_ne!(old.report_id, current.report_id);
+    assert_eq!(
+        old.projection_render_budget,
+        current.projection_render_budget
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Sampling {
+    Cached,
+    Rotate,
+    Expire,
+    ExpireDuringTool,
+    Busy,
+    Withdraw,
+    OuterLease,
+}
+
+fn sample_turn(mode: Sampling) {
+    let f = seed(Some("PRIVATE check light"));
+    let c = Arc::new(Consumer::default());
+    let env = Arc::new(SyntheticHostEnvironment(Mutex::new(None)));
+    let runtime = Arc::new(with_environment(
+        &f,
+        c.clone(),
+        "idle-contract",
+        env.clone(),
+    ));
+    let weak = Arc::downgrade(&runtime);
+    let other = matches!(mode, Sampling::Withdraw).then(|| f.mount(DUE));
+    let hook = if matches!(mode, Sampling::ExpireDuringTool) {
+        &c.during_execution
+    } else {
+        &c.after_answer
+    };
+    *hook.lock().unwrap() = Some(Box::new(move || {
+        let r = weak.upgrade().unwrap();
+        let old = r.runtime_budget();
+        match mode {
+            Sampling::Cached => {
+                assert_eq!(r.runtime_resource_snapshot(), old.resource_snapshot);
+                let current = std::thread::spawn(move || r.runtime_budget())
+                    .join()
+                    .unwrap();
+                assert_eq!(old.report_id, current.report_id);
+            }
+            Sampling::Expire | Sampling::ExpireDuringTool => {
+                let snapshot = &old.resource_snapshot;
+                let deadline = snapshot.observed_at_unix_secs + snapshot.ttl_ms.div_ceil(1000);
+                let wait = deadline.saturating_sub(wall_secs());
+                assert!((1..=60).contains(&wait));
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                let err = old.validate_for_admission(wall_secs()).unwrap_err();
+                assert_eq!(
+                    std::error::Error::source(&err).and_then(|s| s.downcast_ref()),
+                    Some(&bm_sdk::RuntimeBudgetReadmissionRequired::StaleOrExpired)
+                );
+            }
+            _ => {
+                rotate(&r);
+                if let Some(other) = other {
+                    super::standard_idle::future::withdraw(&other);
+                }
+                if matches!(mode, Sampling::Busy) {
+                    env.0.lock().unwrap().replace(HostEnvironmentSnapshot {
+                        host_active_tasks: Some(1),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }));
+    let outcome = if matches!(mode, Sampling::OuterLease) {
+        let lease = runtime.acquire_runtime_budget_lease().unwrap();
+        runtime.execute_with_runtime_budget_lease(&lease, || {
+            let result = run(&runtime);
+            assert_eq!(runtime.runtime_budget().report_id, lease.report_id());
+            result
+        })
+    } else {
+        run(&runtime)
+    };
+    assert!(hook.lock().unwrap().is_none());
+    assert_eq!(c.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(c.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(c.effects.lock().unwrap().len(), 1);
+    drop(runtime);
+    match mode {
+        Sampling::Busy | Sampling::OuterLease => {
+            assert!(outcome.is_err());
+            assert_eq!(super::subject_turn::review_at(&f, DUE), Some(DUE));
+        }
+        Sampling::Withdraw => assert!(outcome.is_err()),
+        _ => {
+            outcome.unwrap();
+            assert_eq!(super::subject_turn::review_at(&f, DUE), Some(DUE + 37));
+        }
+    }
+}
+
+#[test]
+fn admission_cached_without_resampling() {
+    sample_turn(Sampling::Cached);
+}
+#[test]
+fn admission_fresh_rotation() {
+    sample_turn(Sampling::Rotate);
+}
+#[test]
+fn admission_natural_expiry_without_refresh() {
+    sample_turn(Sampling::Expire);
+}
+#[test]
+fn admission_rotation_does_not_override_host_pressure() {
+    sample_turn(Sampling::Busy);
+}
+#[test]
+fn admission_rotation_does_not_override_withdrawal() {
+    sample_turn(Sampling::Withdraw);
+}
+#[test]
+fn admission_does_not_replace_caller_lease() {
+    sample_turn(Sampling::OuterLease);
+}
+
+#[test]
+fn admission_expiry_inside_tool_keeps_result_without_replay() {
+    sample_turn(Sampling::ExpireDuringTool);
+}
+
+#[test]
+fn admission_busy_during_policy_stops_tool_network_and_result() {
+    for point in 0..3 {
+        let f = seed(Some("PRIVATE check light"));
+        let c = Arc::new(Consumer {
+            network: point == 1,
+            ..Default::default()
+        });
+        let env = Arc::new(SyntheticHostEnvironment(Mutex::new(None)));
+        let runtime = with_environment(&f, c.clone(), "idle-contract", env.clone());
+        let hook = match point {
+            0 => &c.during_policy,
+            1 => &c.in_network,
+            _ => &c.during_result,
+        };
+        *hook.lock().unwrap() = Some(Box::new(move || {
+            env.0.lock().unwrap().replace(HostEnvironmentSnapshot {
+                inbound_depth: Some(1),
+                ..Default::default()
+            });
+        }));
+        assert!(run(&runtime).is_err());
+        assert!(hook.lock().unwrap().is_none());
+        assert_eq!(c.sent.load(Ordering::SeqCst), usize::from(point == 1));
+        assert_eq!(c.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(c.effects.lock().unwrap().len(), usize::from(point == 2));
+        drop(runtime);
+        assert_eq!(super::subject_turn::review_at(&f, DUE), Some(DUE));
+    }
 }
