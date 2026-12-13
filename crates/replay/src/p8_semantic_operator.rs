@@ -809,6 +809,21 @@ pub(crate) fn run_p8_gate_contract() -> Result<(), String> {
         StoreBackendConfig::in_memory(profile).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
+    let mut subjects =
+        bm_sdk::SubjectRegistry::single_agent_default("owner-default", "agent-main")?;
+    subjects.upsert_subject(bm_sdk::SubjectDescriptor::agent_persona(
+        "p8-other-subject",
+        "Separate subject",
+    ))?;
+    platform
+        .initialize_subject_registry(subjects)
+        .map_err(|e| e.to_string())?;
+    platform
+        .initialize_subject_registry(bm_sdk::SubjectRegistry::single_agent_default(
+            "owner-other",
+            "agent-main",
+        )?)
+        .map_err(|e| e.to_string())?;
     let runtime = build_runtime(platform.clone(), "owner-default", None)?;
     let mounted_subject_id = runtime.subject_id().to_string();
     let private_procedure = "p8-private-runtime-skill-procedure-sentinel";

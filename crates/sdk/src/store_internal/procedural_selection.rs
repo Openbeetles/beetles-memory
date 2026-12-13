@@ -3,6 +3,7 @@
 #[cfg(not(feature = "target-esp"))]
 use std::collections::BTreeMap;
 
+use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::MemoryTurnProjectionReceiptV2;
 #[cfg(not(feature = "target-esp"))]
 use bm_core::memory::TranscriptTurnRecord;
@@ -49,8 +50,42 @@ impl ProceduralSelectionSigner {
     }
 
     pub(crate) fn sign(&self, receipt: &mut MemoryTurnProjectionReceiptV2) -> Result<()> {
+        canonicalize_procedural_selections(receipt)?;
         self.0.sign(receipt)
     }
+}
+
+// Both projections sign exactly the byte order verified by Core. Rust enum
+// ordering (notably Subject versus SharedProgram) differs from wire order.
+fn canonicalize_procedural_selections(receipt: &mut MemoryTurnProjectionReceiptV2) -> Result<()> {
+    fn sort<T: Serialize>(values: &mut Vec<T>) -> Result<()> {
+        if values.len() < 2 {
+            return Ok(());
+        }
+        let mut encoded = values
+            .drain(..)
+            .map(|value| {
+                bm_core::compact_runtime::json::to_vec(&value)
+                    .map(|bytes| (bytes, value))
+                    .map_err(|error| {
+                        Error::config("procedural_selection_canonical", error.to_string())
+                    })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        encoded.compact_sort_by(|left, right| left.0.cmp(&right.0));
+        if encoded.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(Error::config(
+                "procedural_selection_canonical",
+                "duplicate delivered owner binding",
+            ));
+        }
+        values.extend(encoded.into_iter().map(|(_, value)| value));
+        Ok(())
+    }
+    sort(&mut receipt.standard_agent_skills)?;
+    sort(&mut receipt.runtime_skills)?;
+    sort(&mut receipt.task_learnings)?;
+    sort(&mut receipt.agent_tool_experiences)
 }
 
 fn invalid() -> Error {

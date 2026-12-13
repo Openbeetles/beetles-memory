@@ -271,13 +271,24 @@ fn cooperative_yield_consumes_zero_attempts_and_subject_wide_engine_runs_cross_c
 #[cfg(not(feature = "target-esp"))]
 #[test]
 fn subject_discovery_keeps_job_order_across_bounded_scope_pages() {
-    use bm_sdk::{MemoryLearningWake, PostTurnGovernanceIdentityV2};
+    use bm_sdk::{
+        default_agent_subject_id, MemoryLearningWake, PostTurnGovernanceIdentityV2,
+        SubjectDescriptor, SubjectRegistry,
+    };
 
     let clock = Arc::new(AdvancingClock(AtomicU64::new(1_800_000_400)));
     let store = support::open_memory_store(
         StoreBackendConfig::in_memory(support::host_test_profile()).unwrap(),
     )
     .unwrap();
+    let mut subjects = SubjectRegistry::single_agent_default("owner-paged", "agent-paged").unwrap();
+    subjects
+        .upsert_subject(SubjectDescriptor::agent_persona(
+            default_agent_subject_id("outside-paged"),
+            "Independent worker",
+        ))
+        .unwrap();
+    store.initialize_subject_registry(subjects).unwrap();
     let mount = |agent, channel, chat: &str| {
         let runtime = Arc::new(
             MemoryRuntime::builder()
@@ -309,6 +320,8 @@ fn subject_discovery_keeps_job_order_across_bounded_scope_pages() {
         .collect::<Vec<_>>();
     mounts.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     let outsider = mount("outside-paged", "web", "outside");
+    assert_eq!(outsider.memory_space_id(), mounts[0].2.memory_space_id());
+    assert_ne!(outsider.subject_id(), mounts[0].2.subject_id());
     outsider
         .finalize_turn(turn_req("turn", "web", "outside", outsider.subject_id()))
         .unwrap();

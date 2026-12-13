@@ -493,6 +493,7 @@ fn runtime_recover_commits_bundle_owner_facet_and_lifecycle_atomically() {
     );
 
     let target_platform = empty_store_platform(support::host_test_profile());
+    support::initialize_test_space(&target_platform, "owner-default", &[]);
     target_platform
         .replay_harness()
         .session_store()
@@ -585,6 +586,7 @@ fn runtime_recover_never_restores_soul_owned_core_from_generic_continuity_bundle
     });
 
     let target_platform = empty_store_platform(support::host_test_profile());
+    support::initialize_test_space(&target_platform, "owner-default", &[]);
     target_platform
         .replay_harness()
         .session_store()
@@ -697,6 +699,7 @@ fn runtime_recover_budget_failure_leaves_owner_facet_and_events_unchanged() {
         .try_with_nonproduction_store_budget_limit(budget)
         .expect("valid store budget limit");
     let target_platform = support::open_memory_store(config).expect("target store");
+    support::initialize_test_space(&target_platform, "owner-default", &[]);
     target_platform
         .replay_harness()
         .session_store()

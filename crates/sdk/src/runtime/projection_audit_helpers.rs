@@ -1586,7 +1586,6 @@ impl MemoryRuntime {
             delivery_digest: format!("sha256:{system_memory_block_sha256}"),
             authority_tag: String::new(),
         };
-        canonicalize_procedural_selections(&mut receipt)?;
         self.config
             .procedural_selection_signer
             .get()

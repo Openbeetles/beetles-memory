@@ -896,6 +896,7 @@ fn shutdown_during_model_call_prevents_post_shutdown_memory_completion() {
 const PL3_OBSERVATION: &str =
     "I consistently value honest uncertainty and repair grounded in evidence.";
 const PL3_GROWTH: &str = "evidence-grounded candor before certainty";
+const PL3_RELATIONSHIP: &str = "relationship:joint-review";
 const PL3_RELATIONSHIP_OBSERVATION: &str =
     "When we review a decision together I count on you to tell me early when we are unsure.";
 const PL3_RELATIONSHIP_GROWTH: &str = "early uncertainty signals in our review partnership";
@@ -927,6 +928,7 @@ fn pl3_model_response(body: &str, learning: &LearningModelObservations) -> Strin
         learning.persona_calls.fetch_add(1, Ordering::SeqCst);
         let input: serde_json::Value = serde_json::from_str(&user).unwrap();
         let (scope, quote, value, posture) = if input["relationship_id"].is_string() {
+            assert_eq!(input["relationship_id"], PL3_RELATIONSHIP);
             (
                 "active_relationship",
                 PL3_RELATIONSHIP_OBSERVATION,
@@ -1266,13 +1268,10 @@ fn pl3_other_subject(
     store: bm_sdk::MemoryStoreHandle,
 ) -> Arc<bm_sdk::MemoryRuntime> {
     use bm_sdk::*;
-    let mut registry = runtime.subject_registry().clone();
+    let registry = runtime.subject_registry().clone();
     registry
-        .upsert_subject(SubjectDescriptor::agent_persona(
-            default_agent_subject_id("service-other"),
-            "Other subject",
-        ))
-        .unwrap();
+        .active_ref(&default_agent_subject_id("service-other"))
+        .expect("registered peer");
     let other = Arc::new(
         MemoryRuntime::builder()
             .identity(MemoryIdentity::new("service-other", &runtime.identity().owner_id).unwrap())
@@ -1288,62 +1287,99 @@ fn pl3_other_subject(
 
 #[test]
 fn entry_official_service_learns_methods_and_persona_from_canonical_sources() {
-    use bm_sdk::{MemoryRuntime, SubjectScopedRuntime};
+    use bm_sdk::*;
     let root = temp_store("pl3-entry-consumer");
-    let entry = runtime(&root);
+    let config = runtime_config(&root);
     let fake = FakeOpenAiServer::start_with_learning();
-    configure_model(&entry, &fake);
-    let store = bm_sdk::MemoryStoreHandle::open(
-        StoreBackendConfig::sqlite(&root, support::host_production_profile())
-            .unwrap()
-            .with_fsync(false),
-    )
-    .unwrap();
-    let governor = pl3_governor(entry.runtime(), store.clone());
-    let capability = pl3_material_capability(entry.runtime(), &governor);
-    for ordinal in 0..4 {
-        pl3_service_turn(entry.runtime(), &capability, ordinal);
-    }
-    assert_eq!(fake.learning.persona_calls.load(Ordering::SeqCst), 4);
-    assert!(fake
-        .learning
-        .saw_relationship_evidence
-        .load(Ordering::SeqCst));
-    let before = pl3_projection(entry.runtime(), None);
-    let prompt = before.provider_payload().system_memory_block();
-    assert!(!prompt.contains(PL3_RELATIONSHIP_GROWTH));
-    assert!(!prompt.contains(PL3_GROWTH));
-    entry
-        .shutdown_memory_learning_service(Instant::now() + Duration::from_secs(2))
+    let store = MemoryStoreHandle::open(config.store.clone()).unwrap();
+    let owner = &config.identity.owner_id;
+    let agent = &config.identity.agent_id;
+    let mut registry = SubjectRegistry::single_agent_default(owner, agent).unwrap();
+    registry
+        .upsert_subject(SubjectDescriptor::agent_persona(
+            default_agent_subject_id("service-other"),
+            "Other subject",
+        ))
         .unwrap();
+    store.initialize_subject_registry(registry.clone()).unwrap();
 
-    let identity = entry.runtime().identity();
+    // Explicit relationship on the existing runtime, scoped to this exact
+    // human, subject, channel and conversation. The chat locator alone is not a grant.
+    let human = primary_human_subject_id(owner);
+    let mounted = default_agent_subject_id(agent);
+    let mut graph =
+        SubjectRelationshipGraph::single_agent_default_for_subject(&registry, &mounted).unwrap();
+    for edge in &mut graph.edges {
+        if (edge.from_subject_id == human && edge.to_subject_id == mounted)
+            || (edge.from_subject_id == mounted && edge.to_subject_id == human)
+        {
+            edge.relationship_id = Some(PL3_RELATIONSHIP.into());
+        }
+    }
+    let scope = MemoryScope::new(&config.scope.channel, &config.scope.chat_id).unwrap();
+    let relationship = serde_json::from_value(serde_json::json!({
+        "relationship_id": PL3_RELATIONSHIP,
+        "channel": scope.channel,
+        "conversation_id": scope.conversation_id_or_chat_id(),
+    }))
+    .unwrap();
     let subject = Arc::new(
         MemoryRuntime::builder()
-            .identity(identity.clone())
-            .scope(entry.runtime().scope().clone())
-            .subject_registry(entry.runtime().subject_registry().clone())
+            .identity(MemoryIdentity::new(agent, owner).unwrap())
+            .scope(scope)
+            .subject_registry(registry)
+            .subject_relationship_graph(graph)
             .scoped_runtime(
-                SubjectScopedRuntime::single_agent_default(
-                    &identity.owner_id,
-                    &identity.agent_id,
-                    None,
-                )
-                .unwrap(),
+                SubjectScopedRuntime::single_agent_default(owner, agent, Some(relationship))
+                    .unwrap(),
             )
             .store(store.clone())
             .build()
             .unwrap(),
     );
-    subject.upsert_agent_tool_registry(pl3_registry()).unwrap();
     let governor = pl3_governor(&subject, store.clone());
+    let capability = pl3_material_capability(&subject, &governor);
     let (service, _attachment) = start_pl3_service(&subject, &governor, &fake);
-    for ordinal in 4..8 {
+    for ordinal in 0..4 {
         pl3_service_turn(&subject, &capability, ordinal);
     }
     service
         .shutdown(Instant::now() + Duration::from_secs(2))
         .unwrap();
+    assert_eq!(fake.learning.persona_calls.load(Ordering::SeqCst), 4);
+    assert!(fake
+        .learning
+        .saw_relationship_evidence
+        .swap(false, Ordering::SeqCst));
+    let before = pl3_projection(&subject, None);
+    let prompt = before.provider_payload().system_memory_block();
+    assert!(!prompt.contains(PL3_RELATIONSHIP_GROWTH));
+    assert!(!prompt.contains(PL3_GROWTH));
+
+    let entry = EntryRuntime::open(config).unwrap();
+    assert!(entry
+        .runtime()
+        .scoped_runtime()
+        .relationship_scope
+        .is_none());
+    assert_eq!(entry.runtime().subject_id(), subject.subject_id());
+    assert_eq!(entry.runtime().scope(), subject.scope());
+    configure_model(&entry, &fake);
+    entry
+        .runtime()
+        .upsert_agent_tool_registry(pl3_registry())
+        .unwrap();
+    for ordinal in 4..8 {
+        pl3_service_turn(entry.runtime(), &capability, ordinal);
+    }
+    entry
+        .shutdown_memory_learning_service(Instant::now() + Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(fake.learning.persona_calls.load(Ordering::SeqCst), 8);
+    assert!(!fake
+        .learning
+        .saw_relationship_evidence
+        .load(Ordering::SeqCst));
     let other = pl3_other_subject(entry.runtime(), store);
     assert_pl3_service_result(entry.runtime(), &other, &fake);
 }

@@ -154,6 +154,19 @@ fn deployment_provider_config_is_shared_across_subject_chat_and_privacy_scopes()
         .expect("SQLite store")
         .with_fsync(false);
 
+    let mut registry =
+        bm_sdk::SubjectRegistry::single_agent_default("owner-default", "agent-a").unwrap();
+    registry
+        .upsert_subject(bm_sdk::SubjectDescriptor::agent_persona(
+            bm_sdk::default_agent_subject_id("agent-b"),
+            "Agent B",
+        ))
+        .unwrap();
+    bm_sdk::MemoryStoreHandle::open(store.clone())
+        .unwrap()
+        .initialize_subject_registry(registry)
+        .unwrap();
+
     let subject_a = runtime(
         store.clone(),
         "agent-a",

@@ -296,7 +296,6 @@ fn assemble_persona_regression_system(
         constitutional_stack_text: constitutional_stack_text.as_deref(),
         subject_state_text: case.subject_state_text,
         deliberation_gate_text: None,
-        soul_feedback_projection_text: None,
         active_task_context_text: None,
         governed_memory_evidence_text: case.governed_memory_evidence_text,
         background_governance_text: None,

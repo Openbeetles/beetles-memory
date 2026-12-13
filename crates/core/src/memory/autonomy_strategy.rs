@@ -15,15 +15,17 @@ use super::{
         coerce_json_text, get_object_bool, get_object_text, get_object_u64, parse_llm_json_payload,
         LlmJsonPayload,
     },
-    memory_policy, relationship_scope_id, render_execution_state_block, render_inner_life_block,
-    render_private_doc_workspace_block, render_private_garden_block,
-    render_private_memory_boundary_block, render_self_continuity_block, render_self_model_block,
-    render_self_state_block, render_shared_factual_plane_block, render_world_sense_block,
-    render_world_snapshot_block, whole_record_lease_advanced, AutonomyStrategyPolicy,
-    AutonomyStrategyStore, ExecutionState, ExecutionStateStore, InnerLife, InnerLifeStore,
-    LongTermMemoryReadStore, MemoryProfile, PrivateDocStore, PrivateDocWorkspace,
-    PrivateGardenStore, SelfContinuity, SelfContinuityStore, SelfModel, SelfModelStore,
-    SessionMessage, SessionStore, SessionSummaryStore, WorldSense, WorldSenseStore, WorldSnapshot,
+    memory_policy,
+    private_garden::render_strategy_garden_data,
+    relationship_scope_id, render_execution_state_block, render_inner_life_block,
+    render_private_doc_workspace_block, render_private_memory_boundary_block,
+    render_self_continuity_block, render_self_model_block, render_self_state_block,
+    render_shared_factual_plane_block, render_world_sense_block, render_world_snapshot_block,
+    whole_record_lease_advanced, AutonomyStrategyPolicy, AutonomyStrategyStore, ExecutionState,
+    ExecutionStateStore, InnerLife, InnerLifeStore, LongTermMemoryReadStore, MemoryProfile,
+    PrivateDocStore, PrivateDocWorkspace, PrivateGardenStore, SelfContinuity, SelfContinuityStore,
+    SelfModel, SelfModelStore, SessionMessage, SessionStore, SessionSummaryStore, WorldSense,
+    WorldSenseStore, WorldSnapshot,
 };
 
 pub const AUTONOMY_STRATEGY_SYSTEM_PROMPT: &str = "You maintain the assistant's private autonomy strategy. Return JSON only: either null or one object with fields current_mode, active_priorities, write_policy, next_focus, cadence_reason, self_model_tendency, private_docs_tendency, private_garden_tendency, idle_enabled, idle_interval_secs. This layer is not a transcript summary. It is your own short-term self-governance policy for private layers only: what kind of inward work matters now, how aggressively to write, compress, or prune private material, what should be focused next, and how often autonomous upkeep should wake during idle time. Tendencies are structured governance directives for each layer: retain, rewrite, compress, or cleanup. Use current world-sense, self-state capacity, workspace shape, and canonical shared facts as real constraints, but do not try to replace the shared factual plane. Keep it compact, concrete, and self-directed.";
@@ -693,7 +695,7 @@ fn build_autonomy_strategy_refresh_input(
     {
         let _ = writeln!(input, "\n{}\n", block);
     }
-    if let Some(block) = render_private_garden_block(
+    if let Some(block) = render_strategy_garden_data(
         private_garden_docs,
         memory_policy(profile).private_garden.recent_doc_count,
         policy.grounding_max_len,
@@ -754,6 +756,9 @@ fn normalize_autonomy_strategy(
     strategy.updated_at = updated_at;
     (strategy.is_meaningful() || strategy.idle_enabled).then_some(strategy)
 }
+
+#[cfg(test)]
+mod garden_input_tests;
 
 #[cfg(test)]
 mod tests {

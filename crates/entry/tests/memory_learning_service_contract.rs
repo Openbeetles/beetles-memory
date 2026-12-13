@@ -184,16 +184,22 @@ fn runtime_for_subject(
     registry: SubjectRegistry,
     agent_id: &str,
 ) -> Arc<MemoryRuntime> {
-    Arc::new(
-        MemoryRuntime::builder()
-            .identity(MemoryIdentity::new(agent_id, "owner-shared").expect("identity"))
-            .scope(MemoryScope::new("desktop.embedded", "shared-chat").expect("scope"))
-            .store(store)
-            .subject_registry(registry)
-            .subject_id(default_agent_subject_id(agent_id))
-            .build()
-            .expect("runtime"),
-    )
+    try_runtime_for_subject(store, registry, agent_id).expect("runtime")
+}
+
+fn try_runtime_for_subject(
+    store: MemoryStoreHandle,
+    registry: SubjectRegistry,
+    agent_id: &str,
+) -> bm_sdk::Result<Arc<MemoryRuntime>> {
+    MemoryRuntime::builder()
+        .identity(MemoryIdentity::new(agent_id, "owner-shared").expect("identity"))
+        .scope(MemoryScope::new("desktop.embedded", "shared-chat").expect("scope"))
+        .store(store)
+        .subject_registry(registry)
+        .subject_id(default_agent_subject_id(agent_id))
+        .build()
+        .map(Arc::new)
 }
 
 fn runtime_for_subject_and_actor(
@@ -273,6 +279,7 @@ fn embedded_service_attaches_existing_multi_subject_runtimes_with_one_store_auth
     )
     .expect("Store");
     let registry = two_agent_registry();
+    store.initialize_subject_registry(registry.clone()).unwrap();
     let runtime_a = runtime_for_subject(store.clone(), registry.clone(), "agent-a");
     let runtime_b = runtime_for_subject(store.clone(), registry.clone(), "agent-b");
     assert!(runtime_a.learning_service_status_authority().is_err());
@@ -362,9 +369,13 @@ fn embedded_service_attaches_existing_multi_subject_runtimes_with_one_store_auth
 
     let different_registry = SubjectRegistry::single_agent_default("owner-shared", "agent-a")
         .expect("different registry");
-    let wrong_registry = runtime_for_subject(store.clone(), different_registry, "agent-a");
+    assert!(matches!(
+        try_runtime_for_subject(store.clone(), different_registry, "agent-a"),
+        Err(bm_sdk::Error::Conflict { stage: "subject_authority", message })
+            if message == "registry_expectation_mismatch"
+    ));
     assert!(service
-        .attach_runtime(wrong_registry, control_authorities_b.clone())
+        .attach_runtime(Arc::clone(&runtime_a), control_authorities_b.clone())
         .is_err());
     let different_store = MemoryStoreHandle::open(
         StoreBackendConfig::in_memory(profile).expect("different Store config"),
@@ -858,24 +869,15 @@ fn rejected_start_and_attach_leave_every_candidate_store_unchanged() {
 
     let wrong_registry =
         SubjectRegistry::single_agent_default("owner-shared", "agent-b").expect("wrong registry");
-    let wrong_registry_runtime =
-        runtime_for_subject(store.clone(), wrong_registry.clone(), "agent-b");
-    let wrong_registry_governor = runtime_for_subject_and_actor(
-        store.clone(),
-        wrong_registry,
-        "agent-b",
-        &bm_sdk::system_governor_subject_id("owner-shared"),
-    );
-    let wrong_registry_controls = wrong_registry_governor
-        .learning_service_control_authorities()
-        .expect("wrong-registry controls");
     source.set_revision(3);
     let before_wrong_registry = store
         .export_replay_snapshot()
         .expect("snapshot before wrong registry");
-    assert!(service
-        .attach_runtime(wrong_registry_runtime, wrong_registry_controls)
-        .is_err());
+    assert!(matches!(
+        try_runtime_for_subject(store.clone(), wrong_registry, "agent-b"),
+        Err(bm_sdk::Error::Conflict { stage: "subject_authority", message })
+            if message == "registry_expectation_mismatch"
+    ));
     assert_eq!(
         store
             .export_replay_snapshot()

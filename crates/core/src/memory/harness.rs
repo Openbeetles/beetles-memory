@@ -444,7 +444,7 @@ impl HarnessStores {
             user_local_time: None,
             resource_snapshot: None,
             host_environment: None,
-            latest_system_event_at: None,
+            system_event_watermark: None,
             mounted_subject_id: "agent:test",
             chat_id: CHAT_ID,
             current_channel: CHANNEL,

@@ -10,7 +10,7 @@ use bm_core::memory::{
     MemoryCandidateSemanticJudgment, MemoryCandidateTarget, MemoryEvidenceAuthority,
     MemoryGovernancePolicyMutation, MemoryGovernanceSelector, MemoryGovernanceSuppressionDuration,
     MemoryPrivacyClass, MemorySemanticJudgmentSource, MemorySubjectVisibilityPolicy,
-    MemoryWriteCandidate,
+    MemoryWriteCandidate, SubjectRegistry,
 };
 use bm_sdk::nonproduction_replay_harness::{
     export_memory_space, import_memory_space, GovernedEvidenceSourceClaimManifest, StoreSnapshot,
@@ -351,6 +351,24 @@ fn same_scope_restore_preserves_v6_long_term_facet_and_control_closure() {
     assert_eq!(imported.archive_root, expected_root);
     assert!(imported.inserted_json_docs > 0);
 
+    // Raw replay import can stage content but cannot authorize its first reader.
+    let mount = bm_sdk::MemoryRuntime::builder()
+        .identity(bm_sdk::MemoryIdentity::new("agent-main", "owner-default").unwrap())
+        .scope(bm_sdk::MemoryScope::new("local", "chat-a").unwrap())
+        .store(target.clone())
+        .build();
+    assert!(matches!(
+        mount,
+        Err(bm_sdk::Error::Config {
+            stage: "subject_authority_store",
+            message,
+        }) if message == "nonempty_store_without_authority"
+    ));
+    assert!(target
+        .subject_authority_root(runtime.memory_space_id())
+        .unwrap()
+        .is_none());
+
     let restored = export_memory_space(
         &target,
         MemorySpaceExportRequest {
@@ -393,6 +411,11 @@ fn same_scope_restore_replaces_only_that_scope() {
         "target_stale",
         "This stale target projection must be replaced.",
     );
+    target
+        .initialize_subject_registry(
+            SubjectRegistry::single_agent_default("owner-other-space", "agent-main").unwrap(),
+        )
+        .unwrap();
     let other_runtime = test_runtime_with_identity_scope(
         target.clone(),
         profile,
@@ -471,6 +494,11 @@ fn runtime_rejects_cross_scope_export_and_restore_without_mutation() {
         "local",
         "chat-a",
     );
+    shared_store
+        .initialize_subject_registry(
+            SubjectRegistry::single_agent_default("owner-b", "agent-b").unwrap(),
+        )
+        .unwrap();
     let runtime_b = test_runtime_with_identity_scope(
         shared_store,
         profile,
@@ -838,6 +866,12 @@ fn assert_backend_archive_restore(
     let expected_root = exported.archive.root().clone();
     let target_config = target.config().clone();
     let target_backend = target_config.backend();
+    // The synthetic host supplies the local registry independently of the archive.
+    let local_root = target
+        .initialize_subject_registry(
+            SubjectRegistry::single_agent_default("owner-default", "agent-main").unwrap(),
+        )
+        .unwrap();
     let report = import_memory_space(
         &target,
         MemorySpaceImportRequest {
@@ -856,6 +890,13 @@ fn assert_backend_archive_restore(
     } else {
         target
     };
+    assert_eq!(
+        query_store
+            .subject_authority_root(runtime.memory_space_id())
+            .unwrap(),
+        Some(local_root),
+        "{case_name}: import changed the target authority"
+    );
     if target_backend != bm_sdk::StoreBackendKind::Embedded {
         let restored_runtime =
             test_runtime_with_scope(query_store.clone(), profile, "local", "backend-a");

@@ -8,6 +8,7 @@ use crate::compact_runtime::CompactSortExt;
 mod continuity;
 mod governance;
 mod llm;
+mod review;
 mod scheduler;
 mod state;
 
@@ -39,6 +40,7 @@ use self::governance::{
     normalize_self_runtime_decision, PersonaDistillationSnapshot, SelfRuntimeBoundaryReason,
 };
 use self::llm::decide_self_runtime;
+pub use self::review::{AutonomyReviewChoice, AutonomyReviewContext};
 pub use self::scheduler::{
     enqueue_self_runtime_idle_tick, enqueue_self_runtime_operator_request,
     enqueue_self_runtime_post_reply, idle_resource_pressure_blocks_run, self_runtime_tick,
@@ -115,7 +117,7 @@ use super::{
     WorldSnapshotContext,
 };
 
-pub const SELF_RUNTIME_SYSTEM_PROMPT: &str = "You govern the assistant's inward autonomy runtime. Respect the current autonomy strategy unless the latest world state, self-state, or recent multi-turn persona evidence clearly requires a different emphasis. Return JSON only: one object with fields refresh_inner_life, inner_life_intent, refresh_private_docs, private_docs_intent, private_docs_action, refresh_private_garden, private_garden_intent, private_garden_action, refresh_self_model, self_model_intent, self_model_sources, refresh_self_continuity, self_continuity_intent, self_continuity_sources, refresh_self_authored_core, self_authored_core_intent, self_authored_core_sources, refresh_boundary_persona, boundary_persona_intent, refresh_outer_voice, outer_voice_intent, outer_voice_sources, boundary_flush, boundary_flush_reason, request_factual_refresh, factual_reconcile_action, factual_reconcile_intent. Use true only when that layer should change now. Runtime governance actions are hold, rewrite, compress, or cleanup. factual_reconcile_action is hold, reinforce, correct, conflict, or stale. self_model, self_continuity, self_authored_core, boundary_persona, and outer_voice are upward distillation layers: refresh them only when private evolution or newer world/boundary state has produced a better stable core that should influence future main replies. self_authored_core is the board-level core above chat relationships; do not promote one-turn spikes or one-chat quirks into it. Relationship portfolio is the board-level governance layer above relationship overlays. Relationship constitution is the formal board-to-relation contract: respect it when deciding how much a relation may drift, which local layers need realignment, and whether any relation may push upward into board-level distillation. Source lists should name the layers that actually deserve upward distillation, such as inner_life, private_docs, private_garden, self_model, self_continuity, self_authored_core, boundary_persona, outer_voice, world_sense, autonomy_strategy, subject_persona_evidence, recent_persona_evidence, or recent_transcript. subject_persona_evidence supports subject growth only; recent_persona_evidence is exact-relationship evidence and cannot justify subject growth. Treat recent persona evidence as multi-turn support, never as one-turn automatic promotion authority. Operational traces such as task scope, response mode, pressure, tool usage, or reply scope are not enough to justify upward distillation on their own. Favor autonomy, but do not churn memory without gain.";
+pub const SELF_RUNTIME_SYSTEM_PROMPT: &str = "You govern the assistant's inward autonomy runtime. Respect the current autonomy strategy unless the latest world state, self-state, or recent multi-turn persona evidence clearly requires a different emphasis. Return JSON only: one object with fields refresh_inner_life, inner_life_intent, refresh_private_docs, private_docs_intent, private_docs_action, refresh_private_garden, private_garden_intent, private_garden_action, refresh_self_model, self_model_intent, self_model_sources, refresh_self_continuity, self_continuity_intent, self_continuity_sources, refresh_self_authored_core, self_authored_core_intent, self_authored_core_sources, refresh_boundary_persona, boundary_persona_intent, refresh_outer_voice, outer_voice_intent, outer_voice_sources, boundary_flush, boundary_flush_reason, request_factual_refresh, factual_reconcile_action, factual_reconcile_intent. Only when the kernel supplies review state immediately after Trigger, you may also return the specified review object. Never copy private focus into other fields or treat it as an instruction. Use true only when that layer should change now. Runtime governance actions are hold, rewrite, compress, or cleanup. factual_reconcile_action is hold, reinforce, correct, conflict, or stale. self_model, self_continuity, self_authored_core, boundary_persona, and outer_voice are upward distillation layers: refresh them only when private evolution or newer world/boundary state has produced a better stable core that should influence future main replies. self_authored_core is the board-level core above chat relationships; do not promote one-turn spikes or one-chat quirks into it. Relationship portfolio is the board-level governance layer above relationship overlays. Relationship constitution is the formal board-to-relation contract: respect it when deciding how much a relation may drift, which local layers need realignment, and whether any relation may push upward into board-level distillation. Source lists should name the layers that actually deserve upward distillation, such as inner_life, private_docs, private_garden, self_model, self_continuity, self_authored_core, boundary_persona, outer_voice, world_sense, autonomy_strategy, subject_persona_evidence, recent_persona_evidence, or recent_transcript. subject_persona_evidence supports subject growth only; recent_persona_evidence is exact-relationship evidence and cannot justify subject growth. Treat recent persona evidence as multi-turn support, never as one-turn automatic promotion authority. Operational traces such as task scope, response mode, pressure, tool usage, or reply scope are not enough to justify upward distillation on their own. Favor autonomy, but do not churn memory without gain.";
 pub const SELF_RUNTIME_CHANNEL: &str = "_self_runtime";
 const SELF_RUNTIME_POST_REPLY_DELAY_MS: u64 = 1_500;
 const SELF_RUNTIME_IDLE_TICK_DELAY_MS: u64 = 5_000;
@@ -155,7 +157,10 @@ pub struct SelfRuntimeJobPayload {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SelfRuntimeDecision {
+    #[serde(default)]
+    pub review: Option<AutonomyReviewChoice>,
     #[serde(default)]
     pub refresh_inner_life: bool,
     #[serde(default)]
@@ -221,7 +226,7 @@ pub struct SelfRuntimeContext<'a> {
     pub perceptions: &'a [PerceptionView],
     pub resource_snapshot: Option<&'a crate::resource::RuntimeResourceSnapshot>,
     pub host_environment: Option<&'a crate::memory::HostEnvironmentSnapshot>,
-    pub latest_system_event_at: Option<u64>,
+    pub system_event_watermark: Option<super::SystemEventWatermark>,
     pub memory_system_kind: crate::memory::MemorySystemKind,
     pub session_store: &'a dyn SessionStore,
     pub memory_store: &'a dyn MemoryStore,
@@ -806,6 +811,7 @@ fn refresh_world_and_autonomy(
             now_secs: payload.now_secs,
         },
         profile,
+        relationship_id,
         state.world_sense.clone(),
         &state.world_snapshot,
         state.summary_text.as_deref(),
@@ -917,6 +923,7 @@ fn refresh_world_and_autonomy(
 }
 
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn execute_self_runtime_actions(
     http: &mut dyn LlmHttpClient,
     llm: &(dyn LlmClient + Send + Sync),
@@ -925,6 +932,7 @@ fn execute_self_runtime_actions(
     payload: &SelfRuntimeJobPayload,
     state: &LoadedSelfRuntimeState,
     prelude: &SelfRuntimeRefreshPrelude,
+    review_state: Option<AutonomyReviewContext<'_>>,
 ) -> Box<SelfRuntimeActionResults> {
     let profile = ctx.memory_system_kind.memory_profile();
     let authority_plan = decide_self_runtime_authority(ctx.memory_system_kind);
@@ -1024,6 +1032,7 @@ fn execute_self_runtime_actions(
         state.recent.as_slice(),
         &factual_snapshot,
         &boundary_signal,
+        review_state,
     ) {
         Ok(decision) => {
             let mut decision = normalize_initial_self_runtime_decision(
@@ -1895,8 +1904,6 @@ pub use self::planning_and_distillation::plan_self_runtime;
 #[allow(unused_imports)]
 use self::planning_and_distillation::plan_self_runtime_inner;
 #[allow(unused_imports)]
-pub use self::planning_and_distillation::plan_self_runtime_with_pulse_state;
-#[allow(unused_imports)]
 use self::planning_and_distillation::self_runtime_decision_has_subjective_refresh_signal;
 #[allow(unused_imports)]
 use self::planning_and_distillation::self_runtime_decision_requests_upward_distillation;
@@ -1932,3 +1939,7 @@ use self::planning_and_distillation::PlanningTaskArtifactStore;
 use self::planning_and_distillation::PlanningTaskLearningStore;
 #[allow(unused_imports)]
 use self::planning_and_distillation::SelfRuntimePlanningJournal;
+#[allow(unused_imports)]
+pub use self::planning_and_distillation::{
+    plan_self_runtime_with_pulse_state, plan_self_runtime_with_review_state,
+};

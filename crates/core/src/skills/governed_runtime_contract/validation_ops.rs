@@ -6,6 +6,7 @@ pub enum RuntimeSkillProjectionRenderOutcome {
     NotRequested,
     Rendered,
     DroppedBudget,
+    DroppedDuplicate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +42,17 @@ impl RuntimeSkillProjectionRenderReceipt {
     ) -> crate::error::Result<Self> {
         Self::try_for_material(
             RuntimeSkillProjectionRenderOutcome::DroppedBudget,
+            candidate_ref.into(),
+            content_digest.into(),
+        )
+    }
+
+    pub fn try_dropped_duplicate(
+        candidate_ref: impl Into<String>,
+        content_digest: impl Into<String>,
+    ) -> crate::error::Result<Self> {
+        Self::try_for_material(
+            RuntimeSkillProjectionRenderOutcome::DroppedDuplicate,
             candidate_ref.into(),
             content_digest.into(),
         )

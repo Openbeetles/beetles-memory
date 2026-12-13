@@ -758,7 +758,8 @@ pub use self_model::{
 pub use self_runtime::{
     enqueue_self_runtime_idle_tick, enqueue_self_runtime_operator_request,
     enqueue_self_runtime_post_reply, idle_resource_pressure_blocks_run, plan_self_runtime,
-    plan_self_runtime_with_pulse_state, self_runtime_tick, SelfRuntimeContext, SelfRuntimeDecision,
+    plan_self_runtime_with_pulse_state, plan_self_runtime_with_review_state, self_runtime_tick,
+    AutonomyReviewChoice, AutonomyReviewContext, SelfRuntimeContext, SelfRuntimeDecision,
     SelfRuntimeExecutionPlanV1, SelfRuntimeInitialPlanningStateV1, SelfRuntimeJobPayload,
     SelfRuntimeOutcome, SelfRuntimePlannedEffectV1, SelfRuntimeTrigger,
     SubjectSoulRelationshipRuntimeReadStore, SELF_RUNTIME_CHANNEL, SELF_RUNTIME_SYSTEM_PROMPT,
@@ -873,7 +874,7 @@ pub use subject_space::{
 pub use subject_working_continuity::{
     distill_episodic_pulse_from_turn, effective_continuity_relationship_id,
     subject_working_continuity_key, ContinuityPulseKind, EpisodicContinuityPulseV1,
-    SubjectWorkingContinuityV1, MAX_WORKING_CONTINUITY_PULSES_ESP,
+    SubjectWorkingContinuityV1, SystemEventWatermark, MAX_WORKING_CONTINUITY_PULSES_ESP,
     MAX_WORKING_CONTINUITY_PULSES_HOST, MAX_WORKING_CONTINUITY_SYSTEM_PULSES_ESP,
     MAX_WORKING_CONTINUITY_SYSTEM_PULSES_HOST, SUBJECT_WORKING_CONTINUITY_NAMESPACE,
     SUBJECT_WORKING_CONTINUITY_SCHEMA_VERSION,

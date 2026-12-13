@@ -4,6 +4,9 @@ use bm_core::{
 };
 use std::collections::BTreeSet;
 
+#[path = "subject_authorization_contract/disclosure.rs"]
+mod disclosure;
+
 fn subject(id: &str) -> SubjectRef {
     SubjectRef::new("team", id, 1).unwrap()
 }

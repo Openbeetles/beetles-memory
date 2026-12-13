@@ -5,7 +5,6 @@ mod support;
 use std::sync::Arc;
 
 use bm_core::memory::{GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef, GovernedOwnerRevisionRef};
-use bm_core::platform::Platform as _;
 use bm_sdk::{
     CanonicalTurnDelta, ConversationScope, IngressKind, LlmClient, LlmHttpClient, LlmResponse,
     MemoryAuditSink, MemoryClock, MemoryIdentity, MemoryInspectionRequest,
@@ -357,7 +356,10 @@ fn runtime_projection_accepts_the_exact_procedural_ceiling_and_rejects_ceiling_m
                 title: "Exact procedural ceiling".to_string(),
                 summary: "Bind complete procedural rendering to the minimum accepted ceiling."
                     .to_string(),
-                content: format!("1. {sentinel}\n2. Verify the exact render receipt."),
+                content: format!(
+                    "1. {sentinel}\n{}2. Verify the exact render receipt.",
+                    "Inspect the governed procedure.\n".repeat(36)
+                ),
                 citations: vec!["operator accepted".to_string()],
                 source_chat_id: Some("chat-1".to_string()),
                 observed_at: 1_800_000_000,
@@ -367,21 +369,21 @@ fn runtime_projection_accepts_the_exact_procedural_ceiling_and_rejects_ceiling_m
         .expect("write exact-ceiling governed procedure");
     assert!(write.accepted, "{write:#?}");
 
-    let project = |system_max_len| {
-        runtime
-            .project(MemoryProjectionRequest {
-                binding: bm_sdk::ProceduralProjectionBindingV1::Preview,
-                temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
-                structured_query_facets: Vec::new(),
-                user_query: "exact procedural ceiling".to_string(),
-                system_max_len,
-                recent_messages_limit: 8,
-                pressure: PressureLevel::Normal,
-                mode_input: RuntimeLifecycleModeInput::default(),
-                tool_registry_refs: Vec::new(),
-            })
-            .expect("project exact-ceiling governed procedure")
+    let try_project = |system_max_len| {
+        runtime.project(MemoryProjectionRequest {
+            binding: bm_sdk::ProceduralProjectionBindingV1::Preview,
+            temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+            structured_query_facets: Vec::new(),
+            user_query: "exact procedural ceiling".to_string(),
+            system_max_len,
+            recent_messages_limit: 8,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            tool_registry_refs: Vec::new(),
+        })
     };
+    assert!(matches!(try_project(1), Err(error) if error.stage() == "memory_projection"));
+    let project = |limit| try_project(limit).expect("project exact-ceiling governed procedure");
     let rendered_count = |projection: &bm_sdk::MemoryProjectionOutput| {
         projection
             .report()
@@ -391,7 +393,10 @@ fn runtime_projection_accepts_the_exact_procedural_ceiling_and_rejects_ceiling_m
             .count()
     };
 
-    let mut rejected = 1_usize;
+    // Keep the search inside the range where mandatory boundaries fit.
+    // The complete procedure alone exceeds the lower bound.
+    let mut rejected = 1024_usize;
+    assert_eq!(rendered_count(&project(rejected)), 0);
     let mut accepted = 4096_usize;
     assert_eq!(rendered_count(&project(accepted)), 1);
     while rejected + 1 < accepted {
@@ -490,7 +495,7 @@ fn runtime_projection_keeps_the_fitting_item_and_drops_only_the_n_plus_one_item(
             temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
             structured_query_facets: Vec::new(),
             user_query: "n plus one budget".to_string(),
-            system_max_len: 4096,
+            system_max_len: 2048,
             recent_messages_limit: 8,
             pressure: PressureLevel::Normal,
             mode_input: RuntimeLifecycleModeInput::default(),
@@ -536,19 +541,21 @@ fn runtime_projection_keeps_the_fitting_item_and_drops_only_the_n_plus_one_item(
     );
 }
 
-#[test]
-fn runtime_projection_attributes_identical_procedures_to_distinct_opaque_candidates() {
+const SHARED_PROCEDURE: &str =
+    "1. DUPLICATE_CONTENT_PROCEDURE_SENTINEL\n2. Verify exact attribution.";
+const PROCEDURE_SUMMARY: &str = "Prove candidate identity does not collapse equal content.";
+
+fn project_procedure_pair(second_summary: &str) -> bm_sdk::MemoryProjectionOutput {
     let profile = runtime_skill_test_profile();
     let platform = empty_store_platform(profile);
     let runtime = test_runtime(platform, profile);
-    let procedure = "1. DUPLICATE_CONTENT_PROCEDURE_SENTINEL\n2. Verify exact attribution.";
-    let make_write = |name: &str, candidate_ref: &str, digest_digit: char| {
+    let make_write = |name: &str, candidate_ref: &str, digest_digit: char, summary: &str| {
         let mut input = support::governed_runtime_skill_write(RuntimeSkillWrite {
             name: name.to_string(),
             topic: "duplicate procedure".to_string(),
             title: "Duplicate content procedure".to_string(),
-            summary: "Prove candidate identity does not collapse equal content.".to_string(),
-            content: procedure.to_string(),
+            summary: summary.to_string(),
+            content: SHARED_PROCEDURE.to_string(),
             citations: vec!["operator accepted".to_string()],
             source_chat_id: Some("chat-1".to_string()),
             observed_at: 1_800_000_000,
@@ -562,8 +569,18 @@ fn runtime_projection_attributes_identical_procedures_to_distinct_opaque_candida
     let write = runtime
         .seed_runtime_skills_for_replay(
             vec![
-                make_write("duplicate_a", "test:duplicate-procedure-a", 'a'),
-                make_write("duplicate_b", "test:duplicate-procedure-b", 'b'),
+                make_write(
+                    "duplicate_a",
+                    "test:duplicate-procedure-a",
+                    'a',
+                    PROCEDURE_SUMMARY,
+                ),
+                make_write(
+                    "duplicate_b",
+                    "test:duplicate-procedure-b",
+                    'b',
+                    second_summary,
+                ),
             ],
             support::runtime_skill_subject_scope(),
         )
@@ -571,7 +588,7 @@ fn runtime_projection_attributes_identical_procedures_to_distinct_opaque_candida
     assert!(write.accepted, "{write:#?}");
     assert_eq!(write.changed, 2, "{write:#?}");
 
-    let projection = runtime
+    runtime
         .project(MemoryProjectionRequest {
             binding: bm_sdk::ProceduralProjectionBindingV1::Preview,
             temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
@@ -583,15 +600,61 @@ fn runtime_projection_attributes_identical_procedures_to_distinct_opaque_candida
             mode_input: RuntimeLifecycleModeInput::default(),
             tool_registry_refs: Vec::new(),
         })
-        .expect("project equal-content governed procedures");
+        .expect("project governed procedure pair")
+}
+
+#[test]
+fn runtime_projection_keeps_distinct_blocks_with_a_shared_procedure_body() {
+    let variant = "Different summary for a separate context.";
+    let projection = project_procedure_pair(variant);
+    let reports = projection.report().procedural_delivery_reports();
+    assert_eq!(reports.len(), 2);
+    assert_ne!(reports[0].candidate_ref, reports[1].candidate_ref);
+    assert!(reports
+        .iter()
+        .all(|report| report.rendered && report.selected));
+    let provider = projection.provider_payload().system_memory_block();
+    for summary in [PROCEDURE_SUMMARY, variant] {
+        assert_eq!(
+            provider
+                .matches(&format!("{summary}\n{SHARED_PROCEDURE}"))
+                .count(),
+            1
+        );
+    }
+    assert!(projection.report().audit().delivery_digest_verified);
+    assert_eq!(
+        projection.report().audit().delivery_digest_candidate_count,
+        2
+    );
+}
+
+#[test]
+fn runtime_projection_attributes_identical_procedures_to_distinct_opaque_candidates() {
+    let projection = project_procedure_pair(PROCEDURE_SUMMARY);
     let reports = projection.report().procedural_delivery_reports();
     assert_eq!(reports.len(), 2, "{reports:#?}");
     assert_ne!(reports[0].candidate_ref, reports[1].candidate_ref);
+    assert!(reports.iter().all(|report| report.selected));
+    assert_eq!(
+        projection
+            .provider_payload()
+            .system_memory_block()
+            .matches(SHARED_PROCEDURE)
+            .count(),
+        1
+    );
     let rendered = reports
         .iter()
         .filter(|report| report.rendered)
         .collect::<Vec<_>>();
     assert_eq!(rendered.len(), 1, "{reports:#?}");
+    let duplicate = reports.iter().find(|report| !report.rendered).unwrap();
+    assert!(rendered[0].candidate_ref < duplicate.candidate_ref);
+    assert_eq!(
+        duplicate.drop_reasons.as_slice(),
+        &[bm_sdk::RuntimeSkillDeliveryDropReason::DuplicateProviderContent]
+    );
     assert_eq!(
         projection
             .provider_payload()
@@ -828,22 +891,33 @@ fn runtime_projection_applies_the_shared_program_privacy_matrix_to_every_surface
 fn runtime_projection_does_not_read_cross_subject_or_cross_space_runtime_skills() {
     let profile = runtime_skill_test_profile();
     let platform = empty_store_platform(profile);
-    let main = support::test_runtime_with_identity_scope(
-        platform.clone(),
-        profile,
-        "agent-main",
-        "owner-default",
-        "local",
-        "chat-1",
-    );
-    let foreign_subject = support::test_runtime_with_identity_scope(
-        platform.clone(),
-        profile,
-        "agent-foreign",
-        "owner-default",
-        "local",
-        "chat-foreign-subject",
-    );
+    let mut registry =
+        bm_sdk::SubjectRegistry::single_agent_default("owner-default", "agent-main").unwrap();
+    registry
+        .upsert_subject(bm_sdk::SubjectDescriptor::agent_persona(
+            bm_sdk::default_agent_subject_id("agent-foreign"),
+            "agent-foreign",
+        ))
+        .unwrap();
+    let mount = |agent: &str, chat: &str| {
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new(agent, "owner-default").unwrap())
+            .scope(MemoryScope::new("local", chat).unwrap())
+            .store(platform.clone())
+            .subject_registry(registry.clone())
+            .clock(Arc::new(RuntimeSkillPremiseTestClock))
+            .capability_policy(bm_sdk::MemoryCapabilityPolicy::strict_profile())
+            .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+            .build()
+            .unwrap()
+    };
+    let main = mount("agent-main", "chat-1");
+    let foreign_subject = mount("agent-foreign", "chat-foreign-subject");
+    platform
+        .initialize_subject_registry(
+            bm_sdk::SubjectRegistry::single_agent_default("owner-foreign", "agent-main").unwrap(),
+        )
+        .unwrap();
     let foreign_space = support::test_runtime_with_identity_scope(
         platform,
         profile,
@@ -852,6 +926,10 @@ fn runtime_projection_does_not_read_cross_subject_or_cross_space_runtime_skills(
         "local",
         "chat-foreign-space",
     );
+    assert_eq!(main.memory_space_id(), foreign_subject.memory_space_id());
+    assert_ne!(main.subject_id(), foreign_subject.subject_id());
+    assert_ne!(main.memory_space_id(), foreign_space.memory_space_id());
+    assert_eq!(main.subject_id(), foreign_space.subject_id());
     let seed = |runtime: &MemoryRuntime, name: &str, sentinel: &str| {
         let write = runtime
             .seed_runtime_skills_for_replay(
@@ -884,29 +962,38 @@ fn runtime_projection_does_not_read_cross_subject_or_cross_space_runtime_skills(
         "CROSS_SPACE_PROCEDURE_SENTINEL",
     );
 
-    for (query, sentinel) in [
+    for (source, query, sentinel) in [
         (
+            &foreign_subject,
             "cross subject projection guard",
             "CROSS_SUBJECT_PROCEDURE_SENTINEL",
         ),
         (
+            &foreign_space,
             "cross space projection guard",
             "CROSS_SPACE_PROCEDURE_SENTINEL",
         ),
     ] {
-        let projection = main
-            .project(MemoryProjectionRequest {
-                binding: bm_sdk::ProceduralProjectionBindingV1::Preview,
-                temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
-                structured_query_facets: Vec::new(),
-                user_query: query.to_string(),
-                system_max_len: 4096,
-                recent_messages_limit: 8,
-                pressure: PressureLevel::Normal,
-                mode_input: RuntimeLifecycleModeInput::default(),
-                tool_registry_refs: Vec::new(),
-            })
-            .expect("project current mounted scope");
+        let project = |runtime: &MemoryRuntime| {
+            runtime
+                .project(MemoryProjectionRequest {
+                    binding: bm_sdk::ProceduralProjectionBindingV1::Preview,
+                    temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,
+                    structured_query_facets: Vec::new(),
+                    user_query: query.to_string(),
+                    system_max_len: 4096,
+                    recent_messages_limit: 8,
+                    pressure: PressureLevel::Normal,
+                    mode_input: RuntimeLifecycleModeInput::default(),
+                    tool_registry_refs: Vec::new(),
+                })
+                .expect("project current mounted scope")
+        };
+        assert!(project(source)
+            .provider_payload()
+            .system_memory_block()
+            .contains(sentinel));
+        let projection = project(&main);
         assert!(projection.report().procedural_delivery_reports().is_empty());
         assert!(!projection
             .provider_payload()
@@ -1037,39 +1124,77 @@ fn runtime_rejects_host_asserted_governed_premise_presence() {
 fn runtime_projection_isolates_session_context_by_chat_scope_under_same_store_platform() {
     let profile = support::host_test_profile();
     let platform = empty_store_platform(profile);
-    platform
-        .replay_harness()
-        .session_store()
-        .append("chat-a", "user", "chat-a-only-user")
-        .expect("seed chat-a user");
-    platform
-        .replay_harness()
-        .session_store()
-        .append("chat-a", "assistant", "chat-a-only-assistant")
-        .expect("seed chat-a assistant");
-    platform
-        .replay_harness()
-        .session_store()
-        .append("chat-b", "user", "chat-b-only-user")
-        .expect("seed chat-b user");
-    platform
-        .replay_harness()
-        .session_store()
-        .append("chat-b", "assistant", "chat-b-only-assistant")
-        .expect("seed chat-b assistant");
-    platform
-        .replay_harness()
-        .session_summary_store()
-        .set_with_count("chat-a", "chat-a-only-summary", 2)
-        .expect("seed chat-a summary");
-    platform
-        .replay_harness()
-        .session_summary_store()
-        .set_with_count("chat-b", "chat-b-only-summary", 2)
-        .expect("seed chat-b summary");
-
     let runtime_a = test_runtime_with_scope(platform.clone(), profile, "local", "chat-a");
     let runtime_b = test_runtime_with_scope(platform, profile, "local", "chat-b");
+
+    struct Summary<'a>(&'a str);
+    impl bm_sdk::ConversationCompactionModel for Summary<'_> {
+        fn summarize(&mut self, _: &str, dialogue: &str) -> Result<String> {
+            assert!(dialogue.contains(&format!("{}-only-user", self.0)));
+            assert!(dialogue.contains(&format!("{}-only-assistant", self.0)));
+            Ok(format!("{}-only-summary", self.0))
+        }
+    }
+    for runtime in [&runtime_a, &runtime_b] {
+        let chat = runtime.scope().chat_id.as_str();
+        runtime
+            .commit_transcript(bm_sdk::MemoryTranscriptCommitRequest {
+                turn: CanonicalTurnDelta {
+                    turn_id: format!("turn-{chat}"),
+                    conversation: ConversationScope {
+                        channel: "local".into(),
+                        chat_id: chat.into(),
+                        conversation_id: Some(chat.into()),
+                    },
+                    subject: runtime.subject_id().into(),
+                    delivery_status: MemoryTurnDeliveryStatus::Delivered,
+                    source: MemoryTurnSource {
+                        ingress: IngressKind::User,
+                        channel: "local".into(),
+                        provider: None,
+                        protocol: MemoryTurnProtocol::Native,
+                        endpoint: None,
+                        model_alias: None,
+                        model_resolved: None,
+                        request_id: None,
+                        client_conversation_hint: None,
+                    },
+                    actor: None,
+                    input_messages: vec![TranscriptInputMessage::user(format!("{chat}-only-user"))],
+                    assistant_messages: vec![bm_sdk::TranscriptAssistantMessage::complete(
+                        TranscriptInputMessage::assistant(format!("{chat}-only-assistant")),
+                    )],
+                    tool_observations: vec![],
+                    external_content_used: false,
+                    candidate_ids: vec![],
+                },
+                host_refs: vec![],
+            })
+            .unwrap();
+        runtime
+            .compact_conversation_with_model(
+                bm_sdk::MemoryConversationCompactionRequest {
+                    key: bm_core::memory::ConversationKey::new(
+                        runtime.memory_space_id(),
+                        "local",
+                        chat,
+                    )
+                    .unwrap(),
+                    through_sequence: 1,
+                    operation: bm_sdk::MemoryMutationOperationIdentity::new(
+                        format!("compact-{chat}"),
+                        runtime.memory_space_id(),
+                        runtime.subject_id(),
+                        &runtime.scoped_runtime().actor_subject_id,
+                        bm_sdk::MemoryMutationOperationKind::ConversationCompaction,
+                    )
+                    .unwrap(),
+                    request_governance: false,
+                },
+                &mut Summary(chat),
+            )
+            .unwrap();
+    }
 
     let project = |runtime: &MemoryRuntime, query: &str| {
         runtime
@@ -1088,11 +1213,13 @@ fn runtime_projection_isolates_session_context_by_chat_scope_under_same_store_pl
     };
 
     let projection_a = project(&runtime_a, "what happened in chat a?");
+    assert!(projection_a.provider_payload().recent_messages().is_empty());
     let provider_a = projection_a.provider_payload().system_memory_block();
     assert!(provider_a.contains("chat-a-only-summary"), "{provider_a}");
     assert!(!provider_a.contains("chat-b-only"), "{provider_a}");
 
     let projection_b = project(&runtime_b, "what happened in chat b?");
+    assert!(projection_b.provider_payload().recent_messages().is_empty());
     let provider_b = projection_b.provider_payload().system_memory_block();
     assert!(provider_b.contains("chat-b-only-summary"), "{provider_b}");
     assert!(!provider_b.contains("chat-a-only"), "{provider_b}");

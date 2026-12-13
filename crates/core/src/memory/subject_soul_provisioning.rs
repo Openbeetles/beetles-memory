@@ -1743,6 +1743,7 @@ pub enum SubjectSoulGenerationLayerKindV1 {
     RelationshipPortfolio,
     RelationshipTopology,
     AutonomyStrategy,
+    AutonomyReview,
     InnerLife,
     FeltSignificance,
     TemperamentContinuity,
@@ -1764,6 +1765,7 @@ impl SubjectSoulGenerationLayerKindV1 {
             Self::SelfContinuity => "self_continuity",
             Self::RelationshipPortfolio => "relationship_portfolio",
             Self::RelationshipTopology => "relationship_topology",
+            Self::AutonomyReview => "autonomy_review",
             Self::AutonomyStrategy => "autonomy_strategy",
             Self::InnerLife => "inner_life",
             Self::FeltSignificance => "felt_significance",
@@ -1786,7 +1788,8 @@ impl SubjectSoulGenerationLayerKindV1 {
             | Self::AutonomyStrategy
             | Self::OuterVoice
             | Self::ConstitutionalRoot => SubjectSoulManifestOwnerRoleV1::GenerationDerived,
-            Self::TurnPersonaEvidence
+            Self::AutonomyReview
+            | Self::TurnPersonaEvidence
             | Self::SelfModel
             | Self::SelfContinuity
             | Self::InnerLife

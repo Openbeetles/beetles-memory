@@ -1,3 +1,7 @@
+#[path = "production_persona_learning_contract/first_choice.rs"]
+mod first_choice;
+#[path = "production_persona_learning_contract/life.rs"]
+mod life;
 mod support;
 
 use bm_sdk::*;
@@ -211,14 +215,18 @@ fn install_relationship_floor(runtime: &MemoryRuntime) {
 }
 
 fn install(runtime: &MemoryRuntime) {
+    install_model(runtime, 1, "synthetic");
+}
+
+fn install_model(runtime: &MemoryRuntime, revision: u64, model: &str) {
     runtime
         .install_governance_binding(MemoryGovernanceBindingInstallRequest {
             source_owner_id: "test-deployment".into(),
             source_config_id: "single-provider".into(),
-            source_revision: 1,
+            source_revision: revision,
             protocol: PostTurnGovernanceProviderProtocolV1::OllamaNative,
             endpoint: "http://127.0.0.1:11434/api".into(),
-            model_id: "synthetic".into(),
+            model_id: model.into(),
             credential_reference: None,
             request_timeout_ms: 30_000,
             max_input_tokens: 8192,
@@ -244,6 +252,22 @@ fn signed_persona_request(runtime: &MemoryRuntime, turn_id: &str) -> MemoryTurnF
             tool_registry_refs: vec![],
         })
         .unwrap();
+    signed_exchange(
+        runtime,
+        turn_id,
+        &projected,
+        OBSERVATION,
+        "I will distinguish the evidence from uncertainty.",
+    )
+}
+
+fn signed_exchange(
+    runtime: &MemoryRuntime,
+    turn_id: &str,
+    projected: &MemoryProjectionOutput,
+    query: &str,
+    response: &str,
+) -> MemoryTurnFinalizeRequest {
     let mut learning = PostTurnLearningInputV3::empty();
     learning.selection_receipt = Some(projected.report().selection_receipt().unwrap().clone());
     assert!(learning
@@ -274,11 +298,9 @@ fn signed_persona_request(runtime: &MemoryRuntime, turn_id: &str) -> MemoryTurnF
                 client_conversation_hint: None,
             },
             actor: None,
-            input_messages: vec![TranscriptInputMessage::user(OBSERVATION)],
+            input_messages: vec![TranscriptInputMessage::user(query)],
             assistant_messages: vec![bm_sdk::TranscriptAssistantMessage::complete(
-                TranscriptInputMessage::assistant(
-                    "I will distinguish the evidence from uncertainty.",
-                ),
+                TranscriptInputMessage::assistant(response),
             )],
             tool_observations: vec![],
             external_content_used: false,

@@ -124,9 +124,12 @@ struct SqliteFixture(std::path::PathBuf);
 #[cfg(feature = "sqlite-store")]
 impl SqliteFixture {
     fn new() -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "bm-swc-sqlite-{}-{}",
+            "bm-swc-sqlite-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

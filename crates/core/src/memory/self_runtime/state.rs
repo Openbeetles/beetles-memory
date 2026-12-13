@@ -255,7 +255,7 @@ pub(super) fn load_self_runtime_state(
         perceptions: ctx.perceptions,
         resource_snapshot: ctx.resource_snapshot,
         host_environment: ctx.host_environment,
-        latest_system_event_at: ctx.latest_system_event_at,
+        system_event_watermark: ctx.system_event_watermark,
         remind_store: ctx.remind_store,
         task_store: ctx.task_store,
     };

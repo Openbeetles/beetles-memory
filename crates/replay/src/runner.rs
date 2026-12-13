@@ -62,6 +62,9 @@ pub fn run_replay_fixture(
     }
 
     let platform = MemoryStoreHandle::open(config.backend.clone())?;
+    // The replay host establishes its own authority before importing content.
+    // Remount afterwards to consume the restored state with a fresh snapshot.
+    drop(build_replay_runtime(&platform, &config)?);
     platform.import_replay_snapshot(&fixture.store_snapshot)?;
     let runtime = build_replay_runtime(&platform, &config)?;
 

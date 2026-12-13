@@ -8,6 +8,9 @@ use bm_replay::{
     W4ExternalNoisyBenchmarkSummary, W4ExternalNoisyIndexDiagnostics,
     W4ExternalNoisyStageHitCounts,
 };
+
+#[path = "memory_benchmark_wall/soul_structure.rs"]
+mod soul_structure;
 use bm_sdk::ProfileId;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};

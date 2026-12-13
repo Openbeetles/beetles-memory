@@ -1523,23 +1523,25 @@ pub fn finalize_procedural_memory_delivery_report(
     let mut report = build_procedural_memory_delivery_report(plan)?;
     match (plan.selected(), material, receipt.outcome()) {
         (false, None, RuntimeSkillProjectionRenderOutcome::NotRequested) => Ok(report),
-        (true, Some(material), RuntimeSkillProjectionRenderOutcome::NotRequested)
-            if material.validates_plan(plan) =>
+        (true, Some(material), outcome)
+            if material.validates_plan(plan)
+                && (outcome == RuntimeSkillProjectionRenderOutcome::NotRequested
+                    || receipt.matches_material(material)) =>
         {
-            Ok(report)
-        }
-        (true, Some(material), RuntimeSkillProjectionRenderOutcome::Rendered)
-            if material.validates_plan(plan) && receipt.matches_material(material) =>
-        {
-            report.rendered = true;
-            Ok(report)
-        }
-        (true, Some(material), RuntimeSkillProjectionRenderOutcome::DroppedBudget)
-            if material.validates_plan(plan) && receipt.matches_material(material) =>
-        {
-            report
-                .drop_reasons
-                .push(RuntimeSkillDeliveryDropReason::RenderBudgetExceeded);
+            let reason = match outcome {
+                RuntimeSkillProjectionRenderOutcome::Rendered => {
+                    report.rendered = true;
+                    return Ok(report);
+                }
+                RuntimeSkillProjectionRenderOutcome::DroppedBudget => {
+                    RuntimeSkillDeliveryDropReason::RenderBudgetExceeded
+                }
+                RuntimeSkillProjectionRenderOutcome::DroppedDuplicate => {
+                    RuntimeSkillDeliveryDropReason::DuplicateProviderContent
+                }
+                RuntimeSkillProjectionRenderOutcome::NotRequested => return Ok(report),
+            };
+            report.drop_reasons.push(reason);
             report.drop_reasons.compact_sort();
             report.drop_reasons.dedup();
             Ok(report)

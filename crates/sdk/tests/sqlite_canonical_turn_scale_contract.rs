@@ -59,8 +59,17 @@ fn mount(store: MemoryStoreHandle, chat: &str, conversation: Option<&str>) -> Me
     if let Some(id) = conversation {
         scope = scope.with_conversation_id(id).unwrap();
     }
+    // Register sibling agents before the first mount pins the authority root.
+    // A later mount must not grant itself access or revoke the active reader.
+    let mut registry = SubjectRegistry::single_agent_default("scale-owner", "scale-agent").unwrap();
+    for sibling in ["another-archive-subject", "other-subject"] {
+        registry
+            .upsert_subject(SubjectDescriptor::agent_persona(sibling, sibling))
+            .unwrap();
+    }
     let runtime = MemoryRuntime::builder()
         .identity(MemoryIdentity::new("scale-agent", "scale-owner").unwrap())
+        .subject_registry(registry)
         .scope(scope)
         .store(store)
         .build()

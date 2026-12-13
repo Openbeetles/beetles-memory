@@ -624,7 +624,7 @@ pub(crate) fn load_private_projection_stage(
                 perceptions: &[],
                 resource_snapshot: params.resource_snapshot,
                 host_environment: params.host_environment,
-                latest_system_event_at: params.latest_system_event_at,
+                system_event_watermark: params.system_event_watermark,
                 remind_store: params.remind_store,
                 task_store: params.task_store,
             };

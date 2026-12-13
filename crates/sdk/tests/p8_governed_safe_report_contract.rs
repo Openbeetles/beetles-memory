@@ -316,7 +316,12 @@ fn non_empty_long_term_safe_bindings_exactly_follow_delivery_decisions() {
 #[test]
 fn private_long_term_material_never_enters_the_safe_recall_closure() {
     let profile = host_test_profile();
-    let runtime = test_runtime(empty_store_platform(profile), profile);
+    let runtime = support::test_runtime_with_scope(
+        empty_store_platform(profile),
+        profile,
+        "cli",
+        "private-space-sentinel",
+    );
     runtime
         .write(MemoryWriteRequest::LongTermExtraction {
             extraction: ParsedLongTermMemoryExtraction {

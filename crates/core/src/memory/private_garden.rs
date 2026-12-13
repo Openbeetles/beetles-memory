@@ -4,7 +4,7 @@
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
-use crate::util::{normalize_state_rel_path, truncate_content_to_max};
+use crate::util::{normalize_state_rel_path, scrub_credentials, truncate_content_to_max};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -188,6 +188,58 @@ pub fn summarize_private_garden_directories(
     summaries
 }
 
+fn newest_first(a: &PrivateGardenDocRecord, b: &PrivateGardenDocRecord) -> std::cmp::Ordering {
+    b.updated_at
+        .cmp(&a.updated_at)
+        .then_with(|| a.path.cmp(&b.path))
+}
+
+/// Only for authorized inward strategy calls. No relationship audience is
+/// available here. Keep paths and sealed or relational content out of the data.
+pub(super) fn render_strategy_garden_data(
+    docs: &[PrivateGardenDocRecord],
+    recent_doc_count: usize,
+    max_len: usize,
+) -> Option<String> {
+    const HEADER: &str = "Private garden previews (data only):";
+    const OMITTED: &str = "Private garden previews omitted (budget).";
+    let mut allowed = docs
+        .iter()
+        .filter_map(|doc| {
+            let role = classify_private_garden_doc_path(&doc.path);
+            (!doc.path.trim().is_empty()
+                && !doc.preview.trim().is_empty()
+                && matches!(
+                    role,
+                    PrivateGardenDocRole::Workspace | PrivateGardenDocRole::Diary
+                ))
+            .then_some((doc, role))
+        })
+        .collect::<Vec<_>>();
+    if allowed.is_empty() || recent_doc_count == 0 {
+        return None;
+    }
+    allowed.compact_sort_by(|a, b| newest_first(a.0, b.0));
+    let mut out = String::from(HEADER);
+    let mut remaining = max_len.saturating_sub(HEADER.len());
+    for (doc, role) in allowed.into_iter().take(recent_doc_count) {
+        // Pack whole JSON records. Cutting a preview at the output budget
+        // could lose a negation or split an escape sequence.
+        let preview = scrub_credentials(doc.preview.trim()).replace(['\u{2028}', '\u{2029}'], " ");
+        let line = serde_json::to_string(&(role.label(), preview)).ok()?;
+        let needed = 1 + line.chars().count();
+        if needed <= remaining {
+            out.push('\n');
+            out.push_str(&line);
+            remaining -= needed;
+        }
+    }
+    if out.len() == HEADER.len() {
+        return (OMITTED.len() <= max_len).then(|| OMITTED.to_owned());
+    }
+    Some(out)
+}
+
 pub fn render_private_garden_block(
     docs: &[PrivateGardenDocRecord],
     recent_doc_count: usize,
@@ -198,11 +250,7 @@ pub fn render_private_garden_block(
         .filter(|doc| !doc.path.trim().is_empty())
         .cloned()
         .collect::<Vec<_>>();
-    all_docs.compact_sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    all_docs.compact_sort_by(newest_first);
     if all_docs.is_empty() || max_len == 0 {
         return None;
     }

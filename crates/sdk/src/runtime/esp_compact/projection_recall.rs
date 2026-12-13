@@ -870,7 +870,7 @@ impl MemoryRuntime {
         delivery_digest: &str,
         applicability: bm_core::memory::ProceduralApplicabilityContextV1,
         mut std_skills: Vec<StandardAgentSkillSelectionV1>,
-        mut rskill_selections: Vec<RuntimeSkillSelectionV1>,
+        rskill_selections: Vec<RuntimeSkillSelectionV1>,
     ) -> Result<Option<Box<MemoryTurnProjectionReceiptV2>>> {
         let Some(signer) = &self.config.procedural_selection_signer else {
             return Ok(None);
@@ -879,10 +879,6 @@ impl MemoryRuntime {
         let conv_id = self.config.scope.conversation_id_or_chat_id().to_owned();
         std_skills.compact_sort_by(|a, b| a.package_id.cmp(&b.package_id));
         std_skills.dedup_by(|a, b| a.package_id == b.package_id);
-        rskill_selections.compact_sort_by(|a, b| {
-            (a.locator.owning_scope(), a.locator.owner_id())
-                .cmp(&(b.locator.owning_scope(), b.locator.owner_id()))
-        });
         let mut receipt = Box::new(MemoryTurnProjectionReceiptV2 {
             soul_source_admission: if include_soul {
                 self.current_soul_turn_source_admission()?
@@ -976,7 +972,12 @@ impl MemoryRuntime {
             graph_maintenance_required: false,
             graph_read_path_mutation_delta: 0,
             delivery_digest_verified: true,
-            delivery_digest_candidate_count: entry_count,
+            delivery_digest_candidate_count: entry_count.saturating_add(
+                procedural_delivery
+                    .iter()
+                    .filter(|item| item.rendered)
+                    .count(),
+            ),
             agent_skill_selected_count: skill_hint_count,
             agent_tool_selected_count: 0,
             agent_tool_cold_start_selection_used: false,

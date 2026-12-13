@@ -325,7 +325,7 @@ fn public_stream_preserves_the_whole_public_archive_without_disclosing_transcrip
     commit(&other, 1, FOREIGN);
 
     let policy = MemorySpacePrivateMaterialPolicy::ExcludePrivate;
-    let original = whole_with_policy(&runtime, policy);
+    let mut original = whole_with_policy(&runtime, policy);
     let expected = event_ids(&original);
     let mut selected = request(&runtime);
     selected.private_material_policy = policy;
@@ -341,6 +341,13 @@ fn public_stream_preserves_the_whole_public_archive_without_disclosing_transcrip
             .any(|s| s == private.as_bytes()));
     }
     let target = fixture.root.join("restored.db");
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let before_restore = now();
     let restored = runtime
         .restore_memory_space_stream_to_new_sqlite(
             scope(&runtime),
@@ -351,8 +358,26 @@ fn public_stream_preserves_the_whole_public_archive_without_disclosing_transcrip
         )
         .unwrap();
     assert_eq!(source, restored);
+    let after_restore = now();
     compare_events(&fixture.db(), &target, &runtime, &expected);
     let reopened = open(&target, Some(CONVERSATION));
+    // New-store timestamps belong to the destination. Establish them
+    // independently of the export under test, including a cross-second restore.
+    let (created, opened): (i64, i64) = read_only(&target)
+        .query_row(
+            "SELECT json_extract(manifest_json,'$.created_at_unix_secs'),
+                    json_extract(manifest_json,'$.last_opened_at_unix_secs') FROM bm_schema",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let created = u64::try_from(created).unwrap();
+    let opened = u64::try_from(opened).unwrap();
+    assert!((before_restore..=after_restore).contains(&created));
+    assert!((created..=now()).contains(&opened));
+    let manifest = &mut original["snapshot"]["schema_manifest"];
+    manifest["created_at_unix_secs"] = created.into();
+    manifest["last_opened_at_unix_secs"] = opened.into();
     assert_eq!(original, whole_with_policy(&reopened, policy));
     assert!(replay(&reopened).is_empty());
     assert_eq!(replay(&runtime), [RAW]);

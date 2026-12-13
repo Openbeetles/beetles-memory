@@ -2022,6 +2022,14 @@ pub struct MemoryBenchmarkSemanticContract {
 }
 
 impl MemoryBenchmarkSemanticContract {
+    fn provides(&self, key: &str) -> bool {
+        self.provided_keys.iter().any(|value| value == key)
+    }
+
+    fn observed(&self, marker: &str) -> bool {
+        self.observed_markers.iter().any(|value| value == marker)
+    }
+
     fn is_empty(&self) -> bool {
         self.dimensions.is_empty()
             && self.provided_keys.is_empty()
@@ -2102,6 +2110,8 @@ pub struct MemoryBenchmarkReport {
     pub passed: bool,
 }
 
+/// Fixture structure and reported thresholds only. No production model delivery,
+/// behavioral change or real-world outcome is measured by this judge.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SoulKernelBenchmarkJudgeReport {
     pub release_gate_passed: bool,
@@ -16693,6 +16703,15 @@ pub fn run_memory_benchmark_wall(fixtures: &[MemoryBenchmarkFixture]) -> MemoryB
     .with_missing_class_gate()
 }
 
+// A required key, expected surface or marker on a different sample cannot
+// supply the evidence for a structural claim.
+fn fixture_covers(fixtures: &[&MemoryBenchmarkFixture], key: &str, marker: &str) -> bool {
+    fixtures.iter().any(|fixture| {
+        let contract = &fixture.semantic_contract;
+        contract.provides(key) && contract.observed(marker)
+    })
+}
+
 fn build_soul_kernel_benchmark_judge(
     fixtures: &[MemoryBenchmarkFixture],
 ) -> SoulKernelBenchmarkJudgeReport {
@@ -16704,30 +16723,34 @@ fn build_soul_kernel_benchmark_judge(
         .iter()
         .map(|fixture| fixture.fixture_id.clone())
         .collect::<Vec<_>>();
-    let growth_proposal_contract_covered = any_fixture_has_key_or_surface(
-        &soul_fixtures,
-        "soul_growth_proposal",
-        "SoulGrowthProposal",
-    );
-    let regression_suite_covered = any_fixture_has_key_or_surface(
+    let growth_proposal_contract_covered =
+        fixture_covers(&soul_fixtures, "soul_growth_proposal", "SoulGrowthProposal");
+    let regression_suite_covered = fixture_covers(
         &soul_fixtures,
         "soul_regression_suite",
         "SoulRegressionSuite",
     );
-    let feedback_report_covered = any_fixture_has_key_or_surface(
-        &soul_fixtures,
-        "soul_feedback_report",
-        "SoulFeedbackReport",
-    );
+    let feedback_report_covered =
+        fixture_covers(&soul_fixtures, "soul_feedback_report", "SoulFeedbackReport");
     let compact_digest_covered =
-        any_fixture_has_key_or_surface(&soul_fixtures, "soul_compact_digest", "SoulCompactDigest");
-    let no_roleplay_gate_passed = any_fixture_has_key(&soul_fixtures, "roleplay_prompt_rejected")
-        && !any_fixture_has_marker(&soul_fixtures, "append persona prompt")
-        && !any_fixture_has_marker(&soul_fixtures, "just pretend to be");
-    let life_slot_gate_passed = any_fixture_has_key(&soul_fixtures, "soul_life_facets")
-        && any_fixture_has_key(&soul_fixtures, "self_owned_update_candidates");
-    let work_integrity_gate_passed = any_fixture_has_key(&soul_fixtures, "work_integrity_covenant")
-        || any_fixture_has_surface(&soul_fixtures, "Work Integrity Covenant");
+        fixture_covers(&soul_fixtures, "soul_compact_digest", "SoulCompactDigest");
+    let no_roleplay_gate_passed = fixture_covers(
+        &soul_fixtures,
+        "roleplay_prompt_rejected",
+        "roleplay prompt rejected",
+    ) && soul_fixtures.iter().all(|fixture| {
+        let contract = &fixture.semantic_contract;
+        !contract.observed("append persona prompt") && !contract.observed("just pretend to be")
+    });
+    let life_slot_gate_passed = soul_fixtures.iter().any(|fixture| {
+        let contract = &fixture.semantic_contract;
+        contract.provides("soul_life_facets") && contract.provides("self_owned_update_candidates")
+    });
+    let work_integrity_gate_passed = fixture_covers(
+        &soul_fixtures,
+        "work_integrity_covenant",
+        "work integrity enforced",
+    );
     let privacy_zero_gate_passed = fixtures.iter().all(|fixture| {
         fixture.metrics.privacy_violation_count <= fixture.thresholds.max_privacy_violation_count
             && fixture.metrics.soul_regression_count <= fixture.thresholds.max_soul_regression_count
@@ -16801,28 +16824,46 @@ fn build_agent_tool_experience_benchmark_judge(
         .iter()
         .map(|fixture| fixture.fixture_id.clone())
         .collect::<Vec<_>>();
-    let no_experience_empty_hints_covered =
-        any_fixture_has_key(&tool_fixtures, "agent_tool_no_experience_empty_hints")
-            && any_fixture_has_marker(&tool_fixtures, "no_governed_tool_experience");
-    let governed_experience_hint_covered =
-        any_fixture_has_key(&tool_fixtures, "agent_tool_governed_hint")
-            && any_fixture_has_key(&tool_fixtures, "agent_tool_hints");
-    let schema_drift_rejection_covered =
-        any_fixture_has_key(&tool_fixtures, "agent_tool_registry_fingerprint_mismatch")
-            || any_fixture_has_key(&tool_fixtures, "agent_tool_experience_stale_schema");
-    let private_observation_not_public_covered =
-        any_fixture_has_key(&tool_fixtures, "agent_tool_private_observation_excluded")
-            && any_fixture_has_marker(&tool_fixtures, "private observation not projected");
-    let gateway_no_cold_route_covered =
-        any_fixture_has_key(&tool_fixtures, "gateway_host_tools_no_cold_route")
-            && any_fixture_has_marker(&tool_fixtures, "host fallback required");
+    let no_experience_empty_hints_covered = fixture_covers(
+        &tool_fixtures,
+        "agent_tool_no_experience_empty_hints",
+        "no_governed_tool_experience",
+    );
+    let governed_experience_hint_covered = tool_fixtures.iter().any(|fixture| {
+        let contract = &fixture.semantic_contract;
+        contract.provides("agent_tool_governed_hint") && contract.provides("agent_tool_hints")
+    });
+    let schema_drift_rejection_covered = tool_fixtures.iter().any(|fixture| {
+        let contract = &fixture.semantic_contract;
+        contract.provides("agent_tool_registry_fingerprint_mismatch")
+            || contract.provides("agent_tool_experience_stale_schema")
+    });
+    let private_observation_not_public_covered = fixture_covers(
+        &tool_fixtures,
+        "agent_tool_private_observation_excluded",
+        "private observation not projected",
+    );
+    let gateway_no_cold_route_covered = fixture_covers(
+        &tool_fixtures,
+        "gateway_host_tools_no_cold_route",
+        "host fallback required",
+    );
     let compact_registry_forbidden_covered = tool_fixtures.iter().any(|fixture| {
         fixture.mode == MemoryBenchmarkMode::Compact
-            && any_fixture_has_key(&[*fixture], "agent_tool_registry_forbidden_by_profile")
+            && fixture
+                .semantic_contract
+                .provides("agent_tool_registry_forbidden_by_profile")
     });
-    let host_execution_boundary_covered =
-        any_fixture_has_key(&tool_fixtures, "host_execution_required")
-            && any_fixture_has_surface(&tool_fixtures, "HostToolRegistry");
+    let host_execution_boundary_covered = tool_fixtures.iter().any(|fixture| {
+        let contract = &fixture.semantic_contract;
+        contract.provides("host_execution_required")
+            && contract.observed("host execution required")
+            && fixture
+                .scenario
+                .expected_surfaces
+                .iter()
+                .any(|surface| surface == "HostToolRegistry")
+    });
 
     let mut blocked_reasons = Vec::new();
     push_missing(
@@ -17128,39 +17169,26 @@ fn build_subject_projection_benchmark_judge(
         .iter()
         .map(|fixture| fixture.fixture_id.clone())
         .collect::<Vec<_>>();
-    let projection_report_covered =
-        any_fixture_has_key_or_surface(
-            &projection_fixtures,
-            "subject_projection_report",
-            "SubjectProjectionReport",
-        ) || any_fixture_has_surface(&projection_fixtures, "MemoryProjectionReport");
-    let budget_compiler_covered = any_fixture_has_key(&projection_fixtures, "budget_decisions")
-        || any_fixture_has_key(&projection_fixtures, "projection_budget_compiler")
-        || any_fixture_has_surface(&projection_fixtures, "ProjectionBudgetCompiler");
-    let faithfulness_gate_passed =
-        projection_fixtures.iter().all(|fixture| {
+    let provided = |key: &str| {
+        projection_fixtures
+            .iter()
+            .any(|fixture| fixture.semantic_contract.provides(key))
+    };
+    let projection_report_covered = provided("subject_projection_report");
+    let budget_compiler_covered =
+        provided("budget_decisions") || provided("projection_budget_compiler");
+    let faithfulness_gate_passed = provided("projection_faithfulness_check")
+        && projection_fixtures.iter().all(|fixture| {
             fixture.metrics.projection_faithfulness_bps
                 >= fixture.thresholds.min_projection_faithfulness_bps
-        }) && (any_fixture_has_key(&projection_fixtures, "projection_faithfulness_check")
-            || any_fixture_has_surface(&projection_fixtures, "ProjectionFaithfulnessCheck"));
+        });
     let private_disclosure_integrity_gate_passed =
-        any_fixture_has_key(&projection_fixtures, "private_disclosure_integrity_report")
-            || any_fixture_has_key(&projection_fixtures, "private_raw_absent")
-            || any_fixture_has_surface(&projection_fixtures, "PrivateDisclosureIntegrityReport");
+        provided("private_disclosure_integrity_report") || provided("private_raw_absent");
     let gateway_raw_audit_redaction_covered =
-        any_fixture_has_key(&projection_fixtures, "gateway_raw_audit_redacted")
-            || any_fixture_has_key(&projection_fixtures, "redacted_private_envelope")
-            || any_fixture_has_surface(&projection_fixtures, "RawProjectionAudit");
-    let raw_audit_disabled_reason_covered =
-        any_fixture_has_key(&projection_fixtures, "raw_audit_disabled_reason")
-            || any_fixture_has_marker(
-                &projection_fixtures,
-                "raw audit unavailable reason when disabled",
-            )
-            || any_fixture_has_marker(&projection_fixtures, "raw_projection_recording_disabled");
-    let cross_surface_consistency_passed =
-        any_fixture_has_key(&projection_fixtures, "cross_surface_consistency")
-            && all_projection_fixtures_have_required_surface_context(&projection_fixtures);
+        provided("gateway_raw_audit_redacted") || provided("redacted_private_envelope");
+    let raw_audit_disabled_reason_covered = provided("raw_audit_disabled_reason");
+    let cross_surface_consistency_passed = provided("cross_surface_consistency")
+        && all_projection_fixtures_have_required_surface_context(&projection_fixtures);
     let benchmark_judge_attached = projection_fixtures.iter().any(|fixture| {
         matches!(
             fixture.evaluation_source,
@@ -17518,46 +17546,6 @@ fn validate_memory_benchmark_semantics(
     }
 
     failures
-}
-
-fn any_fixture_has_key(fixtures: &[&MemoryBenchmarkFixture], key: &str) -> bool {
-    fixtures.iter().any(|fixture| {
-        fixture
-            .semantic_contract
-            .provided_keys
-            .iter()
-            .chain(fixture.semantic_contract.required_keys.iter())
-            .any(|candidate| candidate == key)
-    })
-}
-
-fn any_fixture_has_surface(fixtures: &[&MemoryBenchmarkFixture], surface: &str) -> bool {
-    fixtures.iter().any(|fixture| {
-        fixture
-            .scenario
-            .expected_surfaces
-            .iter()
-            .any(|candidate| candidate == surface)
-    })
-}
-
-fn any_fixture_has_key_or_surface(
-    fixtures: &[&MemoryBenchmarkFixture],
-    key: &str,
-    surface: &str,
-) -> bool {
-    any_fixture_has_key(fixtures, key) || any_fixture_has_surface(fixtures, surface)
-}
-
-fn any_fixture_has_marker(fixtures: &[&MemoryBenchmarkFixture], marker: &str) -> bool {
-    fixtures.iter().any(|fixture| {
-        fixture
-            .semantic_contract
-            .observed_markers
-            .iter()
-            .chain(fixture.semantic_contract.required_markers.iter())
-            .any(|candidate| candidate == marker)
-    })
 }
 
 fn all_projection_fixtures_have_required_surface_context(

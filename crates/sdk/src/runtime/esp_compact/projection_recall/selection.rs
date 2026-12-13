@@ -97,7 +97,25 @@ impl MemoryRuntime {
             out.dropped += hits.len() - out.standard.len();
         }
         let mut header = "Methods I have learned:\n";
-        for (locator, rec) in rskills {
+        // Scope order is stable (subject first). Before sorting, delivery
+        // retains exactly one row per input including budget drops.
+        for (index, (locator, rec)) in rskills.iter().enumerate() {
+            let duplicate =
+                rskills[..index]
+                    .iter()
+                    .zip(&out.delivery)
+                    .any(|((_, prior), delivery)| {
+                        delivery.rendered
+                            && skill_bytes(&prior.procedural_content)
+                                .eq(skill_bytes(&rec.procedural_content))
+                    });
+            if duplicate {
+                out.record_delivery(
+                    &rec.content_digest,
+                    Some(RuntimeSkillDeliveryDropReason::DuplicateProviderContent),
+                );
+                continue;
+            }
             out.append_runtime_skill(
                 system,
                 &mut room,
@@ -113,6 +131,20 @@ impl MemoryRuntime {
     }
 }
 
+fn skill_parts(content: &RuntimeSkillProceduralContent) -> [&str; 5] {
+    [
+        "- I have learned this method (",
+        &content.title,
+        "): ",
+        &content.procedure,
+        "\n",
+    ]
+}
+
+fn skill_bytes(content: &RuntimeSkillProceduralContent) -> impl Iterator<Item = u8> + '_ {
+    skill_parts(content).into_iter().flat_map(str::bytes)
+}
+
 impl Selection {
     fn append_runtime_skill(
         &mut self,
@@ -123,29 +155,21 @@ impl Selection {
         content: &RuntimeSkillProceduralContent,
         digest: &str,
     ) {
-        let rendered = append_item(
-            system,
-            room,
-            header,
-            &[
-                "- I have learned this method (",
-                &content.title,
-                "): ",
-                &content.procedure,
-                "\n",
-            ],
-        );
-        let drop_reasons = if rendered {
+        let dropped = if append_item(system, room, header, &skill_parts(content)) {
             self.runtime.push(RuntimeSkillSelectionV1 {
                 locator: locator.clone(),
                 content_digest: digest.to_owned(),
             });
-            Vec::new()
+            None
         } else {
             self.truncated = true;
-            self.dropped += 1;
-            vec![RuntimeSkillDeliveryDropReason::RenderBudgetExceeded]
+            Some(RuntimeSkillDeliveryDropReason::RenderBudgetExceeded)
         };
+        self.record_delivery(digest, dropped);
+    }
+
+    fn record_delivery(&mut self, digest: &str, dropped: Option<RuntimeSkillDeliveryDropReason>) {
+        self.dropped += usize::from(dropped.is_some());
         self.delivery.push(ProceduralMemoryDeliveryView {
             candidate_ref: format!(
                 "runtime_skill_projection_candidate:sha256:{}",
@@ -153,8 +177,8 @@ impl Selection {
             ),
             matched: true,
             selected: true,
-            rendered,
-            drop_reasons,
+            rendered: dropped.is_none(),
+            drop_reasons: dropped.into_iter().collect(),
         });
     }
 }

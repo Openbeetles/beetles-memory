@@ -71,6 +71,15 @@ fn production_learning_with_active_receipt(
     successive_source_deletion: bool,
 ) {
     let store = support::open_memory_store(config.clone()).unwrap();
+    let mut subjects =
+        SubjectRegistry::single_agent_default("learning-owner", "learning-agent").unwrap();
+    subjects
+        .upsert_subject(SubjectDescriptor::agent_persona(
+            default_agent_subject_id("other-agent"),
+            "Other learner",
+        ))
+        .unwrap();
+    store.initialize_subject_registry(subjects).unwrap();
     let registry = AgentToolRegistrySnapshot::compact(
         "production-tools",
         "executor",
@@ -539,6 +548,8 @@ fn production_learning_with_active_receipt(
         .agent_tool_registry(registry.clone())
         .build()
         .unwrap();
+    assert_eq!(other.memory_space_id(), reopened.memory_space_id());
+    assert_ne!(other.subject_id(), reopened.subject_id());
     let denied = other
         .discover_method_trials(MemoryMethodTrialRequest {
             tool: bm_core::memory::ProceduralProducerToolV1 {

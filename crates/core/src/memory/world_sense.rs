@@ -69,9 +69,11 @@ pub struct WorldSnapshot {
     pub high_priority_tasks: usize,
     pub upcoming_reminders: usize,
     pub next_reminder_at: u64,
-    pub conversation_idle_secs: u64,
-    pub autonomy_idle_secs: u64,
-    pub latest_system_event_at: Option<u64>,
+    /// Age of a verified turn in this channel and chat. None makes no activity claim.
+    pub conversation_idle_secs: Option<u64>,
+    /// Age of a known autonomy run, independent of user and host activity.
+    pub autonomy_idle_secs: Option<u64>,
+    pub system_event_watermark: Option<super::SystemEventWatermark>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -113,7 +115,7 @@ pub struct WorldSnapshotContext<'a> {
     pub perceptions: &'a [PerceptionView],
     pub resource_snapshot: Option<&'a crate::resource::RuntimeResourceSnapshot>,
     pub host_environment: Option<&'a HostEnvironmentSnapshot>,
-    pub latest_system_event_at: Option<u64>,
+    pub system_event_watermark: Option<super::SystemEventWatermark>,
     pub remind_store: &'a dyn RemindAtStore,
     pub task_store: &'a dyn TaskStore,
 }
@@ -271,12 +273,19 @@ pub(crate) fn build_world_snapshot_from_commitments(
         .iter()
         .filter(|task| task.priority == TaskPriority::High)
         .count();
-    let conversation_idle_secs = ctx.self_continuity.map_or(0, |continuity| {
-        ctx.now_secs.saturating_sub(continuity.last_user_turn_at)
-    });
-    let autonomy_idle_secs = ctx.self_continuity.map_or(0, |continuity| {
-        ctx.now_secs.saturating_sub(continuity.last_autonomy_run_at)
-    });
+    // Continuity is subject-wide. A turn elsewhere cannot establish a live exchange here.
+    let conversation_idle_secs = ctx
+        .self_continuity
+        .filter(|c| {
+            !source_channel.is_empty()
+                && !ctx.chat_id.trim().is_empty()
+                && c.last_user_channel == source_channel
+                && c.last_user_chat_id == ctx.chat_id.trim()
+        })
+        .and_then(|c| observed_age(ctx.now_secs, c.last_user_turn_at));
+    let autonomy_idle_secs = ctx
+        .self_continuity
+        .and_then(|c| observed_age(ctx.now_secs, c.last_autonomy_run_at));
     let interaction_mode = describe_interaction_mode(
         source_channel.as_str(),
         conversation_idle_secs,
@@ -339,7 +348,7 @@ pub(crate) fn build_world_snapshot_from_commitments(
         next_reminder_at: reminders.first().map(|item| item.at_unix_secs).unwrap_or(0),
         conversation_idle_secs,
         autonomy_idle_secs,
-        latest_system_event_at: ctx.latest_system_event_at,
+        system_event_watermark: ctx.system_event_watermark,
     })
 }
 
@@ -362,7 +371,7 @@ pub(crate) fn render_world_snapshot_context_without_clock(
 ) -> Option<String> {
     let mut observations = Vec::new();
     match snapshot.interaction_mode.as_str() {
-        "live_voice_exchange" => observations.push("I am in a live voice conversation."),
+        "recent_voice_exchange" => observations.push("There was recent voice activity."),
         "live_exchange" => observations.push("I am in an active conversation."),
         "paused_exchange" => observations.push("Our conversation has paused for a while."),
         "stale_thread_watch" => observations.push("Our conversation has been quiet for a while."),
@@ -471,24 +480,26 @@ fn render_world_snapshot_context(
             snapshot.source_channel
         );
     }
-    let host_idle = snapshot
-        .host_user_idle_secs
-        .map(|secs| format!(", host_user_idle_secs={secs}"))
-        .unwrap_or_default();
-    let system_event_age = snapshot
-        .latest_system_event_at
-        .map(|ts| {
-            format!(
-                ", latest_system_event_age_secs={}",
-                snapshot.now_secs.saturating_sub(ts)
-            )
-        })
-        .unwrap_or_default();
-    let _ = writeln!(
-        out,
-        "Recent activity: conversation_idle_secs={}, autonomy_idle_secs={}{}{}.",
-        snapshot.conversation_idle_secs, snapshot.autonomy_idle_secs, host_idle, system_event_age
-    );
+    let mut activity = [
+        ("conversation_idle_secs", snapshot.conversation_idle_secs),
+        ("autonomy_idle_secs", snapshot.autonomy_idle_secs),
+        ("host_user_idle_secs", snapshot.host_user_idle_secs),
+        (
+            "latest_system_event_age_secs",
+            snapshot
+                .system_event_watermark
+                .and_then(|event| observed_age(snapshot.now_secs, event.observed_at)),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, age)| age.map(|secs| (name, secs)));
+    if let Some((name, secs)) = activity.next() {
+        let _ = write!(out, "Recent activity: {name}={secs}");
+        for (name, secs) in activity {
+            let _ = write!(out, ", {name}={secs}");
+        }
+        out.push_str(".\n");
+    }
     let next_reminder = if snapshot.next_reminder_at != 0 {
         format!(
             ", next_reminder_in_secs={}",
@@ -620,7 +631,10 @@ pub fn world_snapshot_fingerprint(snapshot: &WorldSnapshot) -> u64 {
     snapshot.high_priority_tasks.hash(&mut hasher);
     snapshot.upcoming_reminders.hash(&mut hasher);
     snapshot.next_reminder_at.hash(&mut hasher);
-    snapshot.latest_system_event_at.hash(&mut hasher);
+    snapshot.system_event_watermark.hash(&mut hasher);
+    // This fingerprint persists with WorldSense. A VisualView is an ephemeral
+    // delivery reference, not proof of retention rights. Do not hash input
+    // handles, media digests, presentation counters or per-frame changes.
     // Do not hash the raw idle counters here. They move every second, which turns every
     // idle tick into an artificial "world changed" signal and wakes background LLM work
     // even when the qualitative world state is unchanged. The derived fields above
@@ -654,6 +668,7 @@ pub fn run_world_sense_refresh(
         ctx,
         input,
         profile,
+        &relationship_id,
         existing_world_sense,
         snapshot,
         summary_text.as_deref(),
@@ -673,6 +688,7 @@ pub(crate) fn run_world_sense_refresh_with_state(
     ctx: WorldSenseRefreshContext<'_>,
     input: WorldSenseRefreshInput<'_>,
     profile: MemoryProfile,
+    relationship_id: &str,
     existing_world_sense: Option<WorldSense>,
     snapshot: &WorldSnapshot,
     summary_text: Option<&str>,
@@ -682,8 +698,7 @@ pub(crate) fn run_world_sense_refresh_with_state(
     decision_override: Option<bool>,
     recent_override: Option<&[SessionMessage]>,
 ) -> Result<WorldSenseRefreshOutcome> {
-    let relationship_id =
-        relationship_scope_id(input.mounted_subject_id, input.channel, input.chat_id);
+    // Lease checks and mutations must use the same owner as the loaded snapshot.
     if !decision_override.unwrap_or_else(|| {
         memory_policy(profile)
             .world_sense
@@ -731,7 +746,7 @@ pub(crate) fn run_world_sense_refresh_with_state(
         ParsedWorldSenseResponse::Skip => Ok(WorldSenseRefreshOutcome::Skipped),
         ParsedWorldSenseResponse::Clear => {
             crate::platform::task_wdt::feed_current_task();
-            let latest = ctx.world_sense_store.get(&relationship_id)?;
+            let latest = ctx.world_sense_store.get(relationship_id)?;
             if whole_record_lease_advanced(
                 existing_world_sense.as_ref(),
                 latest.as_ref(),
@@ -744,7 +759,7 @@ pub(crate) fn run_world_sense_refresh_with_state(
                 Ok(WorldSenseRefreshOutcome::Skipped)
             } else if latest.is_some() {
                 crate::platform::task_wdt::feed_current_task();
-                ctx.world_sense_store.clear(&relationship_id)?;
+                ctx.world_sense_store.clear(relationship_id)?;
                 Ok(WorldSenseRefreshOutcome::Cleared)
             } else {
                 Ok(WorldSenseRefreshOutcome::Skipped)
@@ -752,7 +767,7 @@ pub(crate) fn run_world_sense_refresh_with_state(
         }
         ParsedWorldSenseResponse::Update(next) => {
             crate::platform::task_wdt::feed_current_task();
-            let latest = ctx.world_sense_store.get(&relationship_id)?;
+            let latest = ctx.world_sense_store.get(relationship_id)?;
             let lease_advanced = whole_record_lease_advanced(
                 existing_world_sense.as_ref(),
                 latest.as_ref(),
@@ -766,7 +781,7 @@ pub(crate) fn run_world_sense_refresh_with_state(
                 Ok(WorldSenseRefreshOutcome::Skipped)
             } else {
                 crate::platform::task_wdt::feed_current_task();
-                ctx.world_sense_store.set(&relationship_id, &next)?;
+                ctx.world_sense_store.set(relationship_id, &next)?;
                 Ok(WorldSenseRefreshOutcome::Updated)
             }
         }
@@ -864,32 +879,36 @@ fn describe_day_phase(hour: u32) -> &'static str {
     }
 }
 
+fn observed_age(now: u64, at: u64) -> Option<u64> {
+    now.checked_sub(at).filter(|_| at != 0)
+}
+
 fn describe_interaction_mode(
     source_channel: &str,
-    user_idle_secs: u64,
-    autonomy_idle_secs: u64,
+    user_idle_secs: Option<u64>,
+    autonomy_idle_secs: Option<u64>,
 ) -> &'static str {
     if source_channel.is_empty() {
-        if autonomy_idle_secs > 0 && autonomy_idle_secs <= 10 * 60 {
+        if autonomy_idle_secs.is_some_and(|secs| secs <= 10 * 60) {
             "self_maintenance"
         } else {
             "background_idle"
         }
-    } else if source_channel == "voice" {
-        "live_voice_exchange"
-    } else if user_idle_secs <= 3 * 60 {
-        "live_exchange"
-    } else if user_idle_secs <= 30 * 60 {
-        "paused_exchange"
     } else {
-        "stale_thread_watch"
+        match user_idle_secs {
+            None => "unknown",
+            Some(0..=180) if source_channel == "voice" => "recent_voice_exchange",
+            Some(0..=180) => "live_exchange",
+            Some(181..=1800) => "paused_exchange",
+            Some(_) => "stale_thread_watch",
+        }
     }
 }
 
 fn describe_activity_rhythm(
-    conversation_idle_secs: u64,
+    conversation_idle_secs: Option<u64>,
     host_user_idle_secs: Option<u64>,
-    autonomy_idle_secs: u64,
+    autonomy_idle_secs: Option<u64>,
     active_agent_tasks: Option<u32>,
     upcoming_reminders: usize,
     due_tasks: usize,
@@ -899,13 +918,13 @@ fn describe_activity_rhythm(
         "active_processing"
     } else if due_tasks > 0 || in_progress_tasks > 0 {
         "task_pulled"
-    } else if upcoming_reminders > 0 && conversation_idle_secs <= 30 * 60 {
+    } else if upcoming_reminders > 0 && conversation_idle_secs.is_some_and(|secs| secs <= 30 * 60) {
         "lightly_primed"
     } else if host_user_idle_secs.is_some_and(|s| s > 2 * 60 * 60)
-        || conversation_idle_secs > 2 * 60 * 60
+        || conversation_idle_secs.is_some_and(|secs| secs > 2 * 60 * 60)
     {
         "long_idle"
-    } else if autonomy_idle_secs > 2 * 60 * 60 {
+    } else if autonomy_idle_secs.is_some_and(|secs| secs > 2 * 60 * 60) {
         "autonomy_dormant"
     } else {
         "steady"
@@ -914,7 +933,7 @@ fn describe_activity_rhythm(
 
 fn describe_situational_pull(
     source_channel: &str,
-    conversation_idle_secs: u64,
+    conversation_idle_secs: Option<u64>,
     due_tasks: usize,
     high_priority_tasks: usize,
     next_reminder_at: u64,
@@ -926,12 +945,15 @@ fn describe_situational_pull(
         "time_sensitive"
     } else if high_priority_tasks > 0 {
         "task_followthrough"
-    } else if !source_channel.is_empty() && conversation_idle_secs <= 5 * 60 {
-        "reply_ready"
-    } else if source_channel.is_empty() || conversation_idle_secs > 60 * 60 {
+    } else if source_channel.is_empty() {
         "self_maintenance_window"
     } else {
-        "light_watch"
+        match conversation_idle_secs {
+            None => "unknown",
+            Some(0..=300) => "reply_ready",
+            Some(301..=3600) => "light_watch",
+            Some(_) => "self_maintenance_window",
+        }
     }
 }
 
@@ -1049,6 +1071,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    mod event_evidence;
+    mod time_evidence;
+
     #[test]
     fn parse_world_sense_response_coerces_nested_fields() {
         let snapshot = WorldSnapshot {
@@ -1077,9 +1102,9 @@ mod tests {
             high_priority_tasks: 0,
             upcoming_reminders: 0,
             next_reminder_at: 0,
-            conversation_idle_secs: 0,
-            autonomy_idle_secs: 0,
-            latest_system_event_at: None,
+            conversation_idle_secs: Some(0),
+            autonomy_idle_secs: Some(0),
+            system_event_watermark: None,
         };
         let raw = json!({
             "current_scene": { "place": "desk", "status": ["quiet", "focused"] },
@@ -1129,9 +1154,9 @@ mod tests {
                 high_priority_tasks: 1,
                 upcoming_reminders: 2,
                 next_reminder_at: 123,
-                conversation_idle_secs: 45,
-                autonomy_idle_secs: 90,
-                latest_system_event_at: None,
+                conversation_idle_secs: Some(45),
+                autonomy_idle_secs: Some(90),
+                system_event_watermark: None,
             },
             1024,
         )
@@ -1188,9 +1213,9 @@ mod tests {
             high_priority_tasks: 0,
             upcoming_reminders: 0,
             next_reminder_at: 0,
-            conversation_idle_secs: 600,
-            autonomy_idle_secs: 120,
-            latest_system_event_at: None,
+            conversation_idle_secs: Some(600),
+            autonomy_idle_secs: Some(120),
+            system_event_watermark: None,
         }
     }
 
@@ -1198,8 +1223,8 @@ mod tests {
     fn world_snapshot_fingerprint_ignores_raw_idle_counter_drift() {
         let first = sample_snapshot();
         let mut second = first.clone();
-        second.conversation_idle_secs = 660;
-        second.autonomy_idle_secs = 180;
+        second.conversation_idle_secs = Some(660);
+        second.autonomy_idle_secs = Some(180);
         second.host_user_idle_secs = Some(1800);
 
         assert_eq!(
@@ -1295,7 +1320,7 @@ mod tests {
             perceptions: &[],
             resource_snapshot: None,
             host_environment: None,
-            latest_system_event_at: None,
+            system_event_watermark: None,
             remind_store: &EmptyRemindAtStore,
             task_store: &EmptyTaskStore,
         };

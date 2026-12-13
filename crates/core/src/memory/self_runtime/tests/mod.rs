@@ -924,7 +924,7 @@ fn planning_test_context(stores: &PlanningWriteSpy) -> SelfRuntimeContext<'_> {
         perceptions: &[],
         resource_snapshot: None,
         host_environment: None,
-        latest_system_event_at: None,
+        system_event_watermark: None,
         memory_system_kind: MemorySystemKind::LinuxFull,
         session_store: stores,
         memory_store: stores,
@@ -1487,9 +1487,9 @@ fn sample_loaded_self_runtime_state() -> LoadedSelfRuntimeState {
             high_priority_tasks: 0,
             upcoming_reminders: 0,
             next_reminder_at: 0,
-            conversation_idle_secs: 0,
-            autonomy_idle_secs: 0,
-            latest_system_event_at: None,
+            conversation_idle_secs: Some(0),
+            autonomy_idle_secs: Some(0),
+            system_event_watermark: None,
         },
         recent: Vec::new(),
     }
@@ -1498,3 +1498,5 @@ fn sample_loaded_self_runtime_state() -> LoadedSelfRuntimeState {
 mod continuity;
 mod part1;
 mod part2;
+mod review;
+mod world_events;

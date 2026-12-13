@@ -1142,6 +1142,7 @@ pub(super) fn execute_self_runtime_with_context(
     chat_id: &str,
     payload: &SelfRuntimeJobPayload,
     mut pulse_state: Option<&mut crate::memory::SoulPulseStateV1>,
+    review_state: Option<AutonomyReviewContext<'_>>,
 ) -> Result<Box<SelfRuntimeOutcome>> {
     let profile = ctx.memory_system_kind.memory_profile();
     let authority_plan = decide_self_runtime_authority(ctx.memory_system_kind);
@@ -1207,6 +1208,7 @@ pub(super) fn execute_self_runtime_with_context(
         payload,
         state.as_ref(),
         prelude.as_ref(),
+        review_state,
     );
     if let Some(pulse) = pulse_state.as_deref_mut() {
         if !matches!(
@@ -1306,6 +1308,51 @@ pub fn plan_self_runtime(
     chat_id: &str,
     payload: &SelfRuntimeJobPayload,
 ) -> Result<SelfRuntimeExecutionPlanV1> {
+    plan_self_runtime_with_review_state(
+        operation_id,
+        initial,
+        http,
+        llm,
+        ctx,
+        chat_id,
+        payload,
+        None,
+    )
+}
+
+/// Share one verified concern between turn governance and eligible idle reviews.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_self_runtime_with_review_state(
+    operation_id: &str,
+    initial: SelfRuntimeInitialPlanningStateV1,
+    http: &mut dyn LlmHttpClient,
+    llm: &(dyn LlmClient + Send + Sync),
+    ctx: SelfRuntimeContext<'_>,
+    chat_id: &str,
+    payload: &SelfRuntimeJobPayload,
+    review_state: Option<AutonomyReviewContext<'_>>,
+) -> Result<SelfRuntimeExecutionPlanV1> {
+    let review_state = match payload.trigger {
+        SelfRuntimeTrigger::PostReply => review_state,
+        SelfRuntimeTrigger::IdleTick => {
+            if review_state.is_some()
+                && (!payload.user_content.is_empty()
+                    || !payload.reply_content.is_empty()
+                    || payload.external_content_used
+                    || payload.tool_calls != 0)
+            {
+                return Err(crate::error::Error::config(
+                    "autonomy_review_trigger",
+                    "idle review cannot carry turn input",
+                ));
+            }
+            review_state.filter(|context| !matches!(context, AutonomyReviewContext::Scheduled(_)))
+        }
+        SelfRuntimeTrigger::OperatorRequested => None,
+    };
+    if let Some(context) = review_state {
+        context.validate()?;
+    }
     plan_self_runtime_inner(
         operation_id,
         initial,
@@ -1315,6 +1362,7 @@ pub fn plan_self_runtime(
         chat_id,
         payload,
         None,
+        review_state,
     )
 }
 
@@ -1338,6 +1386,7 @@ pub fn plan_self_runtime_with_pulse_state(
         chat_id,
         payload,
         Some(&mut pulse_state),
+        None,
     )?;
     Ok((plan, pulse_state))
 }
@@ -1352,6 +1401,7 @@ pub(super) fn plan_self_runtime_inner(
     chat_id: &str,
     payload: &SelfRuntimeJobPayload,
     pulse_state: Option<&mut crate::memory::SoulPulseStateV1>,
+    review_state: Option<AutonomyReviewContext<'_>>,
 ) -> Result<SelfRuntimeExecutionPlanV1> {
     if operation_id.is_empty()
         || operation_id.trim() != operation_id
@@ -1427,7 +1477,7 @@ pub(super) fn plan_self_runtime_inner(
         perceptions: ctx.perceptions,
         resource_snapshot: ctx.resource_snapshot,
         host_environment: ctx.host_environment,
-        latest_system_event_at: ctx.latest_system_event_at,
+        system_event_watermark: ctx.system_event_watermark,
         memory_system_kind: ctx.memory_system_kind,
         session_store: ctx.session_store,
         memory_store: &memory_store,
@@ -1468,6 +1518,7 @@ pub(super) fn plan_self_runtime_inner(
         chat_id,
         payload,
         pulse_state,
+        review_state,
     )?;
 
     Ok(SelfRuntimeExecutionPlanV1 {

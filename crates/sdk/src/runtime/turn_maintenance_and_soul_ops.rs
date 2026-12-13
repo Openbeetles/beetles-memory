@@ -159,8 +159,8 @@ impl MemoryRuntime {
         let include_private_runtime_projection =
             self.config.privacy_policy.private_plane_projection_allowed
                 && lifecycle.admission.private_depth_allowed;
-        let latest_system_event_at = subject_working_continuity
-            .and_then(|swc| swc.latest_system_event_watermark().map(|(ts, _)| ts));
+        let system_event_watermark = subject_working_continuity
+            .and_then(|swc| swc.latest_system_event_watermark(operation_time));
         let context = load_prompt_memory_context(PromptMemoryContextParams {
             mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.as_str(),
             chat_id: &self.config.scope.chat_id,
@@ -180,7 +180,7 @@ impl MemoryRuntime {
             user_local_time,
             resource_snapshot: Some(&runtime_budget.resource_snapshot),
             host_environment,
-            latest_system_event_at,
+            system_event_watermark,
             participation_plan: self.prompt_participation_plan(),
             recent_messages_limit: request.recent_messages_limit.min(
                 runtime_budget
@@ -1220,9 +1220,9 @@ impl MemoryRuntime {
             self.config.host_environment_provider.as_ref(),
             now_secs,
         )?;
-        let latest_system_event_at = self
+        let system_event_watermark = self
             .load_subject_working_continuity()?
-            .and_then(|swc| swc.latest_system_event_watermark().map(|(ts, _)| ts));
+            .and_then(|swc| swc.latest_system_event_watermark(now_secs));
         let payload = SelfRuntimeJobPayload {
             trigger: SelfRuntimeTrigger::PostReply,
             source_channel: request.turn.source.channel.clone(),
@@ -1246,7 +1246,8 @@ impl MemoryRuntime {
         } else {
             Vec::new()
         };
-        let plan = plan_self_runtime(
+        let attention = self.attention(base, &verified_stores, now_secs, true)?;
+        let plan = plan_self_runtime_with_review_state(
             operation_id,
             SelfRuntimeInitialPlanningStateV1 {
                 owner_subject_id: base.owner.subject_id.clone(),
@@ -1265,7 +1266,7 @@ impl MemoryRuntime {
                 perceptions: &perception_views,
                 resource_snapshot: Some(&resource_snapshot),
                 host_environment: host_environment.as_ref(),
-                latest_system_event_at,
+                system_event_watermark,
                 mounted_subject_id: &base.owner.subject_id,
                 active_relationship_id: self
                     .config
@@ -1308,6 +1309,7 @@ impl MemoryRuntime {
             },
             &self.config.scope.chat_id,
             &payload,
+            attention.as_ref().map(|a| a.context(now_secs)),
         )?;
         if plan.operation_id != operation_id || plan.owner_subject_id != base.owner.subject_id {
             return Err(Error::config(
@@ -1320,6 +1322,7 @@ impl MemoryRuntime {
             verified_stores,
             persona_context,
             plan,
+            attention,
             review_basis.as_ref(),
             &request.turn.source.channel,
             now_secs,
@@ -1334,6 +1337,7 @@ impl MemoryRuntime {
         verified_stores: VerifiedSubjectSoulProjectionStores,
         persona_context: persona_learning::VerifiedPersonaEvidenceView,
         plan: bm_core::memory::SelfRuntimeExecutionPlanV1,
+        attention: Option<super::autonomy_review::Attention>,
         review_basis: Option<&bm_core::memory::SubjectSoulSourceReviewBasisV1>,
         channel: &str,
         now_secs: u64,
@@ -1384,6 +1388,13 @@ impl MemoryRuntime {
             .map_err(|error| Error::config(stage_prefix, error.to_string()))?;
         }
         let planning_soul_stores = PlanningSubjectSoulGenerationStores::new(verified_stores);
+        if let Some((attention, choice)) =
+            attention.zip(outcome.decision.as_ref().and_then(|d| d.review.as_ref()))
+        {
+            attention
+                .change(choice, now_secs, self.config.clock.now_secs())?
+                .persist(&planning_soul_stores)?;
+        }
         if let Some(evidence) = &base.persona_evidence {
             planning_soul_stores.set_typed(
                 SubjectSoulGenerationLayerKindV1::TurnPersonaEvidence,

@@ -1780,6 +1780,7 @@ pub enum RuntimeSkillDeliveryDropReason {
     RequiredPremiseBlocked,
     ProjectionBlocked,
     RenderBudgetExceeded,
+    DuplicateProviderContent,
 }
 
 #[derive(Clone, PartialEq, Eq)]

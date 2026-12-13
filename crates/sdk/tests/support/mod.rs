@@ -276,6 +276,21 @@ pub fn seed_long_term_memory(platform: &MemoryStoreHandle, profile: ProfileId) {
         .expect("seed long-term memory");
 }
 
+/// The harness may seed raw state only after the synthetic host has
+/// established the authority for this space, independently of the data.
+pub fn initialize_test_space(store: &MemoryStoreHandle, owner: &str, extra: &[&str]) {
+    let mut registry = bm_sdk::SubjectRegistry::single_agent_default(owner, "agent-main").unwrap();
+    for id in extra {
+        registry
+            .upsert_subject(bm_sdk::SubjectDescriptor::agent_persona(
+                *id,
+                "Additional subject",
+            ))
+            .unwrap();
+    }
+    store.initialize_subject_registry(registry).unwrap();
+}
+
 pub fn test_runtime_with_scope(
     platform: MemoryStoreHandle,
     profile: ProfileId,

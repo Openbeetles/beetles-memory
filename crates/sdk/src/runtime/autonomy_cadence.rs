@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use bm_core::llm::{LlmClient as CoreLlmClient, LlmHttpClient};
 use bm_core::memory::{
     build_world_snapshot, compile_autonomy_cadence_readout, idle_resource_pressure_blocks_run,
-    plan_self_runtime, world_snapshot_fingerprint, AutonomyCadenceReadoutV1,
+    plan_self_runtime_with_review_state, world_snapshot_fingerprint, AutonomyCadenceReadoutV1,
     AutonomyIdleDisposition, AutonomyStrategy, AutonomyStrategyStore, PerceptionView,
     SelfAuthoredCoreRefreshPlanV1, SelfContinuity, SelfContinuityStore, SelfRuntimeContext,
     SelfRuntimeInitialPlanningStateV1, SelfRuntimeJobPayload, SelfRuntimePlannedEffectV1,
@@ -234,9 +234,9 @@ impl MemoryRuntime {
         );
         let existing_world_sense = platform.world_sense_store().get(&relationship_scope_id)?;
         let swc = self.load_subject_working_continuity()?;
-        let latest_system_event_at = swc
+        let system_event_watermark = swc
             .as_ref()
-            .and_then(|s| s.latest_system_event_watermark().map(|(ts, _)| ts));
+            .and_then(|s| s.latest_system_event_watermark(now_secs));
         let user_local_time =
             crate::local_time::resolve(self.config.user_local_time_provider.as_ref(), now_secs)?;
         let perception_views = if self.visual_sdk_profile_supported() {
@@ -256,7 +256,7 @@ impl MemoryRuntime {
             perceptions: &perception_views,
             resource_snapshot: Some(&resource_snapshot),
             host_environment: host_environment.as_ref(),
-            latest_system_event_at,
+            system_event_watermark,
             remind_store: platform.remind_at_store().as_ref(),
             task_store: platform.task_store().as_ref(),
         })?;
@@ -266,20 +266,30 @@ impl MemoryRuntime {
             .is_some_and(|ws| ws.source_fingerprint != fp);
         let new_activity = continuity
             .as_ref()
-            .is_some_and(|c| c.last_user_turn_at > last_run)
-            || swc
-                .as_ref()
-                .is_some_and(|s| s.pulses.iter().any(|p| p.observed_at > last_run));
+            .is_some_and(|c| c.last_user_turn_at > last_run && c.last_user_turn_at <= now_secs)
+            || swc.as_ref().is_some_and(|s| {
+                s.pulses
+                    .iter()
+                    .any(|p| p.observed_at > last_run && p.observed_at <= now_secs)
+            });
         let daily_boundary = last_run > 0 && (last_run / 86_400) != (now_secs / 86_400);
         let idle_settlement = continuity.as_ref().is_some_and(|c| {
             c.last_user_turn_at > 0
                 && last_run <= c.last_user_turn_at
                 && now_secs.saturating_sub(c.last_user_turn_at) >= 30 * 60
         });
-        if !(world_changed || new_activity || daily_boundary || idle_settlement) {
+        let attention = self.attention(&subject_soul_base, &verified_stores, now_secs, false)?;
+        let due = attention.as_ref().and_then(|a| a.at());
+        let review_due = due.is_some_and(|at| at <= now_secs);
+        let review_context = attention.as_ref().map(|a| a.context(now_secs));
+        if !(world_changed || new_activity || daily_boundary || idle_settlement || review_due) {
+            let wake = now_secs.saturating_add(strategy.idle_interval_secs);
             return Ok(self.idle_report(
                 AutonomyIdleDisposition::SkippedNoMaterial,
-                Some(now_secs.saturating_add(strategy.idle_interval_secs)),
+                Some(
+                    due.filter(|at| *at > now_secs)
+                        .map_or(wake, |at| at.min(wake)),
+                ),
                 "no_new_idle_material",
             ));
         }
@@ -330,7 +340,7 @@ impl MemoryRuntime {
             now_secs,
             user_local_time,
         };
-        let plan = plan_self_runtime(
+        let plan = plan_self_runtime_with_review_state(
             &operation_id,
             SelfRuntimeInitialPlanningStateV1 {
                 owner_subject_id: subject_soul_base.owner.subject_id.clone(),
@@ -351,7 +361,7 @@ impl MemoryRuntime {
                 perceptions: &perception_views,
                 resource_snapshot: Some(&resource_snapshot),
                 host_environment: host_environment.as_ref(),
-                latest_system_event_at,
+                system_event_watermark,
                 mounted_subject_id: &subject_soul_base.owner.subject_id,
                 active_relationship_id: self
                     .config
@@ -394,24 +404,19 @@ impl MemoryRuntime {
             },
             &self.config.scope.chat_id,
             &payload,
+            review_context,
         )?;
         let compiled = self.compile_self_runtime_plan_effects(
             &subject_soul_base,
             verified_stores,
             persona_context,
             plan,
+            attention,
             review_basis.as_ref(),
             &self.config.scope.channel,
             now_secs,
             "idle_self_runtime",
         )?;
-        let world_sense_updated = compiled.planned_effects.iter().any(|eff| {
-            matches!(
-                eff,
-                SelfRuntimePlannedEffectV1::SetWorldSense { .. }
-                    | SelfRuntimePlannedEffectV1::ClearWorldSense { .. }
-            )
-        });
         let autonomous_additional =
             self.plan_self_runtime_non_soul_effects(&compiled.planned_effects, now_secs)?;
         let non_soul_mutated = !autonomous_additional.mutations.is_empty();
@@ -474,7 +479,33 @@ impl MemoryRuntime {
                 )
             })?;
         }
-        let next_eligible = Some(now_secs.saturating_add(strategy.idle_interval_secs));
+        // Use this commit's effective values. A fresh store read could already
+        // reflect a different turn and must not fail a successful commit.
+        let mut committed_strategy = Some(&strategy);
+        let mut committed_continuity = continuity.as_ref();
+        let mut world_sense_updated = false;
+        for effect in &compiled.planned_effects {
+            match effect {
+                SelfRuntimePlannedEffectV1::SetAutonomyStrategy { value, .. } => {
+                    committed_strategy = Some(value);
+                }
+                SelfRuntimePlannedEffectV1::ClearAutonomyStrategy { .. } => {
+                    committed_strategy = None
+                }
+                SelfRuntimePlannedEffectV1::SetSelfContinuity { value, .. } => {
+                    committed_continuity = Some(value);
+                }
+                SelfRuntimePlannedEffectV1::ClearSelfContinuity { .. } => {
+                    committed_continuity = None
+                }
+                SelfRuntimePlannedEffectV1::SetWorldSense { .. }
+                | SelfRuntimePlannedEffectV1::ClearWorldSense { .. } => world_sense_updated = true,
+                _ => {}
+            }
+        }
+        let next_eligible =
+            compile_autonomy_cadence_readout(committed_strategy, committed_continuity, None)
+                .next_eligible_idle_at;
         self.record_idle_disposition(AutonomyIdleDisposition::Executed);
         Ok(MemoryIdleSelfRuntimeReport {
             disposition: AutonomyIdleDisposition::Executed,

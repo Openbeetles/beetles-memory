@@ -73,39 +73,48 @@ pub(super) fn attach_runtime_skill_projection_materials(
         };
         let candidate_ref = material.candidate_ref().to_string();
         let content = render_runtime_skill_provider_content(material.provider_content());
-        let before = envelope.procedural_evidence.clone();
-        envelope
-            .procedural_evidence
-            .push(RuntimeProjectionSourceBlock {
-                owner_ref: None,
-                source_id: candidate_ref.clone(),
-                role: "governed_procedural_memory".to_string(),
-                content,
-                evidence_refs: vec![candidate_ref.clone()],
-                protected: false,
-                shared_fact_surface_allowed: false,
-            });
-        envelope
-            .procedural_evidence
-            .sort_by(|left, right| left.source_id.cmp(&right.source_id));
-        let (bounded, spans) =
-            render_bounded_llm_runtime_projection_envelope_with_spans(envelope, max_len);
-        let accepted = envelope
+        // Candidate order fixes attribution. Compare only complete provider
+        // blocks admitted earlier, never a substring in the assembled prompt.
+        let receipt = if envelope
             .procedural_evidence
             .iter()
-            .find(|block| block.source_id == candidate_ref)
-            .is_some_and(|block| projection_visible_source_span(&bounded, &spans, block).is_some());
-        let receipt = if accepted {
-            RuntimeSkillProjectionRenderReceipt::try_rendered(
+            .any(|block| block.content == content)
+        {
+            RuntimeSkillProjectionRenderReceipt::try_dropped_duplicate(
                 &candidate_ref,
                 material.content_digest(),
             )?
         } else {
-            envelope.procedural_evidence = before;
-            RuntimeSkillProjectionRenderReceipt::try_dropped_budget(
-                &candidate_ref,
-                material.content_digest(),
-            )?
+            let index = envelope
+                .procedural_evidence
+                .partition_point(|block| block.source_id < candidate_ref);
+            envelope.procedural_evidence.insert(
+                index,
+                RuntimeProjectionSourceBlock {
+                    owner_ref: None,
+                    source_id: candidate_ref.clone(),
+                    role: "governed_procedural_memory".to_string(),
+                    content,
+                    evidence_refs: vec![candidate_ref.clone()],
+                    protected: false,
+                    shared_fact_surface_allowed: false,
+                },
+            );
+            let (bounded, spans) =
+                render_bounded_llm_runtime_projection_envelope_with_spans(envelope, max_len);
+            let block = &envelope.procedural_evidence[index];
+            if projection_visible_source_span(&bounded, &spans, block).is_some() {
+                RuntimeSkillProjectionRenderReceipt::try_rendered(
+                    &candidate_ref,
+                    material.content_digest(),
+                )?
+            } else {
+                envelope.procedural_evidence.remove(index);
+                RuntimeSkillProjectionRenderReceipt::try_dropped_budget(
+                    &candidate_ref,
+                    material.content_digest(),
+                )?
+            }
         };
         item.report =
             finalize_procedural_memory_delivery_report(&item.plan, Some(material), &receipt)?;
@@ -617,7 +626,6 @@ pub(super) fn render_llm_runtime_projection_envelope_with_spans(
     envelope: &LLMRuntimeProjectionEnvelope,
 ) -> (String, Vec<RuntimeProjectionVisibleSpan>) {
     let mut out = String::new();
-    let mut spans = Vec::new();
     if envelope.subject_mount.identity_mount.trim().is_empty() {
         out.push_str("I do not yet have a grounded identity in this memory.\n");
     } else {
@@ -630,6 +638,15 @@ pub(super) fn render_llm_runtime_projection_envelope_with_spans(
     render_subject_line(&mut out, &envelope.subject_mount.initiative_posture);
     render_subject_line(&mut out, &envelope.subject_mount.boundary_mode);
 
+    render_projection_body(envelope, out)
+}
+
+// Only the model receives the subject mount. Public views start at the body.
+fn render_projection_body(
+    envelope: &LLMRuntimeProjectionEnvelope,
+    mut out: String,
+) -> (String, Vec<RuntimeProjectionVisibleSpan>) {
+    let mut spans = Vec::new();
     // The governing decisions remain typed in the envelope and report. Their
     // model-facing meaning comes from the same Core compiler, not a second rule.
     render_subject_line(&mut out, &envelope.boundary_protocol.disclosure_rule);
@@ -1335,7 +1352,14 @@ pub(super) fn build_projection_delivery_digest_manifest(
                 content_sha256: projection_delivery_content_sha256(&block.content),
             });
         }
+        let mut delivered_content = BTreeSet::new();
         for block in &runtime_projection.procedural_evidence {
+            if !delivered_content.insert(block.content.as_str()) {
+                integrity_failures.push(format!(
+                    "projection_procedural_content_duplicate:{}",
+                    block.source_id
+                ));
+            }
             let matching_items = procedural_items
                 .iter()
                 .filter(|item| {
@@ -1600,7 +1624,8 @@ pub(super) fn build_projection_surface_set(
             && name != "expression_guidance"
     });
     public_envelope.rendered_block.clear();
-    let public_block = render_llm_runtime_projection_envelope(&public_envelope)
+    let public_block = render_projection_body(&public_envelope, String::new())
+        .0
         .trim()
         .to_string();
     let shared_fact_surface = runtime_projection

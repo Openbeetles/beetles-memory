@@ -1054,6 +1054,8 @@ mod http_client_tests {
 }
 
 mod service_options_tests {
+    mod managed_autonomy;
+
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -1514,16 +1516,23 @@ mod service_options_tests {
         let status_auth = gov_a_cli
             .learning_service_status_authority()
             .expect("status auth");
+        // Wakes before initial discovery may coalesce. Exercise two distinct
+        // scans within the same deadline, including one explicit wake.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let wait_for_scan = |count| {
+            wait_until(deadline.saturating_duration_since(Instant::now()), || {
+                svc_off
+                    .status(MemoryLearningServiceStatusRequest {
+                        authority: status_auth.clone(),
+                    })
+                    .expect("status")
+                    .cycles
+                    >= count
+            })
+        };
+        assert!(wait_for_scan(1));
         svc_off.wake();
-        assert!(wait_until(Duration::from_secs(2), || {
-            svc_off
-                .status(MemoryLearningServiceStatusRequest {
-                    authority: status_auth.clone(),
-                })
-                .expect("status")
-                .cycles
-                >= 2
-        }));
+        assert!(wait_for_scan(2));
         let rep_off = svc_off
             .status(MemoryLearningServiceStatusRequest {
                 authority: status_auth.clone(),

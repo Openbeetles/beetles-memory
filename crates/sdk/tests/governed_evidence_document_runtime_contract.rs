@@ -705,6 +705,7 @@ fn mixed_batch_with_soul_private_evidence_fails_closed_with_zero_delta() {
 #[test]
 fn newer_revision_cannot_remount_an_existing_evidence_owner() {
     let platform = empty_store_platform(support::host_test_profile());
+    support::initialize_test_space(&platform, "owner-default", &["agent:agent-secondary"]);
     let subject_a = test_runtime_with_scope(
         platform.clone(),
         support::host_test_profile(),
@@ -757,6 +758,8 @@ fn newer_revision_cannot_remount_an_existing_evidence_owner() {
 #[test]
 fn same_source_identity_is_scoped_by_subject_and_memory_space() {
     let platform = empty_store_platform(support::host_test_profile());
+    support::initialize_test_space(&platform, "owner-default", &["agent:agent-secondary"]);
+    support::initialize_test_space(&platform, "owner-other", &[]);
     let source_locator = "opaque://sdk-contract/scoped-source-boundary";
     let subject_a = test_runtime_with_scope(
         platform.clone(),
@@ -869,6 +872,8 @@ fn same_source_identity_is_scoped_by_subject_and_memory_space() {
 #[test]
 fn snapshot_round_trip_preserves_same_document_id_in_distinct_memory_spaces() {
     let source = empty_store_platform(support::host_test_profile());
+    support::initialize_test_space(&source, "owner-default", &[]);
+    support::initialize_test_space(&source, "owner-secondary", &[]);
     let primary = test_runtime_with_scope(
         source.clone(),
         support::host_test_profile(),
@@ -936,6 +941,8 @@ fn snapshot_round_trip_preserves_same_document_id_in_distinct_memory_spaces() {
 #[test]
 fn cross_space_exact_precondition_cannot_expand_evidence_effect_closure() {
     let platform = empty_store_platform(support::host_test_profile());
+    support::initialize_test_space(&platform, "owner-default", &[]);
+    support::initialize_test_space(&platform, "owner-secondary", &[]);
     let primary = test_runtime_with_scope(
         platform.clone(),
         support::host_test_profile(),
@@ -1459,7 +1466,7 @@ fn concurrent_mixed_owner_updates_never_produce_a_torn_recall_snapshot() {
                     content: "Vermilion mica immutable snapshot long-term seed.".to_string(),
                     keywords: vec!["vermilion".to_string(), "mica".to_string()],
                     privacy: MemoryPrivacyClass::SharedWithSubject,
-                    source_chat_id: Some("mixed-owner-snapshot-writer".to_string()),
+                    source_chat_id: Some(reader.scope().chat_id.clone()),
                     source_type: None,
                     source_scope: None,
                     subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,

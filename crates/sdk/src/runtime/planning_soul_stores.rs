@@ -1103,6 +1103,7 @@ pub(super) fn is_subject_soul_generation_layer_namespace(namespace: &str) -> boo
             | "relationship_portfolio"
             | "relationship_topology"
             | "autonomy_strategy"
+            | "autonomy_review"
             | "inner_life"
             | "felt_significance"
             | "temperament_continuity"
@@ -1147,6 +1148,9 @@ pub(super) fn validate_subject_soul_generation_layer_document_body(
         }
         SubjectSoulGenerationLayerKindV1::RelationshipTopology => {
             decode::<RelationshipTopology>(document)
+        }
+        SubjectSoulGenerationLayerKindV1::AutonomyReview => {
+            super::autonomy_review::Review::decode(&document.body).map(|_| ())
         }
         SubjectSoulGenerationLayerKindV1::AutonomyStrategy => decode::<AutonomyStrategy>(document),
         SubjectSoulGenerationLayerKindV1::InnerLife => decode::<InnerLife>(document),

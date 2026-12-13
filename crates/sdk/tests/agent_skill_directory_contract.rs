@@ -204,7 +204,7 @@ Use this when a release needs artifact verification and changelog inspection.
     )
     .expect("skill file");
 
-    let runtime = runtime_with_agent_skill_dir(root);
+    let runtime = runtime_with_agent_skill_dir(root.clone());
     let inspection = runtime
         .inspect(bm_sdk::MemoryInspectionRequest {
             query: "release artifacts".to_string(),
@@ -240,8 +240,10 @@ Use this when a release needs artifact verification and changelog inspection.
         })
         .expect("project");
     assert_eq!(projection.report().audit().agent_skill_selected_count, 1);
-    assert!(projection
-        .provider_payload()
-        .system_memory_block()
-        .contains("Agent Skill Hints"));
+    let block = projection.provider_payload().system_memory_block();
+    assert!(block.contains("release-check"));
+    assert!(
+        block.contains("Validate release artifacts, checksums, and changelog before publishing.")
+    );
+    fs::remove_dir_all(root).expect("remove synthetic skill");
 }

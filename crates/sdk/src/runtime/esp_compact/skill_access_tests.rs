@@ -94,8 +94,7 @@ fn seed(rt: &MemoryRuntime, scope: RuntimeSkillOwningScope) -> RuntimeSkillOwner
     locator
 }
 
-#[test]
-fn skill_revisions_are_bound_to_owner_and_do_not_alias_shared_program() {
+fn mounts() -> (MemoryRuntime, MemoryRuntime) {
     let profile = if cfg!(feature = "profile-esp-embedded-sdk") {
         ProfileId::EspEmbeddedSdk
     } else {
@@ -115,6 +114,106 @@ fn skill_revisions_are_bound_to_owner_and_do_not_alias_shared_program() {
     store.initialize_subject_registry(registry).unwrap();
     let a = mount(store.clone(), "shared");
     let b = mount(store, "other");
+    (a, b)
+}
+
+#[test]
+fn compact_projection_attributes_equal_visible_skills_to_one_authorized_owner() {
+    let (a, b) = mounts();
+    let [private, shared] = a.skill_scopes();
+    let original = seed(&a, private);
+    let public = seed(&a, shared);
+    let project = |runtime: &MemoryRuntime, binding| {
+        runtime.project(crate::MemoryProjectionRequest {
+            binding,
+            temporal_operation: crate::MemoryRecallTemporalOperation::Current,
+            user_query: "sensor".into(),
+            system_max_len: 4096,
+            recent_messages_limit: 2,
+            pressure: PressureLevel::Normal,
+            mode_input: Default::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+    };
+    let turn = |id: &str| crate::ProceduralProjectionBindingV1::Turn { turn_id: id.into() };
+    let preview = project(&a, crate::ProceduralProjectionBindingV1::Preview).expect("preview");
+    assert_eq!(
+        preview
+            .provider_payload()
+            .system_memory_block()
+            .matches("(sensor): verify")
+            .count(),
+        1
+    );
+    let both = project(&a, turn("both")).expect("sign one of two equal blocks");
+    let reports = both.report().procedural_delivery_reports();
+    assert_eq!(reports.len(), 2);
+    assert_ne!(reports[0].candidate_ref, reports[1].candidate_ref);
+    assert!(reports.iter().all(|d| d.selected && d.matched));
+    assert_eq!(
+        both.provider_payload()
+            .system_memory_block()
+            .matches("(sensor): verify")
+            .count(),
+        1
+    );
+    let receipt = both.report().selection_receipt().unwrap();
+    assert_eq!(receipt.runtime_skills.len(), 1);
+    assert_eq!(both.report().audit().delivery_digest_candidate_count, 1);
+    assert_eq!(both.report().audit().dropped_candidate_count, 1);
+    assert!(!both.report().audit().truncated);
+    assert_eq!(receipt.runtime_skills[0].locator, original);
+    let duplicate = reports.iter().find(|d| !d.rendered).unwrap();
+    assert_eq!(
+        duplicate.drop_reasons.as_slice(),
+        &[RuntimeSkillDeliveryDropReason::DuplicateProviderContent]
+    );
+
+    let shared_only = project(&b, turn("shared-only")).expect("sign public block only");
+    let visible = shared_only.report().procedural_delivery_reports();
+    assert_eq!(visible.len(), 1);
+    assert!(visible[0].rendered);
+    assert_eq!(visible[0].candidate_ref, duplicate.candidate_ref);
+    assert_eq!(
+        shared_only
+            .report()
+            .selection_receipt()
+            .unwrap()
+            .runtime_skills[0]
+            .locator,
+        public
+    );
+
+    a.edit_runtime_skill(RuntimeSkillEditRequest {
+        locator: original,
+        title: "meter".into(),
+        topic: "sensor".into(),
+        summary: "check sensor".into(),
+        procedure: "verify".into(),
+        edit_reason: "distinct equipment".into(),
+        observed_at: 102,
+    })
+    .unwrap();
+    let distinct = project(&a, turn("distinct")).expect("sign both distinct blocks");
+    let block = distinct.provider_payload().system_memory_block();
+    assert_eq!(distinct.report().audit().delivery_digest_candidate_count, 2);
+    assert_eq!(distinct.report().audit().dropped_candidate_count, 0);
+    assert!(block.contains("(sensor): verify") && block.contains("(meter): verify"));
+    assert_eq!(
+        distinct
+            .report()
+            .selection_receipt()
+            .unwrap()
+            .runtime_skills
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn skill_revisions_are_bound_to_owner_and_do_not_alias_shared_program() {
+    let (a, b) = mounts();
     let [private, shared] = a.skill_scopes();
     assert_ne!(
         a.skill_prefix(&private).unwrap(),

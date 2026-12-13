@@ -1523,36 +1523,6 @@ mod procedural_final_delivery_tests {
     }
 }
 
-pub(super) fn canonicalize_procedural_selections(
-    receipt: &mut bm_core::memory::MemoryTurnProjectionReceiptV2,
-) -> Result<()> {
-    fn sort<T: Serialize + Clone>(values: &mut Vec<T>) -> Result<()> {
-        let mut encoded = values
-            .iter()
-            .map(|value| {
-                serde_json::to_vec(value)
-                    .map(|bytes| (bytes, value.clone()))
-                    .map_err(|error| {
-                        Error::config("procedural_selection_canonical", error.to_string())
-                    })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        encoded.sort_by(|left, right| left.0.cmp(&right.0));
-        if encoded.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return Err(Error::config(
-                "procedural_selection_canonical",
-                "duplicate delivered owner binding",
-            ));
-        }
-        *values = encoded.into_iter().map(|(_, value)| value).collect();
-        Ok(())
-    }
-    sort(&mut receipt.standard_agent_skills)?;
-    sort(&mut receipt.runtime_skills)?;
-    sort(&mut receipt.task_learnings)?;
-    sort(&mut receipt.agent_tool_experiences)
-}
-
 pub(super) fn projection_id(runtime: &MemoryRuntime, request: &MemoryProjectionRequest) -> String {
     let seed = format!(
         "{}:{}:{}:{}:{:?}:{}",

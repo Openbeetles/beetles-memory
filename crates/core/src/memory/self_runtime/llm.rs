@@ -57,6 +57,7 @@ pub(super) fn decide_self_runtime(
     recent: &[crate::memory::SessionMessage],
     factual_snapshot: &SharedFactualPlaneSnapshot,
     boundary_signal: &SelfRuntimeBoundarySignal,
+    review_state: Option<AutonomyReviewContext<'_>>,
 ) -> Result<SelfRuntimeDecision> {
     let policy = memory_policy(profile).self_runtime;
     let query_hint = if !payload.user_content.trim().is_empty() {
@@ -66,6 +67,9 @@ pub(super) fn decide_self_runtime(
     };
     let mut input = String::with_capacity(2048);
     let _ = writeln!(input, "Trigger: {:?}", payload.trigger);
+    if let Some(context) = review_state {
+        context.append_to(&mut input)?;
+    }
     if !payload.source_channel.trim().is_empty() {
         let _ = writeln!(input, "Source channel: {}", payload.source_channel.trim());
     }
@@ -296,6 +300,9 @@ pub(super) fn decide_self_runtime(
         None,
         ToolChoicePolicy::Auto,
     )?;
+    if let Some(decision) = review_state.and_then(|ctx| ctx.decision(&response, payload.now_secs)) {
+        return Ok(decision);
+    }
     Ok(parse_self_runtime_decision(response.content.trim()))
 }
 
@@ -307,6 +314,7 @@ pub(super) fn parse_self_runtime_decision(raw: &str) -> SelfRuntimeDecision {
         return SelfRuntimeDecision::default();
     };
     SelfRuntimeDecision {
+        review: None,
         refresh_inner_life: get_object_bool(object, "refresh_inner_life").unwrap_or(false),
         inner_life_intent: get_object_text(object, "inner_life_intent"),
         refresh_private_docs: get_object_bool(object, "refresh_private_docs").unwrap_or(false),

@@ -7,6 +7,8 @@ pub mod perception_memory;
 mod visual_long_term;
 
 mod autonomy_cadence;
+mod autonomy_review;
+pub use autonomy_review::SubjectAttentionOpportunity;
 mod governance_yield_and_subject_discovery;
 mod working_continuity_and_batch;
 
@@ -106,11 +108,11 @@ use bm_core::memory::{
     plan_governed_evidence_document_delete, plan_governed_evidence_document_upsert,
     plan_governed_shared_memory_in_space, plan_long_term_memory_control_mutation,
     plan_long_term_memory_governance_policy_mutation, plan_long_term_memory_owner_mutation,
-    plan_long_term_memory_upsert, plan_relationship_source_control, plan_self_runtime,
-    plan_subject_soul_autonomous_cycle_v1, plan_subject_soul_lifecycle_v1,
-    plan_subject_soul_provision_v1, plan_subject_soul_relationship_projection_v1,
-    plan_temporal_memory_graph_write, post_turn_governance_transcript_digest,
-    project_current_long_term_recall_lifecycle_facts,
+    plan_long_term_memory_upsert, plan_relationship_source_control,
+    plan_self_runtime_with_review_state, plan_subject_soul_autonomous_cycle_v1,
+    plan_subject_soul_lifecycle_v1, plan_subject_soul_provision_v1,
+    plan_subject_soul_relationship_projection_v1, plan_temporal_memory_graph_write,
+    post_turn_governance_transcript_digest, project_current_long_term_recall_lifecycle_facts,
     project_historical_long_term_recall_lifecycle_facts, rerank_recall_with_temporal_graph,
     rerank_recall_with_temporal_graph_and_facets, run_long_term_memory_refresh,
     run_long_term_memory_refresh_strict, run_memory_retention_compaction,
@@ -507,6 +509,7 @@ pub struct MemoryRuntimeConfig {
         std::sync::OnceLock<crate::store_internal::procedural_selection::ProceduralSelectionSigner>,
     >,
     pub llm: Option<Arc<dyn LlmClient>>,
+    subject_model_transport: Option<autonomy_review::Transport>,
     pub clock: Arc<dyn MemoryClock>,
     pub user_local_time_provider: Arc<dyn crate::UserLocalTimeProvider>,
     pub host_environment_provider: Arc<dyn crate::HostEnvironmentProvider>,
@@ -1709,8 +1712,6 @@ use self::archive_transfer_helpers::build_eval_recall_metrics;
 use self::archive_transfer_helpers::build_eval_recall_stage_diagnostics;
 #[allow(unused_imports)]
 use self::archive_transfer_helpers::canonicalize_eval_benchmark_context;
-#[allow(unused_imports)]
-use self::archive_transfer_helpers::canonicalize_procedural_selections;
 #[allow(unused_imports)]
 use self::archive_transfer_helpers::delivered_task_learning_selections;
 #[allow(unused_imports)]

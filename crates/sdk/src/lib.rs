@@ -627,6 +627,8 @@ pub(crate) use ops::{
 };
 #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
 pub use runtime::MemorySpaceArchiveStreamReport;
+#[cfg(not(feature = "target-esp"))]
+pub use runtime::SubjectAttentionOpportunity;
 pub use runtime::{
     MemoryAuditEvent, MemoryAuditSink, MemoryClock, MemoryIdentity, MemoryRuntime,
     MemoryRuntimeBuilder, MemoryRuntimeConfig, MemoryScope, NoopMemoryAuditSink,

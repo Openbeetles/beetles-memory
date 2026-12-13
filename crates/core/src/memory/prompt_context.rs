@@ -1402,7 +1402,7 @@ pub struct PromptMemoryContextParams<'a> {
     pub user_local_time: Option<&'a super::UserLocalTimeContext>,
     pub resource_snapshot: Option<&'a crate::resource::RuntimeResourceSnapshot>,
     pub host_environment: Option<&'a super::HostEnvironmentSnapshot>,
-    pub latest_system_event_at: Option<u64>,
+    pub system_event_watermark: Option<super::SystemEventWatermark>,
     pub participation_plan: crate::memory::PromptParticipationPlan,
     pub recent_messages_limit: usize,
     pub load_long_term_memory: bool,

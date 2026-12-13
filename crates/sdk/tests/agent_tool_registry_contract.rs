@@ -390,6 +390,10 @@ fn sdk_agent_tool_feedback_requires_governed_experience_before_projection() {
         })
         .expect("project without governed experience");
     assert!(no_hint.provider_payload().agent_tool_hints().is_empty());
+    assert!(!no_hint
+        .provider_payload()
+        .system_memory_block()
+        .contains("pdf.extract"));
     assert_eq!(no_hint.report().audit().agent_tool_selected_count, 0);
 
     let accepted = submit_feedback(
@@ -426,10 +430,10 @@ fn sdk_agent_tool_feedback_requires_governed_experience_before_projection() {
             .audit()
             .agent_tool_cold_start_selection_used
     );
-    assert!(projected
-        .provider_payload()
-        .system_memory_block()
-        .contains("Agent Tool Experience Hints"));
+    let hint = &projected.provider_payload().agent_tool_hints()[0];
+    let block = projected.provider_payload().system_memory_block();
+    assert!(block.contains("pdf.extract"));
+    assert!(!hint.reason.trim().is_empty() && block.contains(&hint.reason));
     assert!(!projected
         .provider_payload()
         .system_memory_block()
@@ -505,14 +509,16 @@ fn agent_tool_experience_is_exactly_isolated_by_mounted_subject_in_a_shared_stor
             .expect("project")
     };
 
+    let allowed = project(&agent_a);
     assert_eq!(
-        project(&agent_a)
-            .provider_payload()
-            .agent_tool_hints()
-            .len(),
+        allowed.provider_payload().agent_tool_hints().len(),
         1,
         "positive control: the owning subject must see its governed experience"
     );
+    assert!(allowed
+        .provider_payload()
+        .system_memory_block()
+        .contains("pdf.extract"));
     let denied = project(&agent_b);
     assert!(
         denied.provider_payload().agent_tool_hints().is_empty(),
@@ -521,7 +527,7 @@ fn agent_tool_experience_is_exactly_isolated_by_mounted_subject_in_a_shared_stor
     assert!(!denied
         .provider_payload()
         .system_memory_block()
-        .contains("Agent Tool Experience Hints"));
+        .contains("pdf.extract"));
     assert_eq!(denied.report().audit().agent_tool_selected_count, 0);
 }
 

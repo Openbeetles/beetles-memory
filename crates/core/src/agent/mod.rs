@@ -12,7 +12,6 @@ use crate::task_execution::{
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
-pub mod soul_feedback;
 pub mod subject_state;
 
 pub mod deliberation {
@@ -496,7 +495,6 @@ pub struct ContextParams<'a> {
     pub constitutional_stack_text: Option<&'a str>,
     pub subject_state_text: Option<&'a str>,
     pub deliberation_gate_text: Option<&'a str>,
-    pub soul_feedback_projection_text: Option<&'a str>,
     pub active_task_context_text: Option<&'a str>,
     pub governed_memory_evidence_text: Option<&'a str>,
     pub background_governance_text: Option<&'a str>,
@@ -531,7 +529,6 @@ const CONSTITUTIONAL_STACK_SECTION: &str = "\n\n## Constitutional Stack\n";
 const SUBJECT_STATE_SECTION: &str = "\n\n## Subject State\n";
 const TURN_DELIBERATION_GATE_SECTION: &str = "\n\n## Turn Deliberation Gate\n";
 const PROGRAMMABLE_REASONING_INTENT_SECTION: &str = "\n\n## Programmable Reasoning Intent\n";
-const SOUL_FEEDBACK_PROJECTION_SECTION: &str = "\n\n## Soul Feedback Projection\n";
 const ACTIVE_TASK_CONTEXT_SECTION: &str = "\n\n## Active Task Context\n";
 const GOVERNED_MEMORY_EVIDENCE_SECTION: &str = "\n\n## Governed Memory Evidence\n";
 const BACKGROUND_GOVERNANCE_SECTION: &str = "\n\n## Background Governance\n";
@@ -576,12 +573,6 @@ pub fn build_context(p: &ContextParams<'_>) -> Result<(String, Vec<Message>)> {
         &mut system,
         PROGRAMMABLE_REASONING_INTENT_SECTION,
         p.programmable_reasoning_intent_text,
-        p.system_max_len,
-    );
-    append_section(
-        &mut system,
-        SOUL_FEEDBACK_PROJECTION_SECTION,
-        p.soul_feedback_projection_text,
         p.system_max_len,
     );
     if !memory_text.trim().is_empty() {

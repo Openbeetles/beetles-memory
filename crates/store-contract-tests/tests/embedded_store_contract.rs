@@ -546,8 +546,8 @@ fn previous_store_format_preserves_embedded_manifest_staging_and_data() {
     let manifest = root.join("mf.j");
     let mut value: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-    assert_eq!(value["schema_version"], 28);
-    value["schema_version"] = 27.into();
+    assert_eq!(value["schema_version"], 30);
+    value["schema_version"] = 29.into();
     std::fs::write(manifest, serde_json::to_vec(&value).unwrap()).unwrap();
     std::fs::write(root.join("mf.t"), b"unfinished old manifest").unwrap();
     let snapshot = || {

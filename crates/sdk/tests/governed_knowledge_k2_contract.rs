@@ -403,40 +403,54 @@ fn governed_evidence_refs_admission_and_lineage_across_create_correct_and_supers
         .system_memory_block()
         .contains("Flagship extended warranty now covers 36 months."));
 
-    let supersede = reader
-        .mutate_long_term_memory(MemoryLongTermMutationRequest {
-            operation: MemoryLongTermMutation::Supersede {
-                target: MemoryLongTermTarget::RecordId(record_id),
-                replacement: LongTermMemoryDraft {
-                    kind: LongTermMemoryKind::Fact,
-                    topic: "warranty_rule_v2".to_string(),
-                    content: "Replacement flagship warranty terms at 36 months.".to_string(),
-                    keywords: vec!["warranty".to_string()],
-                    privacy: MemoryPrivacyClass::SharedWithSubject,
-                    source_chat_id: Some("chat-r1".to_string()),
-                    source_type: None,
-                    source_scope: None,
-                    subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
-                    provenance: LongTermMemoryProvenance::new(
-                        MemoryEvidenceAuthority::UserAsserted,
-                    ),
-                    confidence: None,
-                    freshness: None,
-                    stale_hint: None,
-                    supporting_citations: vec!["citation:cand-valid-v3".to_string()],
-                    canonical_entities: Vec::new(),
-                    evidence_count: Some(1),
-                    observed_at: Some(now_secs + 2),
-                    source_revision: Some(3),
-                    governed_evidence_refs: vec![evidence_rev_ref("doc:shared:warranty", 2)],
-                },
+    let source_scope = list.records[0].record.source_scope;
+    assert_eq!(source_scope, bm_sdk::LongTermMemorySourceScope::User);
+    let supersession = |source_scope| MemoryLongTermMutationRequest {
+        operation: MemoryLongTermMutation::Supersede {
+            target: MemoryLongTermTarget::RecordId(record_id.clone()),
+            replacement: LongTermMemoryDraft {
+                kind: LongTermMemoryKind::Fact,
+                topic: "warranty_rule_v2".to_string(),
+                content: "Replacement flagship warranty terms at 36 months.".to_string(),
+                keywords: vec!["warranty".to_string()],
+                privacy: MemoryPrivacyClass::SharedWithSubject,
+                source_chat_id: Some("chat-r1".to_string()),
+                source_type: None,
+                source_scope,
+                subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+                provenance: LongTermMemoryProvenance::new(MemoryEvidenceAuthority::UserAsserted),
+                confidence: None,
+                freshness: None,
+                stale_hint: None,
+                supporting_citations: vec!["citation:cand-valid-v3".to_string()],
+                canonical_entities: Vec::new(),
+                evidence_count: Some(1),
+                observed_at: Some(now_secs + 2),
+                source_revision: Some(3),
+                governed_evidence_refs: vec![evidence_rev_ref("doc:shared:warranty", 2)],
             },
-            reason: "supersede_warranty_slot".to_string(),
-            dry_run: false,
-            mode_input: RuntimeLifecycleModeInput::default(),
-        })
+        },
+        reason: "supersede_warranty_slot".to_string(),
+        dry_run: false,
+        mode_input: RuntimeLifecycleModeInput::default(),
+    };
+    // Unlike a correction, a new Fact lineage defaults to World. The shared
+    // document does not authorize widening the original user assertion.
+    let widened = reader.mutate_long_term_memory(supersession(None)).unwrap();
+    assert!(!widened.accepted);
+    assert_eq!(widened.policy_decision.reason, "source_scope_expansion");
+    assert!(widened.affected_records.is_empty());
+    assert!(widened.tombstones.is_empty());
+    let supersede = reader
+        .mutate_long_term_memory(supersession(Some(source_scope)))
         .expect("Supersede with rev 2 ref succeeds");
-    assert!(supersede.accepted);
+    assert!(
+        supersede.accepted,
+        "supersede rejected: {}",
+        supersede.policy_decision.reason
+    );
+    assert_eq!(supersede.tombstones.len(), 1);
+    assert_eq!(supersede.tombstones[0].record_id, record_id);
 
     let sup_proj = reader
         .project(MemoryProjectionRequest {
@@ -455,6 +469,10 @@ fn governed_evidence_refs_admission_and_lineage_across_create_correct_and_supers
         .provider_payload()
         .system_memory_block()
         .contains("Replacement flagship warranty terms at 36 months."));
+    assert!(!sup_proj
+        .provider_payload()
+        .system_memory_block()
+        .contains("Flagship extended warranty now covers 36 months."));
 }
 
 #[test]

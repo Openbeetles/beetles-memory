@@ -4,7 +4,10 @@
 //! slow asynchronous `LongTermMemory` consolidation without LLM latency, while strictly
 //! enforcing multi-subject relationship isolation and `Mask`/`DeleteRaw` withdrawal.
 
+use crate::compact_runtime::CompactSortExt;
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 use crate::error::{Error, Result};
 use crate::util::truncate_content_to_max;
@@ -115,6 +118,14 @@ pub struct SubjectWorkingContinuityV1 {
     pub pulses: Vec<EpisodicContinuityPulseV1>,
 }
 
+/// Transient identity of the visible system events at the latest observed
+/// second. This is a change detector, never a delivery or ordering receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SystemEventWatermark {
+    pub observed_at: u64,
+    source_set: u64,
+}
+
 impl SubjectWorkingContinuityV1 {
     pub fn new(memory_space_id: impl Into<String>, mounted_subject_id: impl Into<String>) -> Self {
         Self {
@@ -179,11 +190,23 @@ impl SubjectWorkingContinuityV1 {
         max_user_pulses: usize,
         max_system_pulses: usize,
     ) {
-        self.pulses.retain(|existing| {
-            !(existing.source_channel_id == pulse.source_channel_id
+        let same_turn = |existing: &EpisodicContinuityPulseV1| {
+            existing.source_channel_id == pulse.source_channel_id
                 && existing.source_conversation_id == pulse.source_conversation_id
-                && existing.source_turn_id == pulse.source_turn_id)
-        });
+                && existing.source_turn_id == pulse.source_turn_id
+        };
+        // A retry of a canonical System turn must not advance the clock or
+        // reorder the bounded ring and evict a different event.
+        if pulse.kind == ContinuityPulseKind::SystemEvent
+            && self.pulses.iter().any(|existing| {
+                same_turn(existing)
+                    && existing.kind == pulse.kind
+                    && existing.source_sequence == pulse.source_sequence
+            })
+        {
+            return;
+        }
+        self.pulses.retain(|existing| !same_turn(existing));
         self.updated_at = self.updated_at.max(pulse.observed_at);
         let kind = pulse.kind;
         self.pulses.push(pulse);
@@ -202,12 +225,41 @@ impl SubjectWorkingContinuityV1 {
         }
     }
 
-    pub fn latest_system_event_watermark(&self) -> Option<(u64, u64)> {
-        self.pulses
-            .iter()
-            .filter(|p| p.kind == ContinuityPulseKind::SystemEvent)
-            .map(|p| (p.observed_at, p.source_sequence))
-            .max()
+    /// Call only on the source- and relationship-filtered working set.
+    pub fn latest_system_event_watermark(&self, now_secs: u64) -> Option<SystemEventWatermark> {
+        let visible = self.pulses.iter().filter(|p| {
+            p.kind == ContinuityPulseKind::SystemEvent
+                && p.observed_at > 0
+                && p.observed_at <= now_secs
+        });
+        let observed_at = visible.clone().map(|p| p.observed_at).max()?;
+        // Sequences are conversation-local. A lexicographic maximum would
+        // lose an out-of-order arrival in the same second. The ring limits
+        // this collection to at most six system references.
+        let mut sources = visible
+            .filter(|p| p.observed_at == observed_at)
+            .map(|p| {
+                (
+                    p.source_channel_id.as_str(),
+                    p.source_conversation_id.as_str(),
+                    p.source_sequence,
+                    p.source_turn_id.as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        sources.compact_sort();
+        sources.dedup();
+        let mut hasher = DefaultHasher::new();
+        (
+            self.memory_space_id.as_str(),
+            self.mounted_subject_id.as_str(),
+            sources,
+        )
+            .hash(&mut hasher);
+        Some(SystemEventWatermark {
+            observed_at,
+            source_set: hasher.finish(),
+        })
     }
 
     pub fn withdraw_turns(&mut self, targets: &[(&str, &str, &str)], now_secs: u64) -> bool {
@@ -573,7 +625,10 @@ mod tests {
             .count();
         assert_eq!(user_count, 1);
         assert_eq!(sys_count, MAX_WORKING_CONTINUITY_SYSTEM_PULSES_HOST);
-        assert_eq!(swc.latest_system_event_watermark(), Some((37, 9)));
+        assert_eq!(
+            swc.latest_system_event_watermark(37).unwrap().observed_at,
+            37
+        );
 
         let rendered = swc
             .render_continuity_prose("wechat", "w1", false, None, None, true, 8, 960)
