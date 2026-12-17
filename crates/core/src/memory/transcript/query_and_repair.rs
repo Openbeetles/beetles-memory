@@ -46,6 +46,10 @@ pub struct ConversationCatalogPage {
 #[serde(deny_unknown_fields)]
 pub struct ConversationCatalogEntry {
     pub key: ConversationKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_turn_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<Box<ConversationCatalogPreview>>,
     pub visible_turn_count: u64,

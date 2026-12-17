@@ -70,6 +70,12 @@ pub struct MemoryProceduralProducerControlReport {
     pub receipt: bm_core::memory::MemoryMutationReceipt,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MemoryProceduralProducerReadReport {
+    pub head: bm_core::memory::ProceduralProducerHeadV1,
+    pub binding: bm_core::memory::ProceduralProducerBindingV1,
+}
+
 /// Explicit capacity recovery, accepted only from the governing SystemGovernor.
 /// Wake or runtime reopen never imply permission to remove a durable block.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

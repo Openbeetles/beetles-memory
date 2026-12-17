@@ -1098,6 +1098,16 @@ impl MemoryRuntime {
         ))
     }
 
+    pub fn read_procedural_producer(
+        &self,
+        _binding_id: &str,
+    ) -> Result<Option<crate::MemoryProceduralProducerReadReport>> {
+        Err(proc_err(
+            ProceduralLearningSdkOperation::ProducerControl,
+            ProceduralLearningErrorKeyV1::CapabilityUnavailable,
+        ))
+    }
+
     pub fn discover_method_trials(
         &self,
         _request: crate::MemoryMethodTrialRequest,

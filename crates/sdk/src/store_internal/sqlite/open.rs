@@ -411,6 +411,7 @@ impl SqliteStoreEngine {
         let pages_read = sqlite_cache_misses(&connection)?;
         let open_observation = crate::store_internal::error::SqliteOpenObservation {
             created: existing.is_none(),
+            physical_store_id: root.id,
             commit_generation: root.generation,
             metadata_rows,
             metadata_value_bytes: metadata_bytes,

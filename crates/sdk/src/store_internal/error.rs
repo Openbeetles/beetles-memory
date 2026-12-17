@@ -96,6 +96,7 @@ pub enum StoreMountMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SqliteOpenObservation {
     pub created: bool,
+    pub physical_store_id: [u8; 16],
     pub commit_generation: u64,
     pub metadata_rows: u64,
     pub metadata_value_bytes: u64,
@@ -113,6 +114,25 @@ pub struct StoreOpenReport {
     pub open_event_id: Option<String>,
     pub repair: StoreRepairReport,
     pub sqlite: Option<SqliteOpenObservation>,
+}
+
+impl StoreOpenReport {
+    /// Immutable 16-byte physical store instance identity for backends that persist one
+    /// (`bm_store_root.store_id` on SQLite); returns `None` when not backed by a physical root.
+    pub fn physical_store_id(&self) -> Option<[u8; 16]> {
+        self.sqlite.map(|obs| obs.physical_store_id)
+    }
+
+    /// Lowercase 32-character hex representation of [`Self::physical_store_id`].
+    pub fn physical_store_id_hex(&self) -> Option<String> {
+        let id = self.physical_store_id()?;
+        let mut hex = String::with_capacity(32);
+        for byte in id {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        Some(hex)
+    }
 }
 
 /// Read-only maintenance checks. Findings identify a lane and row without exposing stored content.

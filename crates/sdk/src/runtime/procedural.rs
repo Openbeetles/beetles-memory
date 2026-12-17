@@ -1186,6 +1186,55 @@ impl MemoryRuntime {
             .into_core_error()
         })
     }
+
+    /// Read-only SystemGovernor lookup of the current verified producer authority
+    /// head and binding for `binding_id` in this runtime's exact scope.
+    pub fn read_procedural_producer(
+        &self,
+        binding_id: &str,
+    ) -> Result<Option<crate::MemoryProceduralProducerReadReport>> {
+        (|| {
+            let reject =
+                |key| procedural_error(crate::ProceduralLearningSdkOperation::ProducerControl, key);
+            self.ensure_operation_visibility(
+                "query.procedural_producer",
+                self.capabilities.inspection,
+            )
+            .map_err(|_| reject(crate::ProceduralLearningErrorKeyV1::CapabilityUnavailable))?;
+            self.ensure_subject_authority()?;
+            let _governor = self
+                .exact_system_governor_actor("procedural_producer_read")
+                .map_err(|_| {
+                    reject(crate::ProceduralLearningErrorKeyV1::ProducerAuthorityDenied)
+                })?;
+            let scope = self.procedural_producer_scope();
+            scope
+                .binding_key_for(binding_id)
+                .map_err(|_| reject(crate::ProceduralLearningErrorKeyV1::ScopeMismatch))?;
+            let store = self
+                .config
+                .store_platform
+                .as_ref()
+                .ok_or_else(|| reject(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
+            let verified =
+                crate::store_internal::procedural_feedback::read_current_verified_procedural_producer(
+                    store,
+                    &scope,
+                    binding_id,
+                )?;
+            Ok(verified.map(|verified| crate::MemoryProceduralProducerReadReport {
+                head: verified.head,
+                binding: verified.current,
+            }))
+        })()
+        .map_err(|error| {
+            crate::ProceduralLearningSdkError::from_owner_error(
+                crate::ProceduralLearningSdkOperation::ProducerControl,
+                &error,
+            )
+            .into_core_error()
+        })
+    }
 }
 
 #[cfg(all(test, feature = "sqlite-store"))]

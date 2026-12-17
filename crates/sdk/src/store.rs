@@ -192,6 +192,16 @@ impl MemoryStoreHandle {
         self.inner.open_report()
     }
 
+    /// Immutable 16-byte physical store instance identity for backends that persist one.
+    pub fn physical_store_id(&self) -> Option<[u8; 16]> {
+        self.open_report().physical_store_id()
+    }
+
+    /// Lowercase 32-character hex representation of [`Self::physical_store_id`].
+    pub fn physical_store_id_hex(&self) -> Option<String> {
+        self.open_report().physical_store_id_hex()
+    }
+
     pub fn runtime_budget(&self) -> RuntimeBudgetReport {
         let authority = self.inner.runtime_budget_authority();
         RuntimeBudgetLease::active_report(&authority).unwrap_or_else(|| {

@@ -50,6 +50,22 @@ impl ProceduralProducerScopeV1 {
         }
         Ok(super::procedural_scope_id(self))
     }
+
+    pub fn binding_key_for(&self, binding_id: &str) -> crate::Result<String> {
+        if !self.validate_contract() || !identifier(binding_id) {
+            return Err(crate::Error::invalid_input(
+                "procedural_producer",
+                "producer scope and binding_id must be canonical",
+            ));
+        }
+        let encoded = crate::compact_runtime::json::to_vec(&(self, binding_id)).map_err(|_| {
+            crate::Error::config("procedural_producer", "binding key encoding failed")
+        })?;
+        Ok(domain_digest(
+            "procedural_producer_binding_key_v1",
+            &[&encoded],
+        ))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,14 +261,7 @@ impl ProceduralProducerSpecV1 {
     }
 
     pub fn binding_key(&self) -> crate::Result<String> {
-        let encoded = crate::compact_runtime::json::to_vec(&(&self.scope, &self.binding_id))
-            .map_err(|_| {
-                crate::Error::config("procedural_producer", "binding key encoding failed")
-            })?;
-        Ok(domain_digest(
-            "procedural_producer_binding_key_v1",
-            &[&encoded],
-        ))
+        self.scope.binding_key_for(&self.binding_id)
     }
 }
 

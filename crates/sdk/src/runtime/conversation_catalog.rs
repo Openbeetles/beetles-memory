@@ -192,6 +192,50 @@ impl MemoryRuntime {
             }
             conversations.push(entry);
         }
+        let expose_meta = matches!(
+            query.view,
+            TranscriptReplayView::HostUi | TranscriptReplayView::RawOwnerOnly
+        );
+        if expose_meta && !conversations.is_empty() {
+            if let Some(store_platform) = self.config.store_platform.as_ref() {
+                let meta_keys: Vec<String> = conversations
+                    .iter()
+                    .map(|entry| {
+                        bm_core::memory::ConversationMeta::storage_key_for(
+                            &entry.key,
+                            mounted_subject_id,
+                        )
+                    })
+                    .collect();
+                let docs = store_platform.read_json_docs_by_keys(
+                    crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE,
+                    &meta_keys,
+                )?;
+                let mut by_key: std::collections::BTreeMap<
+                    String,
+                    bm_core::memory::ConversationMeta,
+                > = std::collections::BTreeMap::new();
+                for doc in docs {
+                    let meta: bm_core::memory::ConversationMeta =
+                        bm_core::compact_runtime::json::from_value(doc.value).map_err(|error| {
+                            Error::config("query.transcript.catalog", error.to_string())
+                        })?;
+                    by_key.insert(doc.key, meta);
+                }
+                for (entry, meta_key) in conversations.iter_mut().zip(meta_keys.iter()) {
+                    if let Some(meta) = by_key.get(meta_key) {
+                        if meta.key != entry.key || meta.mounted_subject_id != *mounted_subject_id {
+                            return Err(Error::config_code(
+                                "query.transcript.catalog",
+                                "directory_meta_owner_mismatch",
+                            ));
+                        }
+                        entry.title = meta.title.clone();
+                        entry.active_turn_id = meta.active_turn_id.clone();
+                    }
+                }
+            }
+        }
         // Surface blank v32 conversations created via `create_conversation` (0 settled turns)
         // when listing the first page without a UTC activity range filter.
         if query.cursor.is_none() && range.is_none() && conversations.len() < query.limit {
@@ -211,6 +255,16 @@ impl MemoryRuntime {
                     }
                     let mut entry = bm_core::memory::ConversationCatalogEntry {
                         key: meta.key.clone(),
+                        title: if expose_meta {
+                            meta.title.clone()
+                        } else {
+                            None
+                        },
+                        active_turn_id: if expose_meta {
+                            meta.active_turn_id.clone()
+                        } else {
+                            None
+                        },
                         preview: None,
                         visible_turn_count: 0,
                         visible_message_count: 0,

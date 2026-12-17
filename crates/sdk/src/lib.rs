@@ -528,10 +528,11 @@ pub use learning::{
     MemoryLearningWakeSink, MemoryLearningYieldReport, MemoryMethodTrialCandidate,
     MemoryMethodTrialReport, MemoryMethodTrialRequest, MemoryProceduralLearningRunReport,
     MemoryProceduralLearningStateReport, MemoryProceduralProducerControlReport,
-    MemoryProceduralProducerControlRequest, MemoryProceduralReconciliationRecoveryTarget,
-    MemoryProceduralReconciliationResumeReport, MemoryProceduralReconciliationResumeRequest,
-    MemoryProceduralReconciliationRunReport, MemoryProceduralReconciliationStatusReport,
-    MemoryProceduralReconciliationStatusRequest, MemoryProceduralSubmissionCapability,
+    MemoryProceduralProducerControlRequest, MemoryProceduralProducerReadReport,
+    MemoryProceduralReconciliationRecoveryTarget, MemoryProceduralReconciliationResumeReport,
+    MemoryProceduralReconciliationResumeRequest, MemoryProceduralReconciliationRunReport,
+    MemoryProceduralReconciliationStatusReport, MemoryProceduralReconciliationStatusRequest,
+    MemoryProceduralSubmissionCapability,
 };
 #[cfg(feature = "nonproduction-replay-harness")]
 pub use ops::GovernedRuntimeSkillWriteInput;

@@ -197,6 +197,8 @@ impl ConversationCatalogHead {
         let (head_revision, head_digest) = self.presentation_identity(view, include_archived)?;
         Ok(Some(ConversationCatalogEntry {
             key: self.key,
+            title: None,
+            active_turn_id: None,
             preview: None,
             visible_turn_count,
             visible_message_count: active.message_count + archived.message_count,

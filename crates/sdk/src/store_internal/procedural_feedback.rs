@@ -126,6 +126,44 @@ pub(crate) struct VerifiedProceduralProducer {
     pub(crate) current: bm_core::memory::ProceduralProducerBindingV1,
 }
 
+/// Bounded, known-key read of the current verified producer authority head and
+/// binding for `(scope, binding_id)`. Returns `Ok(None)` when no producer has
+/// been registered under that key yet; fails closed if the stored proof chain is
+/// damaged or outside `scope`.
+pub(crate) fn read_current_verified_procedural_producer(
+    platform: &StorePlatform,
+    scope: &bm_core::memory::ProceduralProducerScopeV1,
+    binding_id: &str,
+) -> Result<Option<VerifiedProceduralProducer>> {
+    use super::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE as HEAD;
+    let stage = "procedural_producer_read";
+    let binding_key = scope.binding_key_for(binding_id)?;
+    let Some(doc) = platform
+        .read_json_docs_by_keys(HEAD, &[binding_key.clone()])?
+        .pop()
+    else {
+        return Ok(None);
+    };
+    let head: bm_core::memory::ProceduralProducerHeadV1 = decode(doc.value, stage)?;
+    if !head.validate_contract() || head.binding_key != binding_key || head.scope != *scope {
+        return Err(Error::config(
+            stage,
+            "producer authority head does not match requested scope",
+        ));
+    }
+    let verified = read_verified_procedural_producer(platform, &head.current)?;
+    if verified.head.binding_key != binding_key
+        || verified.head.scope != *scope
+        || verified.current.spec.binding_id != binding_id
+    {
+        return Err(Error::config(
+            stage,
+            "verified producer authority drifted from requested binding",
+        ));
+    }
+    Ok(Some(verified))
+}
+
 /// Bounded, known-key authority read. The resulting head must still be fenced
 /// at transaction admission; a successful read is not a grant to write later.
 pub(crate) fn read_verified_procedural_producer(

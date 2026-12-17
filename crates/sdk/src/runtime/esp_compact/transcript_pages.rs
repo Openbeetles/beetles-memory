@@ -1,5 +1,6 @@
 //! Bounded, subject-scoped catalog and transcript reads. Continuations bind
 //! the signed snapshot limit and the disclosure generation of the same head.
+use super::compact_turn_items::NS_TX_META;
 use super::soul_ops::bare_hex_sha256;
 use super::store::CompactEspStore;
 use super::store::CompactMutation;
@@ -9,9 +10,9 @@ use super::MemoryRuntime;
 use crate::store_internal::transcript_cursor::*;
 use crate::{MemoryConversationListRequest, MemoryOperationVisibility};
 use bm_core::memory::{
-    ConversationCatalogEntry, ConversationCatalogPage, ConversationKey, RedactedTranscriptSlice,
-    TranscriptAnchor, TranscriptAttrEnvelope, TranscriptCatalogLifecycle, TranscriptQueryCursor,
-    TranscriptReplayView,
+    ConversationCatalogEntry, ConversationCatalogPage, ConversationKey, ConversationMeta,
+    RedactedTranscriptSlice, TranscriptAnchor, TranscriptAttrEnvelope, TranscriptCatalogLifecycle,
+    TranscriptQueryCursor, TranscriptReplayView,
 };
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
@@ -28,7 +29,10 @@ fn catalog_heap(entry: &ConversationCatalogEntry) -> usize {
     fn key_heap(key: &ConversationKey) -> usize {
         key.memory_space_id.capacity() + key.channel_id.capacity() + key.conversation_id.capacity()
     }
-    let mut bytes = key_heap(&entry.key) + entry.head_digest.capacity();
+    let mut bytes = key_heap(&entry.key)
+        + entry.head_digest.capacity()
+        + entry.title.as_ref().map_or(0, String::capacity)
+        + entry.active_turn_id.as_ref().map_or(0, String::capacity);
     if let Some(p) = entry.preview.as_deref() {
         let loc = &p.anchor.locator;
         bytes += std::mem::size_of_val(p)
@@ -320,6 +324,7 @@ impl MemoryRuntime {
                     break;
                 }
                 self.catalog_preview(&h, slot, req.view, &mut cat)?;
+                self.hydrate_catalog_meta_fields(&id, &h, req.view, &mut cat)?;
                 let Some(left) = remaining.checked_sub(catalog_heap(&cat)) else {
                     if conversations.is_empty() {
                         return Err(Error::config_code(
@@ -347,6 +352,40 @@ impl MemoryRuntime {
             next_cursor: more.then(|| encode_cursor(&ring, &claims)).transpose()?,
             has_more: more,
         })
+    }
+
+    #[inline(never)]
+    fn hydrate_catalog_meta_fields(
+        &self,
+        id: &str,
+        head: &Head,
+        view: TranscriptReplayView,
+        cat: &mut ConversationCatalogEntry,
+    ) -> Result<()> {
+        if !matches!(
+            view,
+            TranscriptReplayView::HostUi | TranscriptReplayView::RawOwnerOnly
+        ) {
+            return Ok(());
+        }
+        cat.active_turn_id = head.active_turn_id.clone();
+        if let Some(meta) = self
+            .config
+            .store
+            .get_json_boxed::<ConversationMeta>(NS_TX_META, id)?
+        {
+            if meta.key != cat.key || meta.mounted_subject_id != self.config.subject_id {
+                return Err(Error::config_code(
+                    "query.transcript.catalog",
+                    "directory_meta_owner_mismatch",
+                ));
+            }
+            cat.title = meta.title.clone();
+            if cat.active_turn_id.is_none() {
+                cat.active_turn_id = meta.active_turn_id.clone();
+            }
+        }
+        Ok(())
     }
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]

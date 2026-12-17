@@ -346,6 +346,8 @@ impl Head {
         );
         ConversationCatalogEntry {
             key: self.key.clone(),
+            title: None,
+            active_turn_id: None,
             preview: None,
             visible_turn_count: v.turns,
             visible_message_count: v.messages,
