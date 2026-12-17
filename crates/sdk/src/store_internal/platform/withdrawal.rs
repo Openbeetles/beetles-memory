@@ -314,8 +314,10 @@ impl<'a> Withdrawal<'a> {
 }
 
 pub(super) fn withdraws_source(value: &serde_json::Value) -> bool {
-    TranscriptTurnRecord::deserialize(value)
-        .is_ok_and(|record| record.redaction_state != TranscriptRedactionState::RawAvailable)
+    bm_core::memory::TranscriptTurnHeader::deserialize(value).is_ok_and(|header| {
+        header.turn_phase.is_settled()
+            && header.redaction_state != TranscriptRedactionState::RawAvailable
+    })
 }
 
 #[cfg(test)]
@@ -418,5 +420,68 @@ mod tests {
             )
             .unwrap();
         assert_eq!(pending, expected);
+    }
+
+    #[test]
+    fn withdraws_source_recognizes_settled_redacted_turn_headers_only() {
+        let key = ConversationKey::new("space", "sdk.direct", "conv-1").unwrap();
+        let delta = CanonicalTurnDelta {
+            turn_id: "turn-1".into(),
+            subject: "subject-1".into(),
+            conversation: ConversationScope {
+                channel: "sdk.direct".into(),
+                chat_id: "conv-1".into(),
+                conversation_id: Some("conv-1".into()),
+            },
+            source: MemoryTurnSource {
+                ingress: IngressKind::User,
+                channel: "sdk.direct".into(),
+                provider: None,
+                protocol: MemoryTurnProtocol::Native,
+                endpoint: None,
+                model_alias: None,
+                model_resolved: None,
+                request_id: None,
+                client_conversation_hint: None,
+            },
+            delivery_status: MemoryTurnDeliveryStatus::Delivered,
+            input_messages: vec![TranscriptInputMessage::user("hello").with_observed_at(10)],
+            assistant_messages: vec![TranscriptAssistantMessage::complete(
+                TranscriptInputMessage::assistant("world").with_observed_at(11),
+            )],
+            tool_observations: Vec::new(),
+            external_content_used: false,
+            actor: None,
+            candidate_ids: Vec::new(),
+        };
+        let record = TranscriptTurnRecord::from_delta(&key, 1, &delta, Vec::new(), 12).unwrap();
+        let budget = bm_core::budget::TranscriptGovernanceBudget::for_profile(
+            bm_core::feature_gate::ProfileId::DesktopMacosEmbeddedSdk,
+        );
+        let (mut header, _, _) =
+            bm_core::memory::canonical_turn_to_v33_records(&record, 1, 1, &budget).unwrap();
+
+        // Settled RawAvailable header is not a withdrawal.
+        assert!(!withdraws_source(&serde_json::to_value(&header).unwrap()));
+
+        // Settled Masked header is a withdrawal.
+        header.redaction_state = TranscriptRedactionState::Masked;
+        header.lifecycle_state = TranscriptLifecycleState::Masked;
+        assert!(withdraws_source(&serde_json::to_value(&header).unwrap()));
+
+        // Settled RawDeleted header is a withdrawal.
+        header.redaction_state = TranscriptRedactionState::RawDeleted;
+        header.lifecycle_state = TranscriptLifecycleState::RawDeleted;
+        assert!(withdraws_source(&serde_json::to_value(&header).unwrap()));
+
+        // Open header is never treated as a settled source withdrawal.
+        header.turn_phase = bm_core::memory::TurnPhase::Open;
+        header.redaction_state = TranscriptRedactionState::Masked;
+        assert!(!withdraws_source(&serde_json::to_value(&header).unwrap()));
+
+        // Legacy TranscriptTurnRecord JSON is ignored (Store v33 only stores TranscriptTurnHeader).
+        let mut legacy = record;
+        legacy.redaction_state = TranscriptRedactionState::Masked;
+        assert!(!withdraws_source(&serde_json::to_value(&legacy).unwrap()));
     }
 }

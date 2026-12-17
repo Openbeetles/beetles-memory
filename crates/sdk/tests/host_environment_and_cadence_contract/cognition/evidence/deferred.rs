@@ -335,3 +335,74 @@ fn exact_conversation_and_current_incarnation_are_required_after_reopen() {
     );
     assert!(new.check_deferred_sources(&e, &proof).is_err());
 }
+
+#[test]
+fn transcript_lineage_proof_passes_and_fails_closed_on_delete_raw_or_tamper() {
+    // 1. Positive case + DeleteRaw negative case: a Store v33 turn producing a Soul revision
+    //    with `kind = transcript` source_lineage passes attest_deferred and check_deferred_sources,
+    //    and fails closed as soon as the source turn is raw-deleted.
+    {
+        let f = seed(Some(INITIAL));
+        let (result, bytes, _) = attempt(&f, "ok", true);
+        result.unwrap();
+        let proof = Proof::from_bytes(&bytes).unwrap();
+        let rt = f.mount(DUE + 11);
+        rt.check_deferred_sources(&effect(), &proof).unwrap();
+        super::super::super::standard_idle::future::delete_raw(&rt);
+        drop(rt);
+        assert!(f
+            .mount(DUE + 12)
+            .check_deferred_sources(&effect(), &proof)
+            .is_err());
+    }
+
+    // 2. Direct SQLite tamper and row deletion on `conversation_transcript_turn` fail closed.
+    #[cfg(feature = "sqlite-store")]
+    for mode in ["tamper_digest", "delete_row"] {
+        let f = seed(Some(INITIAL));
+        let (result, bytes, _) = attempt(&f, "ok", true);
+        result.unwrap();
+        let proof = Proof::from_bytes(&bytes).unwrap();
+        let rt = f.mount(DUE + 11);
+        rt.check_deferred_sources(&effect(), &proof).unwrap();
+        let turn_id = format!("{}-turn-2", rt.subject_id());
+        drop(rt);
+
+        let conn = rusqlite::Connection::open(f.sqlite_path()).unwrap();
+        let affected = match mode {
+            "tamper_digest" => conn
+                .execute(
+                    "UPDATE bm_kv_rows \
+                     SET value_json = json_set(value_json, '$.canonical_turn_digest', ?1) \
+                     WHERE rowid IN ( \
+                         SELECT rowid FROM bm_kv \
+                         WHERE namespace = 'conversation_transcript_turn' \
+                           AND json_extract(value_json, '$.turn_id') = ?2 \
+                     )",
+                    rusqlite::params!["0".repeat(64), turn_id],
+                )
+                .unwrap(),
+            "delete_row" => conn
+                .execute(
+                    "DELETE FROM bm_kv_rows \
+                     WHERE rowid IN ( \
+                         SELECT rowid FROM bm_kv \
+                         WHERE namespace = 'conversation_transcript_turn' \
+                           AND json_extract(value_json, '$.turn_id') = ?1 \
+                     )",
+                    rusqlite::params![turn_id],
+                )
+                .unwrap(),
+            _ => unreachable!(),
+        };
+        assert_eq!(affected, 1, "expected exactly 1 turn header row for {mode}");
+        drop(conn);
+
+        assert!(
+            f.mount(DUE + 12)
+                .check_deferred_sources(&effect(), &proof)
+                .is_err(),
+            "{mode} must fail closed"
+        );
+    }
+}

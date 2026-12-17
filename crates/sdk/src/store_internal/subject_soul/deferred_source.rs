@@ -9,7 +9,7 @@ use super::super::transaction::{
 };
 use super::*;
 use bm_core::memory::{
-    SubjectSoulSourceRefV1 as Source, TranscriptTurnRecord, SUBJECT_SOUL_MAX_SOURCE_LINEAGE,
+    SubjectSoulSourceRefV1 as Source, TranscriptTurnHeader, SUBJECT_SOUL_MAX_SOURCE_LINEAGE,
 };
 
 const STAGE: &str = "deferred_source_lineage";
@@ -92,11 +92,11 @@ impl StorePlatform {
                 .iter()
                 .filter(|source| source.transcript().is_some());
             for (read, expected) in reads.into_iter().zip(expected) {
-                let record: TranscriptTurnRecord =
+                let header: TranscriptTurnHeader =
                     bm_core::compact_runtime::json::from_value(read.value.ok_or_else(unavailable)?)
                         .map_err(|_| unavailable())?;
                 let closure =
-                    Source::closure_from_transcript(&record).map_err(|_| unavailable())?;
+                    Source::closure_from_turn_header(&header).map_err(|_| unavailable())?;
                 if !closure.contains(expected) {
                     return Err(unavailable());
                 }

@@ -105,6 +105,11 @@ impl Drop for Fixture {
 
 impl Fixture {
     #[cfg(feature = "sqlite-store")]
+    pub(crate) fn sqlite_path(&self) -> std::path::PathBuf {
+        self.root.join("memory.sqlite")
+    }
+
+    #[cfg(feature = "sqlite-store")]
     pub(crate) fn store(&self) -> MemoryStoreHandle {
         support::open_memory_store(
             StoreBackendConfig::sqlite(
@@ -547,6 +552,19 @@ pub(crate) fn withdraw(runtime: &MemoryRuntime) {
             turn_id: Some(format!("{}-turn-2", runtime.subject_id())),
             transition: bm_sdk::TranscriptLifecycleTransition::Mask,
             reason: "withdraw private revision source".into(),
+        })
+        .unwrap();
+}
+
+pub(crate) fn delete_raw(runtime: &MemoryRuntime) {
+    runtime
+        .request_transcript_lifecycle(bm_sdk::MemoryTranscriptLifecycleRequest {
+            memory_space_id: runtime.memory_space_id().into(),
+            channel_id: "local".into(),
+            conversation_id: "idle-contract".into(),
+            turn_id: Some(format!("{}-turn-2", runtime.subject_id())),
+            transition: bm_sdk::TranscriptLifecycleTransition::DeleteRaw,
+            reason: "delete raw private revision source".into(),
         })
         .unwrap();
 }

@@ -173,6 +173,13 @@ fn production_seeded_small_subject_archive_round_trips_after_governed_writes() {
         })
         .unwrap();
     check_recent(&restored, &conv, last.1);
+    drop(restored);
+    drop(reopened);
+    verify_every_private_turn(
+        &path,
+        &fixture.root.join("restored.sqlite3"),
+        counts.iter().sum::<u64>() as i64,
+    );
 }
 
 #[test]
@@ -321,32 +328,57 @@ fn verify_every_private_turn(source: &Path, restored: &Path, expected: i64) {
     let read = |path| Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let source = read(source);
     let restored = read(restored);
-    // The source may hold local worker evidence. Compare the authorized
-    // projection of each canonical turn in address order, including every message.
-    let sql =
-        "SELECT key,value_json FROM bm_kv WHERE namespace='conversation_transcript' ORDER BY key";
-    let mut originals = source.prepare(sql).unwrap();
-    let mut copies = restored.prepare(sql).unwrap();
+    // The source may hold local worker evidence. Compare the authorized Store v33
+    // projection of each canonical turn header and every transcript item row.
+    let turn_sql =
+        "SELECT key,value_json FROM bm_kv WHERE namespace='conversation_transcript_turn' ORDER BY key";
+    let mut originals = source.prepare(turn_sql).unwrap();
+    let mut copies = restored.prepare(turn_sql).unwrap();
     let mut originals = originals.query([]).unwrap();
     let mut copies = copies.query([]).unwrap();
     let mut compared = 0;
     while let Some(original) = originals.next().unwrap() {
-        let copy = copies.next().unwrap().expect("restored turn");
+        let copy = copies.next().unwrap().expect("restored turn header");
         assert_eq!(original.get_ref(0).unwrap(), copy.get_ref(0).unwrap());
         let parse = |r: &rusqlite::Row<'_>| {
-            serde_json::from_str::<bm_core::memory::TranscriptTurnRecord>(
+            serde_json::from_str::<bm_core::memory::TranscriptTurnHeader>(
                 r.get_ref(1).unwrap().as_str().unwrap(),
             )
             .unwrap()
         };
         let mut authorized = parse(original);
-        authorized.tool_observations.clear();
         authorized.learning_evidence = None;
+        authorized.selection_receipt_id = None;
+        if let Some(summary) = &mut authorized.settled_summary {
+            summary.tool_observations.clear();
+            if summary.delivery_status == bm_core::memory::MemoryTurnDeliveryStatus::Delivered
+                && summary.message_refs.iter().all(|m| m.settlement.is_none())
+            {
+                summary.delivery_status = bm_core::memory::MemoryTurnDeliveryStatus::UserOnly;
+            }
+        }
         assert_eq!(parse(copy), authorized);
         compared += 1;
     }
     assert!(copies.next().unwrap().is_none());
     assert_eq!(compared, expected);
+
+    let item_sql =
+        "SELECT key,value_json FROM bm_kv WHERE namespace='conversation_transcript_item' ORDER BY key";
+    let mut orig_items = source.prepare(item_sql).unwrap();
+    let mut copy_items = restored.prepare(item_sql).unwrap();
+    let mut orig_items = orig_items.query([]).unwrap();
+    let mut copy_items = copy_items.query([]).unwrap();
+    while let Some(original) = orig_items.next().unwrap() {
+        let copy = copy_items.next().unwrap().expect("restored turn item");
+        assert_eq!(original.get_ref(0).unwrap(), copy.get_ref(0).unwrap());
+        let parse_val = |r: &rusqlite::Row<'_>| {
+            serde_json::from_str::<serde_json::Value>(r.get_ref(1).unwrap().as_str().unwrap())
+                .unwrap()
+        };
+        assert_eq!(parse_val(copy), parse_val(original));
+    }
+    assert!(copy_items.next().unwrap().is_none());
 }
 
 fn compare_public_workload_events(
