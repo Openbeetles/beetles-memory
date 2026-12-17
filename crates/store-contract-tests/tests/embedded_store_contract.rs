@@ -37,12 +37,9 @@ fn embedded_sdk_store_keeps_lightweight_runtime_paths_available() {
             .unwrap();
 
     let skill = support::seed_runtime_skill(&platform, "runtime-lite");
-    platform
-        .session_store()
-        .append("chat-a", "user", "hello")
-        .unwrap();
+    platform.memory_store().set_memory("hello").unwrap();
 
-    assert_eq!(platform.session_store().message_count("chat-a").unwrap(), 1);
+    assert_eq!(platform.memory_store().get_memory().unwrap(), "hello");
     assert_eq!(
         support::read_runtime_skill_owner(&platform, &skill.physical_key),
         skill
@@ -152,13 +149,13 @@ fn embedded_persistent_store_survives_power_cycle_within_littlefs_31_byte_path_l
 
     let (expected_skill, first_authority) = {
         let platform = support::open_store(config.clone()).unwrap();
+        let runtime = support::runtime_for_scope(&platform, "space:test", 120);
         let skill = support::seed_runtime_skill(&platform, "esp-flash-skill");
         platform
-            .session_store()
-            .append("chat-a", "user", "remember wifi ssid is beetle-lab")
+            .memory_store()
+            .set_memory("remember wifi ssid is beetle-lab")
             .unwrap();
         platform.state_fs().write("soul/anchor", b"steady").unwrap();
-        let runtime = support::runtime_for_scope(&platform, "space:test", 120);
         let engine = bm_sdk::MemoryLearningEngine::attach(std::sync::Arc::new(runtime))
             .expect("EspEmbeddedSdk should allow host-driven MemoryLearningEngine attachment");
         let authority = engine.attachment_identity().unwrap();
@@ -178,7 +175,10 @@ fn embedded_persistent_store_survives_power_cycle_within_littlefs_31_byte_path_l
 
     let reopened = support::open_store(config).unwrap();
     assert!(!reopened.open_report().repair.repaired);
-    assert_eq!(reopened.session_store().message_count("chat-a").unwrap(), 1);
+    assert_eq!(
+        reopened.memory_store().get_memory().unwrap(),
+        "remember wifi ssid is beetle-lab"
+    );
     assert_eq!(
         reopened.state_fs().read("soul/anchor").unwrap(),
         Some(b"steady".to_vec())
@@ -500,9 +500,13 @@ fn custom_embedded_storage_io_routes_zero_os_fs_and_commits_in_single_append() {
     let atomic_before = actor_io.atomic_write_calls.load(Ordering::SeqCst);
     let durable_before = actor_io.durable_write_calls.load(Ordering::SeqCst);
 
+    let state = bm_core::memory::ExecutionState {
+        goal: "single sequential append turn".to_string(),
+        ..bm_core::memory::ExecutionState::default()
+    };
     platform
-        .session_store()
-        .append("chat-sram", "user", "single sequential append turn")
+        .execution_state_store()
+        .set("chat-sram", &state)
         .unwrap();
 
     assert_eq!(
@@ -524,8 +528,13 @@ fn custom_embedded_storage_io_routes_zero_os_fs_and_commits_in_single_append() {
 
     let reopened = support::open_store(config).unwrap();
     assert_eq!(
-        reopened.session_store().message_count("chat-sram").unwrap(),
-        1
+        reopened
+            .execution_state_store()
+            .get("chat-sram")
+            .unwrap()
+            .unwrap()
+            .goal,
+        "single sequential append turn"
     );
 }
 
@@ -546,8 +555,8 @@ fn previous_store_format_preserves_embedded_manifest_staging_and_data() {
     let manifest = root.join("mf.j");
     let mut value: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-    assert_eq!(value["schema_version"], 30);
-    value["schema_version"] = 29.into();
+    assert_eq!(value["schema_version"], 33);
+    value["schema_version"] = 32.into();
     std::fs::write(manifest, serde_json::to_vec(&value).unwrap()).unwrap();
     std::fs::write(root.join("mf.t"), b"unfinished old manifest").unwrap();
     let snapshot = || {

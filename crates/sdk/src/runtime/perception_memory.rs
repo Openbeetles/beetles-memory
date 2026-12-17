@@ -626,17 +626,18 @@ impl MemoryRuntime {
             if !seen_turns.insert(edge.owner_key.clone()) {
                 continue;
             }
-            let record_doc = platform
+            let header_doc = platform
                 .read_json_docs_by_keys(
-                    "conversation_transcript",
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
                     std::slice::from_ref(&edge.owner_key),
                 )?
                 .into_iter()
                 .next()
                 .ok_or_else(|| invalid("visual Transcript owner is missing"))?;
-            let record: TranscriptTurnRecord =
-                bm_core::compact_runtime::json::from_value(record_doc.value)
+            let header: bm_core::memory::TranscriptTurnHeader =
+                bm_core::compact_runtime::json::from_value(header_doc.value)
                     .map_err(|error| invalid(error.to_string()))?;
+            let record = platform.load_and_project_turn_record(&header)?;
             let mut changed = record.clone();
             changed.apply_lifecycle_transition(TranscriptLifecycleTransition::DeleteRaw, now_secs);
             if changed == record {

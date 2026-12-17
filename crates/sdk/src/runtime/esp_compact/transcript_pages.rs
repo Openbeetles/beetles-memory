@@ -218,6 +218,7 @@ impl MemoryRuntime {
                 content_generation: generation,
                 index_generation: 0,
                 position: 0,
+                item_position: 0,
                 catalog_after: None,
                 search_after: None,
                 incarnation: ring.incarnation.clone(),
@@ -347,6 +348,111 @@ impl MemoryRuntime {
             has_more: more,
         })
     }
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn stream_chunked_turn_page(
+        &self,
+        head: &Head,
+        seq: u64,
+        view: TranscriptReplayView,
+        item_offset: u32,
+        remaining: usize,
+        allow_error_if_empty: bool,
+    ) -> Result<Option<(RedactedTranscriptSlice, usize, Option<u32>)>> {
+        let skey = self.seq_key(&head.key, seq);
+        let hkey = self.head_key(&head.key);
+        let Some(stored) = self.load_stored_turn_raw_boxed(&skey, usize::MAX)? else {
+            return Ok(None);
+        };
+        if stored.head.item_chunk_count == 0 {
+            return Ok(None);
+        }
+        let chunk_count = stored.head.item_chunk_count;
+        let mut base = super::compact_turn_doc::into_turn_record_boxed(*stored);
+        if head.generation != 0 {
+            let applied = self
+                .config
+                .store
+                .get_json(super::transcript_head::NS_APPLIED, &skey)?;
+            base = head.verified_sequence_boxed(seq, base, applied)?;
+        }
+        if !base.is_searchable_for_presentation() {
+            return Ok(Some((
+                RedactedTranscriptSlice::from_records(head.key.clone(), view, &[]),
+                0,
+                None,
+            )));
+        }
+        let attrs: Vec<TranscriptAttrEnvelope> = self
+            .config
+            .store
+            .get_json(NS_TX_ATTR, &skey)?
+            .unwrap_or_default();
+        let mut seen_items = 0u32;
+        let mut emitted_until = item_offset;
+        let mut has_more_in_turn = false;
+        let mut best_part: Option<(RedactedTranscriptSlice, usize)> = None;
+        'chunks: for idx in 0..chunk_count {
+            let Some(chunk) = self.load_turn_chunk_boxed(&hkey, seq, idx, usize::MAX)? else {
+                continue;
+            };
+            for item in &chunk.items {
+                let current_idx = seen_items;
+                seen_items = seen_items.saturating_add(1);
+                if current_idx < item_offset {
+                    continue;
+                }
+                let prev_inputs = base.input_messages.len();
+                let prev_asst = base.assistant_messages.len();
+                super::compact_turn_items::append_compact_item_to_session_parts(
+                    item,
+                    &base.turn_id,
+                    &base.actor,
+                    &mut base.input_messages,
+                    &mut base.assistant_messages,
+                );
+                if base.input_messages.len() == prev_inputs
+                    && base.assistant_messages.len() == prev_asst
+                {
+                    emitted_until = seen_items;
+                    continue;
+                }
+                let part = RedactedTranscriptSlice::from_records_with_attrs(
+                    head.key.clone(),
+                    view,
+                    std::slice::from_ref(&base),
+                    &attrs,
+                );
+                let bytes = bm_core::compact_runtime::json::to_vec(&part)
+                    .map_err(|_| stale())?
+                    .len();
+                if bytes > remaining {
+                    base.input_messages.truncate(prev_inputs);
+                    base.assistant_messages.truncate(prev_asst);
+                    if best_part.is_none() && allow_error_if_empty {
+                        return Err(Error::config_code(
+                            "store_medium_capacity",
+                            "one_export_turn_exceeds_working_set",
+                        ));
+                    }
+                    has_more_in_turn = true;
+                    break 'chunks;
+                }
+                emitted_until = seen_items;
+                best_part = Some((part, bytes));
+            }
+        }
+        let next_offset = has_more_in_turn.then_some(emitted_until);
+        match best_part {
+            Some((part, bytes)) => Ok(Some((part, bytes, next_offset))),
+            None => Ok(Some((
+                RedactedTranscriptSlice::from_records(head.key.clone(), view, &[]),
+                0,
+                next_offset,
+            ))),
+        }
+    }
+
     pub(super) fn turn_page(
         &self,
         kind: &'static str,
@@ -361,13 +467,14 @@ impl MemoryRuntime {
             .map(TranscriptQueryCursor::try_from_encoded)
             .transpose()?;
         let limit = limit.clamp(1, 64);
+        let settled_upper = head.effective_settled_last();
         let (mut claims, ring) = self.claims(
             kind,
             key,
             view,
             "",
             limit,
-            head.last,
+            settled_upper,
             head.generation,
             cursor.as_ref(),
         )?;
@@ -382,11 +489,52 @@ impl MemoryRuntime {
         claims.position = claims.position.max(head.visible_start().saturating_sub(1));
         while claims.position < claims.snapshot_upper_bound {
             let seq = claims.position + 1;
+            if let Some((mut part, bytes, next_item_offset)) = self.stream_chunked_turn_page(
+                &head,
+                seq,
+                view,
+                claims.item_position,
+                remaining,
+                slice.turns.is_empty(),
+            )? {
+                if bytes == 0 && next_item_offset.is_none() {
+                    claims.position = seq;
+                    claims.item_position = 0;
+                    continue;
+                }
+                if slice.turns.len() >= limit {
+                    more = true;
+                    break;
+                }
+                if bytes > 0 {
+                    remaining = remaining.saturating_sub(bytes);
+                    slice.turns.append(&mut part.turns);
+                    slice.redactions.append(&mut part.redactions);
+                    slice.audit.source_turns += part.audit.source_turns;
+                    slice.audit.returned_turns += part.audit.returned_turns;
+                    slice.audit.redacted_messages += part.audit.redacted_messages;
+                    slice.audit.redacted_host_refs += part.audit.redacted_host_refs;
+                    for reason in part.audit.redaction_reasons {
+                        if !slice.audit.redaction_reasons.contains(&reason) {
+                            slice.audit.redaction_reasons.push(reason);
+                        }
+                    }
+                }
+                if let Some(next_off) = next_item_offset {
+                    claims.item_position = next_off;
+                    more = true;
+                    break;
+                }
+                claims.position = seq;
+                claims.item_position = 0;
+                continue;
+            }
             let turn = self.read_sequence(&head, seq)?;
             if !turn.is_searchable_for_presentation()
                 || turn.visible_session_message_count(view) == 0
             {
                 claims.position = seq;
+                claims.item_position = 0;
                 continue;
             }
             if slice.turns.len() >= limit {
@@ -430,6 +578,7 @@ impl MemoryRuntime {
                 }
             }
             claims.position = seq;
+            claims.item_position = 0;
         }
         let next = more
             .then(|| encode_cursor(&ring, &claims).map(TranscriptQueryCursor::into_encoded))
@@ -485,13 +634,18 @@ impl MemoryRuntime {
         let limit = limit.clamp(1, 64);
         let filter = bm_core::compact_runtime::json::to_vec(&anchor).map_err(|_| stale())?;
         let filter = bare_hex_sha256("esp_timeline_anchor", &[&filter]);
+        let timeline_upper = if view == TranscriptReplayView::HostUi {
+            head.last
+        } else {
+            head.effective_settled_last()
+        };
         let (mut claims, ring) = self.claims(
             "query_transcript_timeline",
             key,
             view,
             &filter,
             limit,
-            head.last,
+            timeline_upper,
             head.generation,
             cursor.as_ref(),
         )?;

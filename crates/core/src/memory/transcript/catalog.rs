@@ -367,13 +367,21 @@ impl TranscriptLifecycleStats {
 pub struct TranscriptLifecycleAggregate {
     pub active: TranscriptLifecycleStats,
     pub archived: TranscriptLifecycleStats,
+    #[serde(default)]
+    pub superseded: TranscriptLifecycleStats,
     pub masked: TranscriptLifecycleStats,
     pub raw_deleted: TranscriptLifecycleStats,
 }
 
 impl TranscriptLifecycleAggregate {
     pub fn validate(&self, turn_count: u64, message_count: u64) -> Result<()> {
-        let stats = [self.active, self.archived, self.masked, self.raw_deleted];
+        let stats = [
+            self.active,
+            self.archived,
+            self.superseded,
+            self.masked,
+            self.raw_deleted,
+        ];
         for item in stats {
             item.validate()?;
         }

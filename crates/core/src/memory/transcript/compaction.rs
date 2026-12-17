@@ -1,6 +1,11 @@
 //! Durable conversation summaries cover a checked prefix of canonical turns.
-use super::{ConversationKey, TranscriptReplayView, TranscriptTurnRecord};
+use super::model::{TranscriptItemPayload, TranscriptItemRecord, TranscriptTurnHeader, TurnPhase};
+use super::{
+    ConversationKey, TranscriptLifecycleState, TranscriptRedactionState, TranscriptReplayView,
+    TranscriptTurnRecord,
+};
 use crate::constants::SESSION_SUMMARY_MAX_LEN;
+use crate::memory::MemoryEvidenceAuthority;
 use crate::memory::{MemoryMutationOperationIdentity, MemoryMutationOperationKind};
 use crate::util::{scrub_credentials, truncate_content_to_max};
 use crate::{Error, Result};
@@ -60,6 +65,8 @@ pub struct TranscriptCompactionCheckpoint {
     pub mounted_subject_id: String,
     pub relationship_id: Option<String>,
     pub through_sequence: u64,
+    #[serde(default)]
+    pub through_item_seq: u64,
     pub source_revision: u64,
     pub source_digest: String,
     pub summary: String,
@@ -92,6 +99,7 @@ pub trait ConversationCompactionModel {
 pub struct ConversationCompactionFold {
     scope: Option<(ConversationKey, String, Option<String>)>,
     through: u64,
+    through_item_seq: u64,
     digest: String,
     summary: String,
     summary_chars: usize,
@@ -147,6 +155,7 @@ impl ConversationCompactionFold {
                 )
             }),
             through: previous.map_or(0, |p| p.through_sequence),
+            through_item_seq: previous.map_or(0, |p| p.through_item_seq),
             digest: previous.map_or_else(
                 || "beetle.transcript.compaction.v1".into(),
                 |p| p.source_digest.clone(),
@@ -234,6 +243,145 @@ impl ConversationCompactionFold {
         Ok(())
     }
 
+    pub fn permits_persistent_dialogue_header(
+        header: &TranscriptTurnHeader,
+        accepts_visual: bool,
+    ) -> bool {
+        let plain = !header.external_content_used
+            && header.perception_source_uses.is_empty()
+            && header
+                .external_content_manifest
+                .as_ref()
+                .is_none_or(|m| m.uses.is_empty());
+        plain || (accepts_visual && header.has_attested_visual_only_manifest())
+    }
+
+    /// V32 header+items contiguous prefix fold. Rejects `Open` turns and skips
+    /// `Superseded`, `Masked`, `RawDeleted`, `synthetic`, restricted authorities, and non-dialogue items.
+    pub fn observe_turn_header_and_items(
+        &mut self,
+        header: &TranscriptTurnHeader,
+        items: &[TranscriptItemRecord],
+        accepts_visual: bool,
+        model: &mut Option<&mut dyn ConversationCompactionModel>,
+    ) -> Result<()> {
+        let status = match header.turn_phase {
+            TurnPhase::Open => {
+                return Err(Error::config_code(STAGE, "open_turn_cannot_be_compacted"));
+            }
+            TurnPhase::Settled(status) => status,
+        };
+        if self.through.checked_add(1) != Some(header.turn_seq) {
+            return Err(Error::config_code(STAGE, "noncontiguous_compaction_prefix"));
+        }
+        let scope = self.scope.get_or_insert_with(|| {
+            (
+                header.key.clone(),
+                header.mounted_subject_id.clone(),
+                header.mounted_relationship_id.clone(),
+            )
+        });
+        if scope.0 != header.key
+            || scope.1 != header.mounted_subject_id
+            || scope.2 != header.mounted_relationship_id
+        {
+            return Err(Error::config_code(STAGE, "mixed_source_disclosure_scope"));
+        }
+        let mut prev_item_seq = 0u64;
+        let mut has_unattested_external_item = false;
+        for item in items {
+            if item.turn_id != header.turn_id
+                || item.key != header.key
+                || item.mounted_subject_id != header.mounted_subject_id
+                || item.item_seq <= prev_item_seq
+            {
+                return Err(Error::config_code(
+                    STAGE,
+                    "invalid_compaction_turn_item_order_or_scope",
+                ));
+            }
+            prev_item_seq = item.item_seq;
+            if item.external_content
+                || matches!(
+                    &item.payload,
+                    TranscriptItemPayload::ToolResult(body) if body.external_content
+                )
+            {
+                has_unattested_external_item = true;
+            }
+        }
+        let mut hash = Sha256::new();
+        hash.update(self.digest.as_bytes());
+        hash.update(header.turn_seq.to_be_bytes());
+        if let Some(digest) = header.canonical_turn_digest.as_deref() {
+            hash.update(digest.as_bytes());
+        }
+        let foldable_status = !matches!(
+            status,
+            super::TurnTerminalStatus::RejectedByPolicy | super::TurnTerminalStatus::UpstreamFailed
+        );
+        let permits_dialogue = foldable_status
+            && header.is_searchable_for_presentation()
+            && Self::permits_persistent_dialogue_header(header, accepts_visual)
+            && (!has_unattested_external_item || header.has_attested_visual_only_manifest());
+        if permits_dialogue {
+            for item in items {
+                if item.synthetic
+                    || item.external_content
+                    || item.redaction_state != TranscriptRedactionState::RawAvailable
+                    || !matches!(
+                        item.lifecycle_state,
+                        TranscriptLifecycleState::Active | TranscriptLifecycleState::Archived
+                    )
+                    || matches!(
+                        item.authority,
+                        MemoryEvidenceAuthority::PrivateGardenInternal
+                            | MemoryEvidenceAuthority::SoulGovernance
+                            | MemoryEvidenceAuthority::OperatorDiagnostic
+                            | MemoryEvidenceAuthority::ExternalContent
+                    )
+                {
+                    continue;
+                }
+                let (role, preview) = match &item.payload {
+                    TranscriptItemPayload::UserMessage(body) => ("user", body.text.preview_str()),
+                    TranscriptItemPayload::AssistantMessage(body) => {
+                        if body.settlement != super::AssistantMessageSettlement::Complete {
+                            continue;
+                        }
+                        ("assistant", body.text.preview_str())
+                    }
+                    TranscriptItemPayload::ToolCall(_)
+                    | TranscriptItemPayload::ToolResult(_)
+                    | TranscriptItemPayload::SystemEvent(_)
+                    | TranscriptItemPayload::WorkMilestone(_) => continue,
+                };
+                if preview.trim().is_empty() {
+                    continue;
+                }
+                for part in [item.item_id.as_str(), role, preview] {
+                    hash.update((part.len() as u64).to_be_bytes());
+                    hash.update(part.as_bytes());
+                }
+                let safe = scrub_credentials(preview);
+                let text = truncate_content_to_max(&safe, 256);
+                if !self.dialogue.is_empty()
+                    && self.dialogue.len() + role.len() + text.len() + 3 > BATCH_BYTES
+                {
+                    self.flush(model)?;
+                }
+                self.dialogue.push_str(role);
+                self.dialogue.push_str(": ");
+                self.dialogue.push_str(&text);
+                self.dialogue.push('\n');
+            }
+        }
+        self.digest = format!("{:x}", hash.finalize());
+        self.through = header.turn_seq;
+        self.through_item_seq = self.through_item_seq.max(header.last_item_seq);
+        Ok(())
+    }
+
     pub fn flush(
         &mut self,
         model: &mut Option<&mut dyn ConversationCompactionModel>,
@@ -281,6 +429,7 @@ impl ConversationCompactionFold {
             mounted_subject_id,
             relationship_id,
             through_sequence: self.through,
+            through_item_seq: self.through_item_seq,
             source_revision,
             source_digest: self.digest,
             summary_digest: format!("{:x}", Sha256::digest(self.summary.as_bytes())),

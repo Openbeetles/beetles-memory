@@ -238,6 +238,51 @@ fn mutation_reliability_inventory_is_exhaustive_and_distinguishes_durable_receip
             true,
         ),
         (
+            AdapterOperation::CreateConversation,
+            AdapterMutationReliability::DurableStoreReceipt,
+            true,
+        ),
+        (
+            AdapterOperation::UpdateConversationMeta,
+            AdapterMutationReliability::DurableStoreReceipt,
+            true,
+        ),
+        (
+            AdapterOperation::BeginTurn,
+            AdapterMutationReliability::DurableStoreReceipt,
+            true,
+        ),
+        (
+            AdapterOperation::AppendTurnItems,
+            AdapterMutationReliability::DurableStoreReceipt,
+            true,
+        ),
+        (
+            AdapterOperation::FinishTurn,
+            AdapterMutationReliability::DurableStoreReceipt,
+            true,
+        ),
+        (
+            AdapterOperation::RecordWorkMilestone,
+            AdapterMutationReliability::DurableStoreReceipt,
+            true,
+        ),
+        (
+            AdapterOperation::ReadTurnItemsPage,
+            AdapterMutationReliability::NotMutation,
+            false,
+        ),
+        (
+            AdapterOperation::ReadTranscriptBlob,
+            AdapterMutationReliability::NotMutation,
+            false,
+        ),
+        (
+            AdapterOperation::ExportTranscript,
+            AdapterMutationReliability::NotMutation,
+            false,
+        ),
+        (
             AdapterOperation::Capabilities,
             AdapterMutationReliability::NotMutation,
             false,
@@ -2126,4 +2171,79 @@ fn render_accepted_json_preserves_long_term_and_conversation_fields_and_receipt_
     assert_eq!(policy_json["status"], "accepted");
     assert_eq!(policy_json["result"]["operation"], "long_term_policy");
     assert!(policy_json["receipt"].is_object());
+}
+
+#[test]
+fn v32_durable_turn_ops_enforce_receipts_and_multi_view_transport_policy() {
+    let runtime = runtime();
+
+    let create_cmd = decode_json_adapter_command(
+        AdapterOperation::CreateConversation,
+        r#"{"conversation_id":"conv-u5a","title":"Unified U5A"}"#,
+    )
+    .expect("decode create_conversation");
+    let mut create_env = envelope(&runtime, AdapterOperation::CreateConversation, create_cmd);
+    create_env.mutation_operation_id = Some("op-create-u5a".to_string());
+    let first = dispatch_adapter_command(&runtime, create_env).expect("create_conversation");
+    let AdapterResponse::Accepted {
+        report: AdapterSdkReport::CreateConversation(meta),
+        receipt: Some(first_receipt),
+        ..
+    } = first
+    else {
+        panic!("expected accepted create_conversation with durable receipt");
+    };
+    assert_eq!(meta.title.as_deref(), Some("Unified U5A"));
+
+    let replay_cmd = decode_json_adapter_command(
+        AdapterOperation::CreateConversation,
+        r#"{"conversation_id":"conv-u5a","title":"Unified U5A"}"#,
+    )
+    .expect("decode replay");
+    let mut replay_env = envelope(&runtime, AdapterOperation::CreateConversation, replay_cmd);
+    replay_env.mutation_operation_id = Some("op-create-u5a".to_string());
+    let replayed = dispatch_adapter_command(&runtime, replay_env).expect("replay");
+    let AdapterResponse::Replayed {
+        receipt: replay_receipt,
+        ..
+    } = replayed
+    else {
+        panic!("expected replayed create_conversation");
+    };
+    assert_eq!(first_receipt, replay_receipt);
+
+    let conflict_cmd = decode_json_adapter_command(
+        AdapterOperation::CreateConversation,
+        r#"{"conversation_id":"conv-u5a","title":"Different Title"}"#,
+    )
+    .expect("decode conflict");
+    let mut conflict_env = envelope(&runtime, AdapterOperation::CreateConversation, conflict_cmd);
+    conflict_env.mutation_operation_id = Some("op-create-u5a".to_string());
+    let conflict = dispatch_adapter_command(&runtime, conflict_env).expect("conflict");
+    assert!(matches!(
+        conflict,
+        AdapterResponse::Rejected {
+            error_key: AdapterErrorKey::MutationOperationConflict,
+            ..
+        }
+    ));
+
+    let host_list_cmd =
+        decode_json_adapter_command(AdapterOperation::ListConversations, r#"{"view":"host_ui"}"#)
+            .expect("decode host_ui list_conversations");
+    let mut host_env = envelope(&runtime, AdapterOperation::ListConversations, host_list_cmd);
+    host_env.transport = TransportKind::Http;
+    assert!(matches!(
+        dispatch_adapter_command(&runtime, host_env).expect("host_ui list"),
+        AdapterResponse::Accepted { .. }
+    ));
+
+    let mcp_list_cmd =
+        decode_json_adapter_command(AdapterOperation::ListConversations, r#"{"view":"host_ui"}"#)
+            .expect("decode mcp host_ui list_conversations");
+    let mut mcp_env = envelope(&runtime, AdapterOperation::ListConversations, mcp_list_cmd);
+    mcp_env.transport = TransportKind::Mcp;
+    let err = dispatch_adapter_command(&runtime, mcp_env)
+        .expect_err("mcp transport must reject host_ui view");
+    assert_eq!(err.stage(), "transcript_view_policy");
 }

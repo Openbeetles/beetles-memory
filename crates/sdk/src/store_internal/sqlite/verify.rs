@@ -261,7 +261,16 @@ fn verify_authority_pages(
         u64::try_from(n).map_err(|_| Error::config_code(STAGE, "invalid_row_count"))
     };
     let total_pages = count(CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE)?;
-    let total_turns = count("conversation_transcript")?;
+    let total_turns = {
+        let n: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM bm_kv WHERE namespace='conversation_transcript_turn' AND json_extract(value_json,'$.turn_phase.phase')='settled'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(io)?;
+        u64::try_from(n).map_err(|_| Error::config_code(STAGE, "invalid_row_count"))?
+    };
     let mut checked_pages = 0_u64;
     let mut checked_turns = 0_u64;
     let mut query = tx
@@ -295,13 +304,13 @@ fn verify_authority_pages(
         )?;
         let mut catalog = CatalogAccumulator::default();
         for page in 0..head.page_count {
-            transcript_page::visit(
+            transcript_page::visit_headers(
                 &head,
                 &owner,
                 &head.mounted_subject_id,
                 page,
                 |namespace, address| cell::json(tx, namespace, address, record_bytes, STAGE),
-                |record| catalog.observe(&record),
+                |header| catalog.observe_header(&header),
             )?;
         }
         let key = catalog_head_key(&owner, &head.mounted_subject_id);

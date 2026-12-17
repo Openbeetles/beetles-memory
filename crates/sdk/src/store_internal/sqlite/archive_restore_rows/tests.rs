@@ -65,7 +65,7 @@ fn policy(
 fn public_restore_rejects_private_documents_with_exact_declared_count() {
     fixture(|target, scope, workspace| {
         target
-            .append_archive_documents(scope, vec![alias("alice", "private")])
+            .append_archive_documents(scope, vec![conv_meta_row("alice", "private")])
             .unwrap();
         let error = target
             .finish_archive_documents(
@@ -88,20 +88,27 @@ fn public_restore_rejects_private_documents_with_exact_declared_count() {
     })
 }
 
-fn alias(subject: &str, chat: &str) -> ArchiveDataRow {
-    let alias = bm_core::memory::TranscriptConversationAlias::new(
-        "archive-space",
-        subject,
-        "native",
-        chat,
-        "conversation",
-        1,
-    )
-    .unwrap();
+fn conv_meta_row(subject: &str, conv: &str) -> ArchiveDataRow {
+    let key = bm_core::memory::ConversationKey::new("archive-space", "native", conv).unwrap();
+    let meta = bm_core::memory::ConversationMeta {
+        key: key.clone(),
+        mounted_subject_id: subject.into(),
+        title: None,
+        external_thread_id: Some(conv.into()),
+        lifecycle: bm_core::memory::ConversationLifecycleState::Active,
+        active_turn_id: None,
+        last_execution_observation_turn_id: None,
+        last_turn_seq: 0,
+        last_settled_turn_seq: 0,
+        last_item_seq: 0,
+        revision: 1,
+        created_at: 1,
+        updated_at: 1,
+    };
     ArchiveDataRow::Json(StoreSnapshotJsonDoc {
-        namespace: "conversation_transcript_alias".into(),
-        key: alias.storage_key(),
-        value: serde_json::to_value(alias).unwrap(),
+        namespace: crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE.into(),
+        key: bm_core::memory::ConversationMeta::storage_key_for(&key, subject),
+        value: serde_json::to_value(meta).unwrap(),
     })
 }
 
@@ -111,7 +118,7 @@ fn restore_documents_refuses_foreign_reserved_and_duplicate_rows_atomically() {
         let engine = target.sqlite_archive_source().unwrap();
         let initial = engine.archive_stamp().unwrap();
         for row in [
-            alias("bob", "foreign"),
+            conv_meta_row("bob", "foreign"),
             ArchiveDataRow::Json(StoreSnapshotJsonDoc {
                 namespace:
                     crate::store_internal::transcript_query::TRANSCRIPT_QUERY_KEYRING_NAMESPACE
@@ -124,27 +131,30 @@ fn restore_documents_refuses_foreign_reserved_and_duplicate_rows_atomically() {
                 key: "shadow".into(),
                 value: serde_json::json!({}),
             }),
-            alias("alice", "first"),
+            conv_meta_row("alice", "first"),
         ] {
             assert!(target
-                .append_archive_documents(scope, vec![alias("alice", "first"), row])
+                .append_archive_documents(scope, vec![conv_meta_row("alice", "first"), row])
                 .is_err());
             assert_eq!(engine.archive_stamp().unwrap(), initial);
         }
         target
-            .append_archive_documents(scope, vec![alias("alice", "first")])
+            .append_archive_documents(scope, vec![conv_meta_row("alice", "first")])
             .unwrap();
         let committed = engine.archive_stamp().unwrap();
         assert!(committed.1 > initial.1);
         assert!(target
             .append_archive_documents(
                 scope,
-                vec![alias("alice", "second"), alias("alice", "first")]
+                vec![
+                    conv_meta_row("alice", "second"),
+                    conv_meta_row("alice", "first")
+                ]
             )
             .is_err());
         assert_eq!(engine.archive_stamp().unwrap(), committed);
         target
-            .append_archive_documents(scope, vec![alias("alice", "second")])
+            .append_archive_documents(scope, vec![conv_meta_row("alice", "second")])
             .unwrap();
     });
 }
@@ -155,9 +165,9 @@ fn restore_documents_rejects_unreachable_scope_binding_even_with_exact_footer_co
         let binding = RecallOwnerScopeBinding::build(
             "archive-space",
             "alice",
-            "json",
-            "conversation_transcript_alias",
-            "orphan",
+            "blob",
+            "memory",
+            "MEMORY.md",
             &format!("sha256:{}", "0".repeat(64)),
         )
         .unwrap();
@@ -220,7 +230,7 @@ fn restore_documents_refuses_an_oversized_batch_without_partial_writes() {
         let error = target
             .append_archive_documents(
                 scope,
-                vec![alias("alice", "first"), ArchiveDataRow::Blob(blob)],
+                vec![conv_meta_row("alice", "first"), ArchiveDataRow::Blob(blob)],
             )
             .unwrap_err();
         assert!(
@@ -230,9 +240,9 @@ fn restore_documents_refuses_an_oversized_batch_without_partial_writes() {
             "{error}"
         );
         assert_eq!(engine.archive_stamp().unwrap(), before);
-        let row = alias("alice", "first");
+        let row = conv_meta_row("alice", "first");
         target
-            .append_archive_documents(scope, vec![alias("alice", "first")])
+            .append_archive_documents(scope, vec![conv_meta_row("alice", "first")])
             .unwrap();
         engine.require_stored_projection(&row).unwrap();
         let ArchiveDataRow::Json(mut different) = row else {

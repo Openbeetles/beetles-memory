@@ -150,6 +150,99 @@ pub fn agent_tool_method_task_contributions(
     Ok(result)
 }
 
+/// Store v33 header-native counterpart of [`agent_tool_method_task_contributions`].
+pub fn agent_tool_method_task_contributions_from_header(
+    material: &AgentToolExperienceRevisionMaterialV4,
+    job: &ProceduralFeedbackJobV2,
+    header: &crate::memory::TranscriptTurnHeader,
+    adopted_materials: &[AgentToolExperienceRevisionMaterialV4],
+) -> std::result::Result<Vec<MethodTaskContributionV1>, RuntimeSkillToolPromotionReason> {
+    use RuntimeSkillToolPromotionReason as Reason;
+    let references = material.body.method_usage_contributions();
+    let relevant = references
+        .iter()
+        .filter(|reference| reference.source_job_id == job.job_id)
+        .collect::<Vec<_>>();
+    if relevant.is_empty() {
+        return Ok(Vec::new());
+    }
+    let evidence = header
+        .learning_evidence
+        .as_deref()
+        .ok_or(Reason::SourceMismatch)?;
+    if evidence.authority.is_model_inferred() {
+        return Err(Reason::AuthorityDenied);
+    }
+    if header.external_content_used {
+        return Err(Reason::PrivacyDenied);
+    }
+    let mut rebuilt = Vec::new();
+    for (evaluation_ordinal, evaluation) in evidence.method_task_evaluations.iter().enumerate() {
+        if !relevant
+            .iter()
+            .any(|reference| reference.method == evaluation.method)
+        {
+            continue;
+        }
+        let adoptions = evidence
+            .method_adoptions
+            .iter()
+            .enumerate()
+            .filter(|(_, adoption)| {
+                adoption.method == evaluation.method && adoption.task_id == evaluation.task_id
+            })
+            .collect::<Vec<_>>();
+        let materials = adopted_materials
+            .iter()
+            .filter(|candidate| {
+                candidate.owner_revision_ref() == evaluation.method.owner_revision
+                    && candidate.content_digest == evaluation.method.content_digest
+                    && candidate.memory_space_id == evaluation.method.memory_space_id
+                    && candidate.owning_scope.mounted_subject_id()
+                        == evaluation.method.mounted_subject_id
+            })
+            .collect::<Vec<_>>();
+        if adoptions.len() != 1 || materials.len() != 1 {
+            return Err(Reason::SourceMismatch);
+        }
+        rebuilt.push(
+            MethodTaskContributionV1::build_from_header(
+                job,
+                header,
+                adoptions[0].0 as u32,
+                evaluation_ordinal as u32,
+                materials[0],
+            )
+            .map_err(|_| Reason::SourceMismatch)?,
+        );
+    }
+    let mut result = Vec::new();
+    for reference in relevant {
+        let contribution = rebuilt
+            .iter()
+            .find(|contribution| contribution.contribution_id == reference.contribution_id)
+            .ok_or(Reason::SourceMismatch)?;
+        if contribution
+            .reference()
+            .map_err(|_| Reason::SourceMismatch)?
+            != *reference
+            || contribution.observed_at > material.updated_at
+            || contribution.adoption.method.owner_revision.owner_ref != material.owner_ref
+            || contribution.adoption.method.owner_revision.owner_revision >= material.owner_revision
+            || Some(contribution.method_content_digest.as_str())
+                != material
+                    .body
+                    .method_content_digest()
+                    .map_err(|_| Reason::SourceMismatch)?
+                    .as_deref()
+        {
+            return Err(Reason::SourceMismatch);
+        }
+        result.push(contribution.clone());
+    }
+    Ok(result)
+}
+
 pub fn runtime_skill_applicability_for_tool_scope(
     scope: &AgentToolRegistryScope,
 ) -> Result<RuntimeSkillApplicability> {

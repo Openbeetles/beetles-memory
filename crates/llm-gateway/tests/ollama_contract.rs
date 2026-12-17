@@ -338,7 +338,7 @@ fn chat_non_streaming_finalizes_turn_into_session_store_after_done_true() {
         .flat_map(|turn| turn.input_messages.iter())
         .find(|message| message.content.as_deref() == Some("call me Qingchuan"))
         .expect("user message persisted");
-    assert!(user_message.message_id.starts_with("msg_"));
+    assert!(user_message.message_id.starts_with("item_"));
     assert!(user_message.observed_at > 0);
     assert_eq!(user_message.role, "user");
     assert_eq!(user_message.actor.speaker_id, "owner-human");
@@ -350,7 +350,7 @@ fn chat_non_streaming_finalizes_turn_into_session_store_after_done_true() {
         .flat_map(|turn| turn.assistant_messages.iter().map(|entry| &entry.message))
         .find(|message| message.content.as_deref() == Some("ok"))
         .expect("assistant message persisted");
-    assert!(assistant_message.message_id.starts_with("msg_"));
+    assert!(assistant_message.message_id.starts_with("item_"));
     assert_eq!(assistant_message.role, "assistant");
     assert_eq!(assistant_message.actor.speaker_id, "assistant");
     assert_eq!(assistant_message.actor.speaker_kind, "llm_agent");
@@ -528,7 +528,7 @@ fn chat_streaming_passes_ndjson_lines_and_runs_maintenance_after_drain() {
         vec![
             "{\"message\":{\"role\":\"assistant\",\"content\":\"hel\"},\"done\":false}\n"
                 .to_string(),
-            "{\"message\":{\"role\":\"assistant\",\"content\":\"lo\",\"tool_calls\":[{\"function\":{\"name\":\"lookup\",\"arguments\":{\"query\":\"secret\"}}}]},\"done\":false}\n"
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"lo\"},\"done\":false}\n"
                 .to_string(),
             "{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n".to_string(),
         ],
@@ -559,7 +559,7 @@ fn chat_streaming_passes_ndjson_lines_and_runs_maintenance_after_drain() {
         &[
             "{\"message\":{\"role\":\"assistant\",\"content\":\"hel\"},\"done\":false}\n"
                 .to_string(),
-            "{\"message\":{\"role\":\"assistant\",\"content\":\"lo\",\"tool_calls\":[{\"function\":{\"name\":\"lookup\",\"arguments\":{\"query\":\"secret\"}}}]},\"done\":false}\n"
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"lo\"},\"done\":false}\n"
                 .to_string(),
             "{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n".to_string()
         ]

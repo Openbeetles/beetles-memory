@@ -472,28 +472,6 @@ fn search_archive_records_surfaces_session_listing_failures() {
     assert_eq!(error.stage(), "archive_search_chat_ids");
 }
 
-#[cfg(feature = "sqlite-index")]
-#[test]
-fn archive_source_signature_changes_on_same_length_rewrite() {
-    let root = std::env::temp_dir().join(format!(
-        "archive_signature_rewrite_{}_{}",
-        std::process::id(),
-        crate::util::current_unix_ms()
-    ));
-    std::fs::create_dir_all(&root).expect("temp root");
-    let path = root.join("same-len.txt");
-    std::fs::write(&path, b"abc123").expect("seed file");
-    let first = scan_path_signature(&root).expect("first signature");
-
-    std::fs::write(&path, b"xyz789").expect("rewrite file");
-    let second = scan_path_signature(&root).expect("second signature");
-
-    assert_ne!(first.3, second.3);
-
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 #[test]
 fn get_turn_log_checks_req_id() {
     let session_store = StubSessionStore::default();

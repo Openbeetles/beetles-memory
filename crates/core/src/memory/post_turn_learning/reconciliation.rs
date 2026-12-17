@@ -402,6 +402,7 @@ impl ProceduralReconciliationTriggerV1 {
                                 before_state,
                                 TranscriptLifecycleState::Active
                                     | TranscriptLifecycleState::Archived
+                                    | TranscriptLifecycleState::Superseded
                             ) && *after_state == TranscriptLifecycleState::Masked
                         }
                         TranscriptLifecycleTransition::DeleteRaw => {
@@ -683,10 +684,15 @@ impl ProceduralReconciliationDependencyPinV1 {
 pub fn procedural_transcript_state_digest(
     record: &crate::memory::TranscriptTurnRecord,
 ) -> Result<String> {
-    Ok(domain_digest(
-        "procedural_transcript_state_v1",
-        &[&crate::compact_runtime::json::to_vec(record).map_err(|_| invalid())?],
-    ))
+    crate::memory::CanonicalTurnCommitmentV1::from_turn_record(record)?
+        .procedural_state_digest(record.lifecycle_state, record.updated_at)
+}
+
+pub fn procedural_turn_header_state_digest(
+    header: &crate::memory::TranscriptTurnHeader,
+) -> Result<String> {
+    crate::memory::CanonicalTurnCommitmentV1::from_turn_header(header)?
+        .procedural_state_digest(header.lifecycle_state, header.updated_at)
 }
 
 /// Durable progress in the existing job, not a second asset/permission owner.

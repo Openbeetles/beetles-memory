@@ -55,23 +55,32 @@ impl VerifiedPersonaEvidenceView {
             .as_ref()
             .ok_or_else(|| invalid("verified generation is missing"))?
             .generation;
-        let mut transcripts = BTreeMap::new();
+        let closure_map: BTreeMap<(String, String), serde_json::Value> =
+            read.closure_documents.iter().cloned().collect();
+        let mut turn_headers = BTreeMap::new();
         for ((namespace, _), value) in &read.closure_documents {
-            if namespace != "conversation_transcript" {
+            if namespace
+                != crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+            {
                 continue;
             }
-            let record: TranscriptTurnRecord =
+            let header: bm_core::memory::TranscriptTurnHeader =
                 bm_core::compact_runtime::json::from_value(value.clone())
                     .map_err(|_| invalid("invalid source transcript"))?;
+            if header.turn_phase.is_open() {
+                continue;
+            }
             let identity = (
-                record.key.channel_id.clone(),
-                record.key.conversation_id.clone(),
-                record.turn_id.clone(),
+                header.key.channel_id.clone(),
+                header.key.conversation_id.clone(),
+                header.turn_id.clone(),
             );
-            if transcripts.insert(identity, record).is_some() {
+            if turn_headers.insert(identity, header).is_some() {
                 return Err(invalid("duplicate canonical turn in Soul closure"));
             }
         }
+        let mut transcripts: BTreeMap<(String, String, String), TranscriptTurnRecord> =
+            BTreeMap::new();
         let mut perception_episodes = BTreeSet::new();
         for ((namespace, _), value) in &read.closure_documents {
             if namespace != crate::store_internal::perception::PERCEPTION_EPISODE_NAMESPACE {
@@ -112,14 +121,26 @@ impl VerifiedPersonaEvidenceView {
             if transcript_sources.next().is_some() {
                 return Err(invalid("persona evidence names multiple canonical turns"));
             }
-            let transcript = transcripts
-                .get(&(
-                    transcript_source.channel_id.clone(),
-                    transcript_source.conversation_id.clone(),
-                    transcript_source.turn_id.clone(),
-                ))
-                .ok_or_else(|| invalid("persona source is outside the immutable read closure"))?
-                .clone();
+            let identity = (
+                transcript_source.channel_id.clone(),
+                transcript_source.conversation_id.clone(),
+                transcript_source.turn_id.clone(),
+            );
+            let transcript = match transcripts.get(&identity) {
+                Some(record) => record.clone(),
+                None => {
+                    let header = turn_headers.get(&identity).ok_or_else(|| {
+                        invalid("persona source is outside the immutable read closure")
+                    })?;
+                    let record = crate::store_internal::subject_soul::project_turn_from_json_map(
+                        &closure_map,
+                        header,
+                    )
+                    .map_err(|_| invalid("invalid source transcript"))?;
+                    transcripts.insert(identity, record.clone());
+                    record
+                }
+            };
             let required = SubjectSoulSourceRefV1::closure_from_transcript(&transcript)
                 .map_err(|error| invalid(error.to_string()))?;
             let actual = document.source_lineage.iter().cloned().collect_btree_set();

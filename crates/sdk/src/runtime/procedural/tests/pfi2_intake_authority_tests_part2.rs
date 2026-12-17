@@ -209,7 +209,7 @@ fn pfi2_corrupt_source_dependent_index_never_reads_other_subject_bodies() {
             "test must reach the conflicting job identity"
         );
         let source = completed.feedback_source().unwrap();
-        let transcript_key = crate::store_internal::transcript_turn_storage_key(
+        let transcript_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
             &ConversationKey::new(
                 &source.identity.memory_space_id,
                 &source.identity.channel_id,
@@ -220,7 +220,11 @@ fn pfi2_corrupt_source_dependent_index_never_reads_other_subject_bodies() {
             &source.identity.turn_id,
         );
         assert!(
-            !requested.contains(&("conversation_transcript".into(), transcript_key)),
+            !requested.contains(&(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                    .into(),
+                transcript_key
+            )),
             "foreign transcript body was requested"
         );
         assert!(
@@ -1027,7 +1031,10 @@ fn pfi2_public_finalize_redacts_corrupt_transcript_intake_errors() {
     let doc = before
         .0
         .iter()
-        .find(|doc| doc.namespace == "conversation_transcript")
+        .find(|doc| {
+            doc.namespace
+                == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        })
         .unwrap();
     let db = rusqlite::Connection::open(root.0.join("store.db")).unwrap();
     let original = test_sqlite_document(&db, doc);

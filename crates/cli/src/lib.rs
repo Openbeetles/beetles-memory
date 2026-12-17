@@ -104,6 +104,66 @@ const COMMAND_SPECS: &[CommandSpec] = &[
         operation: AdapterOperation::TranscriptAttrWrite,
     },
     CommandSpec {
+        name: "list-conversations",
+        usage: "bm memory list-conversations --input <request.json>",
+        operation: AdapterOperation::ListConversations,
+    },
+    CommandSpec {
+        name: "create-conversation",
+        usage: "bm memory create-conversation --idempotency-key <key> --input <request.json>",
+        operation: AdapterOperation::CreateConversation,
+    },
+    CommandSpec {
+        name: "update-conversation-meta",
+        usage: "bm memory update-conversation-meta --idempotency-key <key> --input <request.json>",
+        operation: AdapterOperation::UpdateConversationMeta,
+    },
+    CommandSpec {
+        name: "query-transcript-timeline",
+        usage: "bm memory query-transcript-timeline --input <request.json>",
+        operation: AdapterOperation::QueryTranscriptTimeline,
+    },
+    CommandSpec {
+        name: "search-transcripts",
+        usage: "bm memory search-transcripts --input <request.json>",
+        operation: AdapterOperation::SearchTranscripts,
+    },
+    CommandSpec {
+        name: "compact-conversation",
+        usage: "bm memory compact-conversation --idempotency-key <key> --input <request.json>",
+        operation: AdapterOperation::CompactConversation,
+    },
+    CommandSpec {
+        name: "begin-turn",
+        usage: "bm memory begin-turn --idempotency-key <key> --input <request.json>",
+        operation: AdapterOperation::BeginTurn,
+    },
+    CommandSpec {
+        name: "append-turn-items",
+        usage: "bm memory append-turn-items --idempotency-key <key> --input <request.json>",
+        operation: AdapterOperation::AppendTurnItems,
+    },
+    CommandSpec {
+        name: "finish-turn",
+        usage: "bm memory finish-turn --idempotency-key <key> --input <request.json>",
+        operation: AdapterOperation::FinishTurn,
+    },
+    CommandSpec {
+        name: "record-work-milestone",
+        usage: "bm memory record-work-milestone --idempotency-key <key> --input <request.json>",
+        operation: AdapterOperation::RecordWorkMilestone,
+    },
+    CommandSpec {
+        name: "read-turn-items-page",
+        usage: "bm memory read-turn-items-page --input <request.json>",
+        operation: AdapterOperation::ReadTurnItemsPage,
+    },
+    CommandSpec {
+        name: "read-transcript-blob",
+        usage: "bm memory read-transcript-blob --input <request.json>",
+        operation: AdapterOperation::ReadTranscriptBlob,
+    },
+    CommandSpec {
         name: "skill-list",
         usage: "bm memory skill-list (--runtime-skill-subject <subject-id>|--runtime-skill-shared-program) --query <query>",
         operation: AdapterOperation::Inspect,
@@ -733,7 +793,19 @@ impl CliOptions {
             | "long-term-policy-detail"
             | "long-term-policy"
             | "evidence-document-list"
-            | "evidence-document-replace-logical" => {
+            | "evidence-document-replace-logical"
+            | "list-conversations"
+            | "create-conversation"
+            | "update-conversation-meta"
+            | "query-transcript-timeline"
+            | "search-transcripts"
+            | "compact-conversation"
+            | "begin-turn"
+            | "append-turn-items"
+            | "finish-turn"
+            | "record-work-milestone"
+            | "read-turn-items-page"
+            | "read-transcript-blob" => {
                 let path = self
                     .input_path
                     .as_ref()
@@ -746,6 +818,18 @@ impl CliOptions {
                     "evidence-document-replace-logical" => {
                         AdapterOperation::EvidenceDocumentReplaceLogical
                     }
+                    "list-conversations" => AdapterOperation::ListConversations,
+                    "create-conversation" => AdapterOperation::CreateConversation,
+                    "update-conversation-meta" => AdapterOperation::UpdateConversationMeta,
+                    "query-transcript-timeline" => AdapterOperation::QueryTranscriptTimeline,
+                    "search-transcripts" => AdapterOperation::SearchTranscripts,
+                    "compact-conversation" => AdapterOperation::CompactConversation,
+                    "begin-turn" => AdapterOperation::BeginTurn,
+                    "append-turn-items" => AdapterOperation::AppendTurnItems,
+                    "finish-turn" => AdapterOperation::FinishTurn,
+                    "record-work-milestone" => AdapterOperation::RecordWorkMilestone,
+                    "read-turn-items-page" => AdapterOperation::ReadTurnItemsPage,
+                    "read-transcript-blob" => AdapterOperation::ReadTranscriptBlob,
                     _ => AdapterOperation::LongTermPolicy,
                 };
                 decode_json_adapter_command(operation, &raw).map_err(|error| error.to_string())
@@ -921,6 +1005,29 @@ fn render_sdk_report(report: AdapterSdkReport) -> Result<String, String> {
         AdapterSdkReport::CompactConversation(result) => json!({
             "status":"accepted","result":{"through_sequence":result.through_sequence,
             "governance_requested":result.governance_requested}
+        }),
+        AdapterSdkReport::CreateConversation(meta)
+        | AdapterSdkReport::UpdateConversationMeta(meta) => {
+            json!({"status": "accepted", "result": meta})
+        }
+        AdapterSdkReport::BeginTurn(report) => json!({"status": "accepted", "result": report}),
+        AdapterSdkReport::AppendTurnItems(report)
+        | AdapterSdkReport::RecordWorkMilestone(report) => {
+            json!({"status": "accepted", "result": report})
+        }
+        AdapterSdkReport::FinishTurn(report) => json!({"status": "accepted", "result": report}),
+        AdapterSdkReport::ReadTurnItemsPage(view) => json!({"status": "accepted", "result": view}),
+        AdapterSdkReport::ReadTranscriptBlob(blob) => {
+            json!({"status": "accepted", "result": blob})
+        }
+        AdapterSdkReport::ExportTranscript(report) => json!({
+            "status": "accepted",
+            "result": {
+                "slice": report.slice,
+                "next_cursor": report.next_cursor,
+                "has_more": report.has_more,
+                "lifecycle": report.lifecycle_report.result_summary,
+            }
         }),
         AdapterSdkReport::Write(report) => json!({
             "status": "accepted",

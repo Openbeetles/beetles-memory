@@ -48,6 +48,12 @@ impl PrivateFactScope {
             && turn.key.memory_space_id == self.mounted.space_id
     }
 
+    pub fn permits_turn_header(&self, header: &crate::memory::TranscriptTurnHeader) -> bool {
+        header.source_scope.as_deref() == Some(self)
+            && header.mounted_subject_id == self.mounted.subject_id
+            && header.key.memory_space_id == self.mounted.space_id
+    }
+
     pub fn resolve(registry: &SubjectRegistry, runtime: &SubjectScopedRuntime) -> Result<Self> {
         if registry.memory_space_id != runtime.memory_space_id {
             return Err(Error::config_code("private_fact_scope", "space_mismatch"));

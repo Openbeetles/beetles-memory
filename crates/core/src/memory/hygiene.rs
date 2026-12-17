@@ -10,18 +10,15 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
 use super::{
-    build_archive_reconcile_drafts, maintain_archive_search_backend, memory_capability_profile,
-    plan_governed_shared_memory, plan_long_term_memory_owner_mutation, LongTermMemoryEntry,
-    LongTermMemoryEntryPlan, LongTermMemoryOwnerMutation, LongTermMemoryReadStore, MemoryProfile,
-    MemoryStore, SessionMessage, SessionStore, SessionSummaryStore, SharedMemoryWriteSource,
-    TurnLedgerStore, MAX_SESSION_ENTRIES,
+    build_archive_reconcile_drafts, memory_capability_profile, plan_governed_shared_memory,
+    plan_long_term_memory_owner_mutation, LongTermMemoryEntry, LongTermMemoryEntryPlan,
+    LongTermMemoryOwnerMutation, LongTermMemoryReadStore, MemoryProfile, MemoryStore,
+    SessionMessage, SessionStore, SessionSummaryStore, SharedMemoryWriteSource, TurnLedgerStore,
+    MAX_SESSION_ENTRIES,
 };
 
 const DAILY_AGGREGATE_MARKER: &str = "<!-- beetle:hygiene:daily-aggregate -->";
 const DAILY_PLACEHOLDER_MARKER: &str = "<!-- beetle:hygiene:daily-placeholder -->";
-pub(super) fn is_retired_transcript_note(name: &str) -> bool {
-    name.starts_with("transcript-aging-")
-}
 const DAILY_AGGREGATE_MIN_AGE_DAYS: u64 = 7;
 
 pub struct MemoryHygieneContext<'a> {
@@ -37,14 +34,10 @@ pub struct MemoryHygieneContext<'a> {
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct MemoryHygieneOutcome {
     pub daily_notes_aggregated: usize,
-    pub transcripts_rolled_up: usize,
-    pub sessions_gc: usize,
     pub factual_metadata_updates: usize,
     pub factual_evidence_compacted: usize,
-    pub archive_index_maintained: bool,
     pub runtime_skill_governance: RuntimeSkillGovernanceOutcome,
     pub daily_aggregate_targets: Vec<String>,
-    pub transcript_rollup_chat_ids: Vec<String>,
     pub factual_reconcile_topics: Vec<String>,
     pub factual_compaction_topics: Vec<String>,
     pub planned_long_term_entries: Vec<LongTermMemoryEntry>,
@@ -56,7 +49,6 @@ pub struct MemoryHygieneInspection {
     pub cadence: String,
     pub current_chat_id: String,
     pub daily_aggregate_candidates: Vec<String>,
-    pub transcript_rollup_candidates: Vec<String>,
     pub factual_reconcile_candidates: Vec<String>,
     pub factual_compaction_candidates: Vec<String>,
     pub report_only_repair_candidates: Vec<String>,
@@ -88,9 +80,6 @@ pub fn run_memory_hygiene_jobs(
         .unwrap_or_default();
     let mut outcome = MemoryHygieneOutcome {
         daily_notes_aggregated: daily_report.archived_note_names.len(),
-        // Session file removal belongs to the governed write-back plane; hygiene
-        // can report it, but must not perform storage remove from post-reply jobs.
-        sessions_gc: 0,
         daily_aggregate_targets: daily_report.aggregate_targets,
         ..MemoryHygieneOutcome::default()
     };
@@ -127,9 +116,6 @@ pub fn run_memory_hygiene_jobs(
         .unwrap_or_default();
         outcome.factual_evidence_compacted = outcome.factual_compaction_topics.len();
     }
-    outcome.archive_index_maintained =
-        maintain_archive_search_backend(ctx.session_store, ctx.memory_store, ctx.turn_ledger_store)
-            .unwrap_or(false);
     if ctx.controls.learn_procedures {
         outcome.runtime_skill_governance =
             govern_runtime_skills(ctx.skill_storage, effective_now_secs).unwrap_or_default();
@@ -165,7 +151,6 @@ pub fn inspect_memory_hygiene(
         .into_keys()
         .map(|month_key| format!("{month_key}-archive.md"))
         .collect::<Vec<_>>();
-    let transcript_rollup_candidates = Vec::new();
     let reconcile_drafts = build_archive_reconcile_drafts(
         ctx.session_store,
         ctx.long_term_memory_store,
@@ -224,10 +209,9 @@ pub fn inspect_memory_hygiene(
     let mut summary = String::new();
     let _ = write!(
         summary,
-        "cadence={} | daily={} | transcript={} | factual_reconcile={} | factual_compaction={} | runtime_skills={}",
+        "cadence={} | daily={} | factual_reconcile={} | factual_compaction={} | runtime_skills={}",
         cadence,
         daily_aggregate_candidates.len(),
-        transcript_rollup_candidates.len(),
         factual_reconcile_candidates.len(),
         factual_compaction_candidates.len(),
         runtime_skill_records
@@ -244,7 +228,6 @@ pub fn inspect_memory_hygiene(
         cadence: cadence.to_string(),
         current_chat_id: current_chat_id.to_string(),
         daily_aggregate_candidates,
-        transcript_rollup_candidates,
         factual_reconcile_candidates,
         factual_compaction_candidates,
         report_only_repair_candidates,
@@ -264,11 +247,6 @@ pub fn render_memory_hygiene_inspection_markdown(inspection: &MemoryHygieneInspe
         &mut out,
         "Daily aggregate candidates",
         &inspection.daily_aggregate_candidates,
-    );
-    render_hygiene_list(
-        &mut out,
-        "Transcript rollup candidates",
-        &inspection.transcript_rollup_candidates,
     );
     render_hygiene_list(
         &mut out,
@@ -368,7 +346,6 @@ fn collect_daily_aggregate_groups(
     for name in store.list_daily_note_names(usize::MAX)? {
         if !name.ends_with(".md")
             || name.contains("archive")
-            || is_retired_transcript_note(&name)
             || retained.contains(&name)
             || super::parse_daily_note_observed_at(&name).is_none()
         {

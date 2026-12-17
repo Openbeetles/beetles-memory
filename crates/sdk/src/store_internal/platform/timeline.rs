@@ -194,6 +194,7 @@ impl StorePlatform {
                             .map(|claims| claims.index_generation)
                             .unwrap_or(head.index_generation),
                         position,
+                        item_position: 0,
                         incarnation: keyring.incarnation.clone(),
                         issued_at: now,
                         expires_at: now.saturating_add(604_800).min(keyring.current.expires_at),

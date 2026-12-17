@@ -1745,6 +1745,18 @@ pub(super) fn read_verified_subject_soul_in_session_with_receipt(
             closure_map.insert((read.namespace, read.key), value);
         }
     }
+    let persona_items = subject_soul_persona_item_addresses(&closure_map)
+        .map_err(SubjectSoulStoreFailure::from_store)?;
+    if !persona_items.is_empty() {
+        for read in session
+            .read_json_known_keys(&persona_items)
+            .map_err(SubjectSoulStoreFailure::from_store)?
+        {
+            if let Some(value) = read.value {
+                closure_map.insert((read.namespace, read.key), value);
+            }
+        }
+    }
     validate_subject_soul_closure_map(&closure_map).map_err(SubjectSoulStoreFailure::from_store)?;
     let selected_material = if let (Some((_, _, digest)), Some(key)) = (
         selected_material_ref.as_ref(),

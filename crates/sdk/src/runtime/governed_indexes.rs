@@ -26,25 +26,36 @@ pub(crate) fn project_long_term_evidence(
             &source.conversation_id,
         )?;
         let physical_key =
-            crate::store_internal::transcript_turn_storage_key(&key, subject, &source.turn_id);
+            bm_core::memory::TranscriptTurnHeader::storage_key_for(&key, subject, &source.turn_id);
         let overlay = changed.iter().find(|(_, after)| {
             after.key == key && after.subject == subject && after.turn_id == source.turn_id
         });
-        let record = match overlay {
-            Some((_, after)) => Some(after.clone()),
+        let is_available = match overlay {
+            Some((_, after)) => {
+                source.is_available_for_fact(after, entry.subject_visibility.private_scope())
+            }
             None => reader
-                .read_known_json_docs("conversation_transcript", &[physical_key])?
+                .read_known_json_docs(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                    &[physical_key],
+                )?
                 .into_iter()
                 .next()
                 .map(|doc| {
-                    bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(doc.value)
+                    bm_core::compact_runtime::json::from_value::<
+                        bm_core::memory::TranscriptTurnHeader,
+                    >(doc.value)
                 })
                 .transpose()
-                .map_err(|error| Error::config("long_term_source_evidence", error.to_string()))?,
+                .map_err(|error| Error::config("long_term_source_evidence", error.to_string()))?
+                .is_some_and(|header| {
+                    source.is_available_for_fact_header(
+                        &header,
+                        entry.subject_visibility.private_scope(),
+                    )
+                }),
         };
-        if record.as_ref().is_some_and(|record| {
-            source.is_available_for_fact(record, entry.subject_visibility.private_scope())
-        }) {
+        if is_available {
             available.insert(source.display_citation());
         }
     }
@@ -101,7 +112,7 @@ pub(crate) fn plan_transcript_factual_source_withdrawal_excluding(
                 && after.redaction_state != bm_core::memory::TranscriptRedactionState::RawAvailable
         })
         .map(|(before, _)| {
-            crate::store_internal::transcript_turn_storage_key(
+            bm_core::memory::TranscriptTurnHeader::storage_key_for(
                 &before.key,
                 &before.subject,
                 &before.turn_id,

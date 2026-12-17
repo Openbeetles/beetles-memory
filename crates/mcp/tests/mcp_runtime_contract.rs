@@ -255,18 +255,20 @@ fn finalize_arguments() -> String {
 }
 
 #[test]
-fn mcp_finalize_returns_typed_queued_report() {
+fn mcp_rejects_direct_finalize_turn_to_prevent_model_forgery() {
     let runtime = runtime();
-    let result = McpToolServer::new("mcp-finalize", "principal-finalize")
+    let error = McpToolServer::new("mcp-finalize", "principal-finalize")
         .call(
             &runtime,
             McpToolCall::json("memory_finalize_turn", finalize_arguments()),
         )
-        .expect("MCP finalize");
-    let value: Value = serde_json::from_str(&result.content).expect("MCP finalize response");
-    assert_eq!(value["operation"], "finalize_turn");
-    assert_eq!(value["result"]["memoryConsolidation"]["state"], "queued");
-    assert!(value["result"]["memoryConsolidation"]["jobId"].is_string());
+        .expect_err("MCP must reject direct memory_finalize_turn");
+    assert!(
+        error.to_string().contains("unknown")
+            || error.to_string().contains("forbidden")
+            || error.to_string().contains("not supported"),
+        "unexpected error: {error}"
+    );
 }
 
 fn assert_exact_governed_result(content: &str) {

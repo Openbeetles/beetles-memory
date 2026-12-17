@@ -137,7 +137,7 @@ impl StorePlatform {
                         &source.channel_id,
                         &source.conversation_id,
                     )?;
-                    if turns.contains(&transcript_turn_storage_key(
+                    if turns.contains(&bm_core::memory::TranscriptTurnHeader::storage_key_for(
                         &conversation,
                         subject,
                         &source.turn_id,
@@ -231,7 +231,7 @@ impl<'a> Withdrawal<'a> {
                 value,
             } = mutation
             {
-                if namespace == "conversation_transcript" && withdraws_source(value) {
+                if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE && withdraws_source(value) {
                     result.turns.insert(key);
                 }
             }

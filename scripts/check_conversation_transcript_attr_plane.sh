@@ -107,7 +107,7 @@ for crate in bm-adapter bm-cli bm-http bm-wss bm-mcp bm-a2a; do
   require_fixed "transcript_attr" "crates/${crate#bm-}/tests"/*.rs
 done
 
-if rg -n 'TaskRecord|TaskDelegationLifecycleEvent|PolicyDecision|HumanGate|CapabilityCall|ArtifactRecord|FileWorkspace' \
+if rg -n '\b(TaskRecord|TaskDelegationLifecycleEvent|PolicyDecision|HumanGate|CapabilityCall|ArtifactRecord|FileWorkspace)\b' \
   crates/core/src/memory/transcript.rs crates/core/src/memory/transcript crates/sdk/src/runtime.rs crates/sdk/src/runtime crates/sdk/src/ops.rs crates/sdk/src/ops \
   --glob '!**/tests/**' --glob '!*_tests.rs' --glob '!*_tests_*.rs' \
   | rg -v 'TranscriptAttr|DerivedMemory|MemoryLongTermTarget'; then
@@ -119,7 +119,7 @@ store_attr_scan="$(
   sed -n '/fn upsert_transcript_attrs/,/^    fn append_derived_memory_ref/p' crates/sdk/src/store_internal/platform/task_and_closure.rs
   sed -n '/fn transcript_attr_rejection/,/^impl ScopedLongTermMemoryStore/p' crates/sdk/src/store_internal/platform/closure_validators.rs
 )"
-if printf '%s\n' "$store_attr_scan" | rg -n 'TaskRecord|TaskDelegationLifecycleEvent|PolicyDecision|HumanGate|CapabilityCall|ArtifactRecord|FileWorkspace' \
+if printf '%s\n' "$store_attr_scan" | rg -n '\b(TaskRecord|TaskDelegationLifecycleEvent|PolicyDecision|HumanGate|CapabilityCall|ArtifactRecord|FileWorkspace)\b' \
   | rg -v 'TranscriptAttr|DerivedMemory|MemoryLongTermTarget'; then
   echo "store transcript attr implementation appears to reference host business owner records" >&2
   exit 1

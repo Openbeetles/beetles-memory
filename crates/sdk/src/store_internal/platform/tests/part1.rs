@@ -2,61 +2,63 @@ use super::*;
 
 #[test]
 fn snapshot_post_image_rejects_raw_deleted_owner_with_retained_text() {
-    let mut record = snapshot_deleted_record();
-    let key = record.key.clone();
-    record.input_messages[0].content = "retained private text".into();
-    record.lifecycle_state = TranscriptLifecycleState::RawDeleted;
-    record.redaction_state = TranscriptRedactionState::RawDeleted;
+    let record = snapshot_deleted_record();
+    let (mut header, _, _) = bm_core::memory::canonical_turn_to_v33_records(
+        &record,
+        record.sequence,
+        1,
+        &bm_core::budget::TranscriptGovernanceBudget::for_profile(
+            bm_core::feature_gate::ProfileId::DesktopMacosEmbeddedSdk,
+        ),
+    )
+    .unwrap();
+    if let Some(summary) = header.settled_summary.as_mut() {
+        summary.tool_observations.push(ToolObservationDigest {
+            observation_id: "obs-leaked".into(),
+            call_id: "call-leaked".into(),
+            tool_name: "tool".into(),
+            summary: "retained private text".into(),
+            external_content: false,
+        });
+    }
     let mut image = BTreeMap::new();
     image.insert(
         (
-            "conversation_transcript".to_string(),
-            transcript_turn_storage_key(&key, "subject-a", &record.turn_id),
+            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+            header.storage_key(),
         ),
-        serde_json::to_value(record).unwrap(),
+        serde_json::to_value(&header).unwrap(),
     );
     assert_eq!(
         validate_transcript_query_snapshot_closure(&image)
             .unwrap_err()
             .stage(),
-        "conversation_transcript_intake"
+        "conversation_transcript_header"
     );
 }
 
 #[test]
-fn snapshot_post_image_rejects_raw_deleted_session_shadow_and_aux_attr() {
+fn snapshot_post_image_rejects_raw_deleted_aux_attr() {
     use bm_core::memory::*;
     let record = snapshot_deleted_record();
     let key = record.key.clone();
+    let (header, _, _) = bm_core::memory::canonical_turn_to_v33_records(
+        &record,
+        record.sequence,
+        1,
+        &bm_core::budget::TranscriptGovernanceBudget::for_profile(
+            bm_core::feature_gate::ProfileId::DesktopMacosEmbeddedSdk,
+        ),
+    )
+    .unwrap();
     let mut image = BTreeMap::new();
     image.insert(
         (
-            "conversation_transcript".to_string(),
-            transcript_turn_storage_key(&key, "subject-a", &record.turn_id),
+            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+            header.storage_key(),
         ),
-        serde_json::to_value(&record).unwrap(),
+        serde_json::to_value(&header).unwrap(),
     );
-    let message = &record.input_messages[0];
-    image.insert(
-        ("session".to_string(), record.session_chat_id.clone()),
-        serde_json::to_value(vec![SessionMessage::new(
-            &message.message_id,
-            &message.role,
-            "retained private text",
-            message.observed_at,
-            message.created_at,
-            &message.actor.speaker_id,
-            &message.actor.speaker_kind,
-        )])
-        .unwrap(),
-    );
-    assert_eq!(
-        validate_transcript_query_snapshot_closure(&image)
-            .unwrap_err()
-            .stage(),
-        "conversation_transcript_raw_deleted_closure"
-    );
-    image.remove(&("session".to_string(), record.session_chat_id.clone()));
     let attr_key = format!(
         "{}orphan",
         transcript_attr_storage_key_prefix(&key, &record.subject)
@@ -144,13 +146,22 @@ fn snapshot_rejects_noncanonical_or_orphan_transcript_attr_owner() {
     let key = ConversationKey::from_delta("space-a", &delta).unwrap();
     let record = TranscriptTurnRecord::from_delta(&key, 1, &delta, Vec::new(), 10).unwrap();
     let attr = snapshot_attr(&record);
+    let (header, _, _) = bm_core::memory::canonical_turn_to_v33_records(
+        &record,
+        record.sequence,
+        1,
+        &bm_core::budget::TranscriptGovernanceBudget::for_profile(
+            bm_core::feature_gate::ProfileId::DesktopMacosEmbeddedSdk,
+        ),
+    )
+    .unwrap();
     let mut image = BTreeMap::new();
     image.insert(
         (
-            "conversation_transcript".to_string(),
-            transcript_turn_storage_key(&record.key, &record.subject, &record.turn_id),
+            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+            header.storage_key(),
         ),
-        serde_json::to_value(&record).unwrap(),
+        serde_json::to_value(&header).unwrap(),
     );
     image.insert(
         (
@@ -278,7 +289,7 @@ fn pfi2_producer_control_backend_consistency_and_persistent_reopen() {
         .expect("first-turn producer registration");
         assert!(!queued_reconciliation);
         assert!(platform
-            .read_json_namespace("conversation_transcript")
+            .read_json_namespace(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
             .unwrap()
             .is_empty());
         let index = crate::store_internal::procedural_feedback::read_scope_index(

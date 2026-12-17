@@ -272,24 +272,24 @@ pub use bm_core::memory::{
     build_vault_migration_preflight, compile_edge_memory_budget_report,
     plan_memory_autopilot_for_profile, promote_task_experience_to_procedure,
     protocol_window_user_delta, rerank_recall_with_temporal_graph,
-    rerank_recall_with_temporal_graph_and_facets, CompactMemoryGraph, DroppedProjectionCandidate,
-    EvidenceBacklink, FacetCoverageSelectionReport, FacetRankFusionCandidateReport,
-    FacetRankFusionReport, GraphFacetPropagationContext, GraphRecallCandidateScore,
-    GraphRecallExpansionBudget, GraphRecallExpansionBudgetReport, GraphRecallRerankReport,
-    MemoryAutopilotInput, MemoryGraphBacklinkMembership, MemoryGraphDependencyRef, MemoryGraphEdge,
-    MemoryGraphEdgeKind, MemoryGraphEdgeMembership, MemoryGraphEvidence, MemoryGraphNode,
-    MemoryGraphNodeKind, MemoryGraphNodeMembership, MemoryGraphOwnerBinding,
-    MemoryGraphPersistencePlan, MemoryGraphReadChainValidation, MemoryGraphRecallIndexDoc,
-    MemoryGraphRevisionDoc, MemoryGraphScopeManifest, PrivateDisclosureIntegrityGuard,
-    PrivateMaterialRedactionReport, ProceduralMemoryPromotionInput,
-    ProceduralMemoryPromotionPolicy, ProceduralMemoryPromotionReport, ProjectionBudgetDecision,
-    ProjectionFaithfulnessCheck, ProjectionPrivacyDecision, QueryFacetInput,
-    RelationshipBoundaryAudit, SkillEvolutionReport, SoulCompactDigest, SoulFeedbackReport,
-    SoulGrowthDecision, SoulGrowthProposal, SoulKernel2GateReport, SoulRegressionSuite,
-    SubjectProjectionBoundaryProtocolReport, SubjectProjectionMountReport, SubjectProjectionReport,
-    SubjectProjectionWorkIntegrityReport, TemporalMemoryGraphBuildReport,
-    TemporalMemoryGraphGateReport, TemporalValidity, VaultManifest, VaultMigrationPreflight,
-    WorkbenchApiMap, WorkbenchSurface, MEMORY_GRAPH_SCHEMA_VERSION,
+    rerank_recall_with_temporal_graph_and_facets, strip_assistant_reasoning_tags,
+    CompactMemoryGraph, DroppedProjectionCandidate, EvidenceBacklink, FacetCoverageSelectionReport,
+    FacetRankFusionCandidateReport, FacetRankFusionReport, GraphFacetPropagationContext,
+    GraphRecallCandidateScore, GraphRecallExpansionBudget, GraphRecallExpansionBudgetReport,
+    GraphRecallRerankReport, MemoryAutopilotInput, MemoryGraphBacklinkMembership,
+    MemoryGraphDependencyRef, MemoryGraphEdge, MemoryGraphEdgeKind, MemoryGraphEdgeMembership,
+    MemoryGraphEvidence, MemoryGraphNode, MemoryGraphNodeKind, MemoryGraphNodeMembership,
+    MemoryGraphOwnerBinding, MemoryGraphPersistencePlan, MemoryGraphReadChainValidation,
+    MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc, MemoryGraphScopeManifest,
+    PrivateDisclosureIntegrityGuard, PrivateMaterialRedactionReport,
+    ProceduralMemoryPromotionInput, ProceduralMemoryPromotionPolicy,
+    ProceduralMemoryPromotionReport, ProjectionBudgetDecision, ProjectionFaithfulnessCheck,
+    ProjectionPrivacyDecision, QueryFacetInput, RelationshipBoundaryAudit, SkillEvolutionReport,
+    SoulCompactDigest, SoulFeedbackReport, SoulGrowthDecision, SoulGrowthProposal,
+    SoulKernel2GateReport, SoulRegressionSuite, SubjectProjectionBoundaryProtocolReport,
+    SubjectProjectionMountReport, SubjectProjectionReport, SubjectProjectionWorkIntegrityReport,
+    TemporalMemoryGraphBuildReport, TemporalMemoryGraphGateReport, TemporalValidity, VaultManifest,
+    VaultMigrationPreflight, WorkbenchApiMap, WorkbenchSurface, MEMORY_GRAPH_SCHEMA_VERSION,
 };
 pub use bm_core::memory::{
     build_long_term_memory_extraction_input, inspect_archive_recall,
@@ -394,10 +394,11 @@ pub use bm_core::memory::{
     TranscriptCommitReport, TranscriptConversationAlias, TranscriptEvidenceRef,
     TranscriptInputMessage, TranscriptLifecycleAggregate, TranscriptLifecycleState,
     TranscriptLifecycleStats, TranscriptLifecycleTransition, TranscriptLocator,
-    TranscriptQueryCursor, TranscriptRedactionReason, TranscriptRedactionReportItem,
-    TranscriptRedactionState, TranscriptRepairIssue, TranscriptRepairIssueKind,
-    TranscriptRepairReport, TranscriptReplayAudit, TranscriptReplayView, TranscriptSearchExcerpt,
-    TranscriptSearchHit, TranscriptSearchLifecycle, TranscriptSearchPage, TranscriptSearchSort,
+    TranscriptPerceptionItemUse, TranscriptPerceptionSourceUseV1, TranscriptQueryCursor,
+    TranscriptRedactionReason, TranscriptRedactionReportItem, TranscriptRedactionState,
+    TranscriptRepairIssue, TranscriptRepairIssueKind, TranscriptRepairReport,
+    TranscriptReplayAudit, TranscriptReplayView, TranscriptSearchExcerpt, TranscriptSearchHit,
+    TranscriptSearchLifecycle, TranscriptSearchPage, TranscriptSearchSort,
     TranscriptTimelineAnchor, TranscriptTimelinePage, TranscriptTurnPage, TranscriptTurnRecord,
     TranscriptUtcRange, VerifiedSubjectSoulReadViewV1, SUBJECT_SOUL_MAX_CLAUSES_PER_FIELD,
     SUBJECT_SOUL_MAX_CLAUSE_CHARS, SUBJECT_SOUL_MAX_TOTAL_CHARS, SUBJECT_SOUL_SCHEMA_VERSION,
@@ -429,6 +430,17 @@ pub use bm_core::memory::{
     ToolMethodEvidenceV1, FORBIDDEN_PROJECTION_PRIVATE_MARKERS,
     GOVERNED_EVIDENCE_DOCUMENT_SCHEMA_VERSION, LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
     MAX_EXTERNAL_GROUNDED_SNIPPETS,
+};
+pub use bm_core::memory::{
+    AppendTurnItemsIntent, BeginTurnIntent, ConversationLifecycleState, ConversationMeta,
+    CreateConversationIntent, FinishTurnIntent, PayloadRef, ReadTranscriptBlobQuery,
+    StaleOpenTurnPolicy, TextBodyRef, ToolResultOutcome, TranscriptAttachmentKind,
+    TranscriptAttachmentRef, TranscriptAttachmentStorage, TranscriptBlobContent,
+    TranscriptBlobSlot, TranscriptItemCursor, TranscriptItemInput, TranscriptItemPage,
+    TranscriptItemPayload, TranscriptItemRecord, TranscriptLifecycleGranularity,
+    TranscriptTurnHeader, TranscriptTurnView, TurnExecutionObservation,
+    TurnExecutionObservationQuery, TurnExecutionObservationView, TurnPhase, TurnTerminalStatus,
+    UpdateConversationMetaIntent, WorkMilestonePhase,
 };
 pub use bm_core::memory::{
     ConversationCompactionModel, MemoryConversationCompactionReport,
@@ -485,6 +497,7 @@ pub use bm_core::skills::{
     RUNTIME_SKILL_GOVERNED_CONTRACT_SCHEMA_VERSION,
 };
 pub use bm_core::task::{TaskItem, TaskPriority, TaskQuery, TaskStatus};
+pub use bm_core::task_execution::{TaskArtifactRecord, TaskRunRecord};
 pub use bm_core::IdleMemoryForgeAdjudicationState;
 pub use bm_core::{Error, ErrorClass, Result};
 pub use capability::{
@@ -594,6 +607,10 @@ pub use ops::{
     GOVERNED_SCOPE_ARCHIVE_ROOT_SCHEMA_VERSION, MEMORY_PROJECTION_DELIVERY_DIGEST_SCHEMA_VERSION,
     MEMORY_RECALL_DELIVERY_SCHEMA_VERSION,
 };
+pub use ops::{
+    V32AppendTurnItemsReport, V32BeginTurnReport, V32DeleteRawReport, V32DurableMutationExecution,
+    V32FinishTurnReport, V32TransitionLifecycleReport,
+};
 
 #[cfg(feature = "nonproduction-replay-harness")]
 pub use ops::{
@@ -701,8 +718,19 @@ pub mod nonproduction_replay_harness {
         StoreScopedProjectionReplaceRequest, StoreScopedProjectionScope, StoreSnapshot,
         StoreSnapshotBlob, StoreSnapshotExportReport, StoreSnapshotImportReport,
         StoreSnapshotJsonDoc, StoreSnapshotReplaceReport, StoreTransactionReport,
-        StoreTransactionRequest, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
+        StoreTransactionRequest, V32AppendTurnItemsReport, V32BeginTurnReport, V32DeleteRawReport,
+        V32FinishTurnReport, V32TransitionLifecycleReport, STORE_SCHEMA_ID, STORE_SCHEMA_VERSION,
     };
+    pub const CONVERSATION_META_NAMESPACE: &str =
+        crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE;
+    pub const CONVERSATION_TRANSCRIPT_TURN_NAMESPACE: &str =
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE;
+    pub const CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE: &str =
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE;
+    pub const CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE: &str =
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE;
+    pub const GATEWAY_RESPONSE_TURN_MAP_NAMESPACE: &str =
+        crate::store_internal::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE;
     pub const LONG_TERM_HEAD_MANIFEST_NAMESPACE: &str =
         crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE;
     pub const LONG_TERM_VERSION_MATERIAL_NAMESPACE: &str =
@@ -778,6 +806,7 @@ fn export_memory_space_from_platform_impl(
         &store_scope,
         runtime_budget,
         include_visual_media,
+        private_material_policy.includes_private(),
     )?;
     let (mut privacy_redactions, _) = if let Some(subject_scope) = &subject_scope {
         project_subject_archive(

@@ -39,39 +39,112 @@ impl StorePlatform {
                 Vec<RecallIndexAddress>,
             ),
         >::new();
-        let mut records = self.list_turns(&request.key, mounted_subject_id, usize::MAX)?;
+        let mut headers = self.list_settled_turn_headers(&request.key, mounted_subject_id)?;
         let mut changed_records = Vec::<(TranscriptTurnRecord, TranscriptTurnRecord)>::new();
+        let mut changed_headers = Vec::<(
+            bm_core::memory::TranscriptTurnHeader,
+            bm_core::memory::TranscriptTurnHeader,
+            Vec<bm_core::memory::TranscriptItemRecord>,
+        )>::new();
         let mut owner_subject_id = None::<String>;
-        for record in &mut records {
+        let mut header_preconditions = Vec::new();
+        let mut affected_run_ids = std::collections::BTreeSet::new();
+        use crate::store_internal::unified_transcript::{
+            GatewayResponseTurnMapRecord, CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+            CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            GATEWAY_RESPONSE_TURN_MAP_NAMESPACE,
+        };
+        for header in &mut headers {
             let matches_turn = target_turn_ids
-                .map(|turn_ids| turn_ids.contains(&record.turn_id))
+                .map(|turn_ids| turn_ids.contains(&header.turn_id))
                 .unwrap_or(true);
             if matches_turn {
                 if owner_subject_id
                     .as_ref()
-                    .is_some_and(|subject_id| subject_id != &record.subject)
+                    .is_some_and(|subject_id| subject_id != &header.mounted_subject_id)
                 {
                     return Err(Error::config(
                         "conversation_recall_manifest",
                         "one conversation manifest cannot contain multiple subject owners",
                     ));
                 }
-                owner_subject_id.get_or_insert_with(|| record.subject.clone());
-                let before_record = record.clone();
-                record.apply_lifecycle_transition(request.transition, request.requested_at);
-                if *record == before_record {
+                owner_subject_id.get_or_insert_with(|| header.mounted_subject_id.clone());
+                let before_header = header.clone();
+                header.apply_lifecycle_transition(request.transition, request.requested_at);
+                if *header == before_header {
                     continue;
                 }
-                affected_turn_ids.push(record.turn_id.clone());
-                for message in &record.input_messages {
-                    affected_message_ids.push(message.message_id.clone());
+                let mut turn_items = self.load_turn_items(mounted_subject_id, &before_header)?;
+                let before_record = bm_core::memory::project_settled_turn_record(
+                    &before_header,
+                    &turn_items,
+                    |blob_key| {
+                        self.engine
+                            .get_blob(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, blob_key)
+                    },
+                )?;
+                let mut after_record = before_record.clone();
+                after_record.apply_lifecycle_transition(request.transition, request.requested_at);
+
+                for item in &mut turn_items {
+                    let item_key = item.storage_key();
+                    let raw_item = self
+                        .engine
+                        .get_json_value(CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, &item_key)?;
+                    if request.transition == TranscriptLifecycleTransition::DeleteRaw {
+                        if let bm_core::memory::TranscriptItemPayload::WorkMilestone(body) =
+                            &item.payload
+                        {
+                            affected_run_ids.insert(body.run_id.clone());
+                        }
+                        let blobs = item.redact_raw_tombstone();
+                        for blob_key in blobs {
+                            mutations.push(StoreMutation::DeleteBlob {
+                                namespace: CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.to_string(),
+                                key: blob_key.clone(),
+                                event_kind: MemoryStoreEventKind::MemoryDelete,
+                                plane: CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.to_string(),
+                                record_key: blob_key,
+                            });
+                        }
+                    } else {
+                        let (next_life, next_red) = request
+                            .transition
+                            .states_after(item.lifecycle_state, item.redaction_state);
+                        item.lifecycle_state = next_life;
+                        item.redaction_state = next_red;
+                        item.validate_item()?;
+                    }
+                    if let Some(raw_item) = raw_item {
+                        header_preconditions.push(StoreJsonPrecondition::Exact {
+                            namespace: CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
+                            key: item_key.clone(),
+                            value: raw_item,
+                        });
+                    }
+                    mutations.push(StoreMutation::PutJson {
+                        namespace: CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
+                        key: item_key.clone(),
+                        value: bm_core::compact_runtime::json::to_value(&*item).map_err(
+                            |error| {
+                                Error::config("conversation_transcript_item", error.to_string())
+                            },
+                        )?,
+                        event_kind: MemoryStoreEventKind::MemoryWrite,
+                        plane: CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
+                        record_key: item_key,
+                    });
                 }
-                for assistant in &record.assistant_messages {
-                    affected_message_ids.push(assistant.message.message_id.clone());
+
+                affected_turn_ids.push(header.turn_id.clone());
+                if let Some(summary) = header.settled_summary.as_ref() {
+                    for msg in &summary.message_refs {
+                        affected_message_ids.push(msg.message_id.clone());
+                    }
                 }
-                affected_host_refs.extend(record.host_refs.clone());
-                changed_records.push((before_record, record.clone()));
-                let page_id = Self::conversation_page_for_sequence(record.sequence)?;
+                affected_host_refs.extend(header.host_refs.clone());
+                changed_records.push((before_record, after_record));
+                let page_id = Self::conversation_page_for_sequence(header.turn_seq)?;
                 if let std::collections::btree_map::Entry::Vacant(entry) = pages.entry(page_id) {
                     let (_, page, before) = self.load_conversation_transcript_page(
                         &request.key,
@@ -89,15 +162,14 @@ impl StorePlatform {
                             })?;
                     entry.insert((page, before, entries));
                 }
-                let record_key =
-                    transcript_turn_storage_key(&request.key, mounted_subject_id, &record.turn_id);
+                let turn_key = header.storage_key();
                 let value =
-                    bm_core::compact_runtime::json::to_value(&*record).map_err(|error| {
+                    bm_core::compact_runtime::json::to_value(&*header).map_err(|error| {
                         Error::config("conversation_recall_manifest", error.to_string())
                     })?;
                 let address = RecallIndexAddress::json(
-                    "conversation_transcript",
-                    &record_key,
+                    CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                    &turn_key,
                     next_entry_revision(
                         &pages
                             .get(&page_id)
@@ -109,10 +181,10 @@ impl StorePlatform {
                             })?
                             .2,
                         RecallIndexAddressKind::Json,
-                        "conversation_transcript",
-                        &record_key,
+                        CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                        &turn_key,
                     ),
-                    record.updated_at,
+                    header.updated_at,
                     &value,
                 )?;
                 let page_state = pages.get_mut(&page_id).ok_or_else(|| {
@@ -123,13 +195,14 @@ impl StorePlatform {
                 })?;
                 page_state.2 = replace_recall_index_address(&page_state.2, address);
                 mutations.push(StoreMutation::PutJson {
-                    namespace: "conversation_transcript".to_string(),
-                    key: record_key.clone(),
+                    namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+                    key: turn_key.clone(),
                     value,
                     event_kind: MemoryStoreEventKind::MemoryWrite,
-                    plane: "conversation_transcript".to_string(),
-                    record_key,
+                    plane: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+                    record_key: turn_key,
                 });
+                changed_headers.push((before_header, header.clone(), turn_items));
                 affected_turns = affected_turns.saturating_add(1);
             }
         }
@@ -149,6 +222,79 @@ impl StorePlatform {
                 )?);
             }
             if request.transition == TranscriptLifecycleTransition::DeleteRaw {
+                let gw_prefix = GatewayResponseTurnMapRecord::scope_prefix(
+                    &request.key.memory_space_id,
+                    mounted_subject_id,
+                );
+                let gw_keys = self.engine.list_json_keys_by_prefix_window(
+                    GATEWAY_RESPONSE_TURN_MAP_NAMESPACE,
+                    &gw_prefix,
+                    None,
+                    usize::MAX,
+                )?;
+                let deleted_turn_set: std::collections::BTreeSet<&str> =
+                    affected_turn_ids.iter().map(String::as_str).collect();
+                for gw_key in gw_keys {
+                    if let Some(raw_gw) = self
+                        .engine
+                        .get_json_value(GATEWAY_RESPONSE_TURN_MAP_NAMESPACE, &gw_key)?
+                    {
+                        if let Ok(rec) = bm_core::compact_runtime::json::from_value::<
+                            GatewayResponseTurnMapRecord,
+                        >(raw_gw.clone())
+                        {
+                            if rec.mounted_subject_id == mounted_subject_id
+                                && rec.key == request.key
+                                && deleted_turn_set.contains(rec.turn_id.as_str())
+                            {
+                                lifecycle_preconditions.push(StoreJsonPrecondition::Exact {
+                                    namespace: GATEWAY_RESPONSE_TURN_MAP_NAMESPACE.to_string(),
+                                    key: gw_key.clone(),
+                                    value: raw_gw,
+                                });
+                                mutations.push(StoreMutation::DeleteJson {
+                                    namespace: GATEWAY_RESPONSE_TURN_MAP_NAMESPACE.to_string(),
+                                    key: gw_key.clone(),
+                                    event_kind: MemoryStoreEventKind::MemoryDelete,
+                                    plane: GATEWAY_RESPONSE_TURN_MAP_NAMESPACE.to_string(),
+                                    record_key: gw_key,
+                                });
+                            }
+                        }
+                    }
+                }
+                for run_id in &affected_run_ids {
+                    let art_prefix =
+                        crate::store_internal::unified_transcript::scoped_task_artifact_prefix(
+                            &request.key.memory_space_id,
+                            mounted_subject_id,
+                            run_id,
+                        );
+                    let art_keys = self.engine.list_json_keys_by_prefix_window(
+                        "task_artifact",
+                        &art_prefix,
+                        None,
+                        usize::MAX,
+                    )?;
+                    for art_key in art_keys {
+                        if let Some(raw_art) =
+                            self.engine.get_json_value("task_artifact", &art_key)?
+                        {
+                            lifecycle_preconditions.push(StoreJsonPrecondition::Exact {
+                                namespace: "task_artifact".to_string(),
+                                key: art_key.clone(),
+                                value: raw_art,
+                            });
+                            mutations.push(StoreMutation::DeleteJson {
+                                namespace: "task_artifact".to_string(),
+                                key: art_key.clone(),
+                                event_kind: MemoryStoreEventKind::MemoryDelete,
+                                plane: "task_artifact".to_string(),
+                                record_key: art_key,
+                            });
+                        }
+                    }
+                }
                 for (before, _) in &changed_records {
                     let (_, aux, aux_before) = self.load_conversation_transcript_aux(
                         &request.key,
@@ -203,134 +349,54 @@ impl StorePlatform {
                     }
                 }
             }
-            // Both transitions revoke the source of a free-text maintenance summary.
-            if matches!(
-                request.transition,
-                TranscriptLifecycleTransition::Mask | TranscriptLifecycleTransition::DeleteRaw
-            ) {
-                let summary_chats = shared_records
+            let meta_key = ConversationMeta::storage_key_for(&request.key, mounted_subject_id);
+            if let Some(raw_meta) = self.engine.get_json_value(
+                crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE,
+                &meta_key,
+            )? {
+                let mut meta: ConversationMeta =
+                    bm_core::compact_runtime::json::from_value(raw_meta.clone())
+                        .map_err(|error| Error::config("conversation_meta", error.to_string()))?;
+                let next_obs_turn_id = headers
                     .iter()
-                    .filter(|_| include_shared)
-                    .map(|(record, _)| record.session_chat_id.clone())
-                    .collect::<std::collections::BTreeSet<_>>();
-                let validate_archive_owner_binding = |namespace: &str,
-                                                      chat_id: &str,
-                                                      before_value: &serde_json::Value|
-                 -> Result<()> {
-                    let binding_key = recall_owner_scope_binding_key("json", namespace, chat_id)?;
-                    let binding_value = self
-                        .engine
-                        .get_json_value(RECALL_OWNER_SCOPE_BINDING_NAMESPACE, &binding_key)?
-                        .ok_or_else(|| {
-                            Error::config(
-                                "transcript_lifecycle_plan",
-                                "archive shadow lacks owner binding",
+                    .filter(|h| {
+                        !h.turn_phase.is_open()
+                            && matches!(
+                                h.lifecycle_state,
+                                TranscriptLifecycleState::Active
+                                    | TranscriptLifecycleState::Archived
                             )
-                        })?;
-                    let binding = bm_core::compact_runtime::json::from_value::<
-                        RecallOwnerScopeBinding,
-                    >(binding_value)
-                    .map_err(|error| {
-                        Error::config("transcript_lifecycle_plan", error.to_string())
-                    })?;
-                    let source_address = RecallIndexAddress::json(
-                        namespace,
-                        chat_id,
-                        1,
-                        request.requested_at,
-                        before_value,
-                    )?;
-                    let expected_binding = RecallOwnerScopeBinding::build(
-                        &request.key.memory_space_id,
-                        mounted_subject_id,
-                        "json",
-                        namespace,
-                        chat_id,
-                        &source_address.content_sha256,
-                    )?;
-                    if binding != expected_binding {
-                        return Err(Error::config(
-                            "transcript_lifecycle_plan",
-                            "archive shadow owner binding differs",
-                        ));
-                    }
-                    Ok(())
-                };
-                let mut summary_deletions = Vec::new();
-                for chat_id in summary_chats {
-                    let Some(before_value) =
-                        self.engine.get_json_value("session_summary", &chat_id)?
-                    else {
-                        continue;
-                    };
-                    validate_archive_owner_binding("session_summary", &chat_id, &before_value)?;
+                            && h.redaction_state == TranscriptRedactionState::RawAvailable
+                    })
+                    .filter_map(|h| {
+                        h.execution_observation
+                            .as_deref()
+                            .map(|obs| (obs.observed_at, h.turn_seq, h.turn_id.as_str()))
+                    })
+                    .max_by_key(|(observed_at, turn_seq, _)| (*observed_at, *turn_seq))
+                    .map(|(_, _, turn_id)| turn_id.to_string());
+                if meta.last_execution_observation_turn_id != next_obs_turn_id {
+                    meta.last_execution_observation_turn_id = next_obs_turn_id;
+                    meta.revision = meta.revision.saturating_add(1);
+                    meta.updated_at = meta.updated_at.max(request.requested_at.max(1));
+                    meta.validate()?;
+                    let meta_ns =
+                        crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE;
                     lifecycle_preconditions.push(StoreJsonPrecondition::Exact {
-                        namespace: "session_summary".into(),
-                        key: chat_id.clone(),
-                        value: before_value.clone(),
+                        namespace: meta_ns.to_string(),
+                        key: meta_key.clone(),
+                        value: raw_meta,
                     });
-                    mutations.push(StoreMutation::DeleteJson {
-                        namespace: "session_summary".into(),
-                        key: chat_id.clone(),
-                        event_kind: MemoryStoreEventKind::MemoryDelete,
-                        plane: "session_summary".into(),
-                        record_key: chat_id.clone(),
+                    mutations.push(StoreMutation::PutJson {
+                        namespace: meta_ns.to_string(),
+                        key: meta_key.clone(),
+                        value: bm_core::compact_runtime::json::to_value(&meta).map_err(
+                            |error| Error::config("conversation_meta", error.to_string()),
+                        )?,
+                        event_kind: MemoryStoreEventKind::MemoryWrite,
+                        plane: meta_ns.to_string(),
+                        record_key: meta_key,
                     });
-                    summary_deletions.push((chat_id, before_value));
-                }
-                if !summary_deletions.is_empty() {
-                    for (chat_id, summary) in summary_deletions {
-                        let address = ArchiveRecallAddress::key(
-                            &request.key.memory_space_id,
-                            mounted_subject_id,
-                            RecallIndexAddressKind::Json,
-                            "session_summary",
-                            &chat_id,
-                        )?;
-                        let (previous, before) =
-                            self.load_typed_recall_index::<ArchiveRecallAddress>(&address)?;
-                        let row = previous.ok_or_else(|| {
-                            Error::config(
-                                "transcript_lifecycle_plan",
-                                "session summary owner address is missing",
-                            )
-                        })?;
-                        let expected = RecallIndexAddress::json(
-                            "session_summary",
-                            &chat_id,
-                            1,
-                            request.requested_at,
-                            &summary,
-                        )?
-                        .content_sha256;
-                        if row
-                            .entries
-                            .first()
-                            .is_none_or(|entry| entry.content_sha256 != expected)
-                        {
-                            return Err(Error::config(
-                                "transcript_lifecycle_plan",
-                                "session summary address differs from owner pre-image",
-                            ));
-                        }
-                        let next = row.with_entries(
-                            row.revision.checked_add(1).ok_or_else(|| {
-                                Error::config(
-                                    "transcript_lifecycle_plan",
-                                    "archive revision exhausted",
-                                )
-                            })?,
-                            Vec::new(),
-                        )?;
-                        indexes.push((
-                            ArchiveRecallAddress::NAMESPACE,
-                            address,
-                            serde_json::to_value(next).map_err(|error| {
-                                Error::config("transcript_lifecycle_plan", error.to_string())
-                            })?,
-                            before,
-                        ));
-                    }
                 }
             }
             let head_plan = self.plan_conversation_head(
@@ -347,12 +413,44 @@ impl StorePlatform {
             >(head_plan.2.clone())
             .map_err(|error| Error::config("conversation_transcript_head", error.to_string()))?;
             let catalog_head =
-                Self::transcript_catalog_head_from_records(&next_manifest, &records)?;
+                Self::transcript_catalog_head_from_headers(&next_manifest, &headers)?;
             indexes.push(head_plan);
+            let runtime_budget = self.current_runtime_budget(current_unix_secs());
             if include_query_indexes {
-                indexes.extend(
-                    self.plan_transcript_query_lifecycle_indexes(&changed_records, &catalog_head)?,
-                );
+                indexes.extend(self.plan_catalog_updates(std::slice::from_ref(&catalog_head))?);
+                let index_budget =
+                    crate::store_internal::message_index::portable_message_index_budget(
+                        &runtime_budget.transcript_governance_budget,
+                    );
+                for (_, after_header, after_items) in &changed_headers {
+                    let msg_rows =
+                        crate::store_internal::message_index::MessageIndexRow::for_turn_header_and_items_with_blobs(
+                            after_header,
+                            after_items,
+                            &index_budget,
+                            |blob_key| {
+                                self.engine.get_blob(
+                                    CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                                    blob_key,
+                                )
+                            },
+                        )?;
+                    for row in msg_rows {
+                        let row_key = row.key();
+                        let before_row = self.engine.get_json_value(
+                            crate::store_internal::message_index::NAMESPACE,
+                            &row_key,
+                        )?;
+                        indexes.push((
+                            crate::store_internal::message_index::NAMESPACE,
+                            row_key,
+                            bm_core::compact_runtime::json::to_value(&row).map_err(|error| {
+                                Error::config("conversation_message_index", error.to_string())
+                            })?,
+                            before_row,
+                        ));
+                    }
+                }
             }
             let mut scope = self.recall_scope();
             scope
@@ -377,6 +475,7 @@ impl StorePlatform {
             };
             let mut preconditions = learning.preconditions;
             preconditions.extend(lifecycle_preconditions);
+            preconditions.extend(header_preconditions);
             if let Some(first) = changed_records
                 .iter()
                 .map(|(before, _)| before.sequence)
@@ -391,17 +490,13 @@ impl StorePlatform {
                 )?;
             }
             mutations.extend(learning.mutations);
-            for (before, _) in &changed_records {
+            for (before_header, _, _) in &changed_headers {
                 preconditions.push(StoreJsonPrecondition::Exact {
-                    namespace: "conversation_transcript".to_string(),
-                    key: transcript_turn_storage_key(
-                        &before.key,
-                        mounted_subject_id,
-                        &before.turn_id,
-                    ),
-                    value: bm_core::compact_runtime::json::to_value(before).map_err(|error| {
-                        Error::config("transcript_lifecycle_plan", error.to_string())
-                    })?,
+                    namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+                    key: before_header.storage_key(),
+                    value: bm_core::compact_runtime::json::to_value(before_header).map_err(
+                        |error| Error::config("transcript_lifecycle_plan", error.to_string()),
+                    )?,
                 });
             }
             for (namespace, key, value, before) in indexes {
@@ -425,7 +520,6 @@ impl StorePlatform {
                     record_key: key,
                 });
             }
-            let runtime_budget = self.current_runtime_budget(current_unix_secs());
             let factual = if include_shared {
                 crate::runtime::governed_indexes::plan_transcript_factual_source_withdrawal_excluding(
                     self,
@@ -518,19 +612,19 @@ pub(crate) fn validate_conversation_recall_owner_for_scope(
     mounted_subject_id: &str,
 ) -> Result<()> {
     let valid = match namespace {
-        "conversation_transcript" => {
-            let record =
-                bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value.clone())
-                    .map_err(|error| {
-                    Error::config(
-                        "typed_recall_manifest_closure",
-                        format!("conversation turn decode failed: {error}"),
-                    )
-                })?;
-            record.key.memory_space_id == memory_space_id
-                && record.subject == mounted_subject_id
-                && transcript_turn_storage_key(&record.key, mounted_subject_id, &record.turn_id)
-                    == physical_key
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
+            let header = bm_core::compact_runtime::json::from_value::<
+                bm_core::memory::TranscriptTurnHeader,
+            >(value.clone())
+            .map_err(|error| {
+                Error::config(
+                    "typed_recall_manifest_closure",
+                    format!("conversation turn decode failed: {error}"),
+                )
+            })?;
+            header.key.memory_space_id == memory_space_id
+                && header.mounted_subject_id == mounted_subject_id
+                && header.storage_key() == physical_key
         }
         "conversation_transcript_attr" => {
             let attr =
@@ -611,18 +705,6 @@ pub(super) fn transcript_owner_storage_key_prefix(
         "{}__subject__{}__",
         key.storage_key(),
         stable_hash_hex(mounted_subject_id)
-    )
-}
-
-pub(crate) fn transcript_turn_storage_key(
-    key: &ConversationKey,
-    mounted_subject_id: &str,
-    turn_id: &str,
-) -> String {
-    format!(
-        "{}turn__{}",
-        transcript_owner_storage_key_prefix(key, mounted_subject_id),
-        stable_hash_hex(turn_id)
     )
 }
 
@@ -999,30 +1081,22 @@ impl LongTermMemoryControlReadStore for ScopedLongTermMemoryControlReadStore {
 }
 
 impl TurnContinuityEvidenceStore for StorePlatform {
-    fn append(&self, chat_id: &str, evidence: &TurnContinuityEvidence) -> Result<()> {
-        let mut items = self
-            .json_get::<Vec<TurnContinuityEvidence>>("turn_continuity_evidence", chat_id)?
-            .unwrap_or_default();
-        items.push(evidence.clone());
-        if items.len() > TURN_CONTINUITY_EVIDENCE_HISTORY_MAX_ITEMS {
-            let remove_count = items.len() - TURN_CONTINUITY_EVIDENCE_HISTORY_MAX_ITEMS;
-            items.drain(0..remove_count);
-        }
-        self.json_put("turn_continuity_evidence", chat_id, &items)
+    fn append(&self, _chat_id: &str, _evidence: &TurnContinuityEvidence) -> Result<()> {
+        Err(Error::config(
+            "turn_continuity_evidence",
+            "legacy turn_continuity_evidence namespace retired; use soul_turn_persona_evidence",
+        ))
     }
 
-    fn clear(&self, chat_id: &str) -> Result<()> {
-        self.json_delete("turn_continuity_evidence", chat_id)
-            .map(|_| ())
+    fn clear(&self, _chat_id: &str) -> Result<()> {
+        Err(Error::config(
+            "turn_continuity_evidence",
+            "legacy turn_continuity_evidence namespace retired; use soul_turn_persona_evidence",
+        ))
     }
 
-    fn list_recent(&self, chat_id: &str, limit: usize) -> Result<Vec<TurnContinuityEvidence>> {
-        let mut items = self
-            .json_get::<Vec<TurnContinuityEvidence>>("turn_continuity_evidence", chat_id)?
-            .unwrap_or_default();
-        items.reverse();
-        items.truncate(limit);
-        Ok(items)
+    fn list_recent(&self, _chat_id: &str, _limit: usize) -> Result<Vec<TurnContinuityEvidence>> {
+        Ok(Vec::new())
     }
 }
 
@@ -1187,402 +1261,41 @@ impl RemindAtStore for StorePlatform {
 }
 
 impl TaskStore for StorePlatform {
-    fn list(&self, channel: &str, chat_id: &str, query: TaskQuery) -> Result<Vec<TaskItem>> {
-        let mut items = self.json_list::<TaskItem>("task", usize::MAX)?;
-        items.retain(|task| {
-            task.channel == channel
-                && task.chat_id == chat_id
-                && query.status.is_none_or(|status| task.status == status)
-                && (query.include_completed || !task.status.is_terminal())
-                && (query.project.trim().is_empty() || task.project == query.project)
-        });
-        items.compact_sort_by_key(|item| std::cmp::Reverse(item.updated_at));
-        items.truncate(query.limit);
-        Ok(items)
+    fn list(&self, _channel: &str, _chat_id: &str, _query: TaskQuery) -> Result<Vec<TaskItem>> {
+        Ok(Vec::new())
     }
 
-    fn get(&self, channel: &str, chat_id: &str, id: &str) -> Result<Option<TaskItem>> {
-        self.json_get("task", &triple_key(channel, chat_id, id))
+    fn get(&self, _channel: &str, _chat_id: &str, _id: &str) -> Result<Option<TaskItem>> {
+        Ok(None)
     }
 
-    fn upsert(&self, task: &TaskItem) -> Result<()> {
-        let task = normalize_task_item(task.clone())?;
-        self.json_put(
+    fn upsert(&self, _task: &TaskItem) -> Result<()> {
+        Err(Error::config(
             "task",
-            &triple_key(&task.channel, &task.chat_id, &task.id),
-            &task,
-        )
+            "legacy task namespace retired; use task_run",
+        ))
     }
 
-    fn delete(&self, channel: &str, chat_id: &str, id: &str) -> Result<bool> {
-        self.json_delete("task", &triple_key(channel, chat_id, id))
+    fn delete(&self, _channel: &str, _chat_id: &str, _id: &str) -> Result<bool> {
+        Err(Error::config(
+            "task",
+            "legacy task namespace retired; use task_run",
+        ))
     }
 
-    fn list_due_unnotified(&self, now_unix_secs: u64, limit: usize) -> Result<Vec<TaskItem>> {
-        let mut items = self.json_list::<TaskItem>("task", usize::MAX)?;
-        items.retain(|task| {
-            task.due_at_unix_secs > 0
-                && task.due_at_unix_secs <= now_unix_secs
-                && task.due_notified_at_unix_secs == 0
-                && !task.status.is_terminal()
-        });
-        items.compact_sort_by_key(|item| item.due_at_unix_secs);
-        items.truncate(limit);
-        Ok(items)
+    fn list_due_unnotified(&self, _now_unix_secs: u64, _limit: usize) -> Result<Vec<TaskItem>> {
+        Ok(Vec::new())
     }
 
-    fn mark_due_notified(&self, task: &TaskItem, notified_at_unix_secs: u64) -> Result<bool> {
-        let key = triple_key(&task.channel, &task.chat_id, &task.id);
-        let Some(mut latest) = self.json_get::<TaskItem>("task", &key)? else {
-            return Ok(false);
-        };
-        latest.due_notified_at_unix_secs = notified_at_unix_secs;
-        self.json_put("task", &key, &latest)?;
-        Ok(true)
+    fn mark_due_notified(&self, _task: &TaskItem, _notified_at_unix_secs: u64) -> Result<bool> {
+        Err(Error::config(
+            "task",
+            "legacy task namespace retired; use task_run",
+        ))
     }
 
     fn next_due_at(&self) -> Result<Option<u64>> {
-        let mut values = self
-            .json_list::<TaskItem>("task", usize::MAX)?
-            .into_iter()
-            .filter_map(|task| {
-                (task.due_at_unix_secs > 0
-                    && task.due_notified_at_unix_secs == 0
-                    && !task.status.is_terminal())
-                .then_some(task.due_at_unix_secs)
-            })
-            .collect::<Vec<_>>();
-        values.compact_sort();
-        Ok(values.into_iter().next())
-    }
-}
-
-impl TaskRunStore for StorePlatform {
-    fn get(&self, run_id: &str) -> Result<Option<TaskRunRecord>> {
-        self.json_get("task_run", run_id)
-    }
-
-    fn upsert(&self, record: &TaskRunRecord) -> Result<()> {
-        let _transaction_guard = self.lock_transaction("active_task_run_by_chat_index_upsert")?;
-        let owner_key = record.run.run_id.clone();
-        let previous_record = self.json_get::<TaskRunRecord>("task_run", &owner_key)?;
-        let value = bm_core::compact_runtime::json::to_value(record)
-            .map_err(|error| Error::config("active_task_run_by_chat_index", error.to_string()))?;
-        let mut indexes = Vec::new();
-        if let Some(previous_record) = previous_record.as_ref().filter(|previous| {
-            previous.run.source_channel != record.run.source_channel
-                || previous.run.source_chat_id != record.run.source_chat_id
-        }) {
-            let old_key = ActiveTaskRunByChatIndex::build(
-                1,
-                &self.config.event_scope.memory_space_id,
-                &previous_record.run.source_channel,
-                &previous_record.run.source_chat_id,
-                std::iter::empty(),
-            )?
-            .physical_key;
-            let (old, before) =
-                self.load_typed_recall_index::<ActiveTaskRunByChatIndex>(&old_key)?;
-            let old = old.ok_or_else(|| {
-                Error::config(
-                    "active_task_run_by_chat_index",
-                    "task run exists without its prior chat index",
-                )
-            })?;
-            let next = ActiveTaskRunByChatIndex::build(
-                old.revision.saturating_add(1),
-                &self.config.event_scope.memory_space_id,
-                &previous_record.run.source_channel,
-                &previous_record.run.source_chat_id,
-                remove_recall_index_address(
-                    &old.entries,
-                    RecallIndexAddressKind::Json,
-                    "task_run",
-                    &owner_key,
-                ),
-            )?;
-            indexes.push((
-                ActiveTaskRunByChatIndex::NAMESPACE,
-                old_key,
-                bm_core::compact_runtime::json::to_value(next).map_err(|error| {
-                    Error::config("active_task_run_by_chat_index", error.to_string())
-                })?,
-                before,
-            ));
-        }
-        let new_key = ActiveTaskRunByChatIndex::build(
-            1,
-            &self.config.event_scope.memory_space_id,
-            &record.run.source_channel,
-            &record.run.source_chat_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
-        let (current, before) =
-            self.load_typed_recall_index::<ActiveTaskRunByChatIndex>(&new_key)?;
-        if previous_record.is_some() && indexes.is_empty() && current.is_none() {
-            return Err(Error::config(
-                "active_task_run_by_chat_index",
-                "task run exists without its required chat index",
-            ));
-        }
-        let current_entries = current
-            .as_ref()
-            .map(|index| index.entries.as_slice())
-            .unwrap_or(&[]);
-        let mut entries = remove_recall_index_address(
-            current_entries,
-            RecallIndexAddressKind::Json,
-            "task_run",
-            &owner_key,
-        );
-        if record.run.status.is_active() {
-            let address = RecallIndexAddress::json(
-                "task_run",
-                &owner_key,
-                next_entry_revision(
-                    current_entries,
-                    RecallIndexAddressKind::Json,
-                    "task_run",
-                    &owner_key,
-                ),
-                record.run.updated_at,
-                &value,
-            )?;
-            entries = replace_recall_index_address(&entries, address);
-        }
-        let next = ActiveTaskRunByChatIndex::build(
-            current
-                .as_ref()
-                .map(|index| index.revision.saturating_add(1))
-                .unwrap_or(1),
-            &self.config.event_scope.memory_space_id,
-            &record.run.source_channel,
-            &record.run.source_chat_id,
-            entries,
-        )?;
-        indexes.push((
-            ActiveTaskRunByChatIndex::NAMESPACE,
-            new_key,
-            bm_core::compact_runtime::json::to_value(next).map_err(|error| {
-                Error::config("active_task_run_by_chat_index", error.to_string())
-            })?,
-            before,
-        ));
-        let mut scope = self.recall_scope();
-        scope.channel.clone_from(&record.run.source_channel);
-        scope.chat_id.clone_from(&record.run.source_chat_id);
-        self.commit_recall_indexed_mutations(
-            "task_run.upsert",
-            scope,
-            vec![StoreMutation::PutJson {
-                namespace: "task_run".to_string(),
-                key: owner_key.clone(),
-                value,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: "task_run".to_string(),
-                record_key: owner_key,
-            }],
-            indexes,
-        )?;
-        Ok(())
-    }
-
-    fn list_recent(&self, limit: usize) -> Result<Vec<TaskRunRecord>> {
-        let mut records = self.json_list::<TaskRunRecord>("task_run", usize::MAX)?;
-        records.compact_sort_by_key(|record| std::cmp::Reverse(record.run.updated_at));
-        records.truncate(limit);
-        Ok(records)
-    }
-
-    fn list_active_for_chat(
-        &self,
-        channel: &str,
-        chat_id: &str,
-        limit: usize,
-    ) -> Result<Vec<TaskRunRecord>> {
-        let mut records = self.json_list::<TaskRunRecord>("task_run", usize::MAX)?;
-        records.retain(|record| {
-            record.run.source_channel == channel
-                && record.run.source_chat_id == chat_id
-                && record.run.status.is_active()
-        });
-        records.compact_sort_by_key(|record| std::cmp::Reverse(record.run.updated_at));
-        records.truncate(limit);
-        Ok(records)
-    }
-}
-
-impl TaskArtifactStore for StorePlatform {
-    fn put(&self, record: &TaskArtifactRecord) -> Result<()> {
-        self.json_put(
-            "task_artifact",
-            &triple_key("", &record.artifact.run_id, &record.artifact.artifact_id),
-            record,
-        )
-    }
-
-    fn list_for_run(&self, run_id: &str, limit: usize) -> Result<Vec<TaskArtifactRecord>> {
-        let mut records = self.json_list::<TaskArtifactRecord>("task_artifact", usize::MAX)?;
-        records.retain(|record| record.artifact.run_id == run_id);
-        records.compact_sort_by_key(|record| std::cmp::Reverse(record.artifact.created_at));
-        records.truncate(limit);
-        Ok(records)
-    }
-
-    fn delete(&self, run_id: &str, artifact_id: &str) -> Result<bool> {
-        self.json_delete("task_artifact", &triple_key("", run_id, artifact_id))
-    }
-}
-
-impl TaskLearningStore for StorePlatform {
-    fn get(&self, learning_id: &str) -> Result<Option<TaskLearningRecord>> {
-        self.json_get("task_learning", learning_id)
-    }
-
-    fn upsert(&self, record: &TaskLearningRecord) -> Result<()> {
-        let _transaction_guard = self.lock_transaction("task_learning_by_chat_index_upsert")?;
-        let owner_key = record.learning_id.clone();
-        let previous_record = self.json_get::<TaskLearningRecord>("task_learning", &owner_key)?;
-        let value = bm_core::compact_runtime::json::to_value(record)
-            .map_err(|error| Error::config("task_learning_by_chat_index", error.to_string()))?;
-        let mut indexes = Vec::new();
-        if let Some(previous_record) = previous_record.as_ref().filter(|previous| {
-            previous.source_channel != record.source_channel
-                || previous.source_chat_id != record.source_chat_id
-        }) {
-            let old_key = TaskLearningByChatIndex::build(
-                1,
-                &self.config.event_scope.memory_space_id,
-                &previous_record.source_channel,
-                &previous_record.source_chat_id,
-                std::iter::empty(),
-            )?
-            .physical_key;
-            let (old, before) =
-                self.load_typed_recall_index::<TaskLearningByChatIndex>(&old_key)?;
-            let old = old.ok_or_else(|| {
-                Error::config(
-                    "task_learning_by_chat_index",
-                    "task learning exists without its prior chat index",
-                )
-            })?;
-            let next = TaskLearningByChatIndex::build(
-                old.revision.saturating_add(1),
-                &self.config.event_scope.memory_space_id,
-                &previous_record.source_channel,
-                &previous_record.source_chat_id,
-                remove_recall_index_address(
-                    &old.entries,
-                    RecallIndexAddressKind::Json,
-                    "task_learning",
-                    &owner_key,
-                ),
-            )?;
-            indexes.push((
-                TaskLearningByChatIndex::NAMESPACE,
-                old_key,
-                bm_core::compact_runtime::json::to_value(next).map_err(|error| {
-                    Error::config("task_learning_by_chat_index", error.to_string())
-                })?,
-                before,
-            ));
-        }
-        let new_key = TaskLearningByChatIndex::build(
-            1,
-            &self.config.event_scope.memory_space_id,
-            &record.source_channel,
-            &record.source_chat_id,
-            std::iter::empty(),
-        )?
-        .physical_key;
-        let (current, before) =
-            self.load_typed_recall_index::<TaskLearningByChatIndex>(&new_key)?;
-        if previous_record.is_some() && indexes.is_empty() && current.is_none() {
-            return Err(Error::config(
-                "task_learning_by_chat_index",
-                "task learning exists without its required chat index",
-            ));
-        }
-        let current_entries = current
-            .as_ref()
-            .map(|index| index.entries.as_slice())
-            .unwrap_or(&[]);
-        let address = RecallIndexAddress::json(
-            "task_learning",
-            &owner_key,
-            next_entry_revision(
-                current_entries,
-                RecallIndexAddressKind::Json,
-                "task_learning",
-                &owner_key,
-            ),
-            record.observed_at,
-            &value,
-        )?;
-        let next = TaskLearningByChatIndex::build(
-            current
-                .as_ref()
-                .map(|index| index.revision.saturating_add(1))
-                .unwrap_or(1),
-            &self.config.event_scope.memory_space_id,
-            &record.source_channel,
-            &record.source_chat_id,
-            replace_recall_index_address(current_entries, address),
-        )?;
-        indexes.push((
-            TaskLearningByChatIndex::NAMESPACE,
-            new_key,
-            bm_core::compact_runtime::json::to_value(next)
-                .map_err(|error| Error::config("task_learning_by_chat_index", error.to_string()))?,
-            before,
-        ));
-        let mut scope = self.recall_scope();
-        scope.channel.clone_from(&record.source_channel);
-        scope.chat_id.clone_from(&record.source_chat_id);
-        self.commit_recall_indexed_mutations(
-            "task_learning.upsert",
-            scope,
-            vec![StoreMutation::PutJson {
-                namespace: "task_learning".to_string(),
-                key: owner_key.clone(),
-                value,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: "task_learning".to_string(),
-                record_key: owner_key,
-            }],
-            indexes,
-        )?;
-        Ok(())
-    }
-
-    fn list_recent(&self, limit: usize) -> Result<Vec<TaskLearningRecord>> {
-        let mut records = self.json_list::<TaskLearningRecord>("task_learning", usize::MAX)?;
-        records.compact_sort_by_key(|record| std::cmp::Reverse(record.observed_at));
-        records.truncate(limit);
-        Ok(records)
-    }
-
-    fn list_for_chat(
-        &self,
-        channel: &str,
-        chat_id: &str,
-        limit: usize,
-    ) -> Result<Vec<TaskLearningRecord>> {
-        let mut records = self.json_list::<TaskLearningRecord>("task_learning", usize::MAX)?;
-        records
-            .retain(|record| record.source_channel == channel && record.source_chat_id == chat_id);
-        records.compact_sort_by_key(|record| std::cmp::Reverse(record.observed_at));
-        records.truncate(limit);
-        Ok(records)
-    }
-
-    fn list_for_run(&self, run_id: &str, limit: usize) -> Result<Vec<TaskLearningRecord>> {
-        let mut records = self.json_list::<TaskLearningRecord>("task_learning", usize::MAX)?;
-        records.retain(|record| record.run_id == run_id);
-        records.compact_sort_by_key(|record| std::cmp::Reverse(record.observed_at));
-        records.truncate(limit);
-        Ok(records)
+        Ok(None)
     }
 }
 

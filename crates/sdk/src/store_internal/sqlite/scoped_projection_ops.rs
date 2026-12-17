@@ -57,7 +57,7 @@ impl SqliteStoreEngine {
                 deleted_addresses.remove(address);
             }
         }
-        let visual_plan = if let Some(blobs) = media_blobs {
+        let (visual_plan, transcript_blob_plan) = if let Some(blobs) = media_blobs {
             let before_docs = deleted_addresses
                 .iter()
                 .filter_map(|address| {
@@ -71,10 +71,21 @@ impl SqliteStoreEngine {
                         })
                 })
                 .collect::<Vec<_>>();
+            let (transcript_blobs, visual_blobs): (Vec<_>, Vec<_>) =
+                blobs.iter().cloned().partition(|blob| {
+                    blob.namespace
+                        == super::super::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE
+                });
+            let tx_blob_plan =
+                super::super::unified_transcript::plan_scoped_transcript_blob_replace(
+                    &before_docs,
+                    &request.json_docs,
+                    &transcript_blobs,
+                )?;
             let plan = super::super::engine::plan_scoped_visual_media_replace(
                 request,
                 &before_docs,
-                blobs,
+                &visual_blobs,
                 admission.operation_capacity(),
             )?;
             let owners =
@@ -119,7 +130,7 @@ impl SqliteStoreEngine {
                 &old_blobs,
                 admission.operation_capacity(),
             )?;
-            for blob in blobs {
+            for blob in &visual_blobs {
                 if !plan.deleted_keys.contains(&blob.key)
                     && tx
                         .query_row(
@@ -140,9 +151,32 @@ impl SqliteStoreEngine {
                     ));
                 }
             }
-            Some(plan)
+            for blob in &transcript_blobs {
+                if !tx_blob_plan.deleted_keys.contains(&blob.key)
+                    && tx
+                        .query_row(
+                            "SELECT 1 FROM bm_blob WHERE namespace = ?1 AND key = ?2",
+                            params![
+                                super::super::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                                &blob.key
+                            ],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .optional()
+                        .map_err(|error| {
+                            map_transaction_error("store_scoped_transcript_blob", error)
+                        })?
+                        .is_some()
+                {
+                    return Err(Error::config(
+                        "store_scoped_transcript_blob",
+                        "new transcript blob key is owned outside the replaced projection",
+                    ));
+                }
+            }
+            (Some(plan), Some(tx_blob_plan))
         } else {
-            None
+            (None, None)
         };
         for doc in &request.json_docs {
             let address = (doc.namespace.clone(), doc.key.clone());
@@ -257,6 +291,18 @@ impl SqliteStoreEngine {
                 )
                 .map_err(|error| map_transaction_error("store_scoped_visual_media", error))?;
             }
+            if let Some(tx_plan) = &transcript_blob_plan {
+                for key in &tx_plan.deleted_keys {
+                    tx.execute(
+                        "DELETE FROM bm_blob WHERE namespace = ?1 AND key = ?2",
+                        params![
+                            super::super::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                            key
+                        ],
+                    )
+                    .map_err(|error| map_transaction_error("store_scoped_transcript_blob", error))?;
+                }
+            }
             for blob in media_blobs.into_iter().flatten() {
                 tx.execute(
                     "INSERT INTO bm_blob(namespace, key, value_blob) VALUES (?1, ?2, ?3)",
@@ -311,6 +357,7 @@ impl SqliteStoreEngine {
         request: &crate::StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
         include_visual_media: bool,
+        include_transcript_blobs: bool,
     ) -> Result<super::super::engine::StoreScopedVisualMediaProjection> {
         let mut connection = self
             .connection
@@ -331,7 +378,56 @@ impl SqliteStoreEngine {
             &scoped_json.documents,
             &events,
         )?;
-        let result = if include_visual_media {
+        let tx_blobs = if include_transcript_blobs {
+            super::super::unified_transcript::collect_settled_v32_transcript_blobs_under_fence(
+                &projection.json_docs,
+                capacity,
+                |key, remaining| {
+                    let length: Option<usize> = tx
+                        .query_row(
+                            "SELECT length(value_blob) FROM bm_blob WHERE namespace = ?1 AND key = ?2",
+                            params![
+                                super::super::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                                key
+                            ],
+                            |row| row_get_usize(row, 0),
+                        )
+                        .optional()
+                        .map_err(|error| {
+                            map_transaction_error("store_scoped_transcript_blob", error)
+                        })?;
+                    if length.is_some_and(|length| length > remaining) {
+                        return Err(Error::config(
+                            "store_scoped_transcript_blob",
+                            "selected transcript blob exceeds pinned read budget",
+                        ));
+                    }
+                    let value: Option<Vec<u8>> = tx
+                        .query_row(
+                            "SELECT value_blob FROM bm_blob WHERE namespace = ?1 AND key = ?2",
+                            params![
+                                super::super::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                                key
+                            ],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(|error| {
+                            map_transaction_error("store_scoped_transcript_blob", error)
+                        })?;
+                    if value.as_ref().is_some_and(|bytes| bytes.len() > remaining) {
+                        return Err(Error::config(
+                            "store_scoped_transcript_blob",
+                            "selected transcript blob exceeds pinned read budget",
+                        ));
+                    }
+                    Ok(value)
+                },
+            )?
+        } else {
+            Vec::new()
+        };
+        let mut result = if include_visual_media {
             super::super::engine::collect_scoped_visual_media_under_fence(
                 projection,
                 capacity,
@@ -375,6 +471,7 @@ impl SqliteStoreEngine {
                 blobs: Vec::new(),
             }
         };
+        result.blobs.extend(tx_blobs);
         tx.commit()
             .map_err(|error| map_transaction_error("store_scoped_projection", error))?;
         Ok(result)

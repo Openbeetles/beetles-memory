@@ -1,0 +1,1288 @@
+use super::*;
+use bm_core::memory::{MemoryMutationOperationIdentity, MemoryMutationOperationKind, TurnLedger};
+
+fn v32_source() -> MemoryTurnSource {
+    MemoryTurnSource {
+        ingress: IngressKind::User,
+        channel: "chat".into(),
+        provider: None,
+        protocol: MemoryTurnProtocol::OllamaChat,
+        endpoint: None,
+        model_alias: None,
+        model_resolved: None,
+        request_id: None,
+        client_conversation_hint: None,
+    }
+}
+
+#[test]
+fn v32_60_item_turn_packs_chunks_isolates_open_and_auto_interrupts_on_crash() {
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let rt = runtime(flash.clone(), fw.clone());
+    let key = ConversationKey::new(rt.memory_space_id(), "chat", "v32-esp").unwrap();
+
+    let created = rt
+        .create_conversation(CreateConversationIntent {
+            key: key.clone(),
+            title: Some("ESP Unified Thread".into()),
+            external_thread_id: Some("thread-1".into()),
+            now_secs: 1_800_000_010,
+        })
+        .unwrap();
+    assert_eq!(created.title.as_deref(), Some("ESP Unified Thread"));
+
+    let updated = rt
+        .update_conversation_meta(UpdateConversationMetaIntent {
+            key: key.clone(),
+            title: Some(Some("ESP Renamed".into())),
+            lifecycle: None,
+            external_thread_id: None,
+            now_secs: 1_800_000_011,
+        })
+        .unwrap();
+    assert_eq!(updated.title.as_deref(), Some("ESP Renamed"));
+
+    let begin = rt
+        .begin_turn(BeginTurnIntent {
+            key: key.clone(),
+            turn_id: "turn-60".into(),
+            parent_turn_id: None,
+            supersedes_turn_id: None,
+            stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+            initial_items: vec![TranscriptItemInput::UserMessage {
+                text: "run 28 tool steps".into(),
+                attachments: Vec::new(),
+                steering: false,
+                observed_at: 1_800_000_012,
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            }],
+            source: v32_source(),
+            actor: None,
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: 1_800_000_012,
+        })
+        .unwrap();
+    assert_eq!(begin.header.turn_phase, TurnPhase::Open);
+    assert_eq!(begin.header.item_count, 1);
+
+    // Open turn is invisible to export_transcript & compact_conversation, visible to HostUi timeline.
+    let open_export = rt
+        .export_transcript(MemoryTranscriptExportRequest {
+            memory_space_id: rt.memory_space_id().into(),
+            channel_id: "chat".into(),
+            conversation_id: "v32-esp".into(),
+            limit: 16,
+            cursor: None,
+        })
+        .unwrap();
+    assert!(open_export.slice.turns.is_empty());
+
+    let compact_err = rt
+        .compact_conversation(MemoryConversationCompactionRequest {
+            key: key.clone(),
+            through_sequence: 1,
+            operation: MemoryMutationOperationIdentity::new(
+                "compact-open",
+                rt.memory_space_id(),
+                rt.subject_id(),
+                rt.scoped_runtime().actor_subject_id.as_str(),
+                MemoryMutationOperationKind::ConversationCompaction,
+            )
+            .unwrap(),
+            request_governance: false,
+        })
+        .unwrap_err();
+    assert_eq!(compact_err.stage(), "conversation_compaction");
+
+    let host_timeline = rt
+        .query_transcript_timeline(MemoryTranscriptTimelineRequest {
+            channel_id: "chat".into(),
+            conversation_id: "v32-esp".into(),
+            anchor: TranscriptTimelineAnchor::Latest,
+            limit: 4,
+            cursor: None,
+            view: TranscriptReplayView::HostUi,
+        })
+        .unwrap();
+    assert_eq!(host_timeline.page.turns.len(), 1);
+
+    // Append 59 more items (total 60 items) in profile-bounded batches (max 4 items/batch on EspEmbeddedSdk).
+    for step in 0..28u32 {
+        let call_id = format!("call-{step:02}");
+        let res = rt
+            .append_turn_items(AppendTurnItemsIntent {
+                key: key.clone(),
+                turn_id: "turn-60".into(),
+                append_op_id: format!("op-{step:02}"),
+                items: vec![
+                    TranscriptItemInput::ToolCall {
+                        call_id: call_id.clone(),
+                        tool_name: "read_sensor".into(),
+                        arguments_json: format!("{{\"idx\":{step}}}"),
+                        risk_level: None,
+                        observed_at: 1_800_000_020 + u64::from(step),
+                        reply_to_item_id: None,
+                        actor: None,
+                    },
+                    TranscriptItemInput::ToolResult {
+                        call_id: call_id.clone(),
+                        tool_name: "read_sensor".into(),
+                        outcome: ToolResultOutcome::Succeeded,
+                        summary: format!("sensor {step} ok"),
+                        output: format!("value={step}"),
+                        exit_code: Some(0),
+                        external_content: false,
+                        external_spill_hint: None,
+                        observed_at: 1_800_000_020 + u64::from(step),
+                        reply_to_item_id: None,
+                        actor: None,
+                    },
+                ],
+                perception_source_uses: Vec::new(),
+                external_content_manifest: None,
+                now_secs: 1_800_000_020 + u64::from(step),
+            })
+            .unwrap();
+        assert_eq!(res.items.len(), 2);
+    }
+
+    // Duplicate ToolResult with identical digest is skipped idempotently; mismatched digest conflicts.
+    let dup = rt
+        .append_turn_items(AppendTurnItemsIntent {
+            key: key.clone(),
+            turn_id: "turn-60".into(),
+            append_op_id: "op-dup-res".into(),
+            items: vec![TranscriptItemInput::ToolResult {
+                call_id: "call-00".into(),
+                tool_name: "read_sensor".into(),
+                outcome: ToolResultOutcome::Succeeded,
+                summary: "sensor 0 ok".into(),
+                output: "value=0".into(),
+                exit_code: Some(0),
+                external_content: false,
+                external_spill_hint: None,
+                observed_at: 1_800_000_060,
+                reply_to_item_id: None,
+                actor: None,
+            }],
+            perception_source_uses: Vec::new(),
+            external_content_manifest: None,
+            now_secs: 1_800_000_060,
+        })
+        .unwrap();
+    assert_eq!(dup.skipped_duplicate_tool_results, 1);
+
+    let conflict = rt.append_turn_items(AppendTurnItemsIntent {
+        key: key.clone(),
+        turn_id: "turn-60".into(),
+        append_op_id: "op-conflict-res".into(),
+        items: vec![TranscriptItemInput::ToolResult {
+            call_id: "call-00".into(),
+            tool_name: "read_sensor".into(),
+            outcome: ToolResultOutcome::Succeeded,
+            summary: "tampered".into(),
+            output: "tampered-output".into(),
+            exit_code: Some(0),
+            external_content: false,
+            external_spill_hint: None,
+            observed_at: 1_800_000_061,
+            reply_to_item_id: None,
+            actor: None,
+        }],
+        perception_source_uses: Vec::new(),
+        external_content_manifest: None,
+        now_secs: 1_800_000_061,
+    });
+    assert!(conflict.is_err());
+
+    // Final 3 items (SystemEvent + WorkMilestone + AssistantMessage with CoT <think> stripped) -> total 60 items!
+    let max_batch = rt
+        .runtime_budget()
+        .transcript_governance_budget
+        .max_items_per_append_batch
+        .max(1);
+    let final_items = vec![
+        TranscriptItemInput::SystemEvent {
+            event_kind: "loop_done".into(),
+            summary: "all 28 sensors read".into(),
+            external_content: false,
+            observed_at: 1_800_000_070,
+            reply_to_item_id: None,
+            actor: None,
+        },
+        TranscriptItemInput::WorkMilestone {
+            run_id: "run-1".into(),
+            phase: WorkMilestonePhase::Completed,
+            title: "Sensor sweep".into(),
+            summary: "Completed 28 readings".into(),
+            artifact_ids: Vec::new(),
+            observed_at: 1_800_000_071,
+            reply_to_item_id: None,
+            actor: None,
+        },
+        TranscriptItemInput::AssistantMessage {
+            text: "<think>secret chain of thought</think>All 28 sensors nominal.".into(),
+            attachments: Vec::new(),
+            settlement: AssistantMessageSettlement::Complete,
+            observed_at: 1_800_000_072,
+            reply_to_item_id: None,
+            actor: None,
+            external_content: false,
+        },
+    ];
+    for (part, chunk) in final_items.chunks(max_batch).enumerate() {
+        rt.append_turn_items(AppendTurnItemsIntent {
+            key: key.clone(),
+            turn_id: "turn-60".into(),
+            append_op_id: format!("op-final-items-{part}"),
+            items: chunk.to_vec(),
+            perception_source_uses: Vec::new(),
+            external_content_manifest: None,
+            now_secs: 1_800_000_072,
+        })
+        .unwrap();
+    }
+
+    let obs = TurnExecutionObservation {
+        key: key.clone(),
+        mounted_subject_id: rt.subject_id().into(),
+        relationship_id: None,
+        turn_id: "turn-60".into(),
+        turn_seq: 1,
+        observed_at: 1_800_000_073,
+        ledger: Box::new(TurnLedger::default()),
+    };
+    let finished = rt
+        .finish_turn(FinishTurnIntent {
+            key: key.clone(),
+            turn_id: "turn-60".into(),
+            terminal_status: TurnTerminalStatus::Completed,
+            execution_observation: Some(Box::new(obs)),
+            learning_evidence: None,
+            selection_receipt_id: None,
+            now_secs: 1_800_000_073,
+        })
+        .unwrap();
+    assert!(finished.permits_post_turn_learning);
+    assert_eq!(finished.header.item_count, 60);
+    assert!(!flash.contains("secret chain of thought"));
+
+    // Paginate all 60 items via read_turn_items_page.
+    let mut cursor = None;
+    let mut total_items = 0usize;
+    let mut saw_clean_assistant = false;
+    loop {
+        let page = rt
+            .read_turn_items_page(
+                &key,
+                "turn-60",
+                cursor.as_ref(),
+                4,
+                TranscriptReplayView::HostUi,
+            )
+            .unwrap();
+        for item in &page.items_page.items {
+            total_items += 1;
+            if let TranscriptItemPayload::AssistantMessage(body) = &item.payload {
+                assert_eq!(body.text.preview_str(), "All 28 sensors nominal.");
+                saw_clean_assistant = true;
+            }
+        }
+        if !page.items_page.has_more {
+            break;
+        }
+        cursor = page.items_page.next_item_cursor;
+    }
+    assert_eq!(total_items, 60);
+    assert!(saw_clean_assistant);
+
+    let obs_view = rt
+        .query_turn_execution_observations(&TurnExecutionObservationQuery::ByConversation {
+            key: key.clone(),
+            limit: 4,
+        })
+        .unwrap();
+    assert_eq!(obs_view.observations.len(), 1);
+    assert_eq!(obs_view.observations[0].turn_id, "turn-60");
+
+    // Blob plane is unavailable on ESP.
+    let blob_err = rt
+        .read_transcript_blob(&ReadTranscriptBlobQuery {
+            key: key.clone(),
+            turn_id: "turn-60".into(),
+            item_id: "item-0".into(),
+            slot: TranscriptBlobSlot::ToolOutput,
+            blob_key: "none".into(),
+            view: TranscriptReplayView::HostUi,
+            offset: 0,
+            max_bytes: None,
+        })
+        .unwrap_err();
+    assert_eq!(blob_err.stage(), "read_transcript_blob");
+
+    // Crash recovery: open turn with dangling ToolCall -> AutoInterrupt settles it with synthetic ToolResult.
+    rt.begin_turn(BeginTurnIntent {
+        key: key.clone(),
+        turn_id: "turn-crash".into(),
+        parent_turn_id: None,
+        supersedes_turn_id: None,
+        stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+        initial_items: vec![
+            TranscriptItemInput::UserMessage {
+                text: "trigger tool".into(),
+                attachments: Vec::new(),
+                steering: false,
+                observed_at: 1_800_000_080,
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            },
+            TranscriptItemInput::ToolCall {
+                call_id: "orphan-call".into(),
+                tool_name: "motor_move".into(),
+                arguments_json: "{}".into(),
+                risk_level: None,
+                observed_at: 1_800_000_081,
+                reply_to_item_id: None,
+                actor: None,
+            },
+        ],
+        source: v32_source(),
+        actor: None,
+        mounted_relationship_id: None,
+        host_refs: Vec::new(),
+        now_secs: 1_800_000_081,
+    })
+    .unwrap();
+
+    let next_turn = rt
+        .begin_turn(BeginTurnIntent {
+            key: key.clone(),
+            turn_id: "turn-after-crash".into(),
+            parent_turn_id: None,
+            supersedes_turn_id: None,
+            stale_open_turn_policy: StaleOpenTurnPolicy::AutoInterrupt,
+            initial_items: vec![TranscriptItemInput::UserMessage {
+                text: "are you back?".into(),
+                attachments: Vec::new(),
+                steering: false,
+                observed_at: 1_800_000_090,
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            }],
+            source: v32_source(),
+            actor: None,
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: 1_800_000_090,
+        })
+        .unwrap();
+    assert_eq!(
+        next_turn.auto_interrupted_turn_id.as_deref(),
+        Some("turn-crash")
+    );
+    let mut crash_cursor = None;
+    let mut crashed_items = Vec::new();
+    let crashed_header = loop {
+        let page = rt
+            .read_turn_items_page(
+                &key,
+                "turn-crash",
+                crash_cursor.as_ref(),
+                4,
+                TranscriptReplayView::HostUi,
+            )
+            .unwrap();
+        crashed_items.extend(page.items_page.items);
+        if !page.items_page.has_more {
+            break page.header;
+        }
+        crash_cursor = page.items_page.next_item_cursor;
+    };
+    assert_eq!(
+        crashed_header.turn_phase,
+        TurnPhase::Settled(TurnTerminalStatus::InterruptedByCrash)
+    );
+    assert!(!crashed_header.permits_post_turn_learning());
+    assert!(crashed_items.iter().any(|i| {
+        i.synthetic
+            && matches!(
+                &i.payload,
+                TranscriptItemPayload::ToolResult(b)
+                    if b.call_id == "orphan-call"
+                        && b.outcome == ToolResultOutcome::InterruptedOrOrphaned
+            )
+    }));
+}
+
+#[test]
+fn v32_large_turn_paginates_intra_turn_export_and_reclaims_chunks_in_bounded_steps() {
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let rt = runtime(flash.clone(), fw.clone());
+    let key = ConversationKey::new(rt.memory_space_id(), "chat", "v32-export").unwrap();
+
+    rt.begin_turn(BeginTurnIntent {
+        key: key.clone(),
+        turn_id: "turn-big".into(),
+        parent_turn_id: None,
+        supersedes_turn_id: None,
+        stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+        initial_items: vec![TranscriptItemInput::UserMessage {
+            text: format!("big-user-prompt-{}", "u".repeat(900)),
+            attachments: Vec::new(),
+            steering: false,
+            observed_at: 1_800_000_100,
+            reply_to_item_id: None,
+            actor: None,
+            external_content: false,
+        }],
+        source: v32_source(),
+        actor: None,
+        mounted_relationship_id: None,
+        host_refs: Vec::new(),
+        now_secs: 1_800_000_100,
+    })
+    .unwrap();
+
+    // Add 20 ~950-byte assistant replies -> ~20 KiB total across >= 6 `tx_item` 3.5 KiB chunks!
+    for idx in 0..20u32 {
+        rt.append_turn_items(AppendTurnItemsIntent {
+            key: key.clone(),
+            turn_id: "turn-big".into(),
+            append_op_id: format!("chunk-msg-{idx:02}"),
+            items: vec![TranscriptItemInput::AssistantMessage {
+                text: format!("reply-{idx:02}-{}", "a".repeat(900)),
+                attachments: Vec::new(),
+                settlement: AssistantMessageSettlement::Complete,
+                observed_at: 1_800_000_101 + u64::from(idx),
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            }],
+            perception_source_uses: Vec::new(),
+            external_content_manifest: None,
+            now_secs: 1_800_000_101 + u64::from(idx),
+        })
+        .unwrap();
+    }
+    rt.finish_turn(FinishTurnIntent {
+        key: key.clone(),
+        turn_id: "turn-big".into(),
+        terminal_status: TurnTerminalStatus::Completed,
+        execution_observation: None,
+        learning_evidence: None,
+        selection_receipt_id: None,
+        now_secs: 1_800_000_130,
+    })
+    .unwrap();
+
+    // Constrain firmware heap so read_output_budget() is ~10 KiB -> forces intra-turn `item_position` paging.
+    fw.heap.store(56 * 1024, SeqCst);
+    fw.largest.store(12 * 1024, SeqCst);
+    rt.refresh_runtime_resource_snapshot().unwrap();
+
+    let mut cursor = None;
+    let mut pages = 0usize;
+    let mut exported_assistants = Vec::new();
+    let mut exported_users = 0usize;
+    loop {
+        let rep = rt
+            .export_transcript(MemoryTranscriptExportRequest {
+                memory_space_id: rt.memory_space_id().into(),
+                channel_id: "chat".into(),
+                conversation_id: "v32-export".into(),
+                limit: 8,
+                cursor,
+            })
+            .unwrap();
+        pages += 1;
+        for turn in &rep.slice.turns {
+            exported_users += turn.input_messages.len();
+            for m in &turn.assistant_messages {
+                if let Some(text) = &m.message.content {
+                    exported_assistants.push(text[..8].to_owned());
+                }
+            }
+        }
+        if !rep.has_more {
+            break;
+        }
+        cursor = rep.next_cursor;
+    }
+    assert!(
+        pages >= 2,
+        "expected multi-page intra-turn export, got {pages}"
+    );
+    assert_eq!(exported_users, 1);
+    let expected: Vec<String> = (0..20).map(|i| format!("reply-{i:02}")).collect();
+    assert_eq!(exported_assistants, expected);
+
+    // Restore normal heap and verify chunk-level tx_reclaim (max 4 chunks/step) clears all chunks.
+    fw.heap.store(224 * 1024, SeqCst);
+    fw.largest.store(128 * 1024, SeqCst);
+    rt.refresh_runtime_resource_snapshot().unwrap();
+
+    let del = rt
+        .request_transcript_lifecycle(MemoryTranscriptLifecycleRequest {
+            memory_space_id: rt.memory_space_id().into(),
+            channel_id: "chat".into(),
+            conversation_id: "v32-export".into(),
+            turn_id: Some("turn-big".into()),
+            transition: TranscriptLifecycleTransition::DeleteRaw,
+            reason: "test chunk reclaim".into(),
+        })
+        .unwrap();
+    assert_eq!(del.transcript.affected_turns, 1);
+    // Drive chunk-level reclaim steps via run_retention_compaction (each step erases <= 4 chunks).
+    for _ in 0..8 {
+        rt.run_retention_compaction(MemoryRetentionCompactionRequest {
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .unwrap();
+    }
+    rt.verify_transcript_raw_deleted(&key, "turn-big").unwrap();
+}
+
+#[test]
+fn esp_input_filtering_matches_host_for_rejected_and_empty_incomplete_turns() {
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let rt = runtime(flash, fw);
+
+    let mut rejected = turn(&rt, "filter-parity", 1);
+    rejected.turn.delivery_status = MemoryTurnDeliveryStatus::RejectedByPolicy;
+    rejected.turn.assistant_messages.clear();
+    let rep = rt
+        .commit_transcript(MemoryTranscriptCommitRequest {
+            turn: rejected.turn,
+            host_refs: Vec::new(),
+        })
+        .unwrap();
+    assert!(!rep.session_commit.committed);
+    assert!(!rep.transcript_commit.unwrap().committed);
+
+    let mut incomplete = turn(&rt, "filter-parity", 2);
+    incomplete.turn.delivery_status = MemoryTurnDeliveryStatus::IncompleteStream;
+    incomplete.turn.assistant_messages.clear();
+    let rep2 = rt
+        .commit_transcript(MemoryTranscriptCommitRequest {
+            turn: incomplete.turn,
+            host_refs: Vec::new(),
+        })
+        .unwrap();
+    assert!(!rep2.session_commit.committed);
+    assert!(!rep2.transcript_commit.unwrap().committed);
+}
+
+#[test]
+fn v32_esp_lifecycle_preserves_header_fields_masks_plaintext_and_withdraws_swc() {
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let rt = runtime(flash, fw);
+    let key = ConversationKey::new(rt.memory_space_id(), "chat", "esp-mask-preserve").unwrap();
+
+    rt.begin_turn(BeginTurnIntent {
+        key: key.clone(),
+        turn_id: "turn-root".into(),
+        parent_turn_id: Some("parent-0".into()),
+        supersedes_turn_id: None,
+        stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+        initial_items: vec![
+            TranscriptItemInput::UserMessage {
+                text: "TOP-SECRET-ESP-TOKEN please remember".into(),
+                attachments: Vec::new(),
+                steering: false,
+                observed_at: 1_800_000_100,
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            },
+            TranscriptItemInput::AssistantMessage {
+                text: "Acknowledged secret token".into(),
+                attachments: Vec::new(),
+                settlement: AssistantMessageSettlement::Complete,
+                observed_at: 1_800_000_101,
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            },
+        ],
+        source: v32_source(),
+        actor: None,
+        mounted_relationship_id: None,
+        host_refs: Vec::new(),
+        now_secs: 1_800_000_100,
+    })
+    .unwrap();
+    let fin = rt
+        .finish_turn(FinishTurnIntent {
+            key: key.clone(),
+            turn_id: "turn-root".into(),
+            terminal_status: TurnTerminalStatus::Completed,
+            execution_observation: Some(Box::new(TurnExecutionObservation {
+                key: key.clone(),
+                mounted_subject_id: rt.subject_id().to_owned(),
+                turn_id: "turn-root".into(),
+                turn_seq: 1,
+                observed_at: 1_800_000_101,
+                relationship_id: None,
+                ledger: Box::new(TurnLedger {
+                    req_id: "req-esp-mask".into(),
+                    reason: "mask_test".into(),
+                    user_preview: "mask".into(),
+                    reply_preview: "ok".into(),
+                    status: bm_core::memory::TurnLedgerStatus::Answered,
+                    updated_at_ms: 1_800_000_101_000,
+                    ..TurnLedger::default()
+                }),
+            })),
+            learning_evidence: None,
+            selection_receipt_id: Some("receipt-esp-1".into()),
+            now_secs: 1_800_000_101,
+        })
+        .unwrap();
+    assert!(fin.permits_post_turn_learning);
+
+    // Mask the turn: v32 header fields MUST survive, plaintext MUST NOT leak to ModelContext/export.
+    rt.transition_transcript_lifecycle(
+        &key,
+        &TranscriptLifecycleGranularity::Turn {
+            turn_id: "turn-root".into(),
+        },
+        TranscriptLifecycleTransition::Mask,
+    )
+    .unwrap();
+
+    let host_view = rt
+        .read_turn_items_page(&key, "turn-root", None, 8, TranscriptReplayView::HostUi)
+        .unwrap();
+    assert_eq!(host_view.header.parent_turn_id.as_deref(), Some("parent-0"));
+    assert_eq!(
+        host_view.header.selection_receipt_id.as_deref(),
+        Some("receipt-esp-1")
+    );
+    assert!(host_view.header.execution_observation.is_some());
+    for item in &host_view.items_page.items {
+        if let TranscriptItemPayload::UserMessage(b) = &item.payload {
+            assert!(!b.text.preview_str().contains("TOP-SECRET-ESP-TOKEN"));
+        }
+    }
+
+    let model_view = rt
+        .read_turn_items_page(
+            &key,
+            "turn-root",
+            None,
+            8,
+            TranscriptReplayView::ModelContext,
+        )
+        .unwrap();
+    assert!(model_view.items_page.items.is_empty());
+    assert!(model_view.header.execution_observation.is_none());
+    assert!(model_view.header.selection_receipt_id.is_none());
+
+    let exported = rt
+        .export_transcript(MemoryTranscriptExportRequest {
+            memory_space_id: rt.memory_space_id().into(),
+            channel_id: "chat".into(),
+            conversation_id: "esp-mask-preserve".into(),
+            limit: 8,
+            cursor: None,
+        })
+        .unwrap();
+    let exported_json = serde_json::to_string(&exported.slice).unwrap();
+    assert!(!exported_json.contains("TOP-SECRET-ESP-TOKEN"));
+}
+
+#[test]
+fn v32_esp_finish_turn_supersedes_old_turn_blocks_restore_and_enforces_durable_space() {
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let rt = runtime(flash, fw);
+    let key = ConversationKey::new(rt.memory_space_id(), "chat", "esp-supersede").unwrap();
+
+    let op_create = MemoryMutationOperationIdentity::new(
+        "esp-op-create-1",
+        rt.memory_space_id(),
+        rt.subject_id(),
+        rt.scoped_runtime().actor_subject_id.as_str(),
+        MemoryMutationOperationKind::CreateConversation,
+    )
+    .unwrap();
+    let c1 = rt
+        .create_conversation_durable(
+            CreateConversationIntent {
+                key: key.clone(),
+                title: Some("Durable Conv".into()),
+                external_thread_id: None,
+                now_secs: 1_800_000_200,
+            },
+            op_create.clone(),
+        )
+        .unwrap();
+    assert!(!c1.replayed);
+    let c2 = rt
+        .create_conversation_durable(
+            CreateConversationIntent {
+                key: key.clone(),
+                title: Some("Durable Conv".into()),
+                external_thread_id: None,
+                now_secs: 1_800_000_200,
+            },
+            op_create,
+        )
+        .unwrap();
+    assert!(c2.replayed);
+    assert_eq!(c1.receipt.intent_digest, c2.receipt.intent_digest);
+    assert_eq!(c1.receipt.transaction_id, c2.receipt.transaction_id);
+    assert_eq!(
+        rt.read_conversation_meta(&key)
+            .unwrap()
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Durable Conv")
+    );
+
+    // Cross-space durable call MUST be denied before touching receipts.
+    let foreign_key = ConversationKey::new("foreign-space", "chat", "esp-supersede").unwrap();
+    let op_foreign = MemoryMutationOperationIdentity::new(
+        "esp-op-foreign-1",
+        rt.memory_space_id(),
+        rt.subject_id(),
+        rt.scoped_runtime().actor_subject_id.as_str(),
+        MemoryMutationOperationKind::CreateConversation,
+    )
+    .unwrap();
+    assert!(rt
+        .create_conversation_durable(
+            CreateConversationIntent {
+                key: foreign_key,
+                title: Some("Forbidden".into()),
+                external_thread_id: None,
+                now_secs: 1_800_000_201,
+            },
+            op_foreign,
+        )
+        .is_err());
+
+    // Settle turn-1, then supersede with turn-2.
+    rt.finalize_unified_turn(
+        BeginTurnIntent {
+            key: key.clone(),
+            turn_id: "turn-1".into(),
+            parent_turn_id: None,
+            supersedes_turn_id: None,
+            stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+            initial_items: vec![
+                TranscriptItemInput::UserMessage {
+                    text: "draft prompt".into(),
+                    attachments: Vec::new(),
+                    steering: false,
+                    observed_at: 1_800_000_210,
+                    reply_to_item_id: None,
+                    actor: None,
+                    external_content: false,
+                },
+                TranscriptItemInput::AssistantMessage {
+                    text: "<think>hidden</think>draft answer".into(),
+                    attachments: Vec::new(),
+                    settlement: AssistantMessageSettlement::Complete,
+                    observed_at: 1_800_000_211,
+                    reply_to_item_id: None,
+                    actor: None,
+                    external_content: false,
+                },
+            ],
+            source: v32_source(),
+            actor: None,
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: 1_800_000_210,
+        },
+        Vec::new(),
+        TurnTerminalStatus::Completed,
+        None,
+        None,
+    )
+    .unwrap();
+
+    rt.finalize_unified_turn(
+        BeginTurnIntent {
+            key: key.clone(),
+            turn_id: "turn-2".into(),
+            parent_turn_id: None,
+            supersedes_turn_id: Some("turn-1".into()),
+            stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+            initial_items: vec![
+                TranscriptItemInput::UserMessage {
+                    text: "regenerated prompt".into(),
+                    attachments: Vec::new(),
+                    steering: false,
+                    observed_at: 1_800_000_220,
+                    reply_to_item_id: None,
+                    actor: None,
+                    external_content: false,
+                },
+                TranscriptItemInput::AssistantMessage {
+                    text: "regenerated answer".into(),
+                    attachments: Vec::new(),
+                    settlement: AssistantMessageSettlement::Complete,
+                    observed_at: 1_800_000_221,
+                    reply_to_item_id: None,
+                    actor: None,
+                    external_content: false,
+                },
+            ],
+            source: v32_source(),
+            actor: None,
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: 1_800_000_220,
+        },
+        Vec::new(),
+        TurnTerminalStatus::Completed,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let t1_model = rt
+        .read_turn_items_page(&key, "turn-1", None, 8, TranscriptReplayView::ModelContext)
+        .unwrap();
+    assert_eq!(
+        t1_model.header.lifecycle_state,
+        TranscriptLifecycleState::Superseded
+    );
+    assert!(t1_model.items_page.items.is_empty());
+
+    // Superseded turn MUST NOT be restorable.
+    assert!(rt
+        .transition_transcript_lifecycle(
+            &key,
+            &TranscriptLifecycleGranularity::Turn {
+                turn_id: "turn-1".into(),
+            },
+            TranscriptLifecycleTransition::Restore,
+        )
+        .is_err());
+}
+
+#[test]
+fn v32_esp_assistant_message_attachments_round_trip_and_clear_on_mask() {
+    use bm_sdk::{TranscriptAttachmentKind, TranscriptAttachmentRef, TranscriptAttachmentStorage};
+
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let rt = runtime(flash, fw);
+    let key = ConversationKey::new(rt.memory_space_id(), "chat", "esp-asst-att").unwrap();
+    let att = TranscriptAttachmentRef {
+        attachment_id: "esp-img-1".into(),
+        kind: TranscriptAttachmentKind::Image,
+        mime_type: "image/webp".into(),
+        filename: Some("snap.webp".into()),
+        byte_len: 512,
+        sha256: "d".repeat(64),
+        caption_or_transcript_hint: Some("camera snapshot".into()),
+        storage: TranscriptAttachmentStorage::ExternalHostOpaque {
+            ref_id: "esp-host-9".into(),
+        },
+    };
+
+    rt.finalize_unified_turn(
+        BeginTurnIntent {
+            key: key.clone(),
+            turn_id: "turn-asst-att".into(),
+            parent_turn_id: None,
+            supersedes_turn_id: None,
+            stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+            initial_items: vec![
+                TranscriptItemInput::UserMessage {
+                    text: "capture snapshot".into(),
+                    attachments: Vec::new(),
+                    steering: false,
+                    observed_at: 1_800_000_300,
+                    reply_to_item_id: None,
+                    actor: None,
+                    external_content: false,
+                },
+                TranscriptItemInput::AssistantMessage {
+                    text: "Snapshot ready.".into(),
+                    attachments: vec![att.clone()],
+                    settlement: AssistantMessageSettlement::Complete,
+                    observed_at: 1_800_000_301,
+                    reply_to_item_id: None,
+                    actor: None,
+                    external_content: false,
+                },
+            ],
+            source: v32_source(),
+            actor: None,
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: 1_800_000_300,
+        },
+        Vec::new(),
+        TurnTerminalStatus::Completed,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let view = rt
+        .read_turn_items_page(&key, "turn-asst-att", None, 8, TranscriptReplayView::HostUi)
+        .unwrap();
+    match &view.items_page.items[1].payload {
+        TranscriptItemPayload::AssistantMessage(body) => {
+            assert_eq!(body.attachments, vec![att]);
+        }
+        other => panic!("expected AssistantMessage, got {other:?}"),
+    }
+
+    rt.transition_transcript_lifecycle(
+        &key,
+        &TranscriptLifecycleGranularity::Turn {
+            turn_id: "turn-asst-att".into(),
+        },
+        TranscriptLifecycleTransition::Mask,
+    )
+    .unwrap();
+
+    let masked = rt
+        .read_turn_items_page(&key, "turn-asst-att", None, 8, TranscriptReplayView::HostUi)
+        .unwrap();
+    match &masked.items_page.items[1].payload {
+        TranscriptItemPayload::AssistantMessage(body) => {
+            assert!(body.attachments.is_empty());
+        }
+        other => panic!("expected AssistantMessage, got {other:?}"),
+    }
+}
+
+#[test]
+fn v33_esp_bug_i1_propose_share_hydrates_tx_item_chunks() {
+    struct ChunkShareOwner;
+    impl ShareController for ChunkShareOwner {
+        fn authenticate(&mut self, id: &bm_core::memory::authorization::SubjectRef) -> Result<()> {
+            assert_eq!(id.subject_id, primary_human_subject_id("owner"));
+            Ok(())
+        }
+        fn confirm(&mut self, r: ShareReview<'_>) -> Result<()> {
+            assert_eq!(r.text, "chunked v32 share payload");
+            Ok(())
+        }
+    }
+    let flash = Arc::new(Flash::default());
+    let store = handle(flash.clone(), Arc::new(Firmware::default())).unwrap();
+    let mut registry = SubjectRegistry::single_agent_default("owner", "agent").unwrap();
+    registry
+        .upsert_subject(SubjectDescriptor::agent_persona(
+            default_agent_subject_id("b"),
+            "B",
+        ))
+        .unwrap();
+    store.initialize_subject_registry(registry).unwrap();
+    let clock = Arc::new(TestClock(AtomicU64::new(1_800_000_001)));
+    let actor = |name| {
+        let mut s = SubjectScopedRuntime::single_agent_default("owner", name, None).unwrap();
+        s.actor_subject_id = primary_human_subject_id("owner");
+        s
+    };
+    let a = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent", "owner").unwrap())
+        .scoped_runtime(actor("agent"))
+        .scope(
+            MemoryScope::new("chat", "test")
+                .unwrap()
+                .with_conversation_id("share-v32")
+                .unwrap(),
+        )
+        .clock(clock.clone())
+        .store(store.clone())
+        .build()
+        .unwrap();
+    let b = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("b", "owner").unwrap())
+        .scoped_runtime(actor("b"))
+        .scope(MemoryScope::new("chat", "family").unwrap())
+        .clock(clock)
+        .store(store.clone())
+        .build()
+        .unwrap();
+    let key = ConversationKey::new(a.memory_space_id(), "chat", "share-v32").unwrap();
+    a.create_conversation(CreateConversationIntent {
+        key: key.clone(),
+        title: Some("share".into()),
+        external_thread_id: Some("test".into()),
+        now_secs: 1_800_000_001,
+    })
+    .unwrap();
+    a.begin_turn(BeginTurnIntent {
+        key: key.clone(),
+        turn_id: "t-share-1".into(),
+        parent_turn_id: None,
+        supersedes_turn_id: None,
+        stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+        initial_items: vec![TranscriptItemInput::UserMessage {
+            text: "chunked v32 share payload".into(),
+            attachments: Vec::new(),
+            steering: false,
+            observed_at: 1_800_000_002,
+            reply_to_item_id: None,
+            actor: None,
+            external_content: false,
+        }],
+        source: v32_source(),
+        actor: None,
+        mounted_relationship_id: None,
+        host_refs: Vec::new(),
+        now_secs: 1_800_000_002,
+    })
+    .unwrap();
+    a.append_turn_items(AppendTurnItemsIntent {
+        key: key.clone(),
+        turn_id: "t-share-1".into(),
+        append_op_id: "app-share-1".into(),
+        items: vec![TranscriptItemInput::AssistantMessage {
+            text: "chunked reply".into(),
+            attachments: Vec::new(),
+            settlement: AssistantMessageSettlement::Complete,
+            observed_at: 1_800_000_003,
+            reply_to_item_id: None,
+            actor: None,
+            external_content: false,
+        }],
+        external_content_manifest: None,
+        perception_source_uses: Vec::new(),
+        now_secs: 1_800_000_003,
+    })
+    .unwrap();
+    a.finish_turn(FinishTurnIntent {
+        key,
+        turn_id: "t-share-1".into(),
+        terminal_status: TurnTerminalStatus::Completed,
+        execution_observation: None,
+        learning_evidence: None,
+        selection_receipt_id: None,
+        now_secs: 1_800_000_004,
+    })
+    .unwrap();
+    let proposal = store
+        .propose_share(
+            &a,
+            ShareDraft {
+                operation_id: "share-v32-op",
+                conversation_id: "share-v32",
+                turn_id: "t-share-1",
+                sequence: 1,
+                recipients: &[&b],
+                expires_at: 1_900_000_000,
+                reason: "verify tx_item hydration",
+            },
+        )
+        .unwrap();
+    let approved = store
+        .decide_share(&a, &proposal, ShareAction::Approve, &mut ChunkShareOwner)
+        .unwrap();
+    let published = store
+        .decide_share(&a, &approved, ShareAction::Publish, &mut ChunkShareOwner)
+        .unwrap();
+    assert_eq!(
+        store.read_shared_message(&b, &published.id).unwrap(),
+        "chunked v32 share payload"
+    );
+}
+
+#[test]
+fn v33_esp_bug_i2_finish_and_auto_interrupt_update_turn_receipt_digest() {
+    struct YieldingLearningPort(usize);
+    impl GovernanceExecutionPort for YieldingLearningPort {
+        fn execute(
+            &mut self,
+            _: &AuthorizedGovernanceEnvelope,
+            _: &ImmutableGovernanceExecutionBinding,
+            _: &GovernanceEgressAuthority,
+            _: &mut dyn GovernanceExecutionOperation,
+        ) -> std::result::Result<(), GovernanceExecutionPortFailure> {
+            self.0 += 1;
+            Err(GovernanceExecutionPortFailure::Yielded {
+                reason: CooperativeYieldReason::HostRequestedDeferral,
+                retry_after_secs: 30,
+            })
+        }
+    }
+    let flash = Arc::new(Flash::default());
+    let firmware = Arc::new(Firmware::default());
+    let clock = Arc::new(TestClock(AtomicU64::new(1_800_000_001)));
+    let rt = Arc::new(mount(
+        handle(flash.clone(), firmware.clone()).unwrap(),
+        clock.clone(),
+    ));
+    rt.install_governance_binding(MemoryGovernanceBindingInstallRequest {
+        source_owner_id: "test-deployment".into(),
+        source_config_id: "single-provider".into(),
+        source_revision: 1,
+        protocol: PostTurnGovernanceProviderProtocolV1::OllamaNative,
+        endpoint: "http://127.0.0.1:11434/api".into(),
+        model_id: "synthetic".into(),
+        credential_reference: None,
+        request_timeout_ms: 5_000,
+        max_input_tokens: 1024,
+        max_output_tokens: 256,
+        provider_permission_generation: 1,
+    })
+    .unwrap();
+    let key = ConversationKey::new(rt.memory_space_id(), "chat", "long").unwrap();
+    rt.create_conversation(CreateConversationIntent {
+        key: key.clone(),
+        title: Some("digest-check".into()),
+        external_thread_id: Some("test".into()),
+        now_secs: 1_800_000_001,
+    })
+    .unwrap();
+    rt.begin_turn(BeginTurnIntent {
+        key: key.clone(),
+        turn_id: "t-gov-1".into(),
+        parent_turn_id: None,
+        supersedes_turn_id: None,
+        stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+        initial_items: vec![
+            TranscriptItemInput::UserMessage {
+                text: "remember my espresso preference".into(),
+                attachments: Vec::new(),
+                steering: false,
+                observed_at: 1_800_000_002,
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            },
+            TranscriptItemInput::AssistantMessage {
+                text: "Noted: double espresso.".into(),
+                attachments: Vec::new(),
+                settlement: AssistantMessageSettlement::Complete,
+                observed_at: 1_800_000_003,
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            },
+        ],
+        source: v32_source(),
+        actor: None,
+        mounted_relationship_id: None,
+        host_refs: Vec::new(),
+        now_secs: 1_800_000_002,
+    })
+    .unwrap();
+    rt.finish_turn(FinishTurnIntent {
+        key: key.clone(),
+        turn_id: "t-gov-1".into(),
+        terminal_status: TurnTerminalStatus::Completed,
+        execution_observation: None,
+        learning_evidence: None,
+        selection_receipt_id: None,
+        now_secs: 1_800_000_003,
+    })
+    .unwrap();
+    clock.0.store(1_800_000_005, SeqCst);
+    let engine = MemoryLearningEngine::attach(rt.clone()).unwrap();
+    let mut port = YieldingLearningPort(0);
+    let cycle = engine
+        .run_due_cycle(
+            MemoryLearningCycleRequest {
+                lease_owner: "esp-worker".into(),
+                lease_duration_secs: 60,
+            },
+            &mut port,
+        )
+        .unwrap();
+    assert!(
+        matches!(*cycle.outcome, MemoryLearningCycleOutcome::Yielded(_)),
+        "expected settled receipt digest match to reach port, got {:?}",
+        cycle.outcome
+    );
+    assert_eq!(port.0, 1);
+
+    // Now test AutoInterrupt receipt digest synchronization + compaction governance lookup.
+    rt.begin_turn(BeginTurnIntent {
+        key: key.clone(),
+        turn_id: "t-open-crash".into(),
+        parent_turn_id: None,
+        supersedes_turn_id: None,
+        stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+        initial_items: vec![TranscriptItemInput::UserMessage {
+            text: "interrupted request".into(),
+            attachments: Vec::new(),
+            steering: false,
+            observed_at: 1_800_000_010,
+            reply_to_item_id: None,
+            actor: None,
+            external_content: false,
+        }],
+        source: v32_source(),
+        actor: None,
+        mounted_relationship_id: None,
+        host_refs: Vec::new(),
+        now_secs: 1_800_000_010,
+    })
+    .unwrap();
+    let interrupted = rt
+        .begin_turn(BeginTurnIntent {
+            key: key.clone(),
+            turn_id: "t-after-crash".into(),
+            parent_turn_id: None,
+            supersedes_turn_id: None,
+            stale_open_turn_policy: StaleOpenTurnPolicy::AutoInterrupt,
+            initial_items: vec![TranscriptItemInput::UserMessage {
+                text: "follow-up after crash".into(),
+                attachments: Vec::new(),
+                steering: false,
+                observed_at: 1_800_000_011,
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            }],
+            source: v32_source(),
+            actor: None,
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: 1_800_000_011,
+        })
+        .unwrap();
+    assert_eq!(
+        interrupted.auto_interrupted_turn_id.as_deref(),
+        Some("t-open-crash")
+    );
+    rt.finish_turn(FinishTurnIntent {
+        key: key.clone(),
+        turn_id: "t-after-crash".into(),
+        terminal_status: TurnTerminalStatus::Completed,
+        execution_observation: None,
+        learning_evidence: None,
+        selection_receipt_id: None,
+        now_secs: 1_800_000_012,
+    })
+    .unwrap();
+    let compact = rt
+        .compact_conversation(MemoryConversationCompactionRequest {
+            key,
+            through_sequence: 3,
+            operation: bm_core::memory::MemoryMutationOperationIdentity::new(
+                "compact-after-auto-interrupt",
+                rt.memory_space_id(),
+                rt.subject_id(),
+                rt.scoped_runtime().actor_subject_id.as_str(),
+                bm_core::memory::MemoryMutationOperationKind::ConversationCompaction,
+            )
+            .unwrap(),
+            request_governance: true,
+        })
+        .unwrap();
+    assert!(compact.governance_requested);
+}

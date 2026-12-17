@@ -72,7 +72,7 @@ fn source_image_namespace(namespace: &str) -> bool {
             namespace,
             MEMORY_MUTATION_RECEIPT_NAMESPACE
                 | MEMORY_MUTATION_AUDIT_NAMESPACE
-                | "conversation_transcript"
+                | CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
         )
 }
 
@@ -286,7 +286,7 @@ pub(crate) fn prepare(
                     doc.namespace.as_str(),
                     LONG_TERM_HEAD_MANIFEST_NAMESPACE
                         | GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
-                        | "conversation_transcript"
+                        | CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
                 )
             })
         {
@@ -420,24 +420,27 @@ fn preserve_local_transcript_sources(
     let mut incoming_turns: BTreeMap<_, _> = request
         .json_docs
         .iter_mut()
-        .filter(|doc| doc.namespace == "conversation_transcript")
+        .filter(|doc| doc.namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
         .map(|doc| (doc.key.as_str(), &mut doc.value))
         .collect();
     let mut omitted_turns = 0;
     let mut changed = false;
     for document in &observed.json_docs {
-        if document.namespace != "conversation_transcript" {
+        if document.namespace != CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
             continue;
         }
-        let actual: TranscriptTurnRecord =
+        let actual: bm_core::memory::TranscriptTurnHeader =
             bm_core::compact_runtime::json::from_value(document.value.clone())
                 .map_err(|_| Error::config(STAGE, "invalid actual transcript source"))?;
-        actual.validate_canonical_intake()?;
+        actual.validate_header()?;
+        if actual.turn_phase.is_open() {
+            continue;
+        }
         if let Some(incoming) = incoming_turns.remove(document.key.as_str()) {
-            let projected: TranscriptTurnRecord =
+            let projected: bm_core::memory::TranscriptTurnHeader =
                 bm_core::compact_runtime::json::from_value(incoming.clone())
                     .map_err(|_| Error::config(STAGE, "invalid incoming transcript projection"))?;
-            if projected != crate::public_procedural_transcript_projection(&actual) {
+            if projected != crate::public_procedural_turn_header_projection(&actual) {
                 return Err(Error::Other {
                     stage: "memory_space_import",
                     source: Box::new(crate::MemorySpaceImportConflict::ExistingTranscriptDiffers),

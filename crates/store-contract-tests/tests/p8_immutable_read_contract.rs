@@ -10,7 +10,7 @@ use serde_json::json;
 #[cfg(feature = "sqlite-store")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const NAMESPACE: &str = "session";
+const NAMESPACE: &str = "world_sense";
 #[cfg(feature = "sqlite-store")]
 const KEY: &str = "p8-immutable-open-pin";
 #[cfg(feature = "sqlite-store")]

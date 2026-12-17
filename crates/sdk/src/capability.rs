@@ -1048,14 +1048,8 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
                 maintenance_lightweight_allowed: true,
                 inspection_allowed: true,
                 transcript_replay_allowed: true,
-                transcript_search_allowed: matches!(
-                    profile,
-                    ProfileId::DesktopMacosStandaloneMemory
-                ),
-                transcript_activity_allowed: matches!(
-                    profile,
-                    ProfileId::DesktopMacosStandaloneMemory
-                ),
+                transcript_search_allowed: true,
+                transcript_activity_allowed: true,
                 transcript_export_allowed: true,
                 replay_allowed: false,
                 export_allowed: true,

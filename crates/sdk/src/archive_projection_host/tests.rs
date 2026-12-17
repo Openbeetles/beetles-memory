@@ -48,12 +48,31 @@ fn public_archive_boundary_rejects_raw_observation_and_preserves_chat_when_discl
         100,
     )
     .unwrap();
+    let (header, items, _) = bm_core::memory::canonical_turn_to_v33_records(
+        &record,
+        record.sequence,
+        1,
+        &bm_core::budget::TranscriptGovernanceBudget::for_profile(
+            bm_core::feature_gate::ProfileId::DesktopMacosEmbeddedSdk,
+        ),
+    )
+    .unwrap();
     let mut snapshot = snapshot_with_docs();
     snapshot.json_docs = vec![StoreSnapshotJsonDoc {
-        namespace: "conversation_transcript".into(),
-        key: "synthetic-transcript".into(),
-        value: bm_core::compact_runtime::json::to_value(record).unwrap(),
+        namespace:
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.into(),
+        key: header.storage_key(),
+        value: bm_core::compact_runtime::json::to_value(&header).unwrap(),
     }];
+    for item in items {
+        snapshot.json_docs.push(StoreSnapshotJsonDoc {
+            namespace:
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+                    .into(),
+            key: item.storage_key(),
+            value: bm_core::compact_runtime::json::to_value(&item).unwrap(),
+        });
+    }
     assert!(validate_public_procedural_archive_boundary(&snapshot).is_err());
     assert_eq!(
         redact_procedural_archive_evidence(&mut snapshot).unwrap(),
@@ -91,6 +110,72 @@ fn projection_capacity() -> StoreCapacityBudget {
 }
 
 fn snapshot_with_docs() -> StoreSnapshot {
+    use crate::store_internal::recall_index::{
+        ContinuityCapsuleScopeIndex, RecallIndexAddress, TypedRecallIndex,
+    };
+    use crate::store_internal::StoredContinuityCapsule;
+    use bm_core::memory::{
+        plan_continuity_capsules, ContinuityCapsuleDraft, ContinuityCapsuleScopeKind,
+        ContinuityCapsuleStatus,
+    };
+    let make_triple = |space: &str, subject: &str, topic: &str| {
+        let draft = ContinuityCapsuleDraft {
+            scope_kind: ContinuityCapsuleScopeKind::Chat,
+            scope_id: "chat-a".to_string(),
+            source_chat_id: "chat-a".to_string(),
+            source_channel: "cli".to_string(),
+            topic: topic.to_string(),
+            summary: format!("summary for {space}"),
+            outcome: "ok".to_string(),
+            status: ContinuityCapsuleStatus::Active,
+            observed_at: 100,
+            ..ContinuityCapsuleDraft::default()
+        };
+        let capsule = plan_continuity_capsules(&[], &[draft], 100)
+            .unwrap()
+            .0
+            .upserts
+            .remove(0);
+        let stored = StoredContinuityCapsule {
+            memory_space_id: space.to_string(),
+            mounted_subject_id: subject.to_string(),
+            capsule,
+        };
+        let key = stored.owner_key();
+        let value = serde_json::to_value(&stored).unwrap();
+        let addr = RecallIndexAddress::json("continuity_capsule", &key, 1, 100, &value).unwrap();
+        let binding = crate::store_internal::schema::RecallOwnerScopeBinding::build(
+            space,
+            subject,
+            "json",
+            "continuity_capsule",
+            &key,
+            &addr.content_sha256,
+        )
+        .unwrap();
+        let idx = ContinuityCapsuleScopeIndex::build(1, space, subject, "chat", "chat-a", [addr])
+            .unwrap();
+        [
+            StoreSnapshotJsonDoc {
+                namespace: "continuity_capsule".to_string(),
+                key,
+                value,
+            },
+            StoreSnapshotJsonDoc {
+                namespace: ContinuityCapsuleScopeIndex::NAMESPACE.to_string(),
+                key: idx.physical_key.clone(),
+                value: serde_json::to_value(&idx).unwrap(),
+            },
+            StoreSnapshotJsonDoc {
+                namespace: crate::store_internal::schema::RECALL_OWNER_SCOPE_BINDING_NAMESPACE
+                    .to_string(),
+                key: binding.physical_key.clone(),
+                value: serde_json::to_value(&binding).unwrap(),
+            },
+        ]
+    };
+    let [cap_a, idx_a, bind_a] = make_triple("space:a", "subject:a", "cap-a");
+    let [cap_b, idx_b, bind_b] = make_triple("space:b", "subject:b", "cap-b");
     StoreSnapshot::new(
         StoreSchemaManifest::new(
             StoreBackendKind::InMemory,
@@ -98,26 +183,16 @@ fn snapshot_with_docs() -> StoreSnapshot {
             1,
         ),
         vec![
+            cap_a,
+            idx_a,
+            bind_a,
+            cap_b,
+            idx_b,
+            bind_b,
             StoreSnapshotJsonDoc {
-                namespace: "turn_ledger".to_string(),
-                key: "space-a-turn".to_string(),
-                value: serde_json::json!({
-                    "memory_space_id": "space:a",
-                    "subject_id": "subject:a",
-                    "body": "space a"
-                }),
-            },
-            StoreSnapshotJsonDoc {
-                namespace: "turn_ledger".to_string(),
-                key: "space-b-turn".to_string(),
-                value: serde_json::json!({
-                    "memory_space_id": "space:b",
-                    "subject_id": "subject:b",
-                    "body": "space b"
-                }),
-            },
-            StoreSnapshotJsonDoc {
-                namespace: "conversation_transcript".to_string(),
+                namespace:
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                        .to_string(),
                 key: "space-a-private-transcript".to_string(),
                 value: serde_json::json!({
                     "memory_space_id": "space:a",
@@ -158,7 +233,14 @@ fn memory_space_projection_rejects_unowned_records_and_keeps_typed_owned_records
         "backend projection must fail closed instead of passing a mixed-scope snapshot"
     );
     let mut snapshot = snapshot_with_docs();
-    snapshot.json_docs.retain(|doc| doc.key == "space-a-turn");
+    let expected_keys = [
+        snapshot.json_docs[0].key.clone(),
+        snapshot.json_docs[1].key.clone(),
+        snapshot.json_docs[2].key.clone(),
+    ];
+    snapshot
+        .json_docs
+        .retain(|doc| expected_keys.contains(&doc.key));
     let redactions = project_memory_space_snapshot(
         &mut snapshot,
         &source_scope,
@@ -170,8 +252,11 @@ fn memory_space_projection_rejects_unowned_records_and_keeps_typed_owned_records
     .unwrap();
 
     assert_eq!(redactions, 0);
-    assert_eq!(snapshot.json_docs.len(), 1);
-    assert_eq!(snapshot.json_docs[0].key, "space-a-turn");
+    assert_eq!(snapshot.json_docs.len(), 3);
+    assert!(snapshot
+        .json_docs
+        .iter()
+        .any(|doc| doc.key == expected_keys[0]));
     assert!(snapshot.blobs.is_empty());
     assert_eq!(
         archive_memory_space_scope(&snapshot),
@@ -190,7 +275,14 @@ fn memory_space_projection_rejects_unowned_records_and_keeps_typed_owned_records
 fn memory_space_import_identity_is_exact_and_full_store_snapshots_are_rejected() {
     let mut projection = snapshot_with_docs();
     let source_scope = scope("space:a", "subject:a");
-    projection.json_docs.retain(|doc| doc.key == "space-a-turn");
+    let expected_keys = [
+        projection.json_docs[0].key.clone(),
+        projection.json_docs[1].key.clone(),
+        projection.json_docs[2].key.clone(),
+    ];
+    projection
+        .json_docs
+        .retain(|doc| expected_keys.contains(&doc.key));
     project_memory_space_snapshot(
         &mut projection,
         &source_scope,
@@ -226,7 +318,14 @@ fn memory_space_import_rejects_old_and_unknown_archive_schema_before_write() {
     .expect("open in-memory target");
     let source_scope = scope("space:a", "subject:a");
     let mut projection = snapshot_with_docs();
-    projection.json_docs.retain(|doc| doc.key == "space-a-turn");
+    let expected_keys = [
+        projection.json_docs[0].key.clone(),
+        projection.json_docs[1].key.clone(),
+        projection.json_docs[2].key.clone(),
+    ];
+    projection
+        .json_docs
+        .retain(|doc| expected_keys.contains(&doc.key));
     project_memory_space_snapshot(
         &mut projection,
         &source_scope,

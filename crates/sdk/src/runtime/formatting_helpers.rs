@@ -792,10 +792,8 @@ impl MemoryRuntime {
             .plan_long_term_facet_index_mutations_for_store_mutations(&mutation_plan.mutations)?;
         mutation_plan.merge(facet_plan)?;
         let changed = hygiene.daily_notes_aggregated > 0
-            || hygiene.transcripts_rolled_up > 0
             || hygiene.factual_metadata_updates > 0
             || hygiene.factual_evidence_compacted > 0
-            || hygiene.archive_index_maintained
             || hygiene.runtime_skill_governance.merged > 0
             || hygiene.runtime_skill_governance.pruned > 0
             || hygiene.runtime_skill_governance.stale_marked > 0
@@ -1100,6 +1098,11 @@ impl MemoryRuntime {
             request.view,
             &disclosure,
         )?;
+        if request.view == bm_core::memory::TranscriptReplayView::ModelContext {
+            slice.turns.retain(|turn| {
+                turn.delivery_status != bm_core::memory::MemoryTurnDeliveryStatus::IncompleteStream
+            });
+        }
         apply_transcript_governance_budget_to_slice(
             &mut slice,
             runtime_budget.transcript_governance_budget,

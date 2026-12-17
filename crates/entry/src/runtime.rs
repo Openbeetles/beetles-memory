@@ -1662,6 +1662,51 @@ impl EntryRuntime {
                 lease.report().clone(),
             ));
         }
+        if let Some(requested_view) = command.requested_replay_view() {
+            let view_rejection: Option<&'static str> = match requested_view {
+                bm_sdk::TranscriptReplayView::ModelContext => None,
+                bm_sdk::TranscriptReplayView::HostUi => {
+                    if context.transport() != bm_adapter::TransportKind::Sdk
+                        && !context.auth().is_authenticated()
+                    {
+                        Some("host_ui replay view requires an authenticated principal")
+                    } else {
+                        None
+                    }
+                }
+                bm_sdk::TranscriptReplayView::OperatorAudit => {
+                    let has_audit_cap = context
+                        .auth()
+                        .allows(crate::EntryOperationCapability::Inspect)
+                        || context
+                            .auth()
+                            .allows(crate::EntryOperationCapability::ConsoleRead);
+                    if (context.transport() != bm_adapter::TransportKind::Sdk
+                        && !context.auth().is_authenticated())
+                        || !has_audit_cap
+                    {
+                        Some("operator_audit replay view requires inspect or console_read capability")
+                    } else {
+                        None
+                    }
+                }
+                bm_sdk::TranscriptReplayView::Export
+                | bm_sdk::TranscriptReplayView::RawOwnerOnly => {
+                    Some("export and raw_owner_only replay views are forbidden on query operations")
+                }
+            };
+            if let Some(reason) = view_rejection {
+                return Ok(EntryResponse::from_adapter(
+                    AdapterResponse::Rejected {
+                        request_id: context.request_id().to_string(),
+                        audit_id: context.audit_id().to_string(),
+                        error_key: AdapterErrorKey::Forbidden,
+                        reason: reason.to_string(),
+                    },
+                    lease.report().clone(),
+                ));
+            }
+        }
         if matches!(&command, AdapterCommand::FinalizeTurn(request) if request.learning.has_authorized_content())
         {
             if let Some(capability) = services.procedural_submission {

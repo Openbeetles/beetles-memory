@@ -1119,17 +1119,21 @@ impl<'a> RecallImmutableReadContext<'a> {
             &source.conversation_id,
         )?;
         let physical_key =
-            crate::store_internal::transcript_turn_storage_key(&key, subject, &source.turn_id);
+            bm_core::memory::TranscriptTurnHeader::storage_key_for(&key, subject, &source.turn_id);
         let value = self
-            .read_json_value("conversation_transcript", &physical_key)?
+            .read_json_value(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                &physical_key,
+            )?
             .ok_or_else(|| Error::config("recall_source_closure", "bound source is missing"))?;
-        let record: TranscriptTurnRecord =
+        let header: bm_core::memory::TranscriptTurnHeader =
             bm_core::compact_runtime::json::from_value(value.clone())
                 .map_err(|error| Error::config("recall_source_closure", error.to_string()))?;
-        if record.key != key
-            || record.subject != subject
-            || record.turn_id != source.turn_id
-            || record.sequence == 0
+        if !header.turn_phase.is_settled()
+            || header.key != key
+            || header.mounted_subject_id != subject
+            || header.turn_id != source.turn_id
+            || header.turn_seq == 0
         {
             return Err(Error::config(
                 "recall_source_closure",
@@ -1150,9 +1154,9 @@ impl<'a> RecallImmutableReadContext<'a> {
             .read_typed_index::<ConversationRecallManifest>(&head_key)?
             .ok_or_else(|| Error::config("recall_source_closure", "source head is missing"))?;
         head.validate()?;
-        let page_id = (record.sequence - 1)
+        let page_id = (header.turn_seq - 1)
             / u64::try_from(CONVERSATION_TRANSCRIPT_PAGE_SIZE).unwrap_or(u64::MAX);
-        if record.sequence > head.last_sequence || page_id >= head.page_count {
+        if header.turn_seq > head.last_sequence || page_id >= head.page_count {
             return Err(Error::config(
                 "recall_source_closure",
                 "source lies outside its head",
@@ -1175,13 +1179,17 @@ impl<'a> RecallImmutableReadContext<'a> {
         let address = page
             .entries
             .iter()
-            .find(|entry| entry.namespace == "conversation_transcript" && entry.key == physical_key)
+            .find(|entry| {
+                entry.namespace
+                    == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                    && entry.key == physical_key
+            })
             .ok_or_else(|| Error::config("recall_source_closure", "source page omits the owner"))?;
         let expected = super::recall_index::RecallIndexAddress::json(
-            "conversation_transcript",
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
             &physical_key,
             address.revision,
-            record.updated_at,
+            header.updated_at,
             &value,
         )?;
         if &expected != address {
@@ -1888,5 +1896,3 @@ mod tests;
 mod closure_verification;
 #[allow(unused_imports)]
 use self::closure_verification::insert_exact;
-#[allow(unused_imports)]
-use self::closure_verification::MaterializedSessionSummary;

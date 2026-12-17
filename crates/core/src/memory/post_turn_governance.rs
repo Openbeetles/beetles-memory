@@ -1874,13 +1874,13 @@ pub fn post_turn_governance_transcript_digest(record: &TranscriptTurnRecord) -> 
     // permits_post_turn_learning at every read/egress/commit boundary. Retain
     // redaction state in this commitment: privacy withdrawal never aliases the
     // original readable content, even if its raw bytes have not been erased yet.
-    let mut canonical = record.clone();
-    canonical.lifecycle_state = super::TranscriptLifecycleState::Active;
-    canonical.updated_at = canonical.created_at;
-    let bytes = crate::compact_runtime::json::to_vec(&canonical).map_err(|error| {
-        Error::config("post_turn_governance_transcript_digest", error.to_string())
-    })?;
-    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    super::CanonicalTurnCommitmentV1::from_turn_record(record)?.governance_digest()
+}
+
+pub fn post_turn_governance_turn_header_digest(
+    header: &super::TranscriptTurnHeader,
+) -> Result<String> {
+    super::CanonicalTurnCommitmentV1::from_turn_header(header)?.governance_digest()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

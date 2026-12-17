@@ -1578,10 +1578,19 @@ fn replayed_transcript_owner_requires_live_affected_message() {
     let address = replay_owner_addresses(&owner, &source)
         .expect("owner address")
         .remove(0);
+    let (mut header, _, _) = bm_core::memory::canonical_turn_to_v33_records(
+        &record,
+        record.sequence,
+        1,
+        &bm_core::budget::TranscriptGovernanceBudget::for_profile(
+            bm_core::feature_gate::ProfileId::DesktopMacosEmbeddedSdk,
+        ),
+    )
+    .expect("v33 turn header");
     let mut state = BackendTransactionState::default();
     state.json.insert(
         address.clone(),
-        serde_json::to_value(&record).expect("record JSON"),
+        serde_json::to_value(&header).expect("header JSON"),
     );
     assert!(replay_owner_available_in_state(
         &state,
@@ -1599,11 +1608,10 @@ fn replayed_transcript_owner_requires_live_affected_message() {
         Some("relationship:other"),
     )
     .expect("cross-relationship Transcript replay"));
-    let mut redacted = record;
-    redacted.apply_lifecycle_transition(TranscriptLifecycleTransition::DeleteRaw, 11);
+    header.apply_lifecycle_transition(TranscriptLifecycleTransition::DeleteRaw, 11);
     state.json.insert(
         address,
-        serde_json::to_value(redacted).expect("redacted JSON"),
+        serde_json::to_value(header).expect("redacted header JSON"),
     );
     assert!(!replay_owner_available_in_state(
         &state,

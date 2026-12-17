@@ -57,6 +57,11 @@ pub struct SqliteStoreEngine {
 
 pub(super) use self::admission::committed_page_sample;
 #[cfg(test)]
+pub(crate) fn install_schema_for_test(db: &Connection) -> Result<()> {
+    store_root::install_schema(db)
+}
+
+#[cfg(test)]
 use self::open::validate_existing_sqlite_schema_read_only;
 use self::open::{read_store_manifest, validate_sqlite_schema_inventory, SQLITE_SCHEMA_DDL};
 pub(super) use self::path::validate_sqlite_physical_open_preflight;
@@ -887,7 +892,7 @@ impl StoreEngine for SqliteStoreEngine {
         request: &crate::StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
     ) -> Result<crate::StoreScopedProjection> {
-        self.read_scoped_projection_internal(request, capacity, false)
+        self.read_scoped_projection_internal(request, capacity, false, false)
             .map(|result| result.projection)
     }
 
@@ -896,7 +901,16 @@ impl StoreEngine for SqliteStoreEngine {
         request: &crate::StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
     ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
-        self.read_scoped_projection_internal(request, capacity, true)
+        self.read_scoped_projection_internal(request, capacity, true, true)
+    }
+
+    fn read_scoped_projection_with_transcript_blobs(
+        &self,
+        request: &crate::StoreScopedProjectionRequest,
+        capacity: StoreCapacityBudget,
+        include_visual_media: bool,
+    ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
+        self.read_scoped_projection_internal(request, capacity, include_visual_media, true)
     }
 
     fn replace_scoped_projection(
@@ -953,13 +967,20 @@ impl StoreEngine for SqliteStoreEngine {
             .connection
             .lock()
             .map_err(|error| Error::config("sqlite_store_json_delete", error.to_string()))?;
-        let rows = connection
+        let existed: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM bm_kv WHERE namespace = ?1 AND key = ?2)",
+                params![namespace, key],
+                |row| row.get(0),
+            )
+            .map_err(|error| Error::storage("sqlite_store_json_delete", error))?;
+        connection
             .execute(
                 "DELETE FROM bm_kv WHERE namespace = ?1 AND key = ?2",
                 params![namespace, key],
             )
             .map_err(|error| Error::storage("sqlite_store_json_delete", error))?;
-        Ok(rows > 0)
+        Ok(existed)
     }
 
     fn message_index_window(
@@ -1002,6 +1023,110 @@ impl StoreEngine for SqliteStoreEngine {
         let mut out = Vec::new();
         for row in rows {
             out.push(row.map_err(|error| Error::storage("sqlite_store_json_list", error))?);
+        }
+        Ok(out)
+    }
+
+    fn list_json_keys_by_prefix_window(
+        &self,
+        namespace: &str,
+        prefix: &str,
+        after_key: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        enforce_logical_key_budget(self.capacity, namespace, prefix, "sqlite_store_json_list")?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|error| Error::config("sqlite_store_json_list", error.to_string()))?;
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let upper = super::engine::prefix_exclusive_upper_bound(prefix);
+        let mut out = Vec::new();
+        match (after_key, upper.as_deref()) {
+            (Some(after), Some(bound)) if after >= prefix => {
+                let mut stmt = connection
+                    .prepare_cached(
+                        "SELECT key FROM bm_kv WHERE namespace = ?1 AND key > ?2 AND key < ?3 ORDER BY key ASC LIMIT ?4",
+                    )
+                    .map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                let rows = stmt
+                    .query_map(params![namespace, after, bound, limit_i64], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                for row in rows {
+                    let key =
+                        row.map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                    if !key.starts_with(prefix) {
+                        break;
+                    }
+                    out.push(key);
+                }
+            }
+            (_, Some(bound)) => {
+                let mut stmt = connection
+                    .prepare_cached(
+                        "SELECT key FROM bm_kv WHERE namespace = ?1 AND key >= ?2 AND key < ?3 ORDER BY key ASC LIMIT ?4",
+                    )
+                    .map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                let rows = stmt
+                    .query_map(params![namespace, prefix, bound, limit_i64], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                for row in rows {
+                    let key =
+                        row.map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                    if !key.starts_with(prefix) {
+                        break;
+                    }
+                    out.push(key);
+                }
+            }
+            (Some(after), None) => {
+                let start = after.max(prefix);
+                let mut stmt = connection
+                    .prepare_cached(
+                        "SELECT key FROM bm_kv WHERE namespace = ?1 AND key > ?2 ORDER BY key ASC LIMIT ?3",
+                    )
+                    .map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                let rows = stmt
+                    .query_map(params![namespace, start, limit_i64], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                for row in rows {
+                    let key =
+                        row.map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                    if !key.starts_with(prefix) {
+                        break;
+                    }
+                    out.push(key);
+                }
+            }
+            (None, None) => {
+                let mut stmt = connection
+                    .prepare_cached(
+                        "SELECT key FROM bm_kv WHERE namespace = ?1 AND key >= ?2 ORDER BY key ASC LIMIT ?3",
+                    )
+                    .map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                let rows = stmt
+                    .query_map(params![namespace, prefix, limit_i64], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                for row in rows {
+                    let key =
+                        row.map_err(|error| Error::storage("sqlite_store_json_list", error))?;
+                    if !key.starts_with(prefix) {
+                        break;
+                    }
+                    out.push(key);
+                }
+            }
         }
         Ok(out)
     }

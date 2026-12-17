@@ -370,7 +370,7 @@ impl StorePlatform {
                         | RUNTIME_SKILL_RECORD_NAMESPACE
                         | MEMORY_MUTATION_RECEIPT_NAMESPACE
                         | MEMORY_MUTATION_AUDIT_NAMESPACE
-                        | "conversation_transcript"
+                        | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
                         | super::super::procedural_selection::NAMESPACE
                 )
         };
@@ -850,7 +850,8 @@ impl StorePlatform {
         &self,
         record: &TaskLearningRecord,
     ) -> Result<StoreOwnerMutationPlan> {
-        let owner_key = record.learning_id.clone();
+        let owner_key = self
+            .task_learning_owner_key_for(&self.config.event_scope.subject_id, &record.learning_id);
         let previous_value = self.engine.get_json_value("task_learning", &owner_key)?;
         let previous_record = previous_value
             .clone()
@@ -996,7 +997,11 @@ impl StorePlatform {
     ) -> Result<StoreOwnerMutationPlan> {
         self.plan_typed_json_owner_put(
             "task_artifact",
-            &triple_key("", &record.artifact.run_id, &record.artifact.artifact_id),
+            &self.task_artifact_owner_key_for(
+                &self.config.event_scope.subject_id,
+                &record.artifact.run_id,
+                &record.artifact.artifact_id,
+            ),
             record,
         )
     }
@@ -1006,7 +1011,14 @@ impl StorePlatform {
         run_id: &str,
         artifact_id: &str,
     ) -> Result<StoreOwnerMutationPlan> {
-        self.plan_json_owner_delete("task_artifact", &triple_key("", run_id, artifact_id))
+        self.plan_json_owner_delete(
+            "task_artifact",
+            &self.task_artifact_owner_key_for(
+                &self.config.event_scope.subject_id,
+                run_id,
+                artifact_id,
+            ),
+        )
     }
 
     pub(crate) fn plan_runtime_skill_write(

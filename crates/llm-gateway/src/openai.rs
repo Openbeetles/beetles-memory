@@ -16,11 +16,14 @@ use crate::budget_io::{
 use crate::budget_io::{validate_json, StreamBudgetTracker, StreamProtocol};
 use crate::projection::render_model_facing_projection;
 use crate::provider::select_provider_for_kind;
+use crate::turn_lifecycle::{
+    extract_chat_trailing_tool_results, extract_responses_trailing_tool_results,
+    GatewayActiveTurnSession, GatewayTurnBeginInput, GatewayTurnProtocolMode,
+};
 use crate::{
     maintenance::{
-        canonical_gateway_turn_id, ensure_gateway_request_id, run_json_maintenance,
-        GatewayInputTranscript, GatewayMaintenancePlan, GatewayMaintenancePlanInput,
-        GatewayMaintenanceRunOutcome, OpenAiDeferredMaintenance,
+        canonical_gateway_turn_id, ensure_gateway_request_id, run_openai_json_session,
+        GatewayInputTranscript, GatewayMaintenanceRunOutcome, OpenAiDeferredMaintenance,
     },
     probe_openai_provider_capabilities, GatewayAuditOutcome, GatewayAuditReport, GatewayAuditStage,
     GatewayConfig, GatewayError, GatewayProviderConfig, GatewayProviderKind,
@@ -86,17 +89,34 @@ impl OpenAiGatewayResponse {
         }
     }
 
-    fn prepare_post_reply_maintenance(&mut self, plan: GatewayMaintenancePlan) {
+    pub(crate) fn finish_deferred_maintenance_interrupted(&mut self) {
+        if let Some(outcome) = self.body.finish_deferred_maintenance_interrupted() {
+            self.audit
+                .record_stage(GatewayAuditStage::Maintenance, outcome);
+        }
+    }
+
+    fn prepare_post_reply_session(
+        &mut self,
+        session: GatewayActiveTurnSession,
+        protocol: MemoryTurnProtocol,
+    ) {
+        if self.status_code >= 400 {
+            let outcome = session.settle_upstream_failure();
+            self.audit
+                .record_stage(GatewayAuditStage::Maintenance, outcome.into());
+            return;
+        }
         match &mut self.body {
             OpenAiGatewayBody::Json(body) => {
-                let outcome = run_json_maintenance(plan, body);
+                let outcome = run_openai_json_session(session, protocol, body);
                 self.audit
                     .record_stage(GatewayAuditStage::Maintenance, outcome.into());
             }
             OpenAiGatewayBody::Sse(body) => {
                 let placeholder = OpenAiSseBody::buffered(Vec::new());
                 let owned = std::mem::replace(body, placeholder);
-                *body = owned.with_deferred_maintenance(plan);
+                *body = owned.with_deferred_maintenance(session, protocol);
             }
         }
     }
@@ -140,6 +160,15 @@ impl OpenAiGatewayBody {
             Self::Json(_) => None,
             Self::Sse(body) => body
                 .finish_deferred_maintenance()
+                .map(GatewayAuditOutcome::from),
+        }
+    }
+
+    fn finish_deferred_maintenance_interrupted(&mut self) -> Option<GatewayAuditOutcome> {
+        match self {
+            Self::Json(_) => None,
+            Self::Sse(body) => body
+                .finish_deferred_maintenance_interrupted()
                 .map(GatewayAuditOutcome::from),
         }
     }
@@ -189,8 +218,13 @@ impl OpenAiSseBody {
         self
     }
 
-    pub(crate) fn with_deferred_maintenance(mut self, plan: GatewayMaintenancePlan) -> Self {
-        self.deferred_maintenance = Some(Box::new(OpenAiDeferredMaintenance::new(plan)));
+    pub(crate) fn with_deferred_maintenance(
+        mut self,
+        session: GatewayActiveTurnSession,
+        protocol: MemoryTurnProtocol,
+    ) -> Self {
+        self.deferred_maintenance =
+            Some(Box::new(OpenAiDeferredMaintenance::new(session, protocol)));
         self
     }
 
@@ -236,6 +270,12 @@ impl OpenAiSseBody {
         self.deferred_maintenance
             .take()
             .map(|maintenance| maintenance.finish())
+    }
+
+    fn finish_deferred_maintenance_interrupted(&mut self) -> Option<GatewayMaintenanceRunOutcome> {
+        self.deferred_maintenance
+            .take()
+            .map(|maintenance| maintenance.finish_interrupted())
     }
 }
 
@@ -509,19 +549,37 @@ fn handle_chat_completion(
         projection.provider_payload().system_memory_block(),
         &model,
     )?;
-    let maintenance_plan = GatewayMaintenancePlan::new(GatewayMaintenancePlanInput {
-        auth: request.scope.auth,
-        runtime,
-        input_messages: input_transcript.messages.clone(),
-        conversation,
-        turn_source,
-        turn_id,
-        external_content_used,
-        selection_receipt: projection.report().selection_receipt().cloned(),
-        pressure: config.projection.pressure,
-        mode_input: RuntimeLifecycleModeInput::default(),
-        budget: context.report().maintenance_budget,
-    });
+    let trailing_tool_results = extract_chat_trailing_tool_results(body_object.get("messages"));
+    let request_id = request
+        .scope
+        .request_id_hint
+        .clone()
+        .unwrap_or_else(|| turn_id.clone());
+    let turn_session = GatewayActiveTurnSession::begin_or_continue(
+        gateway,
+        GatewayTurnBeginInput {
+            auth: request.scope.auth,
+            runtime,
+            conversation,
+            has_explicit_conversation_scope: scope.has_explicit_conversation_scope,
+            previous_response_id: None,
+            turn_source,
+            default_turn_id: turn_id,
+            request_id,
+            input_messages: input_transcript.messages.clone(),
+            trailing_tool_results,
+            external_content_used,
+            selection_receipt: projection.report().selection_receipt().cloned(),
+            pressure: config.projection.pressure,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            maintenance_budget: context.report().maintenance_budget,
+            reply_max_bytes: context
+                .report()
+                .transcript_governance_budget
+                .transcript_message_max_bytes,
+            mode: GatewayTurnProtocolMode::ContinuationCapable,
+        },
+    )?;
     let upstream_request = OpenAiUpstreamRequest {
         endpoint: "/chat/completions".to_string(),
         body: upstream_body,
@@ -529,15 +587,17 @@ fn handle_chat_completion(
         model,
         extracted_user_text,
     };
-    let response = upstream
-        .chat_completion(provider, upstream_request)
-        .map_err(|error| {
+    let response = match upstream.chat_completion(provider, upstream_request) {
+        Ok(response) => response,
+        Err(error) => {
+            let _ = turn_session.settle_upstream_failure();
             audit.record_stage(GatewayAuditStage::Upstream, GatewayAuditOutcome::Failed);
-            GatewayError::upstream_unavailable(error.to_string())
-        })?;
+            return Err(GatewayError::upstream_unavailable(error.to_string()));
+        }
+    };
     audit.record_stage(GatewayAuditStage::Upstream, GatewayAuditOutcome::Succeeded);
     let mut response = upstream_response_to_gateway(context, response, audit)?;
-    response.prepare_post_reply_maintenance(maintenance_plan);
+    response.prepare_post_reply_session(turn_session, MemoryTurnProtocol::OpenAiChat);
     Ok(response)
 }
 
@@ -664,19 +724,43 @@ fn handle_responses(
         projection.provider_payload().system_memory_block(),
         &model,
     )?;
-    let maintenance_plan = GatewayMaintenancePlan::new(GatewayMaintenancePlanInput {
-        auth: request.scope.auth,
-        runtime,
-        input_messages: input_transcript.messages,
-        conversation,
-        turn_source,
-        turn_id,
-        external_content_used,
-        selection_receipt: projection.report().selection_receipt().cloned(),
-        pressure: config.projection.pressure,
-        mode_input: RuntimeLifecycleModeInput::default(),
-        budget: context.report().maintenance_budget,
-    });
+    let previous_response_id = body_object
+        .get("previous_response_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let trailing_tool_results = extract_responses_trailing_tool_results(body_object.get("input"));
+    let request_id = request
+        .scope
+        .request_id_hint
+        .clone()
+        .unwrap_or_else(|| turn_id.clone());
+    let turn_session = GatewayActiveTurnSession::begin_or_continue(
+        gateway,
+        GatewayTurnBeginInput {
+            auth: request.scope.auth,
+            runtime,
+            conversation,
+            has_explicit_conversation_scope: scope.has_explicit_conversation_scope,
+            previous_response_id,
+            turn_source,
+            default_turn_id: turn_id,
+            request_id,
+            input_messages: input_transcript.messages,
+            trailing_tool_results,
+            external_content_used,
+            selection_receipt: projection.report().selection_receipt().cloned(),
+            pressure: config.projection.pressure,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            maintenance_budget: context.report().maintenance_budget,
+            reply_max_bytes: context
+                .report()
+                .transcript_governance_budget
+                .transcript_message_max_bytes,
+            mode: GatewayTurnProtocolMode::ContinuationCapable,
+        },
+    )?;
     let upstream_request = OpenAiUpstreamRequest {
         endpoint: "/responses".to_string(),
         body: upstream_body,
@@ -684,15 +768,17 @@ fn handle_responses(
         model,
         extracted_user_text,
     };
-    let response = upstream
-        .responses(provider, upstream_request)
-        .map_err(|error| {
+    let response = match upstream.responses(provider, upstream_request) {
+        Ok(response) => response,
+        Err(error) => {
+            let _ = turn_session.settle_upstream_failure();
             audit.record_stage(GatewayAuditStage::Upstream, GatewayAuditOutcome::Failed);
-            GatewayError::upstream_unavailable(error.to_string())
-        })?;
+            return Err(GatewayError::upstream_unavailable(error.to_string()));
+        }
+    };
     audit.record_stage(GatewayAuditStage::Upstream, GatewayAuditOutcome::Succeeded);
     let mut response = upstream_response_to_gateway(context, response, audit)?;
-    response.prepare_post_reply_maintenance(maintenance_plan);
+    response.prepare_post_reply_session(turn_session, MemoryTurnProtocol::OpenAiResponses);
     Ok(response)
 }
 
@@ -1191,8 +1277,13 @@ impl OpenAiCompatibleUpstream for ReqwestOpenAiCompatibleUpstream {
         )?
         .send()
         .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-        if request.stream {
-            let status_code = response.status().as_u16();
+        let status_code = response.status().as_u16();
+        let is_sse = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+        if request.stream && (status_code < 400 || is_sse) {
             return Ok(OpenAiUpstreamResponse::Sse {
                 status_code,
                 body: OpenAiSseBody::streaming(Box::new(ReqwestLineSseStream::new(
@@ -1216,8 +1307,13 @@ impl OpenAiCompatibleUpstream for ReqwestOpenAiCompatibleUpstream {
         )?
         .send()
         .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-        if request.stream {
-            let status_code = response.status().as_u16();
+        let status_code = response.status().as_u16();
+        let is_sse = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+        if request.stream && (status_code < 400 || is_sse) {
             return Ok(OpenAiUpstreamResponse::Sse {
                 status_code,
                 body: OpenAiSseBody::streaming(Box::new(ReqwestLineSseStream::new(

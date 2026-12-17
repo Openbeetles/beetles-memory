@@ -56,7 +56,7 @@ fn archive_source_closure_real_backends_fence_phantoms_and_derived_capacity() {
     let scope =
         StoreScopedProjectionScope::subject(memory.memory_space_id(), memory.subject_id()).unwrap();
     let (snapshot, _) = source
-        .export_memory_space_projection_impl(&scope, None, false)
+        .export_memory_space_projection_impl(&scope, None, false, true)
         .unwrap();
     assert!(!snapshot.json_docs.is_empty());
     assert!(snapshot.json_docs.iter().all(|doc| doc.namespace

@@ -81,6 +81,10 @@ pub(crate) struct TranscriptSearchPosition {
     pub turn_id: String,
 }
 
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TranscriptQueryCursorClaimsV1 {
@@ -102,6 +106,8 @@ pub(crate) struct TranscriptQueryCursorClaimsV1 {
     pub content_generation: u64,
     pub index_generation: u64,
     pub position: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub item_position: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_after: Option<CatalogSeekKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

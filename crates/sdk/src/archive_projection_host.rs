@@ -109,10 +109,15 @@ pub(super) fn governed_scope_archive_root_from_snapshot(
     }
     let scoped = store_scoped_projection_scope(&scope)?;
     let media_owners = store_internal::scoped_visual_media_owners(&scoped, &snapshot.json_docs)?;
-    if media_owners.len() != snapshot.blobs.len() {
+    let transcript_blob_owners =
+        store_internal::unified_transcript::scoped_transcript_blob_owners(&snapshot.json_docs)?;
+    let expected_blobs = media_owners
+        .len()
+        .saturating_add(transcript_blob_owners.len());
+    if expected_blobs != snapshot.blobs.len() {
         return Err(Error::config(
             "governed_scope_archive_root",
-            "visual media archive omits or adds an owned blob",
+            "archive omits or adds an owned blob",
         ));
     }
     let mut entries = Vec::with_capacity(
@@ -137,22 +142,46 @@ pub(super) fn governed_scope_archive_root_from_snapshot(
         )?);
     }
     for blob in &snapshot.blobs {
-        let owner = media_owners.get(&blob.key).ok_or_else(|| {
-            Error::config(
-                "governed_scope_archive_root",
-                "blob has no typed visual owner",
-            )
-        })?;
-        if blob.namespace != store_internal::perception::PERCEPTION_MEDIA_NAMESPACE
-            || blob.value.len() != owner.byte_len
-            || format!(
-                "sha256:{:x}",
-                <sha2::Sha256 as sha2::Digest>::digest(&blob.value)
-            ) != owner.sha256
+        if blob.namespace == store_internal::perception::PERCEPTION_MEDIA_NAMESPACE {
+            let owner = media_owners.get(&blob.key).ok_or_else(|| {
+                Error::config(
+                    "governed_scope_archive_root",
+                    "blob has no typed visual owner",
+                )
+            })?;
+            if blob.value.len() != owner.byte_len
+                || format!(
+                    "sha256:{:x}",
+                    <sha2::Sha256 as sha2::Digest>::digest(&blob.value)
+                ) != owner.sha256
+            {
+                return Err(Error::config(
+                    "governed_scope_archive_root",
+                    "visual media bytes differ from their typed owner",
+                ));
+            }
+        } else if blob.namespace
+            == store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE
         {
+            let (byte_len, sha256) = transcript_blob_owners.get(&blob.key).ok_or_else(|| {
+                Error::config(
+                    "governed_scope_archive_root",
+                    "blob has no typed transcript item owner",
+                )
+            })?;
+            if !store_internal::unified_transcript::is_valid_transcript_blob_key(&blob.key)
+                || blob.value.len() as u64 != *byte_len
+                || format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&blob.value)) != *sha256
+            {
+                return Err(Error::config(
+                    "governed_scope_archive_root",
+                    "transcript blob bytes differ from their typed item owner",
+                ));
+            }
+        } else {
             return Err(Error::config(
                 "governed_scope_archive_root",
-                "visual media bytes differ from their typed owner",
+                "blob namespace is not allowed in governed archive",
             ));
         }
         entries.push(GovernedScopeArchiveEntry::blob(
@@ -186,11 +215,17 @@ pub(super) fn project_subject_archive(
             && event.scope.subject_id == scope.mounted_subject_id
     });
 
-    // Ordinary archives retain the governed semantic episode only. The explicit
-    // media path carries typed visual blobs under the same scoped read fence.
-    if !include_visual_media {
-        snapshot.blobs.clear();
-    }
+    store_internal::unified_transcript::scrub_open_v32_turns_from_snapshot(snapshot)?;
+
+    // Ordinary archives retain only owned private transcript blobs (when include_private)
+    // and typed visual media blobs (when include_visual_media); unowned blobs are dropped.
+    snapshot.blobs.retain(|blob| {
+        (include_visual_media
+            && blob.namespace == store_internal::perception::PERCEPTION_MEDIA_NAMESPACE)
+            || (include_private
+                && blob.namespace
+                    == store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE)
+    });
 
     let removed_owners = if !include_private {
         redact_private_snapshot_entries(
@@ -272,12 +307,20 @@ pub(super) fn validate_public_procedural_archive_doc(
             "public archive cannot import protected owner or worker state",
         ));
     }
-    if doc.namespace == "conversation_transcript" {
-        let record: bm_core::memory::TranscriptTurnRecord =
+    if doc.namespace
+        == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+    {
+        let header: bm_core::memory::TranscriptTurnHeader =
             bm_core::compact_runtime::json::from_value(doc.value.clone()).map_err(|_| {
                 Error::config("memory_space_import", "invalid transcript archive record")
             })?;
-        if record.learning_evidence.is_some() || !record.tool_observations.is_empty() {
+        if header.learning_evidence.is_some()
+            || header.selection_receipt_id.is_some()
+            || header
+                .settled_summary
+                .as_ref()
+                .is_some_and(|summary| !summary.tool_observations.is_empty())
+        {
             return Err(Error::config(
                 "memory_space_import",
                 "public archive cannot restore raw procedural evidence",
@@ -287,27 +330,25 @@ pub(super) fn validate_public_procedural_archive_doc(
     Ok(())
 }
 
-pub(super) fn public_procedural_transcript_projection(
-    record: &bm_core::memory::TranscriptTurnRecord,
-) -> bm_core::memory::TranscriptTurnRecord {
-    let mut projected = record.clone();
+pub(super) fn public_procedural_turn_header_projection(
+    header: &bm_core::memory::TranscriptTurnHeader,
+) -> bm_core::memory::TranscriptTurnHeader {
+    let mut projected = header.clone();
     projected.learning_evidence = None;
-    projected.tool_observations.clear();
+    projected.selection_receipt_id = None;
+    if let Some(summary) = &mut projected.settled_summary {
+        summary.tool_observations.clear();
+        if summary.delivery_status == bm_core::memory::MemoryTurnDeliveryStatus::Delivered
+            && summary.message_refs.iter().all(|m| m.settlement.is_none())
+        {
+            summary.delivery_status = bm_core::memory::MemoryTurnDeliveryStatus::UserOnly;
+        }
+    }
     projected
 }
 
 pub(super) fn redact_procedural_archive_evidence(snapshot: &mut StoreSnapshot) -> Result<usize> {
     let before = snapshot.json_docs.len();
-    if snapshot
-        .json_docs
-        .iter()
-        .any(|doc| doc.namespace == "session")
-    {
-        return Err(Error::config(
-            "memory_space_export",
-            "unexpected session shadow in transcript store",
-        ));
-    }
     let docs = std::mem::take(&mut snapshot.json_docs);
     for doc in docs {
         if !store_internal::json_document_is_protected_owner(&doc.namespace, &doc.value)? {
@@ -316,15 +357,17 @@ pub(super) fn redact_procedural_archive_evidence(snapshot: &mut StoreSnapshot) -
     }
     let mut redactions = before.saturating_sub(snapshot.json_docs.len());
     for doc in &mut snapshot.json_docs {
-        if doc.namespace != "conversation_transcript" {
+        if doc.namespace
+            != crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        {
             continue;
         }
-        let record: bm_core::memory::TranscriptTurnRecord =
+        let header: bm_core::memory::TranscriptTurnHeader =
             bm_core::compact_runtime::json::from_value(doc.value.clone()).map_err(|_| {
                 Error::config("memory_space_export", "invalid transcript archive record")
             })?;
-        let projected = public_procedural_transcript_projection(&record);
-        if projected != record {
+        let projected = public_procedural_turn_header_projection(&header);
+        if projected != header {
             // A public archive is a disclosed projection, not a raw backup of the
             // learning worker. Preserve chat identity/content without exporting
             // tool results or creating a replayable feedback authority.
@@ -1377,6 +1420,10 @@ pub(super) fn snapshot_doc_requires_private_export(doc: &StoreSnapshotJsonDoc) -
         | bm_core::memory::MEMORY_GRAPH_NODE_NAMESPACE
         | bm_core::memory::MEMORY_GRAPH_EDGE_NAMESPACE
         | bm_core::memory::MEMORY_GRAPH_BACKLINK_NAMESPACE => false,
+        store_internal::unified_transcript::CONVERSATION_META_NAMESPACE
+        | store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        | store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+        | store_internal::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE => true,
         _ => snapshot_json_requires_private_export(&doc.namespace, &doc.value),
     }
 }

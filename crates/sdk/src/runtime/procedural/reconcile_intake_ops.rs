@@ -301,6 +301,24 @@ impl MemoryRuntime {
                             crate::ProceduralLearningErrorKeyV1::RepairRequired,
                         ));
                     }
+                    let turn_fence =
+                        crate::store_internal::unified_transcript_cas::TranscriptTurnCasFence::load_settled(
+                            store,
+                            &key,
+                            &ledger.identity.mounted_subject_id,
+                            &ledger.identity.turn_id,
+                        )?;
+                    if turn_fence.header.turn_seq != transcript.sequence
+                        || bm_core::memory::CanonicalTurnCommitmentV1::from_turn_header(
+                            &turn_fence.header,
+                        )? != bm_core::memory::CanonicalTurnCommitmentV1::from_turn_record(
+                            &transcript,
+                        )?
+                    {
+                        return Err(feedback_error(
+                            crate::ProceduralLearningErrorKeyV1::RepairRequired,
+                        ));
+                    }
                     for (namespace, key, value) in [
                         (
                             PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
@@ -317,21 +335,6 @@ impl MemoryRuntime {
                             source_job_doc.key,
                             source_job_doc.value,
                         ),
-                        (
-                            "conversation_transcript",
-                            crate::store_internal::transcript_turn_storage_key(
-                                &key,
-                                &ledger.identity.mounted_subject_id,
-                                &ledger.identity.turn_id,
-                            ),
-                            bm_core::compact_runtime::json::to_value(&transcript).map_err(
-                                |_| {
-                                    feedback_error(
-                                        crate::ProceduralLearningErrorKeyV1::RepairRequired,
-                                    )
-                                },
-                            )?,
-                        ),
                     ] {
                         source_preconditions.push(StoreJsonPrecondition::Exact {
                             namespace: namespace.into(),
@@ -339,6 +342,7 @@ impl MemoryRuntime {
                             value,
                         });
                     }
+                    source_preconditions.push(turn_fence.into_exact_precondition());
                     sources.push((source_job, transcript));
                 }
             }

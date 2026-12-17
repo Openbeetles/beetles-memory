@@ -1310,7 +1310,12 @@ pub(crate) fn complete_procedural_feedback_job(
                 namespace,
                 key,
                 value,
-            } if namespace == "conversation_transcript" && key == &source_key => Some(value),
+            } if namespace
+                == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                && key == &source_key =>
+            {
+                Some(value)
+            }
             _ => None,
         })
         .ok_or_else(|| {
@@ -1319,9 +1324,9 @@ pub(crate) fn complete_procedural_feedback_job(
                 "exact source precondition is missing",
             )
         })?;
-    let source: bm_core::memory::TranscriptTurnRecord =
+    let source: bm_core::memory::TranscriptTurnHeader =
         decode(source_value.clone(), "procedural_feedback_complete")?;
-    let evidence = source.learning_evidence.as_ref().ok_or_else(|| {
+    let evidence = source.learning_evidence.as_deref().ok_or_else(|| {
         Error::conflict("procedural_feedback_complete", "source evidence is missing")
     })?;
     let producer = read_authorized_procedural_evidence(
@@ -1350,7 +1355,7 @@ pub(crate) fn complete_procedural_feedback_job(
     }
     let contributions = evidence.execution_contributions_for_job(&before_job)?;
     let method_contributions =
-        evidence.method_task_contributions_for_job(&before_job, &source, |reference| {
+        evidence.method_task_contributions_for_job_header(&before_job, &source, |reference| {
             let key = bm_core::skills::agent_tool_experience_material_key(
                 &reference.memory_space_id,
                 &bm_core::skills::AgentToolExperienceOwningScopeV1::Subject {
@@ -1722,14 +1727,18 @@ pub(super) fn previously_erased_semantic_method(
         )?;
         let source = TranscriptLearningSource::semantic(&job)?;
         let value = reads
-            .before("conversation_transcript", &source.storage_key())?
+            .before(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                &source.storage_key(),
+            )?
             .ok_or_else(|| Error::config(stage, "semantic erasure source is missing"))?;
-        let turn: bm_core::memory::TranscriptTurnRecord = decode(value, stage)?;
-        turn.validate_canonical_intake()?;
-        if turn.key != source.key
-            || turn.subject != source.subject_id
+        let turn: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
+        turn.validate_header()?;
+        if !turn.turn_phase.is_settled()
+            || turn.key != source.key
+            || turn.mounted_subject_id != source.subject_id
             || turn.turn_id != source.turn_id
-            || turn.sequence != source.sequence
+            || turn.turn_seq != source.sequence
         {
             return Err(Error::config(
                 stage,

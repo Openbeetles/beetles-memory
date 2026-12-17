@@ -13,8 +13,7 @@ use crate::agent_tools::request_scoped_agent_tool_registry;
 use crate::budget_io::{bounded_json_request, read_bounded_json, BoundedStreamReader};
 use crate::budget_io::{validate_json, StreamBudgetTracker, StreamProtocol};
 use crate::maintenance::{
-    canonical_gateway_turn_id, ensure_gateway_request_id, run_text_maintenance, BoundedText,
-    GatewayInputTranscript, GatewayMaintenancePlan, GatewayMaintenancePlanInput,
+    canonical_gateway_turn_id, ensure_gateway_request_id, BoundedText, GatewayInputTranscript,
 };
 use crate::ollama_passthrough::{
     classify_ollama_route, ollama_passthrough_audit_id, ollama_passthrough_prefers_stream,
@@ -25,6 +24,10 @@ use crate::ollama_privacy::{
 };
 use crate::projection::render_model_facing_projection;
 use crate::provider::select_provider_for_kind;
+use crate::turn_lifecycle::{
+    extract_chat_trailing_tool_results, GatewayActiveTurnSession, GatewayModelStepOutput,
+    GatewayToolCallOutput, GatewayTurnBeginInput, GatewayTurnProtocolMode,
+};
 use crate::{
     GatewayAuditOutcome, GatewayAuditReport, GatewayAuditStage, GatewayConfig, GatewayError,
     GatewayProviderConfig, GatewayProviderKind, GatewayRequestBudgetContext, GatewayRuntime,
@@ -90,21 +93,34 @@ impl OllamaGatewayResponse {
         }
     }
 
-    fn prepare_post_reply_maintenance(
+    pub(crate) fn finish_deferred_maintenance_interrupted(&mut self) {
+        if let Some(outcome) = self.body.finish_deferred_maintenance_interrupted() {
+            self.audit
+                .record_stage(GatewayAuditStage::Maintenance, outcome);
+        }
+    }
+
+    fn prepare_post_reply_session(
         &mut self,
-        plan: GatewayMaintenancePlan,
+        session: GatewayActiveTurnSession,
         endpoint: OllamaCompletionEndpoint,
     ) {
+        if self.status_code >= 400 {
+            let outcome = session.settle_upstream_failure();
+            self.audit
+                .record_stage(GatewayAuditStage::Maintenance, outcome.into());
+            return;
+        }
         match &mut self.body {
             OllamaGatewayBody::Json(body) => {
-                let outcome = run_ollama_json_maintenance(plan, endpoint, body);
+                let outcome = run_ollama_json_session(session, endpoint, body);
                 self.audit
                     .record_stage(GatewayAuditStage::Maintenance, outcome.into());
             }
             OllamaGatewayBody::Ndjson(body) => {
                 let placeholder = OllamaNdjsonBody::buffered(Vec::new());
                 let owned = std::mem::replace(body, placeholder);
-                *body = owned.with_deferred_maintenance(plan, endpoint);
+                *body = owned.with_deferred_maintenance(session, endpoint);
             }
         }
     }
@@ -171,6 +187,15 @@ impl OllamaGatewayBody {
                 .map(GatewayAuditOutcome::from),
         }
     }
+
+    fn finish_deferred_maintenance_interrupted(&mut self) -> Option<GatewayAuditOutcome> {
+        match self {
+            Self::Json(_) => None,
+            Self::Ndjson(body) => body
+                .finish_deferred_maintenance_interrupted()
+                .map(GatewayAuditOutcome::from),
+        }
+    }
 }
 
 pub trait OllamaNdjsonStream: Send {
@@ -227,10 +252,11 @@ impl OllamaNdjsonBody {
 
     fn with_deferred_maintenance(
         mut self,
-        plan: GatewayMaintenancePlan,
+        session: GatewayActiveTurnSession,
         endpoint: OllamaCompletionEndpoint,
     ) -> Self {
-        self.deferred_maintenance = Some(Box::new(OllamaDeferredMaintenance::new(plan, endpoint)));
+        self.deferred_maintenance =
+            Some(Box::new(OllamaDeferredMaintenance::new(session, endpoint)));
         self
     }
 
@@ -283,6 +309,14 @@ impl OllamaNdjsonBody {
         self.deferred_maintenance
             .take()
             .map(|maintenance| maintenance.finish())
+    }
+
+    fn finish_deferred_maintenance_interrupted(
+        &mut self,
+    ) -> Option<crate::maintenance::GatewayMaintenanceRunOutcome> {
+        self.deferred_maintenance
+            .take()
+            .map(|maintenance| maintenance.finish_interrupted())
     }
 }
 
@@ -644,19 +678,37 @@ fn handle_chat(
     if force_ollama_think_false(&mut upstream_body) {
         audit.record_note("ollama_thinking_request_forced_false");
     }
-    let maintenance_plan = GatewayMaintenancePlan::new(GatewayMaintenancePlanInput {
-        auth: request.scope.auth,
-        runtime,
-        input_messages: input_transcript.messages.clone(),
-        conversation,
-        turn_source,
-        turn_id,
-        external_content_used,
-        selection_receipt: projection.report().selection_receipt().cloned(),
-        pressure: config.projection.pressure,
-        mode_input: RuntimeLifecycleModeInput::default(),
-        budget: context.report().maintenance_budget,
-    });
+    let trailing_tool_results = extract_chat_trailing_tool_results(body_object.get("messages"));
+    let request_id = request
+        .scope
+        .request_id_hint
+        .clone()
+        .unwrap_or_else(|| turn_id.clone());
+    let turn_session = GatewayActiveTurnSession::begin_or_continue(
+        gateway,
+        GatewayTurnBeginInput {
+            auth: request.scope.auth,
+            runtime,
+            conversation,
+            has_explicit_conversation_scope: scope.has_explicit_conversation_scope,
+            previous_response_id: None,
+            turn_source,
+            default_turn_id: turn_id,
+            request_id,
+            input_messages: input_transcript.messages.clone(),
+            trailing_tool_results,
+            external_content_used,
+            selection_receipt: projection.report().selection_receipt().cloned(),
+            pressure: config.projection.pressure,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            maintenance_budget: context.report().maintenance_budget,
+            reply_max_bytes: context
+                .report()
+                .transcript_governance_budget
+                .transcript_message_max_bytes,
+            mode: GatewayTurnProtocolMode::ContinuationCapable,
+        },
+    )?;
     let upstream_request = OllamaUpstreamRequest {
         endpoint: "/chat".to_string(),
         body: upstream_body,
@@ -664,10 +716,14 @@ fn handle_chat(
         model,
         extracted_user_text,
     };
-    let response = upstream.chat(provider, upstream_request).map_err(|error| {
-        audit.record_stage(GatewayAuditStage::Upstream, GatewayAuditOutcome::Failed);
-        GatewayError::upstream_unavailable(error.to_string())
-    })?;
+    let response = match upstream.chat(provider, upstream_request) {
+        Ok(response) => response,
+        Err(error) => {
+            let _ = turn_session.settle_upstream_failure();
+            audit.record_stage(GatewayAuditStage::Upstream, GatewayAuditOutcome::Failed);
+            return Err(GatewayError::upstream_unavailable(error.to_string()));
+        }
+    };
     audit.record_stage(GatewayAuditStage::Upstream, GatewayAuditOutcome::Succeeded);
     let mut response = upstream_response_to_gateway(context, response, audit)?;
     if response.apply_thinking_response_policy() {
@@ -675,7 +731,7 @@ fn handle_chat(
             .audit
             .record_note("ollama_thinking_response_stripped");
     }
-    response.prepare_post_reply_maintenance(maintenance_plan, OllamaCompletionEndpoint::Chat);
+    response.prepare_post_reply_session(turn_session, OllamaCompletionEndpoint::Chat);
     Ok(response)
 }
 
@@ -799,19 +855,36 @@ fn handle_generate(
     if used_prompt_prefix_fallback {
         audit.record_note("ollama_generate_prompt_prefix_fallback");
     }
-    let maintenance_plan = GatewayMaintenancePlan::new(GatewayMaintenancePlanInput {
-        auth: request.scope.auth,
-        runtime,
-        input_messages: input_transcript.messages,
-        conversation,
-        turn_source,
-        turn_id,
-        external_content_used,
-        selection_receipt: projection.report().selection_receipt().cloned(),
-        pressure: config.projection.pressure,
-        mode_input: RuntimeLifecycleModeInput::default(),
-        budget: context.report().maintenance_budget,
-    });
+    let request_id = request
+        .scope
+        .request_id_hint
+        .clone()
+        .unwrap_or_else(|| turn_id.clone());
+    let turn_session = GatewayActiveTurnSession::begin_or_continue(
+        gateway,
+        GatewayTurnBeginInput {
+            auth: request.scope.auth,
+            runtime,
+            conversation,
+            has_explicit_conversation_scope: scope.has_explicit_conversation_scope,
+            previous_response_id: None,
+            turn_source,
+            default_turn_id: turn_id,
+            request_id,
+            input_messages: input_transcript.messages,
+            trailing_tool_results: Vec::new(),
+            external_content_used,
+            selection_receipt: projection.report().selection_receipt().cloned(),
+            pressure: config.projection.pressure,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            maintenance_budget: context.report().maintenance_budget,
+            reply_max_bytes: context
+                .report()
+                .transcript_governance_budget
+                .transcript_message_max_bytes,
+            mode: GatewayTurnProtocolMode::SingleShotOnly,
+        },
+    )?;
     let upstream_request = OllamaUpstreamRequest {
         endpoint: "/generate".to_string(),
         body: upstream_body,
@@ -819,12 +892,14 @@ fn handle_generate(
         model,
         extracted_user_text,
     };
-    let response = upstream
-        .generate(provider, upstream_request)
-        .map_err(|error| {
+    let response = match upstream.generate(provider, upstream_request) {
+        Ok(response) => response,
+        Err(error) => {
+            let _ = turn_session.settle_upstream_failure();
             audit.record_stage(GatewayAuditStage::Upstream, GatewayAuditOutcome::Failed);
-            GatewayError::upstream_unavailable(error.to_string())
-        })?;
+            return Err(GatewayError::upstream_unavailable(error.to_string()));
+        }
+    };
     audit.record_stage(GatewayAuditStage::Upstream, GatewayAuditOutcome::Succeeded);
     let mut response = upstream_response_to_gateway(context, response, audit)?;
     if response.apply_thinking_response_policy() {
@@ -832,7 +907,7 @@ fn handle_generate(
             .audit
             .record_note("ollama_thinking_response_stripped");
     }
-    response.prepare_post_reply_maintenance(maintenance_plan, OllamaCompletionEndpoint::Generate);
+    response.prepare_post_reply_session(turn_session, OllamaCompletionEndpoint::Generate);
     Ok(response)
 }
 
@@ -1127,18 +1202,19 @@ enum OllamaCompletionEndpoint {
 }
 
 struct OllamaDeferredMaintenance {
-    plan: GatewayMaintenancePlan,
+    session: Option<GatewayActiveTurnSession>,
     endpoint: OllamaCompletionEndpoint,
     accumulator: OllamaReplyAccumulator,
 }
 
 impl OllamaDeferredMaintenance {
-    fn new(plan: GatewayMaintenancePlan, endpoint: OllamaCompletionEndpoint) -> Self {
-        let budget = plan.budget();
+    fn new(session: GatewayActiveTurnSession, endpoint: OllamaCompletionEndpoint) -> Self {
+        let max_bytes = session.reply_max_bytes().max(4096);
+        let step_seed = ollama_call_step_seed(session.request_id());
         Self {
-            plan,
+            session: Some(session),
             endpoint,
-            accumulator: OllamaReplyAccumulator::new(budget),
+            accumulator: OllamaReplyAccumulator::new(max_bytes, step_seed),
         }
     }
 
@@ -1146,41 +1222,72 @@ impl OllamaDeferredMaintenance {
         self.accumulator.observe_ndjson_chunk(chunk, self.endpoint);
     }
 
-    fn finish(self) -> crate::maintenance::GatewayMaintenanceRunOutcome {
-        let (reply_content, saw_done) = self.accumulator.into_parts(self.endpoint);
-        if !saw_done {
+    fn finish(mut self) -> crate::maintenance::GatewayMaintenanceRunOutcome {
+        let Some(session) = self.session.take() else {
             return crate::maintenance::GatewayMaintenanceRunOutcome::Skipped;
-        }
-        run_text_maintenance(self.plan, reply_content)
+        };
+        let (output, saw_done) = self.accumulator.take_step_output(self.endpoint);
+        session.apply_model_output(output, saw_done)
+    }
+
+    fn finish_interrupted(mut self) -> crate::maintenance::GatewayMaintenanceRunOutcome {
+        let Some(session) = self.session.take() else {
+            return crate::maintenance::GatewayMaintenanceRunOutcome::Skipped;
+        };
+        let (mut output, _) = self.accumulator.take_step_output(self.endpoint);
+        output.terminal_status = Some(bm_sdk::TurnTerminalStatus::IncompleteStream);
+        session.apply_model_output(output, false)
     }
 }
 
-fn run_ollama_json_maintenance(
-    plan: GatewayMaintenancePlan,
+impl Drop for OllamaDeferredMaintenance {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            let (mut output, _) = self.accumulator.take_step_output(self.endpoint);
+            output.terminal_status = Some(bm_sdk::TurnTerminalStatus::IncompleteStream);
+            let _ = session.apply_model_output(output, false);
+        }
+    }
+}
+
+fn ollama_call_step_seed(request_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(request_id.as_bytes());
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        hash[0], hash[1], hash[2], hash[3]
+    )
+}
+
+fn run_ollama_json_session(
+    session: GatewayActiveTurnSession,
     endpoint: OllamaCompletionEndpoint,
     body: &Value,
 ) -> crate::maintenance::GatewayMaintenanceRunOutcome {
-    let mut accumulator = OllamaReplyAccumulator::new(plan.budget());
+    let max_bytes = session.reply_max_bytes().max(4096);
+    let step_seed = ollama_call_step_seed(session.request_id());
+    let mut accumulator = OllamaReplyAccumulator::new(max_bytes, step_seed);
     accumulator.observe_json_response(body, endpoint);
-    let (reply_content, saw_done) = accumulator.into_parts(endpoint);
-    if !saw_done {
-        return crate::maintenance::GatewayMaintenanceRunOutcome::Skipped;
-    }
-    run_text_maintenance(plan, reply_content)
+    let (output, saw_done) = accumulator.take_step_output(endpoint);
+    session.apply_model_output(output, saw_done)
 }
 
 struct OllamaReplyAccumulator {
     reply: BoundedText,
     ndjson_buffer: String,
     saw_done: bool,
+    step_seed: String,
+    tool_calls: Vec<GatewayToolCallOutput>,
 }
 
 impl OllamaReplyAccumulator {
-    fn new(budget: bm_sdk::MaintenanceBudget) -> Self {
+    fn new(max_bytes: usize, step_seed: String) -> Self {
         Self {
-            reply: BoundedText::new(budget.reply_input_max_chars, budget.reply_input_max_bytes),
+            reply: BoundedText::new(max_bytes, max_bytes),
             ndjson_buffer: String::new(),
             saw_done: false,
+            step_seed,
+            tool_calls: Vec::new(),
         }
     }
 
@@ -1227,14 +1334,75 @@ impl OllamaReplyAccumulator {
         if let Some(content) = message.get("content").and_then(Value::as_str) {
             self.reply.push_str(content);
         }
+        if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+            for call in calls {
+                let func = call.get("function");
+                let name = func
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let call_id = call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "ollama-call-{}-{}",
+                            self.step_seed,
+                            self.tool_calls.len() + 1
+                        )
+                    });
+                let arguments_json = func
+                    .and_then(|f| f.get("arguments"))
+                    .map(|v| match v {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .unwrap_or_else(|| "{}".to_string());
+                self.tool_calls.push(GatewayToolCallOutput {
+                    call_id,
+                    tool_name: name,
+                    arguments_json,
+                });
+            }
+        }
     }
 
-    fn into_parts(mut self, endpoint: OllamaCompletionEndpoint) -> (String, bool) {
+    fn take_step_output(
+        &mut self,
+        endpoint: OllamaCompletionEndpoint,
+    ) -> (GatewayModelStepOutput, bool) {
         if !self.ndjson_buffer.trim().is_empty() {
             let line = std::mem::take(&mut self.ndjson_buffer);
             self.observe_ndjson_line(&line, endpoint);
         }
-        (self.reply.into_string(), self.saw_done)
+        let tool_calls = std::mem::take(&mut self.tool_calls);
+        let finish_reason = if !tool_calls.is_empty() {
+            Some("tool_calls".to_string())
+        } else {
+            None
+        };
+        let reply = self.reply.take_string();
+        let saw_done = self.saw_done;
+        (
+            GatewayModelStepOutput {
+                assistant_text: reply,
+                tool_calls,
+                response_id: None,
+                finish_reason,
+                terminal_status: if saw_done {
+                    Some(bm_sdk::TurnTerminalStatus::Completed)
+                } else {
+                    Some(bm_sdk::TurnTerminalStatus::IncompleteStream)
+                },
+            },
+            saw_done,
+        )
     }
 }
 
@@ -1342,8 +1510,13 @@ impl OllamaNativeUpstream for ReqwestOllamaNativeUpstream {
         )?
         .send()
         .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-        if request.stream {
-            let status_code = response.status().as_u16();
+        let status_code = response.status().as_u16();
+        let is_ndjson = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("ndjson"));
+        if request.stream && (status_code < 400 || is_ndjson) {
             return Ok(OllamaUpstreamResponse::Ndjson {
                 status_code,
                 body: OllamaNdjsonBody::streaming(Box::new(ReqwestLineNdjsonStream::new(
@@ -1367,8 +1540,13 @@ impl OllamaNativeUpstream for ReqwestOllamaNativeUpstream {
         )?
         .send()
         .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))?;
-        if request.stream {
-            let status_code = response.status().as_u16();
+        let status_code = response.status().as_u16();
+        let is_ndjson = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.contains("ndjson"));
+        if request.stream && (status_code < 400 || is_ndjson) {
             return Ok(OllamaUpstreamResponse::Ndjson {
                 status_code,
                 body: OllamaNdjsonBody::streaming(Box::new(ReqwestLineNdjsonStream::new(

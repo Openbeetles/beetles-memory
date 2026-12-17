@@ -592,7 +592,9 @@ fn pfi2_producer_registration_persists_subject_root_without_assets() {
             .unwrap()
             .is_empty());
         assert!(platform
-            .read_json_namespace("conversation_transcript")
+            .read_json_namespace(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+            )
             .unwrap()
             .is_empty());
         let before_retry = image(&platform);
@@ -1472,16 +1474,21 @@ fn pfi2_archive_plain_tool_turn_replacement_preserves_other_subject_queries() {
                 .unwrap();
         }
         let records = platform
-            .read_json_namespace("conversation_transcript")
+            .read_json_namespace(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            )
             .unwrap();
         assert_eq!(records.len(), 2);
-        assert!(records
-            .iter()
-            .all(
-                |doc| serde_json::from_value::<TranscriptTurnRecord>(doc.value.clone())
-                    .is_ok_and(|record| record.learning_evidence.is_none()
-                        && !record.tool_observations.is_empty())
-            ));
+        assert!(records.iter().all(|doc| {
+            serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(doc.value.clone())
+                .is_ok_and(|header| {
+                    header.learning_evidence.is_none()
+                        && header
+                            .settled_summary
+                            .as_ref()
+                            .is_some_and(|s| !s.tool_observations.is_empty())
+                })
+        }));
         assert!(platform
             .read_json_namespace(crate::store_internal::schema::PROCEDURAL_FEEDBACK_JOB_NAMESPACE)
             .unwrap()
@@ -1523,7 +1530,9 @@ fn pfi2_archive_plain_tool_turn_replacement_preserves_other_subject_queries() {
         );
         assert_eq!(
             platform
-                .read_json_namespace("conversation_transcript")
+                .read_json_namespace(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                )
                 .unwrap(),
             records
         );
@@ -1538,7 +1547,9 @@ fn pfi2_archive_plain_tool_turn_replacement_preserves_other_subject_queries() {
         };
         assert_eq!(
             platform
-                .read_json_namespace("conversation_transcript")
+                .read_json_namespace(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                )
                 .unwrap(),
             records
         );
@@ -1756,12 +1767,18 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
             };
             let original = export(&platform);
             let original_transcripts = platform
-                .read_json_namespace("conversation_transcript")
+                .read_json_namespace(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                )
                 .unwrap();
             assert!(original_transcripts.iter().any(|document| {
-                serde_json::from_value::<TranscriptTurnRecord>(document.value.clone()).is_ok_and(
-                    |record| record.subject == a.subject_id() && record.learning_evidence.is_some(),
+                serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(
+                    document.value.clone(),
                 )
+                .is_ok_and(|header| {
+                    header.mounted_subject_id == a.subject_id()
+                        && header.learning_evidence.is_some()
+                })
             }));
             for changed_field in ["body", "host_ref", "lifecycle"] {
                 // Produce a completely valid alternative archive through the
@@ -1837,7 +1854,9 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                 .expect("identical archive preserves target authority");
             assert_eq!(
                 platform
-                    .read_json_namespace("conversation_transcript")
+                    .read_json_namespace(
+                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                    )
                     .unwrap(),
                 original_transcripts,
                 "same-store restore must preserve the actual complete evidence record"
@@ -1896,16 +1915,23 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                 .unwrap();
             import(&donor, original.clone()).unwrap();
             let donor_records = donor
-                .read_json_namespace("conversation_transcript")
+                .read_json_namespace(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                )
                 .unwrap();
             assert!(!donor_records.is_empty());
             assert!(
                 donor_records.iter().all(|document| {
-                    serde_json::from_value::<TranscriptTurnRecord>(document.value.clone())
-                        .is_ok_and(|record| {
-                            record.learning_evidence.is_none()
-                                && record.tool_observations.is_empty()
-                        })
+                    serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(
+                        document.value.clone(),
+                    )
+                    .is_ok_and(|header| {
+                        header.learning_evidence.is_none()
+                            && header
+                                .settled_summary
+                                .as_ref()
+                                .is_none_or(|s| s.tool_observations.is_empty())
+                    })
                 }),
                 "a fresh target cannot inherit the source store's execution authority"
             );

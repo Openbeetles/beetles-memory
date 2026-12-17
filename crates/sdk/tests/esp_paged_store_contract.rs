@@ -19,6 +19,8 @@ mod isolation;
 mod learning;
 #[path = "esp_paged_store_contract/schema.rs"]
 mod schema;
+#[path = "esp_paged_store_contract/unified_transcript.rs"]
+mod unified_transcript;
 
 use bm_sdk::*;
 use flash::{Cut, Firmware, Flash};

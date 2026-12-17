@@ -1609,7 +1609,6 @@ impl MemoryRuntime {
             cadence: "esp_lightweight".to_owned(),
             current_chat_id: self.config.scope.chat_id.clone(),
             daily_aggregate_candidates: Vec::new(),
-            transcript_rollup_candidates: Vec::new(),
             factual_reconcile_candidates: Vec::new(),
             factual_compaction_candidates: Vec::new(),
             report_only_repair_candidates: Vec::new(),

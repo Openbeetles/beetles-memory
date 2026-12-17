@@ -2,7 +2,7 @@
 //! Keep private learning evidence and report omitted canonical turns precisely.
 use super::*;
 use crate::store_internal::{perception, recall_index, schema, transcript_query, ArchiveDataRow};
-use bm_core::memory::{ProceduralFeedbackJobV2, TranscriptLifecycleState, TranscriptTurnRecord};
+use bm_core::memory::{ProceduralFeedbackJobV2, TranscriptLifecycleState, TranscriptTurnHeader};
 
 fn typed(error: crate::MemorySpaceImportConflict) -> Error {
     Error::Other {
@@ -16,23 +16,24 @@ pub(super) fn can_replace(ns: &str) -> bool {
         || matches!(
             ns,
             "conversation_transcript_attr"
-                | "conversation_transcript_alias"
                 | "conversation_transcript_derived_ref"
                 | schema::RECALL_OWNER_SCOPE_BINDING_NAMESPACE
                 | recall_index::ARCHIVE_RECALL_ADDRESS_NAMESPACE
                 | transcript_query::TRANSCRIPT_CATALOG_HEAD_NAMESPACE
                 | transcript_query::TRANSCRIPT_CATALOG_STATE_NAMESPACE
                 | crate::store_internal::message_index::NAMESPACE
+                | crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE
+                | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
         )
 }
 
 pub(super) fn protect_turn(old: Value, incoming: &Value) -> Result<String> {
-    let actual: TranscriptTurnRecord =
+    let actual: TranscriptTurnHeader =
         serde_json::from_value(old).map_err(|e| Error::config(STAGE, e.to_string()))?;
-    actual.validate_canonical_intake()?;
-    let input: TranscriptTurnRecord = serde_json::from_value(incoming.clone())
+    actual.validate_header()?;
+    let input: TranscriptTurnHeader = serde_json::from_value(incoming.clone())
         .map_err(|e| Error::config(STAGE, e.to_string()))?;
-    if input != crate::public_procedural_transcript_projection(&actual) {
+    if input != crate::public_procedural_turn_header_projection(&actual) {
         return Err(typed(
             crate::MemorySpaceImportConflict::ExistingTranscriptDiffers,
         ));
@@ -142,10 +143,10 @@ impl Checked {
         };
         let ns = &doc.namespace;
         let staged = candidate(db, id, ns, &doc.key, cap)?;
-        if ns == "conversation_transcript" {
+        if ns == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
             let raw = super::super::cell::json(db, ns, &doc.key, cap, STAGE)?
                 .ok_or_else(super::documents::target_conflict)?;
-            let actual: TranscriptTurnRecord =
+            let actual: TranscriptTurnHeader =
                 serde_json::from_value(raw).map_err(|e| Error::config(STAGE, e.to_string()))?;
             if staged.is_none() {
                 if actual.learning_evidence.is_some()
@@ -159,7 +160,7 @@ impl Checked {
                 self.omitted += 1;
             } else {
                 self.seen.0 += 1;
-                self.rebind |= crate::public_procedural_transcript_projection(&actual) != actual;
+                self.rebind |= crate::public_procedural_turn_header_projection(&actual) != actual;
             }
             return Ok(None);
         }
@@ -235,12 +236,13 @@ impl Checked {
     }
 }
 
-fn retained(db: &Connection, turn: &TranscriptTurnRecord, cap: usize) -> Result<bool> {
-    let job:Option<Option<String>>=db.prepare_cached("SELECT CASE WHEN octet_length(value_json)<=?7 THEN value_json END FROM bm_kv WHERE namespace=?1 AND
-        value_json ->> '$.work.kind'='feedback' AND value_json ->> '$.work.source.identity.memory_space_id'=?2 AND
-        value_json ->> '$.work.source.identity.mounted_subject_id'=?3 AND value_json ->> '$.work.source.identity.channel_id'=?4 AND
-        value_json ->> '$.work.source.identity.conversation_id'=?5 AND value_json ->> '$.work.source.identity.turn_id'=?6 LIMIT 1")
-        .map_err(sql)?.query_row(params![schema::PROCEDURAL_FEEDBACK_JOB_NAMESPACE,turn.key.memory_space_id,turn.subject,turn.key.channel_id,turn.key.conversation_id,turn.turn_id,i64::try_from(cap).unwrap_or(i64::MAX)],|r|r.get(0)).optional().map_err(sql)?;
+fn retained(db: &Connection, turn: &TranscriptTurnHeader, cap: usize) -> Result<bool> {
+    // Use literal namespace='procedural_feedback_jobs' so SQLite statically hits partial index bm_procedural_feedback_jobs_scope.
+    let job:Option<Option<String>>=db.prepare_cached("SELECT CASE WHEN octet_length(value_json)<=?6 THEN value_json END FROM bm_kv WHERE namespace='procedural_feedback_jobs' AND
+        value_json ->> '$.work.kind'='feedback' AND value_json ->> '$.work.source.identity.memory_space_id'=?1 AND
+        value_json ->> '$.work.source.identity.mounted_subject_id'=?2 AND value_json ->> '$.work.source.identity.channel_id'=?3 AND
+        value_json ->> '$.work.source.identity.conversation_id'=?4 AND value_json ->> '$.work.source.identity.turn_id'=?5 LIMIT 1")
+        .map_err(sql)?.query_row(params![turn.key.memory_space_id,turn.mounted_subject_id,turn.key.channel_id,turn.key.conversation_id,turn.turn_id,i64::try_from(cap).unwrap_or(i64::MAX)],|r|r.get(0)).optional().map_err(sql)?;
     if let Some(raw) = job {
         let raw = raw.ok_or_else(|| {
             store_budget_error("retained feedback job exceeds the archive working set")

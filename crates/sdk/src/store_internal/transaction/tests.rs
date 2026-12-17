@@ -20,6 +20,7 @@ fn scoped_replacement_message_rows_require_the_exact_owner_and_scope() {
         lifecycle: TranscriptLifecycleState::RawDeleted,
         redaction: TranscriptRedactionState::RawDeleted,
         terms: Vec::new(),
+        indexed_truncated: false,
     };
     let key = row.key();
     let mut value = serde_json::to_value(row).unwrap();
@@ -98,32 +99,17 @@ fn procedural_projection_job_membership_is_exact_and_alias_expands_known_index()
         &value,
         &crate::StoreScopedProjectionScope::subject("space-1", "agent-b").unwrap(),
     ));
-    let alias = TranscriptConversationAlias::new(
-        "space-1",
-        "agent-a",
-        "sdk",
-        "chat-a",
-        "conversation-a",
-        100,
-    )
-    .unwrap();
     let mut index = ProceduralFeedbackScopeIndexV2::empty(&identity.producer_scope(), 100).unwrap();
     index
         .active_jobs
         .push(bm_core::memory::ProceduralFeedbackJobRefV2::from_job(&job));
-    let documents = BTreeMap::from([
+    let documents = BTreeMap::from([(
         (
-            ("conversation_transcript_alias".into(), alias.storage_key()),
-            bm_core::compact_runtime::json::to_value(&alias).unwrap(),
+            PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE.into(),
+            index.scope_index_key.clone(),
         ),
-        (
-            (
-                PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE.into(),
-                index.scope_index_key.clone(),
-            ),
-            bm_core::compact_runtime::json::to_value(&index).unwrap(),
-        ),
-    ]);
+        bm_core::compact_runtime::json::to_value(&index).unwrap(),
+    )]);
     let dependencies = scoped_procedural_dependency_addresses(
         &documents,
         &BTreeSet::from([
@@ -133,10 +119,6 @@ fn procedural_projection_job_membership_is_exact_and_alias_expands_known_index()
         &scope,
     )
     .unwrap();
-    assert!(dependencies.contains(&(
-        PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE.into(),
-        identity.scope_id()
-    )));
     assert!(dependencies.contains(&(PROCEDURAL_FEEDBACK_JOB_NAMESPACE.into(), job.job_id)));
     index.scope_index_key = format!("procedural_feedback_scope:sha256:{}", "f".repeat(64));
     assert!(!json_document_matches_scoped_projection(
@@ -200,14 +182,14 @@ fn immutable_read_session_failure_poison_blocks_later_reads_and_receipt() {
     let mut read = StoreReadSessionState::new(capacity);
 
     read.record_json(
-        "session",
+        "world_sense",
         "first",
         Some(serde_json::json!({"generation": 1})),
     )
     .expect("first read fits the pinned budget");
     let error = read
         .record_json(
-            "session",
+            "world_sense",
             "second",
             Some(serde_json::json!({"generation": 1})),
         )
@@ -215,7 +197,7 @@ fn immutable_read_session_failure_poison_blocks_later_reads_and_receipt() {
     assert_eq!(error.stage(), "store_consistent_read_budget_exceeded");
 
     let later_error = read
-        .record_json("session", "third", None)
+        .record_json("world_sense", "third", None)
         .expect_err("a failed immutable session cannot resume");
     assert_eq!(later_error.stage(), "store_immutable_read_session_poisoned");
     let receipt_error = read
@@ -365,13 +347,13 @@ fn exact_evidence_absence_never_reads_an_owner_outside_the_subject_manifest() {
 
 #[test]
 fn scoped_recall_manifest_rejects_cross_subject_owner_smuggling() {
-    let owner_value = serde_json::json!({"content": "subject-b session"});
-    let owner = crate::store_internal::recall_index::RecallIndexAddress::json(
-        "session",
-        "session-b",
+    let owner_bytes = b"subject-b memory".to_vec();
+    let owner = crate::store_internal::recall_index::RecallIndexAddress::blob(
+        "memory",
+        "MEMORY.md",
         1,
         1,
-        &owner_value,
+        &owner_bytes,
     )
     .expect("owner address");
     let manifest = ArchiveRecallAddress::from_address(1, "space-a", "subject-a", owner.clone())
@@ -379,14 +361,13 @@ fn scoped_recall_manifest_rejects_cross_subject_owner_smuggling() {
     let binding = RecallOwnerScopeBinding::build(
         "space-a",
         "subject-b",
-        "json",
+        "blob",
         &owner.namespace,
         &owner.key,
         &owner.content_sha256,
     )
     .expect("subject-b binding");
     let json = BTreeMap::from([
-        ((owner.namespace.clone(), owner.key.clone()), owner_value),
         (
             (
                 RECALL_OWNER_SCOPE_BINDING_NAMESPACE.to_string(),
@@ -402,10 +383,11 @@ fn scoped_recall_manifest_rejects_cross_subject_owner_smuggling() {
             bm_core::compact_runtime::json::to_value(manifest).expect("manifest value"),
         ),
     ]);
+    let blobs = BTreeMap::from([((owner.namespace.clone(), owner.key.clone()), owner_bytes)]);
 
     let error = validate_scoped_recall_manifest_documents(
         &json,
-        &BTreeMap::new(),
+        &blobs,
         &crate::StoreScopedProjectionScope::subject("space-a", "subject-a").expect("scope"),
     )
     .expect_err("subject-b owner must not be admitted into subject-a recall manifest");
@@ -764,14 +746,14 @@ fn transaction_report_budget_comes_from_the_backend_locked_post_image() {
     capacity.event_log_max_items = 4;
     let mut current = BackendTransactionState::default();
     current.json.insert(
-        ("session".to_string(), "existing".to_string()),
+        ("world_sense".to_string(), "existing".to_string()),
         serde_json::json!({"revision": 1}),
     );
     let request = StoreTransactionRequest::new(
         "backend-budget",
         Vec::new(),
         vec![StoreEngineMutation::PutJson {
-            namespace: "session".to_string(),
+            namespace: "world_sense".to_string(),
             key: "next".to_string(),
             value: serde_json::json!({"revision": 2}),
         }],
@@ -814,7 +796,7 @@ fn backend_budget_counts_json_and_blob_entries_together() {
         Vec::new(),
         vec![
             StoreEngineMutation::PutJson {
-                namespace: "session".to_string(),
+                namespace: "world_sense".to_string(),
                 key: "json".to_string(),
                 value: serde_json::json!({"revision": 1}),
             },

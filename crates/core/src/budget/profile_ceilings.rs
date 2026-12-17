@@ -45,6 +45,10 @@ pub(super) fn validate_transcript_governance_budget(
         || budget.redaction_items_per_page == 0
         || budget.derived_refs_per_report == 0
         || budget.repair_issues_per_report == 0
+        || budget.transcript_inline_text_max_bytes == 0
+        || budget.transcript_message_max_bytes == 0
+        || budget.tool_payload_inline_max_bytes == 0
+        || budget.max_items_per_append_batch == 0
     {
         return Err(nonproduction_limits_error(
             "transcript_governance_budget_has_zero_field",
@@ -55,7 +59,196 @@ pub(super) fn validate_transcript_governance_budget(
             "message_attrs_exceed_turn_attrs",
         ));
     }
+    if (budget.transcript_index_max_bytes == 0) != (budget.transcript_index_max_terms == 0) {
+        return Err(nonproduction_limits_error(
+            "transcript_index_budget_must_disable_bytes_and_terms_together",
+        ));
+    }
+    if budget.transcript_inline_text_max_bytes > budget.transcript_message_max_bytes {
+        return Err(nonproduction_limits_error(
+            "transcript_inline_text_exceeds_message_max",
+        ));
+    }
+    if budget.tool_payload_blob_max_bytes > 0
+        && budget.tool_payload_inline_max_bytes > budget.tool_payload_blob_max_bytes
+    {
+        return Err(nonproduction_limits_error(
+            "tool_payload_inline_exceeds_blob_max",
+        ));
+    }
     Ok(())
+}
+
+pub(super) fn scale_optional_usize(ceiling: usize, scale: u32) -> usize {
+    if ceiling == 0 {
+        0
+    } else {
+        scale_usize(ceiling, scale).max(1)
+    }
+}
+
+pub(super) fn compile_transcript_governance_budget(
+    ceiling: TranscriptGovernanceBudget,
+    source_scale: u32,
+    store_budget: StoreRuntimeBudget,
+    adapter_budget: AdapterRuntimeBudget,
+) -> TranscriptGovernanceBudget {
+    clamp_transcript_governance_budget(
+        TranscriptGovernanceBudget {
+            transcript_page_size: scale_usize(ceiling.transcript_page_size, source_scale).max(1),
+            host_refs_per_turn: scale_usize(ceiling.host_refs_per_turn, source_scale).max(1),
+            max_attrs_per_turn: scale_usize(ceiling.max_attrs_per_turn, source_scale).max(1),
+            max_attrs_per_message: scale_usize(ceiling.max_attrs_per_message, source_scale).max(1),
+            redaction_items_per_page: scale_usize(ceiling.redaction_items_per_page, source_scale)
+                .max(1),
+            derived_refs_per_report: scale_usize(ceiling.derived_refs_per_report, source_scale)
+                .max(1),
+            repair_issues_per_report: scale_usize(ceiling.repair_issues_per_report, source_scale)
+                .max(1),
+            transcript_inline_text_max_bytes: scale_usize(
+                ceiling.transcript_inline_text_max_bytes,
+                source_scale,
+            )
+            .max(1),
+            transcript_message_max_bytes: scale_usize(
+                ceiling.transcript_message_max_bytes,
+                source_scale,
+            )
+            .max(1),
+            transcript_index_max_bytes: scale_optional_usize(
+                ceiling.transcript_index_max_bytes,
+                source_scale,
+            ),
+            transcript_index_max_terms: scale_optional_usize(
+                ceiling.transcript_index_max_terms,
+                source_scale,
+            ),
+            tool_payload_inline_max_bytes: scale_usize(
+                ceiling.tool_payload_inline_max_bytes,
+                source_scale,
+            )
+            .max(1),
+            tool_payload_blob_max_bytes: scale_optional_usize(
+                ceiling.tool_payload_blob_max_bytes,
+                source_scale,
+            ),
+            max_items_per_append_batch: scale_usize(
+                ceiling.max_items_per_append_batch,
+                source_scale,
+            )
+            .max(2)
+            .min(ceiling.max_items_per_append_batch),
+        },
+        store_budget,
+        adapter_budget,
+    )
+}
+
+pub(super) fn min_transcript_governance_budget(
+    compiled: TranscriptGovernanceBudget,
+    ceiling: TranscriptGovernanceBudget,
+) -> TranscriptGovernanceBudget {
+    let transcript_message_max_bytes = compiled
+        .transcript_message_max_bytes
+        .min(ceiling.transcript_message_max_bytes);
+    let transcript_inline_text_max_bytes = compiled
+        .transcript_inline_text_max_bytes
+        .min(ceiling.transcript_inline_text_max_bytes)
+        .min(transcript_message_max_bytes);
+    let (transcript_index_max_bytes, transcript_index_max_terms) =
+        if compiled.transcript_index_max_bytes == 0
+            || ceiling.transcript_index_max_bytes == 0
+            || compiled.transcript_index_max_terms == 0
+            || ceiling.transcript_index_max_terms == 0
+        {
+            (0, 0)
+        } else {
+            (
+                compiled
+                    .transcript_index_max_bytes
+                    .min(ceiling.transcript_index_max_bytes),
+                compiled
+                    .transcript_index_max_terms
+                    .min(ceiling.transcript_index_max_terms),
+            )
+        };
+    let tool_payload_blob_max_bytes = compiled
+        .tool_payload_blob_max_bytes
+        .min(ceiling.tool_payload_blob_max_bytes);
+    let tool_payload_inline_max_bytes = compiled
+        .tool_payload_inline_max_bytes
+        .min(ceiling.tool_payload_inline_max_bytes);
+    let tool_payload_inline_max_bytes = if tool_payload_blob_max_bytes > 0 {
+        tool_payload_inline_max_bytes.min(tool_payload_blob_max_bytes)
+    } else {
+        tool_payload_inline_max_bytes
+    };
+    TranscriptGovernanceBudget {
+        transcript_page_size: compiled
+            .transcript_page_size
+            .min(ceiling.transcript_page_size),
+        host_refs_per_turn: compiled.host_refs_per_turn.min(ceiling.host_refs_per_turn),
+        max_attrs_per_turn: compiled.max_attrs_per_turn.min(ceiling.max_attrs_per_turn),
+        max_attrs_per_message: compiled
+            .max_attrs_per_message
+            .min(ceiling.max_attrs_per_message),
+        redaction_items_per_page: compiled
+            .redaction_items_per_page
+            .min(ceiling.redaction_items_per_page),
+        derived_refs_per_report: compiled
+            .derived_refs_per_report
+            .min(ceiling.derived_refs_per_report),
+        repair_issues_per_report: compiled
+            .repair_issues_per_report
+            .min(ceiling.repair_issues_per_report),
+        transcript_inline_text_max_bytes,
+        transcript_message_max_bytes,
+        transcript_index_max_bytes,
+        transcript_index_max_terms,
+        tool_payload_inline_max_bytes,
+        tool_payload_blob_max_bytes,
+        max_items_per_append_batch: compiled
+            .max_items_per_append_batch
+            .min(ceiling.max_items_per_append_batch),
+    }
+}
+
+pub(super) fn clamp_transcript_governance_budget(
+    mut budget: TranscriptGovernanceBudget,
+    store_budget: StoreRuntimeBudget,
+    adapter_budget: AdapterRuntimeBudget,
+) -> TranscriptGovernanceBudget {
+    let blob_quarter_cap = (store_budget
+        .snapshot_max_bytes
+        .min(store_budget.import_max_bytes)
+        / 4)
+    .max(1);
+    let http_half_cap = (adapter_budget.http_body_max_bytes / 2).max(1);
+    budget.transcript_message_max_bytes = budget
+        .transcript_message_max_bytes
+        .min(blob_quarter_cap)
+        .max(1);
+    budget.transcript_inline_text_max_bytes = budget
+        .transcript_inline_text_max_bytes
+        .min(budget.transcript_message_max_bytes)
+        .min(http_half_cap)
+        .max(1);
+    if budget.tool_payload_blob_max_bytes > 0 {
+        budget.tool_payload_blob_max_bytes = budget
+            .tool_payload_blob_max_bytes
+            .min(blob_quarter_cap)
+            .max(1);
+        budget.tool_payload_inline_max_bytes = budget
+            .tool_payload_inline_max_bytes
+            .min(budget.tool_payload_blob_max_bytes)
+            .max(1);
+    } else {
+        budget.tool_payload_inline_max_bytes = budget
+            .tool_payload_inline_max_bytes
+            .min(http_half_cap)
+            .max(1);
+    }
+    budget
 }
 
 #[cfg(feature = "nonproduction-replay-harness")]
@@ -286,6 +479,13 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_max_hops: 1,
             graph_default_recall_multi_hop_allowed: false,
             graph_eval_recall_multi_hop_allowed: false,
+            transcript_inline_text_max_bytes: 4 * 1024,
+            transcript_message_max_bytes: 4 * 1024,
+            transcript_index_max_bytes: 0,
+            transcript_index_max_terms: 0,
+            tool_payload_inline_max_bytes: 512,
+            tool_payload_blob_max_bytes: 0,
+            max_items_per_append_batch: 4,
         }),
         ProfileId::EspStandaloneMemory => profile_budget(ProfileBudgetSpec {
             store_working_set: StoreWorkingSetBudget::new(MB, 1024, 512),
@@ -309,6 +509,13 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_max_hops: 1,
             graph_default_recall_multi_hop_allowed: false,
             graph_eval_recall_multi_hop_allowed: false,
+            transcript_inline_text_max_bytes: 4 * 1024,
+            transcript_message_max_bytes: 4 * 1024,
+            transcript_index_max_bytes: 0,
+            transcript_index_max_terms: 0,
+            tool_payload_inline_max_bytes: 512,
+            tool_payload_blob_max_bytes: 0,
+            max_items_per_append_batch: 8,
         }),
         ProfileId::LinuxDeviceEmbeddedSdk => profile_budget(ProfileBudgetSpec {
             store_working_set: StoreWorkingSetBudget::new(8 * MB, 2048, 1024),
@@ -332,6 +539,13 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_max_hops: 1,
             graph_default_recall_multi_hop_allowed: false,
             graph_eval_recall_multi_hop_allowed: false,
+            transcript_inline_text_max_bytes: 8 * 1024,
+            transcript_message_max_bytes: 64 * 1024,
+            transcript_index_max_bytes: 8 * 1024,
+            transcript_index_max_terms: 256,
+            tool_payload_inline_max_bytes: 2 * 1024,
+            tool_payload_blob_max_bytes: 64 * 1024,
+            max_items_per_append_batch: 16,
         }),
         ProfileId::LinuxDeviceStandaloneMemory => profile_budget(ProfileBudgetSpec {
             store_working_set: StoreWorkingSetBudget::new(16 * MB, 4096, 2048),
@@ -355,6 +569,13 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_max_hops: 1,
             graph_default_recall_multi_hop_allowed: false,
             graph_eval_recall_multi_hop_allowed: false,
+            transcript_inline_text_max_bytes: 16 * 1024,
+            transcript_message_max_bytes: 128 * 1024,
+            transcript_index_max_bytes: 8 * 1024,
+            transcript_index_max_terms: 256,
+            tool_payload_inline_max_bytes: 4 * 1024,
+            tool_payload_blob_max_bytes: 128 * 1024,
+            max_items_per_append_batch: 32,
         }),
         ProfileId::DesktopMacosEmbeddedSdk
         | ProfileId::DesktopLinuxEmbeddedSdk
@@ -380,6 +601,13 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_max_hops: 1,
             graph_default_recall_multi_hop_allowed: false,
             graph_eval_recall_multi_hop_allowed: false,
+            transcript_inline_text_max_bytes: 16 * 1024,
+            transcript_message_max_bytes: 256 * 1024,
+            transcript_index_max_bytes: 16 * 1024,
+            transcript_index_max_terms: 512,
+            tool_payload_inline_max_bytes: 4 * 1024,
+            tool_payload_blob_max_bytes: 256 * 1024,
+            max_items_per_append_batch: 32,
         }),
         ProfileId::DesktopMacosStandaloneMemory => profile_budget(ProfileBudgetSpec {
             store_working_set: StoreWorkingSetBudget::new(64 * MB, 8192, 8192),
@@ -403,6 +631,13 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_max_hops: 1,
             graph_default_recall_multi_hop_allowed: false,
             graph_eval_recall_multi_hop_allowed: false,
+            transcript_inline_text_max_bytes: 32 * 1024,
+            transcript_message_max_bytes: 512 * 1024,
+            transcript_index_max_bytes: 32 * 1024,
+            transcript_index_max_terms: 1024,
+            tool_payload_inline_max_bytes: 8 * 1024,
+            tool_payload_blob_max_bytes: 512 * 1024,
+            max_items_per_append_batch: 64,
         }),
         ProfileId::ServerLinuxMemoryGateway => profile_budget(ProfileBudgetSpec {
             store_working_set: StoreWorkingSetBudget::new(96 * MB, 16_384, 8192),
@@ -426,6 +661,13 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_max_hops: 2,
             graph_default_recall_multi_hop_allowed: true,
             graph_eval_recall_multi_hop_allowed: true,
+            transcript_inline_text_max_bytes: 32 * 1024,
+            transcript_message_max_bytes: 1024 * 1024,
+            transcript_index_max_bytes: 32 * 1024,
+            transcript_index_max_terms: 1024,
+            tool_payload_inline_max_bytes: 8 * 1024,
+            tool_payload_blob_max_bytes: 1024 * 1024,
+            max_items_per_append_batch: 64,
         }),
         ProfileId::DesktopMacosDevFull
         | ProfileId::DesktopWindowsDevFull
@@ -451,6 +693,13 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             graph_max_hops: 2,
             graph_default_recall_multi_hop_allowed: true,
             graph_eval_recall_multi_hop_allowed: true,
+            transcript_inline_text_max_bytes: 64 * 1024,
+            transcript_message_max_bytes: 2 * 1024 * 1024,
+            transcript_index_max_bytes: 64 * 1024,
+            transcript_index_max_terms: 2048,
+            tool_payload_inline_max_bytes: 16 * 1024,
+            tool_payload_blob_max_bytes: 2 * 1024 * 1024,
+            max_items_per_append_batch: 128,
         }),
     }
 }
@@ -479,6 +728,13 @@ pub(super) struct ProfileBudgetSpec {
     pub(super) graph_max_hops: u8,
     pub(super) graph_default_recall_multi_hop_allowed: bool,
     pub(super) graph_eval_recall_multi_hop_allowed: bool,
+    pub(super) transcript_inline_text_max_bytes: usize,
+    pub(super) transcript_message_max_bytes: usize,
+    pub(super) transcript_index_max_bytes: usize,
+    pub(super) transcript_index_max_terms: usize,
+    pub(super) tool_payload_inline_max_bytes: usize,
+    pub(super) tool_payload_blob_max_bytes: usize,
+    pub(super) max_items_per_append_batch: usize,
 }
 
 pub(super) const fn profile_budget(spec: ProfileBudgetSpec) -> ProfileBudgetCeiling {
@@ -604,6 +860,13 @@ pub(super) const fn profile_budget(spec: ProfileBudgetSpec) -> ProfileBudgetCeil
             redaction_items_per_page: max_usize(spec.source_chars / 128, 8),
             derived_refs_per_report: max_usize(spec.records / 512, 4),
             repair_issues_per_report: max_usize(spec.events / 512, 4),
+            transcript_inline_text_max_bytes: spec.transcript_inline_text_max_bytes,
+            transcript_message_max_bytes: spec.transcript_message_max_bytes,
+            transcript_index_max_bytes: spec.transcript_index_max_bytes,
+            transcript_index_max_terms: spec.transcript_index_max_terms,
+            tool_payload_inline_max_bytes: spec.tool_payload_inline_max_bytes,
+            tool_payload_blob_max_bytes: spec.tool_payload_blob_max_bytes,
+            max_items_per_append_batch: spec.max_items_per_append_batch,
         },
         p0_min_records: 64,
         p0_min_recall_items: 4,

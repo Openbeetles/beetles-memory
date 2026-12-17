@@ -367,37 +367,58 @@ impl StorePlatform {
         root: &SubjectAuthorityRoot,
         reads: impl IntoIterator<Item = recall::Read<'a>>,
     ) -> Result<()> {
-        let mut expected = std::collections::BTreeMap::new();
-        expected.insert(
+        let mut expected_exact = std::collections::BTreeMap::new();
+        let mut expected_turns =
+            std::collections::BTreeMap::<(String, String), &TranscriptTurnRecord>::new();
+        expected_exact.insert(
             (NAMESPACE.to_owned(), key(&root.registry.memory_space_id)?),
             encode(root)?,
         );
         for (id, j, turns) in reads {
-            expected.insert((NAMESPACE.to_owned(), id.to_owned()), encode(j)?);
+            expected_exact.insert((NAMESPACE.to_owned(), id.to_owned()), encode(j)?);
             for turn in turns {
-                let value = turn_value(turn)?;
-                match expected.entry(turn_address(turn)) {
+                match expected_turns.entry(turn_address(turn)) {
                     std::collections::btree_map::Entry::Vacant(slot) => {
-                        slot.insert(value);
+                        slot.insert(turn.as_ref());
                     }
                     std::collections::btree_map::Entry::Occupied(slot) => {
-                        if slot.get() != &value {
+                        if *slot.get() != turn.as_ref() {
                             return Err(invalid());
                         }
                     }
                 }
             }
         }
-        let addresses = expected.keys().cloned().collect::<Vec<_>>();
+        let addresses = expected_exact
+            .keys()
+            .chain(expected_turns.keys())
+            .cloned()
+            .collect::<Vec<_>>();
         let rows = self
             .engine
             .read_consistent_known_keys(&addresses, &[], false, self.capacity)?;
-        for ((ns, k), value) in expected {
+        for ((ns, k), value) in expected_exact {
             if !rows
                 .json
                 .iter()
                 .any(|r| r.namespace == ns && r.key == k && r.value.as_ref() == Some(&value))
             {
+                return Err(invalid());
+            }
+        }
+        for ((ns, k), turn) in expected_turns {
+            let Some(raw_header) = rows
+                .json
+                .iter()
+                .find(|r| r.namespace == ns && r.key == k)
+                .and_then(|r| r.value.as_ref())
+            else {
+                return Err(invalid());
+            };
+            let header: bm_core::memory::TranscriptTurnHeader =
+                bm_core::compact_runtime::json::from_value(raw_header.clone())
+                    .map_err(|_| invalid())?;
+            if !turn_header_matches_record(&header, turn)? {
                 return Err(invalid());
             }
         }
@@ -432,10 +453,20 @@ impl StorePlatform {
         let mut checks = vec![Self::subject_authority_precondition(root)?, expected];
         for turn in turns {
             let (namespace, key) = turn_address(turn);
+            let raw_header = self
+                .engine
+                .get_json_value(&namespace, &key)?
+                .ok_or_else(invalid)?;
+            let header: bm_core::memory::TranscriptTurnHeader =
+                bm_core::compact_runtime::json::from_value(raw_header.clone())
+                    .map_err(|_| invalid())?;
+            if !turn_header_matches_record(&header, turn)? {
+                return Err(invalid());
+            }
             checks.push(StoreJsonPrecondition::Exact {
                 namespace,
                 key,
-                value: turn_value(turn)?,
+                value: raw_header,
             });
         }
         let mut mutations = vec![StoreEngineMutation::PutJson {
@@ -498,12 +529,31 @@ fn decode_share(key: &str, v: &Value) -> Result<Journal> {
 
 fn turn_address(t: &TranscriptTurnRecord) -> (String, String) {
     (
-        "conversation_transcript".into(),
-        crate::store_internal::transcript_turn_storage_key(&t.key, &t.subject, &t.turn_id),
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.into(),
+        bm_core::memory::TranscriptTurnHeader::storage_key_for(&t.key, &t.subject, &t.turn_id),
     )
 }
-fn turn_value(t: &TranscriptTurnRecord) -> Result<Value> {
-    bm_core::compact_runtime::json::to_value(t).map_err(|_| invalid())
+fn turn_header_matches_record(
+    header: &bm_core::memory::TranscriptTurnHeader,
+    turn: &TranscriptTurnRecord,
+) -> Result<bool> {
+    if header.validate_header().is_err()
+        || !header.turn_phase.is_settled()
+        || header.key != turn.key
+        || header.mounted_subject_id != turn.subject
+        || header.turn_id != turn.turn_id
+        || header.turn_seq != turn.sequence
+        || header.lifecycle_state != turn.lifecycle_state
+        || header.redaction_state != turn.redaction_state
+        || header.updated_at != turn.updated_at
+    {
+        return Ok(false);
+    }
+    let header_commitment = bm_core::memory::CanonicalTurnCommitmentV1::from_turn_header(header)
+        .map_err(|_| invalid())?;
+    let record_commitment = bm_core::memory::CanonicalTurnCommitmentV1::from_turn_record(turn)
+        .map_err(|_| invalid())?;
+    Ok(header_commitment == record_commitment)
 }
 fn decode_index(key: &str, value: &Value) -> Result<Index> {
     if value.as_str().is_none_or(|v| v.len() > MAX_BYTES) {
@@ -526,11 +576,54 @@ impl recall::Reader for RecallImmutableReadContext<'_> {
             .transpose()
     }
     fn turn(&mut self, s: &Source) -> Result<Option<Box<TranscriptTurnRecord>>> {
-        let key = crate::store_internal::transcript_turn_storage_key(
+        use crate::store_internal::unified_transcript::{
+            CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        };
+        let key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
             &s.key,
             &s.sender.agent.subject_id,
             &s.turn_id,
         );
-        self.read_json("conversation_transcript", &key)
+        let Some(header): Option<bm_core::memory::TranscriptTurnHeader> =
+            self.read_json(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &key)?
+        else {
+            return Ok(None);
+        };
+        if header.turn_phase.is_open() {
+            return Ok(None);
+        }
+        let mut items = Vec::new();
+        if header.item_count > 0 && header.first_item_seq <= header.last_item_seq {
+            let item_addresses: Vec<(String, String)> = (header.first_item_seq
+                ..=header.last_item_seq)
+                .map(|seq| {
+                    (
+                        CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
+                        bm_core::memory::TranscriptItemRecord::storage_key_for(
+                            &header.key,
+                            &header.mounted_subject_id,
+                            seq,
+                        ),
+                    )
+                })
+                .collect();
+            for ((_, _), raw) in self.read_json_values(&item_addresses)? {
+                let Some(val) = raw else {
+                    continue;
+                };
+                let item: bm_core::memory::TranscriptItemRecord =
+                    bm_core::compact_runtime::json::from_value(val).map_err(|_| invalid())?;
+                if item.turn_id == header.turn_id {
+                    items.push(item);
+                }
+            }
+            items.sort_by_key(|item| item.item_seq);
+        }
+        let record = bm_core::memory::project_settled_turn_record(&header, &items, |blob_key| {
+            self.read_blob(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, blob_key)
+        })
+        .map_err(|_| invalid())?;
+        Ok(Some(Box::new(record)))
     }
 }

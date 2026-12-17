@@ -526,8 +526,8 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
                 .with_subject("subject-a")
                 .with_conversation("conversation-a"),
         );
-        SessionStore::append(&platform, "chat-a", "user", "positive existing session")
-            .unwrap_or_else(|error| panic!("{backend}: session positive: {error}"));
+        MemoryStore::set_memory(&platform, "positive existing memory")
+            .unwrap_or_else(|error| panic!("{backend}: memory positive: {error}"));
         let delta = CanonicalTurnDelta {
             turn_id: "turn-a".into(),
             conversation: ConversationScope {
@@ -735,8 +735,8 @@ fn canonical_intake_transcript_rejection_never_leaves_session_or_events() {
             )
             .expect("atomic intake reopen");
             assert_eq!(
-                SessionStore::message_count(&reopened, "chat-a").expect("untouched sentinel"),
-                1
+                MemoryStore::get_memory(&reopened).expect("untouched sentinel"),
+                "positive existing memory"
             );
             assert!(reopened
                 .get_turn(&key, "subject-a", "turn-a")

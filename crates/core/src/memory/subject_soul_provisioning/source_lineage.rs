@@ -50,6 +50,57 @@ impl SubjectSoulSourceRefV1 {
         Ok(value)
     }
 
+    pub fn from_turn_header(
+        header: &crate::memory::TranscriptTurnHeader,
+    ) -> SubjectSoulContractResult<Self> {
+        if !header.permits_post_turn_learning() {
+            return Err(SubjectSoulContractError::repair(
+                "withdrawn Transcript cannot grant Soul source authority",
+            ));
+        }
+        let canonical_turn_digest = header.canonical_turn_digest.clone().ok_or_else(|| {
+            SubjectSoulContractError::repair("settled Transcript header is missing digest")
+        })?;
+        let content_digest = crate::memory::CanonicalTurnCommitmentV1::from_turn_header(header)
+            .and_then(|commitment| commitment.soul_content_digest())
+            .map_err(|_| SubjectSoulContractError::repair("cannot encode canonical source"))?;
+        let value = Self::Transcript(SubjectSoulTranscriptSourceRefV1 {
+            memory_space_id: header.key.memory_space_id.clone(),
+            subject_id: header.mounted_subject_id.clone(),
+            channel_id: header.key.channel_id.clone(),
+            conversation_id: header.key.conversation_id.clone(),
+            turn_id: header.turn_id.clone(),
+            sequence: header.turn_seq,
+            canonical_turn_digest,
+            transcript_content_digest: content_digest,
+        });
+        value.validate()?;
+        Ok(value)
+    }
+
+    pub fn closure_from_turn_header(
+        header: &crate::memory::TranscriptTurnHeader,
+    ) -> SubjectSoulContractResult<Vec<Self>> {
+        header.validate_header().map_err(|error| {
+            SubjectSoulContractError::repair(format!(
+                "Transcript perception source closure is invalid: {error}"
+            ))
+        })?;
+        let mut sources = BTreeSet::new();
+        sources.insert(Self::from_turn_header(header)?);
+        for usage in &header.perception_source_uses {
+            sources.insert(Self::from_perception(usage.source.clone())?);
+            if sources.len() > SUBJECT_SOUL_MAX_SOURCE_LINEAGE {
+                return Err(SubjectSoulContractError {
+                    key: SubjectSoulLifecycleErrorKey::CapacityExceeded,
+                    reason: "Soul source lineage capacity exhausted; no lineage may be discarded"
+                        .into(),
+                });
+            }
+        }
+        Ok(sources.into_iter().collect())
+    }
+
     pub fn from_perception(
         source: crate::memory::PerceptionEpisodeSourceRef,
     ) -> SubjectSoulContractResult<Self> {
@@ -158,6 +209,11 @@ impl SubjectSoulSourceRefV1 {
     pub fn matches_transcript(&self, record: &crate::memory::TranscriptTurnRecord) -> bool {
         Self::from_transcript(record).is_ok_and(|current| current == *self)
     }
+
+    pub fn matches_turn_header(&self, header: &crate::memory::TranscriptTurnHeader) -> bool {
+        Self::from_turn_header(header).is_ok_and(|current| current == *self)
+    }
+
     pub fn names_transcript(&self, record: &crate::memory::TranscriptTurnRecord) -> bool {
         let Self::Transcript(source) = self else {
             return false;
@@ -167,6 +223,17 @@ impl SubjectSoulSourceRefV1 {
             && source.channel_id == record.key.channel_id
             && source.conversation_id == record.key.conversation_id
             && source.turn_id == record.turn_id
+    }
+
+    pub fn names_turn_header(&self, header: &crate::memory::TranscriptTurnHeader) -> bool {
+        let Self::Transcript(source) = self else {
+            return false;
+        };
+        source.memory_space_id == header.key.memory_space_id
+            && source.subject_id == header.mounted_subject_id
+            && source.channel_id == header.key.channel_id
+            && source.conversation_id == header.key.conversation_id
+            && source.turn_id == header.turn_id
     }
 }
 
@@ -208,13 +275,9 @@ impl SubjectSoulTranscriptSourceRefV1 {
 fn transcript_content_digest(
     record: &crate::memory::TranscriptTurnRecord,
 ) -> SubjectSoulContractResult<String> {
-    let mut content = record.clone();
-    // Archive/restore changes presentation state, not the admitted evidence.
-    content.lifecycle_state = crate::memory::TranscriptLifecycleState::Active;
-    content.updated_at = 0;
-    let bytes = crate::compact_runtime::json::to_vec(&content)
-        .map_err(|_| SubjectSoulContractError::repair("cannot encode canonical source"))?;
-    Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    crate::memory::CanonicalTurnCommitmentV1::from_turn_record(record)
+        .and_then(|commitment| commitment.soul_content_digest())
+        .map_err(|_| SubjectSoulContractError::repair("cannot encode canonical source"))
 }
 
 pub fn merge_subject_soul_source_lineage_v1<'a>(

@@ -874,8 +874,9 @@ pub(super) fn subject_soul_source_address(
                 &source.conversation_id,
             )?;
             Ok((
-                "conversation_transcript".into(),
-                super::super::platform::transcript_turn_storage_key(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                    .into(),
+                bm_core::memory::TranscriptTurnHeader::storage_key_for(
                     &key,
                     &source.subject_id,
                     &source.turn_id,
@@ -1014,30 +1015,47 @@ pub(crate) fn subject_soul_transaction_dependencies(
         for source in document.source_lineage {
             emit(subject_soul_source_address(&source)?)?;
         }
-    } else if namespace == "conversation_transcript" {
-        let record: bm_core::memory::TranscriptTurnRecord = decode_value(value)?;
-        if let Some(admission) = record
-            .learning_evidence
-            .as_ref()
-            .and_then(|evidence| evidence.selection_receipt.as_ref())
-            .and_then(|receipt| receipt.soul_source_admission.as_ref())
-        {
-            admission
-                .owner
-                .validate_contract()
-                .map_err(|error| closure_error(error.to_string()))?;
-            if admission.owner.memory_space_id != record.key.memory_space_id
-                || admission.owner.subject_id != record.subject
+    } else if namespace
+        == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+    {
+        let header: bm_core::memory::TranscriptTurnHeader = decode_value(value)?;
+        if header.turn_phase.is_settled() {
+            if let Some(admission) = header
+                .learning_evidence
+                .as_deref()
+                .and_then(|evidence| evidence.selection_receipt.as_ref())
+                .and_then(|receipt| receipt.soul_source_admission.as_ref())
             {
-                return Err(closure_error(
-                    "Transcript Soul admission differs from source owner",
+                admission
+                    .owner
+                    .validate_contract()
+                    .map_err(|error| closure_error(error.to_string()))?;
+                if admission.owner.memory_space_id != header.key.memory_space_id
+                    || admission.owner.subject_id != header.mounted_subject_id
+                {
+                    return Err(closure_error(
+                        "Transcript Soul admission differs from source owner",
+                    ));
+                }
+                owner = Some((
+                    admission.owner.memory_space_id.clone(),
+                    admission.owner.subject_id.clone(),
+                    admission.owner.soul_id.clone(),
                 ));
             }
-            owner = Some((
-                admission.owner.memory_space_id.clone(),
-                admission.owner.subject_id.clone(),
-                admission.owner.soul_id.clone(),
-            ));
+            if header.item_count > 0 && header.first_item_seq <= header.last_item_seq {
+                for seq in header.first_item_seq..=header.last_item_seq {
+                    emit((
+                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+                            .into(),
+                        bm_core::memory::TranscriptItemRecord::storage_key_for(
+                            &header.key,
+                            &header.mounted_subject_id,
+                            seq,
+                        ),
+                    ))?;
+                }
+            }
         }
     }
     if let Some((space, subject, soul)) = owner {
@@ -1046,6 +1064,81 @@ pub(crate) fn subject_soul_transaction_dependencies(
         emit((SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.into(), root))?;
     }
     Ok(())
+}
+
+pub(super) fn subject_soul_persona_item_addresses(
+    json: &BTreeMap<(String, String), Value>,
+) -> Result<Vec<(String, String)>> {
+    let mut addresses = BTreeSet::new();
+    let persona_ns = bm_core::memory::SubjectSoulGenerationLayerKindV1::TurnPersonaEvidence
+        .canonical_namespace();
+    for ((namespace, _), value) in json {
+        if namespace != persona_ns {
+            continue;
+        }
+        let document: SubjectSoulOwnedDocumentV1 = decode_value(value)?;
+        for source in &document.source_lineage {
+            if !matches!(
+                source,
+                bm_core::memory::SubjectSoulSourceRefV1::Transcript(_)
+            ) {
+                continue;
+            }
+            let turn_addr = subject_soul_source_address(source)?;
+            let Some(turn_val) = json.get(&turn_addr) else {
+                continue;
+            };
+            let header: bm_core::memory::TranscriptTurnHeader = decode_value(turn_val)?;
+            if header.turn_phase.is_settled()
+                && header.item_count > 0
+                && header.first_item_seq <= header.last_item_seq
+            {
+                for seq in header.first_item_seq..=header.last_item_seq {
+                    let addr = (
+                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+                            .into(),
+                        bm_core::memory::TranscriptItemRecord::storage_key_for(
+                            &header.key,
+                            &header.mounted_subject_id,
+                            seq,
+                        ),
+                    );
+                    if !json.contains_key(&addr) {
+                        addresses.insert(addr);
+                    }
+                }
+            }
+        }
+    }
+    Ok(addresses.into_iter().collect())
+}
+
+pub(crate) fn project_turn_from_json_map(
+    json: &BTreeMap<(String, String), Value>,
+    header: &bm_core::memory::TranscriptTurnHeader,
+) -> Result<bm_core::memory::TranscriptTurnRecord> {
+    let mut items = Vec::new();
+    if header.item_count > 0 && header.first_item_seq <= header.last_item_seq {
+        for seq in header.first_item_seq..=header.last_item_seq {
+            let key = bm_core::memory::TranscriptItemRecord::storage_key_for(
+                &header.key,
+                &header.mounted_subject_id,
+                seq,
+            );
+            if let Some(val) = json.get(&(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+                    .to_string(),
+                key,
+            )) {
+                let item: bm_core::memory::TranscriptItemRecord = decode_value(val)?;
+                if item.turn_id == header.turn_id {
+                    items.push(item);
+                }
+            }
+        }
+    }
+    bm_core::memory::project_settled_turn_record(header, &items, |_| Ok(None))
+        .map_err(|error| closure_error(error.to_string()))
 }
 
 pub(super) fn subject_soul_source_addresses(
@@ -1090,19 +1183,19 @@ pub(super) fn validate_perception_soul_transcript_binding(
         .iter()
         .filter(|source| matches!(source, SubjectSoulSourceRefV1::Transcript(_)))
         .map(|source| {
-            let record: bm_core::memory::TranscriptTurnRecord = decode_value(
+            let header: bm_core::memory::TranscriptTurnHeader = decode_value(
                 json.get(&subject_soul_source_address(source)?)
                     .ok_or_else(|| closure_error("visual Soul source lacks Transcript owner"))?,
             )?;
-            if !source.matches_transcript(&record) {
+            if !source.matches_turn_header(&header) {
                 return Err(closure_error("visual Soul Transcript source is withdrawn"));
             }
-            Ok(record)
+            Ok(header)
         })
         .collect::<Result<Vec<_>>>()?;
     if visual.iter().any(|source| {
-        !transcripts.iter().any(|record| {
-            record
+        !transcripts.iter().any(|header| {
+            header
                 .perception_source_uses
                 .iter()
                 .any(|use_ref| &use_ref.source == *source)
@@ -1134,24 +1227,25 @@ pub(super) fn validate_subject_soul_sources(
                 .iter()
                 .find(|source| source.transcript().is_some())
                 .ok_or_else(|| closure_error("persona evidence requires a Transcript source"))?;
-            let record: bm_core::memory::TranscriptTurnRecord = decode_value(
+            let header: bm_core::memory::TranscriptTurnHeader = decode_value(
                 json.get(&subject_soul_source_address(source)?)
                     .ok_or_else(|| closure_error("persona evidence source is missing"))?,
             )?;
             if document.source_lineage
-                != bm_core::memory::SubjectSoulSourceRefV1::closure_from_transcript(&record)
+                != bm_core::memory::SubjectSoulSourceRefV1::closure_from_turn_header(&header)
                     .map_err(|error| closure_error(error.to_string()))?
             {
                 return Err(closure_error(
                     "persona evidence lacks exact visual and Transcript causal closure",
                 ));
             }
-            let admission = record
+            let admission = header
                 .learning_evidence
-                .as_ref()
+                .as_deref()
                 .and_then(|value| value.selection_receipt.as_ref())
                 .and_then(|value| value.soul_source_admission.as_ref())
                 .ok_or_else(|| closure_error("persona evidence lacks signed source admission"))?;
+            let record = project_turn_from_json_map(json, &header)?;
             evidence.validate_source(admission, &record).map_err(|_| {
                 closure_error("persona interpretation differs from canonical evidence")
             })?;
@@ -1159,7 +1253,7 @@ pub(super) fn validate_subject_soul_sources(
                 || evidence.owner.subject_id != document.subject_id
                 || evidence.owner.soul_id != document.soul_id
                 || evidence.generation != document.generation
-                || !source.matches_transcript(&record)
+                || !source.matches_turn_header(&header)
             {
                 return Err(closure_error("persona evidence owner or source differs"));
             }
@@ -1242,15 +1336,15 @@ pub(super) fn validate_subject_soul_sources(
                     })?;
                 match source {
                     bm_core::memory::SubjectSoulSourceRefV1::Transcript(_) => {
-                        let record: bm_core::memory::TranscriptTurnRecord = decode_value(value)?;
-                        if !source.matches_transcript(&record) {
+                        let header: bm_core::memory::TranscriptTurnHeader = decode_value(value)?;
+                        if !source.matches_turn_header(&header) {
                             return Err(closure_error(
                                 "withdrawn or corrected Transcript remains in Soul closure",
                             ));
                         }
-                        let admission = record
+                        let admission = header
                             .learning_evidence
-                            .as_ref()
+                            .as_deref()
                             .and_then(|evidence| evidence.selection_receipt.as_ref())
                             .and_then(|receipt| receipt.soul_source_admission.as_ref())
                             .ok_or_else(|| closure_error("source lacks signed Soul admission"))?;
@@ -1313,8 +1407,8 @@ pub(super) fn validate_subject_soul_sources(
                 .ok_or_else(|| closure_error("retained revision source is missing"))?;
             let exact = match source {
                 bm_core::memory::SubjectSoulSourceRefV1::Transcript(_) => {
-                    let record: bm_core::memory::TranscriptTurnRecord = decode_value(value)?;
-                    source.matches_transcript(&record)
+                    let header: bm_core::memory::TranscriptTurnHeader = decode_value(value)?;
+                    source.matches_turn_header(&header)
                 }
                 bm_core::memory::SubjectSoulSourceRefV1::Perception(expected) => {
                     let (source_ref, _, _) =

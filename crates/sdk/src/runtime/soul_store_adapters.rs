@@ -498,12 +498,15 @@ pub(super) fn continuity_snapshot_without_soul_owned_layers(
     snapshot: &bm_core::memory::ContinuitySnapshot,
 ) -> bm_core::memory::ContinuitySnapshot {
     let mut sanitized = snapshot.clone();
+    sanitized.summary_text = None;
+    sanitized.summary_message_count = None;
     sanitized.self_model = None;
     sanitized.self_authored_core = None;
     sanitized.core_revision_ledger = None;
     sanitized.self_continuity = None;
     sanitized.relationship_constitution = None;
     sanitized.relationship_portfolio = None;
+    sanitized.manifest.includes_summary = false;
     sanitized.manifest.includes_self_model = false;
     sanitized.manifest.includes_self_authored_core = false;
     sanitized.manifest.includes_core_revision_ledger = false;

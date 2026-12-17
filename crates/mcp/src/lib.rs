@@ -58,7 +58,6 @@ pub struct McpResourceSpec {
 pub fn tool_specs() -> Vec<McpToolSpec> {
     vec![
         tool("memory_capabilities", AdapterOperation::Capabilities, &[]),
-        governed_tool("memory_finalize_turn", AdapterOperation::FinalizeTurn),
         governed_tool("list_conversations", AdapterOperation::ListConversations),
         governed_tool(
             "query_transcript_timeline",
@@ -310,7 +309,6 @@ impl McpCapabilitySnapshot {
 fn mcp_operation_visible(catalog: &MemoryCapabilityCatalog, operation: AdapterOperation) -> bool {
     match operation {
         AdapterOperation::Write
-        | AdapterOperation::FinalizeTurn
         | AdapterOperation::TranscriptAttrWrite
         | AdapterOperation::EvidenceDocumentReplaceLogical => catalog.write.visible,
         AdapterOperation::ListConversations | AdapterOperation::QueryTranscriptTimeline => {
@@ -333,7 +331,18 @@ fn mcp_operation_visible(catalog: &MemoryCapabilityCatalog, operation: AdapterOp
         AdapterOperation::LongTermMutate => catalog.long_term_control_mutation.visible,
         AdapterOperation::LongTermPolicy => catalog.long_term_control_policy.visible,
         AdapterOperation::Capabilities => catalog.communication_adapter.visible,
-        AdapterOperation::Subscribe | AdapterOperation::Close => false,
+        AdapterOperation::FinalizeTurn
+        | AdapterOperation::CreateConversation
+        | AdapterOperation::UpdateConversationMeta
+        | AdapterOperation::BeginTurn
+        | AdapterOperation::AppendTurnItems
+        | AdapterOperation::FinishTurn
+        | AdapterOperation::RecordWorkMilestone
+        | AdapterOperation::ReadTurnItemsPage
+        | AdapterOperation::ReadTranscriptBlob
+        | AdapterOperation::ExportTranscript
+        | AdapterOperation::Subscribe
+        | AdapterOperation::Close => false,
     }
 }
 
@@ -1252,7 +1261,18 @@ fn mcp_tool_descriptor(tool: &McpToolSpec) -> Value {
 
 #[cfg(feature = "server-stdio")]
 fn mcp_tool_input_schema(tool: &McpToolSpec) -> Value {
-    if let Some(schema) = governed_adapter_json_command_schema(tool.operation) {
+    if let Some(mut schema) = governed_adapter_json_command_schema(tool.operation) {
+        if let Some(view_prop) = schema
+            .input_schema
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+            .and_then(|props| props.get_mut("view"))
+        {
+            *view_prop = json!({
+                "type": ["string", "null"],
+                "enum": ["model_context", null],
+            });
+        }
         return schema.input_schema;
     }
     if tool.name == "memory_inspect" {

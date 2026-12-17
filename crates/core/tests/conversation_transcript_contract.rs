@@ -210,6 +210,7 @@ fn transcript_query_contract_is_scope_bound_and_cursor_stays_opaque() {
                 last_observed_at: Some(1_700_000_009),
             },
             archived: bm_core::memory::TranscriptLifecycleStats::default(),
+            superseded: bm_core::memory::TranscriptLifecycleStats::default(),
             masked: bm_core::memory::TranscriptLifecycleStats::default(),
             raw_deleted: bm_core::memory::TranscriptLifecycleStats::default(),
         },
@@ -255,6 +256,7 @@ fn catalog_lifecycle_stats_preserve_message_counts_and_time_bounds_per_state() {
                 first_observed_at: Some(80),
                 last_observed_at: Some(81),
             },
+            superseded: bm_core::memory::TranscriptLifecycleStats::default(),
             masked: bm_core::memory::TranscriptLifecycleStats {
                 turn_count: 1,
                 message_count: 1,
@@ -1714,33 +1716,37 @@ fn cancelled_turn_preserves_ordered_settled_assistant_messages() {
 }
 
 #[test]
-fn assistant_settlements_reject_invalid_order_and_budgets_before_write() {
-    use bm_core::memory::{TranscriptAssistantMessage, MAX_ASSISTANT_MESSAGES_PER_TURN};
+fn assistant_settlements_reject_invalid_order_and_accept_long_messages_and_many_replies() {
+    use bm_core::memory::TranscriptAssistantMessage;
 
-    let invalid = [
-        vec![
-            TranscriptAssistantMessage::interrupted_delivered_prefix(
-                TranscriptInputMessage::assistant("前缀"),
-            ),
-            TranscriptAssistantMessage::complete(TranscriptInputMessage::assistant("后来")),
-        ],
-        vec![TranscriptAssistantMessage::complete(
-            TranscriptInputMessage::assistant(
-                "x".repeat(bm_core::memory::MAX_SESSION_MESSAGE_LEN + 1),
-            ),
-        )],
-        (0..=MAX_ASSISTANT_MESSAGES_PER_TURN)
-            .map(|_| TranscriptAssistantMessage::complete(TranscriptInputMessage::assistant("x")))
-            .collect(),
+    // Invalid prefix ordering must still be rejected before write.
+    let fixture = AtomicTurnFixture::default();
+    let mut invalid_turn = delivered_delta("invalid-assistant-settlements");
+    invalid_turn.delivery_status = MemoryTurnDeliveryStatus::Cancelled;
+    invalid_turn.assistant_messages = vec![
+        TranscriptAssistantMessage::interrupted_delivered_prefix(
+            TranscriptInputMessage::assistant("前缀"),
+        ),
+        TranscriptAssistantMessage::complete(TranscriptInputMessage::assistant("后来")),
     ];
-    for messages in invalid {
-        let fixture = AtomicTurnFixture::default();
-        let mut turn = delivered_delta("invalid-assistant-settlements");
-        turn.delivery_status = MemoryTurnDeliveryStatus::Cancelled;
-        turn.assistant_messages = messages;
-        assert!(commit_canonical_turn_delta(&fixture, &turn).is_err());
-        assert_eq!(fixture.messages("legacy-chat-a").len(), 0);
-    }
+    assert!(commit_canonical_turn_delta(&fixture, &invalid_turn).is_err());
+    assert_eq!(fixture.messages("legacy-chat-a").len(), 0);
+
+    // Store v32 lifts the legacy 4 KiB and 16-message static hard caps (profile budgets govern size).
+    let long_fixture = AtomicTurnFixture::default();
+    let mut long_turn = delivered_delta("long-and-many-assistant-replies");
+    long_turn.assistant_messages = (0..20)
+        .map(|i| {
+            let body = if i == 0 {
+                "x".repeat(6 * 1024)
+            } else {
+                format!("reply-{i}")
+            };
+            TranscriptAssistantMessage::complete(TranscriptInputMessage::assistant(body))
+        })
+        .collect();
+    commit_canonical_turn_delta(&long_fixture, &long_turn)
+        .expect("v32 canonical turn must not hard-reject >4KiB or >16 assistant replies");
 }
 
 #[test]

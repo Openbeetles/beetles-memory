@@ -98,14 +98,14 @@ fn sqlite_open_reads_fixed_metadata_and_verification_locates_malformed_rows() {
     connection
         .execute_batch(
             "BEGIN;
-             INSERT INTO bm_kv(namespace, key, value_json) VALUES ('session', 'broken-kv', '{');
+             INSERT INTO bm_kv(namespace, key, value_json) VALUES ('world_sense', 'broken-kv', '{');
              INSERT INTO bm_event_log(event_id, event_json) VALUES ('broken-event', '{');
              COMMIT;",
         )
         .expect("insert malformed JSON and event fixtures");
     let (kv_row, event_sequence): (i64, i64) = connection
         .query_row(
-            "SELECT (SELECT rowid FROM bm_kv WHERE namespace='session' AND key='broken-kv'),
+            "SELECT (SELECT rowid FROM bm_kv WHERE namespace='world_sense' AND key='broken-kv'),
                     (SELECT sequence FROM bm_event_log WHERE event_id='broken-event')",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -128,7 +128,7 @@ fn sqlite_open_reads_fixed_metadata_and_verification_locates_malformed_rows() {
     assert!(report.physical_complete);
     assert!(!report.is_valid());
     for (stage, namespace, row_id) in [
-        ("sqlite_governed_json", "session", kv_row),
+        ("sqlite_governed_json", "world_sense", kv_row),
         ("sqlite_governed_event", "event_log", event_sequence),
     ] {
         assert!(

@@ -263,26 +263,39 @@ pub(crate) fn validate_store_image(json: &BTreeMap<(String, String), Value>) -> 
             let authority: ProceduralSelectionAuthority =
                 bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
             authority.validate(key)?;
-        } else if namespace == "conversation_transcript" {
-            let record: TranscriptTurnRecord =
+        } else if namespace
+            == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        {
+            let header: bm_core::memory::TranscriptTurnHeader =
                 bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
-            record.validate_canonical_intake()?;
-            if let Some(evidence) = &record.learning_evidence {
+            header.validate_header()?;
+            if header.turn_phase.is_open() {
+                if header.learning_evidence.is_some() {
+                    return Err(invalid());
+                }
+                continue;
+            }
+            let tool_observations = header
+                .settled_summary
+                .as_ref()
+                .map(|summary| summary.tool_observations.as_slice())
+                .unwrap_or(&[]);
+            if let Some(evidence) = header.learning_evidence.as_deref() {
                 if !evidence.validate_contract()
-                    || evidence.tool_call_count as usize != record.tool_observations.len()
-                    || evidence.memory_space_id != record.key.memory_space_id
-                    || evidence.mounted_subject_id != record.subject
-                    || evidence.conversation_id != record.key.conversation_id
-                    || evidence.turn_id != record.turn_id
+                    || evidence.tool_call_count as usize != tool_observations.len()
+                    || evidence.memory_space_id != header.key.memory_space_id
+                    || evidence.mounted_subject_id != header.mounted_subject_id
+                    || evidence.conversation_id != header.key.conversation_id
+                    || evidence.turn_id != header.turn_id
                 {
                     return Err(invalid());
                 }
                 let mut ids = std::collections::BTreeSet::new();
                 for feedback in &evidence.agent_tool_feedback {
                     if !feedback.validates_canonical_turn(
-                        &record.tool_observations,
-                        record.external_content_used,
-                        record.created_at,
+                        tool_observations,
+                        header.external_content_used,
+                        header.created_at,
                     ) || feedback
                         .execution_facts
                         .iter()
@@ -292,16 +305,16 @@ pub(crate) fn validate_store_image(json: &BTreeMap<(String, String), Value>) -> 
                     }
                 }
             }
-            if let Some(receipt) = record
+            if let Some(receipt) = header
                 .learning_evidence
-                .as_ref()
+                .as_deref()
                 .and_then(|evidence| evidence.selection_receipt.as_ref())
             {
-                if receipt.identity.memory_space_id != record.key.memory_space_id
-                    || receipt.identity.mounted_subject_id != record.subject
-                    || receipt.identity.channel != record.key.channel_id
-                    || receipt.identity.conversation_id != record.key.conversation_id
-                    || receipt.identity.turn_id != record.turn_id
+                if receipt.identity.memory_space_id != header.key.memory_space_id
+                    || receipt.identity.mounted_subject_id != header.mounted_subject_id
+                    || receipt.identity.channel != header.key.channel_id
+                    || receipt.identity.conversation_id != header.key.conversation_id
+                    || receipt.identity.turn_id != header.turn_id
                 {
                     return Err(invalid());
                 }
@@ -313,8 +326,10 @@ pub(crate) fn validate_store_image(json: &BTreeMap<(String, String), Value>) -> 
 }
 
 #[cfg(not(feature = "target-esp"))]
-pub(crate) fn intake_dependencies(record: &TranscriptTurnRecord) -> Result<Vec<(String, String)>> {
-    let Some(evidence) = &record.learning_evidence else {
+pub(crate) fn intake_dependencies(
+    header: &bm_core::memory::TranscriptTurnHeader,
+) -> Result<Vec<(String, String)>> {
+    let Some(evidence) = header.learning_evidence.as_deref() else {
         return Ok(Vec::new());
     };
     let mut addresses = Vec::new();
@@ -336,14 +351,21 @@ pub(crate) fn intake_dependencies(record: &TranscriptTurnRecord) -> Result<Vec<(
         addresses.push((
             super::schema::RUNTIME_SKILL_RECORD_NAMESPACE.to_owned(),
             bm_core::skills::canonical_runtime_skill_owner_key(
-                &record.key.memory_space_id,
+                &header.key.memory_space_id,
                 feedback.locator.owning_scope(),
                 feedback.locator.owner_id(),
             )?,
         ));
     }
     for feedback in &evidence.task_learning_feedback {
-        addresses.push(("task_learning".to_owned(), feedback.learning_id.clone()));
+        addresses.push((
+            "task_learning".to_owned(),
+            super::unified_transcript::scoped_task_learning_key(
+                &header.key.memory_space_id,
+                &header.mounted_subject_id,
+                &feedback.learning_id,
+            ),
+        ));
     }
     if let Some(receipt) = &evidence.selection_receipt {
         // A signed projection is also used by runtime-owned Soul evidence.
@@ -370,7 +392,7 @@ pub(crate) fn intake_dependencies(record: &TranscriptTurnRecord) -> Result<Vec<(
             ));
         }
         producer_intake::append_tool_experience_intake_dependencies(
-            record,
+            header,
             evidence,
             &mut addresses,
         )?;
@@ -385,47 +407,53 @@ pub(crate) fn validate_new_intakes(
     after: &BTreeMap<(String, String), Value>,
     authority: Option<&crate::learning::ProceduralIntakeAuthorization>,
 ) -> Result<()> {
-    for (address, value) in after
-        .iter()
-        .filter(|(address, _)| address.0 == "conversation_transcript")
-    {
-        let record: TranscriptTurnRecord =
+    for (address, value) in after.iter().filter(|(address, _)| {
+        address.0
+            == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+    }) {
+        let header: bm_core::memory::TranscriptTurnHeader =
             bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
-        let Some(evidence) = &record.learning_evidence else {
+        if header.turn_phase.is_open() {
+            if header.learning_evidence.is_some() {
+                return Err(invalid());
+            }
+            continue;
+        }
+        let Some(evidence) = header.learning_evidence.as_deref() else {
             continue;
         };
-        if before.get(address).is_some_and(|previous| {
-            previous.get("learning_evidence") == value.get("learning_evidence")
-        }) {
-            continue;
+        if let Some(previous_val) = before.get(address) {
+            let previous: bm_core::memory::TranscriptTurnHeader =
+                bm_core::compact_runtime::json::from_value(previous_val.clone())
+                    .map_err(|_| invalid())?;
+            if previous.turn_phase.is_settled() {
+                if previous.learning_evidence == header.learning_evidence {
+                    continue;
+                }
+                // A settled historical raw transcript cannot acquire or replace learning authority later.
+                return Err(invalid());
+            }
+            if previous.learning_evidence.is_some() {
+                return Err(invalid());
+            }
         }
         if !evidence.validate_contract() {
-            return Err(invalid());
-        }
-        // A historical raw transcript cannot acquire learning authority later.
-        // Lifecycle removal is handled above by the None-evidence path.
-        if before.contains_key(address) {
             return Err(invalid());
         }
         if let Some(receipt) = &evidence.selection_receipt {
             validate_soul_turn_admission(receipt, before)?;
         }
-        producer_intake::validate_producer_and_tool_intake(
-            record_ref_for_intake(&record),
-            evidence,
-            before,
-            authority,
-        )?;
+        producer_intake::validate_producer_and_tool_intake(&header, evidence, before, authority)?;
         if let Some(receipt) = &evidence.selection_receipt {
-            if receipt.issued_at > record.created_at
-                || record.created_at >= receipt.expires_at
+            if receipt.issued_at > header.created_at
+                || header.created_at >= receipt.expires_at
                 || receipt.expires_at.saturating_sub(receipt.issued_at) != 86_400
             {
                 return Err(invalid());
             }
         }
         let mounted_scope = bm_core::skills::RuntimeSkillOwningScope::Subject {
-            mounted_subject_id: record.subject.clone(),
+            mounted_subject_id: header.mounted_subject_id.clone(),
         };
         for feedback in &evidence.runtime_skill_feedback {
             let scope = feedback.locator.owning_scope();
@@ -435,7 +463,7 @@ pub(crate) fn validate_new_intakes(
                 return Err(invalid());
             }
             let key = bm_core::skills::canonical_runtime_skill_owner_key(
-                &record.key.memory_space_id,
+                &header.key.memory_space_id,
                 scope,
                 feedback.locator.owner_id(),
             )?;
@@ -453,7 +481,7 @@ pub(crate) fn validate_new_intakes(
             if !owner.validate_contract().accepted
                 || owner.owner_revision != feedback.locator.owner_revision()
                 || owner.content_digest != feedback.selected_content_digest
-                || owner.memory_space_id != record.key.memory_space_id
+                || owner.memory_space_id != header.key.memory_space_id
                 || &owner.owning_scope != scope
                 || owner.lifecycle.availability
                     != bm_core::skills::RuntimeSkillAvailability::Enabled
@@ -467,16 +495,21 @@ pub(crate) fn validate_new_intakes(
             }
         }
         for feedback in &evidence.task_learning_feedback {
+            let scoped_key = super::unified_transcript::scoped_task_learning_key(
+                &header.key.memory_space_id,
+                &header.mounted_subject_id,
+                &feedback.learning_id,
+            );
             let owner: bm_core::task_execution::TaskLearningRecord =
                 bm_core::compact_runtime::json::from_value(
                     before
-                        .get(&("task_learning".to_owned(), feedback.learning_id.clone()))
+                        .get(&("task_learning".to_owned(), scoped_key))
                         .ok_or_else(invalid)?
                         .clone(),
                 )
                 .map_err(|_| invalid())?;
             let receipt = evidence.selection_receipt.as_ref().ok_or_else(invalid)?;
-            if !owner.permits_usage_feedback(&record.key.channel_id, &receipt.identity.chat_id)
+            if !owner.permits_usage_feedback(&header.key.channel_id, &receipt.identity.chat_id)
                 || owner.canonical_content_digest()? != feedback.learning_digest
             {
                 return Err(invalid());
@@ -484,12 +517,6 @@ pub(crate) fn validate_new_intakes(
         }
     }
     Ok(())
-}
-
-#[cfg(not(feature = "target-esp"))]
-#[inline(always)]
-fn record_ref_for_intake(record: &TranscriptTurnRecord) -> &TranscriptTurnRecord {
-    record
 }
 
 /// First-intake generation fence under the same backend lock as Transcript

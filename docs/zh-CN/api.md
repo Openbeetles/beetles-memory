@@ -262,6 +262,29 @@ Transcript attrs 是 Memory-owned transcript metadata，不是宿主业务对象
 
 `CanonicalTurnDelta.input_messages` 只包含本轮输入。对于 full-history 协议请求，先解码消息并调用 `bm_sdk::protocol_window_user_delta(&messages)`：它选择最后一个 assistant entry 之后的非空 user 消息，空 assistant/tool-call 同样是边界；没有 assistant 边界时，全部 user 都属于当前未回答组。只有工具续接、没有新 user 时，不产生新 user 输入。不要比较历史正文去重：不同 turn id 的相同发言仍是独立证据。同一 turn 重试应复用原 id 与原 canonical payload，修改 payload 会冲突。旧 Core Session-only `commit_canonical_turn_delta` 和正文重叠 `canonical_user_delta` 已删除；SDK 宿主使用 `finalize_turn` 或 `commit_transcript`。
 
+### 统一会话与多步回合原语
+
+面向互动宿主与工具调用循环（单条用户指令触发多步助手输出、工具调用、工具结果或中途插话），`MemoryRuntime` 提供增量回合原语，以及接收 `MemoryMutationOperationIdentity` 的持久化幂等回执变体 `*_durable`：
+
+| 操作 | SDK 方法 | HTTP 路由 | WSS 指令 | CLI 子命令 |
+| --- | --- | --- | --- | --- |
+| 创建空白会话 | `create_conversation` / `create_conversation_durable` | `POST /memory/conversations/create` | `command.create_conversation` | `create-conversation` |
+| 更新会话元数据 | `update_conversation_meta` / `update_conversation_meta_durable` | `POST /memory/conversations/update` | `command.update_conversation_meta` | `update-conversation-meta` |
+| 开启开放回合 | `begin_turn` / `begin_turn_durable` | `POST /memory/transcript/turns/begin` | `command.begin_turn` | `begin-turn` |
+| 追加有序条目 | `append_turn_items` / `append_turn_items_durable` | `POST /memory/transcript/turns/append` | `command.append_turn_items` | `append-turn-items` |
+| 结算关闭回合 | `finish_turn` / `finish_turn_durable` | `POST /memory/transcript/turns/finish` | `command.finish_turn` | `finish-turn` |
+| 记录工作里程碑 | `record_work_milestone` / `record_work_milestone_durable` | `POST /memory/transcript/turns/milestone` | `command.record_work_milestone` | `record-work-milestone` |
+| 回合内分页读取 | `read_turn_items_page` | `POST /memory/transcript/turns/items` | `command.read_turn_items_page` | `read-turn-items-page` |
+| 按需分片读取 Blob | `read_transcript_blob` | `POST /memory/transcript/blobs/read` | `command.read_transcript_blob` | `read-transcript-blob` |
+| 查询回合运行观测 | `query_turn_execution_observations` | *(仅限 SDK 内核接口)* | *(仅限 SDK 内核接口)* | *(仅限 SDK 内核接口)* |
+
+核心使用约定：
+
+- `begin_turn` 在模型调用前立即开启 `TurnPhase::Open` 回合并落盘初始用户消息。指定 `stale_open_turn_policy: StaleOpenTurnPolicy::AutoInterrupt` 可在进程异常重启后自动收口残留开放回合。
+- `append_turn_items` 通过幂等 `append_op_id` 顺序追加 `UserMessage`、`AssistantMessage`、`ToolCall`、`ToolResult`、`SystemEvent` 与 `WorkMilestone`。超出内联阈值的长正文和工具输出会自动分流到独占 `BlobBacked` 存储而不拒收；读取时通过 `read_transcript_blob` 携带 `offset` / `max_bytes` 分片读取（HTTP/WSS 传输层自动按 `http_body_max_bytes` 封顶分片并返回 `has_more`）。模型原始思维链（`thinking`、`reasoning_content`、`<think>`）仅在 `AssistantMessage` 准入边界剥离，不触碰用户输入，不入库。
+- `finish_turn` 将回合结算为终态 `TurnTerminalStatus`，自动补齐未闭合工具调用的中断结果，原子同步目录、索引与工作连续性，且仅当回合正常结算为 `Completed` 并保持 `RawAvailable` 时唤醒后台学习服务。
+- 多视图与安全边界：通过鉴权的 SDK、HTTP、WSS 与 CLI 调用方可以显式请求 `HostUi`、`ModelContext` 或 `OperatorAudit`（`OperatorAudit` 另需 `Inspect` 或 `ConsoleRead` 权限；`Export` / `RawOwnerOnly` 禁止经普通查询通道透传）。面向模型的 `bm-mcp` 与 `bm-a2a` 仅允许 `ModelContext` 视图，且 `bm-mcp` 不暴露任何回合写入原语（包括 `finalize_turn`、`create_conversation`、`update_conversation_meta`、`begin_turn`、`append_turn_items`、`finish_turn`、`record_work_milestone`）。
+
 ## Request Shapes
 
 最常用的 SDK request types：

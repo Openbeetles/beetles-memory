@@ -30,7 +30,7 @@ fn sqlite_primitive_json_blob_and_event_respect_the_same_native_writer_lock() {
     let (engine, _) = support::open_sqlite_engine(&config).unwrap();
     let writer = rusqlite::Connection::open(&path).unwrap();
     writer
-        .execute_batch("BEGIN IMMEDIATE; INSERT INTO bm_kv(namespace,key,value_json) VALUES('session','competing','true');")
+        .execute_batch("BEGIN IMMEDIATE; INSERT INTO bm_kv(namespace,key,value_json) VALUES('world_sense','competing','true');")
         .unwrap();
     let event = MemoryStoreEvent::new(
         "primitive-event",
@@ -38,28 +38,31 @@ fn sqlite_primitive_json_blob_and_event_respect_the_same_native_writer_lock() {
         StoreEventScope::new("agent", "owner", "test", "chat"),
         1,
     )
-    .with_plane("session")
+    .with_plane("world_sense")
     .with_record_key("primitive");
     assert!(engine
-        .put_json_value("session", "primitive", serde_json::json!(true))
+        .put_json_value("world_sense", "primitive", serde_json::json!(true))
         .is_err());
     assert!(engine.put_blob("artifacts", "primitive", b"bytes").is_err());
     assert!(engine.append_event(event.clone()).is_err());
-    assert_eq!(engine.get_json_value("session", "primitive").unwrap(), None);
+    assert_eq!(
+        engine.get_json_value("world_sense", "primitive").unwrap(),
+        None
+    );
     assert_eq!(engine.get_blob("artifacts", "primitive").unwrap(), None);
     assert!(engine.read_events().unwrap().is_empty());
     writer.execute_batch("COMMIT").unwrap();
     engine
-        .put_json_value("session", "primitive", serde_json::json!(true))
+        .put_json_value("world_sense", "primitive", serde_json::json!(true))
         .unwrap();
     engine.put_blob("artifacts", "primitive", b"bytes").unwrap();
     engine.append_event(event.clone()).unwrap();
     assert_eq!(
-        engine.get_json_value("session", "competing").unwrap(),
+        engine.get_json_value("world_sense", "competing").unwrap(),
         Some(serde_json::json!(true))
     );
     assert_eq!(
-        engine.get_json_value("session", "primitive").unwrap(),
+        engine.get_json_value("world_sense", "primitive").unwrap(),
         Some(serde_json::json!(true))
     );
     assert_eq!(
@@ -106,15 +109,6 @@ fn sqlite_store_persists_core_runtime_paths_across_reopen() {
 
     let skill = {
         let platform = support::open_store(config.clone()).unwrap();
-        platform
-            .state_fs()
-            .write("runtime/state.json", b"state")
-            .unwrap();
-        let skill = support::seed_runtime_skill(&platform, "runtime_skill__alpha");
-        platform
-            .session_store()
-            .append("chat-a", "user", "hello")
-            .unwrap();
         seed_governed_archive(
             &platform,
             "space:test",
@@ -160,6 +154,12 @@ fn sqlite_store_persists_core_runtime_paths_across_reopen() {
             },
             100,
         );
+        platform
+            .state_fs()
+            .write("runtime/state.json", b"state")
+            .unwrap();
+        let skill = support::seed_runtime_skill(&platform, "runtime_skill__alpha");
+        platform.memory_store().set_memory("hello").unwrap();
         assert!(platform
             .read_events()
             .unwrap()

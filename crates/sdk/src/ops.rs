@@ -78,6 +78,7 @@ mod projection_ops;
 mod recall_and_eval_ops;
 mod skill_and_long_term_ops;
 mod soul_and_procedural_errors;
+mod unified_transcript_ops;
 mod write_and_evidence_ops;
 pub use self::maintenance_and_governance_ops::*;
 pub use self::projection_ops::*;
@@ -87,6 +88,7 @@ pub(crate) use self::projection_ops::{
 pub use self::recall_and_eval_ops::*;
 pub use self::skill_and_long_term_ops::*;
 pub use self::soul_and_procedural_errors::*;
+pub use self::unified_transcript_ops::*;
 pub use self::write_and_evidence_ops::*;
 
 mod archive_digest;

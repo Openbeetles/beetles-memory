@@ -39,111 +39,6 @@ impl StorePlatform {
         ))
     }
 
-    #[inline(never)]
-    pub(super) fn plan_archive_index_remove(
-        &self,
-        kind: RecallIndexAddressKind,
-        namespace: &str,
-        owner_key: &str,
-    ) -> Result<RecallIndexMutationPlan> {
-        let scope = &self.config.event_scope;
-        let key = ArchiveRecallAddress::key(
-            &scope.memory_space_id,
-            &scope.subject_id,
-            kind,
-            namespace,
-            owner_key,
-        )?;
-        let (previous, before) = self.load_typed_recall_index::<ArchiveRecallAddress>(&key)?;
-        let previous = previous.ok_or_else(|| {
-            Error::config(
-                "archive_recall_manifest",
-                "owner exists without its required archive recall manifest",
-            )
-        })?;
-        let next = previous.with_entries(
-            previous
-                .revision
-                .checked_add(1)
-                .ok_or_else(|| Error::config("archive_recall_address", "revision exhausted"))?,
-            Vec::new(),
-        )?;
-        Ok((
-            ArchiveRecallAddress::NAMESPACE,
-            key,
-            bm_core::compact_runtime::json::to_value(next)
-                .map_err(|error| Error::config("archive_recall_manifest", error.to_string()))?,
-            before,
-        ))
-    }
-
-    pub(super) fn put_archive_json_owner<T: Serialize>(
-        &self,
-        operation: &str,
-        namespace: &str,
-        key: &str,
-        value: &T,
-    ) -> Result<()> {
-        self.put_archive_json_owner_checked(operation, namespace, key, value, Vec::new())
-    }
-
-    pub(super) fn put_archive_json_owner_checked<T: Serialize>(
-        &self,
-        operation: &str,
-        namespace: &str,
-        key: &str,
-        value: &T,
-        checks: Vec<StoreJsonPrecondition>,
-    ) -> Result<()> {
-        let _transaction_guard = self.lock_transaction("archive_recall_json_owner_write")?;
-        let value = bm_core::compact_runtime::json::to_value(value)
-            .map_err(|error| Error::config("archive_recall_manifest", error.to_string()))?;
-        let address = RecallIndexAddress::json(namespace, key, 1, current_unix_secs(), &value)?;
-        let index = self.plan_archive_index_upsert(address)?;
-        self.commit_recall_indexed_mutations_with_preconditions(
-            operation,
-            self.recall_scope(),
-            vec![StoreMutation::PutJson {
-                namespace: namespace.to_string(),
-                key: key.to_string(),
-                value,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: namespace.to_string(),
-                record_key: key.to_string(),
-            }],
-            vec![index],
-            checks,
-        )?;
-        Ok(())
-    }
-
-    #[inline(never)]
-    pub(super) fn delete_archive_json_owner(
-        &self,
-        operation: &str,
-        namespace: &str,
-        key: &str,
-    ) -> Result<()> {
-        let _transaction_guard = self.lock_transaction("archive_recall_json_owner_delete")?;
-        if self.engine.get_json_value(namespace, key)?.is_none() {
-            return Ok(());
-        }
-        let index = self.plan_archive_index_remove(RecallIndexAddressKind::Json, namespace, key)?;
-        self.commit_recall_indexed_mutations(
-            operation,
-            self.recall_scope(),
-            vec![StoreMutation::DeleteJson {
-                namespace: namespace.to_string(),
-                key: key.to_string(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: namespace.to_string(),
-                record_key: key.to_string(),
-            }],
-            vec![index],
-        )?;
-        Ok(())
-    }
-
     pub(super) fn put_archive_blob_owner(
         &self,
         operation: &str,
@@ -538,6 +433,48 @@ impl StorePlatform {
         Ok(sequence.saturating_sub(1) / page_size)
     }
 
+    pub(super) fn load_validated_conversation_page_headers(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+        head: &ConversationRecallManifest,
+        page_id: u64,
+    ) -> Result<Vec<bm_core::memory::TranscriptTurnHeader>> {
+        let mut headers = Vec::new();
+        super::transcript_page::visit_headers(
+            head,
+            key,
+            mounted_subject_id,
+            page_id,
+            |namespace, address| self.engine.get_json_value(namespace, address),
+            |header| headers.push(header),
+        )?;
+        headers.compact_sort_by(|left, right| left.turn_seq.cmp(&right.turn_seq));
+        Ok(headers)
+    }
+
+    pub(super) fn list_settled_turn_headers(
+        &self,
+        key: &ConversationKey,
+        mounted_subject_id: &str,
+    ) -> Result<Vec<bm_core::memory::TranscriptTurnHeader>> {
+        let (_, head, _) = self.load_conversation_recall_manifest(key, mounted_subject_id)?;
+        let Some(head) = head else {
+            return Ok(Vec::new());
+        };
+        self.validate_conversation_manifest_subject(&head, mounted_subject_id)?;
+        let mut headers = Vec::new();
+        for page_id in 0..head.page_count {
+            headers.extend(self.load_validated_conversation_page_headers(
+                key,
+                mounted_subject_id,
+                &head,
+                page_id,
+            )?);
+        }
+        Ok(headers)
+    }
+
     pub(super) fn load_validated_conversation_page_records(
         &self,
         key: &ConversationKey,
@@ -545,15 +482,12 @@ impl StorePlatform {
         head: &ConversationRecallManifest,
         page_id: u64,
     ) -> Result<Vec<TranscriptTurnRecord>> {
-        let mut records = Vec::new();
-        super::transcript_page::visit(
-            head,
-            key,
-            mounted_subject_id,
-            page_id,
-            |namespace, address| self.engine.get_json_value(namespace, address),
-            |record| records.push(record),
-        )?;
+        let headers =
+            self.load_validated_conversation_page_headers(key, mounted_subject_id, head, page_id)?;
+        let mut records = Vec::with_capacity(headers.len());
+        for header in &headers {
+            records.push(self.load_and_project_turn_record(header)?);
+        }
         records.compact_sort_by(|left, right| left.sequence.cmp(&right.sequence));
         Ok(records)
     }
@@ -1413,19 +1347,29 @@ fn private_fact_link_in_batch(
     if transcript_derived_ref_storage_key(&conversation, subject, derived)? != physical_key {
         return Ok(false);
     }
-    let key = transcript_turn_storage_key(&conversation, subject, &source.turn_id);
+    let key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
+        &conversation,
+        subject,
+        &source.turn_id,
+    );
     let Some(value) = preconditions.iter().find_map(|pre| match pre {
         StoreJsonPrecondition::Exact {
             namespace,
             key: actual,
             value,
-        } if namespace == "conversation_transcript" && actual == &key => Some(value),
+        } if namespace
+            == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+            && actual == &key =>
+        {
+            Some(value)
+        }
         _ => None,
     }) else {
         return Ok(false);
     };
-    let turn: TranscriptTurnRecord = bm_core::compact_runtime::json::from_value(value.clone())
-        .map_err(|error| Error::config("conversation_recall_manifest", error.to_string()))?;
+    let turn: bm_core::memory::TranscriptTurnHeader =
+        bm_core::compact_runtime::json::from_value(value.clone())
+            .map_err(|error| Error::config("conversation_recall_manifest", error.to_string()))?;
     for mutation in &batch.mutations {
         let StoreMutation::PutJson {
             namespace,
@@ -1454,7 +1398,7 @@ fn private_fact_link_in_batch(
             && material
                 .subject_visibility
                 .private_scope()
-                .is_some_and(|private| source.is_available_for_fact(&turn, Some(private)))
+                .is_some_and(|private| source.is_available_for_fact_header(&turn, Some(private)))
         {
             return Ok(true);
         }

@@ -303,17 +303,9 @@ where
     Ok(())
 }
 
-#[derive(Deserialize)]
-pub(super) struct MaterializedSessionSummary {
-    pub(super) summary: String,
-    pub(super) message_count: usize,
-}
-
 impl SessionSummaryStore for RecallReadView {
     fn get(&self, chat_id: &str) -> Result<Option<String>> {
-        Ok(self
-            .json::<MaterializedSessionSummary>("session_summary", chat_id)?
-            .map(|record| record.summary))
+        Ok(self.get_with_count(chat_id)?.map(|(summary, _)| summary))
     }
 
     fn set(&self, _chat_id: &str, _summary: &str) -> Result<()> {
@@ -321,9 +313,33 @@ impl SessionSummaryStore for RecallReadView {
     }
 
     fn get_with_count(&self, chat_id: &str) -> Result<Option<(String, usize)>> {
-        Ok(self
-            .json::<MaterializedSessionSummary>("session_summary", chat_id)?
-            .map(|record| (record.summary, record.message_count)))
+        let checkpoints = self.json_docs::<crate::store_internal::compaction::StoredCheckpoint>(
+            crate::store_internal::compaction::CHECKPOINT,
+        )?;
+        let mut live = Vec::new();
+        for stored in checkpoints {
+            if (stored.chat_id == chat_id || stored.checkpoint.key.conversation_id == chat_id)
+                && crate::store_internal::compaction::stored_checkpoint_matches_live_state(
+                    &stored,
+                    &mut |ns, key| Ok(self.json_value(ns, key).cloned()),
+                )?
+            {
+                live.push(stored);
+            }
+        }
+        let matched = live
+            .into_iter()
+            .max_by_key(|stored| stored.checkpoint.created_at);
+        Ok(matched.map(|stored| {
+            let count = usize::try_from(
+                stored
+                    .checkpoint
+                    .through_item_seq
+                    .max(stored.checkpoint.through_sequence),
+            )
+            .unwrap_or(usize::MAX);
+            (stored.checkpoint.summary, count)
+        }))
     }
 }
 
@@ -366,7 +382,15 @@ impl MemoryStore for RecallReadView {
 
 impl ActiveWorkStore for RecallReadView {
     fn get(&self, chat_id: &str) -> Result<Option<ActiveWorkRecord>> {
-        self.json("active_work", chat_id)
+        let Some(channel) = self
+            .archive_catalog
+            .as_ref()
+            .map(|scope| scope.channel.as_str())
+        else {
+            return Ok(None);
+        };
+        let runs = TaskRunStore::list_active_for_chat(self, channel, chat_id, 1)?;
+        Ok(runs.first().and_then(ActiveWorkRecord::from_task_run))
     }
 
     fn set(&self, _chat_id: &str, _record: &ActiveWorkRecord) -> Result<()> {
@@ -376,12 +400,23 @@ impl ActiveWorkStore for RecallReadView {
 
 impl TurnLedgerStore for RecallReadView {
     fn get(&self, chat_id: &str) -> Result<Option<TurnLedger>> {
-        let ledger = self.json::<TurnLedger>("turn_ledger", chat_id)?;
-        Ok(ledger.filter(|ledger| {
-            self.archive_catalog
-                .as_ref()
-                .is_some_and(|scope| ledger.channel == scope.channel)
-        }))
+        let headers = self.json_docs::<bm_core::memory::TranscriptTurnHeader>(
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        )?;
+        let channel = self
+            .archive_catalog
+            .as_ref()
+            .map(|scope| scope.channel.as_str());
+        let latest = headers
+            .into_iter()
+            .filter_map(|header| header.execution_observation)
+            .filter(|obs| {
+                (obs.relationship_id.as_deref() == Some(chat_id)
+                    || obs.key.conversation_id == chat_id)
+                    && channel.is_none_or(|ch| obs.key.channel_id == ch)
+            })
+            .max_by_key(|obs| (obs.observed_at, obs.turn_seq));
+        Ok(latest.map(|obs| *obs.ledger))
     }
 
     fn set(&self, _chat_id: &str, _ledger: &TurnLedger) -> Result<()> {
@@ -472,7 +507,13 @@ impl ContinuityCapsuleStore for RecallReadView {
 
 impl TaskRunStore for RecallReadView {
     fn get(&self, run_id: &str) -> Result<Option<TaskRunRecord>> {
-        self.json("task_run", run_id)
+        if let Some(direct) = self.json::<TaskRunRecord>("task_run", run_id)? {
+            return Ok(Some(direct));
+        }
+        Ok(self
+            .json_docs::<TaskRunRecord>("task_run")?
+            .into_iter()
+            .find(|record| record.run.run_id == run_id))
     }
 
     fn upsert(&self, _record: &TaskRunRecord) -> Result<()> {
@@ -505,7 +546,13 @@ impl TaskRunStore for RecallReadView {
 
 impl TaskLearningStore for RecallReadView {
     fn get(&self, learning_id: &str) -> Result<Option<TaskLearningRecord>> {
-        self.json("task_learning", learning_id)
+        if let Some(direct) = self.json::<TaskLearningRecord>("task_learning", learning_id)? {
+            return Ok(Some(direct));
+        }
+        Ok(self
+            .json_docs::<TaskLearningRecord>("task_learning")?
+            .into_iter()
+            .find(|record| record.learning_id == learning_id))
     }
 
     fn upsert(&self, _record: &TaskLearningRecord) -> Result<()> {
@@ -590,6 +637,38 @@ impl LongTermMemoryReadStore for RecallReadView {
 }
 
 impl RecallReadView {
+    fn project_turn_from_header(
+        &self,
+        header: &bm_core::memory::TranscriptTurnHeader,
+    ) -> Result<TranscriptTurnRecord> {
+        let mut items = Vec::new();
+        if header.item_count > 0 && header.first_item_seq <= header.last_item_seq {
+            for seq in header.first_item_seq..=header.last_item_seq {
+                let item_key = bm_core::memory::TranscriptItemRecord::storage_key_for(
+                    &header.key,
+                    &header.mounted_subject_id,
+                    seq,
+                );
+                if let Some(item) = self.json::<bm_core::memory::TranscriptItemRecord>(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+                    &item_key,
+                )? {
+                    if item.turn_id == header.turn_id {
+                        items.push(item);
+                    }
+                }
+            }
+        }
+        bm_core::memory::project_settled_turn_record(header, &items, |blob_key| {
+            Ok(self
+                .blob(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                    blob_key,
+                )
+                .map(|bytes| bytes.to_vec()))
+        })
+    }
+
     fn materialized_transcript_page(
         &self,
         key: &ConversationKey,
@@ -621,21 +700,21 @@ impl RecallReadView {
             })?;
         page.validate()?;
         for entry in page.entries {
-            let record = self
-                .json::<TranscriptTurnRecord>(&entry.namespace, &entry.key)?
+            let header = self
+                .json::<bm_core::memory::TranscriptTurnHeader>(&entry.namespace, &entry.key)?
                 .ok_or_else(|| {
                     Error::config(
                         "recall_read_view",
                         "transcript page references a missing turn",
                     )
                 })?;
-            if record.key != *key || record.subject != mounted_subject_id {
+            if header.key != *key || header.mounted_subject_id != mounted_subject_id {
                 return Err(Error::config(
                     "recall_read_view",
                     "conversation transcript owner differs from requested subject",
                 ));
             }
-            records.push(record);
+            records.push(self.project_turn_from_header(&header)?);
         }
         records.compact_sort_by_key(|record| record.sequence);
         Ok(records)
@@ -688,15 +767,23 @@ impl ConversationTranscriptStore for RecallReadView {
         channel_id: &str,
         chat_id: &str,
     ) -> Result<Option<String>> {
-        let key = TranscriptConversationAlias::storage_key_for(
-            memory_space_id,
-            mounted_subject_id,
-            channel_id,
-            chat_id,
-        );
-        Ok(self
-            .json::<TranscriptConversationAlias>("conversation_transcript_alias", &key)?
-            .map(|alias| alias.conversation_id))
+        let metas = self.json_docs::<bm_core::memory::ConversationMeta>(
+            crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE,
+        )?;
+        let matched = metas
+            .into_iter()
+            .filter(|meta| {
+                meta.key.memory_space_id == memory_space_id
+                    && meta.mounted_subject_id == mounted_subject_id
+                    && meta.key.channel_id == channel_id
+                    && meta.external_thread_id.as_deref() == Some(chat_id)
+            })
+            .max_by(|a, b| {
+                a.updated_at
+                    .cmp(&b.updated_at)
+                    .then_with(|| a.key.conversation_id.cmp(&b.key.conversation_id))
+            });
+        Ok(matched.map(|meta| meta.key.conversation_id))
     }
 
     fn get_turn(
@@ -705,10 +792,21 @@ impl ConversationTranscriptStore for RecallReadView {
         mounted_subject_id: &str,
         turn_id: &str,
     ) -> Result<Option<TranscriptTurnRecord>> {
-        self.json(
-            "conversation_transcript",
-            &crate::store_internal::transcript_turn_storage_key(key, mounted_subject_id, turn_id),
-        )
+        let Some(header) = self.json::<bm_core::memory::TranscriptTurnHeader>(
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            &bm_core::memory::TranscriptTurnHeader::storage_key_for(
+                key,
+                mounted_subject_id,
+                turn_id,
+            ),
+        )?
+        else {
+            return Ok(None);
+        };
+        if header.turn_phase.is_open() {
+            return Ok(None);
+        }
+        self.project_turn_from_header(&header).map(Some)
     }
 
     fn list_turns(

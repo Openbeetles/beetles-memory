@@ -101,33 +101,39 @@ impl MemoryRuntime {
         }
         // A lifecycle transition can commit after the canonical append but before
         // this derived write. Fence both documents in the same transaction.
-        let source_key = crate::store_internal::transcript_turn_storage_key(
+        let source_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
             &key,
             &self.config.subject_id,
             &turn.turn_id,
         );
         let Some(source) = store
-            .read_json_docs_by_keys("conversation_transcript", std::slice::from_ref(&source_key))?
+            .read_json_docs_by_keys(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                std::slice::from_ref(&source_key),
+            )?
             .into_iter()
             .next()
         else {
             return Ok(false);
         };
-        let record: Box<bm_core::memory::TranscriptTurnRecord> =
+        let header: Box<bm_core::memory::TranscriptTurnHeader> =
             bm_core::compact_runtime::json::from_value(source.value.clone())
                 .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
-        if !self.compaction_source_scope()?.permits_turn(&record)
-            || record.key != key
-            || record.turn_id != turn.turn_id
-            || record.sequence != sequence
-            || !record.permits_post_turn_learning()
-            || record.canonical_turn_digest
-                != bm_core::memory::canonical_turn_learning_digest(turn)?
+        if !header.turn_phase.is_settled()
+            || !self.compaction_source_scope()?.permits_turn_header(&header)
+            || header.key != key
+            || header.turn_id != turn.turn_id
+            || header.turn_seq != sequence
+            || !header.permits_post_turn_learning()
+            || header.canonical_turn_digest.as_deref()
+                != Some(bm_core::memory::canonical_turn_learning_digest(turn)?.as_str())
         {
             return Ok(false);
         }
         let source_precondition = StoreJsonPrecondition::Exact {
-            namespace: "conversation_transcript".into(),
+            namespace:
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                    .into(),
             key: source_key,
             value: source.value,
         };
@@ -257,31 +263,36 @@ impl MemoryRuntime {
                 p.source_channel_id.clone(),
                 p.source_conversation_id.clone(),
             )?;
-            let address = crate::store_internal::transcript_turn_storage_key(
+            let address = bm_core::memory::TranscriptTurnHeader::storage_key_for(
                 &key,
                 &self.config.subject_id,
                 &p.source_turn_id,
             );
-            let Some(value) = read("conversation_transcript", &address)? else {
+            let Some(value) = read(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                &address,
+            )?
+            else {
                 continue;
             };
-            let rec: Box<bm_core::memory::TranscriptTurnRecord> =
+            let rec: Box<bm_core::memory::TranscriptTurnHeader> =
                 bm_core::compact_runtime::json::from_value(value)
                     .map_err(|e| Error::config("subject_working_continuity", e.to_string()))?;
             let Some(source) = rec.source_scope.as_deref() else {
                 continue;
             };
-            if rec.lifecycle_state != TranscriptLifecycleState::Active
+            if !rec.turn_phase.is_settled()
+                || rec.lifecycle_state != TranscriptLifecycleState::Active
                 || !rec.permits_post_turn_learning()
                 || rec.key != key
                 || rec.turn_id != p.source_turn_id
-                || rec.sequence != p.source_sequence
-                || !source.permits_turn(&rec)
+                || rec.turn_seq != p.source_sequence
+                || !source.permits_turn_header(&rec)
                 || !scope.same_account(source)
                 || effective_continuity_relationship_id(
-                    &rec.subject,
+                    &rec.mounted_subject_id,
                     &rec.key.channel_id,
-                    &rec.session_chat_id,
+                    &rec.session_chat_id(),
                     source.relationship(),
                 ) != rel
             {

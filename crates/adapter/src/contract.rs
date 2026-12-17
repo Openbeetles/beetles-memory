@@ -197,13 +197,22 @@ pub enum AdapterOperation {
     QueryTranscriptTimeline,
     SearchTranscripts,
     CompactConversation,
+    CreateConversation,
+    UpdateConversationMeta,
+    BeginTurn,
+    AppendTurnItems,
+    FinishTurn,
+    RecordWorkMilestone,
+    ReadTurnItemsPage,
+    ReadTranscriptBlob,
+    ExportTranscript,
     Capabilities,
     Subscribe,
     Close,
 }
 
 impl AdapterOperation {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 33] = [
         Self::Write,
         Self::FinalizeTurn,
         Self::Recall,
@@ -225,6 +234,15 @@ impl AdapterOperation {
         Self::QueryTranscriptTimeline,
         Self::SearchTranscripts,
         Self::CompactConversation,
+        Self::CreateConversation,
+        Self::UpdateConversationMeta,
+        Self::BeginTurn,
+        Self::AppendTurnItems,
+        Self::FinishTurn,
+        Self::RecordWorkMilestone,
+        Self::ReadTurnItemsPage,
+        Self::ReadTranscriptBlob,
+        Self::ExportTranscript,
         Self::Capabilities,
         Self::Subscribe,
         Self::Close,
@@ -253,6 +271,15 @@ impl AdapterOperation {
             Self::QueryTranscriptTimeline => "query_transcript_timeline",
             Self::SearchTranscripts => "search_transcripts",
             Self::CompactConversation => "compact_conversation",
+            Self::CreateConversation => "create_conversation",
+            Self::UpdateConversationMeta => "update_conversation_meta",
+            Self::BeginTurn => "begin_turn",
+            Self::AppendTurnItems => "append_turn_items",
+            Self::FinishTurn => "finish_turn",
+            Self::RecordWorkMilestone => "record_work_milestone",
+            Self::ReadTurnItemsPage => "read_turn_items_page",
+            Self::ReadTranscriptBlob => "read_transcript_blob",
+            Self::ExportTranscript => "export_transcript",
 
             Self::Capabilities => "capabilities",
             Self::Subscribe => "subscribe",
@@ -271,10 +298,19 @@ impl AdapterOperation {
             | Self::EvidenceDocumentReplaceLogical
             | Self::TranscriptAttrWrite
             | Self::CompactConversation
+            | Self::CreateConversation
+            | Self::UpdateConversationMeta
+            | Self::BeginTurn
+            | Self::AppendTurnItems
+            | Self::FinishTurn
+            | Self::RecordWorkMilestone
             | Self::Close => true,
             Self::ListConversations
             | Self::QueryTranscriptTimeline
             | Self::SearchTranscripts
+            | Self::ReadTurnItemsPage
+            | Self::ReadTranscriptBlob
+            | Self::ExportTranscript
             | Self::Recall
             | Self::Project
             | Self::Inspect
@@ -294,7 +330,13 @@ impl AdapterOperation {
             Self::Write
             | Self::LongTermMutate
             | Self::LongTermPolicy
-            | Self::CompactConversation => AdapterMutationReliability::DurableStoreReceipt,
+            | Self::CompactConversation
+            | Self::CreateConversation
+            | Self::UpdateConversationMeta
+            | Self::BeginTurn
+            | Self::AppendTurnItems
+            | Self::FinishTurn
+            | Self::RecordWorkMilestone => AdapterMutationReliability::DurableStoreReceipt,
             Self::FinalizeTurn
             | Self::Maintain
             | Self::Recover
@@ -304,6 +346,9 @@ impl AdapterOperation {
             Self::ListConversations
             | Self::QueryTranscriptTimeline
             | Self::SearchTranscripts
+            | Self::ReadTurnItemsPage
+            | Self::ReadTranscriptBlob
+            | Self::ExportTranscript
             | Self::Recall
             | Self::Project
             | Self::Inspect
@@ -708,9 +753,32 @@ pub enum AdapterCommand {
     QueryTranscriptTimeline(crate::transcript::QueryTranscriptTimelineArguments),
     SearchTranscripts(crate::transcript::SearchTranscriptsArguments),
     CompactConversation(crate::transcript::CompactConversationArguments),
+    CreateConversation(crate::unified_transcript::CreateConversationArguments),
+    UpdateConversationMeta(crate::unified_transcript::UpdateConversationMetaArguments),
+    BeginTurn(Box<crate::unified_transcript::BeginTurnArguments>),
+    AppendTurnItems(Box<crate::unified_transcript::AppendTurnItemsArguments>),
+    FinishTurn(Box<crate::unified_transcript::FinishTurnArguments>),
+    RecordWorkMilestone(crate::unified_transcript::RecordWorkMilestoneArguments),
+    ReadTurnItemsPage(crate::unified_transcript::ReadTurnItemsPageArguments),
+    ReadTranscriptBlob(crate::unified_transcript::ReadTranscriptBlobArguments),
+    ExportTranscript(crate::unified_transcript::ExportTranscriptArguments),
 
     Capabilities,
     Close(MemoryCloseRequest),
+}
+
+impl AdapterCommand {
+    /// Returns the explicitly requested transcript replay view if this command carries one.
+    pub fn requested_replay_view(&self) -> Option<bm_sdk::TranscriptReplayView> {
+        match self {
+            Self::ListConversations(args) => args.view,
+            Self::QueryTranscriptTimeline(args) => args.view,
+            Self::SearchTranscripts(args) => args.view,
+            Self::ReadTurnItemsPage(args) => args.view,
+            Self::ReadTranscriptBlob(args) => args.view,
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -859,6 +927,15 @@ impl AdapterCommand {
             Self::QueryTranscriptTimeline(_) => AdapterOperation::QueryTranscriptTimeline,
             Self::SearchTranscripts(_) => AdapterOperation::SearchTranscripts,
             Self::CompactConversation(_) => AdapterOperation::CompactConversation,
+            Self::CreateConversation(_) => AdapterOperation::CreateConversation,
+            Self::UpdateConversationMeta(_) => AdapterOperation::UpdateConversationMeta,
+            Self::BeginTurn(_) => AdapterOperation::BeginTurn,
+            Self::AppendTurnItems(_) => AdapterOperation::AppendTurnItems,
+            Self::FinishTurn(_) => AdapterOperation::FinishTurn,
+            Self::RecordWorkMilestone(_) => AdapterOperation::RecordWorkMilestone,
+            Self::ReadTurnItemsPage(_) => AdapterOperation::ReadTurnItemsPage,
+            Self::ReadTranscriptBlob(_) => AdapterOperation::ReadTranscriptBlob,
+            Self::ExportTranscript(_) => AdapterOperation::ExportTranscript,
 
             Self::Capabilities => AdapterOperation::Capabilities,
             Self::Close(_) => AdapterOperation::Close,
@@ -890,8 +967,17 @@ impl AdapterCommand {
             Self::TranscriptAttrWrite(request) => serde_json::to_vec(request)?,
             Self::ListConversations(_)
             | Self::QueryTranscriptTimeline(_)
-            | Self::SearchTranscripts(_) => Vec::new(),
+            | Self::SearchTranscripts(_)
+            | Self::ReadTurnItemsPage(_)
+            | Self::ReadTranscriptBlob(_)
+            | Self::ExportTranscript(_) => Vec::new(),
             Self::CompactConversation(request) => serde_json::to_vec(request)?,
+            Self::CreateConversation(request) => serde_json::to_vec(request)?,
+            Self::UpdateConversationMeta(request) => serde_json::to_vec(request)?,
+            Self::BeginTurn(request) => serde_json::to_vec(request)?,
+            Self::AppendTurnItems(request) => serde_json::to_vec(request)?,
+            Self::FinishTurn(request) => serde_json::to_vec(request)?,
+            Self::RecordWorkMilestone(request) => serde_json::to_vec(request)?,
             Self::Capabilities => Vec::new(),
             Self::Close(request) => serde_json::to_vec(request)?,
         };
@@ -991,6 +1077,15 @@ pub enum AdapterSdkReport {
     ),
     SearchTranscripts(Box<crate::transcript::TranscriptLookupResult<bm_sdk::TranscriptSearchPage>>),
     CompactConversation(Box<bm_sdk::MemoryConversationCompactionReport>),
+    CreateConversation(Box<bm_sdk::ConversationMeta>),
+    UpdateConversationMeta(Box<bm_sdk::ConversationMeta>),
+    BeginTurn(Box<bm_sdk::V32BeginTurnReport>),
+    AppendTurnItems(Box<bm_sdk::V32AppendTurnItemsReport>),
+    FinishTurn(Box<bm_sdk::V32FinishTurnReport>),
+    RecordWorkMilestone(Box<bm_sdk::V32AppendTurnItemsReport>),
+    ReadTurnItemsPage(Box<bm_sdk::TranscriptTurnView>),
+    ReadTranscriptBlob(Box<bm_sdk::TranscriptBlobContent>),
+    ExportTranscript(Box<bm_sdk::MemoryTranscriptExportReport>),
     Capabilities(Box<AdapterCapabilityReportV2>),
     Close(Box<MemoryCloseReport>),
 }
@@ -1019,6 +1114,15 @@ impl AdapterSdkReport {
             Self::QueryTranscriptTimeline(_) => "query_transcript_timeline",
             Self::SearchTranscripts(_) => "search_transcripts",
             Self::CompactConversation(_) => "compact_conversation",
+            Self::CreateConversation(_) => "create_conversation",
+            Self::UpdateConversationMeta(_) => "update_conversation_meta",
+            Self::BeginTurn(_) => "begin_turn",
+            Self::AppendTurnItems(_) => "append_turn_items",
+            Self::FinishTurn(_) => "finish_turn",
+            Self::RecordWorkMilestone(_) => "record_work_milestone",
+            Self::ReadTurnItemsPage(_) => "read_turn_items_page",
+            Self::ReadTranscriptBlob(_) => "read_transcript_blob",
+            Self::ExportTranscript(_) => "export_transcript",
 
             Self::Capabilities(_) => "capabilities",
             Self::Close(_) => "close",
@@ -1160,6 +1264,43 @@ impl AdapterSdkReport {
                     "governance_requested": result.governance_requested,
                 },
             }),
+            Self::CreateConversation(meta) | Self::UpdateConversationMeta(meta) => {
+                serde_json::json!({
+                    "status": "accepted",
+                    "result": meta,
+                })
+            }
+            Self::BeginTurn(report) => serde_json::json!({
+                "status": "accepted",
+                "result": report,
+            }),
+            Self::AppendTurnItems(report) | Self::RecordWorkMilestone(report) => {
+                serde_json::json!({
+                    "status": "accepted",
+                    "result": report,
+                })
+            }
+            Self::FinishTurn(report) => serde_json::json!({
+                "status": "accepted",
+                "result": report,
+            }),
+            Self::ReadTurnItemsPage(view) => serde_json::json!({
+                "status": "accepted",
+                "result": view,
+            }),
+            Self::ReadTranscriptBlob(blob) => serde_json::json!({
+                "status": "accepted",
+                "result": blob,
+            }),
+            Self::ExportTranscript(report) => serde_json::json!({
+                "status": "accepted",
+                "result": {
+                    "slice": report.slice,
+                    "next_cursor": report.next_cursor,
+                    "has_more": report.has_more,
+                    "lifecycle": report.lifecycle_report.result_summary,
+                },
+            }),
             Self::Maintain(_)
             | Self::Inspect(_)
             | Self::Recover(_)
@@ -1201,6 +1342,15 @@ impl std::fmt::Debug for AdapterSdkReport {
             Self::QueryTranscriptTimeline(_) => "QueryTranscriptTimeline",
             Self::SearchTranscripts(_) => "SearchTranscripts",
             Self::CompactConversation(_) => "CompactConversation",
+            Self::CreateConversation(_) => "CreateConversation",
+            Self::UpdateConversationMeta(_) => "UpdateConversationMeta",
+            Self::BeginTurn(_) => "BeginTurn",
+            Self::AppendTurnItems(_) => "AppendTurnItems",
+            Self::FinishTurn(_) => "FinishTurn",
+            Self::RecordWorkMilestone(_) => "RecordWorkMilestone",
+            Self::ReadTurnItemsPage(_) => "ReadTurnItemsPage",
+            Self::ReadTranscriptBlob(_) => "ReadTranscriptBlob",
+            Self::ExportTranscript(_) => "ExportTranscript",
 
             Self::Capabilities(_) => "Capabilities",
             Self::Close(_) => "Close",

@@ -363,6 +363,10 @@ pub(crate) enum StoreJsonDecoderKind {
     PerceptionSourceRetentionBan,
     PerceptionSourceEpisodeCount,
     SubjectWorkingContinuity,
+    ConversationMeta,
+    ConversationTranscriptTurnHeader,
+    ConversationTranscriptItem,
+    GatewayResponseTurnMap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,6 +374,7 @@ pub(crate) enum StoreBlobDecoderKind {
     OpaqueExisting,
     GenericSkill,
     PerceptionMediaEvidence,
+    ConversationTranscriptBlob,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,6 +385,14 @@ pub(crate) enum StoreLegacyAddressKind {
     RuntimeSkillBlobMarker,
     AgentToolExperienceBlobKeyPrefix,
     MixedRelationshipConstitution,
+    LegacySession,
+    LegacySessionSummary,
+    LegacyTurnLedger,
+    LegacyTurnContinuityEvidence,
+    LegacyActiveWork,
+    LegacyTask,
+    LegacyConversationTranscriptAlias,
+    LegacyConversationTranscript,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -406,10 +419,8 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
         namespace: "skill_meta",
         decoder_kind: StoreJsonDecoderKind::GenericSkillMeta,
     },
-    opaque_json_namespace("active_work"),
     opaque_json_namespace("execution_state"),
     opaque_json_namespace("long_term_extraction_state"),
-    opaque_json_namespace("turn_ledger"),
     subject_soul_json_namespace("self_model"),
     subject_soul_json_namespace("self_authored_core"),
     subject_soul_json_namespace("core_revision_ledger"),
@@ -434,7 +445,6 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
         super::platform::subject_authority::NAMESPACE,
         StoreJsonDecoderKind::SubjectAuthority,
     ),
-    opaque_json_namespace("conversation_transcript"),
     typed_json_namespace(
         super::compaction::CHECKPOINT,
         StoreJsonDecoderKind::ConversationCompaction,
@@ -443,7 +453,6 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
         super::compaction::GOVERNANCE,
         StoreJsonDecoderKind::ConversationCompaction,
     ),
-    opaque_json_namespace("conversation_transcript_alias"),
     opaque_json_namespace("conversation_transcript_attr"),
     opaque_json_namespace("conversation_transcript_derived_ref"),
     opaque_json_namespace(
@@ -520,8 +529,6 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
         CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE,
         StoreJsonDecoderKind::ControlPlaneScopeManifest,
     ),
-    opaque_json_namespace("session_summary"),
-    opaque_json_namespace("session"),
     StoreJsonNamespaceContract {
         namespace: LONG_TERM_VERSION_MATERIAL_NAMESPACE,
         decoder_kind: StoreJsonDecoderKind::LongTermVersionMaterial,
@@ -550,10 +557,8 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
         "continuity_capsule",
         StoreJsonDecoderKind::ContinuityCapsule,
     ),
-    opaque_json_namespace("turn_continuity_evidence"),
     subject_soul_json_namespace("private_garden"),
     opaque_json_namespace("remind_at"),
-    opaque_json_namespace("task"),
     opaque_json_namespace("task_run"),
     opaque_json_namespace("task_artifact"),
     opaque_json_namespace("task_learning"),
@@ -745,6 +750,22 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
         bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE,
         StoreJsonDecoderKind::SubjectWorkingContinuity,
     ),
+    typed_json_namespace(
+        super::unified_transcript::CONVERSATION_META_NAMESPACE,
+        StoreJsonDecoderKind::ConversationMeta,
+    ),
+    typed_json_namespace(
+        super::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        StoreJsonDecoderKind::ConversationTranscriptTurnHeader,
+    ),
+    typed_json_namespace(
+        super::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+        StoreJsonDecoderKind::ConversationTranscriptItem,
+    ),
+    typed_json_namespace(
+        super::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE,
+        StoreJsonDecoderKind::GatewayResponseTurnMap,
+    ),
 ];
 
 pub(crate) const STORE_BLOB_NAMESPACE_REGISTRY: &[StoreBlobNamespaceContract] = &[
@@ -758,6 +779,10 @@ pub(crate) const STORE_BLOB_NAMESPACE_REGISTRY: &[StoreBlobNamespaceContract] = 
     StoreBlobNamespaceContract {
         namespace: PERCEPTION_MEDIA_NAMESPACE,
         decoder_kind: StoreBlobDecoderKind::PerceptionMediaEvidence,
+    },
+    StoreBlobNamespaceContract {
+        namespace: super::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+        decoder_kind: StoreBlobDecoderKind::ConversationTranscriptBlob,
     },
 ];
 
@@ -1016,6 +1041,7 @@ pub(crate) fn store_memory_space_archive_json_namespaces() -> impl Iterator<Item
             && *namespace != PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE
             && *namespace != PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE
             && *namespace != bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE
+            && *namespace != super::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE
             && !is_runtime_skill_protected_json_namespace(namespace)
             && !is_subject_soul_protected_json_namespace(namespace)
             && !is_relationship_source_protected_json_namespace(namespace)
@@ -1056,6 +1082,30 @@ pub(crate) fn classify_store_json_address(
         }
         "relationship_constitution" => Ok(StoreAddressAdmission::ForbiddenLegacy(
             StoreLegacyAddressKind::MixedRelationshipConstitution,
+        )),
+        "session" => Ok(StoreAddressAdmission::ForbiddenLegacy(
+            StoreLegacyAddressKind::LegacySession,
+        )),
+        "session_summary" => Ok(StoreAddressAdmission::ForbiddenLegacy(
+            StoreLegacyAddressKind::LegacySessionSummary,
+        )),
+        "turn_ledger" => Ok(StoreAddressAdmission::ForbiddenLegacy(
+            StoreLegacyAddressKind::LegacyTurnLedger,
+        )),
+        "turn_continuity_evidence" => Ok(StoreAddressAdmission::ForbiddenLegacy(
+            StoreLegacyAddressKind::LegacyTurnContinuityEvidence,
+        )),
+        "active_work" => Ok(StoreAddressAdmission::ForbiddenLegacy(
+            StoreLegacyAddressKind::LegacyActiveWork,
+        )),
+        "task" => Ok(StoreAddressAdmission::ForbiddenLegacy(
+            StoreLegacyAddressKind::LegacyTask,
+        )),
+        "conversation_transcript_alias" => Ok(StoreAddressAdmission::ForbiddenLegacy(
+            StoreLegacyAddressKind::LegacyConversationTranscriptAlias,
+        )),
+        "conversation_transcript" => Ok(StoreAddressAdmission::ForbiddenLegacy(
+            StoreLegacyAddressKind::LegacyConversationTranscript,
         )),
         _ => Ok(STORE_JSON_NAMESPACE_REGISTRY
             .iter()
@@ -1622,6 +1672,14 @@ fn validate_store_json_value(
                 ));
             }
             Ok(())
+        }
+        StoreJsonDecoderKind::ConversationMeta
+        | StoreJsonDecoderKind::ConversationTranscriptTurnHeader
+        | StoreJsonDecoderKind::ConversationTranscriptItem
+        | StoreJsonDecoderKind::GatewayResponseTurnMap => {
+            super::unified_transcript::validate_unified_transcript_json(
+                decoder, key, value, invalid,
+            )
         }
     }
 }

@@ -1700,7 +1700,10 @@ fn independent_beetle_sight_survives_without_a_host_reply_receipt_but_reply_is_m
         .unwrap()
         .json_docs
         .iter()
-        .all(|doc| doc.namespace != "conversation_transcript"));
+        .all(|doc| {
+            doc.namespace != "conversation_transcript"
+                && doc.namespace != "conversation_transcript_turn"
+        }));
     assert!(
         runtime
             .forget_visual_memory(&requester, entries[0].source.clone())
@@ -1954,7 +1957,10 @@ fn revocation_invalidates_an_in_flight_packet_and_blocks_durable_finalization() 
         .unwrap()
         .json_docs
         .iter()
-        .all(|doc| doc.namespace != "conversation_transcript"));
+        .all(|doc| {
+            doc.namespace != "conversation_transcript"
+                && doc.namespace != "conversation_transcript_turn"
+        }));
 }
 
 #[test]

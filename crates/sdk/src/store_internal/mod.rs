@@ -66,6 +66,10 @@ mod sqlite_capacity_sample;
 pub(crate) mod subject_soul;
 #[cfg(not(feature = "target-esp"))]
 mod transaction;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod unified_transcript;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod unified_transcript_cas;
 #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
 pub(crate) use transaction::serialized_len;
 #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
@@ -75,14 +79,15 @@ pub(crate) use transaction::event_matches_scoped_projection;
 pub(crate) mod transcript_cursor;
 #[cfg(not(feature = "target-esp"))]
 mod transcript_query;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) use transcript_query::catalog_head_key;
 #[cfg(all(
     test,
     feature = "nonproduction-replay-harness",
     not(feature = "target-esp")
 ))]
 pub(crate) use transcript_query::{
-    catalog_head_key, catalog_state_key, TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
-    TRANSCRIPT_CATALOG_STATE_NAMESPACE,
+    catalog_state_key, TRANSCRIPT_CATALOG_HEAD_NAMESPACE, TRANSCRIPT_CATALOG_STATE_NAMESPACE,
 };
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod transcript_window;
@@ -138,8 +143,6 @@ pub use engine::{
 pub use in_memory::InMemoryStoreEngine;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) use platform::compaction;
-#[cfg(not(feature = "target-esp"))]
-pub use platform::StorePlatform;
 #[cfg(all(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
 pub(crate) use platform::StorePlatformPreparation;
 #[cfg(not(feature = "target-esp"))]
@@ -150,10 +153,15 @@ pub(crate) use platform::{
     canonical_subject_soul_full_intent_digest, materialize_runtime_lifecycle_store_event,
     snapshot_json_requires_private_export, snapshot_key_requires_private_export,
     snapshot_namespace_requires_private_export, transcript_derived_ref_storage_key,
-    transcript_turn_storage_key, validate_scoped_projection_governed_closure,
-    RuntimeLifecycleStoreBinding, StoreMutationOperationOutcome, StoreMutationOperationPlan,
-    StoreMutationOperationPreflight, StoreOwnerMutationPlan, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+    validate_scoped_projection_governed_closure, RuntimeLifecycleStoreBinding,
+    StoreMutationOperationOutcome, StoreMutationOperationPlan, StoreMutationOperationPreflight,
+    StoreOwnerMutationPlan, GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
     GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
+};
+#[cfg(not(feature = "target-esp"))]
+pub use platform::{
+    StorePlatform, V32AppendTurnItemsReport, V32BeginTurnReport, V32DeleteRawReport,
+    V32FinishTurnReport, V32TransitionLifecycleReport,
 };
 #[cfg(not(feature = "target-esp"))]
 pub(crate) use schema::{

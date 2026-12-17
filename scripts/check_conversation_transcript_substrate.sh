@@ -101,7 +101,7 @@ require_fixed "CanonicalTurnAppendIntent" crates/core/src/memory/transcript.rs c
 require_fixed "append_canonical_turn_intent" crates/core/src/memory/turn_commit.rs
 require_fixed "append_canonical_turn_intent" crates/sdk/src/store_internal/platform/task_and_closure.rs
 require_fixed "validate_canonical_intake" crates/core/src/memory/transcript.rs crates/core/src/memory/transcript
-require_fixed "validate_canonical_intake" crates/sdk/src/store_internal/procedural_selection.rs
+require_fixed "validate_header" crates/sdk/src/store_internal/procedural_selection.rs
 require_fixed "canonical_existing_turn_rejects_divergent_payload_without_mutation" crates/core/tests/conversation_transcript_contract.rs
 require_fixed "canonical_atomic_admission_rejection_leaves_session_and_transcript_unchanged" crates/core/tests/conversation_transcript_contract.rs
 require_fixed "MemoryTranscriptLifecycleRequest" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md
@@ -168,6 +168,50 @@ fi
 if rg -n "production-ready transcript|transcript.*release-ready|transcript.*ready-to-ship" \
   docs/en docs/zh-CN dev-docs/specs/transcript/conversation-transcript-substrate-plan.md; then
   echo "docs appear to over-claim transcript implementation status" >&2
+  exit 1
+fi
+
+require_fixed "unified-conversation-transcript-architecture-plan.md" dev-docs/README.md
+require_fixed "v33-physical-single-transcript-source-plan.md" dev-docs/README.md
+require_fixed "pub const STORE_SCHEMA_VERSION: u32 = 33;" crates/sdk/src/store_internal/manifest.rs
+require_fixed "create_conversation" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "begin_turn" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "append_turn_items" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "finish_turn" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "read_transcript_blob" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md docs/en/replay-and-archive.md docs/zh-CN/replay-and-archive.md
+require_fixed "gateway_response_turn_map" crates/sdk/src/store_internal/unified_transcript.rs crates/sdk/src/store_internal/platform/unified_transcript_ops/query_and_lifecycle.rs
+require_fixed "/memory/conversations/create" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "/memory/conversations/update" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "/memory/transcript/turns/begin" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "/memory/transcript/turns/append" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "/memory/transcript/turns/finish" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "/memory/transcript/turns/milestone" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "/memory/transcript/turns/items" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "/memory/transcript/blobs/read" crates/http/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "command.begin_turn" crates/wss/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "command.read_transcript_blob" crates/wss/src/lib.rs docs/en/api.md docs/zh-CN/api.md
+require_fixed "LegacyConversationTranscriptAlias" crates/sdk/src/store_internal/schema.rs
+require_fixed "LegacyConversationTranscript" crates/sdk/src/store_internal/schema.rs
+
+if [[ -e crates/sdk/src/store_internal/platform/unified_transcript_ops/settlement_bridge.rs ]]; then
+  echo "Store v33 must not retain retired settlement_bridge.rs dual-write mirror" >&2
+  exit 1
+fi
+
+if rg -n "'conversation_transcript'|transcript_turn_storage_key" \
+  crates/sdk/src --glob '!*test*' --glob '!**/tests/**'; then
+  echo "Store v33 production SDK code must not reference retired physical conversation_transcript SQL or transcript_turn_storage_key" >&2
+  exit 1
+fi
+
+if rg -n "/memory/conversation/(create|update)|/memory/turn/(begin|append|finish|milestone)|/memory/transcript/(turn-items|blob|observations)\b|command\.conversation\.|command\.turn\.|command\.transcript\." \
+  docs/en/api.md docs/zh-CN/api.md; then
+  echo "docs/api.md contains nonexistent v32 HTTP/WSS routes" >&2
+  exit 1
+fi
+
+if rg -n 'governed_tool\("memory_finalize_turn"' crates/mcp/src; then
+  echo "bm-mcp must not expose direct turn mutation tool memory_finalize_turn" >&2
   exit 1
 fi
 

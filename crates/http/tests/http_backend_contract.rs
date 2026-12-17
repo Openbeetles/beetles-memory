@@ -332,7 +332,7 @@ fn pfi2_real_http_body_and_bearer_cannot_mint_procedural_submission_authority() 
     assert!(before
         .json_docs
         .iter()
-        .any(|doc| doc.namespace == "conversation_transcript"
+        .any(|doc| doc.namespace == "conversation_transcript_turn"
             && doc.value["turn_id"] == "pfi2-http-ordinary"));
     for field in ["authority", "producer", "procedural_submission"] {
         let mut body = pfi2_finalize_body(&runtime, field, true);

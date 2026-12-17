@@ -1,3 +1,6 @@
+use super::compact_turn_items::{
+    item_chunk_key, MAX_RECLAIM_CHUNKS_PER_STEP, NS_TX_ITEM, NS_TX_OBS,
+};
 use super::soul_ops::bare_hex_sha256;
 use super::store::CompactEspStore;
 use super::store::CompactMutation;
@@ -15,8 +18,20 @@ use sha2::{Digest, Sha256};
 
 pub(super) const NS_ORDER: &str = "tx_order";
 pub(super) const NS_SCOPE: &str = "tx_scope";
-const NS_TURN_ID: &str = "tx_id";
-const NS_APPLIED: &str = "tx_applied";
+pub(super) const NS_TURN_ID: &str = "tx_id";
+pub(super) const NS_APPLIED: &str = "tx_applied";
+pub(super) const NS_TX_RECLAIM: &str = "tx_reclaim";
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct ReclaimTargetV1 {
+    pub key: ConversationKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_turn_seq: Option<u64>,
+    #[serde(default)]
+    pub total_chunks: u16,
+    #[serde(default)]
+    pub next_chunk: u16,
+}
 
 fn invalid() -> Error {
     Error::config_code("compact_esp_transcript", "transcript_reference_mismatch")
@@ -138,7 +153,7 @@ impl Summary {
     }
 }
 type TurnState = (TranscriptLifecycleState, TranscriptRedactionState);
-const STATES: [TurnState; 5] = [
+const STATES: [TurnState; 7] = [
     (
         TranscriptLifecycleState::Active,
         TranscriptRedactionState::RawAvailable,
@@ -159,10 +174,25 @@ const STATES: [TurnState; 5] = [
         TranscriptLifecycleState::RawDeleted,
         TranscriptRedactionState::RawDeleted,
     ),
+    (
+        TranscriptLifecycleState::Superseded,
+        TranscriptRedactionState::RawAvailable,
+    ),
+    (
+        TranscriptLifecycleState::Superseded,
+        TranscriptRedactionState::Masked,
+    ),
 ];
 
 fn state_slot(state: TurnState) -> Result<usize> {
     STATES.iter().position(|s| *s == state).ok_or_else(invalid)
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -172,12 +202,22 @@ pub(super) struct Head {
     pub revision: u64,
     pub digest: String,
     pub last: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub last_settled: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub active_turn_seq: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub next_item_seq: u64,
     pub generation: u64,
     pub messages: u64,
     views: Box<[Summary; 4]>,
     catalog_revisions: [u64; 4],
-    states: [u64; 5],
+    states: [u64; 7],
     pub scrubbed_through: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub scrubbed_through_chunk: u16,
     archive: Option<Boundary>,
     mask: Option<Boundary>,
     delete: Option<Boundary>,
@@ -223,19 +263,43 @@ impl Head {
             revision: 0,
             digest: String::new(),
             last: 0,
+            last_settled: 0,
+            active_turn_id: None,
+            active_turn_seq: 0,
+            next_item_seq: 0,
             generation: 0,
             messages: 0,
             views: Box::new([Summary::default(); 4]),
             catalog_revisions: [0; 4],
-            states: [0; 5],
+            states: [0; 7],
             scrubbed_through: 0,
+            scrubbed_through_chunk: 0,
             archive: None,
             mask: None,
             delete: None,
         }
     }
+    pub fn effective_settled_last(&self) -> u64 {
+        if self.active_turn_id.is_some() {
+            self.last_settled
+        } else {
+            self.last
+        }
+    }
     pub fn next(&self) -> Result<u64> {
         self.last.checked_add(1).ok_or_else(invalid)
+    }
+    pub fn record_settled_turn(&mut self, turn: &TranscriptTurnRecord, digest: &str) -> Result<()> {
+        if turn.key != self.key || !self.source_scope.permits_turn(turn) {
+            return Err(invalid());
+        }
+        self.last_settled = self.last_settled.max(turn.sequence);
+        let messages = (turn.input_messages.len() + turn.assistant_messages.len()) as u64;
+        self.messages = self.messages.checked_add(messages).ok_or_else(invalid)?;
+        let slot = state_slot((turn.lifecycle_state, turn.redaction_state))?;
+        self.states[slot] = self.states[slot].checked_add(1).ok_or_else(invalid)?;
+        self.observe(turn);
+        self.bump(digest.as_bytes())
     }
     pub fn append(&mut self, turn: &TranscriptTurnRecord, digest: &str) -> Result<()> {
         if turn.sequence != self.next()?
@@ -245,6 +309,7 @@ impl Head {
             return Err(invalid());
         }
         self.last = turn.sequence;
+        self.last_settled = turn.sequence;
         let messages = (turn.input_messages.len() + turn.assistant_messages.len()) as u64;
         self.messages = self.messages.checked_add(messages).ok_or_else(invalid)?;
         let slot = state_slot((turn.lifecycle_state, turn.redaction_state))?;
@@ -297,7 +362,7 @@ impl Head {
             .max(self.delete.map_or(0, |m| m.through))
             .saturating_add(1)
     }
-    fn bump(&mut self, change: &[u8]) -> Result<()> {
+    pub(super) fn bump(&mut self, change: &[u8]) -> Result<()> {
         self.revision = self.revision.checked_add(1).ok_or_else(invalid)?;
         self.digest = format!(
             "sha256:{}",
@@ -324,12 +389,27 @@ impl Head {
             bm_core::compact_runtime::json::to_vec(&(action, id, at)).map_err(|_| invalid())?;
         self.bump(&change)
     }
+    pub(super) fn apply_state_transition(
+        &mut self,
+        from: (TranscriptLifecycleState, TranscriptRedactionState),
+        to: (TranscriptLifecycleState, TranscriptRedactionState),
+    ) -> Result<()> {
+        if from == to {
+            return Ok(());
+        }
+        let f = state_slot(from)?;
+        let t = state_slot(to)?;
+        self.states[f] = self.states[f].checked_sub(1).ok_or_else(invalid)?;
+        self.states[t] = self.states[t].checked_add(1).ok_or_else(invalid)?;
+        Ok(())
+    }
+
     pub fn bulk_transition(
         &mut self,
         action: TranscriptLifecycleTransition,
         at: u64,
     ) -> Result<u64> {
-        let mut counts = [0u64; 5];
+        let mut counts = [0u64; 7];
         let mut affected = 0u64;
         for (slot, (prior, count)) in STATES.into_iter().zip(self.states).enumerate() {
             let next = state_slot(action.states_after(prior.0, prior.1))?;
@@ -396,7 +476,7 @@ impl Head {
 }
 
 #[derive(Serialize, Deserialize)]
-struct AppliedState {
+pub(super) struct AppliedState {
     generation: u64,
     active: bool,
     raw_available: bool,
@@ -429,6 +509,15 @@ fn receipt_key(head: &str, id: &str) -> String {
 }
 
 impl Head {
+    pub(super) fn verified_sequence_boxed(
+        &self,
+        seq: u64,
+        turn: Box<TranscriptTurnRecord>,
+        applied: Option<AppliedState>,
+    ) -> Result<Box<TranscriptTurnRecord>> {
+        self.verified_sequence(seq, turn, applied)
+    }
+
     fn verified_sequence(
         &self,
         seq: u64,
@@ -443,6 +532,41 @@ impl Head {
         }
         Ok(turn)
     }
+}
+
+#[inline(never)]
+fn hydrate_share_turn_items_from_reader(
+    head_hash: &str,
+    seq: u64,
+    chunk_count: u16,
+    turn: &mut TranscriptTurnRecord,
+    read: &mut impl FnMut(&str, &str) -> Result<Option<Box<[u8]>>>,
+) -> Result<()> {
+    use super::compact_turn_items::{append_compact_item_to_session_parts, CompactTurnItemChunkV1};
+    use bm_core::compact_runtime::json::from_slice;
+    if chunk_count == 0
+        || turn.redaction_state == TranscriptRedactionState::RawDeleted
+        || !turn.input_messages.is_empty()
+        || !turn.assistant_messages.is_empty()
+    {
+        return Ok(());
+    }
+    for idx in 0..chunk_count {
+        let ckey = item_chunk_key(head_hash, seq, idx);
+        if let Some(raw) = read(NS_TX_ITEM, &ckey)? {
+            let chunk = from_slice::<Box<CompactTurnItemChunkV1>>(&raw).map_err(|_| invalid())?;
+            for item in &chunk.items {
+                append_compact_item_to_session_parts(
+                    item,
+                    &turn.turn_id,
+                    &turn.actor,
+                    &mut turn.input_messages,
+                    &mut turn.assistant_messages,
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Resolve one sealed source under the caller's exclusive authority lock.
@@ -481,7 +605,10 @@ pub(super) fn share_source_locked(
     let stored =
         from_slice::<Box<CompactStoredTurnV1>>(&read(NS_TX_TURN, &key)?.ok_or_else(invalid)?)
             .map_err(|_| invalid())?;
-    let turn = head.verified_sequence(i.sequence, into_turn_record_boxed(*stored), state)?;
+    let chunk_count = stored.head.item_chunk_count;
+    let mut turn = into_turn_record_boxed(*stored);
+    hydrate_share_turn_items_from_reader(&address, i.sequence, chunk_count, &mut turn, &mut read)?;
+    let turn = head.verified_sequence(i.sequence, turn, state)?;
     // Bulk withdrawals leave valid source references below the visible floor.
     // Resolve the lifecycle overlay before checking that no raw source survived.
     if turn.turn_id != i.turn_id
@@ -509,7 +636,7 @@ impl MemoryRuntime {
     pub(super) fn seq_key(&self, key: &ConversationKey, sequence: u64) -> String {
         sequence_key(&self.head_key(key), sequence)
     }
-    fn id_key(&self, key: &ConversationKey, id: &str) -> String {
+    pub(super) fn id_key(&self, key: &ConversationKey, id: &str) -> String {
         receipt_key(&self.head_key(key), id)
     }
     #[inline(never)]
@@ -624,6 +751,24 @@ impl MemoryRuntime {
         )?;
         Ok((digest, vec![put, seal]))
     }
+    #[inline(never)]
+    pub(super) fn put_v32_turn_receipt_record(
+        &self,
+        key: &ConversationKey,
+        turn_id: &str,
+        sequence: u64,
+        stored_digest: String,
+    ) -> Result<CompactMutation> {
+        CompactEspStore::put_json_serialized(
+            NS_TURN_ID,
+            &self.id_key(key, turn_id),
+            &TurnReceipt {
+                sequence,
+                input: format!("v32:begin:{turn_id}"),
+                digest: stored_digest,
+            },
+        )
+    }
     pub(super) fn order_key(&self, slot: usize, observed: u64, key: &ConversationKey) -> String {
         // 00 00 terminates a component; 00 01 represents an embedded NUL.
         // This preserves the lexical ordering of arbitrary UTF-8 identifiers.
@@ -731,9 +876,16 @@ impl MemoryRuntime {
         records: &mut Vec<CompactMutation>,
     ) -> Result<()> {
         let skey = self.seq_key(&head.key, turn.sequence);
-        records.push(super::compact_turn_doc::put_turn_record_serialized(
-            &skey, turn,
-        )?);
+        if let Some(mut existing) = self.load_stored_turn_raw_boxed(&skey, usize::MAX)? {
+            super::compact_turn_doc::update_stored_turn_lifecycle_boxed(&mut existing, turn);
+            records.push(super::compact_turn_doc::put_stored_turn_boxed(
+                &skey, &existing,
+            )?);
+        } else {
+            records.push(super::compact_turn_doc::put_turn_record_serialized(
+                &skey, turn,
+            )?);
+        }
         let state = AppliedState {
             generation: head.generation,
             active: turn.lifecycle_state == TranscriptLifecycleState::Active,
@@ -821,12 +973,35 @@ impl MemoryRuntime {
         let mut records = Vec::new();
         let mut affected = Vec::new();
         let mut affected_sequence = None;
+        let mut extra_pending = 0u64;
         let count = if let Some(id) = id {
             let Some(receipt) = self.receipt(key, id)? else {
                 return Ok((0, Vec::new(), head.pending_delete()));
             };
+            let skey = self.seq_key(key, receipt.sequence);
+            let (chunk_count, has_obs) = self
+                .load_stored_turn_raw_boxed(&skey, usize::MAX)?
+                .map_or((0, false), |s| {
+                    (
+                        s.head.item_chunk_count,
+                        s.head
+                            .v32_ext
+                            .as_deref()
+                            .is_some_and(|e| e.has_execution_observation),
+                    )
+                });
             let mut turn = self.read_sequence(&old, receipt.sequence)?;
             let before = (turn.lifecycle_state, turn.redaction_state);
+            if matches!(
+                before.0,
+                TranscriptLifecycleState::Superseded | TranscriptLifecycleState::RawDeleted
+            ) && transition == TranscriptLifecycleTransition::Restore
+            {
+                return Err(Error::conflict(
+                    "compact_esp_transcript",
+                    "terminal_or_superseded_turn_cannot_be_restored",
+                ));
+            }
             turn.apply_lifecycle_transition(transition, now);
             if before == (turn.lifecycle_state, turn.redaction_state) {
                 return Ok((0, Vec::new(), head.pending_delete()));
@@ -837,11 +1012,43 @@ impl MemoryRuntime {
             head.states[to] = head.states[to].checked_add(1).ok_or_else(invalid)?;
             head.revoke_generation(transition, Some(id), now)?;
             self.materialize_turn(&head, &turn, &mut records)?;
+            if transition == TranscriptLifecycleTransition::DeleteRaw {
+                if has_obs {
+                    records.push(CompactMutation::DeleteJson {
+                        namespace: NS_TX_OBS.into(),
+                        key: skey.clone(),
+                    });
+                }
+                if chunk_count > 0 {
+                    let hkey = self.head_key(key);
+                    let inline_end = chunk_count.min(MAX_RECLAIM_CHUNKS_PER_STEP);
+                    for idx in 0..inline_end {
+                        records.push(CompactMutation::DeleteJson {
+                            namespace: NS_TX_ITEM.into(),
+                            key: item_chunk_key(&hkey, turn.sequence, idx),
+                        });
+                    }
+                    if chunk_count > inline_end {
+                        extra_pending = 1;
+                        let target = ReclaimTargetV1 {
+                            key: key.clone(),
+                            single_turn_seq: Some(turn.sequence),
+                            total_chunks: chunk_count,
+                            next_chunk: inline_end,
+                        };
+                        records.push(CompactEspStore::put_json_serialized(
+                            NS_TX_RECLAIM,
+                            &format!("{}:{}:{:016x}", self.owner_key(), hkey, turn.sequence),
+                            &target,
+                        )?);
+                    }
+                }
+            }
             affected_sequence = Some(turn.sequence);
             // Recompute per-view extrema by streaming each authoritative record,
             // including the staged replacement. No turn array survives a read.
             *head.views = [Summary::default(); 4];
-            for seq in 1..=head.last {
+            for seq in 1..=head.effective_settled_last() {
                 if seq == turn.sequence {
                     head.observe(&turn)
                 } else {
@@ -851,16 +1058,34 @@ impl MemoryRuntime {
             affected.push(id.to_owned());
             1
         } else {
+            if head.active_turn_id.is_some()
+                && matches!(
+                    transition,
+                    TranscriptLifecycleTransition::DeleteRaw
+                        | TranscriptLifecycleTransition::Archive
+                )
+            {
+                return Err(Error::conflict(
+                    "compact_esp_transcript",
+                    "open_turn_in_progress",
+                ));
+            }
             let affected = head.bulk_transition(transition, now)?;
             if affected == 0 {
                 return Ok((0, Vec::new(), head.pending_delete()));
             }
             if transition == TranscriptLifecycleTransition::DeleteRaw && head.pending_delete() != 0
             {
+                let target = ReclaimTargetV1 {
+                    key: key.clone(),
+                    single_turn_seq: None,
+                    total_chunks: 0,
+                    next_chunk: 0,
+                };
                 records.push(CompactEspStore::put_json_serialized(
-                    "tx_reclaim",
+                    NS_TX_RECLAIM,
                     &format!("{}:{}", self.owner_key(), self.head_key(key)),
-                    key,
+                    &target,
                 )?);
             }
             usize::try_from(affected).map_err(|_| invalid())?
@@ -877,15 +1102,16 @@ impl MemoryRuntime {
                 .store
                 .commit_records("transcript-lifecycle", records, Vec::new())?;
         }
-        Ok((count, affected, head.pending_delete()))
+        Ok((count, affected, head.pending_delete().max(extra_pending)))
     }
+    #[inline(never)]
     pub(super) fn reclaim_transcript_step(&self) -> Result<bool> {
         let _guard = self.config.store.transcript_guard()?;
-        let Some((job, key)) = self
+        let Some((job, mut target)) = self
             .config
             .store
-            .list_json_prefix::<ConversationKey>(
-                "tx_reclaim",
+            .list_json_prefix::<ReclaimTargetV1>(
+                NS_TX_RECLAIM,
                 &format!("{}:", self.owner_key()),
                 1,
             )?
@@ -893,25 +1119,87 @@ impl MemoryRuntime {
         else {
             return Ok(false);
         };
-        let mut head = self.read_head(&key)?;
         let mut records = Vec::new();
+        if let Some(seq) = target.single_turn_seq {
+            let hkey = self.head_key(&target.key);
+            let end = target
+                .next_chunk
+                .saturating_add(MAX_RECLAIM_CHUNKS_PER_STEP)
+                .min(target.total_chunks);
+            for idx in target.next_chunk..end {
+                records.push(CompactMutation::DeleteJson {
+                    namespace: NS_TX_ITEM.into(),
+                    key: item_chunk_key(&hkey, seq, idx),
+                });
+            }
+            target.next_chunk = end;
+            if target.next_chunk >= target.total_chunks {
+                records.push(CompactMutation::DeleteJson {
+                    namespace: NS_TX_RECLAIM.into(),
+                    key: job,
+                });
+            } else {
+                records.push(CompactEspStore::put_json_serialized(
+                    NS_TX_RECLAIM,
+                    &job,
+                    &target,
+                )?);
+            }
+            self.config.store.commit_reclamation(records)?;
+            return Ok(true);
+        }
+        let key = target.key;
+        let mut head = self.read_head(&key)?;
         if head.pending_delete() != 0 {
             let sequence = head.scrubbed_through + 1;
-            let turn = self.read_sequence(&head, sequence)?;
-            if turn.lifecycle_state != TranscriptLifecycleState::RawDeleted {
-                return Err(invalid());
+            let hkey = self.head_key(&key);
+            let skey = self.seq_key(&key, sequence);
+            let (chunk_count, has_obs) = self
+                .load_stored_turn_raw_boxed(&skey, usize::MAX)?
+                .map_or((0, false), |s| {
+                    (
+                        s.head.item_chunk_count,
+                        s.head
+                            .v32_ext
+                            .as_deref()
+                            .is_some_and(|e| e.has_execution_observation),
+                    )
+                });
+            if head.scrubbed_through_chunk < chunk_count {
+                let end = head
+                    .scrubbed_through_chunk
+                    .saturating_add(MAX_RECLAIM_CHUNKS_PER_STEP)
+                    .min(chunk_count);
+                for idx in head.scrubbed_through_chunk..end {
+                    records.push(CompactMutation::DeleteJson {
+                        namespace: NS_TX_ITEM.into(),
+                        key: item_chunk_key(&hkey, sequence, idx),
+                    });
+                }
+                head.scrubbed_through_chunk = end;
             }
-            self.materialize_turn(&head, &turn, &mut records)?;
-            head.scrubbed_through = sequence;
+            if head.scrubbed_through_chunk >= chunk_count {
+                if has_obs {
+                    records.push(CompactMutation::DeleteJson {
+                        namespace: NS_TX_OBS.into(),
+                        key: skey.clone(),
+                    });
+                }
+                let turn = self.read_sequence(&head, sequence)?;
+                if turn.lifecycle_state != TranscriptLifecycleState::RawDeleted {
+                    return Err(invalid());
+                }
+                self.materialize_turn(&head, &turn, &mut records)?;
+                head.scrubbed_through = sequence;
+                head.scrubbed_through_chunk = 0;
+            }
             records.push(CompactEspStore::put_json_serialized(
-                NS_TX_CONV,
-                &self.head_key(&key),
-                &head,
+                NS_TX_CONV, &hkey, &head,
             )?);
         }
         if head.pending_delete() == 0 {
             records.push(CompactMutation::DeleteJson {
-                namespace: "tx_reclaim".into(),
+                namespace: NS_TX_RECLAIM.into(),
                 key: job,
             });
         }

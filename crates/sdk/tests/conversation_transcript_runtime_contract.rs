@@ -1118,28 +1118,21 @@ fn import_rejects_tampered_transcript_alias_before_runtime_projection() {
     );
 
     let mut snapshot = platform.replay_harness().export_store_snapshot().unwrap();
-    let alias_doc = snapshot
+    let meta_doc = snapshot
         .json_docs
         .iter_mut()
-        .find(|doc| doc.namespace == "conversation_transcript_alias")
-        .expect("conversation transcript alias doc");
-    alias_doc.value = serde_json::json!({
-        "memory_space_id": 7,
+        .find(|doc| doc.namespace == "conversation_meta")
+        .expect("conversation meta doc");
+    meta_doc.value = serde_json::json!({
+        "key": 7,
         "mounted_subject_id": "subject-default",
-        "channel_id": "llm.gateway",
-        "chat_id": "chat-a",
-        "conversation_id": "conversation-a",
-        "updated_at": 1_800_000_000_u64,
     });
     let corrupt_platform = empty_store_platform(profile);
     let error = corrupt_platform
         .replay_harness()
         .import_store_snapshot(&snapshot)
-        .expect_err("tampered typed alias must fail at the import boundary");
-    assert_eq!(error.stage(), "typed_recall_manifest_closure");
-    assert!(error
-        .to_string()
-        .contains("conversation alias decode failed"));
+        .expect_err("tampered conversation meta must fail at the import boundary");
+    assert_eq!(error.stage(), "store_snapshot_import");
 }
 
 #[test]
@@ -1942,6 +1935,12 @@ fn memory_space_export_redacts_raw_conversation_transcript_by_default() {
         .contains_json_namespace("conversation_transcript"));
     assert!(!redacted
         .archive
+        .contains_json_namespace("conversation_transcript_turn"));
+    assert!(!redacted
+        .archive
+        .contains_json_namespace("conversation_meta"));
+    assert!(!redacted
+        .archive
         .contains_json_namespace("conversation_transcript_alias"));
     assert!(!redacted
         .archive
@@ -1957,10 +1956,14 @@ fn memory_space_export_redacts_raw_conversation_transcript_by_default() {
             private_material_policy: MemorySpacePrivateMaterialPolicy::IncludePrivate,
         })
         .unwrap();
-    assert!(raw
+    assert!(!raw
         .archive
         .contains_json_namespace("conversation_transcript"));
     assert!(raw
+        .archive
+        .contains_json_namespace("conversation_transcript_turn"));
+    assert!(raw.archive.contains_json_namespace("conversation_meta"));
+    assert!(!raw
         .archive
         .contains_json_namespace("conversation_transcript_alias"));
     assert!(raw
@@ -2736,16 +2739,16 @@ fn manual_transcript_commit_does_not_adopt_same_text_from_session_shadow() {
     let request = finalize_request("旧 session 已有", "回填 transcript。");
     let turn = request.turn.clone();
     let session_store = runtime.replay_harness().session_store();
-    session_store
+    assert!(session_store
         .append("chat-a", "user", &turn.input_messages[0].content)
-        .unwrap();
-    session_store
+        .is_err());
+    assert!(session_store
         .append(
             "chat-a",
             "assistant",
             &turn.assistant_messages[0].message.content,
         )
-        .unwrap();
+        .is_err());
 
     let commit = runtime
         .commit_transcript(MemoryTranscriptCommitRequest {
@@ -2766,7 +2769,7 @@ fn manual_transcript_commit_does_not_adopt_same_text_from_session_shadow() {
             .session_store()
             .message_count("chat-a")
             .unwrap(),
-        2
+        0
     );
     let replay = runtime
         .replay_transcript(MemoryTranscriptReplayRequest {
@@ -2799,16 +2802,16 @@ fn finalize_turn_preserves_new_evidence_despite_same_text_in_session_shadow() {
     let request = finalize_request("finalize 回填", "回填 transcript。");
     let turn = request.turn.clone();
     let session_store = runtime.replay_harness().session_store();
-    session_store
+    assert!(session_store
         .append("chat-a", "user", &turn.input_messages[0].content)
-        .unwrap();
-    session_store
+        .is_err());
+    assert!(session_store
         .append(
             "chat-a",
             "assistant",
             &turn.assistant_messages[0].message.content,
         )
-        .unwrap();
+        .is_err());
 
     let report = runtime
         .finalize_turn_with_inline_governance(None, None, request)
@@ -2863,16 +2866,16 @@ fn shared_chat_keeps_subject_transcripts_separate_from_another_subjects_session_
     );
     let owner_turn = finalize_request("subject owner session", "owner response").turn;
     let session_store = owner_runtime.replay_harness().session_store();
-    session_store
+    assert!(session_store
         .append("chat-a", "user", &owner_turn.input_messages[0].content)
-        .unwrap();
-    session_store
+        .is_err());
+    assert!(session_store
         .append(
             "chat-a",
             "assistant",
             &owner_turn.assistant_messages[0].message.content,
         )
-        .unwrap();
+        .is_err());
 
     let mut other_turn = finalize_request("other subject evidence", "other subject response").turn;
     other_turn.subject = "subject-other".to_string();
@@ -2910,7 +2913,7 @@ fn shared_chat_keeps_subject_transcripts_separate_from_another_subjects_session_
             .session_store()
             .message_count("chat-a")
             .unwrap(),
-        2
+        0
     );
 
     let owner_backfill = owner_runtime

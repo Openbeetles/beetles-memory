@@ -401,13 +401,16 @@ pub(crate) fn json_document_matches_scoped_projection(
         {
             false
         }
-        "conversation_transcript" => {
+        crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE
+        | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE => {
             value
                 .get("key")
                 .and_then(|key| key.get("memory_space_id"))
                 .and_then(Value::as_str)
                 == Some(scope.memory_space_id.as_str())
-                && value.get("subject").and_then(Value::as_str) == Some(mounted_subject_id)
+                && value.get("mounted_subject_id").and_then(Value::as_str)
+                    == Some(mounted_subject_id)
         }
         bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE => {
             bm_core::compact_runtime::json::from_value::<
@@ -490,11 +493,8 @@ pub(crate) fn json_document_matches_scoped_projection(
                 && value.get("mounted_subject_id").and_then(Value::as_str)
                     == Some(mounted_subject_id)
         }
-        "conversation_transcript_alias"
-        | "conversation_transcript_attr"
-        | "conversation_transcript_derived_ref"
-        | "turn_ledger"
-        | "turn_continuity_evidence" => {
+        "conversation_transcript_attr"
+        | "conversation_transcript_derived_ref" => {
             value.get("memory_space_id").and_then(Value::as_str)
                 == Some(scope.memory_space_id.as_str())
                 && (value.get("mounted_subject_id").and_then(Value::as_str)
@@ -972,7 +972,10 @@ pub(super) fn validate_recall_owner_namespace(
 ) -> Result<()> {
     let allowed = match manifest_namespace {
         CONVERSATION_RECALL_MANIFEST_NAMESPACE => false,
-        CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE => entry.namespace == "conversation_transcript",
+        CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE => {
+            entry.namespace
+                == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        }
         CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE => matches!(
             entry.namespace.as_str(),
             "conversation_transcript_attr" | "conversation_transcript_derived_ref"
@@ -1039,26 +1042,6 @@ fn validate_canonical_recall_json_owner(
             &scope.memory_space_id,
             mounted_subject_id,
         );
-    }
-    if owner_namespace == "conversation_transcript_alias" {
-        let alias = bm_core::compact_runtime::json::from_value::<
-            bm_core::memory::TranscriptConversationAlias,
-        >(owner.clone())
-        .map_err(|error| {
-            Error::config(
-                "typed_recall_manifest_closure",
-                format!("conversation alias decode failed: {error}"),
-            )
-        })?;
-        if alias.memory_space_id != scope.memory_space_id
-            || alias.mounted_subject_id != mounted_subject_id
-            || alias.storage_key() != owner_key
-        {
-            return Err(Error::config(
-                "typed_recall_manifest_closure",
-                "conversation alias key or exact subject scope is not canonical",
-            ));
-        }
     }
     Ok(())
 }
@@ -1319,53 +1302,6 @@ pub(super) fn scoped_typed_recall_index_addresses(
                 CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE.to_owned(),
                 stored.scope_index_key()?,
             ));
-            continue;
-        }
-        if namespace == "conversation_transcript_alias" {
-            let mounted_subject_id = scope.mounted_subject_id().ok_or_else(|| {
-                Error::config(
-                    "store_scoped_projection",
-                    "conversation aliases require a subject physical owner",
-                )
-            })?;
-            let alias = bm_core::compact_runtime::json::from_value::<
-                bm_core::memory::TranscriptConversationAlias,
-            >(value.clone())
-            .map_err(|error| {
-                Error::config(
-                    "store_scoped_projection",
-                    format!("conversation alias decode: {error}"),
-                )
-            })?;
-            if alias.storage_key() != *key {
-                return Err(Error::config(
-                    "store_scoped_projection",
-                    "conversation alias storage key is not canonical",
-                ));
-            }
-            if alias.memory_space_id != scope.memory_space_id
-                || alias.mounted_subject_id != mounted_subject_id
-            {
-                return Err(Error::config(
-                    "store_scoped_projection",
-                    "conversation alias differs from the exact projection scope",
-                ));
-            }
-            if namespaces.contains(CONVERSATION_RECALL_MANIFEST_NAMESPACE) {
-                addresses.insert((
-                    CONVERSATION_RECALL_MANIFEST_NAMESPACE.to_string(),
-                    ConversationRecallManifest::build(
-                        1,
-                        &alias.memory_space_id,
-                        &alias.mounted_subject_id,
-                        &alias.channel_id,
-                        &alias.conversation_id,
-                        0,
-                        0,
-                    )?
-                    .physical_key,
-                ));
-            }
             continue;
         }
         if !matches!(

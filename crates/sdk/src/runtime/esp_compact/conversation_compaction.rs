@@ -228,7 +228,7 @@ impl MemoryRuntime {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         let _guard = self.config.store.transcript_guard()?;
         let head = self.read_head(&req.key)?;
-        if req.through_sequence > head.last {
+        if req.through_sequence > head.effective_settled_last() {
             return Err(Error::config_code(STAGE, "compaction_prefix_out_of_range"));
         }
         self.check_source_mount(self.read_sequence(&head, req.through_sequence)?.as_ref())?;
@@ -560,6 +560,6 @@ impl MemoryRuntime {
                 key: self.summary_key(key),
             });
         }
-        self.retract_maintenance_summary(key, affected, rows)
+        Ok(())
     }
 }

@@ -134,6 +134,58 @@ const ROUTES: &[RouteSpec] = &[
         "/memory/transcript/attrs",
         AdapterOperation::TranscriptAttrWrite,
     ),
+    memory_post(
+        "/memory/conversations/list",
+        AdapterOperation::ListConversations,
+    ),
+    memory_post(
+        "/memory/conversations/create",
+        AdapterOperation::CreateConversation,
+    ),
+    memory_post(
+        "/memory/conversations/update",
+        AdapterOperation::UpdateConversationMeta,
+    ),
+    memory_post(
+        "/memory/transcript/timeline",
+        AdapterOperation::QueryTranscriptTimeline,
+    ),
+    memory_post(
+        "/memory/transcript/search",
+        AdapterOperation::SearchTranscripts,
+    ),
+    memory_post(
+        "/memory/transcript/compact",
+        AdapterOperation::CompactConversation,
+    ),
+    memory_post(
+        "/memory/transcript/export",
+        AdapterOperation::ExportTranscript,
+    ),
+    memory_post(
+        "/memory/transcript/turns/begin",
+        AdapterOperation::BeginTurn,
+    ),
+    memory_post(
+        "/memory/transcript/turns/append",
+        AdapterOperation::AppendTurnItems,
+    ),
+    memory_post(
+        "/memory/transcript/turns/finish",
+        AdapterOperation::FinishTurn,
+    ),
+    memory_post(
+        "/memory/transcript/turns/milestone",
+        AdapterOperation::RecordWorkMilestone,
+    ),
+    memory_post(
+        "/memory/transcript/turns/items",
+        AdapterOperation::ReadTurnItemsPage,
+    ),
+    memory_post(
+        "/memory/transcript/blobs/read",
+        AdapterOperation::ReadTranscriptBlob,
+    ),
 ];
 
 const CONSOLE_ROUTES: &[ConsoleRouteSpec] = &[

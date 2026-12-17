@@ -47,9 +47,11 @@ impl MemoryRuntime {
         let memory_store = platform.memory_store();
         // The bounded window's automatic summary has no proven prefix. A checked checkpoint
         // occupies exactly one conversation-history slot after the other context is assembled.
+        // When backed by `StorePlatform`, `visible_compaction_with_reader` is the sole authorized
+        // gate for `compaction::CHECKPOINT` (verifying soul generation, privacy, and revisions).
         let session_summary_store: Arc<dyn SessionSummaryStore> =
-            if checkpoint.is_some() || as_of.is_some() {
-                Arc::new(super::conversation_compaction::SuppressedSessionSummary)
+            if self.config.store_platform.is_some() || checkpoint.is_some() || as_of.is_some() {
+                Arc::new(super::conversation_compaction::ReadOnlyEmptyCompactionSummary)
             } else {
                 platform.session_summary_store()
             };
@@ -311,10 +313,17 @@ impl MemoryRuntime {
         let platform = self.config.platform.as_ref();
         let transcript = platform.conversation_transcript_store();
         let key = self.active_transcript_key(transcript.as_ref())?;
+        let relationship_id = self
+            .compaction_source_scope()
+            .ok()
+            .and_then(|scope| scope.relationship().map(|r| r.relationship_id.clone()));
         let session_summary_store = store_platform.maintenance_summary_store(
             &key,
             &self.config.scoped_runtime.mounted_subject_id,
             &self.config.scope.chat_id,
+            self.current_privacy_digest(),
+            self.compaction_soul_id().map(ToOwned::to_owned),
+            relationship_id,
         )?;
         let session_store = self.transcript_backed_session_since(
             transcript,

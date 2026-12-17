@@ -806,7 +806,7 @@ fn public_append_rejects_forged_raw_deleted_record_with_retained_text() {
 }
 
 #[test]
-fn delete_raw_rolls_back_when_the_attached_summary_lost_its_owner_binding() {
+fn retired_session_summary_store_rejects_legacy_writes_fail_closed() {
     let scope = StoreEventScope::new("agent-a", "owner-a", "llm.gateway", "legacy-chat-a")
         .with_memory_space("space-store")
         .with_subject("subject-store")
@@ -817,61 +817,16 @@ fn delete_raw_rolls_back_when_the_attached_summary_lost_its_owner_binding() {
             .with_event_scope(scope),
     )
     .unwrap();
-    let store = platform.conversation_transcript_store();
-    let key = ConversationKey::new("space-store", "llm.gateway", "conversation-store").unwrap();
-    let record = transcript_record(&key, "divergent-summary", "original secret");
-    store.append_turn(&record).unwrap();
-    platform
+    let error = platform
         .session_summary_store()
         .set("legacy-chat-a", "summary with original secret")
-        .unwrap();
-    let before = platform.export_store_snapshot().unwrap();
-    let before_summary = before
-        .json_docs
-        .iter()
-        .find(|doc| doc.namespace == "session_summary" && doc.key == "legacy-chat-a")
-        .unwrap();
-    let mut damaged = before_summary.value.clone();
-    damaged["summary"] = json!("unbound replacement");
-    platform
-        .tamper_json_document_for_nonproduction_harness(
-            "session_summary",
-            &before_summary.key,
-            damaged,
-        )
-        .unwrap();
-    let error = store
-        .apply_lifecycle_request(
-            "subject-store",
-            &TranscriptLifecycleRequest {
-                key: key.clone(),
-                turn_id: Some(record.turn_id.clone()),
-                transition: TranscriptLifecycleTransition::DeleteRaw,
-                reason: "privacy".into(),
-                requested_by: "owner".into(),
-                requested_at: 20,
-            },
-        )
         .unwrap_err();
-    assert_eq!(error.stage(), "transcript_lifecycle_plan");
-    platform
-        .tamper_json_document_for_nonproduction_harness(
-            "session_summary",
-            &before_summary.key,
-            before_summary.value.clone(),
-        )
-        .unwrap();
-    let after = platform.export_store_snapshot().unwrap();
-    assert_eq!(after.state_fingerprint(), before.state_fingerprint());
-    assert_eq!(after.event_fingerprint(), before.event_fingerprint());
-    assert_eq!(
-        store
-            .get_turn(&key, "subject-store", &record.turn_id)
-            .unwrap()
-            .unwrap()
-            .lifecycle_state,
-        TranscriptLifecycleState::Active
-    );
+    assert_eq!(error.stage(), "session_summary");
+    assert!(platform
+        .session_summary_store()
+        .get("legacy-chat-a")
+        .unwrap()
+        .is_none());
 }
 
 fn session_fixture_scope() -> bm_core::memory::PrivateFactScope {
@@ -930,10 +885,6 @@ fn delete_raw_clears_transcript_summary_attrs_and_host_labels_without_touching_n
     )
     .unwrap();
     next.source_scope = Some(Box::new(session_fixture_scope()));
-    platform
-        .session_summary_store()
-        .set("legacy-chat-a", secret)
-        .unwrap();
     store.append_turn(&record).unwrap();
     store.append_turn(&next).unwrap();
     let mut attr = model_usage_attr(
@@ -997,20 +948,6 @@ fn delete_raw_clears_transcript_summary_attrs_and_host_labels_without_touching_n
         .unwrap();
     assert!(report.accepted_attrs.is_empty());
     assert_eq!(report.rejected_attrs.len(), 1);
-    // A later explicit summary write is a separate owner action; DeleteRaw
-    // clears the summary that existed when the lifecycle transaction ran.
-    platform
-        .session_summary_store()
-        .set("legacy-chat-a", "fresh independent summary")
-        .unwrap();
-    assert_eq!(
-        platform
-            .session_summary_store()
-            .get("legacy-chat-a")
-            .unwrap()
-            .as_deref(),
-        Some("fresh independent summary")
-    );
 }
 
 #[cfg(feature = "sqlite-store")]
@@ -1037,10 +974,6 @@ fn sqlite_reopen_preserves_delete_raw_transcript_and_summary_erasure() {
         let mut record =
             TranscriptTurnRecord::from_delta(&key, 1, &turn, Vec::new(), 1_800_600_000).unwrap();
         record.source_scope = Some(Box::new(session_fixture_scope()));
-        platform
-            .session_summary_store()
-            .set("legacy-chat-a", secret)
-            .unwrap();
         store.append_turn(&record).unwrap();
         store
             .apply_lifecycle_request(
@@ -1418,15 +1351,16 @@ fn transcript_tail_and_forward_page_do_not_read_unrelated_history_pages() {
         .json_docs
         .into_iter()
         .find(|doc| {
-            doc.namespace == "conversation_transcript" && doc.value["turn_id"] == json!("turn-0001")
+            doc.namespace == "conversation_transcript_turn"
+                && doc.value["turn_id"] == json!("turn-0001")
         })
         .expect("first transcript owner");
     let first_key = first_doc.key;
     let mut corrupt = first_doc.value;
-    corrupt["subject"] = json!("wrong-subject");
+    corrupt["mounted_subject_id"] = json!("wrong-subject");
     platform
         .tamper_json_document_for_nonproduction_harness(
-            "conversation_transcript",
+            "conversation_transcript_turn",
             &first_key,
             corrupt,
         )
@@ -2064,7 +1998,9 @@ fn transcript_write_events_preserve_memory_space_scope_and_record_key() {
     let events = platform.read_events().unwrap();
     let event = events
         .iter()
-        .find(|event| event.kind_name == "memory.write" && event.plane == "conversation_transcript")
+        .find(|event| {
+            event.kind_name == "memory.write" && event.plane == "conversation_transcript_turn"
+        })
         .expect("transcript write event");
 
     assert_eq!(event.scope.memory_space_id, "space-store");
@@ -2079,10 +2015,10 @@ fn transcript_write_events_preserve_memory_space_scope_and_record_key() {
     let transcript_doc = snapshot
         .json_docs
         .iter()
-        .find(|doc| doc.namespace == "conversation_transcript")
+        .find(|doc| doc.namespace == "conversation_transcript_turn")
         .expect("transcript owner in snapshot");
     assert_eq!(event.record_key, transcript_doc.key);
-    let persisted: TranscriptTurnRecord =
+    let persisted: bm_core::memory::TranscriptTurnHeader =
         serde_json::from_value(transcript_doc.value.clone()).expect("typed transcript owner");
     assert_eq!(persisted.turn_id, "turn-1");
 }
@@ -2210,7 +2146,7 @@ fn snapshot_export_import_carries_conversation_transcript_namespace() {
     assert!(snapshot
         .json_docs
         .iter()
-        .any(|doc| doc.namespace == "conversation_transcript"));
+        .any(|doc| doc.namespace == "conversation_transcript_turn"));
     assert!(snapshot
         .json_docs
         .iter()
@@ -2278,8 +2214,8 @@ fn sqlite_snapshot_export_import_preserves_long_transcript_keys_and_attrs() {
 
     let snapshot = source.export_store_snapshot().unwrap();
     assert!(snapshot.json_docs.iter().any(|doc| {
-        doc.namespace == "conversation_transcript"
-            && serde_json::from_value::<TranscriptTurnRecord>(doc.value.clone())
+        doc.namespace == "conversation_transcript_turn"
+            && serde_json::from_value::<bm_core::memory::TranscriptTurnHeader>(doc.value.clone())
                 .is_ok_and(|turn| turn.key == key && turn.turn_id == "turn-long-sqlite-snapshot")
     }));
     assert!(snapshot.json_docs.iter().any(|doc| {
@@ -2420,7 +2356,7 @@ fn independent_persistent_platforms_conflict_then_explicitly_replan_transcript_a
             .expect("read transcript events")
             .into_iter()
             .filter(|event| {
-                event.kind_name == "memory.write" && event.plane == "conversation_transcript"
+                event.kind_name == "memory.write" && event.plane == "conversation_transcript_turn"
             })
             .collect::<Vec<_>>();
         assert_eq!(transcript_events.len(), 2, "backend={backend}");

@@ -305,6 +305,7 @@ impl StorePlatform {
                     content_generation: revision,
                     index_generation: revision,
                     position: start + heads.len() as u64,
+                    item_position: 0,
                     search_after: None,
                     catalog_after: Some(CatalogSeekKey {
                         updated_at: selection.order(last).0,

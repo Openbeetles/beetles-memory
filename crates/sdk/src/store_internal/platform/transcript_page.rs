@@ -17,16 +17,16 @@ pub(super) fn storage_key(key: &ConversationKey, subject: &str, page_id: u64) ->
     )
 }
 
-/// Visit one turn at a time. Coverage uses at most the fixed number of slots
-/// in a transcript page, even if records contain large messages.
-pub(crate) fn visit(
+/// Visit one settled turn header at a time without loading `conversation_transcript_item`.
+pub(crate) fn visit_headers(
     head: &ConversationRecallManifest,
     key: &ConversationKey,
     subject: &str,
     page_id: u64,
     mut read: impl FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
-    mut on_turn: impl FnMut(TranscriptTurnRecord),
+    mut on_header: impl FnMut(bm_core::memory::TranscriptTurnHeader),
 ) -> Result<()> {
+    use crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE;
     if page_id >= head.page_count
         || head.memory_space_id != key.memory_space_id
         || head.channel_id != key.channel_id
@@ -71,7 +71,7 @@ pub(crate) fn visit(
     let mut seen = [false; CONVERSATION_TRANSCRIPT_PAGE_SIZE];
     for entry in page.entries {
         if entry.kind != RecallIndexAddressKind::Json
-            || entry.namespace != "conversation_transcript"
+            || entry.namespace != CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
         {
             return Err(Error::config(STAGE, "page contains a non-transcript owner"));
         }
@@ -84,21 +84,24 @@ pub(crate) fn visit(
             entry.updated_at,
             &value,
         )?;
-        let record = bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value)
-            .map_err(|e| Error::config(STAGE, e.to_string()))?;
-        record.validate_canonical_intake()?;
+        let header = bm_core::compact_runtime::json::from_value::<
+            bm_core::memory::TranscriptTurnHeader,
+        >(value)
+        .map_err(|e| Error::config(STAGE, e.to_string()))?;
+        header.validate_header()?;
         if expected.content_sha256 != entry.content_sha256
-            || record.key != *key
-            || record.subject != subject
-            || transcript_turn_storage_key(key, subject, &record.turn_id) != entry.key
+            || header.turn_phase.is_open()
+            || header.key != *key
+            || header.mounted_subject_id != subject
+            || header.storage_key() != entry.key
         {
             return Err(Error::config(
                 STAGE,
                 "transcript owner binding differs from its page",
             ));
         }
-        let slot = record
-            .sequence
+        let slot = header
+            .turn_seq
             .checked_sub(first)
             .and_then(|n| usize::try_from(n).ok())
             .and_then(|n| seen[..expected_count].get_mut(n))
@@ -109,7 +112,7 @@ pub(crate) fn visit(
                 "page contains a sequence gap or duplicate",
             ));
         }
-        on_turn(record);
+        on_header(header);
     }
     Ok(())
 }
@@ -117,44 +120,21 @@ pub(crate) fn visit(
 /// The overlap with retained Session, attr and continuity authorities must be
 /// empty following raw deletion. The caller obtains attr ownership from its
 /// already checked reverse membership.
-pub(crate) fn verify_raw_deleted(
-    record: &TranscriptTurnRecord,
+pub(crate) fn verify_raw_deleted_header(
+    header: &bm_core::memory::TranscriptTurnHeader,
     has_attr: impl FnOnce(&str, &str) -> Result<bool>,
     mut read: impl FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
 ) -> Result<()> {
-    if record.lifecycle_state != TranscriptLifecycleState::RawDeleted {
+    if header.lifecycle_state != TranscriptLifecycleState::RawDeleted {
         return Ok(());
-    }
-    let message_ids = record
-        .input_messages
-        .iter()
-        .chain(record.assistant_messages.iter().map(|item| &item.message))
-        .map(|message| message.message_id.as_str())
-        .collect::<HashSet<_>>();
-    if let Some(value) = read("session", &record.session_chat_id)? {
-        let session = bm_core::compact_runtime::json::from_value::<Vec<SessionMessage>>(value)
-            .map_err(|error| {
-                Error::config(
-                    "conversation_transcript_raw_deleted_closure",
-                    error.to_string(),
-                )
-            })?;
-        if session.iter().any(|message| {
-            message_ids.contains(message.message_id.as_str()) && !message.content.is_empty()
-        }) {
-            return Err(Error::config(
-                "conversation_transcript_raw_deleted_closure",
-                "raw-deleted transcript still has session text",
-            ));
-        }
     }
     let aux_key = ConversationTranscriptAuxManifest::build(
         1,
-        &record.key.memory_space_id,
-        &record.subject,
-        &record.key.channel_id,
-        &record.key.conversation_id,
-        &record.turn_id,
+        &header.key.memory_space_id,
+        &header.mounted_subject_id,
+        &header.key.channel_id,
+        &header.key.conversation_id,
+        &header.turn_id,
         std::iter::empty(),
     )?
     .physical_key;
@@ -178,16 +158,16 @@ pub(crate) fn verify_raw_deleted(
             ));
         }
     }
-    let prefix = transcript_attr_storage_key_prefix(&record.key, &record.subject);
-    if has_attr(&prefix, &record.turn_id)? {
+    let prefix = transcript_attr_storage_key_prefix(&header.key, &header.mounted_subject_id);
+    if has_attr(&prefix, &header.turn_id)? {
         return Err(Error::config(
             "conversation_transcript_raw_deleted_closure",
             "raw-deleted transcript still owns attr text",
         ));
     }
     let swc_key = bm_core::memory::subject_working_continuity_key(
-        &record.key.memory_space_id,
-        &record.subject,
+        &header.key.memory_space_id,
+        &header.mounted_subject_id,
     );
     if let Some(swc_val) = read(
         bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE,
@@ -198,9 +178,9 @@ pub(crate) fn verify_raw_deleted(
         >(swc_val)
         .map_err(|e| Error::config("conversation_transcript_raw_deleted_closure", e.to_string()))?;
         if swc.pulses.iter().any(|p| {
-            p.source_channel_id == record.key.channel_id
-                && p.source_conversation_id == record.key.conversation_id
-                && p.source_turn_id == record.turn_id
+            p.source_channel_id == header.key.channel_id
+                && p.source_conversation_id == header.key.conversation_id
+                && p.source_turn_id == header.turn_id
         }) {
             return Err(Error::config(
                 "conversation_transcript_raw_deleted_closure",
@@ -251,12 +231,24 @@ pub(crate) fn verify_derived_membership(
     if transcript_derived_ref_storage_key(&target, subject, &derived)? != key {
         return Err(Error::config_code(stage, "noncanonical_derived_ref"));
     }
-    let owner_key = transcript_turn_storage_key(&target, subject, &derived.source.turn_id);
-    let owner = read("conversation_transcript", &owner_key)?
-        .ok_or_else(|| Error::config_code(stage, "missing_source_turn"))?;
-    let owner: TranscriptTurnRecord = bm_core::compact_runtime::json::from_value(owner)
-        .map_err(|error| Error::config(stage, error.to_string()))?;
-    if owner.subject != subject || owner.key != target || owner.turn_id != derived.source.turn_id {
+    let owner_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
+        &target,
+        subject,
+        &derived.source.turn_id,
+    );
+    let owner = read(
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        &owner_key,
+    )?
+    .ok_or_else(|| Error::config_code(stage, "missing_source_turn"))?;
+    let owner: bm_core::memory::TranscriptTurnHeader =
+        bm_core::compact_runtime::json::from_value(owner)
+            .map_err(|error| Error::config(stage, error.to_string()))?;
+    if owner.turn_phase.is_open()
+        || owner.mounted_subject_id != subject
+        || owner.key != target
+        || owner.turn_id != derived.source.turn_id
+    {
         return Err(Error::config_code(stage, "foreign_source_turn"));
     }
     let member = RecallIndexAddress::json(

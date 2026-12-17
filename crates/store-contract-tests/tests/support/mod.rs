@@ -77,13 +77,26 @@ pub fn runtime_for_scope(
         .filter(|owner_id| !owner_id.is_empty())
         .expect("store fixture memory space must be canonical space:<owner>");
     let mounted_subject_id = platform.config().event_scope().subject_id.clone();
+    let handle = MemoryStoreHandle::from_nonproduction_store_platform(platform.clone());
+    if handle
+        .subject_authority_root(memory_space_id)
+        .expect("read fixture subject authority")
+        .is_none()
+    {
+        let registry = bm_sdk::SubjectRegistry::single_agent_default_with_subject(
+            owner_id,
+            "store-contract",
+            None,
+            &mounted_subject_id,
+        )
+        .expect("fixture subject registry");
+        let _ = handle.initialize_subject_registry(registry);
+    }
     let runtime = MemoryRuntime::builder()
         .identity(MemoryIdentity::new("store-contract", owner_id).expect("fixture identity"))
         .subject_id(&mounted_subject_id)
         .scope(MemoryScope::new("test", "chat-a").expect("fixture scope"))
-        .store(MemoryStoreHandle::from_nonproduction_store_platform(
-            platform.clone(),
-        ))
+        .store(handle)
         .clock(Arc::new(FixedMemoryClock { now_secs }))
         .capability_policy(MemoryCapabilityPolicy::strict_profile())
         .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())

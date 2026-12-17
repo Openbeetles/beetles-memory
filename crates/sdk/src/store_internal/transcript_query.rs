@@ -141,8 +141,50 @@ impl<'a> CatalogSelection<'a> {
     }
 }
 
+/// Returns a 32-character lowercase hex truncated SHA-256 (16 raw bytes / 128-bit collision resistance).
 pub(crate) fn term_digest(term: &str) -> String {
-    hash_parts("conversation_transcript_search_term_v1", &[term])
+    let mut hasher = Sha256::new();
+    for part in ["conversation_transcript_search_term_v2", term] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+#[cfg(feature = "sqlite-store")]
+pub(crate) fn decode_term_digest_16(hex32: &str) -> Result<[u8; 16]> {
+    if hex32.len() != 32 {
+        return Err(Error::config(
+            "conversation_transcript_query_repair_required",
+            "term digest must be 32 lowercase hex characters",
+        ));
+    }
+    let mut out = [0u8; 16];
+    let bytes = hex32.as_bytes();
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let hi = decode_hex_nibble(bytes[idx * 2])?;
+        let lo = decode_hex_nibble(bytes[idx * 2 + 1])?;
+        *slot = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "sqlite-store")]
+fn decode_hex_nibble(byte: u8) -> Result<u8> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        _ => Err(Error::config(
+            "conversation_transcript_query_repair_required",
+            "term digest must be lowercase hex",
+        )),
+    }
 }
 
 pub(crate) fn search_message_manifest_key(locator: &TranscriptLocator) -> String {
@@ -204,6 +246,33 @@ impl TranscriptCatalogState {
     }
 }
 
+pub(crate) fn message_locators_from_header(
+    header: &bm_core::memory::TranscriptTurnHeader,
+) -> Vec<TranscriptLocator> {
+    use bm_core::memory::MemoryEvidenceAuthority::*;
+    let Some(summary) = header.settled_summary.as_ref() else {
+        return Vec::new();
+    };
+    summary
+        .message_refs
+        .iter()
+        .filter(|m| {
+            !matches!(
+                m.authority,
+                PrivateGardenInternal | SoulGovernance | OperatorDiagnostic | ExternalContent
+            )
+        })
+        .map(|m| TranscriptLocator {
+            key: header.key.clone(),
+            mounted_subject_id: header.mounted_subject_id.clone(),
+            turn_id: header.turn_id.clone(),
+            message_id: Some(m.message_id.clone()),
+            turn_sequence: header.turn_seq,
+            observed_at: m.observed_at,
+        })
+        .collect()
+}
+
 pub(crate) fn message_locators(
     record: &TranscriptTurnRecord,
 ) -> Vec<(TranscriptLocator, &str, u64)> {
@@ -256,25 +325,29 @@ impl CatalogAccumulator {
         }
     }
 
-    pub(crate) fn add(&mut self, record: &TranscriptTurnRecord) -> Result<()> {
-        if self.turns.checked_add(1) != Some(record.sequence) {
+    #[cfg(feature = "sqlite-store")]
+    pub(crate) fn add_header(
+        &mut self,
+        header: &bm_core::memory::TranscriptTurnHeader,
+    ) -> Result<()> {
+        if self.turns.checked_add(1) != Some(header.turn_seq) {
             return Err(Error::config(
                 "conversation_transcript_catalog_index",
                 "nonconsecutive transcript sequence",
             ));
         }
-        self.observe(record);
+        self.observe_header(header);
         Ok(())
     }
 
-    /// A bounded snapshot verifies sequence identity at its page boundary;
-    /// its physical key order need not match the transcript sequence.
-    pub(crate) fn observe(&mut self, record: &TranscriptTurnRecord) {
-        use bm_core::memory::{TranscriptLifecycleState::*, TranscriptReplayView};
+    pub(crate) fn observe_header(&mut self, header: &bm_core::memory::TranscriptTurnHeader) {
+        use bm_core::memory::{
+            MemoryEvidenceAuthority::*, TranscriptLifecycleState::*, TranscriptRedactionState,
+        };
         if self.turns == 0 {
-            self.source_scope = record.source_scope.clone();
-        } else if self.source_scope != record.source_scope {
-            match (self.source_scope.as_deref(), record.source_scope.as_deref()) {
+            self.source_scope = header.source_scope.clone();
+        } else if self.source_scope != header.source_scope {
+            match (self.source_scope.as_deref(), header.source_scope.as_deref()) {
                 (Some(first), Some(current)) if first.same_account(current) => {
                     self.source_scope = Some(Box::new(first.account_partition()));
                     self.mixed_relationships = true;
@@ -283,32 +356,36 @@ impl CatalogAccumulator {
             }
         }
         self.turns += 1;
-        self.updated_at = self.updated_at.max(record.updated_at);
-        let (all, mut shown) = match record.lifecycle_state {
+        self.updated_at = self.updated_at.max(header.updated_at);
+        let (all, mut shown) = match header.lifecycle_state {
             Active => (&mut self.lifecycle.active, Some(&mut self.disclosed.active)),
             Archived => (
                 &mut self.lifecycle.archived,
                 Some(&mut self.disclosed.archived),
             ),
+            Superseded => (&mut self.lifecycle.superseded, None),
             Masked => (&mut self.lifecycle.masked, None),
             RawDeleted => (&mut self.lifecycle.raw_deleted, None),
         };
         all.turn_count += 1;
+        let host_ui_allowed = header.redaction_state == TranscriptRedactionState::RawAvailable
+            && matches!(header.lifecycle_state, Active | Archived);
         let mut visible = false;
-        for message in record
-            .input_messages
-            .iter()
-            .chain(record.assistant_messages.iter().map(|m| &m.message))
-        {
-            self.messages += 1;
-            count_message(all, message.observed_at);
-            if let Some(stats) = shown.as_deref_mut() {
-                if record
-                    .visible_message_content(message, TranscriptReplayView::HostUi)
-                    .is_some()
-                {
-                    count_message(stats, message.observed_at);
-                    visible = true;
+        if let Some(summary) = header.settled_summary.as_ref() {
+            for msg in &summary.message_refs {
+                self.messages += 1;
+                count_message(all, msg.observed_at);
+                if let Some(stats) = shown.as_deref_mut() {
+                    if host_ui_allowed
+                        && !msg.raw_deleted
+                        && !matches!(
+                            msg.authority,
+                            PrivateGardenInternal | SoulGovernance | OperatorDiagnostic
+                        )
+                    {
+                        count_message(stats, msg.observed_at);
+                        visible = true;
+                    }
                 }
             }
         }

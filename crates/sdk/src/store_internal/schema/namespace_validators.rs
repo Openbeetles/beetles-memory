@@ -173,6 +173,14 @@ pub(crate) fn classify_store_blob_address(
             ));
         }
     }
+    if namespace == super::super::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE
+        && !super::super::unified_transcript::is_valid_transcript_blob_key(key)
+    {
+        return Err(Error::config(
+            "store_schema_validation",
+            "invalid conversation_transcript_blob key",
+        ));
+    }
     Ok(StoreAddressAdmission::Active(contract.decoder_kind))
 }
 

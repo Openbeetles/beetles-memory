@@ -5,11 +5,17 @@ use super::*;
 use bm_core::memory::ConversationCatalogHead;
 
 pub(super) const DDL: &str = r#"
-CREATE INDEX bm_turn_scope_sequence ON bm_kv_rows(
-    json_extract(value_json,'$.key.memory_space_id'),json_extract(value_json,'$.subject'),
+CREATE INDEX bm_v33_turn_scope_sequence ON bm_kv_rows(
+    json_extract(value_json,'$.key.memory_space_id'),json_extract(value_json,'$.mounted_subject_id'),
     json_extract(value_json,'$.key.channel_id'),json_extract(value_json,'$.key.conversation_id'),
-    substr('00000000000000000000'||(value_json -> '$.sequence'),-20)
-) WHERE namespace='conversation_transcript';
+    substr('00000000000000000000'||(value_json -> '$.turn_seq'),-20)
+) WHERE namespace='conversation_transcript_turn'
+  AND json_extract(value_json,'$.turn_phase.phase')='settled';
+CREATE INDEX bm_v33_turn_disclosure_learning ON bm_kv_rows(key)
+WHERE namespace='conversation_transcript_turn'
+  AND (json_type(value_json,'$.learning_evidence')='object'
+       OR json_type(value_json,'$.selection_receipt_id')='text'
+       OR json_array_length(value_json,'$.settled_summary.tool_observations')>0);
 CREATE VIEW bm_transcript_catalog AS
 SELECT key AS document_key, value_json AS head,
        json_extract(value_json, '$.key.memory_space_id') AS space,
@@ -83,6 +89,14 @@ CREATE INDEX bm_catalog_channel_order_owner_with_archived ON bm_kv_rows(
     max(substr('00000000000000000000' || coalesce(value_json -> '$.lifecycle.active.last_observed_at','0'),-20), substr('00000000000000000000' || coalesce(value_json -> '$.lifecycle.archived.last_observed_at','0'),-20)) DESC,
     json_extract(value_json, '$.key.conversation_id') DESC
 ) WHERE namespace = 'conversation_catalog_heads' AND (json_extract(value_json, '$.lifecycle.active.turn_count') > 0 OR json_extract(value_json, '$.lifecycle.archived.turn_count') > 0);
+CREATE INDEX bm_procedural_feedback_jobs_scope ON bm_kv_rows(
+    value_json ->> '$.work.kind',
+    value_json ->> '$.work.source.identity.memory_space_id',
+    value_json ->> '$.work.source.identity.mounted_subject_id',
+    value_json ->> '$.work.source.identity.channel_id',
+    value_json ->> '$.work.source.identity.conversation_id',
+    value_json ->> '$.work.source.identity.turn_id'
+) WHERE namespace='procedural_feedback_jobs';
 "#;
 
 pub(super) const STAGE: &str = "conversation_transcript_catalog_index";

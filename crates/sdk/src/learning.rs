@@ -146,6 +146,18 @@ impl ProceduralIntakeAuthorization {
             && record.turn_id == self.evidence.turn_id
             && record.key.channel_id == self.current_head.scope.channel_id
     }
+
+    pub(crate) fn authorizes_header(&self, header: &bm_core::memory::TranscriptTurnHeader) -> bool {
+        header.turn_phase.is_settled()
+            && header.learning_evidence.as_deref() == Some(&self.evidence)
+            && header.canonical_turn_digest.as_deref()
+                == Some(self.evidence.canonical_turn_digest.as_str())
+            && header.key.memory_space_id == self.evidence.memory_space_id
+            && header.mounted_subject_id == self.evidence.mounted_subject_id
+            && header.key.conversation_id == self.evidence.conversation_id
+            && header.turn_id == self.evidence.turn_id
+            && header.key.channel_id == self.current_head.scope.channel_id
+    }
 }
 
 pub trait MemoryLearningWakeSink: Send + Sync {

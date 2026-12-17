@@ -8,58 +8,138 @@ use bm_core::memory::{
     ActorAttribution, ConversationKey, HostOpaqueRef, MemoryTurnDeliveryStatus, MemoryTurnSource,
     PostTurnLearningEvidenceV3, ToolObservationDigest, TranscriptAssistantMessageRecord,
     TranscriptExternalContentManifestV1, TranscriptLifecycleState, TranscriptMessageRecord,
-    TranscriptPerceptionSourceUseV1, TranscriptRedactionState, TranscriptTurnRecord,
+    TranscriptPerceptionSourceUseV1, TranscriptRedactionState, TranscriptTurnRecord, TurnPhase,
+    TurnTerminalStatus,
 };
 use bm_core::Result;
 use serde::{Deserialize, Serialize};
 
+use super::compact_turn_items::{
+    append_compact_item_to_session_parts, item_chunk_key, CompactTurnItemChunkV1, NS_TX_ITEM,
+};
 use super::store::CompactMutation;
 
 use super::store::CompactEspStore;
 use super::turn_transcript_ops::NS_TX_TURN;
 use super::MemoryRuntime;
 
-#[derive(Serialize, Deserialize)]
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CompactTurnHeadV1 {
-    factual_admission_revision: u64,
-    key: ConversationKey,
-    turn_id: String,
-    session_chat_id: String,
-    canonical_turn_digest: String,
-    sequence: u64,
-    delivery_status: MemoryTurnDeliveryStatus,
-    source: MemoryTurnSource,
-    subject: String,
-    source_scope: Option<Box<bm_core::memory::PrivateFactScope>>,
-    learning_ceiling: bm_core::memory::authorization::LearningControls,
-    mounted_relationship_id: Option<String>,
-    actor: ActorAttribution,
-    external_content_used: bool,
-    lifecycle_state: TranscriptLifecycleState,
-    redaction_state: TranscriptRedactionState,
-    created_at: u64,
-    updated_at: u64,
+pub(super) struct CompactTurnV32ExtV1 {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_tool_call_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_seen_tool_call_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_execution_observation: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied_append_ops: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_result_digests: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_receipt_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CompactTurnBodyV1 {
-    input_messages: Vec<TranscriptMessageRecord>,
-    assistant_messages: Vec<TranscriptAssistantMessageRecord>,
-    perception_source_uses: Vec<TranscriptPerceptionSourceUseV1>,
-    external_content_manifest: Option<TranscriptExternalContentManifestV1>,
-    tool_observations: Vec<ToolObservationDigest>,
-    host_refs: Vec<HostOpaqueRef>,
-    candidate_ids: Vec<String>,
+pub(super) struct CompactTurnHeadV1 {
+    pub factual_admission_revision: u64,
+    pub key: ConversationKey,
+    pub turn_id: String,
+    pub session_chat_id: String,
+    pub canonical_turn_digest: String,
+    pub sequence: u64,
+    pub delivery_status: MemoryTurnDeliveryStatus,
+    pub source: MemoryTurnSource,
+    pub subject: String,
+    pub source_scope: Option<Box<bm_core::memory::PrivateFactScope>>,
+    pub learning_ceiling: bm_core::memory::authorization::LearningControls,
+    pub mounted_relationship_id: Option<String>,
+    pub actor: ActorAttribution,
+    pub external_content_used: bool,
+    pub lifecycle_state: TranscriptLifecycleState,
+    pub redaction_state: TranscriptRedactionState,
+    pub created_at: u64,
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_status: Option<TurnTerminalStatus>,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub item_chunk_count: u16,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub first_item_seq: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub last_item_seq: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub item_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v32_ext: Option<Box<CompactTurnV32ExtV1>>,
+}
+
+impl CompactTurnHeadV1 {
+    pub(super) fn turn_phase(&self) -> TurnPhase {
+        if self.open {
+            TurnPhase::Open
+        } else {
+            TurnPhase::Settled(
+                self.terminal_status
+                    .unwrap_or(TurnTerminalStatus::Completed),
+            )
+        }
+    }
+
+    pub(super) fn set_turn_phase(&mut self, phase: TurnPhase) {
+        match phase {
+            TurnPhase::Open => {
+                self.open = true;
+                self.terminal_status = None;
+            }
+            TurnPhase::Settled(status) => {
+                self.open = false;
+                self.terminal_status = Some(status);
+            }
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CompactTurnBodyV1 {
+    pub input_messages: Vec<TranscriptMessageRecord>,
+    pub assistant_messages: Vec<TranscriptAssistantMessageRecord>,
+    pub perception_source_uses: Vec<TranscriptPerceptionSourceUseV1>,
+    pub external_content_manifest: Option<TranscriptExternalContentManifestV1>,
+    pub tool_observations: Vec<ToolObservationDigest>,
+    pub host_refs: Vec<HostOpaqueRef>,
+    pub candidate_ids: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CompactStoredTurnV1 {
-    head: Box<CompactTurnHeadV1>,
-    body: Box<CompactTurnBodyV1>,
-    learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
+    pub head: Box<CompactTurnHeadV1>,
+    pub body: Box<CompactTurnBodyV1>,
+    pub learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
 }
 
 #[derive(Serialize)]
@@ -137,10 +217,13 @@ pub(super) fn into_turn_record_boxed(stored: CompactStoredTurnV1) -> Box<Transcr
 }
 
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_turn_record_from_delta_boxed(
     key: &ConversationKey,
     sequence: u64,
     delta: &bm_core::memory::CanonicalTurnDelta,
+    _prepared_messages: &[bm_core::memory::TranscriptInputMessage],
+    _committed_messages: &[bm_core::memory::CommittedSessionMessage],
     host_refs: Vec<HostOpaqueRef>,
     learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
     now_secs: u64,
@@ -166,6 +249,14 @@ pub(super) fn build_turn_record_from_delta_boxed(
         redaction_state: TranscriptRedactionState::RawAvailable,
         created_at: now_secs,
         updated_at: now_secs,
+        open: false,
+        terminal_status: None,
+        item_chunk_count: 0,
+        first_item_seq: 0,
+        last_item_seq: 0,
+        item_count: 0,
+        supersedes_turn_id: None,
+        v32_ext: None,
     });
     let body = Box::new(CompactTurnBodyV1 {
         input_messages,
@@ -183,6 +274,48 @@ pub(super) fn build_turn_record_from_delta_boxed(
     });
     record.validate_canonical_intake()?;
     Ok(record)
+}
+
+/// Applies a lifecycle/redaction state update to an existing `CompactStoredTurnV1`
+/// in place while preserving all v32 header metadata, `item_chunk_count`, `supersedes_turn_id`,
+/// and `v32_ext` (erasing raw bodies/metadata strictly on `RawDeleted`).
+#[inline(never)]
+pub(super) fn update_stored_turn_lifecycle_boxed(
+    stored: &mut CompactStoredTurnV1,
+    turn: &TranscriptTurnRecord,
+) {
+    stored.head.lifecycle_state = turn.lifecycle_state;
+    stored.head.redaction_state = turn.redaction_state;
+    stored.head.updated_at = stored.head.updated_at.max(turn.updated_at);
+    if turn.lifecycle_state == TranscriptLifecycleState::RawDeleted
+        || turn.redaction_state == TranscriptRedactionState::RawDeleted
+    {
+        stored.head.item_chunk_count = 0;
+        stored.body.input_messages.clear();
+        stored.body.assistant_messages.clear();
+        stored.body.perception_source_uses.clear();
+        stored.body.external_content_manifest = None;
+        stored.body.tool_observations.clear();
+        for host_ref in &mut stored.body.host_refs {
+            host_ref.label = None;
+        }
+        stored.learning_evidence = None;
+        if let Some(ext) = stored.head.v32_ext.as_deref_mut() {
+            ext.has_execution_observation = false;
+            ext.open_tool_call_ids.clear();
+            ext.open_seen_tool_call_ids.clear();
+            ext.tool_result_digests.clear();
+            ext.selection_receipt_id = None;
+        }
+    }
+}
+
+#[inline(never)]
+pub(super) fn put_stored_turn_boxed(
+    key: &str,
+    stored: &CompactStoredTurnV1,
+) -> Result<CompactMutation> {
+    CompactEspStore::put_json_serialized(NS_TX_TURN, key, stored)
 }
 
 #[inline(never)]
@@ -227,18 +360,62 @@ pub(super) fn put_turn_record_serialized(
 
 impl MemoryRuntime {
     #[inline(never)]
+    pub(super) fn load_stored_turn_raw_boxed(
+        &self,
+        key: &str,
+        limit: usize,
+    ) -> Result<Option<Box<CompactStoredTurnV1>>> {
+        self.config
+            .store
+            .get_json_boxed_with_limit::<CompactStoredTurnV1>(NS_TX_TURN, key, limit)
+    }
+
+    #[inline(never)]
+    pub(super) fn load_turn_chunk_boxed(
+        &self,
+        head_hash: &str,
+        turn_seq: u64,
+        chunk_idx: u16,
+        limit: usize,
+    ) -> Result<Option<Box<CompactTurnItemChunkV1>>> {
+        let key = item_chunk_key(head_hash, turn_seq, chunk_idx);
+        self.config
+            .store
+            .get_json_boxed_with_limit::<CompactTurnItemChunkV1>(NS_TX_ITEM, &key, limit)
+    }
+
+    #[inline(never)]
     pub(super) fn load_stored_turn_boxed(
         &self,
         key: &str,
         limit: usize,
     ) -> Result<Option<Box<TranscriptTurnRecord>>> {
-        let Some(stored) = self
-            .config
-            .store
-            .get_json_boxed_with_limit::<CompactStoredTurnV1>(NS_TX_TURN, key, limit)?
-        else {
+        let Some(stored) = self.load_stored_turn_raw_boxed(key, limit)? else {
             return Ok(None);
         };
-        Ok(Some(into_turn_record_boxed(*stored)))
+        let chunk_count = stored.head.item_chunk_count;
+        let head_hash = key.split(':').next().unwrap_or("");
+        let seq = stored.head.sequence;
+        let mut record = into_turn_record_boxed(*stored);
+        if chunk_count > 0
+            && record.redaction_state != TranscriptRedactionState::RawDeleted
+            && record.input_messages.is_empty()
+            && record.assistant_messages.is_empty()
+        {
+            for idx in 0..chunk_count {
+                if let Some(chunk) = self.load_turn_chunk_boxed(head_hash, seq, idx, limit)? {
+                    for item in &chunk.items {
+                        append_compact_item_to_session_parts(
+                            item,
+                            &record.turn_id,
+                            &record.actor,
+                            &mut record.input_messages,
+                            &mut record.assistant_messages,
+                        );
+                    }
+                }
+            }
+        }
+        Ok(Some(record))
     }
 }

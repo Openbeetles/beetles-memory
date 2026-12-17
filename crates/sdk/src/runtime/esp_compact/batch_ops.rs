@@ -366,11 +366,35 @@ impl MemoryRuntime {
         input: String,
     ) -> Result<()> {
         let before_count = acc.head.last as usize;
+        let before_msgs = acc
+            .head
+            .messages
+            .min(bm_core::memory::MAX_SESSION_ENTRIES as u64) as usize;
+        let (prepared_messages, sess) = bm_core::memory::prepare_canonical_turn_session_commit(
+            before_msgs,
+            &key,
+            &item.turn,
+            acc.now,
+        );
+        if !sess.committed {
+            acc.turn_reports.push(TranscriptCommitReport {
+                key: *key,
+                turn_id: item.turn.turn_id.clone(),
+                sequence: acc.head.last,
+                committed: false,
+                before_count,
+                after_count: before_count,
+                skipped_reason: sess.skipped_reason,
+            });
+            return Ok(());
+        }
         let next_seq = acc.head.next()?;
         let record = self.build_turn_record_boxed(
             &key,
             next_seq,
             &item.turn,
+            &prepared_messages,
+            &sess.committed_messages,
             Vec::new(),
             Some(evidence),
             acc.now,

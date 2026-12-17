@@ -76,13 +76,13 @@ fn seed_readable_file_index(root: &Path) {
         },
     )
     .unwrap();
-    assert_eq!(
+    assert_ne!(
         serde_json::to_value(result.report.backend).unwrap(),
         "sqlite_fts_hybrid"
     );
     assert!(result.hits.iter().any(|hit| hit.excerpt.contains(BAIT)));
-    // The index remains byte-for-byte eligible for reuse while the live source
-    // withholds the exact same locator. Exercise the FTS lookup on both reads.
+    // The retired archive_index.sqlite3 sidecar must never be created or queried.
+    assert!(!root.join("memory/archive_index.sqlite3").exists());
     files.withdrawn = true;
     let withdrawn = search_archive_records_detailed(
         &files,
@@ -97,18 +97,12 @@ fn seed_readable_file_index(root: &Path) {
         },
     )
     .unwrap();
-    assert_eq!(
+    assert_ne!(
         serde_json::to_value(withdrawn.report.backend).unwrap(),
         "sqlite_fts_hybrid"
     );
     assert!(withdrawn.hits.is_empty());
-    let index = rusqlite::Connection::open_with_flags(
-        root.join("memory/archive_index.sqlite3"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
-    let stale: i64 = index.query_row("SELECT count(*) FROM archive_documents_fts WHERE archive_documents_fts MATCH 'oxidequartz'", [], |row| row.get(0)).unwrap();
-    assert_eq!(stale, 1);
+    assert!(!root.join("memory/archive_index.sqlite3").exists());
 }
 
 fn query(runtime: &MemoryRuntime, text: &str) -> bm_core::memory::WorkingRecallInspection {
@@ -225,13 +219,10 @@ fn governed_archive_does_not_create_or_consume_the_external_file_index() {
     };
     let root = PathBuf::from(std::env::var_os("BM_TEST_ARCHIVE_ROOT").unwrap());
     let side = root.join("memory/archive_index.sqlite3");
-    let original = if mode == "seeded" {
+    if mode == "seeded" {
         seed_readable_file_index(&root);
-        Some(std::fs::read(&side).unwrap())
-    } else {
-        assert!(!side.exists());
-        None
-    };
+    }
+    assert!(!side.exists());
     for transition in [
         TranscriptLifecycleTransition::Mask,
         TranscriptLifecycleTransition::DeleteRaw,
@@ -298,8 +289,8 @@ fn governed_archive_does_not_create_or_consume_the_external_file_index() {
         let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let generated: String = db
             .query_row(
-                "SELECT value_json FROM bm_kv WHERE namespace='session_summary' AND key=?1",
-                [CHAT],
+                "SELECT value_json FROM bm_kv WHERE namespace='conversation_compaction_checkpoint' AND instr(value_json,?1)>0",
+                [LIVE],
                 |row| row.get(0),
             )
             .unwrap();
@@ -361,11 +352,7 @@ fn governed_archive_does_not_create_or_consume_the_external_file_index() {
                 .all(|h| !h.excerpt.contains(marker)));
         }
     }
-    if let Some(bytes) = original {
-        assert_eq!(std::fs::read(side).unwrap(), bytes);
-    } else {
-        assert!(!side.exists());
-    }
+    assert!(!side.exists());
 }
 
 #[test]
@@ -418,6 +405,6 @@ fn withdrawing_a_turn_while_maintenance_is_summarizing_discards_the_late_respons
         .iter()
         .all(|m| !m.content.contains(LIVE)));
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let count: i64 = db.query_row("SELECT count(*) FROM bm_kv WHERE namespace='session_summary' AND instr(value_json,?1)>0", [LIVE], |r| r.get(0)).unwrap();
+    let count: i64 = db.query_row("SELECT count(*) FROM bm_kv WHERE namespace='conversation_compaction_checkpoint' AND instr(value_json,?1)>0", [LIVE], |r| r.get(0)).unwrap();
     assert_eq!(count, 0);
 }

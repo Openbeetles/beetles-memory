@@ -192,6 +192,60 @@ impl MemoryRuntime {
             }
             conversations.push(entry);
         }
+        // Surface blank v32 conversations created via `create_conversation` (0 settled turns)
+        // when listing the first page without a UTC activity range filter.
+        if query.cursor.is_none() && range.is_none() && conversations.len() < query.limit {
+            if let Some(store_platform) = self.config.store_platform.as_ref() {
+                let existing_keys: std::collections::BTreeSet<String> =
+                    conversations.iter().map(|e| e.key.storage_key()).collect();
+                let metas = store_platform.v32_list_blank_conversation_metas(
+                    mounted_subject_id,
+                    &self.config.memory_space_id,
+                    query.channel_id.as_deref(),
+                    include_archived,
+                    query.limit.saturating_sub(conversations.len()),
+                )?;
+                for meta in metas {
+                    if existing_keys.contains(&meta.key.storage_key()) {
+                        continue;
+                    }
+                    let mut entry = bm_core::memory::ConversationCatalogEntry {
+                        key: meta.key.clone(),
+                        preview: None,
+                        visible_turn_count: 0,
+                        visible_message_count: 0,
+                        first_visible_observed_at: None,
+                        last_visible_observed_at: Some(meta.updated_at),
+                        archived: meta.lifecycle
+                            == bm_core::memory::ConversationLifecycleState::Archived,
+                        head_revision: meta.revision,
+                        head_digest: format!("meta:rev:{}", meta.revision),
+                    };
+                    if let Some(title) = meta.title.as_deref().filter(|t| !t.trim().is_empty()) {
+                        entry.preview =
+                            Some(Box::new(bm_core::memory::ConversationCatalogPreview {
+                                anchor: bm_core::memory::TranscriptAnchor {
+                                    locator: bm_core::memory::TranscriptLocator {
+                                        key: meta.key.clone(),
+                                        mounted_subject_id: mounted_subject_id.clone(),
+                                        turn_id: "meta".to_string(),
+                                        message_id: None,
+                                        turn_sequence: 0,
+                                        observed_at: meta.updated_at,
+                                    },
+                                    head_revision: meta.revision,
+                                    head_digest: entry.head_digest.clone(),
+                                },
+                                text: title.to_string(),
+                            }));
+                    }
+                    conversations.push(entry);
+                    if conversations.len() >= query.limit {
+                        break;
+                    }
+                }
+            }
+        }
         self.audit(
             "query.transcript.catalog",
             true,

@@ -254,19 +254,21 @@ pub(crate) fn verify_semantic_method_source(
         &job.identity.channel_id,
         &job.identity.conversation_id,
     )?;
-    let transcript: TranscriptTurnRecord = bm_core::compact_runtime::json::from_value(read(
-        "conversation_transcript",
-        &super::super::super::transcript_turn_storage_key(
-            &key,
-            &job.identity.mounted_subject_id,
-            &job.identity.turn_id,
-        ),
-    )?)
-    .map_err(|_| invalid())?;
-    if transcript.key != key
-        || transcript.subject != job.identity.mounted_subject_id
+    let transcript: bm_core::memory::TranscriptTurnHeader =
+        bm_core::compact_runtime::json::from_value(read(
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            &bm_core::memory::TranscriptTurnHeader::storage_key_for(
+                &key,
+                &job.identity.mounted_subject_id,
+                &job.identity.turn_id,
+            ),
+        )?)
+        .map_err(|_| invalid())?;
+    if !transcript.turn_phase.is_settled()
+        || transcript.key != key
+        || transcript.mounted_subject_id != job.identity.mounted_subject_id
         || transcript.turn_id != job.identity.turn_id
-        || transcript.sequence != source.source_transcript_sequence
+        || transcript.turn_seq != source.source_transcript_sequence
     {
         return Err(invalid());
     }
@@ -276,9 +278,12 @@ pub(crate) fn verify_semantic_method_source(
         return Ok(false);
     }
     source
-        .validate_against(&job, &binding, &transcript)
+        .validate_against_header(&job, &binding, &transcript)
         .map_err(|_| invalid())?;
-    let evidence = transcript.learning_evidence.as_ref().ok_or_else(invalid)?;
+    let evidence = transcript
+        .learning_evidence
+        .as_deref()
+        .ok_or_else(invalid)?;
     let reference = evidence.authority.producer_revision().ok_or_else(invalid)?;
     let producer =
         super::super::super::procedural_feedback::read_verified_procedural_producer_with(
@@ -367,8 +372,9 @@ pub(crate) fn dependencies(
                 &job.identity.conversation_id,
             )?;
             addresses.push((
-                "conversation_transcript".into(),
-                super::super::super::transcript_turn_storage_key(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                    .into(),
+                bm_core::memory::TranscriptTurnHeader::storage_key_for(
                     &key,
                     &job.identity.mounted_subject_id,
                     &job.identity.turn_id,
@@ -417,12 +423,15 @@ pub(crate) fn dependencies(
                 }
             }
         }
-        "conversation_transcript" => {
-            let turn: TranscriptTurnRecord =
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
+            let turn: bm_core::memory::TranscriptTurnHeader =
                 bm_core::compact_runtime::json::from_value(value.clone()).map_err(|_| invalid())?;
+            if turn.turn_phase.is_open() {
+                return Ok(addresses);
+            }
             if let Some(producer) = turn
                 .learning_evidence
-                .as_ref()
+                .as_deref()
                 .and_then(|value| value.authority.producer_revision())
             {
                 addresses.push((
@@ -430,7 +439,7 @@ pub(crate) fn dependencies(
                     producer.binding_key.clone(),
                 ));
             }
-            if let Some(evidence) = &turn.learning_evidence {
+            if let Some(evidence) = turn.learning_evidence.as_deref() {
                 for adoption in &evidence.method_adoptions {
                     let reference = &adoption.method;
                     let scope = bm_core::skills::AgentToolExperienceOwningScopeV1::Subject {
@@ -600,10 +609,10 @@ pub(crate) fn derive_method_application(
         &job.identity.channel_id,
         &job.identity.conversation_id,
     )?;
-    let transcript: bm_core::memory::TranscriptTurnRecord =
+    let transcript: bm_core::memory::TranscriptTurnHeader =
         bm_core::compact_runtime::json::from_value(read_exact(
-            "conversation_transcript",
-            super::super::transcript_turn_storage_key(
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            bm_core::memory::TranscriptTurnHeader::storage_key_for(
                 &key,
                 &job.identity.mounted_subject_id,
                 &job.identity.turn_id,
@@ -623,7 +632,10 @@ pub(crate) fn derive_method_application(
             format!("{binding_id}:{binding_revision}"),
         )?)
         .map_err(|_| invalid())?;
-    let evidence = transcript.learning_evidence.as_ref().ok_or_else(invalid)?;
+    let evidence = transcript
+        .learning_evidence
+        .as_deref()
+        .ok_or_else(invalid)?;
     let producer = super::super::procedural_feedback::read_verified_procedural_producer_with(
         evidence.authority.producer_revision().ok_or_else(invalid)?,
         |namespace, key| read_exact(namespace, key.into()),
@@ -700,7 +712,7 @@ pub(crate) fn derive_method_application(
             return Err(invalid());
         }
         for source in producing_sources {
-            source.validate_against(job, &binding, &transcript)?;
+            source.validate_against_header(job, &binding, &transcript)?;
             if !verify_governed_method_material_sources(
                 &job.identity.memory_space_id,
                 &job.identity.mounted_subject_id,
@@ -932,13 +944,14 @@ pub(crate) fn validate_semantic_method_completion(
         &job.identity.channel_id,
         &job.identity.conversation_id,
     )?;
-    let transcript: bm_core::memory::TranscriptTurnRecord =
+    let transcript: bm_core::memory::TranscriptTurnHeader =
         bm_core::compact_runtime::json::from_value(
             after
                 .json
                 .get(&(
-                    "conversation_transcript".into(),
-                    super::super::transcript_turn_storage_key(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                        .into(),
+                    bm_core::memory::TranscriptTurnHeader::storage_key_for(
                         &key,
                         &job.identity.mounted_subject_id,
                         &job.identity.turn_id,
@@ -981,7 +994,7 @@ pub(crate) fn validate_semantic_method_completion(
             return Err(invalid());
         }
         for source in sources {
-            source.validate_against(job, &binding, &transcript)?;
+            source.validate_against_header(job, &binding, &transcript)?;
             if !verify_governed_method_material_sources(
                 &job.identity.memory_space_id,
                 &job.identity.mounted_subject_id,

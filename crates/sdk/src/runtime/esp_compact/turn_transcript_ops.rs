@@ -1,11 +1,11 @@
 //! Compact Turn Commit, Transcript Replay & `SoulPulseV1` L0 Intake for `target-esp`.
 
 use bm_core::memory::{
-    assess_soul_pulse_signals, canonical_turn_learning_digest, CanonicalTurnDelta,
-    CommittedSessionMessage, ConversationKey, HostOpaqueRef, MemoryTurnDeliveryStatus,
-    PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceIdentityV2, PostTurnGovernanceJob,
-    PostTurnGovernancePrivacyAuthorityV1, PostTurnLearningEvidenceV3, PostTurnPrivateGardenReport,
-    PostTurnSemanticGovernanceReport, ProceduralFeedbackAuthorityV2,
+    assess_soul_pulse_signals, canonical_turn_learning_digest,
+    prepare_canonical_turn_session_commit, CanonicalTurnDelta, ConversationKey, HostOpaqueRef,
+    MemoryTurnDeliveryStatus, PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceIdentityV2,
+    PostTurnGovernanceJob, PostTurnGovernancePrivacyAuthorityV1, PostTurnLearningEvidenceV3,
+    PostTurnPrivateGardenReport, PostTurnSemanticGovernanceReport, ProceduralFeedbackAuthorityV2,
     ProceduralLearningReadAvailabilityV1, ProceduralProducerRevisionRefV1, SelfRuntimeJobPayload,
     SelfRuntimeTrigger, SessionTurnCommitReport, TranscriptCommitReport, TranscriptLifecycleReport,
     TranscriptRepairReport, TranscriptTurnRecord, MAX_SESSION_ENTRIES,
@@ -43,7 +43,6 @@ use super::MemoryRuntime;
 pub(super) const NS_TX_TURN: &str = "tx_turn";
 pub(super) const NS_TX_CONV: &str = "tx_conv";
 pub(super) const NS_TX_ATTR: &str = "tx_attr";
-pub(super) const NS_SESS_SUM: &str = "sess_sum";
 
 fn proc_err(op: ProceduralLearningSdkOperation, key: ProceduralLearningErrorKeyV1) -> Error {
     use ProceduralLearningErrorKeyV1 as K;
@@ -81,52 +80,6 @@ struct CommitTurnCoreOutcome {
 }
 
 impl MemoryRuntime {
-    fn build_session_commit_report(
-        chat_id: &str,
-        before_count: usize,
-        record: &TranscriptTurnRecord,
-    ) -> SessionTurnCommitReport {
-        let mut committed_messages = Vec::new();
-        for m in &record.input_messages {
-            committed_messages.push(CommittedSessionMessage {
-                message_id: m.message_id.clone(),
-                role: m.role.clone(),
-                authority: m.authority,
-                content_chars: m.content.chars().count(),
-                content_bytes: m.content.len(),
-                observed_at: m.observed_at,
-                created_at: m.created_at,
-                speaker_id: m.actor.speaker_id.clone(),
-                speaker_kind: m.actor.speaker_kind.clone(),
-            });
-        }
-        for a in &record.assistant_messages {
-            committed_messages.push(CommittedSessionMessage {
-                message_id: a.message.message_id.clone(),
-                role: a.message.role.clone(),
-                authority: a.message.authority,
-                content_chars: a.message.content.chars().count(),
-                content_bytes: a.message.content.len(),
-                observed_at: a.message.observed_at,
-                created_at: a.message.created_at,
-                speaker_id: a.message.actor.speaker_id.clone(),
-                speaker_kind: a.message.actor.speaker_kind.clone(),
-            });
-        }
-        let after_count = before_count
-            .saturating_add(committed_messages.len())
-            .min(MAX_SESSION_ENTRIES);
-        SessionTurnCommitReport {
-            attempted: true,
-            committed: true,
-            chat_id: chat_id.to_owned(),
-            before_count,
-            after_count,
-            committed_messages,
-            skipped_reason: None,
-        }
-    }
-
     #[inline(never)]
     pub(super) fn verify_and_build_learning_evidence(
         &self,
@@ -287,11 +240,41 @@ impl MemoryRuntime {
             }));
         }
         let now = self.config.clock.now_secs().max(1);
+        let (prepared_messages, sess) =
+            prepare_canonical_turn_session_commit(before_msgs, &key, delta, now);
+        if !sess.committed {
+            let tx_rep = TranscriptCommitReport {
+                key: key.clone(),
+                turn_id: delta.turn_id.clone(),
+                sequence: old.last,
+                committed: false,
+                before_count: before_turns,
+                after_count: before_turns,
+                skipped_reason: sess.skipped_reason.clone(),
+            };
+            return Ok(Box::new(CommitTurnCoreOutcome {
+                key,
+                turn_id: delta.turn_id.clone(),
+                sequence: old.last,
+                tx_digest: String::new(),
+                session_commit: sess,
+                tx_rep,
+                changed: false,
+                staged_records: Vec::new(),
+                staged_events: Vec::new(),
+            }));
+        }
         let next_seq = old.next()?;
-        let record =
-            self.build_turn_record_boxed(&key, next_seq, delta, host_refs, learning_evidence, now)?;
-        let sess =
-            Self::build_session_commit_report(&delta.conversation.chat_id, before_msgs, &record);
+        let record = self.build_turn_record_boxed(
+            &key,
+            next_seq,
+            delta,
+            &prepared_messages,
+            &sess.committed_messages,
+            host_refs,
+            learning_evidence,
+            now,
+        )?;
         let turn_id = record.turn_id.clone();
         let mut head = old.clone();
         let after_turns = before_turns + 1;
@@ -339,11 +322,14 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_turn_record_boxed(
         &self,
         key: &ConversationKey,
         next_seq: u64,
         delta: &CanonicalTurnDelta,
+        prepared_messages: &[bm_core::memory::TranscriptInputMessage],
+        committed_messages: &[bm_core::memory::CommittedSessionMessage],
         host_refs: Vec<HostOpaqueRef>,
         learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
         now: u64,
@@ -352,6 +338,8 @@ impl MemoryRuntime {
             key,
             next_seq,
             delta,
+            prepared_messages,
+            committed_messages,
             host_refs,
             learning_evidence,
             now,

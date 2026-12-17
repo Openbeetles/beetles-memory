@@ -47,18 +47,18 @@ pub(super) fn validate(
             let mut observed = CatalogAccumulator::default();
             for page in 0..manifest.page_count {
                 let mut result = Ok(());
-                transcript_page::visit(
+                transcript_page::visit_headers(
                     &manifest,
                     &conversation,
                     graph.subject,
                     page,
                     read,
-                    |record| {
+                    |header| {
                         if result.is_ok() {
-                            result = inspect_turn(&record, graph).map(|count| {
+                            result = inspect_turn(&header, graph).map(|count| {
                                 turns += 1;
                                 messages += count;
-                                observed.observe(&record);
+                                observed.observe_header(&header);
                             });
                         }
                     },
@@ -89,9 +89,23 @@ pub(super) fn validate(
         after = keys.last().unwrap().clone();
         checkpoint()?;
     }
+    let has_open_turn: bool = work
+        .db()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM bm_kv WHERE namespace='conversation_transcript_turn' AND value_json ->> '$.turn_phase.phase'!='settled')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    if has_open_turn {
+        return Err(invalid("open_turn_forbidden_in_archive"));
+    }
     for (ns, count) in [
         (HEADS, heads),
-        ("conversation_transcript", turns),
+        (
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            turns,
+        ),
         (MESSAGES, messages),
     ] {
         let actual: i64 = work
@@ -147,22 +161,89 @@ pub(super) fn validate(
     )
 }
 
-fn inspect_turn(record: &TranscriptTurnRecord, graph: &Graph<'_>) -> Result<i64> {
+fn inspect_turn(header: &bm_core::memory::TranscriptTurnHeader, graph: &Graph<'_>) -> Result<i64> {
+    use crate::store_internal::unified_transcript::{
+        CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+    };
+    use bm_core::budget::TranscriptGovernanceBudget;
+    use bm_core::memory::TranscriptItemRecord;
+
+    if !header.turn_phase.is_settled() {
+        return Err(invalid("open_turn_forbidden_in_archive"));
+    }
     let read = |ns: &str, k: &str| graph.work.get(ns, k, graph.capacity);
-    transcript_page::verify_raw_deleted(
-        record,
+    transcript_page::verify_raw_deleted_header(
+        header,
         |prefix, turn| {
             graph.work.db().query_row("SELECT EXISTS(SELECT 1 FROM bm_kv WHERE namespace='conversation_transcript_attr'
             AND key>=?1 AND key<?2 AND value_json ->> '$.target.turn_id'=?3)",params![prefix,format!("{prefix}g"),turn],|r|r.get(0)).map_err(sql)
         },
         read,
     )?;
-    let rows = MessageIndexRow::for_turn(record)?;
-    let count = rows.len() as i64;
-    for row in rows {
-        if read(MESSAGES, &row.key())? != Some(serde_json::to_value(&row).map_err(json)?) {
-            return Err(invalid("message_index_differs_from_canonical_turn"));
+    let mut items = Vec::new();
+    if header.item_count > 0 && header.first_item_seq <= header.last_item_seq {
+        let start_key = TranscriptItemRecord::storage_key_for(
+            &header.key,
+            &header.mounted_subject_id,
+            header.first_item_seq,
+        );
+        let end_key = TranscriptItemRecord::storage_key_for(
+            &header.key,
+            &header.mounted_subject_id,
+            header.last_item_seq,
+        );
+        let mut stmt = graph
+            .work
+            .db()
+            .prepare_cached(
+                "SELECT value_json FROM bm_kv WHERE namespace=?1 AND key>=?2 AND key<=?3 ORDER BY key",
+            )
+            .map_err(sql)?;
+        let mut rows = stmt
+            .query(params![
+                CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+                start_key,
+                end_key
+            ])
+            .map_err(sql)?;
+        while let Some(r) = rows.next().map_err(sql)? {
+            let raw: String = r.get(0).map_err(sql)?;
+            let item: TranscriptItemRecord = serde_json::from_str(&raw).map_err(json)?;
+            if item.turn_id == header.turn_id {
+                item.validate_item()?;
+                items.push(item);
+            }
         }
+    }
+    let dev_full_budget = TranscriptGovernanceBudget::for_profile(
+        bm_core::feature_gate::ProfileId::ServerLinuxDevFull,
+    );
+    let rows = MessageIndexRow::for_turn_header_and_items_with_blobs(
+        header,
+        &items,
+        &dev_full_budget,
+        |blob_key| {
+            graph.read(|db| {
+                cell::blob(
+                    db,
+                    CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                    blob_key,
+                    graph.capacity.blob_max_bytes,
+                    STAGE,
+                )
+            })
+        },
+    )?;
+    let count = rows.len() as i64;
+    for expected in rows {
+        let key = expected.key();
+        let Some(raw) = read(MESSAGES, &key)? else {
+            return Err(invalid("message_index_differs_from_canonical_turn"));
+        };
+        let actual: MessageIndexRow = decode(raw)?;
+        actual
+            .verify_against_expected(&expected)
+            .map_err(|_| invalid("message_index_differs_from_canonical_turn"))?;
     }
     Ok(count)
 }

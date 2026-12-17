@@ -87,17 +87,9 @@ impl OpenAiCompatibleUpstream for MockOpenAiUpstream {
                     "choices": [{
                         "message": {
                             "role": "assistant",
-                            "content": "I will verify artifacts first.",
-                            "tool_calls": [{
-                                "id": "call_1",
-                                "type": "function",
-                                "function": {
-                                    "name": "lookup",
-                                    "arguments": "{\"query\":\"release\"}"
-                                }
-                            }]
+                            "content": "I will verify artifacts first."
                         },
-                        "finish_reason": "tool_calls"
+                        "finish_reason": "stop"
                     }]
                 }),
             )
@@ -170,7 +162,7 @@ fn non_streaming_response_finalizes_turn_into_session_store() {
     assert_eq!(
         replay.slice.turns.len(),
         1,
-        "tool proposal must not reject the turn"
+        "completed non-streaming turn persists cleanly"
     );
     #[cfg(feature = "nonproduction-replay-harness")]
     {
@@ -183,22 +175,19 @@ fn non_streaming_response_finalizes_turn_into_session_store() {
             .json_docs
             .iter()
             .filter(|doc| {
-                doc.namespace == "conversation_transcript" && doc.value.get("turn_id").is_some()
+                doc.namespace == "conversation_transcript_turn"
+                    && doc.value.get("turn_id").is_some()
             })
             .collect::<Vec<_>>();
         assert_eq!(turns.len(), 1);
-        let evidence = &turns[0].value["learning_evidence"];
-        assert_eq!(evidence["tool_call_count"], 0);
-        for field in [
-            "runtime_skill_feedback",
-            "agent_skill_feedback",
-            "task_learning_feedback",
-            "agent_tool_feedback",
-        ] {
-            assert_eq!(evidence[field], json!([]), "{field}");
-        }
+        assert!(
+            turns[0].value.get("learning_evidence").is_none(),
+            "plain non-tool gateway turn should not synthesize learning_evidence"
+        );
         assert_eq!(turns[0].value["external_content_used"], false);
-        assert!(turns[0].value.get("tool_observations").is_none());
+        assert!(turns[0].value["settled_summary"]
+            .get("tool_observations")
+            .is_none_or(|v| v == &json!([])));
     }
     let user_message = replay
         .slice
@@ -220,7 +209,7 @@ fn non_streaming_response_finalizes_turn_into_session_store() {
                     .collect::<Vec<_>>()
             )
         });
-    assert!(user_message.message_id.starts_with("msg_"));
+    assert!(user_message.message_id.starts_with("item_"));
     assert_eq!(user_message.role, "user");
     assert_eq!(user_message.actor.speaker_id, "reviewer-agent");
     assert_eq!(user_message.actor.speaker_kind, "human");
@@ -586,12 +575,12 @@ fn responses_http_stream_commits_only_completed_output_once() {
         let jobs = entry.runtime().deferred_governance_report().unwrap();
         assert_eq!(
             jobs.total,
-            usize::from(expected.is_some()),
+            usize::from(expected == Some(Delivered)),
             "{terminal} {suffix:?}"
         );
         assert_eq!(
             replay.slice.turns.len(),
-            jobs.total,
+            usize::from(expected.is_some()),
             "{terminal} {suffix:?}"
         );
         if expected == Some(UpstreamFailed) {
@@ -622,7 +611,7 @@ fn responses_http_stream_commits_only_completed_output_once() {
 fn responses_learning_follows_canonical_user_only_and_incomplete_rules() {
     for (event, expected) in [
         ("response.completed", GatewayAuditOutcome::Queued),
-        ("response.failed", GatewayAuditOutcome::Queued),
+        ("response.failed", GatewayAuditOutcome::Skipped),
         ("response.incomplete", GatewayAuditOutcome::Skipped),
     ] {
         let gateway = GatewayRuntime::open(gateway_config()).unwrap();

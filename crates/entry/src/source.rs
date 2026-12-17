@@ -45,6 +45,10 @@ impl EntryTransportContext {
         self.operation
     }
 
+    pub(crate) fn transport(&self) -> TransportKind {
+        self.transport
+    }
+
     pub(crate) fn request_id(&self) -> &str {
         &self.request_id
     }

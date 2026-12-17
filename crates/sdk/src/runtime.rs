@@ -18,6 +18,8 @@ pub use subject_cognition::{
     VerifiedSubjectEvidence,
 };
 mod governance_yield_and_subject_discovery;
+mod task_execution_ops;
+mod unified_transcript;
 mod working_continuity_and_batch;
 
 pub(crate) use long_term_sources::LongTermControlAuthorization;

@@ -226,6 +226,72 @@ impl GovernanceMethodExtractionSourceV1 {
         }
         Ok(())
     }
+
+    pub fn validate_against_header(
+        &self,
+        job: &crate::memory::PostTurnGovernanceJob,
+        binding: &crate::memory::PostTurnGovernanceBindingSnapshotV1,
+        header: &crate::memory::TranscriptTurnHeader,
+    ) -> Result<()> {
+        job.validate()?;
+        binding.validate()?;
+        let evidence = header.learning_evidence.as_ref().ok_or_else(invalid)?;
+        if !self.validate_contract()
+            || !evidence.validate_contract()
+            || !header.permits_post_turn_learning()
+            || evidence.memory_space_id != self.identity.memory_space_id
+            || evidence.mounted_subject_id != self.identity.mounted_subject_id
+            || evidence.conversation_id != self.identity.conversation_id
+            || evidence.turn_id != self.identity.turn_id
+            || self.identity != job.identity
+            || self.source_job_id != job.job_id
+            || self.source_transcript_sequence != job.transcript_sequence
+            || header.turn_seq != self.source_transcript_sequence
+            || header.key.memory_space_id != self.identity.memory_space_id
+            || header.mounted_subject_id != self.identity.mounted_subject_id
+            || header.key.channel_id != self.identity.channel_id
+            || header.key.conversation_id != self.identity.conversation_id
+            || header.turn_id != self.identity.turn_id
+            || self.source_transcript_digest != job.transcript_digest
+            || crate::memory::post_turn_governance_turn_header_digest(header)?
+                != self.source_transcript_digest
+            || self.learning_evidence_digest != evidence.learning_evidence_digest
+            || self.runtime_binding_digest != job.runtime_binding_digest
+            || self.governance_contract_version != job.governance_contract_version
+            || self.execution_binding != job.execution_binding
+            || self.execution_binding
+                != (crate::memory::PostTurnGovernanceExecutionBindingV1::Bound {
+                    binding_id: binding.binding_id.clone(),
+                    binding_revision: binding.binding_revision,
+                })
+            || self.execution_binding_digest != binding.canonical_digest
+        {
+            return Err(invalid());
+        }
+        for reference in &self.materials {
+            let group = evidence
+                .method_learning_inputs
+                .get(reference.input_group_ordinal as usize)
+                .ok_or_else(invalid)?;
+            let material = group
+                .materials
+                .iter()
+                .find(|material| material.material_id == reference.material_id)
+                .ok_or_else(invalid)?;
+            if reference
+                != &MethodLearningMaterialRefV1::from_material(
+                    reference.input_group_ordinal,
+                    material,
+                )?
+                || group.registry_ref != self.tool.registry_ref
+                || group.tool_id != self.tool.tool_id
+                || group.schema_fingerprint != self.tool.schema_fingerprint
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Registered with the producer by the governing authority. A submitted name
@@ -375,6 +441,10 @@ pub enum MethodLearningMaterialSourceV1 {
     CanonicalAssistantMessage {
         assistant_index: u32,
     },
+    TranscriptItem {
+        item_seq: u64,
+        item_id: String,
+    },
     /// Bounded strategy observation supplied by the authenticated executor;
     /// never an instruction to fetch raw arguments or tool output.
     ToolObservation {
@@ -390,6 +460,7 @@ impl MethodLearningMaterialSourceV1 {
     pub fn validate_contract(&self) -> bool {
         match self {
             Self::CanonicalInputMessage { .. } | Self::CanonicalAssistantMessage { .. } => true,
+            Self::TranscriptItem { item_seq, item_id } => *item_seq > 0 && identifier(item_id),
             Self::ToolObservation { observation_id } => identifier(observation_id),
             Self::GovernedRevision {
                 revision,
@@ -850,6 +921,119 @@ impl MethodTaskContributionV1 {
         Ok(value)
     }
 
+    pub fn build_from_header(
+        job: &super::ProceduralFeedbackJobV2,
+        header: &crate::memory::TranscriptTurnHeader,
+        adoption_ordinal: u32,
+        evaluation_ordinal: u32,
+        adopted_material: &crate::skills::AgentToolExperienceRevisionMaterialV4,
+    ) -> Result<Self> {
+        let evidence = header.learning_evidence.as_ref().ok_or_else(invalid)?;
+        evidence.validate_job_source(job)?;
+        let source = job.feedback_source()?;
+        if !header.permits_post_turn_learning()
+            || source.identity.memory_space_id != header.key.memory_space_id
+            || source.identity.mounted_subject_id != header.mounted_subject_id
+            || source.identity.channel_id != header.key.channel_id
+            || source.identity.conversation_id != header.key.conversation_id
+            || source.identity.turn_id != header.turn_id
+            || source.transcript_sequence != header.turn_seq
+            || source.transcript_digest
+                != crate::memory::post_turn_governance_turn_header_digest(header)?
+            || !matches!(&evidence.authority, super::ProceduralFeedbackAuthorityV2::Producer { source_authority, .. } if source_authority.can_witness_execution())
+        {
+            return Err(invalid());
+        }
+        let adoption = evidence
+            .method_adoptions
+            .get(adoption_ordinal as usize)
+            .ok_or_else(invalid)?
+            .clone();
+        let evaluation = evidence
+            .method_task_evaluations
+            .get(evaluation_ordinal as usize)
+            .ok_or_else(invalid)?
+            .clone();
+        if adoption.method != evaluation.method
+            || adoption.task_id != evaluation.task_id
+            || !adopted_material.validate_contract().accepted
+            || adopted_material.updated_at > header.created_at
+            || adopted_material.owner_revision_ref() != adoption.method.owner_revision
+            || adopted_material.content_digest != adoption.method.content_digest
+            || adopted_material.memory_space_id != adoption.method.memory_space_id
+            || adopted_material.owning_scope.mounted_subject_id()
+                != adoption.method.mounted_subject_id
+            || adopted_material.registry_id != adoption.method.registry_ref.registry_id
+            || adopted_material.registry_scope != adoption.method.registry_ref.scope
+            || adopted_material.tool_id != adoption.method.tool_id
+            || adopted_material.schema_fingerprint != adoption.method.schema_fingerprint
+        {
+            return Err(invalid());
+        }
+        let method_content_digest = adopted_material
+            .body
+            .method_content_digest()?
+            .ok_or_else(invalid)?;
+        let execution = evidence.execution_contributions_for_job(job)?;
+        let summary = header.settled_summary.as_ref().ok_or_else(invalid)?;
+        let tool_observations = summary.tool_observations.as_slice();
+        let mut execution_refs = Vec::new();
+        for observation in &adoption.observation_refs {
+            let fact = execution
+                .iter()
+                .find(|fact| {
+                    fact.fact.observation_id == *observation
+                        && fact.tool.registry_ref == adoption.method.registry_ref
+                        && fact.tool.tool_id == adoption.method.tool_id
+                        && fact.tool.schema_fingerprint == adoption.method.schema_fingerprint
+                })
+                .ok_or_else(invalid)?;
+            if !fact.fact.validates_canonical_call(
+                &fact.tool.tool_id,
+                tool_observations,
+                header.created_at,
+            ) {
+                return Err(invalid());
+            }
+            execution_refs.push(fact.reference().map_err(|_| invalid())?);
+        }
+        if evaluation.observation_refs.iter().any(|id| {
+            !tool_observations
+                .iter()
+                .any(|observation| &observation.observation_id == id)
+        }) {
+            return Err(invalid());
+        }
+        execution_refs.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+        let mut value = Self {
+            source: source.identity.clone(),
+            source_job_id: job.job_id.clone(),
+            source_transcript_digest: source.transcript_digest.clone(),
+            learning_evidence_digest: evidence.learning_evidence_digest.clone(),
+            producer: evidence
+                .authority
+                .producer_revision()
+                .ok_or_else(invalid)?
+                .clone(),
+            adoption_ordinal,
+            evaluation_ordinal,
+            adoption,
+            evaluation,
+            method_content_digest,
+            execution_refs,
+            delivery_status: summary.delivery_status,
+            observed_at: header.created_at,
+            contribution_id: String::new(),
+            content_digest: String::new(),
+        };
+        value.contribution_id = value.identity_digest()?;
+        value.content_digest = value.canonical_digest()?;
+        if !value.validate_contract() {
+            return Err(invalid());
+        }
+        Ok(value)
+    }
+
     pub fn identity_digest(&self) -> Result<String> {
         production_digest(
             "method_task_contribution_identity_v1",
@@ -1163,6 +1347,51 @@ impl super::PostTurnLearningEvidenceV3 {
             contributions.push(MethodTaskContributionV1::build(
                 job,
                 transcript,
+                adoption_ordinal as u32,
+                evaluation_ordinal as u32,
+                &material,
+            )?);
+        }
+        contributions.compact_sort_by(|a, b| a.contribution_id.cmp(&b.contribution_id));
+        if !contributions
+            .windows(2)
+            .all(|pair| pair[0].contribution_id < pair[1].contribution_id)
+        {
+            return Err(invalid());
+        }
+        Ok(contributions)
+    }
+
+    pub fn method_task_contributions_for_job_header(
+        &self,
+        job: &super::ProceduralFeedbackJobV2,
+        header: &crate::memory::TranscriptTurnHeader,
+        mut resolve: impl FnMut(
+            &MethodContentRefV1,
+        ) -> Result<crate::skills::AgentToolExperienceRevisionMaterialV4>,
+    ) -> Result<Vec<MethodTaskContributionV1>> {
+        if header.learning_evidence.as_deref() != Some(self) {
+            return Err(invalid());
+        }
+        let mut contributions = Vec::new();
+        for (evaluation_ordinal, evaluation) in self.method_task_evaluations.iter().enumerate() {
+            let mut matching = self
+                .method_adoptions
+                .iter()
+                .enumerate()
+                .filter(|(_, adoption)| {
+                    adoption.method == evaluation.method && adoption.task_id == evaluation.task_id
+                });
+            let Some((adoption_ordinal, adoption)) = matching.next() else {
+                return Err(invalid());
+            };
+            if matching.next().is_some() {
+                return Err(invalid());
+            }
+            let material = resolve(&adoption.method)?;
+            contributions.push(MethodTaskContributionV1::build_from_header(
+                job,
+                header,
                 adoption_ordinal as u32,
                 evaluation_ordinal as u32,
                 &material,

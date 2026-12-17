@@ -1138,42 +1138,44 @@ pub(crate) fn procedural_dependency_node(
                 }
             }
         }
-        "conversation_transcript" => {
-            let record: bm_core::memory::TranscriptTurnRecord = decode(value.clone(), stage)?;
-            subject_scope = Some(ProceduralSubjectScopeV1 {
-                memory_space_id: record.key.memory_space_id.clone(),
-                mounted_subject_id: record.subject.clone(),
-            });
-            addresses.extend(super::procedural_selection::intake_dependencies(&record)?);
-            if record
-                .learning_evidence
-                .as_ref()
-                .and_then(|evidence| evidence.authority.producer_revision())
-                .is_some()
-            {
-                addresses.push((
-                    PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE.into(),
-                    ProceduralSubjectScopeV1 {
-                        memory_space_id: record.key.memory_space_id.clone(),
-                        mounted_subject_id: record.subject.clone(),
-                    }
-                    .root_key()?,
-                ));
-            }
-            if let Some(evidence) = &record.learning_evidence {
-                for adoption in &evidence.method_adoptions {
-                    let reference = &adoption.method;
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
+            let header: bm_core::memory::TranscriptTurnHeader = decode(value.clone(), stage)?;
+            if header.turn_phase.is_settled() {
+                subject_scope = Some(ProceduralSubjectScopeV1 {
+                    memory_space_id: header.key.memory_space_id.clone(),
+                    mounted_subject_id: header.mounted_subject_id.clone(),
+                });
+                addresses.extend(super::procedural_selection::intake_dependencies(&header)?);
+                if header
+                    .learning_evidence
+                    .as_deref()
+                    .and_then(|evidence| evidence.authority.producer_revision())
+                    .is_some()
+                {
                     addresses.push((
-                        AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.into(),
-                        bm_core::skills::agent_tool_experience_material_key(
-                            &reference.memory_space_id,
-                            &AgentToolExperienceOwningScopeV1::Subject {
-                                mounted_subject_id: reference.mounted_subject_id.clone(),
-                            },
-                            &reference.owner_revision.owner_ref,
-                            reference.owner_revision.owner_revision,
-                        )?,
+                        PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE.into(),
+                        ProceduralSubjectScopeV1 {
+                            memory_space_id: header.key.memory_space_id.clone(),
+                            mounted_subject_id: header.mounted_subject_id.clone(),
+                        }
+                        .root_key()?,
                     ));
+                }
+                if let Some(evidence) = header.learning_evidence.as_deref() {
+                    for adoption in &evidence.method_adoptions {
+                        let reference = &adoption.method;
+                        addresses.push((
+                            AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.into(),
+                            bm_core::skills::agent_tool_experience_material_key(
+                                &reference.memory_space_id,
+                                &AgentToolExperienceOwningScopeV1::Subject {
+                                    mounted_subject_id: reference.mounted_subject_id.clone(),
+                                },
+                                &reference.owner_revision.owner_ref,
+                                reference.owner_revision.owner_revision,
+                            )?,
+                        ));
+                    }
                 }
             }
         }
@@ -1211,8 +1213,9 @@ pub(crate) fn procedural_dependency_node(
                         &source.identity.conversation_id,
                     )?;
                     addresses.push((
-                        "conversation_transcript".into(),
-                        super::transcript_turn_storage_key(
+                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                            .into(),
+                        bm_core::memory::TranscriptTurnHeader::storage_key_for(
                             &key,
                             &source.identity.mounted_subject_id,
                             &source.identity.turn_id,
@@ -1516,7 +1519,7 @@ pub(crate) fn procedural_feedback_mounted_relationship(
     let source = TranscriptLearningSource::procedural(job)?;
     let document = source.read_document(platform)?;
     let record = source.validate_record(&document.value)?;
-    if record.session_chat_id != job.feedback_source()?.identity.chat_id {
+    if record.session_chat_id() != job.feedback_source()?.identity.chat_id {
         return Err(Error::conflict(
             "post_turn_learning_source_fence",
             "canonical source chat differs from the procedural learning intent",
@@ -1557,24 +1560,29 @@ impl<'a> TranscriptLearningSource<'a> {
     }
 
     fn storage_key(&self) -> String {
-        super::platform::transcript_turn_storage_key(&self.key, self.subject_id, self.turn_id)
+        bm_core::memory::TranscriptTurnHeader::storage_key_for(
+            &self.key,
+            self.subject_id,
+            self.turn_id,
+        )
     }
 
     fn validate_record(
         &self,
         value: &serde_json::Value,
-    ) -> Result<bm_core::memory::TranscriptTurnRecord> {
+    ) -> Result<bm_core::memory::TranscriptTurnHeader> {
         let stage = "post_turn_learning_source_fence";
-        let record: bm_core::memory::TranscriptTurnRecord = decode(value.clone(), stage)?;
-        if record.key != self.key
-            || record.subject != self.subject_id
-            || record.turn_id != self.turn_id
-            || record.sequence != self.sequence
-            || !record.permits_post_turn_learning()
-            || bm_core::memory::post_turn_governance_transcript_digest(&record)?
+        let header: bm_core::memory::TranscriptTurnHeader = decode(value.clone(), stage)?;
+        if !header.turn_phase.is_settled()
+            || header.key != self.key
+            || header.mounted_subject_id != self.subject_id
+            || header.turn_id != self.turn_id
+            || header.turn_seq != self.sequence
+            || !header.permits_post_turn_learning()
+            || bm_core::memory::post_turn_governance_turn_header_digest(&header)?
                 != self.transcript_digest
             || self.learning_evidence_digest.is_some_and(|expected| {
-                record.learning_evidence.as_ref().is_none_or(|evidence| {
+                header.learning_evidence.as_deref().is_none_or(|evidence| {
                     evidence.learning_evidence_digest != expected
                         || evidence.memory_space_id != self.key.memory_space_id
                         || evidence.mounted_subject_id != self.subject_id
@@ -1588,13 +1596,16 @@ impl<'a> TranscriptLearningSource<'a> {
                 "canonical source no longer authorizes the exact learning intent",
             ));
         }
-        Ok(record)
+        Ok(header)
     }
 
     fn read_document(&self, platform: &StorePlatform) -> Result<super::StoreSnapshotJsonDoc> {
         let key = self.storage_key();
         platform
-            .read_json_docs_by_keys("conversation_transcript", std::slice::from_ref(&key))?
+            .read_json_docs_by_keys(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                std::slice::from_ref(&key),
+            )?
             .into_iter()
             .next()
             .ok_or_else(|| {
@@ -1609,7 +1620,9 @@ impl<'a> TranscriptLearningSource<'a> {
         let document = self.read_document(platform)?;
         self.validate_record(&document.value)?;
         Ok(StoreJsonPrecondition::Exact {
-            namespace: "conversation_transcript".to_string(),
+            namespace:
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                    .to_string(),
             key: document.key,
             value: document.value,
         })
@@ -1624,7 +1637,12 @@ impl<'a> TranscriptLearningSource<'a> {
                     namespace,
                     key: candidate,
                     value,
-                } if namespace == "conversation_transcript" && candidate == &key => Some(value),
+                } if namespace
+                    == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                    && candidate == &key =>
+                {
+                    Some(value)
+                }
                 _ => None,
             })
             .ok_or_else(|| {
@@ -1684,8 +1702,6 @@ use self::method_application::plan_runtime_skill_source_withdrawal;
 #[allow(unused_imports)]
 use self::method_application::previously_erased_runtime_promotion;
 #[allow(unused_imports)]
-pub(crate) use self::method_application::read_method_adopted_materials;
-#[allow(unused_imports)]
 use self::method_application::validate_method_application_state;
 #[allow(unused_imports)]
 use self::method_application::validate_method_ledger_witnesses;
@@ -1695,6 +1711,10 @@ use self::method_application::validate_new_applied_post_images;
 use self::method_application::validate_promotable_task_state;
 #[allow(unused_imports)]
 use self::method_application::validate_runtime_skill_promotion_sources;
+#[allow(unused_imports)]
+pub(crate) use self::method_application::{
+    read_method_adopted_materials, read_method_adopted_materials_for_header,
+};
 mod plan_helpers;
 #[allow(unused_imports)]
 use self::plan_helpers::checked_increment;

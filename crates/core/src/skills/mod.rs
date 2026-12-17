@@ -37,6 +37,7 @@ mod tool_promotion;
 
 pub use tool_promotion::{
     agent_tool_execution_matches_transcript, agent_tool_method_task_contributions,
+    agent_tool_method_task_contributions_from_header,
     plan_runtime_skill_promotion_from_tool_evidence, runtime_skill_applicability_for_tool_scope,
     RuntimeSkillToolPromotionDecision, RuntimeSkillToolPromotionInput,
     RuntimeSkillToolPromotionReason, RuntimeSkillToolPromotionSource,

@@ -298,6 +298,7 @@ impl<R: Read> Decoder<R> {
     pub(super) fn next_document(
         &mut self,
         visual: bool,
+        allow_transcript_blobs: bool,
         limit: usize,
     ) -> Result<Option<(ArchiveDataRow, usize)>> {
         let kind = self.kind()?;
@@ -309,11 +310,17 @@ impl<R: Read> Decoder<R> {
                     .map_err(|error| Error::config(STAGE, error.to_string()))?;
                 ArchiveDataRow::Json(doc)
             }
-            BLOB_ADDRESS if visual => {
+            BLOB_ADDRESS if visual || allow_transcript_blobs => {
                 let mut address = Vec::new();
                 self.frame(kind, 0, BLOB_ADDRESS, limit.min(CHUNK), &mut address)?;
-                let (namespace, key) = serde_json::from_slice(&address)
+                let (namespace, key): (String, String) = serde_json::from_slice(&address)
                     .map_err(|error| Error::config(STAGE, error.to_string()))?;
+                if !visual
+                    && namespace
+                        != crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE
+                {
+                    return Err(invalid("unexpected_document_kind"));
+                }
                 let kind = self.kind()?;
                 let value = self.record(kind, BLOB_MORE, BLOB_END, limit - address.len())?;
                 ArchiveDataRow::Blob(StoreSnapshotBlob {

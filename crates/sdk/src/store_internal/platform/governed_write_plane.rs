@@ -16,17 +16,17 @@ pub(super) fn validate_recall_index_mutation_closure(
             ..
         } = mutation
         {
-            if namespace == "conversation_transcript" {
-                let record: TranscriptTurnRecord =
+            if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
+                let header: bm_core::memory::TranscriptTurnHeader =
                     bm_core::compact_runtime::json::from_value(value.clone()).map_err(|error| {
                         Error::config("recall_index_mutation_closure", error.to_string())
                     })?;
-                if record.key.memory_space_id != batch.scope.memory_space_id
-                    || record.subject != batch.scope.subject_id
-                    || crate::store_internal::transcript_turn_storage_key(
-                        &record.key,
-                        &record.subject,
-                        &record.turn_id,
+                if header.key.memory_space_id != batch.scope.memory_space_id
+                    || header.mounted_subject_id != batch.scope.subject_id
+                    || bm_core::memory::TranscriptTurnHeader::storage_key_for(
+                        &header.key,
+                        &header.mounted_subject_id,
+                        &header.turn_id,
                     ) != *key
                 {
                     return Err(Error::config(
@@ -34,10 +34,12 @@ pub(super) fn validate_recall_index_mutation_closure(
                         "transcript owner differs from the transaction subject scope",
                     ));
                 }
-                mutated_conversations.insert((
-                    record.key.channel_id.clone(),
-                    record.key.conversation_id.clone(),
-                ));
+                if header.turn_phase.is_settled() {
+                    mutated_conversations.insert((
+                        header.key.channel_id.clone(),
+                        header.key.conversation_id.clone(),
+                    ));
+                }
             }
         }
     }
@@ -222,13 +224,17 @@ pub(super) fn validate_recall_index_mutation_closure(
                 let Some(expected_index) = recall_index_namespace_for_json_owner(namespace) else {
                     continue;
                 };
-                let (expected_root, must_exist, previous_root) = expected_json_owner_recall_roots(
-                    batch,
-                    namespace,
-                    key,
-                    Some(value),
-                    read_before_json(namespace, key)?.as_ref(),
-                )?;
+                let Some((expected_root, must_exist, previous_root)) =
+                    expected_json_owner_recall_roots(
+                        batch,
+                        namespace,
+                        key,
+                        Some(value),
+                        read_before_json(namespace, key)?.as_ref(),
+                    )?
+                else {
+                    continue;
+                };
                 let digest = RecallIndexAddress::json(namespace, key, 1, 0, value)?.content_sha256;
                 (
                     RecallIndexAddressKind::Json,
@@ -246,8 +252,11 @@ pub(super) fn validate_recall_index_mutation_closure(
                     continue;
                 };
                 let before = read_before_json(namespace, key)?;
-                let (expected_root, must_exist, previous_root) =
-                    expected_json_owner_recall_roots(batch, namespace, key, None, before.as_ref())?;
+                let Some((expected_root, must_exist, previous_root)) =
+                    expected_json_owner_recall_roots(batch, namespace, key, None, before.as_ref())?
+                else {
+                    continue;
+                };
                 (
                     RecallIndexAddressKind::Json,
                     namespace.as_str(),
@@ -472,31 +481,34 @@ pub(super) fn expected_json_owner_recall_roots(
     key: &str,
     next: Option<&serde_json::Value>,
     before: Option<&serde_json::Value>,
-) -> Result<(String, bool, Option<String>)> {
-    let root_for = |value: &serde_json::Value| -> Result<(String, bool)> {
+) -> Result<Option<(String, bool, Option<String>)>> {
+    let root_for = |value: &serde_json::Value| -> Result<Option<(String, bool)>> {
         match namespace {
-            "conversation_transcript" => {
-                let record = bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(
-                    value.clone(),
-                )
+            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
+                let header = bm_core::compact_runtime::json::from_value::<
+                    bm_core::memory::TranscriptTurnHeader,
+                >(value.clone())
                 .map_err(|error| {
                     Error::config("recall_index_mutation_closure", error.to_string())
                 })?;
-                Ok((
+                if header.turn_phase.is_open() {
+                    return Ok(None);
+                }
+                Ok(Some((
                     ConversationTranscriptPageIndex::build(
                         1,
-                        &record.key.memory_space_id,
-                        &record.subject,
-                        &record.key.channel_id,
-                        &record.key.conversation_id,
+                        &header.key.memory_space_id,
+                        &header.mounted_subject_id,
+                        &header.key.channel_id,
+                        &header.key.conversation_id,
                         &StorePlatform::conversation_page_id(
-                            StorePlatform::conversation_page_for_sequence(record.sequence)?,
+                            StorePlatform::conversation_page_for_sequence(header.turn_seq)?,
                         ),
                         std::iter::empty(),
                     )?
                     .physical_key,
                     true,
-                ))
+                )))
             }
             "conversation_transcript_attr" => {
                 let attr = bm_core::compact_runtime::json::from_value::<TranscriptAttrEnvelope>(
@@ -505,7 +517,7 @@ pub(super) fn expected_json_owner_recall_roots(
                 .map_err(|error| {
                     Error::config("recall_index_mutation_closure", error.to_string())
                 })?;
-                Ok((
+                Ok(Some((
                     ConversationTranscriptAuxManifest::build(
                         1,
                         &attr.target.key.memory_space_id,
@@ -517,7 +529,7 @@ pub(super) fn expected_json_owner_recall_roots(
                     )?
                     .physical_key,
                     true,
-                ))
+                )))
             }
             "conversation_transcript_derived_ref" => {
                 let derived =
@@ -526,7 +538,7 @@ pub(super) fn expected_json_owner_recall_roots(
                         Error::config("recall_index_mutation_closure", error.to_string())
                     })?;
                 let subject_id = exact_derived_owner_subject(&derived)?;
-                Ok((
+                Ok(Some((
                     ConversationTranscriptAuxManifest::build(
                         1,
                         &derived.source.memory_space_id,
@@ -538,37 +550,8 @@ pub(super) fn expected_json_owner_recall_roots(
                     )?
                     .physical_key,
                     true,
-                ))
+                )))
             }
-            "conversation_transcript_alias" => {
-                let alias =
-                    bm_core::compact_runtime::json::from_value::<TranscriptConversationAlias>(
-                        value.clone(),
-                    )
-                    .map_err(|error| {
-                        Error::config("recall_index_mutation_closure", error.to_string())
-                    })?;
-                Ok((
-                    ArchiveRecallAddress::key(
-                        &alias.memory_space_id,
-                        &alias.mounted_subject_id,
-                        RecallIndexAddressKind::Json,
-                        namespace,
-                        key,
-                    )?,
-                    true,
-                ))
-            }
-            "session" | "session_summary" | "active_work" | "turn_ledger" => Ok((
-                ArchiveRecallAddress::key(
-                    &batch.scope.memory_space_id,
-                    &batch.scope.subject_id,
-                    RecallIndexAddressKind::Json,
-                    namespace,
-                    key,
-                )?,
-                true,
-            )),
             "continuity_capsule" => {
                 let stored = StoredContinuityCapsule::decode(key, value)?;
                 if stored.memory_space_id != batch.scope.memory_space_id
@@ -579,7 +562,7 @@ pub(super) fn expected_json_owner_recall_roots(
                         "continuity capsule owner differs from transaction scope",
                     ));
                 }
-                Ok((stored.scope_index_key()?, true))
+                Ok(Some((stored.scope_index_key()?, true)))
             }
             "task_run" => {
                 let record =
@@ -587,7 +570,7 @@ pub(super) fn expected_json_owner_recall_roots(
                         .map_err(|error| {
                             Error::config("recall_index_mutation_closure", error.to_string())
                         })?;
-                Ok((
+                Ok(Some((
                     ActiveTaskRunByChatIndex::build(
                         1,
                         &batch.scope.memory_space_id,
@@ -597,7 +580,7 @@ pub(super) fn expected_json_owner_recall_roots(
                     )?
                     .physical_key,
                     record.run.status.is_active(),
-                ))
+                )))
             }
             "task_learning" => {
                 let record =
@@ -605,7 +588,7 @@ pub(super) fn expected_json_owner_recall_roots(
                         .map_err(|error| {
                             Error::config("recall_index_mutation_closure", error.to_string())
                         })?;
-                Ok((
+                Ok(Some((
                     TaskLearningByChatIndex::build(
                         1,
                         &batch.scope.memory_space_id,
@@ -615,7 +598,7 @@ pub(super) fn expected_json_owner_recall_roots(
                     )?
                     .physical_key,
                     true,
-                ))
+                )))
             }
             _ => Err(Error::config(
                 "recall_index_mutation_closure",
@@ -623,19 +606,35 @@ pub(super) fn expected_json_owner_recall_roots(
             )),
         }
     };
-    let next_root = next.map(root_for).transpose()?;
-    let before_root = before.map(root_for).transpose()?.map(|(root, _)| root);
-    match next_root {
-        Some((root, must_exist)) => Ok((root, must_exist, before_root)),
-        None => before_root
-            .clone()
-            .map(|root| (root, false, before_root))
-            .ok_or_else(|| {
-                Error::config(
-                    "recall_index_mutation_closure",
-                    format!("delete owner {namespace}/{key} has no typed before-image"),
-                )
-            }),
+    let next_root = next.map(root_for).transpose()?.flatten();
+    let before_root = before
+        .map(root_for)
+        .transpose()?
+        .flatten()
+        .map(|(root, _)| root);
+    match next {
+        Some(_) => match next_root {
+            Some((root, must_exist)) => Ok(Some((root, must_exist, before_root))),
+            None => {
+                if before_root.is_some() {
+                    return Err(Error::config(
+                        "recall_index_mutation_closure",
+                        "settled turn cannot transition back to open",
+                    ));
+                }
+                Ok(None)
+            }
+        },
+        None => match before_root {
+            Some(root) => Ok(Some((root.clone(), false, Some(root)))),
+            None if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE && before.is_some() => {
+                Ok(None)
+            }
+            None => Err(Error::config(
+                "recall_index_mutation_closure",
+                format!("delete owner {namespace}/{key} has no typed before-image"),
+            )),
+        },
     }
 }
 
@@ -661,15 +660,10 @@ pub(super) fn expected_blob_owner_recall_root(
 
 pub(super) fn recall_index_namespace_for_json_owner(namespace: &str) -> Option<&'static str> {
     match namespace {
-        "conversation_transcript" => Some(CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE),
+        CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => Some(CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE),
         "conversation_transcript_attr" | "conversation_transcript_derived_ref" => {
             Some(CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE)
         }
-        "session"
-        | "session_summary"
-        | "active_work"
-        | "turn_ledger"
-        | "conversation_transcript_alias" => Some(ARCHIVE_RECALL_ADDRESS_NAMESPACE),
         "continuity_capsule" => Some(CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE),
         "task_run" => Some(ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE),
         "task_learning" => Some(TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE),
@@ -1126,7 +1120,7 @@ pub(super) fn validate_confirmation_evidence_post_image(
 pub(super) fn batch_withdraws_transcript_sources(batch: &StoreMutationBatch) -> bool {
     batch.mutations.iter().any(|mutation| {
         matches!(mutation,
-        StoreMutation::PutJson { namespace, value, .. } if namespace == "conversation_transcript"
+        StoreMutation::PutJson { namespace, value, .. } if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
             && withdrawal::withdraws_source(value))
     })
 }
@@ -1138,14 +1132,17 @@ pub(crate) fn long_term_source_dependency_addresses(
 ) -> Result<Vec<(String, String)>> {
     let mut reads = Vec::new();
     match namespace {
-        "conversation_transcript" => {
-            let record: TranscriptTurnRecord = decode_transaction_dependency(value, "source")?;
-            if record.redaction_state != TranscriptRedactionState::RawAvailable {
+        CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
+            let header: bm_core::memory::TranscriptTurnHeader =
+                decode_transaction_dependency(value, "source")?;
+            if header.turn_phase.is_settled()
+                && header.redaction_state != TranscriptRedactionState::RawAvailable
+            {
                 reads.push((
                     crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE.to_string(),
                     long_term_version_scope_manifest_key(
-                        &record.key.memory_space_id,
-                        &record.key.memory_space_id,
+                        &header.key.memory_space_id,
+                        &header.key.memory_space_id,
                     )?,
                 ));
             }
@@ -1180,9 +1177,16 @@ pub(crate) fn long_term_source_dependency_addresses(
                     &source.channel_id,
                     &source.conversation_id,
                 )?;
-                let source_key = transcript_turn_storage_key(&key, subject, &source.turn_id);
+                let source_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
+                    &key,
+                    subject,
+                    &source.turn_id,
+                );
                 withdrawal.observe(&material.owner_ref, &source_key);
-                reads.push(("conversation_transcript".to_string(), source_key));
+                reads.push((
+                    CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+                    source_key,
+                ));
             }
         }
         crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
@@ -1267,8 +1271,12 @@ pub(crate) fn long_term_source_dependency_addresses(
                         &source.conversation_id,
                     )?;
                     reads.push((
-                        "conversation_transcript".to_string(),
-                        transcript_turn_storage_key(&key, subject, &source.turn_id),
+                        CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+                        bm_core::memory::TranscriptTurnHeader::storage_key_for(
+                            &key,
+                            subject,
+                            &source.turn_id,
+                        ),
                     ));
                 }
             }
@@ -1290,7 +1298,7 @@ pub(crate) fn long_term_source_dependency_addresses(
 pub(super) fn factual_source_from_image(
     image: &BackendTransactionState,
     source: &bm_core::memory::TranscriptEvidenceRef,
-) -> Result<TranscriptTurnRecord> {
+) -> Result<bm_core::memory::TranscriptTurnHeader> {
     let stage = "long_term_source_closure";
     let subject = source
         .subject_id
@@ -1301,21 +1309,25 @@ pub(super) fn factual_source_from_image(
         &source.channel_id,
         &source.conversation_id,
     )?;
-    let record: TranscriptTurnRecord = image
+    let header: bm_core::memory::TranscriptTurnHeader = image
         .json
         .get(&(
-            "conversation_transcript".to_string(),
-            transcript_turn_storage_key(&key, subject, &source.turn_id),
+            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+            bm_core::memory::TranscriptTurnHeader::storage_key_for(&key, subject, &source.turn_id),
         ))
         .ok_or_else(|| Error::config(stage, "bound source is absent from transaction image"))
         .and_then(|value| decode_transaction_dependency(value, "source record"))?;
-    if record.key != key || record.subject != subject || record.turn_id != source.turn_id {
+    if !header.turn_phase.is_settled()
+        || header.key != key
+        || header.mounted_subject_id != subject
+        || header.turn_id != source.turn_id
+    {
         return Err(Error::config(
             stage,
             "source identity does not match its physical address",
         ));
     }
-    Ok(record)
+    Ok(header)
 }
 
 #[cfg_attr(feature = "target-esp", allow(dead_code))]
@@ -1365,7 +1377,7 @@ pub(in super::super) fn project_long_term_evidence_from_image(
                 "transcript_audience_expansion",
             ));
         }
-        if source.is_available_for_fact(&turn, entry.subject_visibility.private_scope()) {
+        if source.is_available_for_fact_header(&turn, entry.subject_visibility.private_scope()) {
             available.insert(source.display_citation());
         }
     }
@@ -1389,12 +1401,24 @@ pub(super) fn validate_long_term_factual_clock_post_image(
         else {
             continue;
         };
-        if namespace == "conversation_transcript" {
-            let next: TranscriptTurnRecord =
+        if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
+            let next: bm_core::memory::TranscriptTurnHeader =
                 decode_transaction_dependency(value, "transcript intake")?;
-            if let Some(old) = before.json.get(&(namespace.clone(), key.clone())) {
-                let old: TranscriptTurnRecord =
-                    decode_transaction_dependency(old, "transcript intake")?;
+            if next.turn_phase.is_open() {
+                continue;
+            }
+            let settled_old = before
+                .json
+                .get(&(namespace.clone(), key.clone()))
+                .map(|old| {
+                    decode_transaction_dependency::<bm_core::memory::TranscriptTurnHeader>(
+                        old,
+                        "transcript intake",
+                    )
+                })
+                .transpose()?
+                .filter(|old| old.turn_phase.is_settled());
+            if let Some(old) = settled_old {
                 if old.factual_admission_revision != next.factual_admission_revision {
                     return Err(Error::config(
                         stage,
@@ -1455,7 +1479,7 @@ pub(super) fn validate_long_term_factual_clock_post_image(
                 let mut admission: Option<u64> = None;
                 for source in authoritative_sources {
                     let record = factual_source_from_image(after, source)?;
-                    if !source.is_available_in(&record) {
+                    if !source.is_available_in_header(&record) {
                         return Err(Error::config(
                             stage,
                             "factual transition source has been withdrawn",

@@ -334,15 +334,17 @@ fn completion_input(
         .unwrap();
     assert!(planned.owner_bindings.iter().any(|binding| matches!(binding, bm_core::memory::ProceduralAppliedOwnerBindingV1::RuntimeSkill { .. })),
             "real two-source production plan must include the Runtime promotion before failure injection");
-    planned.preconditions.push(StoreJsonPrecondition::Exact {
-        namespace: "conversation_transcript".into(),
-        key: crate::store_internal::transcript_turn_storage_key(
+    let turn_fence =
+        crate::store_internal::unified_transcript_cas::TranscriptTurnCasFence::load_settled(
+            platform,
             &key,
             memory.subject_id(),
             "second-source",
-        ),
-        value: serde_json::to_value(record).unwrap(),
-    });
+        )
+        .unwrap();
+    planned
+        .preconditions
+        .push(turn_fence.into_exact_precondition());
     // Retain the same exact method/task proof read set as the production
     // run_claimed path before injecting Store failures below.
     let method_preconditions =
@@ -778,7 +780,7 @@ fn production_promotion_rejects_missing_or_forged_source_authority_without_write
         let mut bad = input.clone();
         if corruption == "missing-source-cas" {
             bad.experience_preconditions.retain(|condition| !matches!(condition,
-                    StoreJsonPrecondition::Exact { namespace, value, .. } if namespace == "conversation_transcript" && value["turn_id"] == "first-source"));
+                    StoreJsonPrecondition::Exact { namespace, value, .. } if namespace == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE && value["turn_id"] == "first-source"));
         } else {
             for mutation in &mut bad.experience_mutations {
                 let StoreMutation::PutJson {
@@ -1093,7 +1095,12 @@ fn pfi2_real_capacity_exhaustion_blocks_worker_until_explicit_reopen_resume() {
             .read_json_namespace(crate::store_internal::RUNTIME_SKILL_RECORD_NAMESPACE)
             .unwrap()
             .is_empty());
-        fill_with_durable_observation_jobs(&platform, &memory, 0, minimum_valid_store_entries());
+        fill_with_durable_observation_jobs(
+            &platform,
+            &memory,
+            0,
+            minimum_valid_store_entries() + 16,
+        );
         memory
             .request_transcript_lifecycle(crate::MemoryTranscriptLifecycleRequest {
                 memory_space_id: memory.memory_space_id().into(),

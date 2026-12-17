@@ -114,6 +114,9 @@ impl SqliteStoreEngine {
                 }))
             })?;
         }
+        if matches!(policy, ArchiveDocumentPolicy::Private { .. }) {
+            disclosure::emit_transcript_blobs(&graph, emit, checkpoint)?;
+        }
         if policy.visual() {
             disclosure::emit_media(&graph, emit, checkpoint)?;
         }
@@ -267,6 +270,60 @@ impl Graph<'_> {
                 read(ARCHIVE_RECALL_ADDRESS_NAMESPACE, Some(&prefix))?;
             }
         }
+        if matches!(policy, ArchiveDocumentPolicy::Private { .. }) {
+            use crate::store_internal::unified_transcript::{
+                encode_labeled, CONVERSATION_META_NAMESPACE,
+                CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            };
+            let v33_prefix = format!(
+                "{}__{}__",
+                encode_labeled("subject", self.subject),
+                encode_labeled("ms", scope),
+            );
+            let v33_upper = format!("{}`", &v33_prefix[..v33_prefix.len() - 1]);
+            for (ns, settled_only) in [
+                (CONVERSATION_META_NAMESPACE, false),
+                (CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, true),
+                (CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, false),
+            ] {
+                if !self.names.iter().any(|allowed| allowed == ns) {
+                    continue;
+                }
+                let mut after = String::new();
+                loop {
+                    let keys = self.read(|db| {
+                        let limit = page_size(self.capacity) as i64;
+                        let lower = v33_prefix.as_str().max(after.as_str());
+                        let query = if settled_only {
+                            "SELECT key FROM bm_kv WHERE namespace=?1 AND key>=?2 AND key<?3 AND key<>?4
+                             AND value_json ->> '$.turn_phase.phase'='settled'
+                             ORDER BY key LIMIT ?5"
+                        } else {
+                            "SELECT key FROM bm_kv WHERE namespace=?1 AND key>=?2 AND key<?3 AND key<>?4
+                             ORDER BY key LIMIT ?5"
+                        };
+                        let mut st = db.prepare_cached(query).map_err(sql)?;
+                        let rows = st
+                            .query_map(params![ns, lower, v33_upper, after, limit], |r| {
+                                r.get::<_, String>(0)
+                            })
+                            .map_err(sql)?;
+                        rows.collect::<rusqlite::Result<Vec<String>>>().map_err(sql)
+                    })?;
+                    if keys.is_empty() {
+                        break;
+                    }
+                    for key in &keys {
+                        if key.is_empty() || key.len() > self.capacity.logical_key_max_bytes {
+                            return Err(invalid("invalid_root_key"));
+                        }
+                        self.work.add(ns, key)?;
+                    }
+                    after = keys.last().unwrap().clone();
+                    checkpoint()?;
+                }
+            }
+        }
         Ok(())
     }
     fn discover(&self, checkpoint: &mut dyn FnMut() -> Result<()>) -> Result<()> {
@@ -330,11 +387,8 @@ impl Graph<'_> {
                 .and_then(|mut stmt| stmt.execute(params![ns, key]))
                 .map_err(sql)?;
         }
-        if ns == "session" {
-            return Err(invalid("unexpected_session_shadow"));
-        }
         let has_visual_dependency = match ns {
-            "conversation_transcript" => {
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
                 value
                     .get("perception_source_uses")
                     .and_then(Value::as_array)
@@ -362,7 +416,7 @@ impl Graph<'_> {
             {
                 if matches!(
                     n.as_str(),
-                    "conversation_transcript"
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
                         | schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE
                         | schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE
                 ) && get(&n, &k)?.is_some()

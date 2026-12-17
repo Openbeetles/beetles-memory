@@ -8,6 +8,7 @@
 mod autonomy_cadence;
 mod batch_ops;
 mod compact_turn_doc;
+mod compact_turn_items;
 mod conversation_compaction;
 mod governance_discovery;
 mod governance_maint;
@@ -21,6 +22,10 @@ pub mod store;
 mod transcript_head;
 mod transcript_pages;
 mod turn_transcript_ops;
+mod unified_turn_durable;
+mod unified_turn_finish;
+mod unified_turn_ops;
+mod unified_turn_queries;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};

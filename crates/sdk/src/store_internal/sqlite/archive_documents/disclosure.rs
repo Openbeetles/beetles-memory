@@ -32,44 +32,187 @@ pub(super) fn project(
             [transcript_query::TRANSCRIPT_QUERY_KEYRING_NAMESPACE],
         )
         .map_err(sql)?;
-    // SELECT only turns with live learning material. The common projection
-    // owns which fields may travel in a public SDK archive.
-    let mut after = String::new();
+    // SELECT only turns with live learning material, selection receipts, or tool observations.
+    // The common projection owns which fields may travel in a public SDK archive.
+    {
+        use crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE;
+        let mut after_v33 = String::new();
+        loop {
+            let keys = {
+                let mut q = work
+                    .db()
+                    .prepare_cached(
+                        "SELECT key FROM bm_kv WHERE namespace='conversation_transcript_turn' AND key>?1
+                         AND (json_type(value_json,'$.learning_evidence')='object'
+                              OR json_type(value_json,'$.selection_receipt_id')='text'
+                              OR json_array_length(value_json,'$.settled_summary.tool_observations')>0)
+                         ORDER BY key LIMIT ?2",
+                    )
+                    .map_err(sql)?;
+                let rows = q
+                    .query_map(params![after_v33, page_size(cap) as i64], |r| r.get(0))
+                    .map_err(sql)?;
+                rows.collect::<rusqlite::Result<Vec<String>>>()
+                    .map_err(sql)?
+            };
+            if keys.is_empty() {
+                break;
+            }
+            for key in &keys {
+                let raw = work
+                    .get(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, key, cap)?
+                    .ok_or_else(|| invalid("missing_turn"))?;
+                let header: bm_core::memory::TranscriptTurnHeader = decode(raw)?;
+                let shown = crate::public_procedural_turn_header_projection(&header);
+                if shown != header {
+                    work.put(
+                        CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                        key,
+                        &serde_json::to_value(shown).map_err(json)?,
+                    )?;
+                    redacted = true;
+                }
+            }
+            after_v33 = keys.last().unwrap().clone();
+            checkpoint()?;
+        }
+    }
+    visual_graph(graph, visual, true, checkpoint)?;
+    stage_settled_v32_transcript_blobs(graph, checkpoint)?;
+    if redacted {
+        rebuild_recall(graph, checkpoint)?;
+    }
+    Ok(())
+}
+
+/// Drops any `conversation_transcript_item` rows whose parent turn is not settled in `work.db()`,
+/// then stages all exclusive `conversation_transcript_blob` payloads referenced by retained items.
+fn stage_settled_v32_transcript_blobs(
+    graph: &Graph<'_>,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    use crate::store_internal::unified_transcript::{
+        CONVERSATION_META_NAMESPACE, CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+    };
+    let work = graph.work;
+    work.db()
+        .execute(
+            "DELETE FROM bm_kv WHERE namespace = ?1 AND NOT EXISTS (
+                SELECT 1 FROM bm_kv t
+                WHERE t.namespace = ?2
+                  AND t.value_json ->> '$.key.memory_space_id' = bm_kv.value_json ->> '$.key.memory_space_id'
+                  AND t.value_json ->> '$.mounted_subject_id' = bm_kv.value_json ->> '$.mounted_subject_id'
+                  AND t.value_json ->> '$.key.channel_id' = bm_kv.value_json ->> '$.key.channel_id'
+                  AND t.value_json ->> '$.key.conversation_id' = bm_kv.value_json ->> '$.key.conversation_id'
+                  AND t.value_json ->> '$.turn_id' = bm_kv.value_json ->> '$.turn_id'
+                  AND t.value_json ->> '$.turn_phase.phase' = 'settled'
+            )",
+            params![
+                CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+                CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+            ],
+        )
+        .map_err(sql)?;
+    let mut meta_after = String::new();
     loop {
-        let keys = {
-            let mut q=work.db().prepare_cached("SELECT key FROM bm_kv WHERE namespace='conversation_transcript' AND key>?1
-                AND (json_type(value_json,'$.learning_evidence')='object' OR json_array_length(value_json,'$.tool_observations')>0)
-                ORDER BY key LIMIT ?2").map_err(sql)?;
-            let rows = q
-                .query_map(params![after, page_size(cap) as i64], |r| r.get(0))
-                .map_err(sql)?;
-            rows.collect::<rusqlite::Result<Vec<String>>>()
-                .map_err(sql)?
-        };
+        let keys = work.keys(
+            CONVERSATION_META_NAMESPACE,
+            &meta_after,
+            page_size(graph.capacity),
+        )?;
         if keys.is_empty() {
             break;
         }
         for key in &keys {
-            let raw = work
-                .get("conversation_transcript", key, cap)?
-                .ok_or_else(|| invalid("missing_turn"))?;
-            let record: TranscriptTurnRecord = decode(raw)?;
-            let shown = crate::public_procedural_transcript_projection(&record);
-            if shown != record {
+            let Some(val) = work.get(CONVERSATION_META_NAMESPACE, key, graph.capacity)? else {
+                continue;
+            };
+            let mut meta: bm_core::memory::ConversationMeta = decode(val)?;
+            if meta.active_turn_id.is_some() || meta.last_turn_seq > meta.last_settled_turn_seq {
+                let max_item_seq: i64 = work
+                    .db()
+                    .prepare_cached(
+                        "SELECT coalesce(max(CAST(value_json ->> '$.last_item_seq' AS INTEGER)), 0)
+                         FROM bm_kv
+                         WHERE namespace = ?1
+                           AND value_json ->> '$.key.memory_space_id' = ?2
+                           AND value_json ->> '$.mounted_subject_id' = ?3
+                           AND value_json ->> '$.key.channel_id' = ?4
+                           AND value_json ->> '$.key.conversation_id' = ?5
+                           AND value_json ->> '$.turn_phase.phase' = 'settled'",
+                    )
+                    .and_then(|mut s| {
+                        s.query_row(
+                            params![
+                                CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                                &meta.key.memory_space_id,
+                                &meta.mounted_subject_id,
+                                &meta.key.channel_id,
+                                &meta.key.conversation_id
+                            ],
+                            |r| r.get(0),
+                        )
+                    })
+                    .map_err(sql)?;
+                meta.active_turn_id = None;
+                meta.last_turn_seq = meta.last_settled_turn_seq;
+                meta.last_item_seq = u64::try_from(max_item_seq.max(0)).unwrap_or(0);
                 work.put(
-                    "conversation_transcript",
+                    CONVERSATION_META_NAMESPACE,
                     key,
-                    &serde_json::to_value(shown).map_err(json)?,
+                    &serde_json::to_value(&meta).map_err(json)?,
                 )?;
-                redacted = true;
+            }
+        }
+        meta_after = keys.last().unwrap().clone();
+        checkpoint()?;
+    }
+    let mut after = String::new();
+    loop {
+        let keys = work.keys(
+            CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+            &after,
+            page_size(graph.capacity),
+        )?;
+        if keys.is_empty() {
+            break;
+        }
+        for key in &keys {
+            let Some(val) =
+                work.get(CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, key, graph.capacity)?
+            else {
+                continue;
+            };
+            let item: bm_core::memory::TranscriptItemRecord = decode(val)?;
+            for blob_key in item.owned_blob_keys() {
+                let bytes = graph
+                    .read(|db| {
+                        cell::blob(
+                            db,
+                            CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                            &blob_key,
+                            graph.capacity.blob_max_bytes,
+                            STAGE,
+                        )
+                    })?
+                    .ok_or_else(|| invalid("missing_conversation_transcript_blob"))?;
+                work.db()
+                    .prepare_cached(
+                        "INSERT OR REPLACE INTO bm_blob(namespace, key, value_blob) VALUES(?1, ?2, ?3)",
+                    )
+                    .and_then(|mut s| {
+                        s.execute(params![
+                            CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                            &blob_key,
+                            &bytes
+                        ])
+                    })
+                    .map_err(sql)?;
             }
         }
         after = keys.last().unwrap().clone();
         checkpoint()?;
-    }
-    visual_graph(graph, visual, true, checkpoint)?;
-    if redacted {
-        rebuild_recall(graph, checkpoint)?;
     }
     Ok(())
 }
@@ -298,6 +441,40 @@ fn visual_graph(
         }
         Ok(())
     })
+}
+
+pub(super) fn emit_transcript_blobs(
+    graph: &Graph<'_>,
+    emit: &mut dyn FnMut(ArchiveDataRow) -> Result<()>,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    use crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE;
+    let work = graph.work;
+    let mut s = work
+        .db()
+        .prepare_cached("SELECT key FROM bm_blob WHERE namespace=?1 ORDER BY key")
+        .map_err(sql)?;
+    let mut rows = s
+        .query([CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE])
+        .map_err(sql)?;
+    while let Some(row) = rows.next().map_err(sql)? {
+        let key: String = row.get(0).map_err(sql)?;
+        let value = cell::blob(
+            work.db(),
+            CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+            &key,
+            graph.capacity.blob_max_bytes,
+            STAGE,
+        )?
+        .ok_or_else(|| invalid("missing_disclosed_blob"))?;
+        emit(ArchiveDataRow::Blob(StoreSnapshotBlob {
+            namespace: CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.into(),
+            key,
+            value,
+        }))?;
+        checkpoint()?;
+    }
+    Ok(())
 }
 
 pub(super) fn emit_media(

@@ -196,7 +196,7 @@ fn sealed_subject_stream(policy: MemorySpacePrivateMaterialPolicy) {
     fs::copy(original, &source).unwrap();
     let inventory = |path: &Path| {
         let observer = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        ["conversation_catalog_heads", "conversation_transcript"].map(|namespace| {
+        ["conversation_catalog_heads", "conversation_transcript_turn"].map(|namespace| {
             observer
                 .query_row(
                     "SELECT count(*) FROM bm_kv WHERE namespace=?1",

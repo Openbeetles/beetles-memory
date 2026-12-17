@@ -41,21 +41,26 @@ impl<'a> EpisodeDependents<'a> {
         state: &BackendTransactionState,
     ) -> Result<()> {
         let source = &self.source;
-        if namespace == "conversation_transcript" {
-            let record: TranscriptTurnRecord =
+        if namespace
+            == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        {
+            let header: bm_core::memory::TranscriptTurnHeader =
                 bm_core::compact_runtime::json::from_value(value.clone())
                     .map_err(|error| invalid(error.to_string()))?;
-            if record
+            if header.turn_phase.is_open() {
+                return Ok(());
+            }
+            if header
                 .perception_source_uses
                 .iter()
                 .any(|usage| &usage.source == source)
             {
-                if record.key.memory_space_id != source.memory_space_id
-                    || record.subject != source.subject_id
+                if header.key.memory_space_id != source.memory_space_id
+                    || header.mounted_subject_id != source.subject_id
                 {
                     return Err(invalid("snapshot visual Transcript crosses source scope"));
                 }
-                for usage in &record.perception_source_uses {
+                for usage in &header.perception_source_uses {
                     if &usage.source == source {
                         if let PerceptionReplyEvidenceV1::ReplayedOwner { owner } = &usage.delivery
                         {
@@ -63,7 +68,7 @@ impl<'a> EpisodeDependents<'a> {
                                 state,
                                 &usage.source,
                                 owner,
-                                record.mounted_relationship_id.as_deref(),
+                                header.mounted_relationship_id.as_deref(),
                             )?;
                         }
                     }
@@ -71,27 +76,28 @@ impl<'a> EpisodeDependents<'a> {
                 if let PerceptionSourceRef::UserAttachment { message_id, .. } =
                     &self.episode.origin_ref
                 {
-                    self.user_attachment_verified |= record.input_messages.iter().any(|message| {
-                        message.message_id == *message_id
-                            && message.role == "user"
-                            && message.authority
-                                == bm_core::memory::MemoryEvidenceAuthority::UserAsserted
-                    });
+                    self.user_attachment_verified |=
+                        header.settled_summary.as_ref().is_some_and(|summary| {
+                            summary.message_refs.iter().any(|message| {
+                                message.settlement.is_none()
+                                    && message.message_id == *message_id
+                                    && message.role == "user"
+                                    && message.authority
+                                        == bm_core::memory::MemoryEvidenceAuthority::UserAsserted
+                            })
+                        });
                 }
+                let content_digest =
+                    bm_core::memory::CanonicalTurnCommitmentV1::from_turn_header(&header)?
+                        .perception_dependent_digest(header.lifecycle_state)?;
                 self.edges.push(PerceptionSourceDependentEdgeV1 {
                     kind: PerceptionSourceDependentKindV1::TranscriptTurn,
                     memory_space_id: source.memory_space_id.clone(),
                     subject_id: source.subject_id.clone(),
                     relationship_id: source.relationship_id.clone(),
                     owner_key: owner_key.to_owned(),
-                    owner_revision: Some(record.sequence),
-                    content_digest: format!(
-                        "sha256:{:x}",
-                        Sha256::digest(
-                            bm_core::compact_runtime::json::to_vec(&record)
-                                .map_err(|error| invalid(error.to_string()))?
-                        )
-                    ),
+                    owner_revision: Some(header.turn_seq),
+                    content_digest,
                 });
             }
         } else if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE {

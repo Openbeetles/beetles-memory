@@ -18,15 +18,7 @@ pub(crate) struct ArchiveRecallAddress {
 }
 
 impl ArchiveRecallAddress {
-    pub(crate) const OWNER_NAMESPACES: &[&str] = &[
-        "session",
-        "session_summary",
-        "active_work",
-        "turn_ledger",
-        "conversation_transcript_alias",
-        "daily",
-        "memory",
-    ];
+    pub(crate) const OWNER_NAMESPACES: &[&str] = &["daily", "memory"];
 
     pub(crate) fn prefix(space: &str, subject: &str, namespace: Option<&str>) -> Result<String> {
         let scope = recall_index_physical_key("archive_scope", &[space, subject])?;

@@ -12,6 +12,7 @@ use bm_core::memory::{
     MemoryPrivacyClass, MemorySemanticJudgmentSource, MemorySubjectVisibilityPolicy,
     MemoryWriteCandidate, SubjectRegistry,
 };
+use bm_core::Platform;
 use bm_sdk::nonproduction_replay_harness::{
     export_memory_space, import_memory_space, GovernedEvidenceSourceClaimManifest, StoreSnapshot,
     GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE, LONG_TERM_HEAD_MANIFEST_NAMESPACE,
@@ -221,8 +222,8 @@ fn public_archive_debug_does_not_expose_raw_snapshot_payloads() {
     let secret = "archive-debug-must-not-disclose-this-raw-payload";
     source
         .replay_harness()
-        .session_store()
-        .append("chat-debug-boundary", "user", secret)
+        .memory_store()
+        .set_memory(secret)
         .expect("seed private archive payload");
 
     let exported = export_memory_space(

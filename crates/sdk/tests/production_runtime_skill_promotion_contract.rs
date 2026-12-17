@@ -2887,7 +2887,7 @@ fn pfi2_private_feedback_body_is_absent_before_worker_runs() {
     assert!(snapshot
         .json_docs
         .iter()
-        .any(|doc| doc.namespace == "conversation_transcript"));
+        .any(|doc| doc.namespace == "conversation_transcript_turn"));
     assert!(
         !serde_json::to_string(&snapshot)
             .unwrap()
@@ -2971,7 +2971,7 @@ fn pfi2_failed_execution_is_retained_without_inventing_a_method() {
     assert!(snapshot
         .json_docs
         .iter()
-        .any(|doc| doc.namespace == "conversation_transcript"));
+        .any(|doc| doc.namespace == "conversation_transcript_turn"));
     let materials = snapshot
         .json_docs
         .iter()

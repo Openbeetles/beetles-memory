@@ -756,6 +756,17 @@ pub(crate) fn verify_protected_authorities(
             read(&address.0, &address.1)?.ok_or_else(|| closure_error("Soul source is missing"))?;
         json.insert(address, value);
     }
+    for address in subject_soul_persona_item_addresses(&json)? {
+        if json.contains_key(&address) {
+            continue;
+        }
+        if json.len() >= capacity.kv_max_entries {
+            return Err(exhausted());
+        }
+        if let Some(value) = read(&address.0, &address.1)? {
+            json.insert(address, value);
+        }
+    }
     let result_keys = json
         .keys()
         .filter_map(|(namespace, key)| {
@@ -798,7 +809,8 @@ pub(crate) fn validate_subject_soul_transaction_post_image(
         StoreMutation::PutJson { namespace, .. } | StoreMutation::DeleteJson { namespace, .. } => {
             is_subject_soul_protected_json_namespace(namespace)
                 || is_relationship_source_protected_json_namespace(namespace)
-                || namespace == "conversation_transcript"
+                || namespace
+                    == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
         }
         _ => false,
     });
@@ -1708,9 +1720,13 @@ use self::terminated_and_rel_read::decode_required_read;
 #[allow(unused_imports)]
 pub(crate) use self::terminated_and_rel_read::plan_transcript_subject_soul_withdrawal;
 #[allow(unused_imports)]
+pub(crate) use self::terminated_and_rel_read::project_turn_from_json_map;
+#[allow(unused_imports)]
 use self::terminated_and_rel_read::read_optional_current_relationship_source_in_session;
 #[allow(unused_imports)]
 use self::terminated_and_rel_read::read_terminated_subject_soul_in_session;
+#[allow(unused_imports)]
+use self::terminated_and_rel_read::subject_soul_persona_item_addresses;
 #[allow(unused_imports)]
 use self::terminated_and_rel_read::subject_soul_source_address;
 #[allow(unused_imports)]

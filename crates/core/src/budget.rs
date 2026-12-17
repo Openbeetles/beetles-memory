@@ -253,6 +253,20 @@ pub struct TranscriptGovernanceBudget {
     pub redaction_items_per_page: usize,
     pub derived_refs_per_report: usize,
     pub repair_issues_per_report: usize,
+    pub transcript_inline_text_max_bytes: usize,
+    pub transcript_message_max_bytes: usize,
+    pub transcript_index_max_bytes: usize,
+    pub transcript_index_max_terms: usize,
+    pub tool_payload_inline_max_bytes: usize,
+    pub tool_payload_blob_max_bytes: usize,
+    pub max_items_per_append_batch: usize,
+}
+
+impl TranscriptGovernanceBudget {
+    /// Returns the single-source-of-truth profile ceiling transcript governance budget.
+    pub const fn for_profile(profile: ProfileId) -> Self {
+        profile_ceilings::profile_budget_ceiling(profile).transcript_governance_budget
+    }
 }
 
 pub const MAX_TRANSCRIPT_QUERY_CURSOR_BYTES: usize = 4 * 1024;
@@ -750,6 +764,12 @@ impl RuntimeBudgetAuthority {
     }
 
     pub fn refresh(&self, now_secs: u64) -> Result<RuntimeBudgetReport> {
+        self.refresh_shared(now_secs)
+            .map(|report| (*report).clone())
+    }
+
+    #[inline(never)]
+    pub fn refresh_shared(&self, now_secs: u64) -> Result<Arc<RuntimeBudgetReport>> {
         let _refresh_guard = self
             .refresh_guard
             .lock()
@@ -771,8 +791,7 @@ impl RuntimeBudgetAuthority {
             &snapshot,
             now_secs,
         )?;
-        let report = self.compile_report_boxed(snapshot.clone());
-        let out = (*report).clone();
+        let report = Arc::from(self.compile_report_boxed(snapshot.clone()));
         let mut state = self
             .state
             .write()
@@ -780,8 +799,8 @@ impl RuntimeBudgetAuthority {
         state.sample_started_at =
             sample_started_at.filter(|_| snapshot.observed_at_unix_secs == now_secs);
         state.resource_cache.replace(snapshot);
-        state.report = Arc::from(report);
-        Ok(out)
+        state.report = Arc::clone(&report);
+        Ok(report)
     }
 
     #[inline(never)]
@@ -1338,47 +1357,12 @@ fn compile_runtime_budget_inner_boxed(input: Box<RuntimeBudgetInput>) -> Box<Run
         )
         .max(ceiling.p0_min_http_body_bytes),
     };
-    let transcript_governance_budget = TranscriptGovernanceBudget {
-        transcript_page_size: scale_usize(
-            ceiling.transcript_governance_budget.transcript_page_size,
-            source_scale,
-        )
-        .max(1),
-        host_refs_per_turn: scale_usize(
-            ceiling.transcript_governance_budget.host_refs_per_turn,
-            source_scale,
-        )
-        .max(1),
-        max_attrs_per_turn: scale_usize(
-            ceiling.transcript_governance_budget.max_attrs_per_turn,
-            source_scale,
-        )
-        .max(1),
-        max_attrs_per_message: scale_usize(
-            ceiling.transcript_governance_budget.max_attrs_per_message,
-            source_scale,
-        )
-        .max(1),
-        redaction_items_per_page: scale_usize(
-            ceiling
-                .transcript_governance_budget
-                .redaction_items_per_page,
-            source_scale,
-        )
-        .max(1),
-        derived_refs_per_report: scale_usize(
-            ceiling.transcript_governance_budget.derived_refs_per_report,
-            source_scale,
-        )
-        .max(1),
-        repair_issues_per_report: scale_usize(
-            ceiling
-                .transcript_governance_budget
-                .repair_issues_per_report,
-            source_scale,
-        )
-        .max(1),
-    };
+    let transcript_governance_budget = profile_ceilings::compile_transcript_governance_budget(
+        ceiling.transcript_governance_budget,
+        source_scale,
+        store_budget,
+        adapter_budget,
+    );
     let store_working_set = ceiling.store_working_set.scaled(source_scale);
     let evidence_document_budget = compile_evidence_document_budget(
         memory_core_budget,
@@ -1805,6 +1789,11 @@ fn recompile_store_derived_budgets(report: &mut RuntimeBudgetReport) {
         report.store_budget,
         report.store_working_set,
     );
+    report.transcript_governance_budget = profile_ceilings::clamp_transcript_governance_budget(
+        report.transcript_governance_budget,
+        report.store_budget,
+        report.adapter_budget,
+    );
 }
 
 fn min_store_budget(left: StoreRuntimeBudget, right: StoreRuntimeBudget) -> StoreRuntimeBudget {
@@ -1986,25 +1975,7 @@ fn min_transcript_governance_budget(
     compiled: TranscriptGovernanceBudget,
     ceiling: TranscriptGovernanceBudget,
 ) -> TranscriptGovernanceBudget {
-    TranscriptGovernanceBudget {
-        transcript_page_size: compiled
-            .transcript_page_size
-            .min(ceiling.transcript_page_size),
-        host_refs_per_turn: compiled.host_refs_per_turn.min(ceiling.host_refs_per_turn),
-        max_attrs_per_turn: compiled.max_attrs_per_turn.min(ceiling.max_attrs_per_turn),
-        max_attrs_per_message: compiled
-            .max_attrs_per_message
-            .min(ceiling.max_attrs_per_message),
-        redaction_items_per_page: compiled
-            .redaction_items_per_page
-            .min(ceiling.redaction_items_per_page),
-        derived_refs_per_report: compiled
-            .derived_refs_per_report
-            .min(ceiling.derived_refs_per_report),
-        repair_issues_per_report: compiled
-            .repair_issues_per_report
-            .min(ceiling.repair_issues_per_report),
-    }
+    profile_ceilings::min_transcript_governance_budget(compiled, ceiling)
 }
 
 #[cfg(feature = "nonproduction-replay-harness")]

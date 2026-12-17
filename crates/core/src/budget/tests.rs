@@ -560,4 +560,212 @@ fn esp_firmware_without_psram_tightens_store_and_core_budgets() {
     assert!(no_psram.store_budget.kv_max_entries < with_psram.store_budget.kv_max_entries);
     assert!(no_psram.store_budget.snapshot_max_bytes < with_psram.store_budget.snapshot_max_bytes);
     assert_eq!(with_psram.store_budget.kv_max_entries, 512);
+    assert_eq!(
+        no_psram
+            .transcript_governance_budget
+            .transcript_index_max_bytes,
+        0
+    );
+    assert_eq!(
+        no_psram
+            .transcript_governance_budget
+            .transcript_index_max_terms,
+        0
+    );
+    assert_eq!(
+        no_psram
+            .transcript_governance_budget
+            .tool_payload_blob_max_bytes,
+        0
+    );
+    assert_eq!(
+        with_psram
+            .transcript_governance_budget
+            .tool_payload_blob_max_bytes,
+        0
+    );
+}
+
+#[test]
+fn unified_transcript_governance_budget_matrix_holds_for_all_12_profiles() {
+    type ExpectedRow = (ProfileId, usize, usize, usize, usize, usize, usize, usize);
+    let expected: &[ExpectedRow] = &[
+        (
+            ProfileId::EspEmbeddedSdk,
+            4 * 1024,
+            4 * 1024,
+            0,
+            0,
+            512,
+            0,
+            4,
+        ),
+        (
+            ProfileId::EspStandaloneMemory,
+            4 * 1024,
+            4 * 1024,
+            0,
+            0,
+            512,
+            0,
+            8,
+        ),
+        (
+            ProfileId::LinuxDeviceEmbeddedSdk,
+            8 * 1024,
+            64 * 1024,
+            8 * 1024,
+            256,
+            2 * 1024,
+            64 * 1024,
+            16,
+        ),
+        (
+            ProfileId::LinuxDeviceStandaloneMemory,
+            16 * 1024,
+            128 * 1024,
+            8 * 1024,
+            256,
+            4 * 1024,
+            128 * 1024,
+            32,
+        ),
+        (
+            ProfileId::DesktopMacosEmbeddedSdk,
+            16 * 1024,
+            256 * 1024,
+            16 * 1024,
+            512,
+            4 * 1024,
+            256 * 1024,
+            32,
+        ),
+        (
+            ProfileId::DesktopLinuxEmbeddedSdk,
+            16 * 1024,
+            256 * 1024,
+            16 * 1024,
+            512,
+            4 * 1024,
+            256 * 1024,
+            32,
+        ),
+        (
+            ProfileId::DesktopWindowsEmbeddedSdk,
+            16 * 1024,
+            256 * 1024,
+            16 * 1024,
+            512,
+            4 * 1024,
+            256 * 1024,
+            32,
+        ),
+        (
+            ProfileId::DesktopMacosStandaloneMemory,
+            32 * 1024,
+            512 * 1024,
+            32 * 1024,
+            1024,
+            8 * 1024,
+            512 * 1024,
+            64,
+        ),
+        (
+            ProfileId::ServerLinuxMemoryGateway,
+            32 * 1024,
+            1024 * 1024,
+            32 * 1024,
+            1024,
+            8 * 1024,
+            1024 * 1024,
+            64,
+        ),
+        (
+            ProfileId::DesktopMacosDevFull,
+            64 * 1024,
+            2 * 1024 * 1024,
+            64 * 1024,
+            2048,
+            16 * 1024,
+            2 * 1024 * 1024,
+            128,
+        ),
+        (
+            ProfileId::DesktopWindowsDevFull,
+            64 * 1024,
+            2 * 1024 * 1024,
+            64 * 1024,
+            2048,
+            16 * 1024,
+            2 * 1024 * 1024,
+            128,
+        ),
+        (
+            ProfileId::ServerLinuxDevFull,
+            64 * 1024,
+            2 * 1024 * 1024,
+            64 * 1024,
+            2048,
+            16 * 1024,
+            2 * 1024 * 1024,
+            128,
+        ),
+    ];
+    assert_eq!(expected.len(), 12);
+    for &(
+        profile,
+        inline_text,
+        message_max,
+        index_bytes,
+        index_terms,
+        tool_inline,
+        tool_blob,
+        batch_items,
+    ) in expected
+    {
+        let report = compile_runtime_budget(full_resource_compiler_fixture(profile));
+        let tg = report.transcript_governance_budget;
+        assert_eq!(
+            tg.transcript_inline_text_max_bytes, inline_text,
+            "{profile:?}"
+        );
+        assert_eq!(tg.transcript_message_max_bytes, message_max, "{profile:?}");
+        assert_eq!(tg.transcript_index_max_bytes, index_bytes, "{profile:?}");
+        assert_eq!(tg.transcript_index_max_terms, index_terms, "{profile:?}");
+        assert_eq!(tg.tool_payload_inline_max_bytes, tool_inline, "{profile:?}");
+        assert_eq!(tg.tool_payload_blob_max_bytes, tool_blob, "{profile:?}");
+        assert_eq!(tg.max_items_per_append_batch, batch_items, "{profile:?}");
+        let quarter_cap = report
+            .store_budget
+            .snapshot_max_bytes
+            .min(report.store_budget.import_max_bytes)
+            / 4;
+        assert!(
+            tg.transcript_message_max_bytes
+                .max(tg.tool_payload_blob_max_bytes)
+                <= quarter_cap,
+            "{profile:?} violates snapshot/import quarter cap"
+        );
+        assert!(
+            tg.transcript_inline_text_max_bytes <= report.adapter_budget.http_body_max_bytes / 2,
+            "{profile:?} violates http body half cap"
+        );
+        let fallback = compile_runtime_budget(compiler_fixture(profile));
+        let ftg = fallback.transcript_governance_budget;
+        let f_quarter_cap = fallback
+            .store_budget
+            .snapshot_max_bytes
+            .min(fallback.store_budget.import_max_bytes)
+            / 4;
+        assert!(
+            ftg.transcript_message_max_bytes
+                .max(ftg.tool_payload_blob_max_bytes)
+                <= f_quarter_cap,
+            "{profile:?} fallback violates snapshot/import quarter cap"
+        );
+        assert!(
+            ftg.transcript_inline_text_max_bytes <= fallback.adapter_budget.http_body_max_bytes / 2,
+            "{profile:?} fallback violates http body half cap"
+        );
+    }
 }

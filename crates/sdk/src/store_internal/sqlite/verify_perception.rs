@@ -4,11 +4,12 @@ use super::*;
 use crate::store_internal::{error::SqliteVerificationReport, perception::*, schema};
 use bm_core::memory::{
     LongTermMemoryVersionMaterial, PerceptionEpisodeSourceRef, SubjectSoulScopeManifestV1,
-    SubjectSoulSourceRefV1, TranscriptTurnRecord,
+    SubjectSoulSourceRefV1, TranscriptTurnHeader,
 };
 
 const STAGE: &str = "sqlite_store_verify";
-const TURN: &str = "conversation_transcript";
+const TURN: &str =
+    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE;
 const MATERIAL: &str = schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
 use super::perception_scope::NAMESPACES as PRIMARY;
 
@@ -148,8 +149,8 @@ impl<'a> Sources<'a> {
                 .and_then(|mut s| s.execute([&identity, key]))
                 .map_err(io)?;
         } else if ns == TURN {
-            let record: TranscriptTurnRecord = typed(value)?;
-            for usage in record.perception_source_uses {
+            let header: TranscriptTurnHeader = typed(value)?;
+            for usage in header.perception_source_uses {
                 self.incoming(&episode_key(&usage.source)?, ns, key)?;
             }
         } else if ns == MATERIAL {

@@ -93,6 +93,12 @@ impl MemoryMutationOperationIdentity {
 pub enum MemoryMutationOperationKind {
     Write,
     ConversationCompaction,
+    CreateConversation,
+    UpdateConversationMeta,
+    BeginTurn,
+    AppendTurnItems,
+    FinishTurn,
+    RecordWorkMilestone,
     LongTermControl { operation: LongTermControlOperation },
     SoulEvidence,
     SoulProvision,
@@ -115,6 +121,12 @@ impl MemoryMutationOperationKind {
         match self {
             Self::Write => "write".to_string(),
             Self::ConversationCompaction => "conversation_compaction".to_string(),
+            Self::CreateConversation => "create_conversation".to_string(),
+            Self::UpdateConversationMeta => "update_conversation_meta".to_string(),
+            Self::BeginTurn => "begin_turn".to_string(),
+            Self::AppendTurnItems => "append_turn_items".to_string(),
+            Self::FinishTurn => "finish_turn".to_string(),
+            Self::RecordWorkMilestone => "record_work_milestone".to_string(),
             Self::LongTermControl { operation } => {
                 format!("long_term_control:{}", operation.as_str())
             }

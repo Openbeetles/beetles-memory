@@ -15,26 +15,27 @@ pub(super) fn validate_replay_owner_in_store(
                 &reference.channel_id,
                 &reference.conversation_id,
             )?;
-            let owner_key = crate::store_internal::platform::transcript_turn_storage_key(
+            let owner_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
                 &key,
                 &source.subject_id,
                 &reference.turn_id,
             );
             let value = platform
                 .read_json_docs_by_keys(
-                    "conversation_transcript",
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
                     std::slice::from_ref(&owner_key),
                 )?
                 .into_iter()
                 .next()
                 .ok_or_else(|| invalid("replay Transcript owner is missing"))?
                 .value;
-            let record: TranscriptTurnRecord =
+            let header: bm_core::memory::TranscriptTurnHeader =
                 bm_core::compact_runtime::json::from_value(value.clone())
                     .map_err(|error| invalid(error.to_string()))?;
-            if !replay_relationship_allowed(source, target_relationship_id, None)
-                || record.mounted_relationship_id != source.relationship_id
-                || !reference.is_available_in(&record)
+            if !header.turn_phase.is_settled()
+                || !replay_relationship_allowed(source, target_relationship_id, None)
+                || header.mounted_relationship_id != source.relationship_id
+                || !reference.is_available_in_header(&header)
             {
                 return Err(invalid("replay Transcript message is no longer available"));
             }
@@ -42,25 +43,31 @@ pub(super) fn validate_replay_owner_in_store(
                 .message_id
                 .as_deref()
                 .ok_or_else(|| invalid("replay Transcript lacks message id"))?;
-            let source_usage = record
+            let source_usage = header
                 .perception_source_uses
                 .iter()
                 .find(|usage| usage.source == *source)
                 .ok_or_else(|| invalid("replay Transcript lacks exact visual source"))?;
-            let assistant_affected = record.assistant_messages.iter().any(|item| {
-                item.message.message_id == message_id
-                    && item.message.sequence >= source_usage.first_affected_assistant_sequence
+            let summary = header
+                .settled_summary
+                .as_ref()
+                .ok_or_else(|| invalid("replay Transcript lacks settled summary"))?;
+            let assistant_affected = summary.message_refs.iter().any(|item| {
+                item.settlement.is_some()
+                    && item.message_id == message_id
+                    && item.item_seq >= source_usage.first_affected_item_seq
             });
             let user_attachment = source_kind == PerceptionSourceKind::HumanUserSharedMedia
-                && record
-                    .input_messages
-                    .iter()
-                    .any(|message| message.message_id == message_id);
+                && summary.message_refs.iter().any(|message| {
+                    message.settlement.is_none() && message.message_id == message_id
+                });
             if !assistant_affected && !user_attachment {
                 return Err(invalid("replay message predates visual source effect"));
             }
             Ok(vec![StoreJsonPrecondition::Exact {
-                namespace: "conversation_transcript".into(),
+                namespace:
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                        .into(),
                 key: owner_key,
                 value,
             }])
@@ -163,32 +170,38 @@ pub(super) fn replay_owner_available_in_state(
             let Some(value) = state.json.get(&addresses[0]) else {
                 return Ok(false);
             };
-            let record: TranscriptTurnRecord =
+            let header: bm_core::memory::TranscriptTurnHeader =
                 bm_core::compact_runtime::json::from_value(value.clone())
                     .map_err(|error| invalid(error.to_string()))?;
+            if !header.turn_phase.is_settled() {
+                return Ok(false);
+            }
             let Some(message_id) = reference.message_id.as_deref() else {
                 return Ok(false);
             };
-            let Some(usage) = record
+            let Some(usage) = header
                 .perception_source_uses
                 .iter()
                 .find(|usage| usage.source == *source)
             else {
                 return Ok(false);
             };
-            let assistant_affected = record.assistant_messages.iter().any(|item| {
-                item.message.message_id == message_id
-                    && item.message.sequence >= usage.first_affected_assistant_sequence
+            let Some(summary) = header.settled_summary.as_ref() else {
+                return Ok(false);
+            };
+            let assistant_affected = summary.message_refs.iter().any(|item| {
+                item.settlement.is_some()
+                    && item.message_id == message_id
+                    && item.item_seq >= usage.first_affected_item_seq
             });
             let user_attachment = source_kind == PerceptionSourceKind::HumanUserSharedMedia
-                && record
-                    .input_messages
-                    .iter()
-                    .any(|message| message.message_id == message_id);
+                && summary.message_refs.iter().any(|message| {
+                    message.settlement.is_none() && message.message_id == message_id
+                });
             Ok(
                 replay_relationship_allowed(source, target_relationship_id, None)
-                    && record.mounted_relationship_id == source.relationship_id
-                    && reference.is_available_in(&record)
+                    && header.mounted_relationship_id == source.relationship_id
+                    && reference.is_available_in_header(&header)
                     && (assistant_affected || user_attachment),
             )
         }
@@ -306,11 +319,11 @@ pub(super) fn validate_replayed_source_in_state(
 
 pub(super) fn validate_transcript_external_visual_inventory(
     state: &BackendTransactionState,
-    record: &TranscriptTurnRecord,
+    header: &bm_core::memory::TranscriptTurnHeader,
 ) -> Result<()> {
     let mut actual_host = BTreeSet::new();
     let mut actual_replay = BTreeSet::new();
-    for usage in &record.perception_source_uses {
+    for usage in &header.perception_source_uses {
         match &usage.delivery {
             PerceptionReplyEvidenceV1::HostAttested { receipt_digest } => {
                 actual_host.insert((usage.source.clone(), receipt_digest.clone()));
@@ -321,10 +334,10 @@ pub(super) fn validate_transcript_external_visual_inventory(
             PerceptionReplyEvidenceV1::BeetleObservation { .. } => {}
         }
     }
-    let Some(manifest) = &record.external_content_manifest else {
+    let Some(manifest) = &header.external_content_manifest else {
         return Ok(());
     };
-    manifest.validate_against(record)?;
+    manifest.validate_against_header(header)?;
     let mut declared_host = BTreeSet::new();
     let mut declared_replay = BTreeSet::new();
     for usage in &manifest.uses {
@@ -366,7 +379,7 @@ pub(super) fn validate_transcript_external_visual_inventory(
                     || delivery.packet_id != *packet_id
                     || delivery.final_request_sha256 != *request_sha256
                     || delivery.receipt_sha256 != *receipt_digest
-                    || delivery.turn_id != record.turn_id
+                    || delivery.turn_id != header.turn_id
                 {
                     return Err(invalid(
                         "external visual inventory differs from exact delivery",
@@ -381,7 +394,7 @@ pub(super) fn validate_transcript_external_visual_inventory(
                     state,
                     source,
                     owner,
-                    record.mounted_relationship_id.as_deref(),
+                    header.mounted_relationship_id.as_deref(),
                 )?;
                 if !declared_replay.insert((source.clone(), owner.clone())) {
                     return Err(invalid("external visual replay is declared twice"));

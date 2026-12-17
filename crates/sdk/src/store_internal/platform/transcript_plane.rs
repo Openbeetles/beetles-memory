@@ -10,211 +10,104 @@ impl StorePlatform {
 
 #[cfg(feature = "nonproduction-replay-harness")]
 impl SessionStore for StorePlatform {
-    fn append(&self, chat_id: &str, role: &str, content: &str) -> Result<()> {
-        let _transaction_guard = self.lock_transaction("archive_recall_session_append")?;
-        if role.trim().is_empty() {
-            return Err(Error::config("session_append", "role must not be empty"));
-        }
-        if content.len() > MAX_SESSION_MESSAGE_LEN {
-            return Err(Error::config(
-                "session_append",
-                format!(
-                    "content length {} exceeds {}",
-                    content.len(),
-                    MAX_SESSION_MESSAGE_LEN
-                ),
-            ));
-        }
-        let mut messages = self
-            .json_get::<Vec<SessionMessage>>("session", chat_id)?
-            .unwrap_or_default();
-        let now_secs = current_unix_secs();
-        let (speaker_id, speaker_kind) = default_session_speaker_for_role(role);
-        let message_id = format!(
-            "msg_{}",
-            stable_hash_hex(&(
-                chat_id,
-                role,
-                content,
-                messages.len(),
-                now_secs,
-                current_unix_nanos(),
-            )),
-        );
-        messages.push(SessionMessage::new(
-            message_id,
-            role,
-            content,
-            now_secs,
-            now_secs,
-            speaker_id,
-            speaker_kind,
-        ));
-        if messages.len() > MAX_SESSION_ENTRIES {
-            let remove_count = messages.len() - MAX_SESSION_ENTRIES;
-            messages.drain(0..remove_count);
-        }
-        let value = bm_core::compact_runtime::json::to_value(&messages)
-            .map_err(|error| Error::config("archive_recall_session", error.to_string()))?;
-        let manifest_key = ArchiveRecallAddress::key(
-            &self.config.event_scope.memory_space_id,
-            &self.config.event_scope.subject_id,
-            RecallIndexAddressKind::Json,
+    fn append(&self, _chat_id: &str, _role: &str, _content: &str) -> Result<()> {
+        Err(Error::config(
             "session",
-            chat_id,
-        )?;
-        let (previous, _) = self.load_typed_recall_index::<ArchiveRecallAddress>(&manifest_key)?;
-        let previous_entries = previous
-            .as_ref()
-            .map(|index| index.entries.as_slice())
-            .unwrap_or(&[]);
-        let address = RecallIndexAddress::json(
-            "session",
-            chat_id,
-            next_entry_revision(
-                previous_entries,
-                RecallIndexAddressKind::Json,
-                "session",
-                chat_id,
-            ),
-            now_secs,
-            &value,
-        )?;
-        let index = self.plan_archive_index_upsert(address)?;
-        self.commit_recall_indexed_mutations(
-            "archive.session.append",
-            self.recall_scope(),
-            vec![StoreMutation::PutJson {
-                namespace: "session".to_string(),
-                key: chat_id.to_string(),
-                value,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: "session".to_string(),
-                record_key: chat_id.to_string(),
-            }],
-            vec![index],
-        )?;
-        Ok(())
+            "legacy session namespace retired; use conversation_transcript_turn",
+        ))
     }
 
-    fn append_batch(&self, chat_id: &str, messages: &[SessionMessage]) -> Result<()> {
-        if messages.is_empty() {
-            return Ok(());
-        }
-        let _transaction_guard = self.lock_transaction("archive_recall_session_append_batch")?;
-        let mut persisted = self
-            .json_get::<Vec<SessionMessage>>("session", chat_id)?
-            .unwrap_or_default();
-        for message in messages {
-            if message.message_id.trim().is_empty() {
-                return Err(Error::config(
-                    "session_append_batch",
-                    "message_id must not be empty",
-                ));
-            }
-            if message.role.trim().is_empty() {
-                return Err(Error::config(
-                    "session_append_batch",
-                    "role must not be empty",
-                ));
-            }
-            if message.content.len() > MAX_SESSION_MESSAGE_LEN {
-                return Err(Error::config(
-                    "session_append_batch",
-                    format!(
-                        "content length {} exceeds {}",
-                        message.content.len(),
-                        MAX_SESSION_MESSAGE_LEN
-                    ),
-                ));
-            }
-            persisted.push(message.clone());
-        }
-        if persisted.len() > MAX_SESSION_ENTRIES {
-            let remove_count = persisted.len() - MAX_SESSION_ENTRIES;
-            persisted.drain(0..remove_count);
-        }
-        let value = bm_core::compact_runtime::json::to_value(&persisted)
-            .map_err(|error| Error::config("archive_recall_session", error.to_string()))?;
-        let manifest_key = ArchiveRecallAddress::key(
-            &self.config.event_scope.memory_space_id,
-            &self.config.event_scope.subject_id,
-            RecallIndexAddressKind::Json,
+    fn append_batch(&self, _chat_id: &str, _messages: &[SessionMessage]) -> Result<()> {
+        Err(Error::config(
             "session",
-            chat_id,
-        )?;
-        let (previous, _) = self.load_typed_recall_index::<ArchiveRecallAddress>(&manifest_key)?;
-        let previous_entries = previous
-            .as_ref()
-            .map(|index| index.entries.as_slice())
-            .unwrap_or(&[]);
-        let address = RecallIndexAddress::json(
-            "session",
-            chat_id,
-            next_entry_revision(
-                previous_entries,
-                RecallIndexAddressKind::Json,
-                "session",
-                chat_id,
-            ),
-            current_unix_secs(),
-            &value,
-        )?;
-        let index = self.plan_archive_index_upsert(address)?;
-        self.commit_recall_indexed_mutations(
-            "archive.session.append_batch",
-            self.recall_scope(),
-            vec![StoreMutation::PutJson {
-                namespace: "session".to_string(),
-                key: chat_id.to_string(),
-                value,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: "session".to_string(),
-                record_key: chat_id.to_string(),
-            }],
-            vec![index],
-        )?;
-        Ok(())
+            "legacy session namespace retired; use conversation_transcript_turn",
+        ))
     }
 
-    fn load_recent(&self, chat_id: &str, n: usize) -> Result<Vec<SessionMessage>> {
-        let messages = self
-            .json_get::<Vec<SessionMessage>>("session", chat_id)?
-            .unwrap_or_default();
-        Ok(tail(messages, n))
+    fn load_recent(&self, _chat_id: &str, _n: usize) -> Result<Vec<SessionMessage>> {
+        Ok(Vec::new())
     }
 
-    fn message_count(&self, chat_id: &str) -> Result<usize> {
-        Ok(self
-            .json_get::<Vec<SessionMessage>>("session", chat_id)?
-            .map(|messages| messages.len())
-            .unwrap_or(0))
+    fn message_count(&self, _chat_id: &str) -> Result<usize> {
+        Ok(0)
     }
 
-    fn clear(&self, chat_id: &str) -> Result<()> {
-        let _transaction_guard = self.lock_transaction("archive_recall_session_clear")?;
-        if self.engine.get_json_value("session", chat_id)?.is_none() {
-            return Ok(());
-        }
-        let index =
-            self.plan_archive_index_remove(RecallIndexAddressKind::Json, "session", chat_id)?;
-        self.commit_recall_indexed_mutations(
-            "archive.session.clear",
-            self.recall_scope(),
-            vec![StoreMutation::DeleteJson {
-                namespace: "session".to_string(),
-                key: chat_id.to_string(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: "session".to_string(),
-                record_key: chat_id.to_string(),
-            }],
-            vec![index],
-        )?;
+    fn clear(&self, _chat_id: &str) -> Result<()> {
         Ok(())
     }
 
     fn list_chat_ids(&self) -> Result<Vec<String>> {
-        self.engine.list_json_keys("session")
+        Ok(Vec::new())
+    }
+}
+
+impl StorePlatform {
+    pub(super) fn plan_conversation_meta_external_thread_upsert(
+        &self,
+        key: &ConversationKey,
+        subject_id: &str,
+        external_thread_id: &str,
+        now_secs: u64,
+    ) -> Result<Option<(StoreMutation, StoreJsonPrecondition)>> {
+        use crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE;
+        let meta_key = ConversationMeta::storage_key_for(key, subject_id);
+        let raw_before = self
+            .engine
+            .get_json_value(CONVERSATION_META_NAMESPACE, &meta_key)?;
+        let ts = now_secs.max(1);
+        let next = match raw_before.as_ref() {
+            Some(existing_val) => {
+                let mut meta: ConversationMeta = bm_core::compact_runtime::json::from_value(
+                    existing_val.clone(),
+                )
+                .map_err(|error| Error::config(CONVERSATION_META_NAMESPACE, error.to_string()))?;
+                if meta.external_thread_id.as_deref() == Some(external_thread_id) {
+                    return Ok(None);
+                }
+                meta.external_thread_id = Some(external_thread_id.to_string());
+                meta.revision = meta.revision.saturating_add(1);
+                meta.updated_at = meta.updated_at.max(ts);
+                meta
+            }
+            None => ConversationMeta {
+                key: key.clone(),
+                mounted_subject_id: subject_id.to_string(),
+                title: None,
+                external_thread_id: Some(external_thread_id.to_string()),
+                lifecycle: bm_core::memory::ConversationLifecycleState::Active,
+                active_turn_id: None,
+                last_execution_observation_turn_id: None,
+                last_turn_seq: 0,
+                last_settled_turn_seq: 0,
+                last_item_seq: 0,
+                revision: 1,
+                created_at: ts,
+                updated_at: ts,
+            },
+        };
+        next.validate()?;
+        let value = bm_core::compact_runtime::json::to_value(&next)
+            .map_err(|error| Error::config(CONVERSATION_META_NAMESPACE, error.to_string()))?;
+        let precondition = match raw_before {
+            Some(value) => StoreJsonPrecondition::Exact {
+                namespace: CONVERSATION_META_NAMESPACE.to_string(),
+                key: meta_key.clone(),
+                value,
+            },
+            None => StoreJsonPrecondition::Absent {
+                namespace: CONVERSATION_META_NAMESPACE.to_string(),
+                key: meta_key.clone(),
+            },
+        };
+        let mutation = StoreMutation::PutJson {
+            namespace: CONVERSATION_META_NAMESPACE.to_string(),
+            key: meta_key.clone(),
+            value,
+            event_kind: MemoryStoreEventKind::MemoryWrite,
+            plane: CONVERSATION_META_NAMESPACE.to_string(),
+            record_key: meta_key,
+        };
+        Ok(Some((mutation, precondition)))
     }
 }
 
@@ -243,64 +136,6 @@ impl StorePlatform {
         }
         self.load_query_keyring(&record.key.memory_space_id)?;
         self.verify_turn_message_rows(record)
-    }
-
-    pub(super) fn transcript_catalog_head_after_append(
-        previous: Option<&ConversationCatalogHead>,
-        manifest: &ConversationRecallManifest,
-        record: &TranscriptTurnRecord,
-    ) -> Result<ConversationCatalogHead> {
-        if let Some(previous) = previous {
-            if previous.revision.saturating_add(1) != manifest.revision
-                || previous.head_digest == manifest.head_digest
-                || previous.key != record.key
-                || previous.mounted_subject_id != record.subject
-            {
-                return Err(Error::config(
-                    "conversation_transcript_catalog_index",
-                    "catalog head is not the exact predecessor of the transcript head",
-                ));
-            }
-        }
-        use crate::store_internal::transcript_query::CatalogAccumulator;
-        let mut catalog = previous
-            .map(CatalogAccumulator::from_head)
-            .unwrap_or_default();
-        catalog.add(record)?;
-        // An append leaves cursors pinned to their earlier sequence bound usable.
-        catalog.finish(manifest, previous.map_or(1, |head| head.content_generation))
-    }
-
-    pub(super) fn transcript_catalog_head_from_records(
-        manifest: &ConversationRecallManifest,
-        records: &[TranscriptTurnRecord],
-    ) -> Result<ConversationCatalogHead> {
-        let mut catalog = crate::store_internal::transcript_query::CatalogAccumulator::default();
-        for record in records {
-            catalog.add(record)?;
-        }
-        catalog.finish(manifest, manifest.revision)
-    }
-
-    pub(super) fn plan_transcript_query_indexes(
-        &self,
-        record: &TranscriptTurnRecord,
-        head: &ConversationCatalogHead,
-    ) -> Result<Vec<RecallIndexMutationPlan>> {
-        let mut plans = self.plan_catalog_updates(std::slice::from_ref(head))?;
-        if let Some(keyring) = self.plan_query_keyring(&record.key.memory_space_id)? {
-            plans.push(keyring);
-        }
-        self.plan_message_rows(None, record, &mut plans)?;
-        Ok(plans)
-    }
-
-    pub(super) fn plan_transcript_query_lifecycle_indexes(
-        &self,
-        changed: &[(TranscriptTurnRecord, TranscriptTurnRecord)],
-        head: &ConversationCatalogHead,
-    ) -> Result<Vec<RecallIndexMutationPlan>> {
-        self.plan_transcript_query_lifecycle_indexes_many(changed, std::slice::from_ref(head))
     }
 
     #[cfg_attr(feature = "target-esp", allow(dead_code))]
@@ -411,9 +246,13 @@ impl StorePlatform {
             ));
         }
         let _transaction_guard = self.lock_transaction("conversation_recall_manifest_append")?;
-        let key = transcript_turn_storage_key(&record.key, &record.subject, &record.turn_id);
-        let (_, head, head_before) =
-            self.load_conversation_recall_manifest(&record.key, &record.subject)?;
+        use crate::store_internal::unified_transcript::{
+            CONVERSATION_META_NAMESPACE, CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+            CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        };
+        let turn_key =
+            TranscriptTurnHeader::storage_key_for(&record.key, &record.subject, &record.turn_id);
+        let (_, head, _) = self.load_conversation_recall_manifest(&record.key, &record.subject)?;
         if let Some(head) = head.as_ref() {
             self.validate_conversation_manifest_subject(head, &record.subject)?;
         }
@@ -423,32 +262,35 @@ impl StorePlatform {
             .unwrap_or(0);
         if let Some(value) = self
             .engine
-            .get_json_value("conversation_transcript", &key)?
+            .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
         {
-            let existing =
-                bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value.clone())
-                    .map_err(|error| {
-                    Error::config("conversation_transcript_page", error.to_string())
-                })?;
+            let existing_header =
+                bm_core::compact_runtime::json::from_value::<TranscriptTurnHeader>(value).map_err(
+                    |error| Error::config("conversation_transcript_page", error.to_string()),
+                )?;
             let head = head.as_ref().ok_or_else(|| {
                 Error::config(
                     "conversation_transcript_head",
                     "transcript owner exists without its required head",
                 )
             })?;
-            let page_id = Self::conversation_page_for_sequence(existing.sequence)?;
-            let records = self.load_validated_conversation_page_records(
+            let page_id = Self::conversation_page_for_sequence(existing_header.turn_seq)?;
+            let headers = self.load_validated_conversation_page_headers(
                 &record.key,
                 &record.subject,
                 head,
                 page_id,
             )?;
-            if !records.iter().any(|candidate| candidate == &existing) {
+            if !headers
+                .iter()
+                .any(|candidate| candidate == &existing_header)
+            {
                 return Err(Error::config(
                     "conversation_transcript_page",
                     "transcript owner exists without its required page binding",
                 ));
             }
+            let existing = self.load_and_project_turn_record(&existing_header)?;
             existing.validate_canonical_intake()?;
             if record.canonical_turn_digest != existing.canonical_turn_digest
                 || record.mounted_relationship_id != existing.mounted_relationship_id
@@ -462,25 +304,32 @@ impl StorePlatform {
                 ));
             }
             self.validate_transcript_query_record_closure(&existing, head)?;
-            if let Some(alias) = intent.conversation_alias.as_ref() {
-                let alias_key = alias.storage_key();
+            if let Some(alias) = intent
+                .conversation_alias
+                .as_ref()
+                .filter(|alias| alias.chat_id != alias.conversation_id)
+            {
+                let alias_key = ConversationKey::new(
+                    &alias.memory_space_id,
+                    &alias.channel_id,
+                    &alias.conversation_id,
+                )?;
+                let meta_key =
+                    ConversationMeta::storage_key_for(&alias_key, &alias.mounted_subject_id);
                 let stored = self
                     .engine
-                    .get_json_value("conversation_transcript_alias", &alias_key)?
-                    .map(bm_core::compact_runtime::json::from_value::<TranscriptConversationAlias>)
+                    .get_json_value(CONVERSATION_META_NAMESPACE, &meta_key)?
+                    .map(bm_core::compact_runtime::json::from_value::<ConversationMeta>)
                     .transpose()
-                    .map_err(|error| {
-                        Error::config("conversation_transcript_alias", error.to_string())
-                    })?;
-                let exact_owner = stored.as_ref().is_some_and(|stored| {
-                    let mut requested = alias.clone();
-                    requested.updated_at = stored.updated_at;
-                    stored == &requested
-                });
-                if !exact_owner {
+                    .map_err(|error| Error::config("conversation_meta", error.to_string()))?;
+                if stored
+                    .as_ref()
+                    .and_then(|meta| meta.external_thread_id.as_deref())
+                    != Some(alias.chat_id.as_str())
+                {
                     return Err(Error::config(
                         "conversation_transcript_query_repair_required",
-                        "idempotent transcript retry is missing its exact conversation alias",
+                        "idempotent transcript retry is missing its exact conversation metadata",
                     ));
                 }
             }
@@ -495,25 +344,6 @@ impl StorePlatform {
             });
         }
         let mut record = record.clone();
-        let factual_root_key = long_term_version_scope_manifest_key(
-            &record.key.memory_space_id,
-            &record.key.memory_space_id,
-        )?;
-        let factual_root_before = self.engine.get_json_value(
-            crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
-            &factual_root_key,
-        )?;
-        record.factual_admission_revision = factual_root_before
-            .as_ref()
-            .map(|value| {
-                bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionScopeManifest>(
-                    value.clone(),
-                )
-            })
-            .transpose()
-            .map_err(|error| Error::config("transcript_factual_admission", error.to_string()))?
-            .map(|root| root.manifest_revision)
-            .unwrap_or(0);
         let next_sequence = head
             .as_ref()
             .map(|head| head.last_sequence.saturating_add(1))
@@ -527,72 +357,114 @@ impl StorePlatform {
             ));
         }
         let sequence = record.sequence;
-        let value = bm_core::compact_runtime::json::to_value(&record)
-            .map_err(|error| Error::config("conversation_transcript_page", error.to_string()))?;
-        let page_id = Self::conversation_page_for_sequence(sequence)?;
-        let (_, page, page_before) =
-            self.load_conversation_transcript_page(&record.key, &record.subject, page_id)?;
-        let previous_entries = page
+        let budget = self
+            .current_runtime_budget(current_unix_secs())
+            .transcript_governance_budget;
+        let meta_key = ConversationMeta::storage_key_for(&record.key, &record.subject);
+        let raw_meta = self
+            .engine
+            .get_json_value(CONVERSATION_META_NAMESPACE, &meta_key)?;
+        let external_thread_id = intent
+            .conversation_alias
             .as_ref()
-            .map(|page| page.entries.as_slice())
-            .unwrap_or(&[]);
-        let address = RecallIndexAddress::json(
-            "conversation_transcript",
-            &key,
-            next_entry_revision(
-                previous_entries,
-                RecallIndexAddressKind::Json,
-                "conversation_transcript",
-                &key,
-            ),
-            record.updated_at,
-            &value,
-        )?;
-        let entries = replace_recall_index_address(previous_entries, address);
-        let page_plan = self.plan_conversation_transcript_page(
-            &record.key,
-            &record.subject,
-            page_id,
-            page.as_ref(),
-            page_before,
-            entries,
-        )?;
-        let head_plan = self.plan_conversation_head(
-            &record.key,
-            &record.subject,
-            head.as_ref(),
-            head_before,
-            sequence,
-            sequence,
-        )?;
-        let next_manifest =
-            bm_core::compact_runtime::json::from_value::<ConversationRecallManifest>(
-                head_plan.2.clone(),
-            )
-            .map_err(|error| Error::config("conversation_transcript_head", error.to_string()))?;
-        let previous_catalog_head = self.load_catalog_head_exact(&record.key, &record.subject)?;
-        if head.is_some() && previous_catalog_head.is_none() {
-            return Err(Error::config(
-                "conversation_transcript_query_migration_required",
-                "existing transcript head has no current catalog closure",
-            ));
+            .filter(|alias| alias.chat_id != alias.conversation_id)
+            .map(|alias| alias.chat_id.as_str());
+        let mut meta = match &raw_meta {
+            Some(raw) => {
+                bm_core::compact_runtime::json::from_value::<ConversationMeta>(raw.clone())
+                    .map_err(|error| Error::config("conversation_meta", error.to_string()))?
+            }
+            None => ConversationMeta {
+                key: record.key.clone(),
+                mounted_subject_id: record.subject.clone(),
+                title: None,
+                external_thread_id: external_thread_id.map(str::to_owned),
+                lifecycle: bm_core::memory::ConversationLifecycleState::Active,
+                active_turn_id: None,
+                last_execution_observation_turn_id: None,
+                last_turn_seq: 0,
+                last_settled_turn_seq: 0,
+                last_item_seq: 0,
+                revision: 0,
+                created_at: record.created_at.max(1),
+                updated_at: record.updated_at.max(1),
+            },
+        };
+        if let Some(ext) = external_thread_id {
+            meta.external_thread_id = Some(ext.to_string());
         }
-        let catalog_head = Self::transcript_catalog_head_after_append(
-            previous_catalog_head.as_ref(),
-            &next_manifest,
+        let start_item_seq = meta.last_item_seq.saturating_add(1);
+        let (mut header, items, blobs) = bm_core::memory::canonical_turn_to_v33_records(
             &record,
+            sequence,
+            start_item_seq,
+            &budget,
         )?;
-        let mut index_plans = vec![head_plan, page_plan];
-        index_plans.extend(self.plan_transcript_query_indexes(&record, &catalog_head)?);
+        let settlement = self.plan_v33_settled_closure(
+            &record.subject,
+            &record.key,
+            &mut [super::unified_transcript_ops::SettledTurnClosureInput {
+                header: &mut header,
+                items: &items,
+                staged_blobs: &blobs,
+            }],
+            &budget,
+            None,
+        )?;
+        record.factual_admission_revision = header.factual_admission_revision;
 
-        let mut owner_mutations = vec![StoreMutation::PutJson {
-            namespace: "conversation_transcript".to_string(),
-            key: key.clone(),
-            value,
+        meta.last_turn_seq = meta.last_turn_seq.max(header.turn_seq);
+        meta.last_settled_turn_seq = meta.last_settled_turn_seq.max(header.turn_seq);
+        meta.last_item_seq = meta.last_item_seq.max(header.last_item_seq);
+        if header.execution_observation.is_some() {
+            meta.last_execution_observation_turn_id = Some(header.turn_id.clone());
+        }
+        meta.revision = meta.revision.saturating_add(1);
+        meta.updated_at = meta.updated_at.max(record.updated_at.max(1));
+        meta.validate()?;
+
+        let mut owner_mutations = Vec::new();
+        for blob in &blobs {
+            owner_mutations.push(StoreMutation::PutBlob {
+                namespace: CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.to_string(),
+                key: blob.blob_key.clone(),
+                value: blob.bytes.clone(),
+                event_kind: MemoryStoreEventKind::MemoryWrite,
+                plane: CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.to_string(),
+                record_key: blob.blob_key.clone(),
+            });
+        }
+        for item in &items {
+            let item_key = item.storage_key();
+            owner_mutations.push(StoreMutation::PutJson {
+                namespace: CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
+                key: item_key.clone(),
+                value: bm_core::compact_runtime::json::to_value(item)
+                    .map_err(|e| Error::config("conversation_transcript_item", e.to_string()))?,
+                event_kind: MemoryStoreEventKind::MemoryWrite,
+                plane: CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
+                record_key: item_key,
+            });
+        }
+        owner_mutations.push(StoreMutation::PutJson {
+            namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+            key: turn_key.clone(),
+            value: bm_core::compact_runtime::json::to_value(&header)
+                .map_err(|e| Error::config("conversation_transcript_turn", e.to_string()))?,
             event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: "conversation_transcript".to_string(),
-            record_key: key,
-        }];
+            plane: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+            record_key: turn_key.clone(),
+        });
+        owner_mutations.push(StoreMutation::PutJson {
+            namespace: CONVERSATION_META_NAMESPACE.to_string(),
+            key: meta_key.clone(),
+            value: bm_core::compact_runtime::json::to_value(&meta)
+                .map_err(|e| Error::config("conversation_meta", e.to_string()))?,
+            event_kind: MemoryStoreEventKind::MemoryWrite,
+            plane: CONVERSATION_META_NAMESPACE.to_string(),
+            record_key: meta_key.clone(),
+        });
+        owner_mutations.extend(settlement.owner_mutations);
         let (perception_mutations, perception_preconditions, perception_blob_preconditions) =
             crate::store_internal::perception::plan_perception_episode_intake(
                 self,
@@ -600,32 +472,6 @@ impl StorePlatform {
                 perception_episodes,
             )?;
         owner_mutations.extend(perception_mutations);
-        if let Some(alias) = intent.conversation_alias.as_ref() {
-            let alias_key = alias.storage_key();
-            let alias_value = bm_core::compact_runtime::json::to_value(alias).map_err(|error| {
-                Error::config("conversation_transcript_alias", error.to_string())
-            })?;
-            let archive_plan = self.plan_archive_index_upsert_for_scope(
-                &alias.memory_space_id,
-                &alias.mounted_subject_id,
-                RecallIndexAddress::json(
-                    "conversation_transcript_alias",
-                    &alias_key,
-                    1,
-                    alias.updated_at,
-                    &alias_value,
-                )?,
-            )?;
-            owner_mutations.push(StoreMutation::PutJson {
-                namespace: "conversation_transcript_alias".to_string(),
-                key: alias_key.clone(),
-                value: alias_value,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: "conversation_transcript_alias".to_string(),
-                record_key: alias_key,
-            });
-            index_plans.push(archive_plan);
-        }
 
         let mut scope = self.recall_scope();
         scope
@@ -634,20 +480,32 @@ impl StorePlatform {
         scope.subject_id.clone_from(&record.subject);
         scope.channel.clone_from(&record.key.channel_id);
         scope.conversation_id = Some(record.key.conversation_id.clone());
-        let mut owner_preconditions = vec![match factual_root_before {
-            Some(value) => StoreJsonPrecondition::Exact {
-                namespace: crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE
-                    .to_string(),
-                key: factual_root_key,
-                value,
+        let mut owner_preconditions = vec![
+            StoreJsonPrecondition::Absent {
+                namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+                key: turn_key,
             },
-            None => StoreJsonPrecondition::Absent {
-                namespace: crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE
-                    .to_string(),
-                key: factual_root_key,
+            match raw_meta {
+                Some(value) => StoreJsonPrecondition::Exact {
+                    namespace: CONVERSATION_META_NAMESPACE.to_string(),
+                    key: meta_key,
+                    value,
+                },
+                None => StoreJsonPrecondition::Absent {
+                    namespace: CONVERSATION_META_NAMESPACE.to_string(),
+                    key: meta_key,
+                },
             },
-        }];
-        owner_preconditions.extend(perception_preconditions);
+        ];
+        super::super::transaction::merge_json_preconditions(
+            &mut owner_preconditions,
+            settlement.extra_preconditions,
+        )?;
+        super::super::transaction::merge_json_preconditions(
+            &mut owner_preconditions,
+            perception_preconditions,
+        )?;
+        let index_plans = settlement.index_plans;
         if let Some(canonical) = canonical {
             if canonical.observed_turn_count != before_count {
                 return Err(Error::conflict(

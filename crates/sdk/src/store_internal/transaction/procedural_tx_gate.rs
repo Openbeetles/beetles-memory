@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bm_core::memory::{
     ConversationKey, ProceduralFeedbackApplicationLedgerV3, ProceduralFeedbackJobV2,
-    ProceduralFeedbackScopeIndexV2, ProceduralLearningWorkV1, TranscriptConversationAlias,
+    ProceduralFeedbackScopeIndexV2, ProceduralLearningWorkV1,
 };
 use bm_core::skills::{
     agent_tool_experience_head_key, agent_tool_experience_material_key,
@@ -22,7 +22,6 @@ use super::{
     json_document_matches_scoped_projection, BackendTransactionState, StoreEngineMutation,
     StoreTransactionRequest,
 };
-use crate::store_internal::platform::transcript_turn_storage_key;
 use crate::store_internal::StoreScopedProjection;
 use crate::{StoreJsonPrecondition, StoreScopedProjectionScope};
 
@@ -276,29 +275,6 @@ pub(super) fn scoped_procedural_dependency_addresses(
                     }
                 }
             }
-            "conversation_transcript_alias"
-                if namespaces.contains(PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE) =>
-            {
-                let alias: TranscriptConversationAlias =
-                    bm_core::compact_runtime::json::from_value(value.clone())
-                        .map_err(|_| invalid())?;
-                if alias.memory_space_id != scope.memory_space_id
-                    || alias.mounted_subject_id != subject
-                    || alias.storage_key() != *key
-                {
-                    return Err(invalid());
-                }
-                let producer_scope = bm_core::memory::ProceduralProducerScopeV1 {
-                    memory_space_id: alias.memory_space_id,
-                    mounted_subject_id: alias.mounted_subject_id,
-                    channel_id: alias.channel_id,
-                    chat_id: alias.chat_id,
-                };
-                addresses.insert((
-                    PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE.into(),
-                    producer_scope.scope_index_key()?,
-                ));
-            }
             PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE => {
                 if !json_document_matches_scoped_projection(namespace, key, value, scope) {
                     return Err(invalid());
@@ -372,7 +348,7 @@ pub(crate) fn retained_feedback_transcript_keys(
                 &identity.channel_id,
                 &identity.conversation_id,
             )?;
-            retained.insert(transcript_turn_storage_key(
+            retained.insert(bm_core::memory::TranscriptTurnHeader::storage_key_for(
                 &key,
                 &identity.mounted_subject_id,
                 &identity.turn_id,

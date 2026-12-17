@@ -196,13 +196,60 @@ fn governed_recall_reads_only_the_registered_ledgers_for_visible_archive_chats()
         ),
     ] {
         let owner = mount(subject, channel, chat, conv);
+        let key = ConversationKey::new(owner.memory_space_id(), channel, conv).unwrap();
         let ledger = TurnLedger {
             req_id: format!("req-{chat}"),
             channel: channel.into(),
             user_preview: marker.into(),
             ..TurnLedger::default()
         };
-        TurnLedgerStore::set(owner.config.store_platform.as_ref().unwrap(), chat, &ledger).unwrap();
+        owner
+            .finalize_unified_turn(
+                bm_core::memory::BeginTurnIntent {
+                    key: key.clone(),
+                    turn_id: format!("turn-{chat}"),
+                    initial_items: vec![bm_core::memory::TranscriptItemInput::UserMessage {
+                        text: marker.into(),
+                        attachments: Vec::new(),
+                        steering: false,
+                        observed_at: 10_000,
+                        reply_to_item_id: None,
+                        actor: None,
+                        external_content: false,
+                    }],
+                    stale_open_turn_policy: bm_core::memory::StaleOpenTurnPolicy::Reject,
+                    parent_turn_id: None,
+                    supersedes_turn_id: None,
+                    actor: None,
+                    source: bm_core::memory::MemoryTurnSource {
+                        ingress: bm_core::memory::IngressKind::User,
+                        channel: channel.into(),
+                        provider: Some("native".into()),
+                        protocol: bm_core::memory::MemoryTurnProtocol::Native,
+                        endpoint: None,
+                        model_alias: None,
+                        model_resolved: None,
+                        request_id: Some(format!("req-{chat}")),
+                        client_conversation_hint: None,
+                    },
+                    mounted_relationship_id: Some(chat.into()),
+                    host_refs: Vec::new(),
+                    now_secs: 10_000,
+                },
+                Vec::new(),
+                bm_core::memory::TurnTerminalStatus::Completed,
+                Some(Box::new(bm_core::memory::TurnExecutionObservation {
+                    key,
+                    mounted_subject_id: subject.into(),
+                    relationship_id: Some(chat.into()),
+                    turn_id: format!("turn-{chat}"),
+                    turn_seq: 1,
+                    observed_at: 10_001,
+                    ledger: Box::new(ledger),
+                })),
+                None,
+            )
+            .unwrap();
     }
     let result = reader
         .recall(MemoryRecallRequest {

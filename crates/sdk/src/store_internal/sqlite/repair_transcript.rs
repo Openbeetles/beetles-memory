@@ -10,7 +10,7 @@ use crate::store_internal::transcript_query::{
     TRANSCRIPT_CATALOG_HEAD_NAMESPACE as HEADS, TRANSCRIPT_CATALOG_STATE_NAMESPACE as STATES,
     TRANSCRIPT_QUERY_KEYRING_NAMESPACE as KEYS,
 };
-use bm_core::memory::TranscriptTurnRecord;
+use bm_core::memory::TranscriptTurnHeader;
 
 const STAGE: &str = "sqlite_transcript_repair";
 fn sql(e: rusqlite::Error) -> Error {
@@ -34,7 +34,7 @@ pub(in crate::store_internal::sqlite) fn repair_derived(db: &Connection) -> Resu
     let mut manifests = db
         .prepare_cached("SELECT key,value_json FROM bm_kv WHERE namespace=?1 ORDER BY key")
         .map_err(sql)?;
-    let mut turns=db.prepare_cached("SELECT key,value_json FROM bm_kv WHERE namespace='conversation_transcript' AND json_extract(value_json,'$.key.memory_space_id')=?1 AND json_extract(value_json,'$.subject')=?2 AND json_extract(value_json,'$.key.channel_id')=?3 AND json_extract(value_json,'$.key.conversation_id')=?4 ORDER BY substr('00000000000000000000'||(value_json -> '$.sequence'),-20)").map_err(sql)?;
+    let mut turns=db.prepare_cached("SELECT key,value_json FROM bm_kv WHERE namespace='conversation_transcript_turn' AND json_extract(value_json,'$.turn_phase.phase')='settled' AND json_extract(value_json,'$.key.memory_space_id')=?1 AND json_extract(value_json,'$.mounted_subject_id')=?2 AND json_extract(value_json,'$.key.channel_id')=?3 AND json_extract(value_json,'$.key.conversation_id')=?4 ORDER BY substr('00000000000000000000'||(value_json -> '$.turn_seq'),-20)").map_err(sql)?;
     let mut manifests = manifests
         .query([CONVERSATION_RECALL_MANIFEST_NAMESPACE])
         .map_err(sql)?;
@@ -62,26 +62,17 @@ pub(in crate::store_internal::sqlite) fn repair_derived(db: &Connection) -> Resu
         while let Some(row) = records.next().map_err(sql)? {
             let address: String = row.get(0).map_err(sql)?;
             let raw: String = row.get(1).map_err(sql)?;
-            let record: TranscriptTurnRecord = serde_json::from_str(&raw).map_err(json)?;
-            record.validate_canonical_intake()?;
-            if crate::store_internal::platform::transcript_turn_storage_key(
-                &record.key,
-                &record.subject,
-                &record.turn_id,
+            let header: TranscriptTurnHeader = serde_json::from_str(&raw).map_err(json)?;
+            header.validate_header()?;
+            if TranscriptTurnHeader::storage_key_for(
+                &header.key,
+                &header.mounted_subject_id,
+                &header.turn_id,
             ) != address
             {
                 return Err(Error::config(STAGE, "transcript stored at wrong address"));
             }
-            catalog.add(&record)?;
-            for msg in MessageIndexRow::for_turn(&record)? {
-                write
-                    .execute(params![
-                        MESSAGES,
-                        msg.key(),
-                        serde_json::to_string(&msg).map_err(json)?
-                    ])
-                    .map_err(sql)?;
-            }
+            catalog.add_header(&header)?;
             rebuilt_turns += 1;
         }
         let head = catalog.finish(&manifest, manifest.revision)?;
@@ -95,7 +86,7 @@ pub(in crate::store_internal::sqlite) fn repair_derived(db: &Connection) -> Resu
     }
     let total: i64 = db
         .query_row(
-            "SELECT COUNT(*) FROM bm_kv WHERE namespace='conversation_transcript'",
+            "SELECT COUNT(*) FROM bm_kv WHERE namespace='conversation_transcript_turn' AND json_extract(value_json,'$.turn_phase.phase')='settled'",
             [],
             |r| r.get(0),
         )
@@ -103,6 +94,10 @@ pub(in crate::store_internal::sqlite) fn repair_derived(db: &Connection) -> Resu
     if rebuilt_turns != total {
         return Err(Error::config(STAGE, "orphan canonical transcript"));
     }
+    // Deterministically rebuild/upgrade v32 message index rows from authoritative settled
+    // `conversation_transcript_turn` + `conversation_transcript_item` + `conversation_transcript_blob`
+    // so offline repair never wipes v32 search indexes and preserves BlobBacked long-text terms.
+    rebuild_v32_message_index_rows(db, &mut write)?;
     for grouping in ["NULL AS channel,COUNT(*),SUM(active),SUM(active OR archived),SUM(owner_active),SUM(owner_active OR owner_archived) FROM bm_transcript_catalog GROUP BY space,subject",
         "channel,COUNT(*),SUM(active),SUM(active OR archived),SUM(owner_active),SUM(owner_active OR owner_archived) FROM bm_transcript_catalog GROUP BY space,subject,channel"] {
         let mut scopes=db.prepare(&format!("SELECT space,subject,{grouping}")).map_err(sql)?;
@@ -128,6 +123,108 @@ pub(in crate::store_internal::sqlite) fn repair_derived(db: &Connection) -> Resu
                 serde_json::to_string(&ring).map_err(json)?
             ])
             .map_err(sql)?;
+    }
+    Ok(())
+}
+
+fn rebuild_v32_message_index_rows(
+    db: &Connection,
+    write: &mut rusqlite::CachedStatement<'_>,
+) -> Result<()> {
+    use crate::store_internal::unified_transcript::{
+        CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+    };
+    use bm_core::budget::TranscriptGovernanceBudget;
+    use bm_core::memory::{TranscriptItemRecord, TranscriptTurnHeader};
+
+    let mut header_stmt = db
+        .prepare_cached("SELECT value_json FROM bm_kv WHERE namespace=?1 ORDER BY key")
+        .map_err(sql)?;
+    let mut header_rows = header_stmt
+        .query([CONVERSATION_TRANSCRIPT_TURN_NAMESPACE])
+        .map_err(sql)?;
+    let mut settled_headers = Vec::new();
+    while let Some(row) = header_rows.next().map_err(sql)? {
+        let raw: String = row.get(0).map_err(sql)?;
+        let header: TranscriptTurnHeader = serde_json::from_str(&raw).map_err(json)?;
+        header.validate_header()?;
+        if !header.turn_phase.is_open() {
+            settled_headers.push(header);
+        }
+    }
+    drop(header_rows);
+    drop(header_stmt);
+
+    if settled_headers.is_empty() {
+        return Ok(());
+    }
+    let repair_budget = TranscriptGovernanceBudget::for_profile(
+        bm_core::feature_gate::ProfileId::ServerLinuxDevFull,
+    );
+    let mut item_stmt = db
+        .prepare_cached(
+            "SELECT value_json FROM bm_kv WHERE namespace=?1 AND key>=?2 AND key<=?3 ORDER BY key",
+        )
+        .map_err(sql)?;
+    let mut blob_stmt = db
+        .prepare_cached("SELECT value_blob FROM bm_blob WHERE namespace=?1 AND key=?2")
+        .map_err(sql)?;
+
+    for header in &settled_headers {
+        if header.item_count == 0 {
+            continue;
+        }
+        let start_key = TranscriptItemRecord::storage_key_for(
+            &header.key,
+            &header.mounted_subject_id,
+            header.first_item_seq,
+        );
+        let end_key = TranscriptItemRecord::storage_key_for(
+            &header.key,
+            &header.mounted_subject_id,
+            header.last_item_seq,
+        );
+        let mut items = Vec::new();
+        let mut rows = item_stmt
+            .query(params![
+                CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+                start_key,
+                end_key
+            ])
+            .map_err(sql)?;
+        while let Some(r) = rows.next().map_err(sql)? {
+            let raw: String = r.get(0).map_err(sql)?;
+            let item: TranscriptItemRecord = serde_json::from_str(&raw).map_err(json)?;
+            if item.turn_id == header.turn_id {
+                item.validate_item()?;
+                items.push(item);
+            }
+        }
+        drop(rows);
+        let msg_rows = MessageIndexRow::for_turn_header_and_items_with_blobs(
+            header,
+            &items,
+            &repair_budget,
+            |blob_key| {
+                blob_stmt
+                    .query_row(
+                        params![CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, blob_key],
+                        |r| r.get::<_, Vec<u8>>(0),
+                    )
+                    .optional()
+                    .map_err(sql)
+            },
+        )?;
+        for msg in msg_rows {
+            write
+                .execute(params![
+                    MESSAGES,
+                    msg.key(),
+                    serde_json::to_string(&msg).map_err(json)?
+                ])
+                .map_err(sql)?;
+        }
     }
     Ok(())
 }

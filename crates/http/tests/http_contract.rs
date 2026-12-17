@@ -28,6 +28,19 @@ fn route_catalog_declares_method_body_auth_and_profile_gate() {
             "/memory/evidence-documents/list",
             "/memory/evidence-documents/replace-logical",
             "/memory/transcript/attrs",
+            "/memory/conversations/list",
+            "/memory/conversations/create",
+            "/memory/conversations/update",
+            "/memory/transcript/timeline",
+            "/memory/transcript/search",
+            "/memory/transcript/compact",
+            "/memory/transcript/export",
+            "/memory/transcript/turns/begin",
+            "/memory/transcript/turns/append",
+            "/memory/transcript/turns/finish",
+            "/memory/transcript/turns/milestone",
+            "/memory/transcript/turns/items",
+            "/memory/transcript/blobs/read",
         ]
     );
     let capabilities = routes

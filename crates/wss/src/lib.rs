@@ -76,6 +76,52 @@ const MESSAGE_SPECS: &[WssMessageSpec] = &[
         "command.transcript.attrs",
         AdapterOperation::TranscriptAttrWrite,
     ),
+    inbound(
+        "command.list_conversations",
+        AdapterOperation::ListConversations,
+    ),
+    inbound(
+        "command.create_conversation",
+        AdapterOperation::CreateConversation,
+    ),
+    inbound(
+        "command.update_conversation_meta",
+        AdapterOperation::UpdateConversationMeta,
+    ),
+    inbound(
+        "command.query_transcript_timeline",
+        AdapterOperation::QueryTranscriptTimeline,
+    ),
+    inbound(
+        "command.search_transcripts",
+        AdapterOperation::SearchTranscripts,
+    ),
+    inbound(
+        "command.compact_conversation",
+        AdapterOperation::CompactConversation,
+    ),
+    inbound(
+        "command.export_transcript",
+        AdapterOperation::ExportTranscript,
+    ),
+    inbound("command.begin_turn", AdapterOperation::BeginTurn),
+    inbound(
+        "command.append_turn_items",
+        AdapterOperation::AppendTurnItems,
+    ),
+    inbound("command.finish_turn", AdapterOperation::FinishTurn),
+    inbound(
+        "command.record_work_milestone",
+        AdapterOperation::RecordWorkMilestone,
+    ),
+    inbound(
+        "command.read_turn_items_page",
+        AdapterOperation::ReadTurnItemsPage,
+    ),
+    inbound(
+        "command.read_transcript_blob",
+        AdapterOperation::ReadTranscriptBlob,
+    ),
     inbound("command.capabilities", AdapterOperation::Capabilities),
     stream("subscribe.projection"),
     stream("subscribe.inspection"),

@@ -139,6 +139,52 @@ impl MemoryRuntime {
                         }
                         Self::tighten_method_material_authority(material, source.message.authority);
                     }
+                    Source::TranscriptItem { item_seq, item_id } => {
+                        let conversation_id = request
+                            .turn
+                            .conversation
+                            .conversation_id
+                            .as_deref()
+                            .unwrap_or(&request.turn.conversation.chat_id);
+                        let key = ConversationKey::new(
+                            &self.config.memory_space_id,
+                            &request.turn.conversation.channel,
+                            conversation_id,
+                        )
+                        .map_err(|_| feedback_error(Key::EvidenceConflict))?;
+                        let platform = self
+                            .config
+                            .store_platform
+                            .as_ref()
+                            .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
+                        let turn_view = platform
+                            .v32_read_turn_items_page(
+                                &self.config.subject_id,
+                                &key,
+                                &request.turn.turn_id,
+                                None,
+                                usize::MAX,
+                            )
+                            .map_err(|_| feedback_error(Key::EvidenceConflict))?;
+                        let item = turn_view
+                            .items_page
+                            .items
+                            .iter()
+                            .find(|candidate| {
+                                candidate.item_seq == *item_seq && candidate.item_id == *item_id
+                            })
+                            .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
+                        if item.synthetic
+                            || item.redaction_state
+                                != bm_core::memory::TranscriptRedactionState::RawAvailable
+                            || !super::unified_transcript::item_preview_text(item)
+                                .contains(&material.text)
+                        {
+                            return Err(feedback_error(Key::EvidenceConflict));
+                        }
+                        material.external_content |= item.external_content;
+                        Self::tighten_method_material_authority(material, item.authority);
+                    }
                     Source::ToolObservation { observation_id } => {
                         let observation = request
                             .turn

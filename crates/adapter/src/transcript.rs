@@ -1,7 +1,7 @@
 //! Model-facing transcript commands. Authority, mounted subject and replay view are assigned by the SDK boundary.
-use crate::{AdapterOperation, GovernedAdapterJsonCommandSchema};
+use crate::{AdapterOperation, GovernedAdapterJsonCommandSchema, TransportKind};
 use bm_sdk::{
-    ConversationIdResolution, ConversationKey, MemoryConversationCompactionRequest,
+    ConversationIdResolution, ConversationKey, Error, MemoryConversationCompactionRequest,
     MemoryConversationListRequest, MemoryMutationOperationIdentity, MemoryMutationOperationKind,
     MemoryRuntime, MemoryTranscriptSearchRequest, MemoryTranscriptSearchScope,
     MemoryTranscriptTimelineRequest, Result, TranscriptCatalogLifecycle, TranscriptQueryCursor,
@@ -11,6 +11,42 @@ use bm_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+pub(crate) fn resolve_replay_view(
+    requested: Option<TranscriptReplayView>,
+    transport: TransportKind,
+    authenticated: bool,
+) -> Result<TranscriptReplayView> {
+    if matches!(transport, TransportKind::Mcp | TransportKind::A2a) {
+        if requested.is_some_and(|view| view != TranscriptReplayView::ModelContext) {
+            return Err(Error::config_code(
+                "transcript_view_policy",
+                "model_transport_requires_model_context_view",
+            ));
+        }
+        return Ok(TranscriptReplayView::ModelContext);
+    }
+    let view = requested.unwrap_or(TranscriptReplayView::ModelContext);
+    if matches!(
+        view,
+        TranscriptReplayView::Export | TranscriptReplayView::RawOwnerOnly
+    ) {
+        return Err(Error::config_code(
+            "transcript_view_policy",
+            "replay_view_not_permitted_on_query",
+        ));
+    }
+    if view != TranscriptReplayView::ModelContext
+        && transport != TransportKind::Sdk
+        && !authenticated
+    {
+        return Err(Error::config_code(
+            "transcript_view_policy",
+            "privileged_replay_view_requires_authentication",
+        ));
+    }
+    Ok(view)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListConversationsArguments {
@@ -19,18 +55,23 @@ pub struct ListConversationsArguments {
     pub lifecycle: Option<TranscriptCatalogLifecycle>,
     pub limit: Option<usize>,
     pub cursor: Option<TranscriptQueryCursor>,
+    #[serde(default)]
+    pub view: Option<TranscriptReplayView>,
 }
 impl ListConversationsArguments {
     pub(crate) fn execute(
         self,
         runtime: &MemoryRuntime,
+        transport: TransportKind,
+        authenticated: bool,
     ) -> Result<bm_sdk::ConversationCatalogPage> {
+        let view = resolve_replay_view(self.view, transport, authenticated)?;
         let request = MemoryConversationListRequest {
             channel_id: self.channel_id,
             lifecycle: self
                 .lifecycle
                 .unwrap_or(TranscriptCatalogLifecycle::ActiveAndArchived),
-            view: TranscriptReplayView::ModelContext,
+            view,
             limit: self.limit.unwrap_or(16),
             cursor: self.cursor,
         };
@@ -50,6 +91,8 @@ pub struct QueryTranscriptTimelineArguments {
     pub anchor: Option<TranscriptTimelineAnchor>,
     pub limit: Option<usize>,
     pub cursor: Option<TranscriptQueryCursor>,
+    #[serde(default)]
+    pub view: Option<TranscriptReplayView>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -62,13 +105,13 @@ impl QueryTranscriptTimelineArguments {
     pub(crate) fn execute(
         self,
         runtime: &MemoryRuntime,
+        transport: TransportKind,
+        authenticated: bool,
     ) -> Result<TranscriptLookupResult<TranscriptTimelinePage>> {
+        let view = resolve_replay_view(self.view, transport, authenticated)?;
         let channel = match self.channel_id {
             Some(id) => id,
-            None => match runtime.resolve_conversation_id(
-                &self.conversation_id,
-                TranscriptReplayView::ModelContext,
-            )? {
+            None => match runtime.resolve_conversation_id(&self.conversation_id, view)? {
                 ConversationIdResolution::Unique { key } => key.channel_id,
                 ConversationIdResolution::NotFound => return Ok(TranscriptLookupResult::NotFound),
                 ConversationIdResolution::Ambiguous { channel_ids } => {
@@ -79,7 +122,7 @@ impl QueryTranscriptTimelineArguments {
         let result = runtime.query_transcript_timeline(MemoryTranscriptTimelineRequest {
             channel_id: channel,
             conversation_id: self.conversation_id,
-            view: TranscriptReplayView::ModelContext,
+            view,
             anchor: self.anchor.unwrap_or(TranscriptTimelineAnchor::Latest),
             limit: self.limit.unwrap_or(16),
             cursor: self.cursor,
@@ -106,12 +149,17 @@ pub struct SearchTranscriptsArguments {
     pub sort: Option<TranscriptSearchSort>,
     pub limit: Option<usize>,
     pub cursor: Option<TranscriptQueryCursor>,
+    #[serde(default)]
+    pub view: Option<TranscriptReplayView>,
 }
 impl SearchTranscriptsArguments {
     pub(crate) fn execute(
         self,
         runtime: &MemoryRuntime,
+        transport: TransportKind,
+        authenticated: bool,
     ) -> Result<TranscriptLookupResult<bm_sdk::TranscriptSearchPage>> {
+        let view = resolve_replay_view(self.view, transport, authenticated)?;
         let scope = match self.conversation_id {
             None => MemoryTranscriptSearchScope::MountedSubject {
                 channel_id: self.channel_id,
@@ -119,10 +167,7 @@ impl SearchTranscriptsArguments {
             Some(conversation_id) => {
                 let channel_id = match self.channel_id {
                     Some(channel) => channel,
-                    None => match runtime.resolve_search_conversation_id(
-                        &conversation_id,
-                        TranscriptReplayView::ModelContext,
-                    )? {
+                    None => match runtime.resolve_search_conversation_id(&conversation_id, view)? {
                         ConversationIdResolution::Unique { key } => key.channel_id,
                         ConversationIdResolution::NotFound => {
                             return Ok(TranscriptLookupResult::NotFound)
@@ -151,7 +196,7 @@ impl SearchTranscriptsArguments {
                     .unwrap_or(TranscriptSearchSort::RelevanceThenObservedAt),
                 limit: self.limit.unwrap_or(16),
                 cursor: self.cursor,
-                view: TranscriptReplayView::ModelContext,
+                view,
             })?
             .page;
         Ok(TranscriptLookupResult::Found { page })
@@ -227,11 +272,25 @@ fn timeline_anchor_schema() -> serde_json::Value {
 pub(crate) fn schema(operation: AdapterOperation) -> Option<GovernedAdapterJsonCommandSchema> {
     let (fields, required): (&'static [&'static str], &[&str]) = match operation {
         AdapterOperation::ListConversations => (
-            &["channel_id", "range", "lifecycle", "limit", "cursor"],
+            &[
+                "channel_id",
+                "range",
+                "lifecycle",
+                "limit",
+                "cursor",
+                "view",
+            ],
             &[],
         ),
         AdapterOperation::QueryTranscriptTimeline => (
-            &["channel_id", "conversation_id", "anchor", "limit", "cursor"],
+            &[
+                "channel_id",
+                "conversation_id",
+                "anchor",
+                "limit",
+                "cursor",
+                "view",
+            ],
             &["conversation_id"],
         ),
         AdapterOperation::SearchTranscripts => (
@@ -244,6 +303,7 @@ pub(crate) fn schema(operation: AdapterOperation) -> Option<GovernedAdapterJsonC
                 "sort",
                 "limit",
                 "cursor",
+                "view",
             ],
             &["query_text"],
         ),
@@ -256,7 +316,7 @@ pub(crate) fn schema(operation: AdapterOperation) -> Option<GovernedAdapterJsonC
             ],
             &["channel_id", "conversation_id", "through_sequence"],
         ),
-        _ => return None,
+        _ => return crate::unified_transcript::schema(operation),
     };
     let properties: serde_json::Map<_, _> = fields
         .iter()
@@ -270,6 +330,7 @@ pub(crate) fn schema(operation: AdapterOperation) -> Option<GovernedAdapterJsonC
                     "sort" => {
                         json!({"enum":["relevance_then_observed_at","observed_at_descending"]})
                     }
+                    "view" => json!({"enum":["model_context","host_ui","operator_audit"]}),
                     "limit" | "through_sequence" => json!({"type":"integer","minimum":1}),
                     "request_governance" => json!({"type":"boolean"}),
                     _ => json!({"type":"string","minLength":1}),

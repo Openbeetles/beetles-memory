@@ -52,6 +52,10 @@ pub(super) fn inspect(
                         )
                     })
                     .map(|()| true)
+                } else if ns
+                    == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE
+                {
+                    verify_transcript_blob_owner(db, capacity.snapshot_max_bytes, key)
                 } else {
                     Ok(matches!(
                         ns,
@@ -153,35 +157,46 @@ fn check_row(
         return Ok(true);
     }
     match ns {
-        "conversation_transcript" => {
-            let record: bm_core::memory::TranscriptTurnRecord =
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
+            let header: bm_core::memory::TranscriptTurnHeader =
                 serde_json::from_value(value.clone())
                     .map_err(|_| Error::config_code(STAGE, "invalid_transcript"))?;
-            crate::store_internal::platform::transcript_page::verify_raw_deleted(
-                &record,
-                |prefix, turn| {
-                    // Canonical attribute keys append sixteen lowercase hex digits.
-                    let upper = format!("{prefix}g");
-                    db.query_row("SELECT EXISTS(SELECT 1 FROM bm_kv WHERE namespace='conversation_transcript_attr'
-                   AND key>=?1 AND key<?2 AND CASE WHEN json_valid(value_json) THEN value_json ->> '$.target.turn_id' END=?3)",
-                   params![prefix,upper,turn],|r|r.get(0)).map_err(io)
-                },
-                read_json,
-            )?;
-            let mut image = BTreeMap::new();
-            if let Some(receipt) = record
-                .learning_evidence
-                .as_ref()
-                .and_then(|e| e.selection_receipt.as_ref())
+            header.validate_header()?;
+            if bm_core::memory::TranscriptTurnHeader::storage_key_for(
+                &header.key,
+                &header.mounted_subject_id,
+                &header.turn_id,
+            ) != key
             {
-                let authority =
-                    procedural_selection::authority_key(&receipt.identity.memory_space_id);
-                if let Some(v) = read_json(procedural_selection::NAMESPACE, &authority)? {
-                    image.insert((procedural_selection::NAMESPACE.to_owned(), authority), v);
-                }
+                return Err(Error::config_code(STAGE, "misplaced_transcript_turn"));
             }
-            image.insert((ns.to_owned(), key.to_owned()), value);
-            procedural_selection::validate_store_image(&image)?;
+            if header.turn_phase.is_settled() {
+                crate::store_internal::platform::transcript_page::verify_raw_deleted_header(
+                    &header,
+                    |prefix, turn| {
+                        // Canonical attribute keys append sixteen lowercase hex digits.
+                        let upper = format!("{prefix}g");
+                        db.query_row("SELECT EXISTS(SELECT 1 FROM bm_kv WHERE namespace='conversation_transcript_attr'
+                       AND key>=?1 AND key<?2 AND CASE WHEN json_valid(value_json) THEN value_json ->> '$.target.turn_id' END=?3)",
+                       params![prefix,upper,turn],|r|r.get(0)).map_err(io)
+                    },
+                    read_json,
+                )?;
+                let mut image = BTreeMap::new();
+                if let Some(receipt) = header
+                    .learning_evidence
+                    .as_ref()
+                    .and_then(|e| e.selection_receipt.as_ref())
+                {
+                    let authority =
+                        procedural_selection::authority_key(&receipt.identity.memory_space_id);
+                    if let Some(v) = read_json(procedural_selection::NAMESPACE, &authority)? {
+                        image.insert((procedural_selection::NAMESPACE.to_owned(), authority), v);
+                    }
+                }
+                image.insert((ns.to_owned(), key.to_owned()), value);
+                procedural_selection::validate_store_image(&image)?;
+            }
         }
         procedural_selection::NAMESPACE => {
             procedural_selection::validate_store_image(&BTreeMap::from([(
@@ -195,7 +210,7 @@ fn check_row(
             )?;
         }
         "conversation_transcript_attr" => {
-            use bm_core::memory::{TranscriptAttrEnvelope, TranscriptTurnRecord};
+            use bm_core::memory::{TranscriptAttrEnvelope, TranscriptTurnHeader};
             let invalid = || {
                 Error::config_code(
                     "conversation_transcript_query_closure",
@@ -212,24 +227,28 @@ fn check_row(
             )
             .map_err(|_| invalid())?;
             let target = &attr.target;
-            let owner_key = crate::store_internal::platform::transcript_turn_storage_key(
+            let owner_key = TranscriptTurnHeader::storage_key_for(
                 &target.key,
                 &binding.mounted_subject_id,
                 &target.turn_id,
             );
-            let record: TranscriptTurnRecord = serde_json::from_value(
-                read_json("conversation_transcript", &owner_key)?.ok_or_else(invalid)?,
+            let header: TranscriptTurnHeader = serde_json::from_value(
+                read_json(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                    &owner_key,
+                )?
+                .ok_or_else(invalid)?,
             )
             .map_err(|_| invalid())?;
-            if record.key != target.key
-                || record.turn_id != target.turn_id
-                || record.subject != binding.mounted_subject_id
+            if header.key != target.key
+                || header.turn_id != target.turn_id
+                || header.mounted_subject_id != binding.mounted_subject_id
             {
                 return Err(invalid());
             }
             crate::store_internal::platform::transcript_page::verify_attr_membership(
                 &attr,
-                &record.subject,
+                &header.mounted_subject_id,
                 key,
                 &value,
                 read_json,
@@ -271,12 +290,10 @@ fn check_row(
         | crate::store_internal::platform::subject_authority::NAMESPACE
         | crate::store_internal::compaction::CHECKPOINT
         | crate::store_internal::compaction::GOVERNANCE
-        | "conversation_transcript_alias"
-        | "session"
-        | "session_summary"
-        | "turn_ledger"
-        | "active_work"
-        | "long_term_extraction_state" => (),
+        | "long_term_extraction_state"
+        | crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE
+        | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+        | crate::store_internal::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE => (),
         _ => {
             return Ok(schema::STORE_JSON_NAMESPACE_REGISTRY.iter().any(|c| {
                 c.namespace == ns
@@ -287,6 +304,114 @@ fn check_row(
                     )
             }))
         }
+    }
+    Ok(true)
+}
+
+fn verify_transcript_blob_owner(db: &Connection, max_bytes: usize, blob_key: &str) -> Result<bool> {
+    let Some(parsed) =
+        crate::store_internal::unified_transcript::parse_transcript_blob_key(blob_key)
+    else {
+        return Err(Error::config_code(
+            STAGE,
+            "invalid_conversation_transcript_blob_key",
+        ));
+    };
+    let turn_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
+        &parsed.key,
+        &parsed.subject_id,
+        &parsed.turn_id,
+    );
+    let Some(raw_header) = cell::json(
+        db,
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        &turn_key,
+        max_bytes,
+        STAGE,
+    )?
+    else {
+        return Err(Error::config_code(STAGE, "orphan_transcript_blob"));
+    };
+    let header: bm_core::memory::TranscriptTurnHeader = serde_json::from_value(raw_header)
+        .map_err(|_| Error::config_code(STAGE, "invalid_transcript_blob_owner_header"))?;
+    if header.lifecycle_state == bm_core::memory::TranscriptLifecycleState::RawDeleted
+        || header.redaction_state == bm_core::memory::TranscriptRedactionState::RawDeleted
+    {
+        return Err(Error::config_code(
+            STAGE,
+            "raw_deleted_transcript_blob_retained",
+        ));
+    }
+    if header.item_count == 0 {
+        return Err(Error::config_code(STAGE, "orphan_transcript_blob"));
+    }
+    let start_key = bm_core::memory::TranscriptItemRecord::storage_key_for(
+        &parsed.key,
+        &parsed.subject_id,
+        header.first_item_seq,
+    );
+    let end_key = bm_core::memory::TranscriptItemRecord::storage_key_for(
+        &parsed.key,
+        &parsed.subject_id,
+        header.last_item_seq,
+    );
+    let mut stmt = db
+        .prepare_cached(
+            "SELECT value_json FROM bm_kv
+             WHERE namespace=?1 AND key>=?2 AND key<=?3",
+        )
+        .map_err(io)?;
+    let mut rows = stmt
+        .query(params![
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+            start_key,
+            end_key
+        ])
+        .map_err(io)?;
+    let mut matched_item: Option<bm_core::memory::TranscriptItemRecord> = None;
+    while let Some(r) = rows.next().map_err(io)? {
+        let raw_str = r
+            .get_ref(0)
+            .map_err(io)?
+            .as_str()
+            .map_err(|e| Error::storage(STAGE, e))?;
+        if let Ok(item) = serde_json::from_str::<bm_core::memory::TranscriptItemRecord>(raw_str) {
+            if item.item_id == parsed.item_id && item.turn_id == parsed.turn_id {
+                matched_item = Some(item);
+                break;
+            }
+        }
+    }
+    let Some(item) = matched_item else {
+        return Err(Error::config_code(STAGE, "orphan_transcript_blob"));
+    };
+    if item.lifecycle_state == bm_core::memory::TranscriptLifecycleState::RawDeleted
+        || item.redaction_state == bm_core::memory::TranscriptRedactionState::RawDeleted
+    {
+        return Err(Error::config_code(
+            STAGE,
+            "raw_deleted_transcript_blob_retained",
+        ));
+    }
+    let Some((_, expected_len, expected_sha)) = item.blob_metadata_for_key(blob_key) else {
+        return Err(Error::config_code(STAGE, "orphan_transcript_blob"));
+    };
+    let blob_bytes: Vec<u8> = db
+        .prepare_cached("SELECT value_blob FROM bm_blob WHERE namespace=?1 AND key=?2")
+        .and_then(|mut st| {
+            st.query_row(
+                params![
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                    blob_key
+                ],
+                |r| r.get(0),
+            )
+        })
+        .map_err(io)?;
+    use sha2::{Digest, Sha256};
+    let actual_sha = format!("{:x}", Sha256::digest(&blob_bytes));
+    if blob_bytes.len() as u64 != expected_len || actual_sha != expected_sha {
+        return Err(Error::config_code(STAGE, "transcript_blob_digest_mismatch"));
     }
     Ok(true)
 }

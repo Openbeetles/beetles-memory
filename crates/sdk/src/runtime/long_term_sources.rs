@@ -1,5 +1,4 @@
 use super::*;
-use crate::store_internal::transcript_turn_storage_key;
 #[allow(unused_imports)]
 use bm_core::compact_runtime::CompactSortExt;
 #[allow(unused_imports)]
@@ -425,7 +424,7 @@ impl LongTermSourceContext<'_> {
                     "visual Transcript cannot enter generic long-term learning",
                 ));
             }
-            append_source_precondition(turn, preconditions)?;
+            append_source_precondition(self.platform, turn, preconditions)?;
             return Ok((
                 vec![TranscriptEvidenceRef::from_turn(turn)],
                 Some(turn.factual_admission_revision),
@@ -445,7 +444,7 @@ impl LongTermSourceContext<'_> {
                     prior.min(record.factual_admission_revision)
                 }));
                 sources.push(source);
-                append_source_precondition(&record, preconditions)?;
+                append_source_precondition(self.platform, &record, preconditions)?;
             }
         }
         sources.compact_sort_by_key(TranscriptEvidenceRef::display_citation);
@@ -503,7 +502,7 @@ impl LongTermSourceContext<'_> {
                         "visual Transcript cannot enter generic long-term learning",
                     ));
                 }
-                append_source_precondition(&record, preconditions)?;
+                append_source_precondition(self.platform, &record, preconditions)?;
                 sources.push(source);
             }
         }
@@ -520,7 +519,7 @@ impl LongTermSourceContext<'_> {
                 entry.supporting_citations.push(citation);
             }
             sources.push(source);
-            append_source_precondition(turn, preconditions)?;
+            append_source_precondition(self.platform, turn, preconditions)?;
         }
         // A caller-supplied citation is evidence, never a publication grant.
         // An agent acting as itself may anchor a manually curated, agent-only
@@ -547,21 +546,30 @@ impl LongTermSourceContext<'_> {
 }
 
 fn append_source_precondition(
+    platform: Option<&StorePlatform>,
     record: &TranscriptTurnRecord,
     preconditions: &mut Vec<StoreJsonPrecondition>,
 ) -> Result<()> {
-    merge_json_preconditions(
-        preconditions,
-        vec![json_precondition(
-            "conversation_transcript",
-            &transcript_turn_storage_key(&record.key, &record.subject, &record.turn_id),
-            Some(
-                bm_core::compact_runtime::json::to_value(record).map_err(|error| {
-                    Error::config("long_term_source_authority", error.to_string())
-                })?,
-            ),
-        )],
-    )
+    let Some(platform) = platform else {
+        return Ok(());
+    };
+    let fence =
+        crate::store_internal::unified_transcript_cas::TranscriptTurnCasFence::load_settled(
+            platform,
+            &record.key,
+            &record.subject,
+            &record.turn_id,
+        )?;
+    if fence.header.turn_seq != record.sequence
+        || bm_core::memory::CanonicalTurnCommitmentV1::from_turn_header(&fence.header)?
+            != bm_core::memory::CanonicalTurnCommitmentV1::from_turn_record(record)?
+    {
+        return Err(Error::conflict(
+            "long_term_source_authority",
+            "canonical transcript source changed before fact admission",
+        ));
+    }
+    merge_json_preconditions(preconditions, vec![fence.into_exact_precondition()])
 }
 
 /// A durable job reads its original canonical turn, not a moving live session.

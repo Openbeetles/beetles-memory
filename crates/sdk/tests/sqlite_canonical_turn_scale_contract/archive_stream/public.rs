@@ -3,6 +3,7 @@ use super::*;
 const POLICY: MemorySpacePrivateMaterialPolicy = MemorySpacePrivateMaterialPolicy::ExcludePrivate;
 
 pub(super) fn save_evidence(runtime: &MemoryRuntime, n: usize, body: &str) {
+    let _ = runtime.refresh_runtime_resource_snapshot();
     let id = format!("public-source-{n:03}");
     let locator = format!("fixture://public-archive/{id}");
     let group = bm_core::memory::canonical_recall_evidence_group(&locator);
@@ -57,6 +58,7 @@ pub(super) fn body(n: usize) -> String {
 }
 
 pub(super) fn save_fact(runtime: &MemoryRuntime, n: usize, text: &str) -> String {
+    let _ = runtime.refresh_runtime_resource_snapshot();
     let draft = LongTermMemoryDraft {
         kind: LongTermMemoryKind::Fact,
         topic: format!("public_archive_fact_{n:03}"),

@@ -1,14 +1,8 @@
-use std::sync::Arc;
-
-use bm_adapter::{
-    AdapterCommand, AdapterOperation, AdapterResponse, AdapterSdkReport, TransportKind,
-    TransportMode,
-};
-use bm_entry::{EntryAuthDecision, EntryOperationCapability, EntryRuntime};
+use bm_entry::EntryOperationCapability;
+#[cfg(test)]
+use bm_sdk::MaintenanceBudget;
 use bm_sdk::{
-    CanonicalTurnDelta, ConversationScope, MaintenanceBudget, MemoryTurnDeliveryStatus,
-    MemoryTurnFinalizeRequest, MemoryTurnProjectionReceiptV2, MemoryTurnProtocol, MemoryTurnSource,
-    PostTurnLearningInputV3, RuntimeLifecycleModeInput, TranscriptAssistantMessage,
+    ConversationScope, MemoryTurnDeliveryStatus, MemoryTurnProtocol, MemoryTurnSource,
     TranscriptInputMessage,
 };
 #[cfg(test)]
@@ -17,7 +11,12 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::budget_io::{SseFraming, SsePart};
+use crate::turn_lifecycle::{
+    GatewayActiveTurnSession, GatewayModelStepOutput, GatewayToolCallOutput,
+};
 use crate::{GatewayAuditOutcome, Result};
+use bm_sdk::TurnTerminalStatus;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GatewayInputTranscript {
@@ -44,98 +43,6 @@ pub(crate) const TURN_CAPABILITIES: &[EntryOperationCapability] = &[
     EntryOperationCapability::Maintain,
     EntryOperationCapability::FinalizeTurn,
 ];
-
-pub(crate) struct GatewayMaintenancePlan {
-    auth: EntryAuthDecision,
-    runtime: Arc<EntryRuntime>,
-    input_messages: Vec<TranscriptInputMessage>,
-    conversation: ConversationScope,
-    turn_source: MemoryTurnSource,
-    turn_id: String,
-    external_content_used: bool,
-    selection_receipt: Option<MemoryTurnProjectionReceiptV2>,
-    pressure: bm_sdk::PressureLevel,
-    mode_input: RuntimeLifecycleModeInput,
-    budget: MaintenanceBudget,
-}
-
-pub(crate) struct GatewayMaintenancePlanInput {
-    pub(crate) auth: EntryAuthDecision,
-    pub(crate) runtime: Arc<EntryRuntime>,
-    pub(crate) input_messages: Vec<TranscriptInputMessage>,
-    pub(crate) conversation: ConversationScope,
-    pub(crate) turn_source: MemoryTurnSource,
-    pub(crate) turn_id: String,
-    pub(crate) external_content_used: bool,
-    pub(crate) selection_receipt: Option<MemoryTurnProjectionReceiptV2>,
-    pub(crate) pressure: bm_sdk::PressureLevel,
-    pub(crate) mode_input: RuntimeLifecycleModeInput,
-    pub(crate) budget: MaintenanceBudget,
-}
-
-impl GatewayMaintenancePlan {
-    pub(crate) fn new(input: GatewayMaintenancePlanInput) -> Self {
-        let budget = input.budget;
-        Self {
-            auth: input.auth,
-            runtime: input.runtime,
-            input_messages: input.input_messages,
-            conversation: input.conversation,
-            turn_source: input.turn_source,
-            turn_id: input.turn_id,
-            external_content_used: input.external_content_used,
-            selection_receipt: input.selection_receipt,
-            pressure: input.pressure,
-            mode_input: input.mode_input,
-            budget,
-        }
-    }
-
-    pub(crate) fn budget(&self) -> MaintenanceBudget {
-        self.budget
-    }
-
-    fn task_from_snapshot(self, snapshot: MaintenanceSnapshot) -> GatewayMaintenanceTask {
-        let subject = self.runtime.runtime().subject_id().to_string();
-        GatewayMaintenanceTask {
-            auth: self.auth,
-            runtime: self.runtime,
-            request: MemoryTurnFinalizeRequest {
-                turn: CanonicalTurnDelta {
-                    turn_id: self.turn_id,
-                    conversation: self.conversation,
-                    subject,
-                    delivery_status: snapshot.delivery_status,
-                    source: self.turn_source,
-                    actor: None,
-                    input_messages: self.input_messages,
-                    assistant_messages: if snapshot.reply_content.trim().is_empty()
-                        || snapshot.delivery_status != MemoryTurnDeliveryStatus::Delivered
-                    {
-                        Vec::new()
-                    } else {
-                        vec![TranscriptAssistantMessage::complete(
-                            TranscriptInputMessage::assistant(snapshot.reply_content),
-                        )]
-                    },
-                    tool_observations: Vec::new(),
-                    external_content_used: self.external_content_used,
-                    candidate_ids: Vec::new(),
-                },
-                learning: PostTurnLearningInputV3 {
-                    method_learning_inputs: Vec::new(),
-                    method_adoptions: Vec::new(),
-                    method_task_evaluations: Vec::new(),
-                    // Model tool-call proposals are passthrough, not executed observations.
-                    selection_receipt: self.selection_receipt,
-                    ..PostTurnLearningInputV3::empty()
-                },
-                pressure: self.pressure,
-                mode_input: self.mode_input,
-            },
-        }
-    }
-}
 
 pub(crate) fn ensure_gateway_request_id(request_id: &mut Option<String>) -> Result<String> {
     if let Some(existing) = request_id.as_deref() {
@@ -233,7 +140,6 @@ const fn memory_turn_protocol_label(protocol: MemoryTurnProtocol) -> &'static st
 impl From<GatewayMaintenanceRunOutcome> for GatewayAuditOutcome {
     fn from(value: GatewayMaintenanceRunOutcome) -> Self {
         match value {
-            GatewayMaintenanceRunOutcome::Succeeded => Self::Succeeded,
             GatewayMaintenanceRunOutcome::Queued => Self::Queued,
             GatewayMaintenanceRunOutcome::Failed => Self::Failed,
             GatewayMaintenanceRunOutcome::Skipped => Self::Skipped,
@@ -241,75 +147,24 @@ impl From<GatewayMaintenanceRunOutcome> for GatewayAuditOutcome {
     }
 }
 
-pub(crate) struct GatewayMaintenanceTask {
-    auth: EntryAuthDecision,
-    runtime: Arc<EntryRuntime>,
-    request: MemoryTurnFinalizeRequest,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GatewayMaintenanceRunOutcome {
-    Succeeded,
     Queued,
     Failed,
     Skipped,
 }
 
-impl GatewayMaintenanceTask {
-    pub(crate) fn run(self) -> GatewayMaintenanceRunOutcome {
-        let turn_id = self.request.turn.turn_id.clone();
-        let request_id = format!("llm-gateway-finalize:{turn_id}");
-        let context = bm_entry::EntryTransportContext::new(
-            request_id.clone(),
-            TransportKind::Sdk,
-            TransportMode::InProcess,
-            AdapterOperation::FinalizeTurn,
-            "llm-gateway",
-            "llm_gateway",
-            request_id.clone(),
-            format!("audit:{request_id}"),
-            self.auth,
-        );
-        match self.runtime.handle(
-            context,
-            AdapterCommand::FinalizeTurn(Box::new(self.request)),
-        ) {
-            Ok(response) => match response.adapter {
-                AdapterResponse::Accepted {
-                    report: AdapterSdkReport::FinalizeTurn(report),
-                    ..
-                } => match report.memory_consolidation.state {
-                    bm_sdk::MemoryConsolidationState::Succeeded => {
-                        GatewayMaintenanceRunOutcome::Succeeded
-                    }
-                    bm_sdk::MemoryConsolidationState::Queued => {
-                        GatewayMaintenanceRunOutcome::Queued
-                    }
-                    bm_sdk::MemoryConsolidationState::NotScheduled => {
-                        GatewayMaintenanceRunOutcome::Skipped
-                    }
-                },
-                AdapterResponse::Replayed { .. } => GatewayMaintenanceRunOutcome::Queued,
-                AdapterResponse::Rejected { .. } | AdapterResponse::Queued { .. } => {
-                    GatewayMaintenanceRunOutcome::Failed
-                }
-                AdapterResponse::Accepted { .. } => GatewayMaintenanceRunOutcome::Failed,
-            },
-            Err(_) => GatewayMaintenanceRunOutcome::Failed,
-        }
-    }
-}
-
 pub(crate) struct OpenAiDeferredMaintenance {
-    plan: GatewayMaintenancePlan,
+    session: Option<GatewayActiveTurnSession>,
     accumulator: OpenAiReplyAccumulator,
 }
 
 impl OpenAiDeferredMaintenance {
-    pub(crate) fn new(plan: GatewayMaintenancePlan) -> Self {
+    pub(crate) fn new(session: GatewayActiveTurnSession, protocol: MemoryTurnProtocol) -> Self {
+        let max_bytes = session.reply_max_bytes().max(4096);
         Self {
-            accumulator: OpenAiReplyAccumulator::new(plan.budget, plan.turn_source.protocol),
-            plan,
+            accumulator: OpenAiReplyAccumulator::new_with_max_bytes(max_bytes, protocol),
+            session: Some(session),
         }
     }
 
@@ -317,42 +172,58 @@ impl OpenAiDeferredMaintenance {
         self.accumulator.observe_sse_chunk(chunk);
     }
 
-    pub(crate) fn finish(self) -> GatewayMaintenanceRunOutcome {
-        self.plan
-            .task_from_snapshot(self.accumulator.into_snapshot())
-            .run()
+    pub(crate) fn finish(mut self) -> GatewayMaintenanceRunOutcome {
+        let Some(session) = self.session.take() else {
+            return GatewayMaintenanceRunOutcome::Skipped;
+        };
+        let (output, completed) = self.accumulator.take_step_output();
+        session.apply_model_output(output, completed)
+    }
+
+    pub(crate) fn finish_interrupted(mut self) -> GatewayMaintenanceRunOutcome {
+        let Some(session) = self.session.take() else {
+            return GatewayMaintenanceRunOutcome::Skipped;
+        };
+        let (mut output, _) = self.accumulator.take_step_output();
+        output.terminal_status = Some(TurnTerminalStatus::IncompleteStream);
+        session.apply_model_output(output, false)
     }
 }
 
-pub(crate) fn run_json_maintenance(
-    plan: GatewayMaintenancePlan,
+impl Drop for OpenAiDeferredMaintenance {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            let (mut output, _) = self.accumulator.take_step_output();
+            output.terminal_status = Some(TurnTerminalStatus::IncompleteStream);
+            let _ = session.apply_model_output(output, false);
+        }
+    }
+}
+
+pub(crate) fn run_openai_json_session(
+    session: GatewayActiveTurnSession,
+    protocol: MemoryTurnProtocol,
     body: &Value,
 ) -> GatewayMaintenanceRunOutcome {
-    let mut accumulator = OpenAiReplyAccumulator::new(plan.budget, plan.turn_source.protocol);
+    let max_bytes = session.reply_max_bytes().max(4096);
+    let mut accumulator = OpenAiReplyAccumulator::new_with_max_bytes(max_bytes, protocol);
     accumulator.observe_json_response(body);
-    plan.task_from_snapshot(accumulator.into_snapshot()).run()
+    let (output, completed) = accumulator.take_step_output();
+    session.apply_model_output(output, completed)
 }
 
-pub(crate) fn run_text_maintenance(
-    plan: GatewayMaintenancePlan,
-    reply_content: String,
-) -> GatewayMaintenanceRunOutcome {
-    let budget = plan.budget;
-    plan.task_from_snapshot(MaintenanceSnapshot {
-        delivery_status: MemoryTurnDeliveryStatus::Delivered,
-        reply_content: bound_text(
-            &reply_content,
-            budget.reply_input_max_chars,
-            budget.reply_input_max_bytes,
-        ),
-    })
-    .run()
-}
-
+#[cfg(test)]
 #[derive(Debug)]
 struct MaintenanceSnapshot {
     delivery_status: MemoryTurnDeliveryStatus,
     reply_content: String,
+}
+
+#[derive(Default)]
+struct PartialToolCall {
+    call_id: String,
+    tool_name: String,
+    arguments_json: String,
 }
 
 struct OpenAiReplyAccumulator {
@@ -362,9 +233,13 @@ struct OpenAiReplyAccumulator {
     sse_event_parts: Vec<String>,
     protocol: MemoryTurnProtocol,
     terminal: Option<MemoryTurnDeliveryStatus>,
+    response_id: Option<String>,
+    finish_reason: Option<String>,
+    tool_calls: BTreeMap<usize, PartialToolCall>,
 }
 
 impl OpenAiReplyAccumulator {
+    #[cfg(test)]
     fn new(budget: MaintenanceBudget, protocol: MemoryTurnProtocol) -> Self {
         Self {
             reply: BoundedText::new(budget.reply_input_max_chars, budget.reply_input_max_bytes),
@@ -373,6 +248,23 @@ impl OpenAiReplyAccumulator {
             sse_event_parts: Vec::new(),
             protocol,
             terminal: None,
+            response_id: None,
+            finish_reason: None,
+            tool_calls: BTreeMap::new(),
+        }
+    }
+
+    fn new_with_max_bytes(max_bytes: usize, protocol: MemoryTurnProtocol) -> Self {
+        Self {
+            reply: BoundedText::new(max_bytes, max_bytes),
+            sse_buffer: String::new(),
+            framing: SseFraming::default(),
+            sse_event_parts: Vec::new(),
+            protocol,
+            terminal: None,
+            response_id: None,
+            finish_reason: None,
+            tool_calls: BTreeMap::new(),
         }
     }
 
@@ -383,29 +275,105 @@ impl OpenAiReplyAccumulator {
             return;
         }
         self.terminal = Some(MemoryTurnDeliveryStatus::Delivered);
-        let Some(choices) = body.get("choices").and_then(Value::as_array) else {
+        // Restrict strictly to choices[0] to prevent cross-choice text contamination.
+        let Some(choice) = body
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+        else {
             return;
         };
-        for choice in choices {
-            if let Some(content) = choice
-                .get("message")
-                .and_then(|message| message.get("content"))
-                .and_then(Value::as_str)
-            {
-                self.reply.push_str(content);
+        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+            self.finish_reason = Some(reason.to_string());
+        }
+        let Some(message) = choice.get("message") else {
+            return;
+        };
+        if let Some(content) = message.get("content").and_then(Value::as_str) {
+            self.reply.push_str(content);
+        }
+        if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+            for (idx, call) in calls.iter().enumerate() {
+                let id = call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let func = call.get("function");
+                let name = func
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let args = func
+                    .and_then(|f| f.get("arguments"))
+                    .map(|v| match v {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .unwrap_or_else(|| "{}".to_string());
+                if !id.is_empty() && !name.is_empty() {
+                    self.tool_calls.insert(
+                        idx,
+                        PartialToolCall {
+                            call_id: id,
+                            tool_name: name,
+                            arguments_json: args,
+                        },
+                    );
+                }
             }
         }
     }
 
     fn observe_responses_json(&mut self, body: &Value) {
+        if let Some(id) = body.get("id").and_then(Value::as_str) {
+            if !id.trim().is_empty() {
+                self.response_id = Some(id.to_string());
+            }
+        }
         if let Some(output_text) = body.get("output_text").and_then(Value::as_str) {
             self.reply.push_str(output_text);
-            return;
         }
         let Some(output) = body.get("output").and_then(Value::as_array) else {
             return;
         };
         for item in output {
+            if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                let call_id = item
+                    .get("call_id")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let tool_name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let args = item
+                    .get("arguments")
+                    .map(|v| match v {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+                    .unwrap_or_else(|| "{}".to_string());
+                if !call_id.is_empty() && !tool_name.is_empty() {
+                    let next_idx = self.tool_calls.len();
+                    self.tool_calls.insert(
+                        next_idx,
+                        PartialToolCall {
+                            call_id,
+                            tool_name,
+                            arguments_json: args,
+                        },
+                    );
+                }
+                continue;
+            }
+            if !self.reply.text.is_empty() && body.get("output_text").is_some() {
+                continue;
+            }
             let Some(content) = item.get("content").and_then(Value::as_array) else {
                 continue;
             };
@@ -481,17 +449,80 @@ impl OpenAiReplyAccumulator {
 
     fn observe_response_event(&mut self, event: &Value) {
         match event.get("type").and_then(Value::as_str) {
+            Some("response.created") => {
+                if let Some(id) = event
+                    .get("response")
+                    .and_then(|r| r.get("id"))
+                    .and_then(Value::as_str)
+                {
+                    if !id.trim().is_empty() {
+                        self.response_id = Some(id.to_string());
+                    }
+                }
+            }
             Some("response.output_text.delta") => {
                 if let Some(text) = event.get("delta").and_then(Value::as_str) {
                     self.reply.push_str(text);
                 }
             }
+            Some("response.output_item.done") => {
+                if let Some(item) = event.get("item") {
+                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                        let call_id = item
+                            .get("call_id")
+                            .or_else(|| item.get("id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        let tool_name = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        let args = item
+                            .get("arguments")
+                            .map(|v| match v {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            })
+                            .unwrap_or_else(|| "{}".to_string());
+                        if !call_id.is_empty() && !tool_name.is_empty() {
+                            let idx = event
+                                .get("output_index")
+                                .and_then(Value::as_u64)
+                                .map(|n| n as usize)
+                                .unwrap_or(self.tool_calls.len());
+                            self.tool_calls.insert(
+                                idx,
+                                PartialToolCall {
+                                    call_id,
+                                    tool_name,
+                                    arguments_json: args,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
             Some("response.completed") => {
                 let response = &event["response"];
                 self.terminal = Some(Self::response_status(response));
+                if let Some(id) = response.get("id").and_then(Value::as_str) {
+                    if !id.trim().is_empty() {
+                        self.response_id = Some(id.to_string());
+                    }
+                }
                 // The terminal response repeats deltas. Use it only for snapshot-only streams.
-                if self.reply.text.is_empty() {
-                    self.observe_responses_json(response);
+                if self.reply.text.is_empty() || self.tool_calls.is_empty() {
+                    let saved_reply_empty = self.reply.text.is_empty();
+                    let saved_tools_empty = self.tool_calls.is_empty();
+                    if saved_reply_empty {
+                        self.observe_responses_json(response);
+                    } else if saved_tools_empty {
+                        let mut probe = Self::new_with_max_bytes(4096, self.protocol);
+                        probe.observe_responses_json(response);
+                        self.tool_calls = probe.tool_calls;
+                    }
                 }
             }
             Some("response.failed" | "error") => {
@@ -506,19 +537,95 @@ impl OpenAiReplyAccumulator {
     }
 
     fn observe_stream_delta(&mut self, value: &Value) {
-        let Some(choices) = value.get("choices").and_then(Value::as_array) else {
+        if value.get("error").is_some() {
+            self.terminal = Some(MemoryTurnDeliveryStatus::UpstreamFailed);
+            return;
+        }
+        // Restrict strictly to choices[0] to prevent cross-choice text contamination.
+        let Some(choice) = value
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+        else {
             return;
         };
-        for choice in choices {
-            let Some(delta) = choice.get("delta").and_then(Value::as_object) else {
-                continue;
-            };
-            if let Some(content) = delta.get("content").and_then(Value::as_str) {
-                self.reply.push_str(content);
+        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+            self.finish_reason = Some(reason.to_string());
+        }
+        let Some(delta) = choice.get("delta").and_then(Value::as_object) else {
+            return;
+        };
+        if let Some(content) = delta.get("content").and_then(Value::as_str) {
+            self.reply.push_str(content);
+        }
+        if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+            for (fallback_idx, call) in calls.iter().enumerate() {
+                let idx = call
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(fallback_idx);
+                let entry = self.tool_calls.entry(idx).or_default();
+                if let Some(id) = call.get("id").and_then(Value::as_str) {
+                    if !id.is_empty() {
+                        entry.call_id = id.to_string();
+                    }
+                }
+                if let Some(func) = call.get("function") {
+                    if let Some(name) = func.get("name").and_then(Value::as_str) {
+                        entry.tool_name.push_str(name);
+                    }
+                    if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                        entry.arguments_json.push_str(args);
+                    }
+                }
             }
         }
     }
 
+    fn take_step_output(&mut self) -> (GatewayModelStepOutput, bool) {
+        let completed = self.terminal == Some(MemoryTurnDeliveryStatus::Delivered);
+        let terminal_status = match self.terminal {
+            Some(MemoryTurnDeliveryStatus::Delivered) => Some(TurnTerminalStatus::Completed),
+            Some(MemoryTurnDeliveryStatus::UpstreamFailed) => {
+                Some(TurnTerminalStatus::UpstreamFailed)
+            }
+            Some(MemoryTurnDeliveryStatus::Cancelled) => Some(TurnTerminalStatus::Cancelled),
+            Some(MemoryTurnDeliveryStatus::IncompleteStream) | None => {
+                Some(TurnTerminalStatus::IncompleteStream)
+            }
+            Some(MemoryTurnDeliveryStatus::UserOnly) => Some(TurnTerminalStatus::UserOnly),
+            Some(MemoryTurnDeliveryStatus::RejectedByPolicy) => {
+                Some(TurnTerminalStatus::RejectedByPolicy)
+            }
+        };
+        let tool_calls = std::mem::take(&mut self.tool_calls)
+            .into_values()
+            .filter(|tc| !tc.call_id.is_empty() && !tc.tool_name.is_empty())
+            .map(|tc| GatewayToolCallOutput {
+                call_id: tc.call_id,
+                tool_name: tc.tool_name,
+                arguments_json: if tc.arguments_json.trim().is_empty() {
+                    "{}".to_string()
+                } else {
+                    tc.arguments_json
+                },
+            })
+            .collect();
+        let reply = self.reply.take_string();
+        (
+            GatewayModelStepOutput {
+                assistant_text: reply,
+                tool_calls,
+                response_id: self.response_id.take(),
+                finish_reason: self.finish_reason.take(),
+                terminal_status,
+            },
+            completed,
+        )
+    }
+
+    #[cfg(test)]
     fn into_snapshot(self) -> MaintenanceSnapshot {
         MaintenanceSnapshot {
             delivery_status: self
@@ -560,15 +667,15 @@ impl BoundedText {
         }
     }
 
+    pub(crate) fn take_string(&mut self) -> String {
+        self.chars = 0;
+        std::mem::take(&mut self.text).trim().to_string()
+    }
+
+    #[cfg(test)]
     pub(crate) fn into_string(self) -> String {
         self.text.trim().to_string()
     }
-}
-
-fn bound_text(value: &str, max_chars: usize, max_bytes: usize) -> String {
-    let mut bounded = BoundedText::new(max_chars, max_bytes);
-    bounded.push_str(value);
-    bounded.into_string()
 }
 
 #[cfg(test)]

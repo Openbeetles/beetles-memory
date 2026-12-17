@@ -22,7 +22,7 @@ use bm_sdk::nonproduction_replay_harness::{
 #[cfg(feature = "sqlite-store")]
 use serde_json::{json, Value};
 
-const NAMESPACE: &str = "session";
+const NAMESPACE: &str = "world_sense";
 const KEY: &str = "concurrency-generation";
 
 #[cfg(feature = "sqlite-store")]

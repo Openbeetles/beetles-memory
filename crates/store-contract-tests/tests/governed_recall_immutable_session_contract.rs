@@ -1,6 +1,8 @@
 #[test]
 fn production_recall_has_no_whole_store_snapshot_or_second_platform_path() {
     let runtime = include_str!("../../sdk/src/runtime.rs");
+    let runtime_transcript = include_str!("../../sdk/src/runtime/transcript_and_control_ops.rs");
+    let runtime_recall = include_str!("../../sdk/src/runtime/recall_closure_and_graph_ops.rs");
     let platform = include_str!("../../sdk/src/store_internal/platform.rs");
     let store_internal = include_str!("../../sdk/src/store_internal/mod.rs");
     let ops = include_str!("../../sdk/src/ops.rs");
@@ -9,13 +11,19 @@ fn production_recall_has_no_whole_store_snapshot_or_second_platform_path() {
     let forbidden_type = ["GovernedRecall", "Snapshot"].concat();
     let forbidden_engine = ["ReadOnlySnapshot", "StoreEngine"].concat();
 
-    for source in [runtime, platform, store_internal] {
+    for source in [
+        runtime,
+        runtime_transcript,
+        runtime_recall,
+        platform,
+        store_internal,
+    ] {
         assert!(!source.contains(&forbidden_loader));
         assert!(!source.contains(&forbidden_type));
         assert!(!source.contains(&forbidden_engine));
     }
-    assert!(runtime.contains("with_recall_immutable_read_session"));
-    assert!(runtime.contains("materialize_production_recall_read_view"));
+    assert!(runtime_recall.contains("with_recall_immutable_read_session"));
+    assert!(runtime_transcript.contains("materialize_production_recall_read_view"));
     assert!(!ops.contains("pub store_read_receipt"));
     assert!(!sdk.contains("StorePlatform, StoreReadReceipt"));
 }
@@ -44,24 +52,22 @@ fn production_transcript_has_no_legacy_decoder_migration_or_recall_retry() {
 
 #[test]
 fn production_p8_read_has_one_session_zero_scan_zero_live_fallback() {
-    let runtime = include_str!("../../sdk/src/runtime.rs");
+    let runtime_transcript = include_str!("../../sdk/src/runtime/transcript_and_control_ops.rs");
+    let runtime_recall = include_str!("../../sdk/src/runtime/recall_closure_and_graph_ops.rs");
     let recall_read = include_str!("../../sdk/src/store_internal/recall_read.rs");
-    let owner_start = runtime
+    let owner_start = runtime_transcript
         .find("fn materialize_recall_owner(")
         .expect("production owner materializer");
-    let owner_end = runtime[owner_start..]
-        .find("\n    fn recall_closure_with_feature_flags(")
-        .map(|offset| owner_start + offset)
-        .expect("owner materializer boundary");
-    let owner_materializer = &runtime[owner_start..owner_end];
-    let recall_start = runtime
+    let owner_materializer = &runtime_transcript[owner_start..];
+    let recall_start = runtime_recall
         .find("fn recall_closure_with_feature_flags(")
         .expect("production recall");
-    let recall_end = runtime[recall_start..]
+    let recall_end = runtime_recall[recall_start..]
         .find("\n    fn ")
+        .or_else(|| runtime_recall[recall_start..].find("\n    pub(super) fn "))
         .map(|offset| recall_start + offset)
         .expect("production recall boundary");
-    let production_recall = &runtime[recall_start..recall_end];
+    let production_recall = &runtime_recall[recall_start..recall_end];
 
     assert!(owner_materializer.contains("materialize_long_term_owner_closure"));
     assert!(!owner_materializer.contains("read_runtime_skill_scope_snapshot"));
@@ -80,16 +86,19 @@ fn production_p8_read_has_one_session_zero_scan_zero_live_fallback() {
 
 #[test]
 fn historical_recall_is_scope_root_known_key_only_and_has_no_current_index_fallback() {
-    let runtime = include_str!("../../sdk/src/runtime.rs");
-    let recall_read = include_str!("../../sdk/src/store_internal/recall_read.rs");
-    let historical_start = recall_read
+    let runtime_recall = include_str!("../../sdk/src/runtime/recall_closure_and_graph_ops.rs");
+    let runtime_transcript = include_str!("../../sdk/src/runtime/transcript_and_control_ops.rs");
+    let runtime_exec = include_str!("../../sdk/src/runtime/recall_execution_ops.rs");
+    let recall_historical =
+        include_str!("../../sdk/src/store_internal/recall_read/historical_evidence.rs");
+    let historical_start = recall_historical
         .find("pub(crate) fn materialize_long_term_historical_scope(")
         .expect("historical scope materializer");
-    let historical_end = recall_read[historical_start..]
+    let historical_end = recall_historical[historical_start..]
         .find("\n    pub(crate) fn ")
         .map(|offset| historical_start + offset)
         .expect("historical materializer boundary");
-    let historical_materializer = &recall_read[historical_start..historical_end];
+    let historical_materializer = &recall_historical[historical_start..historical_end];
 
     assert!(historical_materializer.contains("long_term_version_scope_manifest_key"));
     assert!(historical_materializer.contains("materialize_long_term_owner_closure"));
@@ -108,9 +117,17 @@ fn historical_recall_is_scope_root_known_key_only_and_has_no_current_index_fallb
         );
     }
 
-    assert!(runtime.contains("MemoryRecallTemporalOperation::HistoricalAsOf"));
-    assert!(runtime.contains("historical_long_term_authorities"));
-    assert!(runtime.contains("PersistentRecallGraphLoadReport::default()"));
-    assert!(!runtime.contains("historical_facet"));
-    assert!(!runtime.contains("historical_graph"));
+    assert!(
+        runtime_recall.contains("MemoryRecallTemporalOperation::HistoricalAsOf")
+            || runtime_transcript.contains("MemoryRecallTemporalOperation::HistoricalAsOf")
+    );
+    assert!(runtime_exec.contains("historical_long_term_authorities"));
+    assert!(
+        runtime_recall.contains("PersistentRecallGraphLoadReport::default()")
+            || runtime_transcript.contains("PersistentRecallGraphLoadReport::default()")
+    );
+    assert!(!runtime_recall.contains("historical_facet"));
+    assert!(!runtime_recall.contains("historical_graph"));
+    assert!(!runtime_exec.contains("historical_facet"));
+    assert!(!runtime_exec.contains("historical_graph"));
 }

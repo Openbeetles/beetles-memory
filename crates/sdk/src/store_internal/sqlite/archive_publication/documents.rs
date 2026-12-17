@@ -61,7 +61,10 @@ impl Batch<'_> {
         ).map_err(sql)?.query_row(params![doc.namespace,doc.key,raw],
             |r| Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?))).optional().map_err(sql)?;
         if let Some((cell, equal)) = old {
-            if !equal && doc.namespace == "conversation_transcript" {
+            if !equal
+                && doc.namespace
+                    == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+            {
                 let actual = super::super::cell::json(
                     self.db,
                     &doc.namespace,
@@ -105,12 +108,14 @@ impl Batch<'_> {
         take(&mut self.room, blob.key.len())?;
         take(&mut self.room, blob.value.len())?;
         take(&mut self.blob_room, blob.value.len())?;
-        if blob.namespace != perception::PERCEPTION_MEDIA_NAMESPACE
-            || !matches!(
-                schema::classify_store_blob_address(&blob.namespace, &blob.key, Some(&blob.value))?,
-                schema::StoreAddressAdmission::Active(_)
-            )
-        {
+        if !matches!(
+            blob.namespace.as_str(),
+            perception::PERCEPTION_MEDIA_NAMESPACE
+                | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE
+        ) || !matches!(
+            schema::classify_store_blob_address(&blob.namespace, &blob.key, Some(&blob.value))?,
+            schema::StoreAddressAdmission::Active(_)
+        ) {
             return Err(reject("forbidden_archive_blob"));
         }
         let old=self.db.prepare_cached(
@@ -269,8 +274,8 @@ impl SqliteStoreEngine {
                 params![id,i64::try_from(counts.0).map_err(|_|reject("document_count_overflow"))?,i64::try_from(counts.1).map_err(|_|reject("document_count_overflow"))?],|r| row_get_usize(r,0)).map_err(sql)?;
             let deleted_events=publish_events(db,scope,expected,id,counts.2,true)?;
             db.execute("UPDATE bm_archive_generations SET published=1 WHERE id=?1",[id]).map_err(sql)?;
-            db.execute("UPDATE bm_store_root SET (json_rows,blob_rows,blob_bytes)=(SELECT json_rows+g.json_count-g.old_json,
-                blob_rows+g.blob_count-g.old_blob,blob_bytes+g.blob_bytes-g.old_bytes FROM bm_archive_generations g WHERE g.id=?1) WHERE singleton=1",
+            db.execute("UPDATE bm_store_root SET (json_rows,blob_rows,blob_bytes)=(SELECT bm_store_root.json_rows+g.json_count-g.old_json,
+                bm_store_root.blob_rows+g.blob_count-g.old_blob,bm_store_root.blob_bytes+g.blob_bytes-g.old_bytes FROM bm_archive_generations g WHERE g.id=?1) WHERE singleton=1",
                 [id]).map_err(sql)?;
             db.execute("INSERT INTO bm_archive_retired SELECT address,id FROM bm_archive_generations WHERE id=?1 ON CONFLICT DO NOTHING",[id]).map_err(sql)?;
             let manifest:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM bm_kv_rows WHERE born=?1 AND namespace=?2)",

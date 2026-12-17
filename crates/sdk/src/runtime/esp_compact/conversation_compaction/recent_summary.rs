@@ -1,21 +1,35 @@
 use super::*;
-use crate::runtime::esp_compact::turn_transcript_ops::NS_SESS_SUM;
 use crate::store_internal::event::MemoryStoreEventKind;
 use bm_core::llm::{LlmClient, LlmHttpClient, Message, ToolChoicePolicy};
-use bm_core::memory::TranscriptReplayView;
-use bm_core::util::{scrub_credentials, truncate_content_to_max};
-use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
-struct RecentSummary {
-    sequence: u64,
-    relationship_id: Option<String>,
-    text: String,
+struct MaintenanceLlmModel<'a> {
+    http: &'a mut dyn LlmHttpClient,
+    llm: &'a dyn LlmClient,
+}
+
+impl ConversationCompactionModel for MaintenanceLlmModel<'_> {
+    fn summarize(&mut self, previous_summary: &str, dialogue: &str) -> Result<String> {
+        let prompt = if previous_summary.is_empty() {
+            dialogue.to_owned()
+        } else {
+            format!("Previous summary:\n{previous_summary}\n\nNew dialogue:\n{dialogue}")
+        };
+        let reply = self.llm.chat(
+            self.http,
+            "Summarize the authorized conversation prefix concisely or return null.",
+            &[Message {
+                role: std::borrow::Cow::Borrowed("user"),
+                content: prompt,
+            }],
+            None,
+            ToolChoicePolicy::Auto,
+        )?;
+        Ok(reply.content.trim().to_owned())
+    }
 }
 
 impl MemoryRuntime {
-    /// Automatic refresh summarizes just the latest authorized turn. Only an
-    /// explicit checkpoint can establish a contiguous prefix for projection.
+    /// Unified compaction checkpoint projection (replaces retired `sess_sum`).
     pub(in super::super) fn projected_summary(
         &self,
         key: &ConversationKey,
@@ -25,44 +39,14 @@ impl MemoryRuntime {
         {
             return Ok((0, None));
         }
-        if let Some(checkpoint) = self.visible_checkpoint(key)? {
-            return Ok((checkpoint.through_sequence, Some(checkpoint.summary)));
-        }
-        let automatic = self
-            .config
-            .store
-            .get_json::<RecentSummary>(NS_SESS_SUM, &self.summary_key(key))?;
-        Ok((
-            0,
-            automatic
-                .filter(|s| {
-                    s.relationship_id.as_deref() == self.active_continuity_relationship_id()
-                })
-                .map(|s| s.text),
-        ))
+        Ok(match self.visible_checkpoint(key)? {
+            Some(checkpoint) => (checkpoint.through_sequence, Some(checkpoint.summary)),
+            None => (0, None),
+        })
     }
 
-    pub(super) fn retract_maintenance_summary(
-        &self,
-        key: &ConversationKey,
-        affected: Option<u64>,
-        rows: &mut Vec<CompactMutation>,
-    ) -> Result<()> {
-        let address = self.summary_key(key);
-        if self
-            .config
-            .store
-            .get_json::<RecentSummary>(NS_SESS_SUM, &address)?
-            .is_some_and(|s| affected.is_none_or(|seq| seq == s.sequence))
-        {
-            rows.push(CompactMutation::DeleteJson {
-                namespace: NS_SESS_SUM.into(),
-                key: address,
-            });
-        }
-        Ok(())
-    }
-
+    /// Incrementally folds `prev.through_sequence + 1 ..= head.effective_settled_last()`
+    /// into the single `tx_compact` checkpoint without crossing any `Open` turn.
     #[inline(never)]
     pub(in super::super) fn refresh_authorized_summary(
         &self,
@@ -79,84 +63,66 @@ impl MemoryRuntime {
             return Ok(false);
         }
         let key = self.projection_conversation_key()?;
-        let (generation, sequence, dialogue) = {
+        let (generation, revision, through, previous) = {
             let _guard = self.config.store.transcript_guard()?;
             let head = self.read_head(&key)?;
-            if head.last == 0
-                || self
-                    .visible_checkpoint(&key)?
-                    .is_some_and(|p| p.through_sequence >= head.last)
-            {
+            let settled = head.effective_settled_last();
+            if settled == 0 {
                 return Ok(false);
             }
-            let turn = self.read_sequence(&head, head.last)?;
-            if self.check_source_mount(&turn).is_err()
-                || !ConversationCompactionFold::source_accepts_durable_governance(&turn, false)
-            {
+            let prev = self.visible_checkpoint(&key)?;
+            if prev.as_ref().is_some_and(|p| p.through_sequence >= settled) {
                 return Ok(false);
             }
-            let mut dialogue = String::new();
-            for message in turn.visible_session_messages(TranscriptReplayView::ModelContext) {
-                let room = 2048usize.saturating_sub(dialogue.len() + message.role.len() + 3);
-                if room == 0 {
-                    break;
-                }
-                let text = scrub_credentials(&message.content);
-                let mut end = room.min(text.len());
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                dialogue.push_str(&message.role);
-                dialogue.push_str(": ");
-                dialogue.push_str(&text[..end]);
-                dialogue.push('\n');
+            (head.generation, head.revision, settled, prev)
+        };
+        let prefix = Prefix {
+            generation,
+            revision,
+            checkpoint: previous,
+        };
+        let work = self.fold_limits(&prefix)?;
+        let after = prefix
+            .checkpoint
+            .as_ref()
+            .map_or(0, |cp| cp.through_sequence);
+        let mut fold = ConversationCompactionFold::new(prefix.checkpoint.as_deref());
+        fold.limit_summary_chars(work.chars);
+        let mut model = MaintenanceLlmModel { http, llm };
+        let mut model_opt: Option<&mut dyn ConversationCompactionModel> = Some(&mut model);
+        let mut any_eligible = false;
+        for seq in (after + 1)..=through {
+            let turn = self.compaction_turn(&key, generation, seq, Some(&work))?;
+            if ConversationCompactionFold::source_accepts_durable_governance(&turn, false) {
+                any_eligible = true;
             }
-            (head.generation, head.last, dialogue)
-        };
-        if dialogue.is_empty() {
+            fold.observe(&turn, false, &mut model_opt)?;
+        }
+        if !any_eligible {
             return Ok(false);
         }
-        let reply = llm.chat(
-            http,
-            "Summarize the authorized recent conversation concisely or return null.",
-            &[Message {
-                role: std::borrow::Cow::Borrowed("user"),
-                content: dialogue,
-            }],
-            None,
-            ToolChoicePolicy::Auto,
-        )?;
-        let text = reply.content.trim();
-        if text.is_empty()
-            || text == "null"
-            || text.len() > 4 * bm_core::memory::SESSION_SUMMARY_MAX_LEN
-        {
+        fold.flush(&mut model_opt)?;
+        let now = self.config.clock.now_secs().max(1);
+        let checkpoint = self.finish_fold(fold, &key, revision, now)?;
+        let trimmed = checkpoint.summary.trim();
+        if trimmed.is_empty() || trimmed == "null" {
             return Ok(false);
         }
-        let summary = RecentSummary {
-            sequence,
-            relationship_id: self.active_continuity_relationship_id().map(str::to_owned),
-            text: truncate_content_to_max(
-                &scrub_credentials(text),
-                bm_core::memory::SESSION_SUMMARY_MAX_LEN,
-            )
-            .into_owned(),
-        };
         let _guard = self.config.store.transcript_guard()?;
         let head = self.read_head(&key)?;
-        if head.generation != generation || head.last != sequence {
+        if head.generation != generation || head.effective_settled_last() < through {
             return Err(conflict());
         }
         let address = self.summary_key(&key);
-        let record = CompactEspStore::put_json_serialized(NS_SESS_SUM, &address, &summary)?;
+        let record = CompactEspStore::put_json_serialized(CHECKPOINT, &address, &*checkpoint)?;
         let event = self.make_store_event(
-            "maint-sum",
+            "maint-compact",
             MemoryStoreEventKind::MemoryWrite,
-            NS_SESS_SUM,
+            CHECKPOINT,
             &address,
         );
         self.config.store.commit_records(
-            "transcript-maintenance-summary",
+            "transcript-maintenance-compaction",
             vec![record],
             vec![event],
         )?;

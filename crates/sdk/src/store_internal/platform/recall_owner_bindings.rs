@@ -40,14 +40,33 @@ impl StorePlatform {
                     value,
                     ..
                 } if recall_index_namespace_for_json_owner(namespace).is_some() => {
-                    let digest =
-                        RecallIndexAddress::json(namespace, key, 1, 0, value)?.content_sha256;
-                    Some(("json", namespace.as_str(), key.as_str(), Some(digest)))
+                    if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                        && value.pointer("/turn_phase/phase").and_then(|v| v.as_str())
+                            == Some("open")
+                    {
+                        None
+                    } else {
+                        let digest =
+                            RecallIndexAddress::json(namespace, key, 1, 0, value)?.content_sha256;
+                        Some(("json", namespace.as_str(), key.as_str(), Some(digest)))
+                    }
                 }
                 StoreMutation::DeleteJson { namespace, key, .. }
                     if recall_index_namespace_for_json_owner(namespace).is_some() =>
                 {
-                    Some(("json", namespace.as_str(), key.as_str(), None))
+                    if namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                        && self
+                            .engine
+                            .get_json_value(namespace, key)?
+                            .as_ref()
+                            .and_then(|v| v.pointer("/turn_phase/phase"))
+                            .and_then(|v| v.as_str())
+                            == Some("open")
+                    {
+                        None
+                    } else {
+                        Some(("json", namespace.as_str(), key.as_str(), None))
+                    }
                 }
                 StoreMutation::PutBlob {
                     namespace,

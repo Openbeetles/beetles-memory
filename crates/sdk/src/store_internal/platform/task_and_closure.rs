@@ -49,57 +49,45 @@ impl ConversationTranscriptStore for StorePlatform {
     }
 
     fn remember_conversation_alias(&self, alias: &TranscriptConversationAlias) -> Result<()> {
-        let _transaction_guard = self.lock_transaction("archive_recall_alias_write")?;
-        let owner_key = alias.storage_key();
-        let value = bm_core::compact_runtime::json::to_value(alias)
-            .map_err(|error| Error::config("archive_recall_manifest", error.to_string()))?;
-        let manifest_key = ArchiveRecallAddress::key(
+        let _transaction_guard =
+            self.lock_transaction("conversation_meta_external_thread_write")?;
+        let key = ConversationKey::new(
             &alias.memory_space_id,
-            &alias.mounted_subject_id,
-            RecallIndexAddressKind::Json,
-            "conversation_transcript_alias",
-            &owner_key,
+            &alias.channel_id,
+            &alias.conversation_id,
         )?;
-        let (previous, _) = self.load_typed_recall_index::<ArchiveRecallAddress>(&manifest_key)?;
-        let previous_entries = previous
-            .as_ref()
-            .map(|index| index.entries.as_slice())
-            .unwrap_or(&[]);
-        let address = RecallIndexAddress::json(
-            "conversation_transcript_alias",
-            &owner_key,
-            next_entry_revision(
-                previous_entries,
-                RecallIndexAddressKind::Json,
-                "conversation_transcript_alias",
-                &owner_key,
-            ),
+        let Some((mutation, precondition)) = self.plan_conversation_meta_external_thread_upsert(
+            &key,
+            &alias.mounted_subject_id,
+            &alias.chat_id,
             alias.updated_at,
-            &value,
-        )?;
-        let index = self.plan_archive_index_upsert_for_scope(
-            &alias.memory_space_id,
-            &alias.mounted_subject_id,
-            address,
-        )?;
+        )?
+        else {
+            return Ok(());
+        };
         let mut scope = self.recall_scope();
         scope.memory_space_id.clone_from(&alias.memory_space_id);
         scope.subject_id.clone_from(&alias.mounted_subject_id);
         scope.channel.clone_from(&alias.channel_id);
         scope.chat_id.clone_from(&alias.chat_id);
         scope.conversation_id = Some(alias.conversation_id.clone());
-        self.commit_recall_indexed_mutations(
-            "archive.conversation_alias.write",
+        let batch = StoreMutationBatch {
+            transaction_id: format!(
+                "v32-meta-thread:{}:{}",
+                ConversationMeta::storage_key_for(&key, &alias.mounted_subject_id),
+                alias.updated_at
+            ),
+            operation: "conversation_meta.external_thread.write".to_string(),
             scope,
-            vec![StoreMutation::PutJson {
-                namespace: "conversation_transcript_alias".to_string(),
-                key: owner_key.clone(),
-                value,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: "conversation_transcript_alias".to_string(),
-                record_key: owner_key,
-            }],
-            vec![index],
+            mutations: vec![mutation],
+        };
+        self.commit_governed_memory_transaction_authorized(
+            batch,
+            StoreCommitPreconditions::new(&[precondition], &[]),
+            None,
+            None,
+            None,
+            None,
         )?;
         Ok(())
     }
@@ -111,21 +99,44 @@ impl ConversationTranscriptStore for StorePlatform {
         channel_id: &str,
         chat_id: &str,
     ) -> Result<Option<String>> {
-        let key = TranscriptConversationAlias::storage_key_for(
-            memory_space_id,
-            mounted_subject_id,
-            channel_id,
-            chat_id,
+        use crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE;
+        let prefix = format!(
+            "{}__{}__{}__",
+            super::unified_transcript_ops::encode_labeled_prefix("subject", mounted_subject_id),
+            super::unified_transcript_ops::encode_labeled_prefix("ms", memory_space_id),
+            super::unified_transcript_ops::encode_labeled_prefix("ch", channel_id),
         );
-        Ok(self
-            .json_get::<TranscriptConversationAlias>("conversation_transcript_alias", &key)?
-            .filter(|alias| {
-                alias.memory_space_id == memory_space_id
-                    && alias.mounted_subject_id == mounted_subject_id
-                    && alias.channel_id == channel_id
-                    && alias.chat_id == chat_id
-            })
-            .map(|alias| alias.conversation_id))
+        let keys = self.engine.list_json_keys_by_prefix_window(
+            CONVERSATION_META_NAMESPACE,
+            &prefix,
+            None,
+            usize::MAX,
+        )?;
+        let mut best: Option<(u64, String)> = None;
+        for meta_key in keys {
+            let Some(meta) =
+                self.json_get::<ConversationMeta>(CONVERSATION_META_NAMESPACE, &meta_key)?
+            else {
+                continue;
+            };
+            if meta.key.memory_space_id == memory_space_id
+                && meta.mounted_subject_id == mounted_subject_id
+                && meta.key.channel_id == channel_id
+                && meta.external_thread_id.as_deref() == Some(chat_id)
+            {
+                let replace = match &best {
+                    None => true,
+                    Some((ts, conv_id)) => {
+                        meta.updated_at > *ts
+                            || (meta.updated_at == *ts && meta.key.conversation_id > *conv_id)
+                    }
+                };
+                if replace {
+                    best = Some((meta.updated_at, meta.key.conversation_id));
+                }
+            }
+        }
+        Ok(best.map(|(_, conv_id)| conv_id))
     }
 
     fn get_turn(
@@ -134,16 +145,26 @@ impl ConversationTranscriptStore for StorePlatform {
         mounted_subject_id: &str,
         turn_id: &str,
     ) -> Result<Option<TranscriptTurnRecord>> {
-        let owner_key = transcript_turn_storage_key(key, mounted_subject_id, turn_id);
-        let Some(value) = self
-            .engine
-            .get_json_value("conversation_transcript", &owner_key)?
+        let owner_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
+            key,
+            mounted_subject_id,
+            turn_id,
+        );
+        let Some(value) = self.engine.get_json_value(
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            &owner_key,
+        )?
         else {
             return Ok(None);
         };
-        let record = bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value)
-            .map_err(|error| Error::config("conversation_transcript_page", error.to_string()))?;
-        if record.key != *key || record.subject != mounted_subject_id {
+        let header = bm_core::compact_runtime::json::from_value::<
+            bm_core::memory::TranscriptTurnHeader,
+        >(value)
+        .map_err(|error| Error::config("conversation_transcript_page", error.to_string()))?;
+        if header.turn_phase.is_open() {
+            return Ok(None);
+        }
+        if header.key != *key || header.mounted_subject_id != mounted_subject_id {
             return Err(Error::config(
                 "conversation_recall_manifest",
                 "transcript owner scope differs from the requested subject root",
@@ -157,16 +178,16 @@ impl ConversationTranscriptStore for StorePlatform {
             )
         })?;
         self.validate_conversation_manifest_subject(&head, mounted_subject_id)?;
-        let page_id = Self::conversation_page_for_sequence(record.sequence)?;
-        let records =
-            self.load_validated_conversation_page_records(key, mounted_subject_id, &head, page_id)?;
-        if !records.iter().any(|candidate| candidate == &record) {
+        let page_id = Self::conversation_page_for_sequence(header.turn_seq)?;
+        let headers =
+            self.load_validated_conversation_page_headers(key, mounted_subject_id, &head, page_id)?;
+        if !headers.iter().any(|candidate| candidate == &header) {
             return Err(Error::config(
                 "conversation_transcript_page",
                 "transcript owner is not bound by its sequence page",
             ));
         }
-        Ok(Some(record))
+        Ok(Some(self.load_and_project_turn_record(&header)?))
     }
 
     fn list_turns(
@@ -1104,6 +1125,7 @@ impl StorePlatform {
             false
         };
         let mut report = planned.report;
+        drop(_transaction_guard);
         for turn_id in &report.affected_turn_ids {
             report
                 .derived_memory_refs

@@ -26,6 +26,19 @@ fn inbound_messages_map_to_adapter_commands() {
             "command.long_term.policy.list",
             "command.long_term.policy.detail",
             "command.transcript.attrs",
+            "command.list_conversations",
+            "command.create_conversation",
+            "command.update_conversation_meta",
+            "command.query_transcript_timeline",
+            "command.search_transcripts",
+            "command.compact_conversation",
+            "command.export_transcript",
+            "command.begin_turn",
+            "command.append_turn_items",
+            "command.finish_turn",
+            "command.record_work_milestone",
+            "command.read_turn_items_page",
+            "command.read_transcript_blob",
             "command.capabilities",
             "subscribe.projection",
             "subscribe.inspection",
@@ -88,7 +101,7 @@ fn esp_standalone_wss_is_summary_only_with_bounded_frames() {
     assert!(catalog.adapter.wss.visible);
 
     let report = MemoryStoreHandle::open(
-        StoreBackendConfig::in_memory(ProfileId::EspStandaloneMemory).expect("store config"),
+        StoreBackendConfig::embedded(ProfileId::EspStandaloneMemory).expect("store config"),
     )
     .expect("store")
     .runtime_budget();

@@ -789,13 +789,9 @@ pub(crate) fn import_continuity_snapshot(
         long_term_memory_write_store
             .upsert_many(&plan.accepted_long_term_drafts, snapshot.exported_at)?;
     }
-    if let Some(write) = plan.writes.summary.as_ref() {
-        ctx.session_summary_store.set_with_count(
-            &write.chat_id,
-            &write.summary,
-            write.message_count,
-        )?;
-    }
+    // Legacy `session_summary` namespace is retired in Store v32 (compaction checkpoints are
+    // locally derived and never imported across stores); skip legacy summary writes cleanly.
+    let _ = &plan.writes.summary;
     macro_rules! apply_write {
         ($field:ident, $store:expr) => {
             if let Some(write) = plan.writes.$field.as_ref() {

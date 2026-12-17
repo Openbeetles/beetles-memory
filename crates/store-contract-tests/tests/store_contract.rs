@@ -71,6 +71,12 @@ fn in_memory_store_platform_covers_core_runtime_paths() {
 
     assert_eq!(platform.memory_system_kind(), MemorySystemKind::Standalone);
 
+    let skill_owner = support::seed_runtime_skill(&platform, "runtime-alpha");
+    assert_eq!(
+        support::read_runtime_skill_owner(&platform, &skill_owner.physical_key),
+        skill_owner
+    );
+
     let state_fs = platform.state_fs();
     state_fs
         .write("runtime/state.json", br#"{"ready":true}"#)
@@ -82,12 +88,6 @@ fn in_memory_store_platform_covers_core_runtime_paths() {
     assert_eq!(state_fs.list_dir("runtime").unwrap(), vec!["state.json"]);
     state_fs.remove("runtime/state.json").unwrap();
     assert_eq!(state_fs.read("runtime/state.json").unwrap(), None);
-
-    let skill_owner = support::seed_runtime_skill(&platform, "runtime-alpha");
-    assert_eq!(
-        support::read_runtime_skill_owner(&platform, &skill_owner.physical_key),
-        skill_owner
-    );
 
     let skill_meta = platform.skill_meta_store();
     skill_meta
@@ -105,25 +105,17 @@ fn in_memory_store_platform_covers_core_runtime_paths() {
     );
 
     let sessions = platform.session_store();
-    sessions
+    assert!(sessions
         .append("chat-a", "user", "remember the camera")
-        .unwrap();
-    sessions.append("chat-a", "assistant", "noted").unwrap();
-    assert_eq!(sessions.message_count("chat-a").unwrap(), 2);
-    assert_eq!(
-        sessions.load_recent("chat-a", 1).unwrap()[0].content,
-        "noted"
-    );
-    assert_eq!(sessions.list_chat_ids().unwrap(), vec!["chat-a"]);
+        .is_err());
+    assert_eq!(sessions.message_count("chat-a").unwrap(), 0);
+    assert!(sessions.list_chat_ids().unwrap().is_empty());
 
     let summaries = platform.session_summary_store();
-    summaries
+    assert!(summaries
         .set_with_count("chat-a", "camera context", 2)
-        .unwrap();
-    assert_eq!(
-        summaries.get_with_count("chat-a").unwrap(),
-        Some(("camera context".to_string(), 2))
-    );
+        .is_err());
+    assert_eq!(summaries.get_with_count("chat-a").unwrap(), None);
 
     let memory = platform.memory_store();
     memory.set_memory("stable memory").unwrap();

@@ -29,16 +29,42 @@ impl StorePlatform {
             if before.is_some() && old.is_none() {
                 return Err(Error::config(STAGE, "changed transcript message identity"));
             }
-            if old.as_ref() == Some(&row) {
+            let actual_before = if let Some(expected_old) = old.as_ref() {
+                match self.engine.get_json_value(NAMESPACE, &key)? {
+                    Some(raw) => match serde_json::from_value::<MessageIndexRow>(raw.clone()) {
+                        Ok(actual_row)
+                            if actual_row.validate(&key).is_ok()
+                                && actual_row.locator == row.locator
+                                && actual_row.message_sequence == row.message_sequence =>
+                        {
+                            if actual_row == row {
+                                continue;
+                            }
+                            // Preserve exact on-disk row for CAS when v32 BlobBacked terms
+                            // or indexed_truncated differ from preview-derived `expected_old`.
+                            if actual_row.lifecycle == expected_old.lifecycle
+                                && actual_row.redaction == expected_old.redaction
+                            {
+                                Some(raw)
+                            } else {
+                                Some(serde_json::to_value(expected_old).map_err(serde_error)?)
+                            }
+                        }
+                        _ => Some(serde_json::to_value(expected_old).map_err(serde_error)?),
+                    },
+                    None => Some(serde_json::to_value(expected_old).map_err(serde_error)?),
+                }
+            } else {
+                None
+            };
+            if old.as_ref() == Some(&row) && actual_before.is_none() {
                 continue;
             }
             plans.push((
                 NAMESPACE,
                 key,
                 serde_json::to_value(row).map_err(serde_error)?,
-                old.map(serde_json::to_value)
-                    .transpose()
-                    .map_err(serde_error)?,
+                actual_before,
             ));
         }
         if !previous.is_empty() {
@@ -52,8 +78,27 @@ impl StorePlatform {
 
     pub(super) fn verify_turn_message_rows(&self, record: &TranscriptTurnRecord) -> Result<()> {
         for expected in MessageIndexRow::for_turn(record)? {
-            let actual: Option<MessageIndexRow> = self.json_get(NAMESPACE, &expected.key())?;
-            if actual.as_ref() != Some(&expected) {
+            let key = expected.key();
+            let actual: Option<MessageIndexRow> = self.json_get(NAMESPACE, &key)?;
+            let Some(actual) = actual else {
+                return Err(Error::config(
+                    STAGE,
+                    "indexed message differs from transcript",
+                ));
+            };
+            let matches_exact = actual == expected;
+            // Allow v32 BlobBacked rows that carry extra terms beyond the preview excerpt
+            // while still enforcing exact locator, sequence, lifecycle, and redaction states.
+            let matches_v32_blob_row = actual.locator == expected.locator
+                && actual.message_sequence == expected.message_sequence
+                && actual.lifecycle == expected.lifecycle
+                && actual.redaction == expected.redaction
+                && matches!(
+                    actual.lifecycle,
+                    TranscriptLifecycleState::Active | TranscriptLifecycleState::Archived
+                )
+                && actual.redaction == TranscriptRedactionState::RawAvailable;
+            if !matches_exact && !matches_v32_blob_row {
                 return Err(Error::config(
                     STAGE,
                     "indexed message differs from transcript",
@@ -89,6 +134,94 @@ impl StorePlatform {
                 return Ok(true);
             }
         }
+    }
+
+    fn hydrate_v32_message_blob_text_for_search(
+        &self,
+        record: &TranscriptTurnRecord,
+        item_id: &str,
+    ) -> Result<Option<String>> {
+        let turn_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
+            &record.key,
+            &record.subject,
+            &record.turn_id,
+        );
+        let Some(raw_header) = self.engine.get_json_value(
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            &turn_key,
+        )?
+        else {
+            return Ok(None);
+        };
+        let header: bm_core::memory::TranscriptTurnHeader =
+            bm_core::compact_runtime::json::from_value(raw_header)
+                .map_err(|error| Error::config(STAGE, error.to_string()))?;
+        if header.item_count == 0 {
+            return Ok(None);
+        }
+        let item_prefix = bm_core::memory::TranscriptItemRecord::conversation_prefix(
+            &header.key,
+            &header.mounted_subject_id,
+        );
+        let after = header.first_item_seq.checked_sub(1).map(|prev| {
+            bm_core::memory::TranscriptItemRecord::storage_key_for(
+                &header.key,
+                &header.mounted_subject_id,
+                prev,
+            )
+        });
+        let max_key = bm_core::memory::TranscriptItemRecord::storage_key_for(
+            &header.key,
+            &header.mounted_subject_id,
+            header.last_item_seq,
+        );
+        let item_keys = self.engine.list_json_keys_by_prefix_window(
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+            &item_prefix,
+            after.as_deref(),
+            usize::try_from(
+                header
+                    .last_item_seq
+                    .saturating_sub(header.first_item_seq)
+                    .saturating_add(1),
+            )
+            .unwrap_or(usize::MAX),
+        )?;
+        for item_key in item_keys {
+            if item_key > max_key {
+                break;
+            }
+            let Some(raw_item) = self.engine.get_json_value(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+                &item_key,
+            )?
+            else {
+                continue;
+            };
+            let item: bm_core::memory::TranscriptItemRecord =
+                bm_core::compact_runtime::json::from_value(raw_item)
+                    .map_err(|error| Error::config(STAGE, error.to_string()))?;
+            if item.item_id != item_id
+                || item.redaction_state != TranscriptRedactionState::RawAvailable
+            {
+                continue;
+            }
+            let text_ref = match &item.payload {
+                bm_core::memory::TranscriptItemPayload::UserMessage(body) => &body.text,
+                bm_core::memory::TranscriptItemPayload::AssistantMessage(body) => &body.text,
+                _ => return Ok(None),
+            };
+            if let bm_core::memory::TextBodyRef::BlobBacked { blob_key, .. } = text_ref {
+                if let Some(bytes) = self.engine.get_blob(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                    blob_key,
+                )? {
+                    return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
+                }
+            }
+            return Ok(None);
+        }
+        Ok(None)
     }
 
     fn indexed_turn(&self, locator: &TranscriptLocator) -> Result<TranscriptTurnRecord> {
@@ -385,14 +518,29 @@ impl StorePlatform {
                 let Some(content) = record.visible_message_content(message, query.view) else {
                     continue;
                 };
-                if TranscriptSearchNormalizerV1::excerpt(
+                let mut matched = !TranscriptSearchNormalizerV1::excerpt(
                     content,
                     &query.query,
                     MAX_TRANSCRIPT_SEARCH_EXCERPT_CHARS,
                 )?
                 .highlights
-                .is_empty()
-                {
+                .is_empty();
+                if !matched {
+                    // For BlobBacked v32 long messages, fall back to hydrating the exclusive blob
+                    // text when the matched term lives beyond the 512-byte preview excerpt.
+                    if let Some(blob_text) =
+                        self.hydrate_v32_message_blob_text_for_search(&record, &message.message_id)?
+                    {
+                        matched = !TranscriptSearchNormalizerV1::excerpt(
+                            &blob_text,
+                            &query.query,
+                            MAX_TRANSCRIPT_SEARCH_EXCERPT_CHARS,
+                        )?
+                        .highlights
+                        .is_empty();
+                    }
+                }
+                if !matched {
                     continue;
                 }
                 if candidates.len() == query.limit {
@@ -448,6 +596,7 @@ impl StorePlatform {
                     content_generation: 0,
                     index_generation: 0,
                     position: 0,
+                    item_position: 0,
                     catalog_after: None,
                     search_after: Some(last),
                     incarnation: keyring.incarnation.clone(),

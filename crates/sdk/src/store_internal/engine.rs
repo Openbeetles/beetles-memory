@@ -493,6 +493,22 @@ pub trait StoreEngine: StoreEventLog {
         request: &StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
     ) -> Result<StoreScopedVisualMediaProjection>;
+    fn read_scoped_projection_with_transcript_blobs(
+        &self,
+        request: &StoreScopedProjectionRequest,
+        capacity: StoreCapacityBudget,
+        include_visual_media: bool,
+    ) -> Result<StoreScopedVisualMediaProjection> {
+        if include_visual_media {
+            self.read_scoped_projection_with_visual_media(request, capacity)
+        } else {
+            let projection = self.read_scoped_projection(request, capacity)?;
+            Ok(StoreScopedVisualMediaProjection {
+                projection,
+                blobs: Vec::new(),
+            })
+        }
+    }
     fn replace_scoped_projection(
         &self,
         request: &StoreScopedProjectionReplaceRequest,
@@ -618,6 +634,27 @@ pub trait StoreEngine: StoreEventLog {
         selection.select(rows, after, limit)
     }
     fn list_json_keys(&self, namespace: &str) -> Result<Vec<String>>;
+    fn list_json_keys_by_prefix_window(
+        &self,
+        namespace: &str,
+        prefix: &str,
+        after_key: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut keys: Vec<String> = self
+            .list_json_keys(namespace)?
+            .into_iter()
+            .filter(|key| {
+                key.starts_with(prefix) && after_key.is_none_or(|after| key.as_str() > after)
+            })
+            .collect();
+        keys.sort_unstable();
+        keys.truncate(limit);
+        Ok(keys)
+    }
     fn get_blob(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>>;
     #[cfg(feature = "nonproduction-replay-harness")]
     fn put_blob(&self, namespace: &str, key: &str, value: &[u8]) -> Result<()>;
@@ -680,6 +717,17 @@ pub trait StoreEngine: StoreEventLog {
         blobs: &[StoreSnapshotBlob],
         events: &[MemoryStoreEvent],
     ) -> Result<StoreSnapshotReplaceReport>;
+}
+
+pub(crate) fn prefix_exclusive_upper_bound(prefix: &str) -> Option<String> {
+    let mut bytes = prefix.as_bytes().to_vec();
+    while let Some(last) = bytes.pop() {
+        if last < 0x7f {
+            bytes.push(last + 1);
+            return String::from_utf8(bytes).ok();
+        }
+    }
+    None
 }
 
 #[cfg(test)]

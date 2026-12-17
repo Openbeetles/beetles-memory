@@ -600,6 +600,13 @@ fn semantic_limit_constructors_reject_zero_and_cross_field_impossibilities() {
             redaction_items_per_page: 1,
             derived_refs_per_report: 1,
             repair_issues_per_report: 1,
+            transcript_inline_text_max_bytes: 1024,
+            transcript_message_max_bytes: 4096,
+            transcript_index_max_bytes: 0,
+            transcript_index_max_terms: 0,
+            tool_payload_inline_max_bytes: 512,
+            tool_payload_blob_max_bytes: 0,
+            max_items_per_append_batch: 4,
         })
         .is_err());
 }

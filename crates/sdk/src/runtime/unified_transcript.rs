@@ -1,0 +1,900 @@
+use super::*;
+use crate::ops::V32DurableMutationExecution;
+use crate::store_internal::{
+    V32AppendTurnItemsReport, V32BeginTurnReport, V32FinishTurnReport, V32TransitionLifecycleReport,
+};
+use bm_core::memory::{
+    AppendTurnItemsIntent, BeginTurnIntent, ConversationKey, ConversationMeta,
+    CreateConversationIntent, FinishTurnIntent, MemoryMutationOperationIdentity,
+    MethodLearningMaterialSourceV1, PerceptionReplyEvidenceV1, PerceptionRetentionCeiling,
+    PostTurnLearningEvidenceV3, ReadTranscriptBlobQuery, TranscriptBlobContent,
+    TranscriptItemCursor, TranscriptItemInput, TranscriptItemPayload, TranscriptItemRecord,
+    TranscriptLifecycleGranularity, TranscriptLifecycleState, TranscriptLifecycleTransition,
+    TranscriptPerceptionItemUse, TranscriptRedactionState, TranscriptReplayView,
+    TranscriptTurnView, TurnExecutionObservation, TurnExecutionObservationQuery,
+    TurnExecutionObservationView, TurnTerminalStatus, UpdateConversationMetaIntent,
+    WorkMilestonePhase,
+};
+use sha2::{Digest, Sha256};
+
+fn durable_intent_digest<T: serde::Serialize>(domain: &str, intent: &T) -> Result<String> {
+    let bytes = bm_core::compact_runtime::json::to_vec(intent)
+        .map_err(|e| Error::config("v32_durable_intent", e.to_string()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(domain.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(&bytes);
+    Ok(format!("sha256:{:x}", hasher.finalize()))
+}
+
+impl MemoryRuntime {
+    fn enforce_v32_memory_space(
+        &self,
+        operation: &'static str,
+        memory_space_id: &str,
+    ) -> Result<()> {
+        if memory_space_id != self.config.memory_space_id {
+            return Err(Error::config_code(operation, "cross_memory_space_denied"));
+        }
+        Ok(())
+    }
+
+    pub fn create_conversation(
+        &self,
+        mut intent: CreateConversationIntent,
+    ) -> Result<ConversationMeta> {
+        const OP: &str = "write.conversation.create";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
+        if intent.now_secs == 0 {
+            intent.now_secs = self.config.clock.now_secs().max(1);
+        }
+        let platform = self.store_platform_for_memory_space(OP)?;
+        let meta = platform.v32_create_conversation(&self.config.subject_id, &intent)?;
+        self.audit(OP, true, "conversation_created");
+        Ok(meta)
+    }
+
+    pub fn update_conversation_meta(
+        &self,
+        mut intent: UpdateConversationMetaIntent,
+    ) -> Result<ConversationMeta> {
+        const OP: &str = "write.conversation.update";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
+        if intent.now_secs == 0 {
+            intent.now_secs = self.config.clock.now_secs().max(1);
+        }
+        let platform = self.store_platform_for_memory_space(OP)?;
+        let meta = platform.v32_update_conversation_meta(&self.config.subject_id, &intent)?;
+        self.audit(OP, true, "conversation_meta_updated");
+        Ok(meta)
+    }
+
+    pub fn begin_turn(&self, mut intent: BeginTurnIntent) -> Result<V32BeginTurnReport> {
+        const OP: &str = "write.turn.begin";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
+        if intent.now_secs == 0 {
+            intent.now_secs = self.config.clock.now_secs().max(1);
+        }
+        let budget = self.runtime_budget().transcript_governance_budget;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        let (source_scope, learning_ceiling) =
+            self.resolve_v32_turn_governance_scope(intent.mounted_relationship_id.as_deref())?;
+        let report = platform.v32_begin_turn_with_scope(
+            &self.config.subject_id,
+            &intent,
+            &budget,
+            source_scope,
+            Some(learning_ceiling),
+        )?;
+        self.audit(
+            OP,
+            true,
+            if report.already_committed {
+                "turn_begin_idempotent"
+            } else {
+                "turn_opened"
+            },
+        );
+        Ok(report)
+    }
+
+    pub fn append_turn_items(
+        &self,
+        mut intent: AppendTurnItemsIntent,
+    ) -> Result<V32AppendTurnItemsReport> {
+        const OP: &str = "write.turn.append";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
+        if intent.now_secs == 0 {
+            intent.now_secs = self.config.clock.now_secs().max(1);
+        }
+        let budget = self.runtime_budget().transcript_governance_budget;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        self.attach_live_visual_and_external_taint(platform, &mut intent)?;
+        let report = platform.v32_append_turn_items(&self.config.subject_id, &intent, &budget)?;
+        self.audit(
+            OP,
+            true,
+            if report.already_applied {
+                "turn_append_idempotent"
+            } else {
+                "turn_items_appended"
+            },
+        );
+        Ok(report)
+    }
+
+    pub fn finish_turn(&self, mut intent: FinishTurnIntent) -> Result<V32FinishTurnReport> {
+        const OP: &str = "write.turn.finish";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
+        if intent.now_secs == 0 {
+            intent.now_secs = self.config.clock.now_secs().max(1);
+        }
+        let budget = self.runtime_budget().transcript_governance_budget;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        if let Some(evidence) = intent.learning_evidence.as_deref() {
+            if intent.terminal_status != TurnTerminalStatus::Completed {
+                return Err(Error::config_code(
+                    OP,
+                    "learning_evidence_requires_completed_turn",
+                ));
+            }
+            validate_v32_turn_learning_evidence(
+                platform,
+                &self.config.subject_id,
+                &intent.key,
+                &intent.turn_id,
+                evidence,
+            )?;
+        }
+        let fallback_chat_id = (intent.key.channel_id == self.config.scope.channel)
+            .then_some(self.config.scope.chat_id.as_str());
+        let report = platform.v32_finish_turn_with_chat_id(
+            &self.config.subject_id,
+            &intent,
+            &budget,
+            fallback_chat_id,
+        )?;
+        if report.permits_post_turn_learning {
+            self.enqueue_post_turn_learning_for_v32_turn(platform, &report.header)?;
+        }
+        self.audit(OP, true, "turn_settled");
+        Ok(report)
+    }
+
+    pub fn create_conversation_durable(
+        &self,
+        mut intent: CreateConversationIntent,
+        operation: MemoryMutationOperationIdentity,
+    ) -> Result<V32DurableMutationExecution<ConversationMeta>> {
+        const OP: &str = "write.conversation.create";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
+        let intent_digest = durable_intent_digest("v32_create_conversation_durable_v1", &intent)?;
+        if intent.now_secs == 0 {
+            intent.now_secs = self.config.clock.now_secs().max(1);
+        }
+        let platform = self.store_platform_for_memory_space(OP)?;
+        let exec = platform.v32_create_conversation_durable(
+            &self.config.subject_id,
+            &intent,
+            &operation,
+            &intent_digest,
+        )?;
+        self.audit(OP, true, "conversation_created");
+        Ok(exec)
+    }
+
+    pub fn update_conversation_meta_durable(
+        &self,
+        mut intent: UpdateConversationMetaIntent,
+        operation: MemoryMutationOperationIdentity,
+    ) -> Result<V32DurableMutationExecution<ConversationMeta>> {
+        const OP: &str = "write.conversation.update";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
+        let intent_digest =
+            durable_intent_digest("v32_update_conversation_meta_durable_v1", &intent)?;
+        if intent.now_secs == 0 {
+            intent.now_secs = self.config.clock.now_secs().max(1);
+        }
+        let platform = self.store_platform_for_memory_space(OP)?;
+        let exec = platform.v32_update_conversation_meta_durable(
+            &self.config.subject_id,
+            &intent,
+            &operation,
+            &intent_digest,
+        )?;
+        self.audit(OP, true, "conversation_meta_updated");
+        Ok(exec)
+    }
+
+    pub fn begin_turn_durable(
+        &self,
+        mut intent: BeginTurnIntent,
+        operation: MemoryMutationOperationIdentity,
+    ) -> Result<V32DurableMutationExecution<V32BeginTurnReport>> {
+        const OP: &str = "write.turn.begin";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
+        let intent_digest = durable_intent_digest("v32_begin_turn_durable_v1", &intent)?;
+        if intent.now_secs == 0 {
+            intent.now_secs = self.config.clock.now_secs().max(1);
+        }
+        let budget = self.runtime_budget().transcript_governance_budget;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        let (source_scope, learning_ceiling) =
+            self.resolve_v32_turn_governance_scope(intent.mounted_relationship_id.as_deref())?;
+        let exec = platform.v32_begin_turn_durable_with_scope(
+            &self.config.subject_id,
+            &intent,
+            &budget,
+            source_scope,
+            Some(learning_ceiling),
+            &operation,
+            &intent_digest,
+        )?;
+        self.audit(OP, true, "turn_opened");
+        Ok(exec)
+    }
+
+    pub fn append_turn_items_durable(
+        &self,
+        mut intent: AppendTurnItemsIntent,
+        operation: MemoryMutationOperationIdentity,
+    ) -> Result<V32DurableMutationExecution<V32AppendTurnItemsReport>> {
+        const OP: &str = "write.turn.append";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
+        let intent_digest = durable_intent_digest("v32_append_turn_items_durable_v1", &intent)?;
+        if intent.now_secs == 0 {
+            intent.now_secs = self.config.clock.now_secs().max(1);
+        }
+        let budget = self.runtime_budget().transcript_governance_budget;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        self.attach_live_visual_and_external_taint(platform, &mut intent)?;
+        let exec = platform.v32_append_turn_items_durable(
+            &self.config.subject_id,
+            &intent,
+            &budget,
+            &operation,
+            &intent_digest,
+        )?;
+        self.audit(OP, true, "turn_items_appended");
+        Ok(exec)
+    }
+
+    pub fn finish_turn_durable(
+        &self,
+        mut intent: FinishTurnIntent,
+        operation: MemoryMutationOperationIdentity,
+    ) -> Result<V32DurableMutationExecution<V32FinishTurnReport>> {
+        const OP: &str = "write.turn.finish";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
+        let intent_digest = durable_intent_digest("v32_finish_turn_durable_v1", &intent)?;
+        if intent.now_secs == 0 {
+            intent.now_secs = self.config.clock.now_secs().max(1);
+        }
+        let budget = self.runtime_budget().transcript_governance_budget;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        if let Some(evidence) = intent.learning_evidence.as_deref() {
+            if intent.terminal_status != TurnTerminalStatus::Completed {
+                return Err(Error::config_code(
+                    OP,
+                    "learning_evidence_requires_completed_turn",
+                ));
+            }
+            validate_v32_turn_learning_evidence(
+                platform,
+                &self.config.subject_id,
+                &intent.key,
+                &intent.turn_id,
+                evidence,
+            )?;
+        }
+        let fallback_chat_id = (intent.key.channel_id == self.config.scope.channel)
+            .then_some(self.config.scope.chat_id.as_str());
+        let exec = platform.v32_finish_turn_durable_with_chat_id(
+            &self.config.subject_id,
+            &intent,
+            &budget,
+            &operation,
+            &intent_digest,
+            fallback_chat_id,
+        )?;
+        if let Some(report) = exec
+            .report
+            .as_ref()
+            .filter(|report| report.permits_post_turn_learning)
+        {
+            self.enqueue_post_turn_learning_for_v32_turn(platform, &report.header)?;
+        }
+        self.audit(OP, true, "turn_settled");
+        Ok(exec)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_work_milestone_durable(
+        &self,
+        key: ConversationKey,
+        turn_id: String,
+        run_id: String,
+        title: String,
+        phase: WorkMilestonePhase,
+        summary: String,
+        artifact_ids: Vec<String>,
+        observed_at: u64,
+        operation: MemoryMutationOperationIdentity,
+    ) -> Result<V32DurableMutationExecution<V32AppendTurnItemsReport>> {
+        let now_secs = if observed_at == 0 {
+            self.config.clock.now_secs().max(1)
+        } else {
+            observed_at
+        };
+        let intent = AppendTurnItemsIntent {
+            key,
+            turn_id,
+            append_op_id: format!("milestone:{}", operation.storage_key()),
+            items: vec![TranscriptItemInput::WorkMilestone {
+                run_id,
+                title,
+                phase,
+                summary,
+                artifact_ids,
+                observed_at: now_secs,
+                reply_to_item_id: None,
+                actor: None,
+            }],
+            perception_source_uses: Vec::new(),
+            external_content_manifest: None,
+            now_secs,
+        };
+        self.append_turn_items_durable(intent, operation)
+    }
+
+    pub fn finalize_unified_turn(
+        &self,
+        mut begin: BeginTurnIntent,
+        follow_up_items: Vec<TranscriptItemInput>,
+        terminal_status: TurnTerminalStatus,
+        execution_observation: Option<Box<TurnExecutionObservation>>,
+        learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
+    ) -> Result<V32FinishTurnReport> {
+        const OP: &str = "write.turn.finalize";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &begin.key.memory_space_id)?;
+        let now_secs = if begin.now_secs == 0 {
+            self.config.clock.now_secs().max(1)
+        } else {
+            begin.now_secs
+        };
+        begin.now_secs = now_secs;
+        let budget = self.runtime_budget().transcript_governance_budget;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        if let Some(evidence) = learning_evidence.as_deref() {
+            if terminal_status != TurnTerminalStatus::Completed {
+                return Err(Error::config_code(
+                    OP,
+                    "learning_evidence_requires_completed_turn",
+                ));
+            }
+            for group in &evidence.method_learning_inputs {
+                for material in &group.materials {
+                    if let MethodLearningMaterialSourceV1::TranscriptItem { .. } = &material.source
+                    {
+                        // Validated against admitted items below inside single transaction.
+                    }
+                }
+            }
+        }
+        let (source_scope, learning_ceiling) =
+            self.resolve_v32_turn_governance_scope(begin.mounted_relationship_id.as_deref())?;
+        let fallback_chat_id = (begin.key.channel_id == self.config.scope.channel)
+            .then_some(self.config.scope.chat_id.as_str());
+        let report = platform.v32_finalize_unified_turn_atomic(
+            &self.config.subject_id,
+            &begin,
+            &follow_up_items,
+            terminal_status,
+            execution_observation,
+            learning_evidence,
+            None,
+            source_scope,
+            Some(learning_ceiling),
+            fallback_chat_id,
+            &budget,
+            now_secs,
+        )?;
+        if report.permits_post_turn_learning {
+            self.enqueue_post_turn_learning_for_v32_turn(platform, &report.header)?;
+        }
+        self.audit(OP, true, "turn_finalized_unified_atomic");
+        Ok(report)
+    }
+
+    fn resolve_v32_turn_governance_scope(
+        &self,
+        requested_relationship_id: Option<&str>,
+    ) -> Result<(
+        Option<Box<bm_core::memory::PrivateFactScope>>,
+        bm_core::memory::authorization::LearningControls,
+    )> {
+        let scope = bm_core::memory::PrivateFactScope::resolve(
+            &self.config.subject_registry,
+            &self.config.scoped_runtime,
+        )
+        .ok()
+        .filter(|resolved| {
+            resolved
+                .relationship()
+                .map(|edge| edge.relationship_id.as_str())
+                == requested_relationship_id
+        })
+        .map(Box::new);
+        let ceiling = self
+            .config
+            .subject_registry
+            .learning_controls(&self.config.subject_id);
+        Ok((scope, ceiling))
+    }
+
+    fn enqueue_post_turn_learning_for_v32_turn(
+        &self,
+        platform: &StorePlatform,
+        header: &bm_core::memory::TranscriptTurnHeader,
+    ) -> Result<()> {
+        let Some(record) = platform.conversation_transcript_store().get_turn(
+            &header.key,
+            &self.config.subject_id,
+            &header.turn_id,
+        )?
+        else {
+            return Ok(());
+        };
+        if !record.permits_post_turn_learning() {
+            return Ok(());
+        }
+        // Distill and record SubjectWorkingContinuity pulse in exact parity with legacy finalize_turn.
+        let swc_delta = bm_core::memory::CanonicalTurnDelta {
+            turn_id: record.turn_id.clone(),
+            conversation: bm_core::memory::ConversationScope {
+                channel: record.key.channel_id.clone(),
+                chat_id: record.session_chat_id.clone(),
+                conversation_id: Some(record.key.conversation_id.clone()),
+            },
+            subject: record.subject.clone(),
+            delivery_status: record.delivery_status,
+            source: record.source.clone(),
+            actor: Some(record.actor.clone()),
+            input_messages: record
+                .input_messages
+                .iter()
+                .map(|m| bm_core::memory::TranscriptInputMessage {
+                    role: m.role.clone(),
+                    content: m.content.clone(),
+                    authority: m.authority,
+                    observed_at: m.observed_at,
+                    speaker_kind: m.actor.speaker_kind.clone(),
+                    speaker_id: m.actor.speaker_id.clone(),
+                })
+                .collect(),
+            assistant_messages: record
+                .assistant_messages
+                .iter()
+                .map(|a| bm_core::memory::TranscriptAssistantMessage {
+                    message: bm_core::memory::TranscriptInputMessage {
+                        role: a.message.role.clone(),
+                        content: a.message.content.clone(),
+                        authority: a.message.authority,
+                        observed_at: a.message.observed_at,
+                        speaker_kind: a.message.actor.speaker_kind.clone(),
+                        speaker_id: a.message.actor.speaker_id.clone(),
+                    },
+                    settlement: a.settlement,
+                })
+                .collect(),
+            tool_observations: record.tool_observations.clone(),
+            external_content_used: record.external_content_used,
+            candidate_ids: record.candidate_ids.clone(),
+        };
+        let _ = self.record_working_continuity_pulse_after_turn(&swc_delta, record.sequence)?;
+        let now_secs = self.config.clock.now_secs().max(1);
+        let identity = bm_core::memory::PostTurnGovernanceIdentityV2::new(
+            &record.key.memory_space_id,
+            &self.config.subject_id,
+            &record.key.channel_id,
+            &record.session_chat_id,
+            &record.key.conversation_id,
+            &record.turn_id,
+        )?;
+        let runtime_binding_digest = self.current_runtime_binding_digest();
+        let execution_binding = self
+            .resolve_current_governance_binding()?
+            .unwrap_or(bm_core::memory::PostTurnGovernanceExecutionBindingV1::Unbound);
+        let semantic_job = bm_core::memory::PostTurnGovernanceJob::pending(
+            identity,
+            record.sequence,
+            bm_core::memory::post_turn_governance_transcript_digest(&record)?,
+            runtime_binding_digest,
+            execution_binding,
+            bm_core::memory::PostTurnGovernancePrivacyAuthorityV1 {
+                policy_schema_version: 1,
+                exact_policy_digest: self.current_privacy_digest(),
+            },
+            record.candidate_ids.clone(),
+            u32::try_from(record.tool_observations.len()).unwrap_or(u32::MAX),
+            5,
+            now_secs,
+        )?;
+        let visual_governance = !record.perception_source_uses.is_empty();
+        let procedural_job = if visual_governance {
+            None
+        } else {
+            self.build_procedural_job_from_transcript(&record, &record.session_chat_id, now_secs)?
+        };
+        let scope = StoreEventScope::new(
+            &self.config.identity.agent_id,
+            &self.config.subject_id,
+            &record.key.channel_id,
+            &record.session_chat_id,
+        )
+        .with_memory_space(record.key.memory_space_id.clone())
+        .with_conversation(record.key.conversation_id.clone());
+        let (semantic_outcome, procedural_outcome) = ensure_durable_post_turn_learning_intents(
+            platform,
+            scope,
+            &self.runtime_budget(),
+            &semantic_job,
+            procedural_job.as_ref(),
+            now_secs,
+            &[],
+        )?;
+        if semantic_outcome == GovernanceIntentEnsureOutcome::Created
+            || procedural_outcome == Some(ProceduralIntentEnsureOutcome::Created)
+        {
+            self.notify_learning_wake_sinks();
+        }
+        Ok(())
+    }
+
+    fn attach_live_visual_and_external_taint(
+        &self,
+        _platform: &StorePlatform,
+        intent: &mut AppendTurnItemsIntent,
+    ) -> Result<()> {
+        if !self.visual_sdk_profile_supported() {
+            return Ok(());
+        }
+        if intent.external_content_manifest.is_none() {
+            intent.external_content_manifest =
+                self.turn_external_content_manifest(&intent.turn_id)?;
+        }
+        let (retention, candidates) = self.visual_turn_episode_candidates(&intent.turn_id)?;
+        if !candidates.is_empty() {
+            // Defer exact item_seq anchoring to inside the store transaction lock (`first_affected_item_seq = 0`).
+            for (intake, _) in candidates {
+                let Some(delivery) = intake.episode.delivery.as_ref() else {
+                    continue;
+                };
+                let usage = TranscriptPerceptionItemUse {
+                    source: intake.episode.source_ref()?,
+                    first_affected_item_seq: 0,
+                    delivery: PerceptionReplyEvidenceV1::HostAttested {
+                        receipt_digest: delivery.receipt_sha256.clone(),
+                    },
+                };
+                if !intent.perception_source_uses.iter().any(|existing| {
+                    existing.source == usage.source && existing.delivery == usage.delivery
+                }) {
+                    intent.perception_source_uses.push(usage);
+                }
+            }
+        }
+        if retention == Some(PerceptionRetentionCeiling::CurrentTurn)
+            && intent.perception_source_uses.is_empty()
+        {
+            for item in &mut intent.items {
+                if let TranscriptItemInput::AssistantMessage {
+                    external_content, ..
+                } = item
+                {
+                    *external_content = true;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read_conversation_meta(
+        &self,
+        key: &ConversationKey,
+    ) -> Result<Option<ConversationMeta>> {
+        const OP: &str = "query.conversation.meta";
+        self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        platform.v32_read_conversation_meta(&self.config.subject_id, key)
+    }
+
+    pub fn bind_gateway_response_turn(
+        &self,
+        response_id: &str,
+        key: &ConversationKey,
+        turn_id: &str,
+    ) -> Result<()> {
+        const OP: &str = "write.gateway.response_turn_map";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        let now_secs = self.config.clock.now_secs().max(1);
+        platform.v32_bind_gateway_response_turn(
+            &self.config.subject_id,
+            response_id,
+            key,
+            turn_id,
+            now_secs,
+        )
+    }
+
+    pub fn lookup_gateway_response_turn(
+        &self,
+        response_id: &str,
+    ) -> Result<Option<(ConversationKey, String)>> {
+        const OP: &str = "query.gateway.response_turn_map";
+        let platform = self.store_platform_for_memory_space(OP)?;
+        platform.v32_lookup_gateway_response_turn(
+            &self.config.memory_space_id,
+            &self.config.subject_id,
+            response_id,
+        )
+    }
+
+    pub fn read_turn_items_page(
+        &self,
+        key: &ConversationKey,
+        turn_id: &str,
+        cursor: Option<&TranscriptItemCursor>,
+        page_size: usize,
+        view: TranscriptReplayView,
+    ) -> Result<TranscriptTurnView> {
+        const OP: &str = "query.transcript.turn_items";
+        self.ensure_transcript_query_visible(OP, self.capabilities.transcript_replay, view)?;
+        self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
+        let max_batch = self
+            .runtime_budget()
+            .transcript_governance_budget
+            .max_items_per_append_batch
+            .max(1);
+        let bounded = if page_size == 0 {
+            0
+        } else {
+            page_size.min(max_batch)
+        };
+        let platform = self.store_platform_for_memory_space(OP)?;
+        let mut turn_view = platform.v32_read_turn_items_page(
+            &self.config.subject_id,
+            key,
+            turn_id,
+            cursor,
+            bounded,
+        )?;
+        if view == TranscriptReplayView::ModelContext {
+            sanitize_turn_view_for_model_context(&mut turn_view);
+        }
+        Ok(turn_view)
+    }
+
+    pub fn read_transcript_blob(
+        &self,
+        query: &ReadTranscriptBlobQuery,
+    ) -> Result<TranscriptBlobContent> {
+        const OP: &str = "query.transcript.blob";
+        self.ensure_transcript_query_visible(OP, self.capabilities.transcript_replay, query.view)?;
+        self.enforce_v32_memory_space(OP, &query.key.memory_space_id)?;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        platform.v32_read_transcript_blob(&self.config.subject_id, query)
+    }
+
+    pub fn transition_transcript_lifecycle(
+        &self,
+        key: &ConversationKey,
+        granularity: &TranscriptLifecycleGranularity,
+        transition: TranscriptLifecycleTransition,
+    ) -> Result<V32TransitionLifecycleReport> {
+        const OP: &str = "write.transcript.lifecycle";
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
+        let now_secs = self.config.clock.now_secs().max(1);
+        let budget = self.runtime_budget().transcript_governance_budget;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        let report = platform.v32_transition_lifecycle(
+            &self.config.subject_id,
+            key,
+            granularity,
+            transition,
+            now_secs,
+            &budget,
+        )?;
+        self.audit(OP, true, "transcript_lifecycle_transitioned");
+        Ok(report)
+    }
+
+    pub fn verify_transcript_raw_deleted(
+        &self,
+        key: &ConversationKey,
+        turn_id: &str,
+    ) -> Result<()> {
+        const OP: &str = "query.transcript.verify_raw_deleted";
+        self.ensure_visible(OP, self.capabilities.inspection)?;
+        self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
+        let platform = self.store_platform_for_memory_space(OP)?;
+        platform.v32_verify_raw_deleted(&self.config.subject_id, key, turn_id)
+    }
+
+    pub fn query_turn_execution_observations(
+        &self,
+        query: &TurnExecutionObservationQuery,
+    ) -> Result<TurnExecutionObservationView> {
+        const OP: &str = "query.transcript.observations";
+        self.ensure_visible(OP, self.capabilities.transcript_replay)?;
+        if let TurnExecutionObservationQuery::ByConversation { key, .. } = query {
+            self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
+        }
+        let platform = self.store_platform_for_memory_space(OP)?;
+        platform.v32_query_execution_observations(&self.config.subject_id, query)
+    }
+}
+
+fn validate_v32_turn_learning_evidence(
+    platform: &StorePlatform,
+    subject_id: &str,
+    key: &ConversationKey,
+    turn_id: &str,
+    evidence: &PostTurnLearningEvidenceV3,
+) -> Result<()> {
+    const OP: &str = "write.turn.finish";
+    let mut has_item_ref = false;
+    for group in &evidence.method_learning_inputs {
+        for material in &group.materials {
+            if matches!(
+                material.source,
+                MethodLearningMaterialSourceV1::TranscriptItem { .. }
+            ) {
+                has_item_ref = true;
+                break;
+            }
+        }
+    }
+    if !has_item_ref {
+        return Ok(());
+    }
+    let view = platform.v32_read_turn_items_page(subject_id, key, turn_id, None, usize::MAX)?;
+    for group in &evidence.method_learning_inputs {
+        for material in &group.materials {
+            let MethodLearningMaterialSourceV1::TranscriptItem { item_seq, item_id } =
+                &material.source
+            else {
+                continue;
+            };
+            let item: &TranscriptItemRecord = view
+                .items_page
+                .items
+                .iter()
+                .find(|candidate| candidate.item_seq == *item_seq && candidate.item_id == *item_id)
+                .ok_or_else(|| Error::config_code(OP, "learning_evidence_item_not_found"))?;
+            if item.synthetic {
+                return Err(Error::config_code(
+                    OP,
+                    "learning_evidence_synthetic_item_forbidden",
+                ));
+            }
+            if item.external_content {
+                return Err(Error::config_code(
+                    OP,
+                    "learning_evidence_external_item_forbidden",
+                ));
+            }
+            if item.redaction_state != TranscriptRedactionState::RawAvailable
+                || item.lifecycle_state == TranscriptLifecycleState::RawDeleted
+            {
+                return Err(Error::config_code(OP, "learning_evidence_raw_unavailable"));
+            }
+            let body = item_preview_text(item);
+            if !body.contains(&material.text) {
+                return Err(Error::config_code(OP, "learning_evidence_text_mismatch"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_turn_view_for_model_context(turn_view: &mut TranscriptTurnView) {
+    let hide_all_items = turn_view.header.turn_phase.is_open()
+        || !matches!(
+            turn_view.header.lifecycle_state,
+            TranscriptLifecycleState::Active | TranscriptLifecycleState::Archived
+        )
+        || turn_view.header.redaction_state != TranscriptRedactionState::RawAvailable;
+    if hide_all_items {
+        turn_view.items_page.items.clear();
+        turn_view.items_page.has_more = false;
+        turn_view.items_page.next_item_cursor = None;
+    } else {
+        turn_view.items_page.items.retain(|item| {
+            matches!(
+                item.lifecycle_state,
+                TranscriptLifecycleState::Active | TranscriptLifecycleState::Archived
+            ) && item.redaction_state == TranscriptRedactionState::RawAvailable
+                && !matches!(
+                    item.authority,
+                    bm_core::memory::MemoryEvidenceAuthority::PrivateGardenInternal
+                        | bm_core::memory::MemoryEvidenceAuthority::SoulGovernance
+                        | bm_core::memory::MemoryEvidenceAuthority::OperatorDiagnostic
+                )
+        });
+        for item in &mut turn_view.items_page.items {
+            match &mut item.payload {
+                TranscriptItemPayload::ToolCall(body) => {
+                    if let bm_core::memory::PayloadRef::BlobBacked {
+                        head_tail_preview,
+                        byte_len,
+                        ..
+                    } = &body.arguments_json
+                    {
+                        body.arguments_json = bm_core::memory::PayloadRef::SummaryOnly {
+                            summary: head_tail_preview.clone(),
+                            original_byte_len: *byte_len,
+                            external_spill_hint: None,
+                        };
+                    }
+                }
+                TranscriptItemPayload::ToolResult(body) => {
+                    if let bm_core::memory::PayloadRef::BlobBacked {
+                        head_tail_preview,
+                        byte_len,
+                        ..
+                    } = &body.output
+                    {
+                        let summary = if body.summary.is_empty() {
+                            head_tail_preview.clone()
+                        } else {
+                            body.summary.clone()
+                        };
+                        body.output = bm_core::memory::PayloadRef::SummaryOnly {
+                            summary,
+                            original_byte_len: *byte_len,
+                            external_spill_hint: None,
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let (visible_refs, _, _) = bm_core::memory::filter_host_refs_for_transcript_view(
+        &turn_view.header.turn_id,
+        &turn_view.header.host_refs,
+        TranscriptReplayView::ModelContext,
+    );
+    turn_view.header.host_refs = visible_refs;
+    turn_view.header.learning_evidence = None;
+    turn_view.header.execution_observation = None;
+    turn_view.header.external_content_manifest = None;
+    turn_view.header.perception_source_uses.clear();
+    turn_view.header.selection_receipt_id = None;
+}
+
+pub(super) fn item_preview_text(item: &TranscriptItemRecord) -> &str {
+    match &item.payload {
+        TranscriptItemPayload::UserMessage(body) => body.text.preview_str(),
+        TranscriptItemPayload::AssistantMessage(body) => body.text.preview_str(),
+        TranscriptItemPayload::ToolCall(body) => body.arguments_json.summary_or_preview(),
+        TranscriptItemPayload::ToolResult(body) => body.output.summary_or_preview(),
+        TranscriptItemPayload::SystemEvent(body) => body.summary.as_str(),
+        TranscriptItemPayload::WorkMilestone(body) => body.summary.as_str(),
+    }
+}

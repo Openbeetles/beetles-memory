@@ -470,11 +470,16 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
         episodes.insert(key.clone(), episode);
     }
     for ((namespace, _), value) in &documents {
-        if namespace == "conversation_transcript" {
-            let record: TranscriptTurnRecord =
+        if namespace
+            == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        {
+            let header: bm_core::memory::TranscriptTurnHeader =
                 bm_core::compact_runtime::json::from_value(value.clone())
                     .map_err(|error| invalid(error.to_string()))?;
-            for usage in &record.perception_source_uses {
+            if header.turn_phase.is_open() {
+                continue;
+            }
+            for usage in &header.perception_source_uses {
                 let source = &usage.source;
                 let key = perception_episode_storage_key(
                     &source.memory_space_id,
@@ -554,29 +559,31 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
             });
         }
         for ((namespace, owner_key), value) in &documents {
-            if namespace == "conversation_transcript" {
-                let record: TranscriptTurnRecord =
+            if namespace
+                == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+            {
+                let header: bm_core::memory::TranscriptTurnHeader =
                     bm_core::compact_runtime::json::from_value(value.clone())
                         .map_err(|error| invalid(error.to_string()))?;
-                if record
+                if header.turn_phase.is_open() {
+                    continue;
+                }
+                if header
                     .perception_source_uses
                     .iter()
                     .any(|usage| usage.source == source)
                 {
+                    let content_digest =
+                        bm_core::memory::CanonicalTurnCommitmentV1::from_turn_header(&header)?
+                            .perception_dependent_digest(header.lifecycle_state)?;
                     edges.push(PerceptionSourceDependentEdgeV1 {
                         kind: PerceptionSourceDependentKindV1::TranscriptTurn,
                         memory_space_id: source.memory_space_id.clone(),
                         subject_id: source.subject_id.clone(),
                         relationship_id: source.relationship_id.clone(),
                         owner_key: owner_key.clone(),
-                        owner_revision: Some(record.sequence),
-                        content_digest: format!(
-                            "sha256:{:x}",
-                            Sha256::digest(
-                                bm_core::compact_runtime::json::to_vec(&record)
-                                    .map_err(|error| invalid(error.to_string()))?
-                            )
-                        ),
+                        owner_revision: Some(header.turn_seq),
+                        content_digest,
                     });
                 }
             } else if namespace == crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE {
@@ -1244,8 +1251,9 @@ fn replay_owner_addresses(
                 &reference.conversation_id,
             )?;
             Ok(vec![(
-                "conversation_transcript".into(),
-                crate::store_internal::platform::transcript_turn_storage_key(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                    .into(),
+                bm_core::memory::TranscriptTurnHeader::storage_key_for(
                     &key,
                     &source.subject_id,
                     &reference.turn_id,
@@ -1290,12 +1298,17 @@ pub(crate) fn perception_transaction_dependency_addresses(
     namespace: &str,
     value: &serde_json::Value,
 ) -> Result<Vec<(String, String)>> {
-    if namespace == "conversation_transcript" {
-        let record: TranscriptTurnRecord =
+    if namespace
+        == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+    {
+        let header: bm_core::memory::TranscriptTurnHeader =
             bm_core::compact_runtime::json::from_value(value.clone())
                 .map_err(|error| invalid(error.to_string()))?;
+        if header.turn_phase.is_open() {
+            return Ok(Vec::new());
+        }
         let mut addresses = Vec::new();
-        for usage in &record.perception_source_uses {
+        for usage in &header.perception_source_uses {
             let source = &usage.source;
             let episode_key = perception_episode_storage_key(
                 &source.memory_space_id,
@@ -1441,7 +1454,9 @@ pub(crate) fn perception_transaction_dependency_addresses(
     ));
     for edge in root.edges {
         let owner_namespace = match edge.kind {
-            PerceptionSourceDependentKindV1::TranscriptTurn => "conversation_transcript",
+            PerceptionSourceDependentKindV1::TranscriptTurn => {
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+            }
             PerceptionSourceDependentKindV1::LongTermOwnerRevision => {
                 crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE
             }
@@ -1568,18 +1583,14 @@ pub(crate) fn plan_perception_episode_intake(
             ));
         }
         let key = episode.key()?;
-        let transcript_key = crate::store_internal::platform::transcript_turn_storage_key(
+        let transcript_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
             &record.key,
             &record.subject,
             &record.turn_id,
         );
-        let transcript_digest = format!(
-            "sha256:{:x}",
-            Sha256::digest(
-                bm_core::compact_runtime::json::to_vec(record)
-                    .map_err(|error| invalid(error.to_string()))?
-            )
-        );
+        let transcript_digest =
+            bm_core::memory::CanonicalTurnCommitmentV1::from_turn_record(record)?
+                .perception_dependent_digest(record.lifecycle_state)?;
         let mut edges = vec![PerceptionSourceDependentEdgeV1 {
             kind: PerceptionSourceDependentKindV1::TranscriptTurn,
             memory_space_id: record.key.memory_space_id.clone(),
@@ -1750,18 +1761,13 @@ fn transcript_edge_for_episode(
     record: &TranscriptTurnRecord,
     source: &PerceptionEpisodeSourceRef,
 ) -> Result<PerceptionSourceDependentEdgeV1> {
-    let owner_key = crate::store_internal::platform::transcript_turn_storage_key(
+    let owner_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
         &record.key,
         &record.subject,
         &record.turn_id,
     );
-    let content_digest = format!(
-        "sha256:{:x}",
-        Sha256::digest(
-            bm_core::compact_runtime::json::to_vec(record)
-                .map_err(|error| invalid(error.to_string()))?
-        )
-    );
+    let content_digest = bm_core::memory::CanonicalTurnCommitmentV1::from_turn_record(record)?
+        .perception_dependent_digest(record.lifecycle_state)?;
     Ok(PerceptionSourceDependentEdgeV1 {
         kind: PerceptionSourceDependentKindV1::TranscriptTurn,
         memory_space_id: source.memory_space_id.clone(),

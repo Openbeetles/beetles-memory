@@ -129,6 +129,16 @@ fn runtime_on(store: MemoryStoreHandle) -> MemoryRuntime {
 }
 
 fn runtime_for_owner(store: MemoryStoreHandle, owner: &str) -> MemoryRuntime {
+    let space = format!("space:{owner}");
+    if store
+        .subject_authority_root(&space)
+        .expect("read watermark subject authority")
+        .is_none()
+    {
+        let registry = bm_sdk::SubjectRegistry::single_agent_default(owner, "capacity-agent")
+            .expect("watermark subject registry");
+        let _ = store.initialize_subject_registry(registry);
+    }
     MemoryRuntime::builder()
         .store(store)
         .identity(MemoryIdentity::new("capacity-agent", owner).unwrap())

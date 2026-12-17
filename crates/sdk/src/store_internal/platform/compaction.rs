@@ -192,18 +192,52 @@ impl StorePlatform {
                     .read_json_value(ConversationRecallManifest::NAMESPACE, &root)?
                     .ok_or_else(conflict)?;
                 let head = decode_typed_recall_index::<ConversationRecallManifest>(&root, value)?;
-                super::transcript_page::visit(
+                let mut headers = Vec::new();
+                super::transcript_page::visit_headers(
                     &head,
                     key,
                     subject,
                     page,
                     |namespace, address| session.read_json_value(namespace, address),
-                    |record| {
-                        if (first..=through).contains(&record.sequence) {
-                            records.push(record)
+                    |header| {
+                        if (first..=through).contains(&header.turn_seq) {
+                            headers.push(header);
                         }
                     },
-                )
+                )?;
+                headers.sort_by_key(|header| header.turn_seq);
+                for header in headers {
+                    let mut items = Vec::new();
+                    if header.item_count > 0 && header.first_item_seq <= header.last_item_seq {
+                        for seq in header.first_item_seq..=header.last_item_seq {
+                            let item_key = bm_core::memory::TranscriptItemRecord::storage_key_for(
+                                &header.key,
+                                &header.mounted_subject_id,
+                                seq,
+                            );
+                            if let Some(raw) = session.read_json_value(
+                                CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+                                &item_key,
+                            )? {
+                                let item: bm_core::memory::TranscriptItemRecord =
+                                    bm_core::compact_runtime::json::from_value(raw)
+                                        .map_err(|e| Error::config(STAGE, e.to_string()))?;
+                                if item.turn_id == header.turn_id {
+                                    items.push(item);
+                                }
+                            }
+                        }
+                    }
+                    let record = bm_core::memory::project_settled_turn_record(
+                        &header,
+                        &items,
+                        |blob_key| {
+                            session.read_blob(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, blob_key)
+                        },
+                    )?;
+                    records.push(record);
+                }
+                Ok(())
             })?;
             records.sort_by_key(|record| record.sequence);
             for record in records {
@@ -654,4 +688,35 @@ pub(crate) fn visible_compaction_with_reader(
         }
     }
     Ok(Some(row))
+}
+
+pub(crate) fn stored_checkpoint_matches_live_state(
+    stored: &StoredCheckpoint,
+    read_json: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
+) -> Result<bool> {
+    let cp = &stored.checkpoint;
+    let Some(raw_head) = read_json(
+        TRANSCRIPT_CATALOG_HEAD_NAMESPACE,
+        &catalog_head_key(&cp.key, &cp.mounted_subject_id),
+    )?
+    else {
+        return Ok(false);
+    };
+    let head: ConversationCatalogHead = decode(raw_head)?;
+    if head.key != cp.key || head.content_generation != cp.source_revision {
+        return Ok(false);
+    }
+    if let Some(soul_id) = stored.soul_id.as_deref() {
+        if compaction_subject_generation_with_reader(
+            &cp.key.memory_space_id,
+            &cp.mounted_subject_id,
+            Some(soul_id),
+            &mut Vec::new(),
+            read_json,
+        )? != Some(stored.subject_generation)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

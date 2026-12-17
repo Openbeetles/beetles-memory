@@ -53,6 +53,8 @@ pub struct GatewayScopeResolution {
     pub capabilities: Vec<String>,
     pub audit_safe_summary: String,
     #[serde(skip)]
+    pub has_explicit_conversation_scope: bool,
+    #[serde(skip)]
     pub entry_scope: EntryRuntimeScope,
 }
 
@@ -121,19 +123,29 @@ impl GatewayScopeResolver {
             Some(self.config.default_channel.as_str()),
         ])
         .ok_or_else(|| GatewayError::scope_resolution_failed("channel is unavailable"))?;
-        let chat_id = first_non_empty([
+        let explicit_header_or_default = first_non_empty([
             trusted_header(
                 &request.headers,
                 self.config.trusted_headers.chat_id.as_deref(),
             ),
             self.config.default_chat_id.as_deref(),
-        ])
-        .map(str::to_string)
-        .map(|chat_id| ChatIdResolution {
-            chat_id,
-            ollama_app_hint_source: None,
-        })
-        .unwrap_or_else(|| self.stable_chat_id_resolution(owner_id, agent_id, channel, request));
+        ]);
+        let has_explicit_conversation_scope = explicit_header_or_default.is_some()
+            || self.config.ollama_app.enabled
+            || first_non_empty([
+                request.client_conversation_hint.as_deref(),
+                request.body_conversation_hint.as_deref(),
+            ])
+            .is_some();
+        let chat_id = explicit_header_or_default
+            .map(str::to_string)
+            .map(|chat_id| ChatIdResolution {
+                chat_id,
+                ollama_app_hint_source: None,
+            })
+            .unwrap_or_else(|| {
+                self.stable_chat_id_resolution(owner_id, agent_id, channel, request)
+            });
 
         let mut resolution = GatewayScopeResolution::from_parts(
             owner_id,
@@ -144,6 +156,7 @@ impl GatewayScopeResolver {
             request.workspace_root_digest.as_deref(),
             request.model_alias.as_deref(),
         );
+        resolution.has_explicit_conversation_scope = has_explicit_conversation_scope;
         if let Some(conversation_id) = request
             .client_conversation_hint
             .as_ref()
@@ -290,6 +303,7 @@ impl GatewayScopeResolution {
             audit_principal_id: "audit-only".to_string(),
             capabilities: Vec::new(),
             audit_safe_summary: audit_safe_summary.to_string(),
+            has_explicit_conversation_scope: false,
             entry_scope: EntryRuntimeScope {
                 identity: EntryIdentity {
                     agent_id: agent_id.to_string(),

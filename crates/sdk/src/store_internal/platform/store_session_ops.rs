@@ -140,27 +140,6 @@ impl StorePlatform {
     ) -> Result<(Vec<StoreMutation>, Vec<StoreJsonPrecondition>)> {
         let mut mutations = Vec::new();
         let mut preconditions = Vec::new();
-        if let Some(write) = plan.writes.summary.as_ref() {
-            let observed =
-                write
-                    .observed
-                    .as_ref()
-                    .map(|(summary, message_count)| SessionSummaryRecord {
-                        summary: summary.clone(),
-                        message_count: *message_count,
-                    });
-            push_continuity_snapshot_json_write(
-                &mut mutations,
-                &mut preconditions,
-                "session_summary",
-                &write.chat_id,
-                observed.as_ref(),
-                &SessionSummaryRecord {
-                    summary: write.summary.clone(),
-                    message_count: write.message_count,
-                },
-            )?;
-        }
         macro_rules! push_write {
             ($field:ident, $namespace:literal) => {
                 if let Some(write) = plan.writes.$field.as_ref() {

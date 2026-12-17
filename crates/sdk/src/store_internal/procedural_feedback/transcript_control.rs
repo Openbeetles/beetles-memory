@@ -5,7 +5,7 @@ use crate::store_internal::{StoreCapacityBudget, StoreMutationOperationPlan};
 use bm_core::memory::{
     ProceduralLearningWorkV1, ProceduralReconciliationTriggerV1 as Trigger,
     ProceduralReconciliationWorkV1, TranscriptLifecycleState, TranscriptLifecycleTransition,
-    TranscriptTurnRecord,
+    TranscriptTurnHeader,
 };
 type Json = BTreeMap<(String, String), serde_json::Value>;
 const STAGE: &str = "procedural_transcript_control";
@@ -21,35 +21,41 @@ fn parse<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> Result<T>
 fn changed(
     before: &Json,
     after: &Json,
-) -> Result<BTreeMap<(String, String), Box<(TranscriptTurnRecord, TranscriptTurnRecord)>>> {
+) -> Result<BTreeMap<(String, String), Box<(TranscriptTurnHeader, TranscriptTurnHeader)>>> {
     let mut groups = BTreeMap::new();
     for ((namespace, key), value) in before {
-        if namespace != "conversation_transcript"
+        if namespace
+            != crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
             || after.get(&(namespace.clone(), key.clone())) == Some(value)
         {
             continue;
         }
-        let old: TranscriptTurnRecord = parse(value)?;
-        if !old.permits_post_turn_learning()
+        let old: TranscriptTurnHeader = parse(value)?;
+        if old.turn_phase.is_open()
+            || !old.permits_post_turn_learning()
             || old
                 .learning_evidence
-                .as_ref()
+                .as_deref()
                 .and_then(|evidence| evidence.authority.producer_revision())
                 .is_none()
         {
             continue;
         }
-        let new: TranscriptTurnRecord = parse(
+        let new: TranscriptTurnHeader = parse(
             after
                 .get(&(namespace.clone(), key.clone()))
                 .ok_or_else(repair)?,
         )?;
-        if old.key != new.key
-            || old.subject != new.subject
+        if new.turn_phase.is_open()
+            || old.key != new.key
+            || old.mounted_subject_id != new.mounted_subject_id
             || old.turn_id != new.turn_id
-            || old.sequence != new.sequence
-            || super::super::transcript_turn_storage_key(&old.key, &old.subject, &old.turn_id)
-                != *key
+            || old.turn_seq != new.turn_seq
+            || TranscriptTurnHeader::storage_key_for(
+                &old.key,
+                &old.mounted_subject_id,
+                &old.turn_id,
+            ) != *key
         {
             return Err(repair());
         }
@@ -65,20 +71,23 @@ fn changed(
         // Canonical key ordering picks one causal witness. The epoch reconciles
         // every owner of this subject, so it covers all withdrawn turns in batch.
         groups
-            .entry((old.key.memory_space_id.clone(), old.subject.clone()))
+            .entry((
+                old.key.memory_space_id.clone(),
+                old.mounted_subject_id.clone(),
+            ))
             .or_insert_with(|| Box::new((old, new)));
     }
     Ok(groups)
 }
 fn trigger(
-    old: &TranscriptTurnRecord,
-    new: &TranscriptTurnRecord,
+    old: &TranscriptTurnHeader,
+    new: &TranscriptTurnHeader,
     transaction: &str,
     operation: &MemoryMutationOperationIdentity,
 ) -> Result<Trigger> {
     if operation.operation_kind() != MemoryMutationOperationKind::ProceduralLifecycle
         || operation.memory_space_id() != old.key.memory_space_id
-        || operation.mounted_subject_id() != old.subject
+        || operation.mounted_subject_id() != old.mounted_subject_id
     {
         return Err(repair());
     }
@@ -87,7 +96,7 @@ fn trigger(
         operation: operation.clone(),
         key: old.key.clone(),
         turn_id: old.turn_id.clone(),
-        sequence: old.sequence,
+        sequence: old.turn_seq,
         transition: if new.lifecycle_state == TranscriptLifecycleState::Masked {
             TranscriptLifecycleTransition::Mask
         } else {
@@ -95,8 +104,8 @@ fn trigger(
         },
         before_state: old.lifecycle_state,
         after_state: new.lifecycle_state,
-        before_content_digest: bm_core::memory::procedural_transcript_state_digest(old)?,
-        after_content_digest: bm_core::memory::procedural_transcript_state_digest(new)?,
+        before_content_digest: bm_core::memory::procedural_turn_header_state_digest(old)?,
+        after_content_digest: bm_core::memory::procedural_turn_header_state_digest(new)?,
     })
 }
 fn advanced(
@@ -140,7 +149,16 @@ pub(crate) fn append(
     now: u64,
     capacity: StoreCapacityBudget,
 ) -> Result<()> {
-    if !batch.mutations.iter().any(|m| matches!(m, StoreMutation::PutJson { namespace, .. } | StoreMutation::DeleteJson { namespace, .. } if namespace == "conversation_transcript")) { return Ok(()); }
+    if !batch.mutations.iter().any(|m| {
+        matches!(
+            m,
+            StoreMutation::PutJson { namespace, .. } | StoreMutation::DeleteJson { namespace, .. }
+                if namespace
+                    == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        )
+    }) {
+        return Ok(());
+    }
     let expected = conditions.clone();
     let mut reader = source_dependents::ReadPlan::for_conditions(platform, &expected, capacity);
     let mut before = Json::new();
@@ -154,19 +172,24 @@ pub(crate) fn append(
         } = mutation
         {
             after.insert((namespace.clone(), key.clone()), value.clone());
-            if namespace == "conversation_transcript" {
+            if namespace
+                == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+            {
                 // Existing lifecycle reads already carry exact ownership/CAS.
-                // A new transcript has no preimage and cannot withdraw a source.
-                let proposed: TranscriptTurnRecord = parse(value)?;
+                // A new or open transcript has no settled preimage and cannot withdraw a source.
+                let proposed: TranscriptTurnHeader = parse(value)?;
                 if proposed.key.memory_space_id != batch.scope.memory_space_id
-                    || proposed.subject != batch.scope.subject_id
-                    || super::super::transcript_turn_storage_key(
+                    || proposed.mounted_subject_id != batch.scope.subject_id
+                    || TranscriptTurnHeader::storage_key_for(
                         &proposed.key,
-                        &proposed.subject,
+                        &proposed.mounted_subject_id,
                         &proposed.turn_id,
                     ) != *key
                 {
                     return Err(repair());
+                }
+                if proposed.turn_phase.is_open() {
+                    continue;
                 }
                 if let Some(old) = reader.before(namespace, key)? {
                     before.insert((namespace.clone(), key.clone()), old);
@@ -266,9 +289,9 @@ pub(crate) fn validate_transition(
         };
         let causal = trigger(&old, &new, transaction, &receipts[0].identity)?;
         let transcript_key =
-            super::super::transcript_turn_storage_key(&old.key, &old.subject, &old.turn_id);
+            TranscriptTurnHeader::storage_key_for(&old.key, &old.mounted_subject_id, &old.turn_id);
         if !conditions.iter().any(|condition| matches!(condition, StoreJsonPrecondition::Exact { namespace,key,value }
-            if namespace == "conversation_transcript" && key == &transcript_key && Some(value) == before.json.get(&(namespace.clone(),key.clone())))) { return Err(repair()); }
+            if namespace == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE && key == &transcript_key && Some(value) == before.json.get(&(namespace.clone(),key.clone())))) { return Err(repair()); }
         let work = advanced(&before.json, &after.json, &scope)?.ok_or_else(repair)?;
         let key = scope.root_key()?;
         if !conditions.iter().any(|condition| matches!(condition, StoreJsonPrecondition::Exact { namespace,key:k,value }

@@ -341,8 +341,8 @@ impl CompactEspStore {
     ) -> Result<RuntimeResourceSnapshot> {
         self.core
             .budget_authority
-            .refresh(now_secs)
-            .map(|r| r.resource_snapshot)
+            .refresh_shared(now_secs)
+            .map(|r| r.resource_snapshot.clone())
     }
 
     #[inline(never)]
@@ -616,9 +616,20 @@ impl CompactEspStore {
                 purpose,
             );
         }
+        if let Ok(report) = self.admitted_budget() {
+            if records.len() > report.store_working_set.max_transaction_addresses
+                || events.len() > report.store_working_set.max_transaction_events
+            {
+                return Err(Error::config_code(
+                    "store_medium_capacity",
+                    "transaction_item_working_set_exceeded",
+                ));
+            }
+        }
         let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
         let cap = self.core.capacity;
-        let mut next_count = state.json.len();
+        let before_count = state.json.len();
+        let mut next_count = before_count;
         for rec in &records {
             match rec {
                 CompactMutation::PutJson {
@@ -641,7 +652,9 @@ impl CompactEspStore {
                 }
             }
         }
-        if next_count > cap.kv_max_entries {
+        if next_count > cap.kv_max_entries
+            && !(purpose == WritePurpose::Reclamation && next_count <= before_count)
+        {
             return Err(store_budget_error(
                 "compact store KV entry ceiling exceeded",
             ));

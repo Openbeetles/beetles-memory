@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use bm_entry::{EntryRuntime, EntryRuntimeBudgetLease, EntryRuntimeManager, EntryRuntimeScope};
-use bm_sdk::RuntimeBudgetReport;
+use bm_sdk::{ConversationKey, RuntimeBudgetReport};
 
 use crate::{
     GatewayConfig, GatewayError, GatewayProviderConfig, GatewayUpstreamResponseBudget, Result,
@@ -12,6 +13,45 @@ pub struct GatewayRuntime {
     config: GatewayConfig,
     manager: EntryRuntimeManager,
     admission: Arc<GatewayRequestAdmission>,
+    conversation_locks: Arc<Mutex<HashMap<String, Arc<ConversationSlot>>>>,
+}
+
+#[derive(Default)]
+struct ConversationSlot {
+    busy: Mutex<bool>,
+    ready: Condvar,
+}
+
+pub(crate) struct GatewayConversationLockGuard {
+    locks: Arc<Mutex<HashMap<String, Arc<ConversationSlot>>>>,
+    map_key: String,
+    slot: Arc<ConversationSlot>,
+}
+
+impl Drop for GatewayConversationLockGuard {
+    fn drop(&mut self) {
+        {
+            let mut busy = self
+                .slot
+                .busy
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *busy = false;
+            self.slot.ready.notify_one();
+        }
+        // Reclaim the slot from the lock table once no waiters hold an Arc reference,
+        // preventing unbounded HashMap memory growth across unique conversations.
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if locks
+            .get(&self.map_key)
+            .is_some_and(|entry| Arc::ptr_eq(entry, &self.slot) && Arc::strong_count(entry) == 2)
+        {
+            locks.remove(&self.map_key);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -60,7 +100,43 @@ impl GatewayRuntime {
             config,
             manager,
             admission: Arc::new(GatewayRequestAdmission::default()),
+            conversation_locks: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    pub(crate) fn lock_conversation(&self, key: &ConversationKey) -> GatewayConversationLockGuard {
+        let map_key = format!(
+            "{}\0{}\0{}",
+            key.memory_space_id, key.channel_id, key.conversation_id
+        );
+        let slot = {
+            let mut locks = self
+                .conversation_locks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(
+                locks
+                    .entry(map_key.clone())
+                    .or_insert_with(|| Arc::new(ConversationSlot::default())),
+            )
+        };
+        let mut busy = slot
+            .busy
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *busy {
+            busy = slot
+                .ready
+                .wait(busy)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        *busy = true;
+        drop(busy);
+        GatewayConversationLockGuard {
+            locks: Arc::clone(&self.conversation_locks),
+            map_key,
+            slot,
+        }
     }
 
     pub(crate) fn config(&self) -> &GatewayConfig {

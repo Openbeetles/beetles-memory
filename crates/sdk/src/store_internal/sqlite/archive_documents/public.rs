@@ -26,7 +26,18 @@ pub(super) fn project(
     for ns in graph.names {
         work.each_key(ns,graph.capacity,checkpoint,|key,value|{
             let doc=StoreSnapshotJsonDoc{namespace:ns.clone(),key:key.into(),value};
-            if crate::snapshot_doc_requires_private_export(&doc) || matches!(ns.as_str(),CONVERSATION_RECALL_MANIFEST_NAMESPACE|CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE|CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE){
+            if crate::snapshot_doc_requires_private_export(&doc)
+                || matches!(
+                    ns.as_str(),
+                    CONVERSATION_RECALL_MANIFEST_NAMESPACE
+                        | CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE
+                        | CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE
+                        | crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE
+                        | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                        | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+                        | crate::store_internal::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE
+                )
+            {
                 removed |= matches!(ns.as_str(),EVIDENCE|schema::RUNTIME_SKILL_RECORD_NAMESPACE|schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE);
                 return work.remove(ns,key)
             }

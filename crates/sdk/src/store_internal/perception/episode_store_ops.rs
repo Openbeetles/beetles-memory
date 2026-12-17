@@ -590,28 +590,36 @@ fn validate_visual_lineage_mutations(
             }
             continue;
         }
-        if namespace != "conversation_transcript" {
+        if namespace
+            != crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        {
             continue;
         }
         let old = before
             .json
             .get(&(namespace.clone(), key.clone()))
             .map(|value| {
-                bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value.clone())
+                bm_core::compact_runtime::json::from_value::<bm_core::memory::TranscriptTurnHeader>(
+                    value.clone(),
+                )
             })
             .transpose()
-            .map_err(|error| invalid(error.to_string()))?;
+            .map_err(|error| invalid(error.to_string()))?
+            .filter(|header| header.turn_phase.is_settled());
         let new = after
             .json
             .get(&(namespace.clone(), key.clone()))
             .map(|value| {
-                bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value.clone())
+                bm_core::compact_runtime::json::from_value::<bm_core::memory::TranscriptTurnHeader>(
+                    value.clone(),
+                )
             })
             .transpose()
-            .map_err(|error| invalid(error.to_string()))?;
-        if let Some(record) = &new {
-            validate_transcript_external_visual_inventory(after, record)?;
-            if let Some(manifest) = &record.external_content_manifest {
+            .map_err(|error| invalid(error.to_string()))?
+            .filter(|header| header.turn_phase.is_settled());
+        if let Some(header) = &new {
+            validate_transcript_external_visual_inventory(after, header)?;
+            if let Some(manifest) = &header.external_content_manifest {
                 for usage in &manifest.uses {
                     let TranscriptExternalContentUseV1::Visual { source, .. } = usage else {
                         continue;
@@ -700,43 +708,45 @@ fn build_expected_perception_dependents_edges(
             PerceptionSourceRef::UserAttachment { .. }
         );
     for ((namespace, owner_key), value) in &after.json {
-        if namespace != "conversation_transcript" {
+        if namespace
+            != crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        {
             continue;
         }
-        let record: TranscriptTurnRecord =
+        let header: bm_core::memory::TranscriptTurnHeader =
             bm_core::compact_runtime::json::from_value(value.clone())
                 .map_err(|error| invalid(error.to_string()))?;
-        if !record
-            .perception_source_uses
-            .iter()
-            .any(|usage| usage.source == source_ref)
+        if header.turn_phase.is_open()
+            || !header
+                .perception_source_uses
+                .iter()
+                .any(|usage| usage.source == source_ref)
         {
             continue;
         }
         if require_user_attachment_owner {
             if let PerceptionSourceRef::UserAttachment { message_id, .. } = &episode.origin_ref {
-                user_attachment_verified |= record.input_messages.iter().any(|message| {
-                    message.message_id == *message_id
-                        && message.role == "user"
-                        && message.authority
-                            == bm_core::memory::MemoryEvidenceAuthority::UserAsserted
-                });
+                user_attachment_verified |=
+                    header.settled_summary.as_ref().is_some_and(|summary| {
+                        summary.message_refs.iter().any(|message| {
+                            message.settlement.is_none()
+                                && message.message_id == *message_id
+                                && message.role == "user"
+                                && message.authority
+                                    == bm_core::memory::MemoryEvidenceAuthority::UserAsserted
+                        })
+                    });
             }
         }
-        let digest = format!(
-            "sha256:{:x}",
-            Sha256::digest(
-                bm_core::compact_runtime::json::to_vec(&record)
-                    .map_err(|error| invalid(error.to_string()))?
-            )
-        );
+        let digest = bm_core::memory::CanonicalTurnCommitmentV1::from_turn_header(&header)?
+            .perception_dependent_digest(header.lifecycle_state)?;
         expected_edges.push(PerceptionSourceDependentEdgeV1 {
             kind: PerceptionSourceDependentKindV1::TranscriptTurn,
-            memory_space_id: record.key.memory_space_id.clone(),
-            subject_id: record.subject.clone(),
+            memory_space_id: header.key.memory_space_id.clone(),
+            subject_id: header.mounted_subject_id.clone(),
             relationship_id: episode.relationship_id.clone(),
             owner_key: owner_key.clone(),
-            owner_revision: Some(record.sequence),
+            owner_revision: Some(header.turn_seq),
             content_digest: digest,
         });
     }
@@ -1061,16 +1071,19 @@ fn validate_episode_deletes(
             return Err(invalid("episode delete has unsupported dependent kind"));
         }
         for ((namespace, _), value) in &after.json {
-            if namespace != "conversation_transcript" {
+            if namespace
+                != crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+            {
                 continue;
             }
-            let record: TranscriptTurnRecord =
+            let header: bm_core::memory::TranscriptTurnHeader =
                 bm_core::compact_runtime::json::from_value(value.clone())
                     .map_err(|error| invalid(error.to_string()))?;
-            if record
-                .perception_source_uses
-                .iter()
-                .any(|usage| usage.source == source_ref)
+            if header.turn_phase.is_settled()
+                && header
+                    .perception_source_uses
+                    .iter()
+                    .any(|usage| usage.source == source_ref)
             {
                 return Err(invalid("episode delete leaves a live Transcript dependent"));
             }
@@ -1339,12 +1352,17 @@ pub(crate) fn validate_perception_graph_at(
         if !selected(namespace, key) {
             continue;
         }
-        if namespace == "conversation_transcript" {
-            let record: TranscriptTurnRecord =
+        if namespace
+            == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+        {
+            let header: bm_core::memory::TranscriptTurnHeader =
                 bm_core::compact_runtime::json::from_value(value.clone())
                     .map_err(|error| invalid(error.to_string()))?;
-            validate_transcript_external_visual_inventory(state, &record)?;
-            for usage in &record.perception_source_uses {
+            if header.turn_phase.is_open() {
+                continue;
+            }
+            validate_transcript_external_visual_inventory(state, &header)?;
+            for usage in &header.perception_source_uses {
                 let source = &usage.source;
                 let episode_key = perception_episode_storage_key(
                     &source.memory_space_id,

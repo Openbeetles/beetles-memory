@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
-use bm_core::memory::{PostTurnLearningEvidenceV3, TranscriptTurnRecord};
+use bm_core::memory::{PostTurnLearningEvidenceV3, TranscriptTurnHeader};
 use bm_core::Result;
 use serde_json::Value;
 
 use super::{authority_key, invalid, ProceduralSelectionAuthority, NAMESPACE};
 
 pub(super) fn append_tool_experience_intake_dependencies(
-    record: &TranscriptTurnRecord,
+    header: &TranscriptTurnHeader,
     evidence: &PostTurnLearningEvidenceV3,
     addresses: &mut Vec<(String, String)>,
 ) -> Result<()> {
@@ -27,12 +27,12 @@ pub(super) fn append_tool_experience_intake_dependencies(
             &selection.experience_owner_id,
         );
         let scope = bm_core::skills::AgentToolExperienceOwningScopeV1::Subject {
-            mounted_subject_id: record.subject.clone(),
+            mounted_subject_id: header.mounted_subject_id.clone(),
         };
         addresses.push((
             super::super::schema::AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE.to_owned(),
             bm_core::skills::agent_tool_experience_head_key(
-                &record.key.memory_space_id,
+                &header.key.memory_space_id,
                 &scope,
                 &owner,
             )?,
@@ -42,7 +42,7 @@ pub(super) fn append_tool_experience_intake_dependencies(
 }
 
 pub(super) fn validate_producer_and_tool_intake(
-    record: &TranscriptTurnRecord,
+    header: &TranscriptTurnHeader,
     evidence: &PostTurnLearningEvidenceV3,
     before: &BTreeMap<(String, String), Value>,
     authority: Option<&crate::learning::ProceduralIntakeAuthorization>,
@@ -56,7 +56,7 @@ pub(super) fn validate_producer_and_tool_intake(
             PROCEDURAL_PRODUCER_HEAD_NAMESPACE as HEAD,
         };
         let proof = authority
-            .filter(|proof| proof.authorizes(record))
+            .filter(|proof| proof.authorizes_header(header))
             .ok_or_else(invalid)?;
         for precondition in &proof.source_preconditions {
             let matches = match precondition {
@@ -155,10 +155,10 @@ pub(super) fn validate_producer_and_tool_intake(
                 &selection.experience_owner_id,
             );
             let scope = bm_core::skills::AgentToolExperienceOwningScopeV1::Subject {
-                mounted_subject_id: record.subject.clone(),
+                mounted_subject_id: header.mounted_subject_id.clone(),
             };
             let key = bm_core::skills::agent_tool_experience_head_key(
-                &record.key.memory_space_id,
+                &header.key.memory_space_id,
                 &scope,
                 &owner,
             )?;

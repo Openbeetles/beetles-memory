@@ -38,7 +38,7 @@ pub(super) fn validate_private_doc(
     crate::validate_public_procedural_archive_doc(doc)?;
     schema::admit_store_json_document(ns, &doc.key, &doc.value, STAGE)?;
     match ns {
-        "conversation_transcript"
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
         | "conversation_transcript_attr"
         | "conversation_transcript_derived_ref" => {
             crate::store_internal::platform::validate_conversation_recall_owner_for_scope(
@@ -48,15 +48,26 @@ pub(super) fn validate_private_doc(
                 &scope.memory_space_id,
                 subject,
             )?;
+            if ns
+                == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                && doc
+                    .value
+                    .pointer("/turn_phase/phase")
+                    .and_then(Value::as_str)
+                    != Some("settled")
+            {
+                return Err(reject("open_turn_forbidden_in_archive"));
+            }
         }
-        "conversation_transcript_alias"
-        | recall_index::ARCHIVE_RECALL_ADDRESS_NAMESPACE
+        recall_index::ARCHIVE_RECALL_ADDRESS_NAMESPACE
         | recall_index::CONVERSATION_RECALL_MANIFEST_NAMESPACE
         | recall_index::CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE
         | recall_index::CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE
         | transcript_query::TRANSCRIPT_CATALOG_HEAD_NAMESPACE
         | transcript_query::TRANSCRIPT_CATALOG_STATE_NAMESPACE
-        | message_index::NAMESPACE => {
+        | message_index::NAMESPACE
+        | crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE
+        | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE => {
             if !crate::store_internal::transaction::json_document_matches_scoped_projection(
                 ns, &doc.key, &doc.value, scope,
             ) {
@@ -137,16 +148,18 @@ impl SqliteStoreEngine {
                     ArchiveDataRow::Blob(blob) => {
                         consume(&mut remaining, blob.value.len())?;
                         consume(&mut blob_remaining, blob.value.len())?;
-                        if blob.namespace != perception::PERCEPTION_MEDIA_NAMESPACE
-                            || !matches!(
-                                schema::classify_store_blob_address(
-                                    &blob.namespace,
-                                    &blob.key,
-                                    Some(&blob.value)
-                                )?,
-                                schema::StoreAddressAdmission::Active(_)
-                            )
-                        {
+                        if !matches!(
+                            blob.namespace.as_str(),
+                            perception::PERCEPTION_MEDIA_NAMESPACE
+                                | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE
+                        ) || !matches!(
+                            schema::classify_store_blob_address(
+                                &blob.namespace,
+                                &blob.key,
+                                Some(&blob.value)
+                            )?,
+                            schema::StoreAddressAdmission::Active(_)
+                        ) {
                             return Err(reject("forbidden_archive_blob"));
                         }
                         insert_blob.execute(params![blob.namespace, blob.key, blob.value])
@@ -174,7 +187,11 @@ impl SqliteStoreEngine {
         if scope.mounted_subject_id().is_none() {
             return Err(reject("private_subject_required"));
         }
-        if !policy.visual() && expected.1 != 0 {
+        if !matches!(
+            policy,
+            crate::store_internal::ArchiveDocumentPolicy::Private { .. }
+        ) && expected.1 != 0
+        {
             return Err(reject("visual_media_not_requested"));
         }
         let stamp = self.prepare_restored_keyring(scope, expected, admission)?;
@@ -186,6 +203,13 @@ impl SqliteStoreEngine {
             policy,
             workspace,
             &mut |row| {
+                if !policy.visual() {
+                    if let ArchiveDataRow::Blob(blob) = &row {
+                        if blob.namespace == perception::PERCEPTION_MEDIA_NAMESPACE {
+                            return Err(reject("visual_media_not_requested"));
+                        }
+                    }
+                }
                 self.require_stored_projection(&row)?;
                 let counter = match row {
                     ArchiveDataRow::Json(_) => &mut seen.0,

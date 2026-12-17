@@ -85,60 +85,18 @@ impl MemoryRuntime {
             )?;
         }
 
-        let alias_key = TranscriptConversationAlias::storage_key_for(
-            memory_space_id,
-            mounted_subject_id,
-            channel_id,
-            chat_id,
-        );
-        use crate::store_internal::recall_index::RecallIndexAddressKind::{Blob, Json};
-        for (kind, namespace, key) in [
-            (Json, "conversation_transcript_alias", alias_key.as_str()),
-            (Json, "session_summary", chat_id),
-            (Json, "active_work", chat_id),
-            (Json, "turn_ledger", chat_id),
-            (Blob, "memory", "MEMORY.md"),
-        ] {
+        use crate::store_internal::recall_index::RecallIndexAddressKind::Blob;
+        {
             let address = ArchiveRecallAddress::key(
                 memory_space_id,
                 mounted_subject_id,
-                kind,
-                namespace,
-                key,
+                Blob,
+                "memory",
+                "MEMORY.md",
             )?;
-            let Some(index) = context.materialize_typed_index::<ArchiveRecallAddress>(&address)?
-            else {
-                continue;
-            };
-            if namespace == "conversation_transcript_alias" && !index.entries.is_empty() {
-                let alias = context
-                    .read_json::<TranscriptConversationAlias>(namespace, key)?
-                    .ok_or_else(|| {
-                        Error::config(
-                            "production_recall_materialize",
-                            "archive alias owner missing",
-                        )
-                    })?;
-                if alias.storage_key() != key
-                    || alias.mounted_subject_id != mounted_subject_id
-                    || alias.memory_space_id != memory_space_id
-                    || alias.channel_id != channel_id
-                    || alias.chat_id != chat_id
-                {
-                    return Err(Error::config(
-                        "production_recall_materialize",
-                        "archive alias points outside current chat",
-                    ));
-                }
-            }
+            let _ = context.materialize_typed_index::<ArchiveRecallAddress>(&address)?;
         }
         context.materialize_daily_archive(memory_space_id, mounted_subject_id)?;
-        let alias_override = context
-            .cached_json::<TranscriptConversationAlias>("conversation_transcript_alias", &alias_key)
-            .ok()
-            .flatten()
-            .map(|alias| alias.conversation_id);
-        let conversation_key = self.active_conversation_key_from_cache(alias_override)?;
         let archive_limit = super::transcript_session::archive_chat_limit(
             authority
                 .runtime_budget
@@ -156,31 +114,52 @@ impl MemoryRuntime {
             channel_id,
             archive_limit,
         )?;
+        let direct_conv_exists = conversations
+            .iter()
+            .any(|conv_key| conv_key.conversation_id == chat_id);
+        let mut alias_override: Option<(u64, String)> = None;
+        if !direct_conv_exists {
+            for conv_key in &conversations {
+                let meta_key = bm_core::memory::ConversationMeta::storage_key_for(
+                    conv_key,
+                    mounted_subject_id,
+                );
+                if let Some(meta) = context.read_json::<bm_core::memory::ConversationMeta>(
+                    crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE,
+                    &meta_key,
+                )? {
+                    if meta.external_thread_id.as_deref() == Some(chat_id) {
+                        let replace = match &alias_override {
+                            None => true,
+                            Some((ts, cid)) => {
+                                meta.updated_at > *ts
+                                    || (meta.updated_at == *ts && meta.key.conversation_id > *cid)
+                            }
+                        };
+                        if replace {
+                            alias_override = Some((meta.updated_at, meta.key.conversation_id));
+                        }
+                    }
+                }
+            }
+        }
+        let conversation_key =
+            self.active_conversation_key_from_cache(alias_override.map(|(_, id)| id))?;
+        let checkpoint_key =
+            crate::store_internal::catalog_head_key(&conversation_key, mounted_subject_id);
+        let _ = context.read_json_value(
+            crate::store_internal::compaction::CHECKPOINT,
+            &checkpoint_key,
+        )?;
         if !conversations.contains(&conversation_key) {
             conversations.push(conversation_key.clone());
         }
-        let mut ledger_chats = std::collections::BTreeSet::new();
-        ledger_chats.insert(chat_id.to_string());
         for key in conversations {
-            let Some(source_chat) =
-                super::transcript_materialization::materialize_transcript_window(
-                    context,
-                    &key,
-                    &source_scope,
-                )?
-            else {
-                continue;
-            };
-            if ledger_chats.insert(source_chat.clone()) {
-                let address = ArchiveRecallAddress::key(
-                    memory_space_id,
-                    mounted_subject_id,
-                    Json,
-                    "turn_ledger",
-                    &source_chat,
-                )?;
-                context.materialize_typed_index::<ArchiveRecallAddress>(&address)?;
-            }
+            let _ = super::transcript_materialization::materialize_transcript_window(
+                context,
+                &key,
+                &source_scope,
+            )?;
         }
 
         let continuity_root =
@@ -206,6 +185,21 @@ impl MemoryRuntime {
             }
         }
 
+        let scoped_subject_prefix_owned =
+            crate::store_internal::unified_transcript::scoped_task_run_key(
+                memory_space_id,
+                mounted_subject_id,
+                "",
+            );
+        let scoped_subject_prefix = scoped_subject_prefix_owned
+            .rsplit_once("run")
+            .map(|(head, _)| head)
+            .unwrap_or("");
+        let scoped_space_prefix = scoped_subject_prefix
+            .split_once("__subject")
+            .map(|(head, _)| format!("{head}__subject"))
+            .unwrap_or_default();
+
         let task_run_root = ActiveTaskRunByChatIndex::build(
             1,
             memory_space_id,
@@ -219,6 +213,12 @@ impl MemoryRuntime {
         {
             validate_recall_index_entry_namespaces(&index, &["task_run"], &[])?;
             for entry in &index.entries {
+                if !scoped_space_prefix.is_empty()
+                    && entry.key.starts_with(&scoped_space_prefix)
+                    && !entry.key.starts_with(scoped_subject_prefix)
+                {
+                    continue;
+                }
                 let record = context
                     .cached_json::<bm_core::task_execution::TaskRunRecord>(
                         &entry.namespace,
@@ -230,7 +230,12 @@ impl MemoryRuntime {
                             "active task run owner is missing",
                         )
                     })?;
-                if record.run.run_id != entry.key
+                let expected_key = crate::store_internal::unified_transcript::scoped_task_run_key(
+                    memory_space_id,
+                    mounted_subject_id,
+                    &record.run.run_id,
+                );
+                if entry.key != expected_key
                     || record.run.source_channel != channel_id
                     || record.run.source_chat_id != chat_id
                     || !record.run.status.is_active()
@@ -262,6 +267,12 @@ impl MemoryRuntime {
         {
             validate_recall_index_entry_namespaces(&index, &["task_learning"], &[])?;
             for entry in &index.entries {
+                if !scoped_space_prefix.is_empty()
+                    && entry.key.starts_with(&scoped_space_prefix)
+                    && !entry.key.starts_with(scoped_subject_prefix)
+                {
+                    continue;
+                }
                 let record = context
                     .cached_json::<bm_core::task_execution::TaskLearningRecord>(
                         &entry.namespace,
@@ -273,7 +284,13 @@ impl MemoryRuntime {
                             "task learning owner is missing",
                         )
                     })?;
-                if record.learning_id != entry.key
+                let expected_key =
+                    crate::store_internal::unified_transcript::scoped_task_learning_key(
+                        memory_space_id,
+                        mounted_subject_id,
+                        &record.learning_id,
+                    );
+                if entry.key != expected_key
                     || record.source_channel != channel_id
                     || record.source_chat_id != chat_id
                 {

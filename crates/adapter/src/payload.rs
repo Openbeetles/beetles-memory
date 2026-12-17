@@ -282,6 +282,33 @@ pub fn decode_json_adapter_command(
         AdapterOperation::CompactConversation => {
             parse_json(body).map(AdapterCommand::CompactConversation)
         }
+        AdapterOperation::CreateConversation => {
+            parse_json(body).map(AdapterCommand::CreateConversation)
+        }
+        AdapterOperation::UpdateConversationMeta => {
+            parse_json(body).map(AdapterCommand::UpdateConversationMeta)
+        }
+        AdapterOperation::BeginTurn => {
+            parse_json(body).map(|args| AdapterCommand::BeginTurn(Box::new(args)))
+        }
+        AdapterOperation::AppendTurnItems => {
+            parse_json(body).map(|args| AdapterCommand::AppendTurnItems(Box::new(args)))
+        }
+        AdapterOperation::FinishTurn => {
+            parse_json(body).map(|args| AdapterCommand::FinishTurn(Box::new(args)))
+        }
+        AdapterOperation::RecordWorkMilestone => {
+            parse_json(body).map(AdapterCommand::RecordWorkMilestone)
+        }
+        AdapterOperation::ReadTurnItemsPage => {
+            parse_json(body).map(AdapterCommand::ReadTurnItemsPage)
+        }
+        AdapterOperation::ReadTranscriptBlob => {
+            parse_json(body).map(AdapterCommand::ReadTranscriptBlob)
+        }
+        AdapterOperation::ExportTranscript => {
+            parse_json(body).map(AdapterCommand::ExportTranscript)
+        }
 
         AdapterOperation::Write => parse_json(body).map(AdapterCommand::Write),
         AdapterOperation::FinalizeTurn => {

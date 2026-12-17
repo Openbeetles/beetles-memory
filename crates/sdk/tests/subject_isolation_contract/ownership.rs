@@ -357,29 +357,29 @@ fn private_fact_binds_exact_turn_version_and_rejects_partial_support() {
     let store = support::empty_store_platform(support::host_test_profile());
     learn(&store, &marker());
     let mut fact = one_fact(&mount(&store, AGENTS[0], WRITE_CHAT));
-    let mut record: bm_core::memory::TranscriptTurnRecord = serde_json::from_value(
+    let mut header: bm_core::memory::TranscriptTurnHeader = serde_json::from_value(
         store
             .export_replay_snapshot()
             .unwrap()
             .json_docs
             .into_iter()
-            .find(|doc| doc.namespace == "conversation_transcript")
+            .find(|doc| doc.namespace == "conversation_transcript_turn")
             .unwrap()
             .value,
     )
     .unwrap();
     let scope = fact.subject_visibility.private_scope();
     let source = &fact.transcript_sources[0];
-    assert!(source.is_available_for_fact(&record, scope));
+    assert!(source.is_available_for_fact_header(&header, scope));
     let mut unbound = source.clone();
     unbound.canonical_turn_digest = None;
-    assert!(!unbound.is_available_for_fact(&record, scope));
-    let old = record.canonical_turn_digest.clone();
-    record.canonical_turn_digest = format!("sha256:{}", "0".repeat(64));
-    assert!(!source.is_available_for_fact(&record, scope));
-    record.canonical_turn_digest = old;
-    record.source_scope = None;
-    assert!(!source.is_available_for_fact(&record, scope));
+    assert!(!unbound.is_available_for_fact_header(&header, scope));
+    let old = header.canonical_turn_digest.clone();
+    header.canonical_turn_digest = Some(format!("sha256:{}", "0".repeat(64)));
+    assert!(!source.is_available_for_fact_header(&header, scope));
+    header.canonical_turn_digest = old;
+    header.source_scope = None;
+    assert!(!source.is_available_for_fact_header(&header, scope));
     let mut second = source.clone();
     second.turn_id = "different".into();
     fact.supporting_citations.push(second.display_citation());

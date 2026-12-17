@@ -39,8 +39,7 @@ use bm_core::memory::{
     MemoryFacetIndexDoc, MemoryFacetIndexManifest, MemoryGraphScopeManifest,
     ProceduralFeedbackApplicationLedgerV3, ProceduralFeedbackJobV2, ProceduralFeedbackScopeIndexV2,
     RelationshipPortfolio, RelationshipTopology, TranscriptConversationAlias,
-    TranscriptSearchNormalizerV1, TranscriptTurnRecord, MAX_TRANSCRIPT_INDEX_TERMS_PER_MESSAGE,
-    MEMORY_FACET_POSTING_NAMESPACE,
+    TranscriptSearchNormalizerV1, TranscriptTurnRecord, MEMORY_FACET_POSTING_NAMESPACE,
 };
 
 use bm_core::skills::{

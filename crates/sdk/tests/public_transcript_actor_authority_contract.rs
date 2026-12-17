@@ -117,7 +117,7 @@ fn an_unpinned_scope_accepts_an_explicit_conversation_without_forging_a_receipt(
         .json_docs
         .iter()
         .any(|document| {
-            document.namespace == "conversation_transcript"
+            document.namespace == "conversation_transcript_turn"
                 && document.value["key"]["conversation_id"] == "explicit-window"
         }));
 }

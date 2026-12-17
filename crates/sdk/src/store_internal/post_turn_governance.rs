@@ -185,20 +185,22 @@ pub(crate) fn reconcile_governance_intents(
         before_index.as_ref(),
     )?];
     let mut mutations = Vec::new();
-    preconditions.push(StoreJsonPrecondition::Exact {
-        namespace: "conversation_transcript".to_string(),
-        key: super::transcript_turn_storage_key(
-            &cursor_source.key,
-            &cursor_source.subject,
-            &cursor_source.turn_id,
-        ),
-        value: bm_core::compact_runtime::json::to_value(cursor_source).map_err(|_| {
-            Error::config(
-                "post_turn_governance_reconcile",
-                "cursor source cannot be encoded",
-            )
-        })?,
-    });
+    let cursor_fence = super::unified_transcript_cas::TranscriptTurnCasFence::load_settled(
+        platform,
+        &cursor_source.key,
+        &cursor_source.subject,
+        &cursor_source.turn_id,
+    )?;
+    if cursor_fence.header.turn_seq != cursor_source.sequence
+        || bm_core::memory::CanonicalTurnCommitmentV1::from_turn_header(&cursor_fence.header)?
+            != bm_core::memory::CanonicalTurnCommitmentV1::from_turn_record(cursor_source)?
+    {
+        return Err(Error::conflict(
+            "post_turn_governance_reconcile",
+            "cursor source changed during reconciliation",
+        ));
+    }
+    preconditions.push(cursor_fence.into_exact_precondition());
     let mut referenced_bindings = BTreeSet::new();
     let mut created = 0usize;
     for job in jobs {

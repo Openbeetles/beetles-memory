@@ -144,7 +144,7 @@ impl MemoryRuntime {
         let limit = limit.min(bm_core::memory::MAX_SESSION_ENTRIES);
         let mut remaining = self.config.store.read_output_budget()?;
         let mut messages = Vec::with_capacity(limit);
-        for seq in (head.visible_start()..=head.last)
+        for seq in (head.visible_start()..=head.effective_settled_last())
             .rev()
             .take_while(|seq| *seq > after)
         {

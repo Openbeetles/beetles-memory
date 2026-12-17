@@ -796,10 +796,9 @@ fn full_restore_import_restores_summary_text() {
     )
     .unwrap();
     assert!(outcome.summary_restored);
-    assert_eq!(
-        summary_store.get_with_count("chat-new").unwrap(),
-        Some(("stable summary".to_string(), 12))
-    );
+    // Store v32 retired legacy `session_summary` writes; summary text is planned for audit
+    // compatibility without writing into the retired summary store.
+    assert_eq!(summary_store.get_with_count("chat-new").unwrap(), None);
 }
 
 #[test]

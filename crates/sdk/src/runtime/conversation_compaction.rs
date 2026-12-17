@@ -512,8 +512,8 @@ impl MemoryRuntime {
     }
 }
 
-pub(super) struct SuppressedSessionSummary;
-impl SessionSummaryStore for SuppressedSessionSummary {
+pub(super) struct ReadOnlyEmptyCompactionSummary;
+impl SessionSummaryStore for ReadOnlyEmptyCompactionSummary {
     fn get(&self, _: &str) -> Result<Option<String>> {
         Ok(None)
     }

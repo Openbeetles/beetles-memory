@@ -5,8 +5,8 @@ use bm_sdk::{
 
 use crate::{
     AdapterCapabilityReportV2, AdapterCommand, AdapterEnvelope, AdapterErrorKey,
-    AdapterMutationReceiptV1, AdapterProjectionReport, AdapterResponse, AdapterSdkReport,
-    AdapterTurnFinalizeReport, ExternalAiMemoryProtocolVersion,
+    AdapterMutationReceiptV1, AdapterOperation, AdapterProjectionReport, AdapterResponse,
+    AdapterSdkReport, AdapterTurnFinalizeReport, ExternalAiMemoryProtocolVersion, TransportKind,
 };
 
 pub struct AdapterRuntimeServices<'a> {
@@ -141,7 +141,31 @@ fn dispatch_adapter_command_with_services_in_lease(
 
     let request_id = envelope.request_id;
     let audit_id = envelope.audit_id;
+    let transport = envelope.transport;
+    let authenticated = envelope.auth.authenticated;
     let mutation_operation_id = envelope.mutation_operation_id;
+    if transport == TransportKind::Mcp
+        && matches!(
+            envelope.operation,
+            AdapterOperation::FinalizeTurn
+                | AdapterOperation::CreateConversation
+                | AdapterOperation::UpdateConversationMeta
+                | AdapterOperation::BeginTurn
+                | AdapterOperation::AppendTurnItems
+                | AdapterOperation::FinishTurn
+                | AdapterOperation::RecordWorkMilestone
+                | AdapterOperation::ReadTurnItemsPage
+                | AdapterOperation::ReadTranscriptBlob
+                | AdapterOperation::ExportTranscript
+        )
+    {
+        return Ok(AdapterResponse::Rejected {
+            request_id,
+            audit_id,
+            error_key: AdapterErrorKey::Forbidden,
+            reason: "mcp transport forbids direct turn mutation and raw transcript blob/export operations".to_string(),
+        });
+    }
     let AdapterRuntimeServices {
         http,
         llm,
@@ -359,15 +383,15 @@ fn dispatch_adapter_command_with_services_in_lease(
         AdapterCommand::TranscriptAttrWrite(request) => AdapterSdkReport::TranscriptAttrWrite(
             Box::new(runtime.record_transcript_attrs(request)?),
         ),
-        AdapterCommand::ListConversations(args) => {
-            AdapterSdkReport::ListConversations(Box::new(args.execute(runtime)?))
-        }
-        AdapterCommand::QueryTranscriptTimeline(args) => {
-            AdapterSdkReport::QueryTranscriptTimeline(Box::new(args.execute(runtime)?))
-        }
-        AdapterCommand::SearchTranscripts(args) => {
-            AdapterSdkReport::SearchTranscripts(Box::new(args.execute(runtime)?))
-        }
+        AdapterCommand::ListConversations(args) => AdapterSdkReport::ListConversations(Box::new(
+            args.execute(runtime, transport, authenticated)?,
+        )),
+        AdapterCommand::QueryTranscriptTimeline(args) => AdapterSdkReport::QueryTranscriptTimeline(
+            Box::new(args.execute(runtime, transport, authenticated)?),
+        ),
+        AdapterCommand::SearchTranscripts(args) => AdapterSdkReport::SearchTranscripts(Box::new(
+            args.execute(runtime, transport, authenticated)?,
+        )),
         AdapterCommand::CompactConversation(args) => {
             let id = mutation_operation_id
                 .as_deref()
@@ -403,6 +427,123 @@ fn dispatch_adapter_command_with_services_in_lease(
             committed_receipt = Some(receipt);
             AdapterSdkReport::CompactConversation(Box::new(result))
         }
+        AdapterCommand::CreateConversation(args) => {
+            let id = mutation_operation_id
+                .as_deref()
+                .expect("V2 durable operation was admitted");
+            match finish_v32_durable(
+                args.execute(runtime, id),
+                id,
+                &request_id,
+                &audit_id,
+                |report| AdapterSdkReport::CreateConversation(Box::new(report)),
+            )? {
+                V32DispatchStep::Committed(report, receipt) => {
+                    committed_receipt = Some(receipt);
+                    report
+                }
+                V32DispatchStep::Response(resp) => return Ok(resp),
+            }
+        }
+        AdapterCommand::UpdateConversationMeta(args) => {
+            let id = mutation_operation_id
+                .as_deref()
+                .expect("V2 durable operation was admitted");
+            match finish_v32_durable(
+                args.execute(runtime, id),
+                id,
+                &request_id,
+                &audit_id,
+                |report| AdapterSdkReport::UpdateConversationMeta(Box::new(report)),
+            )? {
+                V32DispatchStep::Committed(report, receipt) => {
+                    committed_receipt = Some(receipt);
+                    report
+                }
+                V32DispatchStep::Response(resp) => return Ok(resp),
+            }
+        }
+        AdapterCommand::BeginTurn(args) => {
+            let id = mutation_operation_id
+                .as_deref()
+                .expect("V2 durable operation was admitted");
+            match finish_v32_durable(
+                args.execute(runtime, id),
+                id,
+                &request_id,
+                &audit_id,
+                |report| AdapterSdkReport::BeginTurn(Box::new(report)),
+            )? {
+                V32DispatchStep::Committed(report, receipt) => {
+                    committed_receipt = Some(receipt);
+                    report
+                }
+                V32DispatchStep::Response(resp) => return Ok(resp),
+            }
+        }
+        AdapterCommand::AppendTurnItems(args) => {
+            let id = mutation_operation_id
+                .as_deref()
+                .expect("V2 durable operation was admitted");
+            match finish_v32_durable(
+                args.execute(runtime, id),
+                id,
+                &request_id,
+                &audit_id,
+                |report| AdapterSdkReport::AppendTurnItems(Box::new(report)),
+            )? {
+                V32DispatchStep::Committed(report, receipt) => {
+                    committed_receipt = Some(receipt);
+                    report
+                }
+                V32DispatchStep::Response(resp) => return Ok(resp),
+            }
+        }
+        AdapterCommand::FinishTurn(args) => {
+            let id = mutation_operation_id
+                .as_deref()
+                .expect("V2 durable operation was admitted");
+            match finish_v32_durable(
+                args.execute(runtime, id),
+                id,
+                &request_id,
+                &audit_id,
+                |report| AdapterSdkReport::FinishTurn(Box::new(report)),
+            )? {
+                V32DispatchStep::Committed(report, receipt) => {
+                    committed_receipt = Some(receipt);
+                    report
+                }
+                V32DispatchStep::Response(resp) => return Ok(resp),
+            }
+        }
+        AdapterCommand::RecordWorkMilestone(args) => {
+            let id = mutation_operation_id
+                .as_deref()
+                .expect("V2 durable operation was admitted");
+            match finish_v32_durable(
+                args.execute(runtime, id),
+                id,
+                &request_id,
+                &audit_id,
+                |report| AdapterSdkReport::RecordWorkMilestone(Box::new(report)),
+            )? {
+                V32DispatchStep::Committed(report, receipt) => {
+                    committed_receipt = Some(receipt);
+                    report
+                }
+                V32DispatchStep::Response(resp) => return Ok(resp),
+            }
+        }
+        AdapterCommand::ReadTurnItemsPage(args) => AdapterSdkReport::ReadTurnItemsPage(Box::new(
+            args.execute(runtime, transport, authenticated)?,
+        )),
+        AdapterCommand::ReadTranscriptBlob(args) => AdapterSdkReport::ReadTranscriptBlob(Box::new(
+            args.execute(runtime, transport, authenticated)?,
+        )),
+        AdapterCommand::ExportTranscript(args) => {
+            AdapterSdkReport::ExportTranscript(Box::new(args.execute(runtime)?))
+        }
         AdapterCommand::Capabilities => AdapterSdkReport::Capabilities(Box::new(
             AdapterCapabilityReportV2::for_runtime(runtime),
         )),
@@ -417,4 +558,52 @@ fn dispatch_adapter_command_with_services_in_lease(
         report,
         receipt: committed_receipt,
     })
+}
+
+enum V32DispatchStep {
+    Committed(AdapterSdkReport, AdapterMutationReceiptV1),
+    Response(AdapterResponse<AdapterSdkReport>),
+}
+
+fn finish_v32_durable<T>(
+    result: Result<bm_sdk::V32DurableMutationExecution<T>>,
+    operation_id: &str,
+    request_id: &str,
+    audit_id: &str,
+    wrap: impl FnOnce(T) -> AdapterSdkReport,
+) -> Result<V32DispatchStep> {
+    let exec = match result {
+        Ok(exec) => exec,
+        Err(error)
+            if error.class() == Some(ErrorClass::Conflict)
+                && matches!(
+                    error.stage(),
+                    "memory_mutation_receipt_replay" | "memory_mutation_operation_conflict"
+                ) =>
+        {
+            return Ok(V32DispatchStep::Response(AdapterResponse::Rejected {
+                request_id: request_id.to_string(),
+                audit_id: audit_id.to_string(),
+                error_key: AdapterErrorKey::MutationOperationConflict,
+                reason: "mutation operation already identifies a different intent".into(),
+            }));
+        }
+        Err(error) => return Err(error),
+    };
+    let receipt = AdapterMutationReceiptV1::from_operation_id(operation_id, &exec.receipt);
+    if exec.replayed {
+        return Ok(V32DispatchStep::Response(AdapterResponse::Replayed {
+            request_id: request_id.to_string(),
+            audit_id: audit_id.to_string(),
+            mutation_operation_id: operation_id.to_string(),
+            receipt,
+        }));
+    }
+    let report = exec.report.ok_or_else(|| {
+        bm_sdk::Error::config(
+            "adapter_v32_dispatch",
+            "committed durable op missing report",
+        )
+    })?;
+    Ok(V32DispatchStep::Committed(wrap(report), receipt))
 }

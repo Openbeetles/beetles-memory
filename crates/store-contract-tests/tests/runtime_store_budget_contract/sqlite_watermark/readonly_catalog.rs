@@ -61,7 +61,13 @@ fn expired_cursor_keys_allow_scoped_read_only_pagination_without_persistent_even
     {
         let store = open_handle(&medium).unwrap();
         seed_conversation(store.clone(), "read-only-one");
-        seed_conversation(store, "read-only-two");
+        seed_conversation(store.clone(), "read-only-two");
+        store
+            .initialize_subject_registry(
+                bm_sdk::SubjectRegistry::single_agent_default("different-owner", "capacity-agent")
+                    .unwrap(),
+            )
+            .unwrap();
     }
     let path = medium.root.join("memory.db");
     assert_eq!(Connection::open(&path).unwrap().execute(

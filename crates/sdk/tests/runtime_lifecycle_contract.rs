@@ -496,9 +496,9 @@ fn runtime_recover_commits_bundle_owner_facet_and_lifecycle_atomically() {
     support::initialize_test_space(&target_platform, "owner-default", &[]);
     target_platform
         .replay_harness()
-        .session_store()
-        .append("chat-target", "user", "recover this inhabited subject")
-        .expect("seed degraded session");
+        .memory_store()
+        .set_memory("recover this inhabited subject")
+        .expect("seed degraded memory");
     let bundle = ContinuitySnapshotBundle {
         version: 1,
         reason: "test_recovery".to_string(),
@@ -589,9 +589,9 @@ fn runtime_recover_never_restores_soul_owned_core_from_generic_continuity_bundle
     support::initialize_test_space(&target_platform, "owner-default", &[]);
     target_platform
         .replay_harness()
-        .session_store()
-        .append("chat-target", "user", "recover non-Soul continuity only")
-        .expect("seed degraded session");
+        .memory_store()
+        .set_memory("recover non-Soul continuity only")
+        .expect("seed degraded memory");
     target_platform
         .replay_harness()
         .state_fs()
@@ -702,9 +702,9 @@ fn runtime_recover_budget_failure_leaves_owner_facet_and_events_unchanged() {
     support::initialize_test_space(&target_platform, "owner-default", &[]);
     target_platform
         .replay_harness()
-        .session_store()
-        .append("chat-target", "user", "recover this inhabited subject")
-        .expect("seed degraded session");
+        .memory_store()
+        .set_memory("recover this inhabited subject")
+        .expect("seed degraded memory");
     target_platform
         .replay_harness()
         .state_fs()

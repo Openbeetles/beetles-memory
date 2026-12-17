@@ -69,12 +69,22 @@ pub(super) fn check_erased_session(
     )
     .unwrap();
     drop(db);
-    expect_lost_authority(
-        root,
-        config,
-        "conversation_transcript_raw_deleted_closure",
-        &["conversation_transcript"],
+    let path = root.join("memory.sqlite3");
+    let bytes = std::fs::read(&path).unwrap();
+    let outcome = MemoryStoreHandle::repair_sqlite(config).unwrap();
+    assert!(
+        !outcome.repaired
+            && !outcome.verification.is_valid()
+            && outcome
+                .verification
+                .findings
+                .iter()
+                .any(|f| f.stage == "sqlite_store_verify" && f.row_id.is_some()),
+        "{outcome:?}"
     );
+    assert!(std::fs::read(&path).unwrap() == bytes);
+    assert!(!root.join("memory.sqlite3-journal").exists());
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 pub(super) fn check_attr_membership(root: &Path, config: &StoreBackendConfig) {

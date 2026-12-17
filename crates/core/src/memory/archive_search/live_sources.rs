@@ -83,9 +83,6 @@ pub(super) fn collect_live_archive_candidates(
             .list_daily_note_names(usize::MAX)
             .map_err(|error| error.with_stage("archive_search_daily_notes"))?
         {
-            if super::super::hygiene::is_retired_transcript_note(&name) {
-                continue;
-            }
             let content = memory_store
                 .get_daily_note(&name)
                 .map_err(|error| error.with_stage("archive_search_daily_note_read"))?;
@@ -228,24 +225,6 @@ pub fn get_archive_record(
     )
 }
 
-/// A persisted index can outlive the authorization or content it describes.
-#[cfg(all(feature = "sqlite-index", not(test)))]
-pub(super) fn index_candidate_is_current(
-    session_store: &dyn SessionStore,
-    memory_store: &dyn MemoryStore,
-    turn_ledger_store: &dyn TurnLedgerStore,
-    candidate: &ArchiveSearchCandidate,
-) -> Result<bool> {
-    Ok(with_current_source(
-        session_store,
-        memory_store,
-        turn_ledger_store,
-        &candidate.locator,
-        |title, content, _, _| title == candidate.title && content == candidate.content,
-    )?
-    .unwrap_or(false))
-}
-
 fn with_current_source<T>(
     session_store: &dyn SessionStore,
     memory_store: &dyn MemoryStore,
@@ -326,9 +305,6 @@ fn with_current_source<T>(
             let Some(note_name) = locator.note_name.as_deref() else {
                 return Ok(None);
             };
-            if super::super::hygiene::is_retired_transcript_note(note_name) {
-                return Ok(None);
-            }
             let content = memory_store.get_daily_note(note_name)?;
             let content = content.trim();
             if content.is_empty() {

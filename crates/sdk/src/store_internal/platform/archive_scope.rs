@@ -22,6 +22,7 @@ impl StorePlatform {
         scope: &StoreScopedProjectionScope,
         pinned_runtime_budget: Option<&RuntimeBudgetReport>,
         include_visual_media: bool,
+        include_transcript_blobs: bool,
     ) -> Result<(StoreSnapshot, StoreMemorySpaceProjectionReport)> {
         let owned_runtime_budget;
         let runtime_budget = if let Some(runtime_budget) = pinned_runtime_budget {
@@ -39,18 +40,25 @@ impl StorePlatform {
                 .collect(),
             include_events: true,
         };
-        let (projection, media_blobs) = if include_visual_media {
-            let selected = self
-                .engine
-                .read_scoped_projection_with_visual_media(&request, operation_capacity)?;
-            (selected.projection, selected.blobs)
+        let selected = if include_transcript_blobs {
+            self.engine.read_scoped_projection_with_transcript_blobs(
+                &request,
+                operation_capacity,
+                include_visual_media,
+            )?
+        } else if include_visual_media {
+            self.engine
+                .read_scoped_projection_with_visual_media(&request, operation_capacity)?
         } else {
-            (
-                self.engine
-                    .read_scoped_projection(&request, operation_capacity)?,
-                Vec::new(),
-            )
+            let projection = self
+                .engine
+                .read_scoped_projection(&request, operation_capacity)?;
+            crate::store_internal::engine::StoreScopedVisualMediaProjection {
+                projection,
+                blobs: Vec::new(),
+            }
         };
+        let (projection, media_blobs) = (selected.projection, selected.blobs);
         let mut omitted_private_entries = 0usize;
         let mut json_docs = Vec::with_capacity(projection.json_docs.len());
         for mut document in projection.json_docs {

@@ -828,11 +828,11 @@ fn prepare_real_semantic_commit(
         &job.identity.conversation_id,
     )
     .unwrap();
-    let transcript: bm_core::memory::TranscriptTurnRecord = serde_json::from_value(
+    let header: bm_core::memory::TranscriptTurnHeader = serde_json::from_value(
         platform
             .read_json_docs_by_keys(
-                "conversation_transcript",
-                &[super::super::transcript_turn_storage_key(
+                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                &[bm_core::memory::TranscriptTurnHeader::storage_key_for(
                     &key,
                     &job.identity.mounted_subject_id,
                     &job.identity.turn_id,
@@ -844,6 +844,7 @@ fn prepare_real_semantic_commit(
             .value,
     )
     .unwrap();
+    let transcript = platform.load_and_project_turn_record(&header).unwrap();
     let source = bm_core::memory::GovernanceMethodExtractionSourceV1::build(
         &job,
         &binding,

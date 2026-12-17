@@ -784,18 +784,14 @@ impl StorePlatform {
             if !after.perception_source_uses.is_empty() {
                 continue;
             }
-            let owner_key = crate::store_internal::platform::transcript_turn_storage_key(
+            let owner_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
                 &before.key,
                 &before.subject,
                 &before.turn_id,
             );
-            let before_digest = format!(
-                "sha256:{:x}",
-                Sha256::digest(
-                    bm_core::compact_runtime::json::to_vec(before)
-                        .map_err(|error| invalid(error.to_string()))?
-                )
-            );
+            let before_digest =
+                bm_core::memory::CanonicalTurnCommitmentV1::from_turn_record(before)?
+                    .perception_dependent_digest(before.lifecycle_state)?;
             for use_ref in &before.perception_source_uses {
                 let source = &use_ref.source;
                 let key = self.load_perception_root_for_update(&mut changed, source)?;

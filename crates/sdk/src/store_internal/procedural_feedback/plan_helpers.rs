@@ -711,17 +711,21 @@ pub(super) fn validate_runtime_promotion_store_sources(
             continue;
         }
         let source = TranscriptLearningSource::procedural(job)?;
-        let value = read("conversation_transcript", &source.storage_key())?.ok_or_else(|| {
+        let value = read(
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            &source.storage_key(),
+        )?
+        .ok_or_else(|| {
             Error::config(
                 stage,
                 "active runtime promotion source transcript is missing",
             )
         })?;
         source.validate_record(&value)?;
-        let turn: bm_core::memory::TranscriptTurnRecord = decode(value, stage)?;
+        let turn: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
         let evidence = turn
             .learning_evidence
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| Error::config(stage, "runtime source evidence is missing"))?;
         if !evidence.validate_contract()
             || evidence.authority.is_model_inferred()
@@ -753,13 +757,14 @@ pub(super) fn validate_runtime_promotion_store_sources(
                 "runtime promotion accepted source material differs",
             ));
         }
-        let adopted = read_method_adopted_materials(&turn, |namespace, key| {
+        let adopted = read_method_adopted_materials_for_header(&turn, |namespace, key| {
             read(namespace, key)?
                 .ok_or_else(|| Error::config(stage, "adopted source material is missing"))
         })?;
-        let tasks =
-            bm_core::skills::agent_tool_method_task_contributions(&material, job, &turn, &adopted)
-                .map_err(|_| Error::config(stage, "runtime promotion task witness is invalid"))?;
+        let tasks = bm_core::skills::agent_tool_method_task_contributions_from_header(
+            &material, job, &turn, &adopted,
+        )
+        .map_err(|_| Error::config(stage, "runtime promotion task witness is invalid"))?;
         if tasks.is_empty()
             || (owner.owner_revision == 1
                 && !matches!(&material.body,

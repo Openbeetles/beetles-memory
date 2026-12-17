@@ -17,6 +17,7 @@ mod provider_probe;
 mod runtime;
 mod scope;
 mod server;
+mod turn_lifecycle;
 
 pub use audit::{
     GatewayAuditOutcome, GatewayAuditReport, GatewayAuditStage, GatewayAuditStageReport,

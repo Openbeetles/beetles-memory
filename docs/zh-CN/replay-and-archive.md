@@ -164,6 +164,13 @@ Transcript attr repair 也是同一个 fail-closed inspection surface 的一部�
 
 Compact profile 可以按 `TranscriptGovernanceBudget` 裁剪 transcript turns、host refs、attrs、redaction report items、lifecycle derived refs 或 repair issues 数量。Replay audit 会在 replay redactions 受预算裁剪时记录 `ProfileBudget`；lifecycle 和 repair report 的列表被裁剪时会设置 `profile_budget_applied=true`。这只是数量裁剪：profile budget 不让 private data 变可见，不跳过 lifecycle audit，也不授权删除宿主业务对象。
 
+### 开放回合隔离、大载荷按需水合与三级撤源
+
+- **开放回合导出隔离**：归档导出与前缀压缩只处理已结算回合（`turn_seq <= last_settled_turn_seq`）。仍处于 `TurnPhase::Open` 的回合可通过 `HostUi` 视图调用 `read_turn_items_page` 实时读取，在调用 `finish_turn` 结算前不会写入归档。
+- **双轨 Blob 归档口径**：会话大载荷（`conversation_transcript_blob`）与视觉感知媒体（`perception_media`）分轨统计和导出。私密导出（`include_private = true`、`include_visual_media = false`）会自动携带 `conversation_transcript_blob`，不依赖开启视觉媒体导出。`ExcludePrivate` 会同步排除 `conversation_meta`、`conversation_transcript_turn`、`conversation_transcript_item` 与 `conversation_transcript_blob`。
+- **大载荷按需分片水合**：超出内联阈值的长正文或工具输出以独占 `BlobBacked` 形式存储，条目分页先返回有界预览，宿主需要全文时再调用 `read_transcript_blob` 通过 `offset` / `max_bytes` / `has_more` 按需分片读取（HTTP/WSS 传输层自动按包体预算封顶分片）。
+- **三级撤源与 `Superseded` 血缘保护**：`DeleteRaw` 与 `Mask` 支持整会话、整回合、单条目三级粒度。单条目 `DeleteRaw` 保留最小 tombstone 壳并物理删除其独占 blob 与词项索引行。删除或屏蔽重新生成的活跃回合（`T2` 替代 `T1`）绝不会复活旧回合 `T1`，删除 `T1` 也会保留最小头壳以维持 `T2.supersedes_turn_id` 血缘完整。
+
 ## Harness And Proposal Sandbox
 
 - `bm-replay` 提供 fixture runner、cross-store replay、memory harness gate 和 benchmark gate。

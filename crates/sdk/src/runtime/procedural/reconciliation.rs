@@ -964,18 +964,22 @@ impl MemoryRuntime {
             &ledger.identity.channel_id,
             &ledger.identity.conversation_id,
         )?;
-        let physical_key = crate::store_internal::transcript_turn_storage_key(
+        let physical_key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
             &key,
             &ledger.identity.mounted_subject_id,
             &ledger.identity.turn_id,
         );
-        let record: bm_core::memory::TranscriptTurnRecord =
-            read(store, "conversation_transcript", &physical_key, conditions)?
-                .ok_or_else(repair)?;
+        let record: bm_core::memory::TranscriptTurnHeader = read(
+            store,
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            &physical_key,
+            conditions,
+        )?
+        .ok_or_else(repair)?;
         dependencies.push(Dependency::Transcript {
             identity: ledger.identity.clone(),
-            sequence: record.sequence,
-            content_digest: bm_core::memory::procedural_transcript_state_digest(&record)?,
+            sequence: record.turn_seq,
+            content_digest: bm_core::memory::procedural_turn_header_state_digest(&record)?,
             lifecycle: record.lifecycle_state,
         });
         let mut source = Source {
@@ -985,7 +989,7 @@ impl MemoryRuntime {
             permitted: false,
         };
         if record.permits_post_turn_learning() {
-            let evidence = record.learning_evidence.ok_or_else(repair)?;
+            let evidence = *record.learning_evidence.ok_or_else(repair)?;
             if !evidence.validate_contract()
                 || evidence.learning_evidence_digest != source.ledger.learning_evidence_digest
             {
@@ -1145,24 +1149,29 @@ impl MemoryRuntime {
             &source.identity.channel_id,
             &source.identity.conversation_id,
         )?;
-        let physical = crate::store_internal::transcript_turn_storage_key(
+        let physical = bm_core::memory::TranscriptTurnHeader::storage_key_for(
             &key,
             &source.identity.mounted_subject_id,
             &source.identity.turn_id,
         );
-        let record: bm_core::memory::TranscriptTurnRecord =
-            read(store, "conversation_transcript", &physical, conditions)?.ok_or_else(repair)?;
+        let record: bm_core::memory::TranscriptTurnHeader = read(
+            store,
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+            &physical,
+            conditions,
+        )?
+        .ok_or_else(repair)?;
         dependencies.push(Dependency::SemanticTranscript {
             identity: source.identity.clone(),
-            sequence: record.sequence,
-            content_digest: bm_core::memory::procedural_transcript_state_digest(&record)?,
+            sequence: record.turn_seq,
+            content_digest: bm_core::memory::procedural_turn_header_state_digest(&record)?,
             lifecycle: record.lifecycle_state,
         });
         if !record.permits_post_turn_learning() {
             return Ok(false);
         }
-        source.validate_against(&job, &binding, &record)?;
-        let evidence = record.learning_evidence.as_ref().ok_or_else(repair)?;
+        source.validate_against_header(&job, &binding, &record)?;
+        let evidence = record.learning_evidence.as_deref().ok_or_else(repair)?;
         let reference = evidence.authority.producer_revision().ok_or_else(repair)?;
         let producer = owner::read_verified_procedural_producer(store, reference)?;
         let producer_scope = bm_core::memory::ProceduralProducerScopeV1 {
@@ -1565,17 +1574,21 @@ impl MemoryRuntime {
                         &identity.channel_id,
                         &identity.conversation_id,
                     )?;
-                    let physical = crate::store_internal::transcript_turn_storage_key(
+                    let physical = bm_core::memory::TranscriptTurnHeader::storage_key_for(
                         &key,
                         &identity.mounted_subject_id,
                         &identity.turn_id,
                     );
-                    let record: bm_core::memory::TranscriptTurnRecord =
-                        read(store, "conversation_transcript", &physical, conditions)?
-                            .ok_or_else(repair)?;
-                    if record.sequence != *sequence
+                    let record: bm_core::memory::TranscriptTurnHeader = read(
+                        store,
+                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                        &physical,
+                        conditions,
+                    )?
+                    .ok_or_else(repair)?;
+                    if record.turn_seq != *sequence
                         || record.lifecycle_state != *lifecycle
-                        || bm_core::memory::procedural_transcript_state_digest(&record)?
+                        || bm_core::memory::procedural_turn_header_state_digest(&record)?
                             != *content_digest
                     {
                         return Err(Error::conflict(
@@ -1595,17 +1608,21 @@ impl MemoryRuntime {
                         &identity.channel_id,
                         &identity.conversation_id,
                     )?;
-                    let physical = crate::store_internal::transcript_turn_storage_key(
+                    let physical = bm_core::memory::TranscriptTurnHeader::storage_key_for(
                         &key,
                         &identity.mounted_subject_id,
                         &identity.turn_id,
                     );
-                    let record: bm_core::memory::TranscriptTurnRecord =
-                        read(store, "conversation_transcript", &physical, conditions)?
-                            .ok_or_else(repair)?;
-                    if record.sequence != *sequence
+                    let record: bm_core::memory::TranscriptTurnHeader = read(
+                        store,
+                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                        &physical,
+                        conditions,
+                    )?
+                    .ok_or_else(repair)?;
+                    if record.turn_seq != *sequence
                         || record.lifecycle_state != *lifecycle
-                        || bm_core::memory::procedural_transcript_state_digest(&record)?
+                        || bm_core::memory::procedural_turn_header_state_digest(&record)?
                             != *content_digest
                     {
                         return Err(Error::conflict(

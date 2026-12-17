@@ -668,3 +668,22 @@ fn terminal_visibility_tombstone_admission_is_exact_v5_and_canonical() {
     )
     .expect_err("noncanonical policy must fail closed");
 }
+
+#[test]
+fn legacy_conversation_transcript_namespace_is_forbidden_in_v33() {
+    assert_eq!(crate::manifest::STORE_SCHEMA_VERSION, 33);
+    assert_eq!(
+        classify_store_json_address("conversation_transcript", "any-turn-key").unwrap(),
+        StoreAddressAdmission::ForbiddenLegacy(
+            StoreLegacyAddressKind::LegacyConversationTranscript
+        )
+    );
+    let err = admit_store_json_document(
+        "conversation_transcript",
+        "any-turn-key",
+        &serde_json::json!({"turn_id": "legacy"}),
+        "test_v33_legacy_rejection",
+    )
+    .expect_err("legacy conversation_transcript must be rejected in Store v33");
+    assert_eq!(err.stage(), "test_v33_legacy_rejection");
+}

@@ -535,7 +535,7 @@ mod additional_boundaries {
                 .json_docs
                 .iter()
                 .find(|doc| {
-                    doc.namespace == "conversation_transcript" && doc.value["turn_id"] == id
+                    doc.namespace == "conversation_transcript_turn" && doc.value["turn_id"] == id
                 })
                 .unwrap();
             let evidence: PostTurnLearningEvidenceV3 =
@@ -605,7 +605,7 @@ mod additional_boundaries {
         assert!(before
             .json_docs
             .iter()
-            .any(|doc| doc.namespace == "conversation_transcript"
+            .any(|doc| doc.namespace == "conversation_transcript_turn"
                 && doc.value["turn_id"] == "wire-ordinary"));
         for field in ["authority", "producer", "procedural_submission"] {
             let mut body = wire_body(request(&entry, field, true));
@@ -741,7 +741,7 @@ fn pfi2_entry_rejects_cross_principal_and_forged_confirmation_without_writes() {
     assert!(positive
         .json_docs
         .iter()
-        .any(|doc| doc.namespace == "conversation_transcript"));
+        .any(|doc| doc.namespace == "conversation_transcript_turn"));
     assert!(!serde_json::to_string(&positive)
         .unwrap()
         .contains("PRIVATE_ENTRY_METHOD_MUST_NOT_PERSIST"));

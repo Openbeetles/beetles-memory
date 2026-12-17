@@ -1273,10 +1273,13 @@ pub(crate) fn snapshot_namespace_requires_private_export(namespace: &str) -> boo
             | "inner_conflict"
             | "mental_privacy"
             | "private_doc"
-            | "conversation_transcript"
-            | "conversation_transcript_alias"
             | "conversation_transcript_attr"
             | "conversation_transcript_derived_ref"
+            | crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE
+            | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+            | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+            | crate::store_internal::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE
+            | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE
             | crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_HEAD_NAMESPACE
             | crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_STATE_NAMESPACE
             | crate::store_internal::message_index::NAMESPACE
@@ -1308,7 +1311,6 @@ pub(crate) fn snapshot_key_requires_private_export(key: &str) -> bool {
         || key.contains("self_model")
         || key.contains("self_continuity")
         || key.contains("conversation_transcript")
-        || key.contains("conversation_transcript_alias")
         || key.contains("conversation_transcript_derived_ref")
         || key.contains("conversation_transcript_query")
 }
@@ -1732,76 +1734,6 @@ impl_keyed_json_store!(InnerConflictStore, InnerConflict, "inner_conflict");
 impl_keyed_json_store!(MentalPrivacyStore, MentalPrivacyState, "mental_privacy");
 
 impl_keyed_json_store!(PrivateDocStore, PrivateDocWorkspace, "private_doc");
-
-impl ActiveWorkStore for StorePlatform {
-    fn get(&self, chat_id: &str) -> Result<Option<ActiveWorkRecord>> {
-        self.json_get("active_work", chat_id)
-    }
-
-    fn set(&self, chat_id: &str, record: &ActiveWorkRecord) -> Result<()> {
-        self.put_archive_json_owner("archive.active_work.write", "active_work", chat_id, record)
-    }
-
-    fn clear(&self, chat_id: &str) -> Result<()> {
-        self.delete_archive_json_owner("archive.active_work.delete", "active_work", chat_id)
-    }
-}
-
-impl TurnLedgerStore for StorePlatform {
-    fn get(&self, chat_id: &str) -> Result<Option<TurnLedger>> {
-        self.json_get("turn_ledger", chat_id)
-    }
-
-    fn set(&self, chat_id: &str, ledger: &TurnLedger) -> Result<()> {
-        self.put_archive_json_owner("archive.turn_ledger.write", "turn_ledger", chat_id, ledger)
-    }
-
-    fn clear(&self, chat_id: &str) -> Result<()> {
-        self.delete_archive_json_owner("archive.turn_ledger.delete", "turn_ledger", chat_id)
-    }
-}
-
-impl SessionSummaryStore for StorePlatform {
-    fn get(&self, chat_id: &str) -> Result<Option<String>> {
-        Ok(self
-            .json_get::<SessionSummaryRecord>("session_summary", chat_id)?
-            .map(|record| record.summary))
-    }
-
-    fn set(&self, chat_id: &str, summary: &str) -> Result<()> {
-        let count = self
-            .json_get::<SessionSummaryRecord>("session_summary", chat_id)?
-            .map(|record| record.message_count)
-            .unwrap_or(0);
-        self.put_archive_json_owner(
-            "archive.session_summary.write",
-            "session_summary",
-            chat_id,
-            &SessionSummaryRecord {
-                summary: summary.to_string(),
-                message_count: count,
-            },
-        )
-    }
-
-    fn set_with_count(&self, chat_id: &str, summary: &str, message_count: usize) -> Result<()> {
-        self.put_archive_json_owner(
-            "archive.session_summary.write",
-            "session_summary",
-            chat_id,
-            &SessionSummaryRecord {
-                summary: summary.to_string(),
-                message_count,
-            },
-        )
-    }
-
-    fn get_with_count(&self, chat_id: &str) -> Result<Option<(String, usize)>> {
-        Ok(self
-            .json_get::<SessionSummaryRecord>("session_summary", chat_id)?
-            .map(|record| (record.summary, record.message_count)))
-    }
-}
 
 impl MemoryStore for StorePlatform {
     fn get_memory(&self) -> Result<String> {

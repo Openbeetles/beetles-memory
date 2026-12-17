@@ -92,7 +92,7 @@ pub(super) fn validate_procedural_feedback_engine_open_closure(
     let mut state = BackendTransactionState::default();
     for namespace in [
         super::super::procedural_selection::NAMESPACE,
-        "conversation_transcript",
+        CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
         PROCEDURAL_FEEDBACK_JOB_NAMESPACE,
         super::super::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE,
         super::super::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE,
@@ -646,11 +646,11 @@ pub(crate) fn validate_transcript_query_snapshot_closure(
 
 pub(super) fn validate_raw_deleted_snapshot_closure(
     json: &BTreeMap<(String, String), serde_json::Value>,
-    record: &TranscriptTurnRecord,
+    header: &bm_core::memory::TranscriptTurnHeader,
     attr_owners: &HashSet<(String, String)>,
 ) -> Result<()> {
-    super::transcript_page::verify_raw_deleted(
-        record,
+    super::transcript_page::verify_raw_deleted_header(
+        header,
         |prefix, turn| Ok(attr_owners.contains(&(prefix.to_owned(), turn.to_owned()))),
         |ns, key| Ok(json.get(&(ns.to_owned(), key.to_owned())).cloned()),
     )
@@ -662,15 +662,24 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
 ) -> Result<()> {
     let stage = "conversation_transcript_query_closure";
     let mut transcript_subjects = BTreeMap::<(String, String, String, String), Vec<String>>::new();
+    let mut settled_turns = BTreeMap::<
+        (String, String, String, String, String),
+        bm_core::memory::TranscriptTurnHeader,
+    >::new();
     for ((namespace, physical_key), value) in json {
-        if namespace != "conversation_transcript" {
+        if namespace != CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
             continue;
         }
-        let record =
-            bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value.clone())
-                .map_err(|error| Error::config(stage, error.to_string()))?;
-        if transcript_turn_storage_key(&record.key, &record.subject, &record.turn_id)
-            != *physical_key
+        let header = bm_core::compact_runtime::json::from_value::<
+            bm_core::memory::TranscriptTurnHeader,
+        >(value.clone())
+        .map_err(|error| Error::config(stage, error.to_string()))?;
+        header.validate_header()?;
+        if bm_core::memory::TranscriptTurnHeader::storage_key_for(
+            &header.key,
+            &header.mounted_subject_id,
+            &header.turn_id,
+        ) != *physical_key
         {
             return Err(Error::config(
                 stage,
@@ -679,13 +688,25 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
         }
         transcript_subjects
             .entry((
-                record.key.memory_space_id,
-                record.key.channel_id,
-                record.key.conversation_id,
-                record.turn_id,
+                header.key.memory_space_id.clone(),
+                header.key.channel_id.clone(),
+                header.key.conversation_id.clone(),
+                header.turn_id.clone(),
             ))
             .or_default()
-            .push(record.subject);
+            .push(header.mounted_subject_id.clone());
+        if header.turn_phase.is_settled() {
+            settled_turns.insert(
+                (
+                    header.key.memory_space_id.clone(),
+                    header.mounted_subject_id.clone(),
+                    header.key.channel_id.clone(),
+                    header.key.conversation_id.clone(),
+                    header.turn_id.clone(),
+                ),
+                header,
+            );
+        }
     }
     let mut attr_owners = HashSet::new();
     for ((namespace, key), value) in json {
@@ -735,6 +756,10 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
     let mut expected_query_message_keys = HashSet::new();
     let mut canonical_catalogs =
         BTreeMap::<String, crate::store_internal::transcript_query::CatalogAccumulator>::new();
+    let mut turn_items = BTreeMap::<
+        (String, String, String, String, String),
+        Vec<bm_core::memory::TranscriptItemRecord>,
+    >::new();
     for ((namespace, _), value) in json {
         if namespace == TRANSCRIPT_QUERY_KEYRING_NAMESPACE {
             let keyring = bm_core::compact_runtime::json::from_value::<TranscriptQueryKeyringV1>(
@@ -753,31 +778,84 @@ pub(super) fn validate_transcript_query_snapshot_closure_with_keyring(
                     "query keyring is stored under a non-canonical key",
                 ));
             }
+        } else if namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
+            let item = bm_core::compact_runtime::json::from_value::<
+                bm_core::memory::TranscriptItemRecord,
+            >(value.clone())
+            .map_err(|error| Error::config(stage, error.to_string()))?;
+            item.validate_item()?;
+            turn_items
+                .entry((
+                    item.key.memory_space_id.clone(),
+                    item.mounted_subject_id.clone(),
+                    item.key.channel_id.clone(),
+                    item.key.conversation_id.clone(),
+                    item.turn_id.clone(),
+                ))
+                .or_default()
+                .push(item);
         }
-        if namespace != "conversation_transcript" {
-            continue;
-        }
-        let record =
-            bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(value.clone())
-                .map_err(|error| Error::config(stage, error.to_string()))?;
-        record.validate_canonical_intake()?;
-        validate_raw_deleted_snapshot_closure(json, &record, &attr_owners)?;
+    }
+    let dev_full_budget = bm_core::budget::TranscriptGovernanceBudget::for_profile(
+        bm_core::feature_gate::ProfileId::ServerLinuxDevFull,
+    );
+    for (turn_id_key, header) in &settled_turns {
+        validate_raw_deleted_snapshot_closure(json, header, &attr_owners)?;
         canonical_catalogs
-            .entry(catalog_head_key(&record.key, &record.subject))
+            .entry(catalog_head_key(&header.key, &header.mounted_subject_id))
             .or_default()
-            .observe(&record);
-        for row in crate::store_internal::message_index::MessageIndexRow::for_turn(&record)? {
-            let key = row.key();
-            if json.get(&(
+            .observe_header(header);
+        let items = turn_items
+            .get_mut(turn_id_key)
+            .map(|list| {
+                list.sort_by_key(|item| item.item_seq);
+                list.as_slice()
+            })
+            .unwrap_or(&[]);
+        let blob_item_ids: HashSet<&str> = items
+            .iter()
+            .filter(|item| !item.owned_blob_keys().is_empty())
+            .map(|item| item.item_id.as_str())
+            .collect();
+        for expected in
+            crate::store_internal::message_index::MessageIndexRow::for_turn_header_and_items(
+                header,
+                items,
+                &dev_full_budget,
+            )?
+        {
+            let key = expected.key();
+            let Some(raw_actual) = json.get(&(
                 crate::store_internal::message_index::NAMESPACE.to_owned(),
                 key.clone(),
-            )) != Some(
-                &serde_json::to_value(&row).map_err(|e| Error::config(stage, e.to_string()))?,
-            ) {
+            )) else {
                 return Err(Error::config(
                     stage,
                     "message index row differs from its canonical turn",
                 ));
+            };
+            let actual: crate::store_internal::message_index::MessageIndexRow =
+                bm_core::compact_runtime::json::from_value(raw_actual.clone())
+                    .map_err(|e| Error::config(stage, e.to_string()))?;
+            let is_blob_backed = expected
+                .locator
+                .message_id
+                .as_deref()
+                .is_some_and(|id| blob_item_ids.contains(id));
+            if is_blob_backed && actual.visible(true) {
+                actual.validate(&key)?;
+                if actual.locator != expected.locator
+                    || actual.message_sequence != expected.message_sequence
+                    || actual.lifecycle != expected.lifecycle
+                    || actual.redaction != expected.redaction
+                {
+                    return Err(Error::config(
+                        stage,
+                        "message index row differs from its canonical turn",
+                    ));
+                }
+            } else {
+                actual.verify_against_expected(&expected)?;
             }
             expected_query_message_keys.insert(key);
         }
@@ -1304,16 +1382,6 @@ pub(super) fn build_runtime_event(
     .with_payload("profile", config.profile.as_str())
     .with_payload("success", "true")
     .with_payload("result", "ok")
-}
-
-#[cfg(feature = "nonproduction-replay-harness")]
-pub(super) fn tail<T>(mut values: Vec<T>, limit: usize) -> Vec<T> {
-    if values.len() <= limit {
-        return values;
-    }
-    let remove_count = values.len() - limit;
-    values.drain(0..remove_count);
-    values
 }
 
 pub(super) fn private_garden_key_prefix(mounted_subject_id: &str) -> String {

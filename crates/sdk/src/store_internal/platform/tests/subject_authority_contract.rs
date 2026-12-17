@@ -37,24 +37,20 @@ fn exercise_stale_mount(a: &StorePlatform, b: &StorePlatform) {
         Some(&root)
     );
     let mounted = b.clone().with_subject_authority(Arc::new(root.clone()));
-    mounted
-        .json_put("session_summary", "proof", &"before")
-        .unwrap();
+    mounted.json_put("world_sense", "proof", &"before").unwrap();
     let next = extend(&root, "agent-b");
     a.compare_exchange_subject_authority(Some(&root), &next)
         .unwrap();
     assert!(b
         .compare_exchange_subject_authority(Some(&root), &extend(&root, "agent-c"))
         .is_err());
-    assert!(mounted
-        .json_put("session_summary", "proof", &"denied")
-        .is_err());
-    assert!(mounted.json_delete("session_summary", "proof").is_err());
+    assert!(mounted.json_put("world_sense", "proof", &"denied").is_err());
+    assert!(mounted.json_delete("world_sense", "proof").is_err());
     assert_eq!(
-        a.engine.get_json_value("session_summary", "proof").unwrap(),
+        a.engine.get_json_value("world_sense", "proof").unwrap(),
         Some(serde_json::json!("before"))
     );
-    b.json_put("session_summary", "proof", &"admin").unwrap();
+    b.json_put("world_sense", "proof", &"admin").unwrap();
     assert_eq!(b.read_subject_authority(space).unwrap(), Some(next));
 }
 
@@ -107,9 +103,7 @@ fn only_explicit_registration_can_add_another_space() {
 #[test]
 fn a_nonempty_store_without_authority_cannot_bootstrap() {
     let admin = memory();
-    admin
-        .json_put("session_summary", "existing", &"old")
-        .unwrap();
+    admin.json_put("world_sense", "existing", &"old").unwrap();
     assert!(admin
         .bootstrap_subject_authority(&first("owner-a"))
         .is_err());
@@ -201,10 +195,8 @@ fn concurrent_first_mount_of_different_spaces_has_one_winner() {
 #[test]
 fn an_event_only_history_is_not_a_clean_store() {
     let admin = memory();
-    admin
-        .json_put("session_summary", "existing", &"old")
-        .unwrap();
-    assert!(admin.json_delete("session_summary", "existing").unwrap());
+    admin.json_put("world_sense", "existing", &"old").unwrap();
+    assert!(admin.json_delete("world_sense", "existing").unwrap());
     assert!(admin
         .bootstrap_subject_authority(&first("owner-a"))
         .is_err());

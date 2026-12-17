@@ -11,15 +11,6 @@ use bm_sdk::nonproduction_replay_harness::{
 use support::seed_scoped_long_term;
 
 fn seed(platform: &StorePlatform) {
-    platform
-        .state_fs()
-        .write("runtime/state.json", b"state")
-        .unwrap();
-    support::seed_runtime_skill(platform, "runtime-alpha");
-    platform
-        .session_store()
-        .append("chat-a", "user", "hello")
-        .unwrap();
     seed_scoped_long_term(
         platform,
         "space:test",
@@ -46,6 +37,12 @@ fn seed(platform: &StorePlatform) {
         },
         100,
     );
+    platform
+        .state_fs()
+        .write("runtime/state.json", b"state")
+        .unwrap();
+    support::seed_runtime_skill(platform, "runtime-alpha");
+    platform.memory_store().set_memory("hello").unwrap();
 }
 
 #[test]

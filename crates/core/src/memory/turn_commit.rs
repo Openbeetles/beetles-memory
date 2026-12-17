@@ -13,7 +13,6 @@ use super::{
 };
 
 const CANONICAL_TURN_LEARNING_DIGEST_DOMAIN: &str = "canonical_turn_learning_digest_v2";
-pub const MAX_ASSISTANT_MESSAGES_PER_TURN: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -368,17 +367,19 @@ pub(crate) fn validate_assistant_messages(delta: &CanonicalTurnDelta) -> Result<
         .iter()
         .map(|item| item.settlement)
         .collect::<Vec<_>>();
-    if !assistant_settlements_valid(delta.delivery_status, &settlements)
-        || delta.input_messages.len().saturating_add(messages.len()) > MAX_SESSION_ENTRIES
-        || delta
-            .actor
-            .as_ref()
-            .and_then(|actor| actor.subject_id.as_deref())
-            .is_some_and(|subject| subject != delta.subject)
+    if !assistant_settlements_valid_with_tools(
+        delta.delivery_status,
+        &settlements,
+        !delta.tool_observations.is_empty(),
+    ) || delta
+        .actor
+        .as_ref()
+        .and_then(|actor| actor.subject_id.as_deref())
+        .is_some_and(|subject| subject != delta.subject)
         || messages.iter().any(|item| {
             !item.message.is_role("assistant")
                 || item.message.content.trim().is_empty()
-                || item.message.content.len() > super::MAX_SESSION_MESSAGE_LEN
+                || item.message.content.len() > super::MAX_TRANSCRIPT_PROTOCOL_BODY_BYTES
                 || !assistant_attribution_valid(
                     item.message.authority,
                     &item.message.speaker_kind,
@@ -413,12 +414,17 @@ pub(crate) fn assistant_settlements_valid(
     status: MemoryTurnDeliveryStatus,
     settlements: &[AssistantMessageSettlement],
 ) -> bool {
-    if settlements.len() > MAX_ASSISTANT_MESSAGES_PER_TURN {
-        return false;
-    }
+    assistant_settlements_valid_with_tools(status, settlements, false)
+}
+
+pub(crate) fn assistant_settlements_valid_with_tools(
+    status: MemoryTurnDeliveryStatus,
+    settlements: &[AssistantMessageSettlement],
+    has_tool_observations: bool,
+) -> bool {
     match status {
         MemoryTurnDeliveryStatus::Delivered => {
-            !settlements.is_empty()
+            (!settlements.is_empty() || has_tool_observations)
                 && settlements
                     .iter()
                     .all(|item| *item == AssistantMessageSettlement::Complete)
@@ -665,6 +671,17 @@ pub fn plan_canonical_turn_delta_with_transcript<'store>(
             transcript_commit: None,
         },
     })
+}
+
+pub fn prepare_canonical_turn_session_commit(
+    before_count: usize,
+    key: &ConversationKey,
+    delta: &CanonicalTurnDelta,
+    now_secs: u64,
+) -> (Vec<TranscriptInputMessage>, SessionTurnCommitReport) {
+    let prepared = prepare_canonical_turn_delta(before_count, delta);
+    let session_commit = plan_prepared_session_messages(key, delta, &prepared, now_secs);
+    (prepared.messages, session_commit)
 }
 
 fn prepare_canonical_turn_delta(

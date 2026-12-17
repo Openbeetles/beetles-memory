@@ -446,14 +446,20 @@ fn automatic_summary_is_bound_to_the_canonical_turn_and_withdrawn_in_the_source_
             .provider_payload()
             .system_memory_block()
             .contains("auto-summary-from-visible-maintenance-source"));
+        // Unified checkpoint folds turn 1 continuously (retired sess_sum), so turn 1 is no longer
+        // duplicated in recent messages, while a new turn 2 stays in recent messages and folds cleanly.
+        assert!(project(&rt, 8).is_empty());
+        let mut t2 = turn(&rt, "long", 2);
+        t2.turn.input_messages[0].content = "second-maintenance-turn".into();
+        rt.finalize_turn(t2).unwrap();
         assert_eq!(project(&rt, 8).len(), 2);
-        rt.compact_conversation(request(&rt, 1, "explicit", false))
+        rt.compact_conversation(request(&rt, 2, "explicit", false))
             .unwrap();
         let ctx = projection(&rt, true);
         let system = ctx.provider_payload().system_memory_block();
         assert!(
-            system.contains("visible-maintenance-source")
-                && !system.contains("auto-summary-from-visible-maintenance-source")
+            system.contains("auto-summary-from-visible-maintenance-source")
+                && system.contains("second-maintenance-turn")
         );
         transition(&rt, action, Some(source));
         drop(rt);
@@ -461,8 +467,12 @@ fn automatic_summary_is_bound_to_the_canonical_turn_and_withdrawn_in_the_source_
         assert!(!projection(&rt, true)
             .provider_payload()
             .system_memory_block()
-            .contains("visible-maintenance-source"));
-        assert!(project(&rt, 8).is_empty());
+            .contains("auto-summary-from-visible-maintenance-source"));
+        assert!(!projection(&rt, true)
+            .provider_payload()
+            .system_memory_block()
+            .contains("second-maintenance-turn"));
+        assert_eq!(project(&rt, 8).len(), 2);
     }
 }
 

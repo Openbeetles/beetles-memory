@@ -327,6 +327,20 @@ impl MemoryRuntime {
                 "transcript sequence differs from commit authority",
             ));
         }
+        if !record.permits_post_turn_learning() {
+            return Ok((
+                MemoryConsolidationReport {
+                    state: MemoryConsolidationState::NotScheduled,
+                    job_id: None,
+                    reason: "turn_ineligible_for_post_turn_learning".to_string(),
+                },
+                MemoryProceduralLearningIntentReport {
+                    state: MemoryConsolidationState::NotScheduled,
+                    job_id: None,
+                    reason: "turn_ineligible_for_post_turn_learning".to_string(),
+                },
+            ));
+        }
         let semantic_job = self.build_governance_job_from_transcript(
             &record,
             &request.turn.conversation.chat_id,

@@ -566,7 +566,7 @@ impl TranscriptAppendIntent {
                     .iter()
                     .map(|item| &item.message),
             )
-            .any(|message| message.content.len() > MAX_SESSION_MESSAGE_LEN)
+            .any(|message| message.content.len() > MAX_TRANSCRIPT_PROTOCOL_BODY_BYTES)
         {
             return Err(Error::config(
                 "conversation_transcript_append",
@@ -623,7 +623,7 @@ impl TranscriptSearchNormalizerV1 {
     }
 
     pub fn index_terms(content: &str, max_terms: usize) -> Result<Vec<String>> {
-        if max_terms == 0 || max_terms > MAX_TRANSCRIPT_INDEX_TERMS_PER_MESSAGE {
+        if max_terms == 0 || max_terms > MAX_TRANSCRIPT_INDEX_TERMS_HARD_CEILING {
             return Err(Error::config(
                 TRANSCRIPT_QUERY_STAGE,
                 "transcript_document_index_term_budget_invalid",
@@ -646,6 +646,29 @@ impl TranscriptSearchNormalizerV1 {
         // (for example a single CJK character, emoji, or punctuation). Index
         // eligibility must not become transcript admission authority.
         Ok(terms)
+    }
+
+    /// Profile-bounded indexing that never rejects long messages: keeps at most `max_terms`
+    /// unique normalized terms and returns `(terms, truncated)`.
+    pub fn index_terms_bounded(content: &str, max_terms: usize) -> Result<(Vec<String>, bool)> {
+        if max_terms == 0 || max_terms > MAX_TRANSCRIPT_INDEX_TERMS_HARD_CEILING {
+            return Err(Error::config(
+                TRANSCRIPT_QUERY_STAGE,
+                "transcript_document_index_term_budget_invalid",
+            ));
+        }
+        let detection_limit = max_terms.checked_add(1).ok_or_else(|| {
+            Error::config(
+                TRANSCRIPT_QUERY_STAGE,
+                "transcript_document_index_term_budget_overflow",
+            )
+        })?;
+        let mut terms = collect_retrieval_terms(content, 2, detection_limit, &[2, 3]);
+        let truncated = terms.len() > max_terms;
+        if truncated {
+            terms.truncate(max_terms);
+        }
+        Ok((terms, truncated))
     }
 
     pub fn excerpt(
@@ -1926,6 +1949,14 @@ pub(super) fn message_redaction_reason(
         || matches!(record.lifecycle_state, TranscriptLifecycleState::Masked)
     {
         return Some(TranscriptRedactionReason::LifecycleMasked);
+    }
+    if matches!(record.lifecycle_state, TranscriptLifecycleState::Superseded)
+        && !matches!(
+            view,
+            TranscriptReplayView::RawOwnerOnly | TranscriptReplayView::OperatorAudit
+        )
+    {
+        return Some(TranscriptRedactionReason::ModelContextPolicy);
     }
     if view == TranscriptReplayView::RawOwnerOnly {
         return None;

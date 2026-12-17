@@ -7,7 +7,7 @@ use bm_sdk::nonproduction_replay_harness::{
 use serde_json::{json, Value};
 use std::hash::{Hash, Hasher};
 
-const NAMESPACE: &str = "session";
+const NAMESPACE: &str = "world_sense";
 const JSON_KEY: &str = "conditional-delete-json";
 const BLOB_KEY: &str = "conditional-delete-blob";
 

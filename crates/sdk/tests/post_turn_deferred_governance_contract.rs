@@ -2786,7 +2786,7 @@ fn production_finalize_atomically_persists_semantic_and_procedural_intents() {
     let transcript = snapshot
         .json_docs
         .iter()
-        .find(|doc| doc.namespace == "conversation_transcript")
+        .find(|doc| doc.namespace == "conversation_transcript_turn")
         .expect("transcript");
     assert!(transcript.value["learning_evidence"].is_object());
     assert_eq!(
@@ -3461,7 +3461,7 @@ fn production_learning_raw_delete_cancels_procedural_and_erases_learning_evidenc
     let transcript = snapshot
         .json_docs
         .iter()
-        .find(|doc| doc.namespace == "conversation_transcript")
+        .find(|doc| doc.namespace == "conversation_transcript_turn")
         .expect("transcript tombstone");
     assert!(
         transcript.value["learning_evidence"].is_null(),

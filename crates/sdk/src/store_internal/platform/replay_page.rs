@@ -93,6 +93,7 @@ impl StorePlatform {
                 content_generation: catalog.content_generation,
                 index_generation: catalog.index_generation,
                 position: 0,
+                item_position: 0,
                 catalog_after: None,
                 search_after: None,
                 incarnation: ring.incarnation.clone(),

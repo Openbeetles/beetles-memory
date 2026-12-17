@@ -263,6 +263,29 @@ Privacy and projection boundaries:
 
 `CanonicalTurnDelta.input_messages` contains only the current turn's inputs. For a full protocol history, decode messages and use `bm_sdk::protocol_window_user_delta(&messages)` before intake: it selects nonempty user messages after the last assistant entry, including an empty assistant/tool-call boundary. Without an assistant boundary, all user entries form the current unanswered group. A tool continuation with no new user has no new user input. Do not compare message text against stored history: different turn ids preserve repeated text as distinct evidence. Retry the same turn with its original id and canonical payload; a changed payload conflicts. The former Core session-only `commit_canonical_turn_delta` and text-overlap `canonical_user_delta` helpers have been removed; SDK hosts use `finalize_turn` or `commit_transcript`.
 
+### Unified Conversation & Multi-Step Turn Primitives
+
+For interactive hosts and tool-calling agent loops where a single user instruction produces multiple assistant messages, tool calls, tool results, or mid-turn steering inputs, `MemoryRuntime` provides incremental turn primitives (and durable-receipt variants `*_durable` accepting `MemoryMutationOperationIdentity`):
+
+| Operation | SDK method | HTTP route | WSS command | CLI subcommand |
+| --- | --- | --- | --- | --- |
+| Create conversation | `create_conversation` / `create_conversation_durable` | `POST /memory/conversations/create` | `command.create_conversation` | `create-conversation` |
+| Update conversation metadata | `update_conversation_meta` / `update_conversation_meta_durable` | `POST /memory/conversations/update` | `command.update_conversation_meta` | `update-conversation-meta` |
+| Begin open turn | `begin_turn` / `begin_turn_durable` | `POST /memory/transcript/turns/begin` | `command.begin_turn` | `begin-turn` |
+| Append ordered items | `append_turn_items` / `append_turn_items_durable` | `POST /memory/transcript/turns/append` | `command.append_turn_items` | `append-turn-items` |
+| Finish & settle turn | `finish_turn` / `finish_turn_durable` | `POST /memory/transcript/turns/finish` | `command.finish_turn` | `finish-turn` |
+| Record work milestone | `record_work_milestone` / `record_work_milestone_durable` | `POST /memory/transcript/turns/milestone` | `command.record_work_milestone` | `record-work-milestone` |
+| Page items within a turn | `read_turn_items_page` | `POST /memory/transcript/turns/items` | `command.read_turn_items_page` | `read-turn-items-page` |
+| Chunked blob hydration | `read_transcript_blob` | `POST /memory/transcript/blobs/read` | `command.read_transcript_blob` | `read-transcript-blob` |
+| Query execution observations | `query_turn_execution_observations` | *(SDK-only primitive)* | *(SDK-only primitive)* | *(SDK-only primitive)* |
+
+Key usage contracts:
+
+- `begin_turn` opens a `TurnPhase::Open` turn and persists initial user messages immediately before any model call. Set `stale_open_turn_policy: StaleOpenTurnPolicy::AutoInterrupt` to recover cleanly from crashed open turns.
+- `append_turn_items` appends ordered `UserMessage`, `AssistantMessage`, `ToolCall`, `ToolResult`, `SystemEvent`, or `WorkMilestone` items with idempotent `append_op_id`. Large text or tool outputs above inline thresholds automatically spill to exclusive `BlobBacked` storage without rejection; callers hydrate blobs in bounded chunks via `read_transcript_blob` (`offset`, `max_bytes`, `has_more`, automatically capped on HTTP/WSS transports against `http_body_max_bytes`). Model chain-of-thought (`thinking`, `reasoning_content`, `<think>`) is stripped strictly on `AssistantMessage` at Core admission without altering user prompts and is never stored.
+- `finish_turn` settles the turn into a terminal `TurnTerminalStatus`, synthesizes orphaned `ToolResult` entries for unclosed calls, atomically updates catalogs, indexes, and working continuity, and wakes background learning only when the turn settles as `Completed` with `RawAvailable` content.
+- Multi-view policy: authenticated SDK, HTTP, WSS, and CLI callers may request `HostUi`, `ModelContext`, or `OperatorAudit` (`OperatorAudit` additionally requires `Inspect` or `ConsoleRead` capability; `Export` and `RawOwnerOnly` are rejected on query operations). Model-facing transports (`bm-mcp` and `bm-a2a`) are restricted to `ModelContext` reads, and `bm-mcp` never exposes any turn-mutation primitives (including `finalize_turn`, `create_conversation`, `update_conversation_meta`, `begin_turn`, `append_turn_items`, `finish_turn`, and `record_work_milestone`).
+
 ## Request Shapes
 
 The most common SDK request types are:

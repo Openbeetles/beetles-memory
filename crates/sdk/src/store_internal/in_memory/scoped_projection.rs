@@ -99,8 +99,8 @@ impl InMemoryStoreEngine {
                 deleted_json.insert((doc.namespace, doc.key));
             }
         }
-        let visual_plan = media_blobs
-            .map(|blobs| {
+        let (visual_plan, transcript_blob_plan, transcript_blobs_incoming) = match media_blobs {
+            Some(blobs) => {
                 let before_docs = deleted_json
                     .iter()
                     .filter_map(|(namespace, key)| {
@@ -114,10 +114,23 @@ impl InMemoryStoreEngine {
                             })
                     })
                     .collect::<Vec<_>>();
+                let (transcript_blobs, visual_blobs): (Vec<_>, Vec<_>) = blobs
+                    .iter()
+                    .cloned()
+                    .partition(|blob| {
+                        blob.namespace
+                            == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE
+                    });
+                let tx_blob_plan =
+                    crate::store_internal::unified_transcript::plan_scoped_transcript_blob_replace(
+                        &before_docs,
+                        &request.json_docs,
+                        &transcript_blobs,
+                    )?;
                 let plan = engine::plan_scoped_visual_media_replace(
                     request,
                     &before_docs,
-                    blobs,
+                    &visual_blobs,
                     admission.operation_capacity(),
                 )?;
                 let owners = engine::scoped_visual_media_owners(&request.scope, &before_docs)?;
@@ -154,7 +167,7 @@ impl InMemoryStoreEngine {
                     &old_blobs,
                     admission.operation_capacity(),
                 )?;
-                for blob in blobs {
+                for blob in &visual_blobs {
                     if state
                         .blobs
                         .contains_key(&(blob.namespace.clone(), blob.key.clone()))
@@ -166,9 +179,22 @@ impl InMemoryStoreEngine {
                         ));
                     }
                 }
-                Ok(plan)
-            })
-            .transpose()?;
+                for blob in &transcript_blobs {
+                    if state
+                        .blobs
+                        .contains_key(&(blob.namespace.clone(), blob.key.clone()))
+                        && !tx_blob_plan.deleted_keys.contains(&blob.key)
+                    {
+                        return Err(Error::config(
+                            "store_scoped_transcript_blob",
+                            "new transcript blob key is owned outside the replaced projection",
+                        ));
+                    }
+                }
+                (Some(plan), Some(tx_blob_plan), transcript_blobs)
+            }
+            None => (None, None, Vec::new()),
+        };
         let deleted_events = deleted_event_ids.len();
         let next_entries = state
             .json
@@ -279,12 +305,21 @@ impl InMemoryStoreEngine {
                     key.clone(),
                 ));
             }
+            if let Some(tx_plan) = &transcript_blob_plan {
+                for key in &tx_plan.deleted_keys {
+                    state.delete_blob_record(&(
+                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.into(),
+                        key.clone(),
+                    ));
+                }
+            }
             for blob in media_blobs.into_iter().flatten() {
                 state.put_blob_record(
                     (blob.namespace.clone(), blob.key.clone()),
                     blob.value.clone(),
                 );
             }
+            let _ = transcript_blobs_incoming;
         }
         for address in &deleted_json {
             state.delete_json(address);

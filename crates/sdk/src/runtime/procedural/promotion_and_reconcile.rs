@@ -584,29 +584,32 @@ impl MemoryRuntime {
                 })?,
             }],
         )?;
-        merge_json_preconditions(
-            &mut planned.preconditions,
-            vec![StoreJsonPrecondition::Exact {
-                namespace: "conversation_transcript".to_string(),
-                key: crate::store_internal::transcript_turn_storage_key(
-                    &key,
-                    &job.feedback_source()?.identity.mounted_subject_id,
-                    &job.feedback_source()?.identity.turn_id,
-                ),
-                value: bm_core::compact_runtime::json::to_value(&record).map_err(|_| {
-                    Error::config(
-                        "procedural_feedback_evidence",
-                        "canonical transcript cannot be encoded",
-                    )
-                })?,
-            }],
-        )?;
         let store = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
                 "procedural_feedback_complete",
                 "durable procedural completion requires StorePlatform",
             )
         })?;
+        let turn_fence =
+            crate::store_internal::unified_transcript_cas::TranscriptTurnCasFence::load_settled(
+                store,
+                &key,
+                &job.feedback_source()?.identity.mounted_subject_id,
+                &job.feedback_source()?.identity.turn_id,
+            )?;
+        if turn_fence.header.turn_seq != record.sequence
+            || bm_core::memory::CanonicalTurnCommitmentV1::from_turn_header(&turn_fence.header)?
+                != bm_core::memory::CanonicalTurnCommitmentV1::from_turn_record(&record)?
+        {
+            return Err(Error::conflict(
+                "procedural_feedback_evidence",
+                "canonical transcript changed before completion",
+            ));
+        }
+        merge_json_preconditions(
+            &mut planned.preconditions,
+            vec![turn_fence.into_exact_precondition()],
+        )?;
         let method_preconditions =
             crate::store_internal::procedural_feedback::method_application_preconditions(
                 store,
@@ -757,9 +760,15 @@ impl MemoryRuntime {
                     crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
                 ));
             }
+            let task_learning_key =
+                crate::store_internal::unified_transcript::scoped_task_learning_key(
+                    &self.config.memory_space_id,
+                    &self.config.subject_id,
+                    &current.learning_id,
+                );
             preconditions.push(StoreJsonPrecondition::Exact {
                 namespace: "task_learning".to_owned(),
-                key: current.learning_id.clone(),
+                key: task_learning_key,
                 value: bm_core::compact_runtime::json::to_value(&current).map_err(|_| {
                     feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                 })?,

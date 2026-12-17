@@ -1,8 +1,4 @@
 #![allow(unused_imports)]
-#[cfg_attr(
-    feature = "target-esp",
-    path = "platform/thick_search_and_evidence_esp.rs"
-)]
 mod thick_search_and_evidence;
 
 use thick_search_and_evidence::{
@@ -12,7 +8,14 @@ use thick_search_and_evidence::{
 
 #[cfg(not(feature = "target-esp"))]
 mod factual_snapshot;
+mod retired_store_bridges;
+mod task_stores;
+mod unified_transcript_ops;
 pub(super) mod withdrawal;
+pub use self::unified_transcript_ops::{
+    V32AppendTurnItemsReport, V32BeginTurnReport, V32DeleteRawReport, V32FinishTurnReport,
+    V32TransitionLifecycleReport,
+};
 const GRAPH_NAMESPACES: [&str; 9] = [
     MEMORY_GRAPH_MANIFEST_NAMESPACE,
     MEMORY_GRAPH_REVISION_NAMESPACE,
@@ -62,6 +65,10 @@ use std::sync::{Arc, Mutex};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::unified_transcript::{
+    CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+    CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+};
 pub(crate) mod scoped_projection_source;
 
 use bm_core::agent::{ActiveWorkRecord, ActiveWorkStore};
@@ -787,12 +794,6 @@ pub(crate) struct ScopedLongTermMemoryControlReadStore {
     control_owner_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct SessionSummaryRecord {
-    summary: String,
-    message_count: usize,
-}
-
 fn push_continuity_snapshot_json_write<T: Serialize>(
     mutations: &mut Vec<StoreMutation>,
     preconditions: &mut Vec<StoreJsonPrecondition>,
@@ -1018,8 +1019,6 @@ use self::closure_validators::transcript_derived_ref_storage_key_prefix;
 #[allow(unused_imports)]
 use self::closure_validators::transcript_owner_storage_key_prefix;
 #[allow(unused_imports)]
-pub(crate) use self::closure_validators::transcript_turn_storage_key;
-#[allow(unused_imports)]
 pub(crate) use self::closure_validators::validate_conversation_recall_owner_for_scope;
 #[allow(unused_imports)]
 use self::closure_validators::validate_derived_ref_matches_key;
@@ -1046,9 +1045,6 @@ use self::snapshot_and_index_ops::sqlite_engine;
 use self::snapshot_and_index_ops::stable_hash_hex;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::stable_hash_json;
-#[allow(unused_imports)]
-#[cfg(feature = "nonproduction-replay-harness")]
-use self::snapshot_and_index_ops::tail;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::triple_key;
 #[allow(unused_imports)]

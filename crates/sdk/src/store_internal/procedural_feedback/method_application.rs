@@ -206,14 +206,18 @@ pub(super) fn previously_erased_runtime_promotion(
                 validate_feedback_application_completion(&job, &ledger, &receipt, &audit)?;
                 let fence = TranscriptLearningSource::procedural(&job)?;
                 let value = reads
-                    .before("conversation_transcript", &fence.storage_key())?
+                    .before(
+                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                        &fence.storage_key(),
+                    )?
                     .ok_or_else(|| Error::config(stage, "erasure proof source is missing"))?;
-                let turn: bm_core::memory::TranscriptTurnRecord = decode(value, stage)?;
-                turn.validate_canonical_intake()?;
-                if turn.key != fence.key
-                    || turn.subject != scope.subject_id
+                let turn: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
+                turn.validate_header()?;
+                if !turn.turn_phase.is_settled()
+                    || turn.key != fence.key
+                    || turn.mounted_subject_id != scope.subject_id
                     || turn.turn_id != ledger.identity.turn_id
-                    || turn.sequence != job.feedback_source()?.transcript_sequence
+                    || turn.turn_seq != job.feedback_source()?.transcript_sequence
                 {
                     return Err(Error::config(
                         stage,
@@ -440,10 +444,24 @@ pub(super) fn plan_runtime_skill_source_withdrawal(
 /// post-image. Used by planning and locked/open closure with their own reader.
 pub(crate) fn read_method_adopted_materials(
     turn: &bm_core::memory::TranscriptTurnRecord,
+    read: impl FnMut(&str, &str) -> Result<serde_json::Value>,
+) -> Result<Vec<AgentToolExperienceRevisionMaterialV4>> {
+    read_method_adopted_materials_from_evidence(turn.learning_evidence.as_ref(), read)
+}
+
+pub(crate) fn read_method_adopted_materials_for_header(
+    header: &bm_core::memory::TranscriptTurnHeader,
+    read: impl FnMut(&str, &str) -> Result<serde_json::Value>,
+) -> Result<Vec<AgentToolExperienceRevisionMaterialV4>> {
+    read_method_adopted_materials_from_evidence(header.learning_evidence.as_deref(), read)
+}
+
+fn read_method_adopted_materials_from_evidence(
+    learning_evidence: Option<&bm_core::memory::PostTurnLearningEvidenceV3>,
     mut read: impl FnMut(&str, &str) -> Result<serde_json::Value>,
 ) -> Result<Vec<AgentToolExperienceRevisionMaterialV4>> {
     let stage = "method_adoption_material";
-    let Some(evidence) = &turn.learning_evidence else {
+    let Some(evidence) = learning_evidence else {
         return Ok(Vec::new());
     };
     let mut materials = BTreeMap::new();
@@ -721,13 +739,16 @@ pub(super) fn validate_runtime_skill_promotion_sources(
             }
             let fence = TranscriptLearningSource::procedural(&source)?;
             fence.require_precondition(preconditions)?;
-            let turn: bm_core::memory::TranscriptTurnRecord = decode(
-                exact_value("conversation_transcript", &fence.storage_key())?,
+            let turn: bm_core::memory::TranscriptTurnHeader = decode(
+                exact_value(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                    &fence.storage_key(),
+                )?,
                 stage,
             )?;
             let evidence = turn
                 .learning_evidence
-                .as_ref()
+                .as_deref()
                 .ok_or_else(|| Error::conflict(stage, "source evidence is missing"))?;
             if matches!(&material.registry_scope, bm_core::skills::AgentToolRegistryScope::Conversation { conversation_id } if conversation_id != &turn.key.conversation_id)
                 || evidence.selection_receipt.as_ref().is_some_and(|receipt| {
@@ -755,8 +776,8 @@ pub(super) fn validate_runtime_skill_promotion_sources(
                     "promotion source authority is denied",
                 ));
             }
-            let adopted = read_method_adopted_materials(&turn, &exact_value)?;
-            let tasks = bm_core::skills::agent_tool_method_task_contributions(
+            let adopted = read_method_adopted_materials_for_header(&turn, &exact_value)?;
+            let tasks = bm_core::skills::agent_tool_method_task_contributions_from_header(
                 &material, &source, &turn, &adopted,
             )
             .map_err(|_| {
@@ -825,12 +846,15 @@ pub(crate) fn method_application_preconditions(
         })
     };
     let fence = TranscriptLearningSource::procedural(job)?;
-    let value = read("conversation_transcript", &fence.storage_key())?;
+    let value = read(
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        &fence.storage_key(),
+    )?;
     fence.validate_record(&value)?;
-    let source: bm_core::memory::TranscriptTurnRecord = decode(value, stage)?;
+    let source: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
     let evidence = source
         .learning_evidence
-        .as_ref()
+        .as_deref()
         .ok_or_else(|| Error::config(stage, "source evidence unavailable"))?;
     let root: ProceduralSubjectValidityRootV1 = decode(
         read(
@@ -847,7 +871,7 @@ pub(crate) fn method_application_preconditions(
             "subject reconciliation must finish before task application",
         ));
     }
-    let tasks = evidence.method_task_contributions_for_job(job, &source, |reference| {
+    let tasks = evidence.method_task_contributions_for_job_header(job, &source, |reference| {
         let key = bm_core::skills::agent_tool_experience_material_key(
             &reference.memory_space_id,
             &bm_core::skills::AgentToolExperienceOwningScopeV1::Subject {
@@ -921,13 +945,16 @@ pub(super) fn validate_method_ledger_witnesses(
         .cloned()
         .collect::<Vec<_>>();
     let fence = TranscriptLearningSource::procedural(job)?;
-    let value = read("conversation_transcript", &fence.storage_key())?;
-    let turn: bm_core::memory::TranscriptTurnRecord = decode(value.clone(), stage)?;
+    let value = read(
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        &fence.storage_key(),
+    )?;
+    let turn: bm_core::memory::TranscriptTurnHeader = decode(value.clone(), stage)?;
     if !turn.permits_post_turn_learning() {
         if turn.key != fence.key
-            || turn.subject != ledger.identity.mounted_subject_id
+            || turn.mounted_subject_id != ledger.identity.mounted_subject_id
             || turn.turn_id != ledger.identity.turn_id
-            || turn.sequence != job.feedback_source()?.transcript_sequence
+            || turn.turn_seq != job.feedback_source()?.transcript_sequence
         {
             return Err(Error::conflict(stage, "withdrawn source identity differs"));
         }
@@ -936,7 +963,7 @@ pub(super) fn validate_method_ledger_witnesses(
     fence.validate_record(&value)?;
     let evidence = turn
         .learning_evidence
-        .as_ref()
+        .as_deref()
         .ok_or_else(|| Error::conflict(stage, "source evidence missing"))?;
     let reference = evidence
         .authority
@@ -985,7 +1012,7 @@ pub(super) fn validate_method_ledger_witnesses(
         )?;
         let adopted_material: AgentToolExperienceRevisionMaterialV4 =
             decode(read(AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE, &key)?, stage)?;
-        let task = bm_core::memory::MethodTaskContributionV1::build(
+        let task = bm_core::memory::MethodTaskContributionV1::build_from_header(
             job,
             &turn,
             adoptions[0].0 as u32,

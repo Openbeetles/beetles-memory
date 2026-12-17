@@ -517,14 +517,17 @@ fn task_is_retained(
     read: &mut impl FnMut(&str, &str) -> Result<serde_json::Value>,
 ) -> Result<bool> {
     let fence = TranscriptLearningSource::procedural(job)?;
-    let value = read("conversation_transcript", &fence.storage_key())?;
-    let turn: bm_core::memory::TranscriptTurnRecord = decode(value.clone(), STAGE)?;
+    let value = read(
+        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+        &fence.storage_key(),
+    )?;
+    let turn: bm_core::memory::TranscriptTurnHeader = decode(value.clone(), STAGE)?;
     let transcript_pin = dependencies
         .iter()
         .find(|pin| matches!(pin, Pin::Transcript { identity, .. } if identity == &ledger.identity))
         .ok_or_else(|| invalid("task source has no exact transcript pin"))?;
     if !matches!(transcript_pin, Pin::Transcript { sequence, content_digest, lifecycle, .. }
-        if *sequence == turn.sequence && *lifecycle == turn.lifecycle_state && *content_digest == bm_core::memory::procedural_transcript_state_digest(&turn)?)
+        if *sequence == turn.turn_seq && *lifecycle == turn.lifecycle_state && *content_digest == bm_core::memory::procedural_turn_header_state_digest(&turn)?)
     {
         return Err(invalid("task transcript pin changed"));
     }
@@ -534,7 +537,7 @@ fn task_is_retained(
     fence.validate_record(&value)?;
     let evidence = turn
         .learning_evidence
-        .as_ref()
+        .as_deref()
         .ok_or_else(|| invalid("task source evidence missing"))?;
     let producer = read_verified_procedural_producer_with(&task.producer, &mut *read)?;
     let producer_pin = dependencies.iter().find(|pin| matches!(pin, Pin::Producer { original_revision, .. } if original_revision == &task.producer))
@@ -704,8 +707,9 @@ pub(super) fn dependencies(job: &ProceduralFeedbackJobV2) -> Result<Vec<(String,
                     &identity.conversation_id,
                 )?;
                 addresses.push((
-                    "conversation_transcript".into(),
-                    super::super::transcript_turn_storage_key(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                        .into(),
+                    bm_core::memory::TranscriptTurnHeader::storage_key_for(
                         &key,
                         &identity.mounted_subject_id,
                         &identity.turn_id,
@@ -719,8 +723,9 @@ pub(super) fn dependencies(job: &ProceduralFeedbackJobV2) -> Result<Vec<(String,
                     &identity.conversation_id,
                 )?;
                 addresses.push((
-                    "conversation_transcript".into(),
-                    super::super::transcript_turn_storage_key(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
+                        .into(),
+                    bm_core::memory::TranscriptTurnHeader::storage_key_for(
                         &key,
                         &identity.mounted_subject_id,
                         &identity.turn_id,

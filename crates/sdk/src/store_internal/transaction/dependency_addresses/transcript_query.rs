@@ -88,30 +88,53 @@ pub(in crate::store_internal::transaction) fn scoped_transcript_query_dependency
                     }
                 }
             }
-            "conversation_transcript" => {
-                let record = bm_core::compact_runtime::json::from_value::<TranscriptTurnRecord>(
-                    value.clone(),
-                )
+            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE => {
+                let header = bm_core::compact_runtime::json::from_value::<
+                    bm_core::memory::TranscriptTurnHeader,
+                >(value.clone())
                 .map_err(|error| {
                     Error::config("store_scoped_projection", format!("transcript: {error}"))
                 })?;
+                if header.turn_phase.is_open() {
+                    continue;
+                }
                 if namespaces.contains(CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE) {
                     addresses.insert((
                         CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE.to_string(),
                         ConversationTranscriptAuxManifest::build(
                             1,
-                            &record.key.memory_space_id,
-                            &record.subject,
-                            &record.key.channel_id,
-                            &record.key.conversation_id,
-                            &record.turn_id,
+                            &header.key.memory_space_id,
+                            &header.mounted_subject_id,
+                            &header.key.channel_id,
+                            &header.key.conversation_id,
+                            &header.turn_id,
                             std::iter::empty(),
                         )?
                         .physical_key,
                     ));
                 }
+                if namespaces.contains(
+                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+                ) && header.item_count > 0
+                {
+                    for seq in header.first_item_seq..=header.last_item_seq {
+                        addresses.insert((
+                            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+                                .to_string(),
+                            bm_core::memory::TranscriptItemRecord::storage_key_for(
+                                &header.key,
+                                &header.mounted_subject_id,
+                                seq,
+                            ),
+                        ));
+                    }
+                }
                 if namespaces.contains(crate::store_internal::message_index::NAMESPACE) {
-                    for (locator, _, _) in message_locators(&record) {
+                    for locator in
+                        crate::store_internal::transcript_query::message_locators_from_header(
+                            &header,
+                        )
+                    {
                         addresses.insert((
                             crate::store_internal::message_index::NAMESPACE.to_owned(),
                             search_message_manifest_key(&locator),

@@ -7,7 +7,8 @@ use super::*;
 use crate::store_internal::schema::GovernedEvidenceOwnerClaimBinding;
 
 pub(super) const TRANSCRIPT_OPEN_CLOSURE_NAMESPACES: &[&str] = &[
-    "conversation_transcript",
+    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
     CONVERSATION_RECALL_MANIFEST_NAMESPACE,
     TRANSCRIPT_CATALOG_STATE_NAMESPACE,
     TRANSCRIPT_CATALOG_HEAD_NAMESPACE,

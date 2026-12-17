@@ -34,6 +34,15 @@ pub(crate) struct StoredContinuityCapsule {
 }
 
 impl StoredContinuityCapsule {
+    #[cfg(test)]
+    pub(crate) fn owner_key(&self) -> String {
+        continuity_capsule_owner_key(
+            &self.memory_space_id,
+            &self.mounted_subject_id,
+            &self.capsule.capsule_id,
+        )
+    }
+
     pub(crate) fn scope_index_key(&self) -> Result<String> {
         ContinuityCapsuleScopeIndex::key(
             &self.memory_space_id,

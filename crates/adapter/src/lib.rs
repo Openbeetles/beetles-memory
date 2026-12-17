@@ -6,6 +6,7 @@ mod error;
 mod payload;
 mod policy;
 pub mod transcript;
+pub mod unified_transcript;
 
 pub use contract::{
     AdapterAuthContext, AdapterCapabilityReportV2, AdapterCommand, AdapterEnvelope, AdapterEvent,

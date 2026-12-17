@@ -578,7 +578,8 @@ fn inferred_tool_execution_is_rejected_but_model_method_provenance_is_preserved(
             .json_docs
             .iter()
             .find(|doc| {
-                doc.namespace == "conversation_transcript" && doc.value["turn_id"] == "model-method"
+                doc.namespace == "conversation_transcript_turn"
+                    && doc.value["turn_id"] == "model-method"
             })
             .unwrap()
             .value["learning_evidence"]
@@ -847,7 +848,8 @@ fn human_confirmation_uses_registry_actor_and_note_cannot_substitute() {
             .json_docs
             .iter()
             .find(|doc| {
-                doc.namespace == "conversation_transcript" && doc.value["turn_id"] == "real-human"
+                doc.namespace == "conversation_transcript_turn"
+                    && doc.value["turn_id"] == "real-human"
             })
             .unwrap()
             .value["learning_evidence"]
@@ -873,7 +875,8 @@ fn human_confirmation_uses_registry_actor_and_note_cannot_substitute() {
             .json_docs
             .iter()
             .find(|doc| {
-                doc.namespace == "conversation_transcript" && doc.value["turn_id"] == "note-only"
+                doc.namespace == "conversation_transcript_turn"
+                    && doc.value["turn_id"] == "note-only"
             })
             .unwrap()
             .value["learning_evidence"]
@@ -1170,7 +1173,9 @@ fn production_receipt_binds_final_delivery_and_survives_runtime_reopen() {
     let transcript = after
         .json_docs
         .iter()
-        .find(|doc| doc.namespace == "conversation_transcript" && doc.value["turn_id"] == "use")
+        .find(|doc| {
+            doc.namespace == "conversation_transcript_turn" && doc.value["turn_id"] == "use"
+        })
         .unwrap();
     assert_eq!(
         transcript.value["learning_evidence"]["selection_receipt"],
@@ -1465,7 +1470,7 @@ fn persistent_reopen(config: StoreBackendConfig) {
         .json_docs
         .iter()
         .find(|doc| {
-            doc.namespace == "conversation_transcript" && doc.value["turn_id"] == "reopen-use"
+            doc.namespace == "conversation_transcript_turn" && doc.value["turn_id"] == "reopen-use"
         })
         .unwrap();
     assert_eq!(

@@ -208,9 +208,12 @@ fn document_versions_publish_all_indexes_and_counts_together() {
         serde_json::json!({"locator":{"key":{"memory_space_id":"s","channel_id":"c","conversation_id":"a"},"mounted_subject_id":"p","observed_at":17},
         "lifecycle":"active","redaction":"raw_available","terms":[term]}).to_string()
     };
+    let old_term = "00000000000000000000000000000001";
+    let new_term = "00000000000000000000000000000002";
+    let edit_term = "00000000000000000000000000000003";
     db.execute(
         "INSERT INTO bm_kv(namespace,key,value_json) VALUES('conversation_message_index','m',?1)",
-        [message("旧词")],
+        [message(old_term)],
     )
     .unwrap();
     db.execute(
@@ -218,12 +221,12 @@ fn document_versions_publish_all_indexes_and_counts_together() {
         [],
     )
     .unwrap();
-    db.execute("INSERT INTO bm_kv_rows(namespace,key,value_json,born) VALUES('conversation_message_index','m',?1,1)",[message("新词")]).unwrap();
+    db.execute("INSERT INTO bm_kv_rows(namespace,key,value_json,born) VALUES('conversation_message_index','m',?1,1)",[message(new_term)]).unwrap();
     let terms = || {
-        db.query_row("SELECT (SELECT group_concat(term) FROM bm_visible_transcript_terms),(SELECT group_concat(term||entries) FROM bm_visible_term_counts)",[],
+        db.query_row("SELECT (SELECT group_concat(lower(hex(term))) FROM bm_visible_transcript_terms),(SELECT group_concat(lower(hex(term))||entries) FROM bm_visible_term_counts)",[],
         |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).unwrap()
     };
-    assert_eq!(terms(), ("旧词".into(), "旧词1".into()));
+    assert_eq!(terms(), (old_term.into(), format!("{old_term}1")));
     let read = || {
         db.query_row(
             "SELECT group_concat(value_json,'') FROM (SELECT value_json FROM bm_kv WHERE namespace='test' ORDER BY key)",
@@ -239,13 +242,13 @@ fn document_versions_publish_all_indexes_and_counts_together() {
     )
     .unwrap();
     assert_eq!(read(), "32");
-    assert_eq!(terms(), ("新词".into(), "新词1".into()));
+    assert_eq!(terms(), (new_term.into(), format!("{new_term}1")));
     db.execute(
         archive_publication::PUT_JSON,
-        params!["conversation_message_index", "m", message("改词")],
+        params!["conversation_message_index", "m", message(edit_term)],
     )
     .unwrap();
-    assert_eq!(terms(), ("改词".into(), "改词1".into()));
+    assert_eq!(terms(), (edit_term.into(), format!("{edit_term}1")));
     db.execute("UPDATE bm_kv SET value_json='4' WHERE key='same'", [])
         .unwrap();
     assert_eq!(read(), "34");

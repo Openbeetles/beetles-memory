@@ -19,13 +19,13 @@ use super::{
     synthesize_session_message_id, AssistantMessageSettlement, CanonicalTurnDelta,
     CommittedSessionMessage, MemoryEvidenceAuthority, MemoryTurnDeliveryStatus, MemoryTurnSource,
     PostTurnLearningEvidenceV3, SessionMessage, SessionTurnCommitReport, SubjectId,
-    ToolObservationDigest, TranscriptInputMessage, MAX_SESSION_MESSAGE_LEN,
+    ToolObservationDigest, TranscriptInputMessage, MAX_TRANSCRIPT_PROTOCOL_BODY_BYTES,
 };
 use crate::util::{collect_retrieval_terms, is_cjk, normalize_retrieval_text};
 
-/// Indexing allows a full admitted session message. For the 2/3-gram algorithm,
-/// the number of emitted unique terms is bounded by twice the UTF-8 byte budget.
-pub const MAX_TRANSCRIPT_INDEX_TERMS_PER_MESSAGE: usize = 2 * MAX_SESSION_MESSAGE_LEN;
+/// Hard ceiling across all profiles (matches DevFull `transcript_index_max_terms = 2048`).
+/// Each runtime profile enforces its own tighter cap via `TranscriptGovernanceBudget`.
+pub const MAX_TRANSCRIPT_INDEX_TERMS_HARD_CEILING: usize = 2048;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationKey {
@@ -316,6 +316,7 @@ pub struct HostOpaqueRef {
 pub enum TranscriptLifecycleState {
     Active,
     Archived,
+    Superseded,
     Masked,
     RawDeleted,
 }
@@ -359,6 +360,13 @@ impl TranscriptLifecycleTransition {
         use TranscriptRedactionState as Raw;
         if lifecycle == State::RawDeleted {
             return (lifecycle, redaction);
+        }
+        if lifecycle == State::Superseded {
+            return match self {
+                Self::Archive | Self::Restore => (State::Superseded, redaction),
+                Self::Mask => (State::Masked, Raw::Masked),
+                Self::DeleteRaw => (State::RawDeleted, Raw::RawDeleted),
+            };
         }
         match self {
             Self::Archive => (State::Archived, redaction),
@@ -994,7 +1002,7 @@ impl TranscriptExternalContentManifestV1 {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct TranscriptTurnRecordAttachments {
+pub struct TranscriptTurnRecordAttachments {
     pub host_refs: Vec<HostOpaqueRef>,
     pub learning_evidence: Option<PostTurnLearningEvidenceV3>,
 }
@@ -1211,7 +1219,7 @@ impl TranscriptTurnRecord {
         ))
     }
 
-    pub(super) fn from_committed_messages(
+    pub fn from_committed_messages(
         key: &ConversationKey,
         sequence: u64,
         delta: &CanonicalTurnDelta,
@@ -1358,6 +1366,9 @@ impl TranscriptTurnRecord {
                 TranscriptLifecycleState::Archived,
                 TranscriptRedactionState::Masked
             ) | (
+                TranscriptLifecycleState::Superseded,
+                TranscriptRedactionState::RawAvailable | TranscriptRedactionState::Masked
+            ) | (
                 TranscriptLifecycleState::Masked,
                 TranscriptRedactionState::Masked
             ) | (
@@ -1391,18 +1402,16 @@ impl TranscriptTurnRecord {
             .iter()
             .map(|item| item.settlement)
             .collect::<Vec<_>>();
-        if !super::turn_commit::assistant_settlements_valid(self.delivery_status, &settlements)
-            || self
-                .input_messages
-                .len()
-                .saturating_add(self.assistant_messages.len())
-                > super::MAX_SESSION_ENTRIES
-            || self.actor.subject_id.as_deref() != Some(self.subject.as_str())
+        if !super::turn_commit::assistant_settlements_valid_with_tools(
+            self.delivery_status,
+            &settlements,
+            !self.tool_observations.is_empty(),
+        ) || self.actor.subject_id.as_deref() != Some(self.subject.as_str())
             || self.assistant_messages.iter().any(|item| {
                 !item.message.role.eq_ignore_ascii_case("assistant")
                     || (self.redaction_state == TranscriptRedactionState::RawAvailable
                         && item.message.content.trim().is_empty())
-                    || item.message.content.len() > MAX_SESSION_MESSAGE_LEN
+                    || item.message.content.len() > MAX_TRANSCRIPT_PROTOCOL_BODY_BYTES
                     || item.message.actor.subject_id.as_deref() != Some(self.subject.as_str())
                     || !super::turn_commit::assistant_attribution_valid(
                         item.message.authority,
@@ -1426,7 +1435,7 @@ impl TranscriptTurnRecord {
             if message.message_id.is_empty()
                 || !message_ids.insert(&message.message_id)
                 || message.turn_id != self.turn_id
-                || message.content.len() > MAX_SESSION_MESSAGE_LEN
+                || message.content.len() > MAX_TRANSCRIPT_PROTOCOL_BODY_BYTES
                 || message.sequence != u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1)
             {
                 return Err(Error::config(
@@ -1496,10 +1505,12 @@ impl TranscriptTurnRecord {
     }
 
     pub fn permits_post_turn_learning(&self) -> bool {
-        matches!(
-            self.lifecycle_state,
-            TranscriptLifecycleState::Active | TranscriptLifecycleState::Archived
-        ) && self.redaction_state == TranscriptRedactionState::RawAvailable
+        self.delivery_status == MemoryTurnDeliveryStatus::Delivered
+            && matches!(
+                self.lifecycle_state,
+                TranscriptLifecycleState::Active | TranscriptLifecycleState::Archived
+            )
+            && self.redaction_state == TranscriptRedactionState::RawAvailable
     }
 
     pub fn contributes_to_presentation_activity(&self) -> bool {
@@ -2126,8 +2137,49 @@ impl TranscriptAnchor {
     }
 }
 
+mod admission;
 mod catalog;
+mod commitment;
 pub(super) mod compaction;
+mod item_validation;
+mod model;
+mod operations;
+mod projection;
+mod reasoning_and_digest;
+mod turn_header;
+pub use self::admission::{
+    admit_text_body, admit_tool_payload, admit_turn_items_batch,
+    build_interrupted_orphan_tool_results, build_interrupted_orphan_tool_results_with_items,
+    compute_canonical_turn_digest_v3, head_tail_utf8_truncate, settle_turn_header,
+    strip_assistant_reasoning_tags, utf8_preview_prefix, AdmittedBatchResult, AdmittedItemBundle,
+    PreparedBlobWrite,
+};
+pub use self::commitment::{CanonicalTurnCommitmentV1, CanonicalTurnMessageCommitmentV1};
+pub use self::model::{
+    synthesize_transcript_item_id, transcript_attachment_blob_storage_key,
+    transcript_blob_storage_key, AssistantItemBody, ConversationLifecycleState, ConversationMeta,
+    PayloadRef, StaleOpenTurnPolicy, SystemEventItemBody, TextBodyRef, ToolCallItemBody,
+    ToolResultItemBody, ToolResultOutcome, TranscriptAttachmentKind, TranscriptAttachmentRef,
+    TranscriptAttachmentStorage, TranscriptBlobSlot, TranscriptItemCursor, TranscriptItemPage,
+    TranscriptItemPayload, TranscriptItemRecord, TranscriptItemRef, TranscriptPerceptionItemUse,
+    TranscriptTurnHeader, TranscriptTurnView, TurnExecutionObservation, TurnPhase,
+    TurnTerminalStatus, UserItemBody, WorkMilestoneItemBody, WorkMilestonePhase,
+    MAX_CONVERSATION_TITLE_BYTES, MAX_TEXT_PREVIEW_BYTES,
+};
+pub use self::operations::{
+    AppendTurnItemsIntent, BeginTurnIntent, CreateConversationIntent, FinishTurnIntent,
+    ReadTranscriptBlobQuery, TranscriptBlobContent, TranscriptItemInput,
+    TranscriptLifecycleGranularity, TurnExecutionObservationQuery, TurnExecutionObservationView,
+    UpdateConversationMetaIntent,
+};
+pub use self::projection::{
+    build_settled_summary_from_items, canonical_turn_to_v33_records,
+    map_header_perception_uses_to_canonical, project_settled_turn_record,
+};
+pub use self::turn_header::{
+    TranscriptTurnMessageRefV1, TranscriptTurnSettledSummaryV1, EMPTY_TEXT_SHA256_HEX,
+    RAW_DELETED_ASSISTANT_PLACEHOLDER,
+};
 pub use catalog::{
     ConversationCatalogHead, TranscriptCatalogDisclosure, TranscriptLifecycleAggregate,
     TranscriptLifecycleStats,
@@ -2168,6 +2220,7 @@ mod perception_replay_tests {
     }
 }
 
+mod header_adapters;
 mod query_and_repair;
 #[allow(unused_imports)]
 use self::query_and_repair::canonical_digest;

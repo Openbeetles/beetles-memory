@@ -420,6 +420,8 @@ fn write_openai_http_response(
                 body.next_chunk()
             }) {
                 response.finish_deferred_maintenance();
+            } else {
+                response.finish_deferred_maintenance_interrupted();
             }
             Ok(())
         }
@@ -438,6 +440,8 @@ fn write_ollama_http_response(
                 body.next_chunk()
             }) {
                 response.finish_deferred_maintenance();
+            } else {
+                response.finish_deferred_maintenance_interrupted();
             }
             Ok(())
         }

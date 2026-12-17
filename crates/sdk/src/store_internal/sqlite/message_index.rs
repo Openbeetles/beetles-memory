@@ -5,24 +5,25 @@ use crate::store_internal::message_index::{
     MessageIndexCandidate, MessageIndexPosition, MessageIndexRow, MessageSelection, NAMESPACE,
     STAGE,
 };
+use crate::store_internal::transcript_query::decode_term_digest_16;
 use rusqlite::types::Value as SqlValue;
 
 pub(super) fn install(db: &Connection) -> rusqlite::Result<()> {
     let counters = r#"
         UPDATE bm_term_counts SET entries=entries-1
         WHERE space=OLD.value_json ->> '$.locator.key.memory_space_id' AND subject=OLD.value_json ->> '$.locator.mounted_subject_id'
-          AND born=OLD.born AND removed=OLD.removed AND term IN (SELECT value FROM json_each(OLD.value_json,'$.terms'));
+          AND born=OLD.born AND removed=OLD.removed AND term IN (SELECT unhex(value) FROM json_each(OLD.value_json,'$.terms'));
         DELETE FROM bm_term_counts WHERE space=OLD.value_json ->> '$.locator.key.memory_space_id'
           AND subject=OLD.value_json ->> '$.locator.mounted_subject_id' AND born=OLD.born AND removed=OLD.removed AND entries=0
-          AND term IN (SELECT value FROM json_each(OLD.value_json,'$.terms'));
+          AND term IN (SELECT unhex(value) FROM json_each(OLD.value_json,'$.terms'));
     "#;
     let add = r#"INSERT INTO bm_term_counts(space,subject,term,born,removed,entries)
         SELECT NEW.value_json ->> '$.locator.key.memory_space_id', NEW.value_json ->> '$.locator.mounted_subject_id',
-        value, NEW.born,NEW.removed,1 FROM json_each(NEW.value_json,'$.terms') WHERE true
+        unhex(value), NEW.born,NEW.removed,1 FROM json_each(NEW.value_json,'$.terms') WHERE true
         ON CONFLICT(space,subject,term,born,removed) DO UPDATE SET entries=entries+1;"#;
     let postings = r#"INSERT INTO bm_transcript_terms(space,subject,term,document_key,channel,conversation,lifecycle,observed,message_row)
         SELECT NEW.value_json ->> '$.locator.key.memory_space_id',NEW.value_json ->> '$.locator.mounted_subject_id',
-          value,NEW.key,NEW.value_json ->> '$.locator.key.channel_id',NEW.value_json ->> '$.locator.key.conversation_id',
+          unhex(value),NEW.key,NEW.value_json ->> '$.locator.key.channel_id',NEW.value_json ->> '$.locator.key.conversation_id',
           NEW.value_json ->> '$.lifecycle',substr('00000000000000000000'||(NEW.value_json -> '$.locator.observed_at'),-20),NEW.rowid
         FROM json_each(NEW.value_json,'$.terms');"#;
     db.execute_batch(DDL)?;
@@ -52,13 +53,16 @@ CREATE INDEX bm_messages_time ON bm_kv_rows(
        json_extract(value_json,'$.locator.key.memory_space_id'),json_extract(value_json,'$.locator.mounted_subject_id'),
        json_extract(value_json,'$.locator.key.channel_id'),json_extract(value_json,'$.locator.key.conversation_id'),
        substr('00000000000000000000'||(value_json -> '$.locator.observed_at'),-20),key) WHERE namespace='conversation_message_index';
+CREATE INDEX bm_messages_scope_time ON bm_kv_rows(
+       json_extract(value_json,'$.locator.key.memory_space_id'),json_extract(value_json,'$.locator.mounted_subject_id'),
+       substr('00000000000000000000'||(value_json -> '$.locator.observed_at'),-20),key) WHERE namespace='conversation_message_index';
 CREATE TABLE bm_transcript_terms(
-       space TEXT NOT NULL, subject TEXT NOT NULL, term TEXT NOT NULL, document_key TEXT NOT NULL,
+       space TEXT NOT NULL, subject TEXT NOT NULL, term BLOB NOT NULL CHECK(length(term)=16), document_key TEXT NOT NULL,
        channel TEXT NOT NULL, conversation TEXT NOT NULL, lifecycle TEXT NOT NULL, observed TEXT NOT NULL,
        message_row INTEGER NOT NULL,PRIMARY KEY(space,subject,term,document_key,message_row)) WITHOUT ROWID;
 CREATE INDEX bm_terms_document ON bm_transcript_terms(document_key);
 CREATE INDEX bm_terms_row ON bm_transcript_terms(message_row);
-CREATE TABLE bm_term_counts(space TEXT NOT NULL,subject TEXT NOT NULL,term TEXT NOT NULL,
+CREATE TABLE bm_term_counts(space TEXT NOT NULL,subject TEXT NOT NULL,term BLOB NOT NULL CHECK(length(term)=16),
       born INTEGER NOT NULL,removed INTEGER NOT NULL,entries INTEGER NOT NULL CHECK(entries>=0),
       PRIMARY KEY(space,subject,term,born,removed)) WITHOUT ROWID;
 CREATE VIEW bm_visible_transcript_terms AS SELECT t.space,t.subject,t.term,t.document_key,t.channel,t.conversation,t.lifecycle,t.observed
@@ -77,9 +81,14 @@ pub(super) fn window(
 ) -> Result<Vec<(String, MessageIndexCandidate)>> {
     use bm_core::memory::{TranscriptLifecycleState, TranscriptLocator, TranscriptRedactionState};
     let timed = selection.terms.is_empty();
+    let term_blobs: Vec<Vec<u8>> = selection
+        .terms
+        .iter()
+        .map(|term| decode_term_digest_16(term).map(|bytes| bytes.to_vec()))
+        .collect::<Result<Vec<_>>>()?;
     if after.is_none() && !timed {
         let mut check=db.prepare_cached("SELECT (SELECT COUNT(*) FROM bm_visible_transcript_terms WHERE space=?1 AND subject=?2 AND term=?3) = COALESCE((SELECT entries FROM bm_visible_term_counts WHERE space=?1 AND subject=?2 AND term=?3),0)").map_err(storage)?;
-        for term in selection.terms {
+        for term in &term_blobs {
             let complete: bool = check
                 .query_row(params![selection.space, selection.subject, term], |row| {
                     row.get(0)
@@ -131,11 +140,10 @@ pub(super) fn window(
         format!("SELECT document_key FROM bm_transcript_messages WHERE {predicate} AND redaction='raw_available' ORDER BY observed,document_key")
     } else {
         // Merge the ordered term ranges, de-duplicating before the page limit.
-        let branches = selection
-            .terms
+        let branches = term_blobs
             .iter()
             .map(|term| {
-                args.push(term.clone().into());
+                args.push(SqlValue::Blob(term.clone()));
                 format!(
                     "SELECT document_key FROM bm_visible_transcript_terms WHERE {predicate} AND term=?{}",
                     args.len()
@@ -163,11 +171,10 @@ pub(super) fn window(
     let score = if timed {
         "0".to_owned()
     } else {
-        let terms = selection
-            .terms
+        let terms = term_blobs
             .iter()
             .map(|term| {
-                bindings.push(term.clone().into());
+                bindings.push(SqlValue::Blob(term.clone()));
                 format!("?{}", bindings.len())
             })
             .collect::<Vec<_>>()
@@ -230,77 +237,7 @@ pub(super) fn window(
 
 /// Bounded physical-to-logical comparison under verify's pinned transaction.
 pub(super) fn verify(db: &Connection) -> Result<()> {
-    use bm_core::memory::TranscriptTurnRecord;
-    let mut turns = db
-        .prepare_cached("SELECT value_json FROM bm_kv WHERE namespace='conversation_transcript'")
-        .map_err(storage)?;
-    let mut read = db
-        .prepare_cached("SELECT value_json FROM bm_kv WHERE namespace=?1 AND key=?2")
-        .map_err(storage)?;
-    let mut postings=db.prepare_cached("SELECT space,subject,term,channel,conversation,lifecycle,observed FROM bm_visible_transcript_terms WHERE document_key=?1 ORDER BY term").map_err(storage)?;
-    let mut turns = turns.query([]).map_err(storage)?;
-    let mut row_count = 0u64;
-    let mut term_count = 0u64;
-    while let Some(turn) = turns.next().map_err(storage)? {
-        let raw: String = turn.get(0).map_err(storage)?;
-        let turn: TranscriptTurnRecord =
-            serde_json::from_str(&raw).map_err(|e| Error::config(STAGE, e.to_string()))?;
-        turn.validate_canonical_intake()?;
-        for expected in MessageIndexRow::for_turn(&turn)? {
-            let key = expected.key();
-            let raw: String = read
-                .query_row(params![NAMESPACE, &key], |r| r.get(0))
-                .map_err(storage)?;
-            let actual: MessageIndexRow =
-                serde_json::from_str(&raw).map_err(|e| Error::config(STAGE, e.to_string()))?;
-            if actual != expected {
-                return Err(Error::config(
-                    STAGE,
-                    "message index row differs from canonical turn",
-                ));
-            }
-            let mut rows = postings.query([&key]).map_err(storage)?;
-            let observed = format!("{:020}", expected.locator.observed_at);
-            let lifecycle = match expected.lifecycle {
-                bm_core::memory::TranscriptLifecycleState::Active => "active",
-                bm_core::memory::TranscriptLifecycleState::Archived => "archived",
-                _ => "",
-            };
-            for term in &expected.terms {
-                let entry = rows
-                    .next()
-                    .map_err(storage)?
-                    .ok_or_else(|| Error::config(STAGE, "missing native term posting"))?;
-                let fields = [
-                    turn.key.memory_space_id.as_str(),
-                    turn.subject.as_str(),
-                    term.as_str(),
-                    turn.key.channel_id.as_str(),
-                    turn.key.conversation_id.as_str(),
-                    lifecycle,
-                    &observed,
-                ];
-                for (index, value) in fields.iter().enumerate() {
-                    if entry
-                        .get_ref(index)
-                        .and_then(|v| Ok(v.as_str()?))
-                        .map_err(storage)?
-                        != *value
-                    {
-                        return Err(Error::config(
-                            STAGE,
-                            "native posting differs from canonical message",
-                        ));
-                    }
-                }
-            }
-            if rows.next().map_err(storage)?.is_some() {
-                return Err(Error::config(STAGE, "orphan native term posting"));
-            }
-            row_count += 1;
-            term_count += expected.terms.len() as u64;
-        }
-    }
+    let (row_count, term_count) = verify_v33_message_index_rows(db)?;
     let messages: i64 = db
         .query_row("SELECT COUNT(*) FROM bm_transcript_messages", [], |r| {
             r.get(0)
@@ -313,6 +250,169 @@ pub(super) fn verify(db: &Connection) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn verify_v33_message_index_rows(db: &Connection) -> Result<(u64, u64)> {
+    use crate::store_internal::unified_transcript::{
+        CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+    };
+    use bm_core::budget::TranscriptGovernanceBudget;
+    use bm_core::memory::{TranscriptItemRecord, TranscriptLifecycleState, TranscriptTurnHeader};
+
+    let mut settled_headers = Vec::new();
+    {
+        let mut st = db
+            .prepare_cached("SELECT value_json FROM bm_kv WHERE namespace=?1 ORDER BY key")
+            .map_err(storage)?;
+        let mut rows = st
+            .query([CONVERSATION_TRANSCRIPT_TURN_NAMESPACE])
+            .map_err(storage)?;
+        while let Some(row) = rows.next().map_err(storage)? {
+            let raw: String = row.get(0).map_err(storage)?;
+            let header: TranscriptTurnHeader =
+                serde_json::from_str(&raw).map_err(|e| Error::config(STAGE, e.to_string()))?;
+            header.validate_header()?;
+            if header.turn_phase.is_settled() {
+                settled_headers.push(header);
+            }
+        }
+    }
+    if settled_headers.is_empty() {
+        return Ok((0, 0));
+    }
+    let dev_full_budget = TranscriptGovernanceBudget::for_profile(
+        bm_core::feature_gate::ProfileId::ServerLinuxDevFull,
+    );
+    let mut item_st = db
+        .prepare_cached(
+            "SELECT value_json FROM bm_kv WHERE namespace=?1 AND key>=?2 AND key<=?3 ORDER BY key",
+        )
+        .map_err(storage)?;
+    let mut blob_st = db
+        .prepare_cached("SELECT value_blob FROM bm_blob WHERE namespace=?1 AND key=?2")
+        .map_err(storage)?;
+    let mut read = db
+        .prepare_cached("SELECT value_json FROM bm_kv WHERE namespace=?1 AND key=?2")
+        .map_err(storage)?;
+    let mut postings = db
+        .prepare_cached(
+            "SELECT space,subject,term,channel,conversation,lifecycle,observed
+             FROM bm_visible_transcript_terms WHERE document_key=?1 ORDER BY term",
+        )
+        .map_err(storage)?;
+    let mut row_count = 0u64;
+    let mut term_count = 0u64;
+    for header in &settled_headers {
+        if header.item_count == 0 {
+            continue;
+        }
+        let start_key = TranscriptItemRecord::storage_key_for(
+            &header.key,
+            &header.mounted_subject_id,
+            header.first_item_seq,
+        );
+        let end_key = TranscriptItemRecord::storage_key_for(
+            &header.key,
+            &header.mounted_subject_id,
+            header.last_item_seq,
+        );
+        let mut items = Vec::new();
+        let mut rows = item_st
+            .query(params![
+                CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,
+                start_key,
+                end_key
+            ])
+            .map_err(storage)?;
+        while let Some(r) = rows.next().map_err(storage)? {
+            let raw: String = r.get(0).map_err(storage)?;
+            let item: TranscriptItemRecord =
+                serde_json::from_str(&raw).map_err(|e| Error::config(STAGE, e.to_string()))?;
+            if item.turn_id == header.turn_id {
+                item.validate_item()?;
+                items.push(item);
+            }
+        }
+        drop(rows);
+        let expected_rows = MessageIndexRow::for_turn_header_and_items_with_blobs(
+            header,
+            &items,
+            &dev_full_budget,
+            |blob_key| {
+                blob_st
+                    .query_row(
+                        params![CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, blob_key],
+                        |r| r.get::<_, Vec<u8>>(0),
+                    )
+                    .optional()
+                    .map_err(storage)
+            },
+        )?;
+        for expected in expected_rows {
+            let key = expected.key();
+            let raw_idx: String = read
+                .query_row(params![NAMESPACE, &key], |r| r.get(0))
+                .optional()
+                .map_err(storage)?
+                .ok_or_else(|| Error::config(STAGE, "missing_message_index_row"))?;
+            let actual: MessageIndexRow =
+                serde_json::from_str(&raw_idx).map_err(|e| Error::config(STAGE, e.to_string()))?;
+            actual.verify_against_expected(&expected)?;
+            let mut p_rows = postings.query([&key]).map_err(storage)?;
+            let observed = format!("{:020}", actual.locator.observed_at);
+            let lifecycle = match actual.lifecycle {
+                TranscriptLifecycleState::Active => "active",
+                TranscriptLifecycleState::Archived => "archived",
+                _ => "",
+            };
+            for term in &actual.terms {
+                let expected_term_bytes = decode_term_digest_16(term)?;
+                let entry = p_rows
+                    .next()
+                    .map_err(storage)?
+                    .ok_or_else(|| Error::config(STAGE, "missing native term posting"))?;
+                if entry
+                    .get_ref(2)
+                    .and_then(|v| Ok(v.as_blob()?))
+                    .map_err(storage)?
+                    != expected_term_bytes.as_slice()
+                {
+                    return Err(Error::config(
+                        STAGE,
+                        "native posting differs from canonical message",
+                    ));
+                }
+                let text_fields = [
+                    (0usize, header.key.memory_space_id.as_str()),
+                    (1, header.mounted_subject_id.as_str()),
+                    (3, header.key.channel_id.as_str()),
+                    (4, header.key.conversation_id.as_str()),
+                    (5, lifecycle),
+                    (6, observed.as_str()),
+                ];
+                for (index, value) in text_fields {
+                    if entry
+                        .get_ref(index)
+                        .and_then(|v| Ok(v.as_str()?))
+                        .map_err(storage)?
+                        != value
+                    {
+                        return Err(Error::config(
+                            STAGE,
+                            "native posting differs from canonical message",
+                        ));
+                    }
+                }
+            }
+            if p_rows.next().map_err(storage)?.is_some() {
+                return Err(Error::config(STAGE, "orphan native term posting"));
+            }
+            row_count += 1;
+            term_count += actual.terms.len() as u64;
+        }
+    }
+    Ok((row_count, term_count))
 }
 
 // Both tables use (space, subject, term) as their primary key or its prefix.

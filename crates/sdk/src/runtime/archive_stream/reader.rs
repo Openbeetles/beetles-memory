@@ -50,7 +50,10 @@ impl GovernedHistory {
         limit: usize,
     ) -> Result<Option<(crate::ArchiveDataRow, usize)>> {
         match self.document_media {
-            Some(visual) => self.decoder.next_document(visual, limit),
+            Some(visual) => {
+                self.decoder
+                    .next_document(visual, self.policy.includes_private(), limit)
+            }
             None => Ok(None),
         }
     }

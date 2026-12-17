@@ -123,14 +123,16 @@ fn clean_reopen_does_not_decode_unrelated_rows_and_exact_read_still_checks_them(
     let writer = rusqlite::Connection::open(&path).unwrap();
     writer
         .execute(
-            "INSERT INTO bm_kv(namespace,key,value_json) VALUES('session','damaged-record','{')",
+            "INSERT INTO bm_kv(namespace,key,value_json) VALUES('world_sense','damaged-record','{')",
             [],
         )
         .unwrap();
     drop(writer);
     let (store, _) = SqliteStoreEngine::open_with_capacity(&config, StoreCapacityBudget::full())
         .expect("clean reopen only reads Store roots");
-    assert!(store.get_json_value("session", "damaged-record").is_err());
+    assert!(store
+        .get_json_value("world_sense", "damaged-record")
+        .is_err());
     drop(store);
     std::fs::remove_file(path).unwrap();
 }

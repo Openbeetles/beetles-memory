@@ -78,9 +78,7 @@ fn production_single_turn_index_writes_do_not_grow_with_prior_conversations() {
             .filter(|((table, _, old, new), _)| {
                 table == "bm_transcript_terms"
                     || [old.as_str(), new.as_str()].iter().any(|ns| {
-                        ns.starts_with("conversation_")
-                            || ns.starts_with("archive_recall")
-                            || *ns == "session"
+                        ns.starts_with("conversation_") || ns.starts_with("archive_recall")
                     })
             })
             .collect::<Changes>()
@@ -113,9 +111,9 @@ fn production_single_turn_index_writes_do_not_grow_with_prior_conversations() {
     assert!(writes("bm_transcript_terms", "INSERT", "") > 0);
     assert!(next.keys().all(|(_, _, old, new)| !matches!(
         old.as_str(),
-        "session" | "archive_recall_manifests"
+        "archive_recall_manifests"
     ) && !matches!(
         new.as_str(),
-        "session" | "archive_recall_manifests"
+        "archive_recall_manifests"
     )));
 }

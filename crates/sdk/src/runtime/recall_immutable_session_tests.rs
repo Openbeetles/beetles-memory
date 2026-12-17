@@ -631,26 +631,14 @@ pub(super) mod recall_immutable_session_observer_tests {
         let mut json_addresses = BTreeSet::new();
         let mut blob_addresses = BTreeSet::new();
 
-        let alias = TranscriptConversationAlias::storage_key_for(
-            memory_space_id,
-            mounted_subject_id,
-            channel_id,
-            chat_id,
-        );
-        use crate::store_internal::recall_index::RecallIndexAddressKind::{Blob, Json};
-        for (kind, namespace, key) in [
-            (Json, "conversation_transcript_alias", alias.as_str()),
-            (Json, "session_summary", chat_id),
-            (Json, "active_work", chat_id),
-            (Json, "turn_ledger", chat_id),
-            (Blob, "memory", "MEMORY.md"),
-        ] {
+        use crate::store_internal::recall_index::RecallIndexAddressKind::Blob;
+        {
             let address = ArchiveRecallAddress::key(
                 memory_space_id,
                 mounted_subject_id,
-                kind,
-                namespace,
-                key,
+                Blob,
+                "memory",
+                "MEMORY.md",
             )
             .expect("mounted chat archive address");
             add_typed_index_fixture_addresses::<ArchiveRecallAddress>(
@@ -686,6 +674,10 @@ pub(super) mod recall_immutable_session_observer_tests {
         ));
         json_addresses.insert((
             TRANSCRIPT_CATALOG_HEAD_NAMESPACE.into(),
+            catalog_head_key(&conversation, mounted_subject_id),
+        ));
+        json_addresses.insert((
+            crate::store_internal::compaction::CHECKPOINT.into(),
             catalog_head_key(&conversation, mounted_subject_id),
         ));
         add_typed_index_fixture_addresses::<ConversationRecallManifest>(
@@ -1562,15 +1554,14 @@ pub(super) mod recall_immutable_session_observer_tests {
         assert_eq!(
             projected.direct_read_operations,
             [
-                "get_json_value:conversation_transcript_alias",
+                "list_json_keys:conversation_meta",
                 "get_json_value:conversation_recall_manifests",
                 "get_json_value:conversation_catalog_heads",
-                "get_json_value:session_summary",
-                "list_json_keys:task_run",
-                "get_json_value:active_work",
-                "get_json_value:turn_ledger",
+                "get_json_value:active_task_run_by_chat_indexes",
+                "get_json_value:active_task_run_by_chat_indexes",
+                "get_json_value:conversation_meta",
+                "list_json_keys:conversation_meta",
                 "list_json_keys:remind_at",
-                "list_json_keys:task",
                 "get_json_value:world_sense",
                 "get_json_value:subject_authority_root"
             ]

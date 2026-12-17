@@ -130,7 +130,6 @@ pub use archive_benchmark::{
     ArchiveBenchmarkResult,
 };
 pub use archive_plane::build_archive_evidence_block;
-pub(crate) use archive_search::maintain_archive_search_backend;
 pub(crate) use archive_search::parse_daily_note_observed_at;
 pub use archive_search::{
     archive_get_default_content_len, get_archive_record, search_archive_records,
@@ -546,8 +545,9 @@ pub use personality_closure::{
 };
 pub use post_turn_governance::{
     build_deferred_governance_queue_report, post_turn_governance_transcript_digest,
-    DeferredGovernanceJobStatus, DeferredGovernanceJobSummary, DeferredGovernanceQueueReport,
-    GovernedWriteDecision, MemoryPlaneGovernanceReport, MemoryWriteAuthority, MemoryWriteDomain,
+    post_turn_governance_turn_header_digest, DeferredGovernanceJobStatus,
+    DeferredGovernanceJobSummary, DeferredGovernanceQueueReport, GovernedWriteDecision,
+    MemoryPlaneGovernanceReport, MemoryWriteAuthority, MemoryWriteDomain,
     PostTurnGovernanceAttemptAuthorityV3, PostTurnGovernanceBindingRevisionIndexV1,
     PostTurnGovernanceBindingRevisionRefV1, PostTurnGovernanceBindingSnapshotV1,
     PostTurnGovernanceDecisionDispositionV1, PostTurnGovernanceDecisionSummaryV1,
@@ -571,24 +571,25 @@ pub use post_turn_governance::{
 };
 pub use post_turn_learning::{
     admit_agent_tool_feedback_for_turn, procedural_producer_control_intent_digest,
-    procedural_transcript_state_digest, reduce_agent_tool_experience_contributions,
-    reduce_agent_tool_method_task_contributions, reduce_runtime_skill_usage_contributions,
-    reduce_tool_execution_contributions, AdmittedAgentToolEvidenceV1,
-    AdmittedMethodLearningInputV1, AgentSkillUsageFeedbackV1, AgentToolExperienceSelectionV1,
-    AgentToolUsageFeedbackV3, GovernanceMethodExtractionSourceV1, MemoryTurnProjectionReceiptV2,
-    MethodAdoptionEvidenceV1, MethodAdoptionStatusV1, MethodContentRefV1, MethodLearningInputV1,
-    MethodLearningMaterialDispositionV1, MethodLearningMaterialPurposeV1,
-    MethodLearningMaterialRefV1, MethodLearningMaterialRejectionV1, MethodLearningMaterialSourceV1,
-    MethodLearningMaterialV1, MethodLearningProposalV1, MethodTaskContributionRefV1,
-    MethodTaskContributionV1, MethodTaskEvaluationV1, MethodTaskEvaluatorV1, MethodTaskOutcomeV1,
-    PostTurnLearningEvidenceV3, PostTurnLearningInputV3, ProceduralApplicabilityContextV1,
-    ProceduralAppliedOwnerBindingV1, ProceduralContributionErrorV1, ProceduralContributionRefV1,
-    ProceduralEvidenceRejection, ProceduralExecutionOutcomeV1,
-    ProceduralFeedbackApplicationLedgerV3, ProceduralFeedbackAuthorityV2,
-    ProceduralFeedbackErrorClassV1, ProceduralFeedbackIdentityV1, ProceduralFeedbackJobRefV2,
-    ProceduralFeedbackJobStatusV1, ProceduralFeedbackJobV2, ProceduralFeedbackMethodDispositionV1,
-    ProceduralFeedbackReceiptV2, ProceduralFeedbackReconciliationCursorV1,
-    ProceduralFeedbackScopeIndexV2, ProceduralFeedbackSourceV1, ProceduralHumanConfirmationV1,
+    procedural_transcript_state_digest, procedural_turn_header_state_digest,
+    reduce_agent_tool_experience_contributions, reduce_agent_tool_method_task_contributions,
+    reduce_runtime_skill_usage_contributions, reduce_tool_execution_contributions,
+    AdmittedAgentToolEvidenceV1, AdmittedMethodLearningInputV1, AgentSkillUsageFeedbackV1,
+    AgentToolExperienceSelectionV1, AgentToolUsageFeedbackV3, GovernanceMethodExtractionSourceV1,
+    MemoryTurnProjectionReceiptV2, MethodAdoptionEvidenceV1, MethodAdoptionStatusV1,
+    MethodContentRefV1, MethodLearningInputV1, MethodLearningMaterialDispositionV1,
+    MethodLearningMaterialPurposeV1, MethodLearningMaterialRefV1,
+    MethodLearningMaterialRejectionV1, MethodLearningMaterialSourceV1, MethodLearningMaterialV1,
+    MethodLearningProposalV1, MethodTaskContributionRefV1, MethodTaskContributionV1,
+    MethodTaskEvaluationV1, MethodTaskEvaluatorV1, MethodTaskOutcomeV1, PostTurnLearningEvidenceV3,
+    PostTurnLearningInputV3, ProceduralApplicabilityContextV1, ProceduralAppliedOwnerBindingV1,
+    ProceduralContributionErrorV1, ProceduralContributionRefV1, ProceduralEvidenceRejection,
+    ProceduralExecutionOutcomeV1, ProceduralFeedbackApplicationLedgerV3,
+    ProceduralFeedbackAuthorityV2, ProceduralFeedbackErrorClassV1, ProceduralFeedbackIdentityV1,
+    ProceduralFeedbackJobRefV2, ProceduralFeedbackJobStatusV1, ProceduralFeedbackJobV2,
+    ProceduralFeedbackMethodDispositionV1, ProceduralFeedbackReceiptV2,
+    ProceduralFeedbackReconciliationCursorV1, ProceduralFeedbackScopeIndexV2,
+    ProceduralFeedbackSourceV1, ProceduralHumanConfirmationV1,
     ProceduralLearningReadAvailabilityV1, ProceduralLearningReceiptV1, ProceduralLearningWorkV1,
     ProceduralMethodDispositionPhaseV1, ProceduralMethodDispositionV1,
     ProceduralMethodSourceDependentV1, ProceduralProducerBindingV1, ProceduralProducerClaimsV1,
@@ -893,28 +894,44 @@ pub use transcript::compaction::{
     MemoryConversationCompactionRequest, TranscriptCompactionCheckpoint,
 };
 pub use transcript::{
-    filter_host_refs_for_transcript_view, transcript_cursor_governance_context_digest,
-    transcript_message_is_query_index_eligible, ActorAttribution, CanonicalTurnAppendIntent,
+    admit_text_body, admit_tool_payload, admit_turn_items_batch,
+    build_interrupted_orphan_tool_results, build_interrupted_orphan_tool_results_with_items,
+    build_settled_summary_from_items, canonical_turn_to_v33_records,
+    compute_canonical_turn_digest_v3, filter_host_refs_for_transcript_view,
+    head_tail_utf8_truncate, map_header_perception_uses_to_canonical, project_settled_turn_record,
+    settle_turn_header, strip_assistant_reasoning_tags, synthesize_transcript_item_id,
+    transcript_attachment_blob_storage_key, transcript_blob_storage_key,
+    transcript_cursor_governance_context_digest, transcript_message_is_query_index_eligible,
+    utf8_preview_prefix, ActorAttribution, AdmittedBatchResult, AdmittedItemBundle,
+    AppendTurnItemsIntent, AssistantItemBody, BeginTurnIntent, CanonicalTurnAppendIntent,
+    CanonicalTurnCommitmentV1, CanonicalTurnMessageCommitmentV1,
     CanonicalTurnTranscriptCommitReport, ConversationCatalogCandidatePage,
     ConversationCatalogEntry, ConversationCatalogHead, ConversationCatalogPage,
-    ConversationCatalogPreview, ConversationKey, ConversationTranscriptStore, DerivedMemoryPlane,
-    DerivedMemoryRef, ExternalContentCategoryV1, ExternalContentCompletenessV1, HostOpaqueRef,
-    HostRefRelation, HostRefVisibility, NormalizedTranscriptSearchQueryV1, PerceptionReplayOwnerV1,
-    PerceptionReplyEvidenceV1, RedactedTranscriptAssistantMessage, RedactedTranscriptMessage,
-    RedactedTranscriptSlice, RedactedTranscriptTurn, TranscriptActivityBucket,
+    ConversationCatalogPreview, ConversationKey, ConversationLifecycleState, ConversationMeta,
+    ConversationTranscriptStore, CreateConversationIntent, DerivedMemoryPlane, DerivedMemoryRef,
+    ExternalContentCategoryV1, ExternalContentCompletenessV1, FinishTurnIntent, HostOpaqueRef,
+    HostRefRelation, HostRefVisibility, NormalizedTranscriptSearchQueryV1, PayloadRef,
+    PerceptionReplayOwnerV1, PerceptionReplyEvidenceV1, PreparedBlobWrite, ReadTranscriptBlobQuery,
+    RedactedTranscriptAssistantMessage, RedactedTranscriptMessage, RedactedTranscriptSlice,
+    RedactedTranscriptTurn, StaleOpenTurnPolicy, SystemEventItemBody, TextBodyRef,
+    ToolCallItemBody, ToolResultItemBody, ToolResultOutcome, TranscriptActivityBucket,
     TranscriptActivityCandidate, TranscriptActivityCandidateBucket,
     TranscriptActivityCandidateReport, TranscriptActivityQuery, TranscriptActivityReport,
     TranscriptAnchor, TranscriptAppendIntent, TranscriptAssistantMessageRecord,
+    TranscriptAttachmentKind, TranscriptAttachmentRef, TranscriptAttachmentStorage,
     TranscriptAttrEnvelope, TranscriptAttrGovernance, TranscriptAttrLink,
     TranscriptAttrRedactionPolicy, TranscriptAttrScope, TranscriptAttrSource,
     TranscriptAttrSourceKind, TranscriptAttrTarget, TranscriptAttrValueKind,
-    TranscriptAttrWriteRejection, TranscriptAttrWriteReport, TranscriptCatalogDisclosure,
-    TranscriptCatalogLifecycle, TranscriptCatalogQuery, TranscriptCommitReport,
-    TranscriptConversationAlias, TranscriptCursorDisclosurePolicyV1, TranscriptCursorOperationKind,
-    TranscriptEvidenceRef, TranscriptExternalContentManifestV1, TranscriptExternalContentUseV1,
-    TranscriptLifecycleAggregate, TranscriptLifecycleReport, TranscriptLifecycleRequest,
-    TranscriptLifecycleState, TranscriptLifecycleStats, TranscriptLifecycleTransition,
-    TranscriptLocator, TranscriptMessageRecord, TranscriptPerceptionSourceUseV1,
+    TranscriptAttrWriteRejection, TranscriptAttrWriteReport, TranscriptBlobContent,
+    TranscriptBlobSlot, TranscriptCatalogDisclosure, TranscriptCatalogLifecycle,
+    TranscriptCatalogQuery, TranscriptCommitReport, TranscriptConversationAlias,
+    TranscriptCursorDisclosurePolicyV1, TranscriptCursorOperationKind, TranscriptEvidenceRef,
+    TranscriptExternalContentManifestV1, TranscriptExternalContentUseV1, TranscriptItemCursor,
+    TranscriptItemInput, TranscriptItemPage, TranscriptItemPayload, TranscriptItemRecord,
+    TranscriptItemRef, TranscriptLifecycleAggregate, TranscriptLifecycleGranularity,
+    TranscriptLifecycleReport, TranscriptLifecycleRequest, TranscriptLifecycleState,
+    TranscriptLifecycleStats, TranscriptLifecycleTransition, TranscriptLocator,
+    TranscriptMessageRecord, TranscriptPerceptionItemUse, TranscriptPerceptionSourceUseV1,
     TranscriptQueryCursor, TranscriptRedactionReason, TranscriptRedactionReportItem,
     TranscriptRedactionState, TranscriptRepairInspection, TranscriptRepairIssue,
     TranscriptRepairIssueKind, TranscriptRepairReport, TranscriptReplayAudit, TranscriptReplayView,
@@ -923,20 +940,26 @@ pub use transcript::{
     TranscriptSearchPage, TranscriptSearchQuery, TranscriptSearchScope, TranscriptSearchSort,
     TranscriptSessionSlice, TranscriptTextHighlight, TranscriptTimelineAnchor,
     TranscriptTimelineCandidatePage, TranscriptTimelinePage, TranscriptTimelineQuery,
-    TranscriptTurnCursor, TranscriptTurnPage, TranscriptTurnRecord, TranscriptUtcRange,
-    MAX_TRANSCRIPT_ACTIVITY_BUCKETS, MAX_TRANSCRIPT_INDEX_TERMS_PER_MESSAGE,
+    TranscriptTurnCursor, TranscriptTurnHeader, TranscriptTurnMessageRefV1, TranscriptTurnPage,
+    TranscriptTurnRecord, TranscriptTurnRecordAttachments, TranscriptTurnSettledSummaryV1,
+    TranscriptTurnView, TranscriptUtcRange, TurnExecutionObservation,
+    TurnExecutionObservationQuery, TurnExecutionObservationView, TurnPhase, TurnTerminalStatus,
+    UpdateConversationMetaIntent, UserItemBody, WorkMilestoneItemBody, WorkMilestonePhase,
+    EMPTY_TEXT_SHA256_HEX, MAX_CONVERSATION_TITLE_BYTES, MAX_TEXT_PREVIEW_BYTES,
+    MAX_TRANSCRIPT_ACTIVITY_BUCKETS, MAX_TRANSCRIPT_INDEX_TERMS_HARD_CEILING,
     MAX_TRANSCRIPT_QUERY_CURSOR_BYTES, MAX_TRANSCRIPT_SEARCH_EXCERPT_CHARS,
     MAX_TRANSCRIPT_SEARCH_QUERY_BYTES, MAX_TRANSCRIPT_SEARCH_QUERY_CHARS,
-    MAX_TRANSCRIPT_SEARCH_TERMS, TRANSCRIPT_CURSOR_DISCLOSURE_POLICY_SCHEMA_V1,
+    MAX_TRANSCRIPT_SEARCH_TERMS, RAW_DELETED_ASSISTANT_PLACEHOLDER,
+    TRANSCRIPT_CURSOR_DISCLOSURE_POLICY_SCHEMA_V1,
 };
 pub use turn_commit::{
     canonical_turn_learning_digest, commit_canonical_turn_delta_with_transcript,
-    plan_canonical_turn_delta_with_transcript, protocol_window_user_delta,
-    validate_tool_observation_identities, AssistantMessageSettlement, CanonicalTurnDelta,
-    CanonicalTurnTranscriptCommitOptions, CanonicalTurnTranscriptCommitPlan,
+    plan_canonical_turn_delta_with_transcript, prepare_canonical_turn_session_commit,
+    protocol_window_user_delta, validate_tool_observation_identities, AssistantMessageSettlement,
+    CanonicalTurnDelta, CanonicalTurnTranscriptCommitOptions, CanonicalTurnTranscriptCommitPlan,
     CommittedSessionMessage, ConversationScope, MemoryEvidenceAuthority, MemoryTurnDeliveryStatus,
     MemoryTurnProtocol, MemoryTurnSource, SessionTurnCommitReport, ToolObservationDigest,
-    TranscriptAssistantMessage, TranscriptInputMessage, MAX_ASSISTANT_MESSAGES_PER_TURN,
+    TranscriptAssistantMessage, TranscriptInputMessage,
 };
 pub use turn_continuity_evidence::{
     TurnContinuityEvidence, TurnContinuityEvidenceStore, REL_PATH_TURN_CONTINUITY_EVIDENCE,
@@ -958,7 +981,7 @@ pub use turn_ledger::{
     TurnPersonaReviewLedger, TurnReasoningIntentLedger, TurnSoulFeedbackLedger,
     TurnSoulInitiativeLedger, TurnSoulReplyLedger, TurnSoulStrategyLedger, TurnSubjectStateLedger,
     TurnToolPathLedger, VolatileTurnLedgerStore, REL_PATH_TURN_LEDGERS,
-    REL_PATH_TURN_LEDGER_HISTORY, TURN_LEDGER_HISTORY_MAX_ITEMS,
+    REL_PATH_TURN_LEDGER_HISTORY,
 };
 pub use turn_persona_learning::{
     GovernedTurnPersonaEvidenceV1, PersonaObservationRefV1, SoulTurnSourceAdmissionV1,
@@ -988,11 +1011,10 @@ pub use write_candidate::{
 };
 pub(crate) use write_coordination::whole_record_lease_advanced;
 
-/// 单次写入内容最大字节数（与 platform::storage 上界一致）。实现应拒绝超长写入。
-pub const MAX_MEMORY_CONTENT_LEN: usize = 256 * 1024;
-
 /// 单条会话消息最大长度（role + content 序列化后）。实现应拒绝超长单条。
-pub const MAX_SESSION_MESSAGE_LEN: usize = 4 * 1024;
+/// Physical protocol-level anti-OOM ceiling aligned with the highest DevFull profile (2 MiB).
+/// Per-profile limits are governed strictly by `ProfileBudget::transcript_governance_budget`.
+pub const MAX_TRANSCRIPT_PROTOCOL_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// 单会话最大条数（ring 上界）。超过时实现应淘汰最旧再追加。
 pub const MAX_SESSION_ENTRIES: usize = 128;
 

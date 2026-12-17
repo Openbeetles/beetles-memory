@@ -481,22 +481,53 @@ impl StoreEngine for InMemoryStoreEngine {
         request: &crate::StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
     ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
+        self.read_scoped_projection_with_transcript_blobs(request, capacity, true)
+    }
+
+    fn read_scoped_projection_with_transcript_blobs(
+        &self,
+        request: &crate::StoreScopedProjectionRequest,
+        capacity: StoreCapacityBudget,
+        include_visual_media: bool,
+    ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let projection =
             read_scoped_projection_from_parts(request, capacity, &state.json, &state.events)?;
-        super::engine::collect_scoped_visual_media_under_fence(
-            projection,
+        let tx_blobs = super::unified_transcript::collect_settled_v32_transcript_blobs_under_fence(
+            &projection.json_docs,
             capacity,
             |key, _remaining| {
                 Ok(state
                     .blobs
                     .get(&(
-                        super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
+                        super::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.into(),
                         key.into(),
                     ))
                     .cloned())
             },
-        )
+        )?;
+        let mut selected = if include_visual_media {
+            super::engine::collect_scoped_visual_media_under_fence(
+                projection,
+                capacity,
+                |key, _remaining| {
+                    Ok(state
+                        .blobs
+                        .get(&(
+                            super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
+                            key.into(),
+                        ))
+                        .cloned())
+                },
+            )?
+        } else {
+            super::engine::StoreScopedVisualMediaProjection {
+                projection,
+                blobs: Vec::new(),
+            }
+        };
+        selected.blobs.extend(tx_blobs);
+        Ok(selected)
     }
 
     fn replace_scoped_projection(
@@ -606,6 +637,41 @@ impl StoreEngine for InMemoryStoreEngine {
             .collect::<Vec<_>>();
         keys.compact_sort();
         Ok(keys)
+    }
+
+    fn list_json_keys_by_prefix_window(
+        &self,
+        namespace: &str,
+        prefix: &str,
+        after_key: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        enforce_logical_key_budget(self.capacity, namespace, prefix, "in_memory_json_list")?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        use std::ops::Bound;
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let ns = namespace.to_string();
+        let lower = match after_key {
+            Some(after) if after >= prefix => Bound::Excluded((ns.clone(), after.to_string())),
+            _ => Bound::Included((ns.clone(), prefix.to_string())),
+        };
+        let upper = match super::engine::prefix_exclusive_upper_bound(prefix) {
+            Some(bound) => Bound::Excluded((ns.clone(), bound)),
+            None => Bound::Unbounded,
+        };
+        let mut out = Vec::new();
+        for ((entry_ns, key), _) in state.json.range((lower, upper)) {
+            if entry_ns != namespace || !key.starts_with(prefix) {
+                break;
+            }
+            out.push(key.clone());
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     fn get_blob(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>> {

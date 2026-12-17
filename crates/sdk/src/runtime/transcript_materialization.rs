@@ -94,22 +94,31 @@ pub(super) fn materialize_transcript_window(
                         "conversation head page is missing",
                     )
                 })?;
-            validate_recall_index_entry_namespaces(&page, &["conversation_transcript"], &[])?;
+            validate_recall_index_entry_namespaces(
+                &page,
+                &[crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE],
+                &[],
+            )?;
             for entry in &page.entries {
-                let record = context
-                    .cached_json::<TranscriptTurnRecord>(&entry.namespace, &entry.key)?
+                let header = context
+                    .cached_json::<bm_core::memory::TranscriptTurnHeader>(
+                        &entry.namespace,
+                        &entry.key,
+                    )?
                     .ok_or_else(|| {
                         Error::config(
                             "production_recall_materialize",
                             "conversation transcript owner is missing",
                         )
                     })?;
-                if &record.key != conversation_key
-                    || record.subject != mounted_subject_id
-                    || crate::store_internal::transcript_turn_storage_key(
-                        &record.key,
+                header.validate_header()?;
+                if !header.turn_phase.is_settled()
+                    || &header.key != conversation_key
+                    || header.mounted_subject_id != mounted_subject_id
+                    || bm_core::memory::TranscriptTurnHeader::storage_key_for(
+                        &header.key,
                         mounted_subject_id,
-                        &record.turn_id,
+                        &header.turn_id,
                     ) != entry.key
                 {
                     return Err(Error::config(
@@ -117,18 +126,53 @@ pub(super) fn materialize_transcript_window(
                         "conversation transcript owner scope or address drift",
                     ));
                 }
-                if !scope.permits_turn(&record) {
+                if !scope.permits_turn_header(&header) {
                     continue;
                 }
+                if header.item_count > 0 && header.first_item_seq <= header.last_item_seq {
+                    let item_addresses: Vec<(String, String)> =
+                        (header.first_item_seq..=header.last_item_seq)
+                            .map(|seq| {
+                                (
+                                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
+                                        .to_string(),
+                                    bm_core::memory::TranscriptItemRecord::storage_key_for(
+                                        &header.key,
+                                        mounted_subject_id,
+                                        seq,
+                                    ),
+                                )
+                            })
+                            .collect();
+                    let item_reads = context.read_json_values(&item_addresses)?;
+                    for ((_, _), raw_item) in item_reads {
+                        let Some(val) = raw_item else {
+                            continue;
+                        };
+                        let item: bm_core::memory::TranscriptItemRecord =
+                            bm_core::compact_runtime::json::from_value(val).map_err(|error| {
+                                Error::config("production_recall_materialize", error.to_string())
+                            })?;
+                        if item.turn_id == header.turn_id {
+                            for blob_key in item.owned_blob_keys() {
+                                let _ = context.read_blob(
+                                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+                                    &blob_key,
+                                )?;
+                            }
+                        }
+                    }
+                }
                 let visible =
-                    record.visible_session_message_count(TranscriptReplayView::ModelContext);
+                    header.visible_session_message_count(TranscriptReplayView::ModelContext);
                 visible_messages += visible;
                 if visible > 0
                     && latest_visible_chat
                         .as_ref()
-                        .is_none_or(|(sequence, _)| record.sequence > *sequence)
+                        .is_none_or(|(sequence, _)| header.turn_seq > *sequence)
                 {
-                    latest_visible_chat = Some((record.sequence, record.session_chat_id.clone()));
+                    latest_visible_chat =
+                        Some((header.turn_seq, header.session_chat_id().to_string()));
                 }
                 let aux_root = ConversationTranscriptAuxManifest::build(
                     1,
@@ -136,7 +180,7 @@ pub(super) fn materialize_transcript_window(
                     mounted_subject_id,
                     channel_id,
                     conversation_id,
-                    &record.turn_id,
+                    &header.turn_id,
                     std::iter::empty(),
                 )?
                 .physical_key;
@@ -168,8 +212,8 @@ pub(super) fn materialize_transcript_window(
                                     )
                                 })?;
                             if &attr.target.key != conversation_key
-                                || attr.target.turn_id != record.turn_id
-                                || attr.validate_for_record(&record).is_err()
+                                || attr.target.turn_id != header.turn_id
+                                || attr.validate_for_header(&header).is_err()
                             {
                                 return Err(Error::config(
                                     "production_recall_materialize",
@@ -193,7 +237,7 @@ pub(super) fn materialize_transcript_window(
                             if derived.source.memory_space_id != memory_space_id
                                 || derived.source.channel_id != channel_id
                                 || derived.source.conversation_id != conversation_id
-                                || derived.source.turn_id != record.turn_id
+                                || derived.source.turn_id != header.turn_id
                                 || derived_subject != Some(mounted_subject_id)
                                 || derived
                                     .subject_id

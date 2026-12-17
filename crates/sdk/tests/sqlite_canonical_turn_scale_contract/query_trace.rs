@@ -90,7 +90,7 @@ unsafe extern "C" fn on_statement(
                             counts.transcript_page_selects +=
                                 u64::from(bound.contains("'conversation_transcript_pages'"));
                             counts.transcript_owner_selects +=
-                                u64::from(bound.contains("'conversation_transcript'"));
+                                u64::from(bound.contains("'conversation_transcript_turn'"));
                         }
                         unsafe { ffi::sqlite3_free(expanded.cast()) };
                     }

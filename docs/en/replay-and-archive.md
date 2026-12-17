@@ -162,6 +162,13 @@ Transcript attr repair is part of the same fail-closed inspection surface. `Miss
 
 Compact profiles may return fewer transcript turns, host refs, attrs, redaction report items, lifecycle derived refs, or repair issues according to `TranscriptGovernanceBudget`. Replay audit records `ProfileBudget` when replay redactions are budget-limited; lifecycle and repair reports set `profile_budget_applied=true` when their report lists are clipped. This is quantity clipping only: profile budget does not make private data visible, skip lifecycle audit, or authorize host business deletion.
 
+### Open vs Settled Turns, Blob Hydration, and Three-Level Redaction
+
+- **Open-turn export isolation**: archive export and prefix compaction include only settled turns (`turn_seq <= last_settled_turn_seq`). Turns still in `TurnPhase::Open` are visible through `HostUi` reads (`read_turn_items_page`) and are excluded from archive exports until settled via `finish_turn`.
+- **Dual-track archive blobs**: transcript payloads (`conversation_transcript_blob`) are exported independently of visual perception media (`perception_media`). Private exports (`include_private = true`, `include_visual_media = false`) retain `conversation_transcript_blob` entries without requiring visual media, while `ExcludePrivate` omits `conversation_meta`, `conversation_transcript_turn`, `conversation_transcript_item`, and `conversation_transcript_blob`.
+- **Lazy chunked blob hydration**: text or tool payloads stored as exclusive `BlobBacked` entries return bounded previews in item pages and can be fetched on demand via `read_transcript_blob` using `offset`, `max_bytes`, and `has_more` (HTTP/WSS transports automatically bound chunk sizes against `http_body_max_bytes`).
+- **Three-level lifecycle and `Superseded` lineage**: `DeleteRaw` and `Mask` operate at conversation, turn, or single-item granularity. Item-level `DeleteRaw` keeps a minimal tombstone shell while physically deleting its exclusive blob and message-index terms. Deleting or masking a regenerated turn (`T2` superseding `T1`) never revives `T1`, and deleting `T1` keeps a minimal header tombstone so `T2.supersedes_turn_id` remains valid.
+
 ## Harness And Proposal Sandbox
 
 - `bm-replay` provides fixture runner, cross-store replay, memory harness gate, and benchmark gate.

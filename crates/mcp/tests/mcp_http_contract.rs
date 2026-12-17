@@ -518,6 +518,51 @@ fn transcript_tool_authority_and_compaction_receipts_follow_the_authenticated_pr
         serde_json::json!({"name":"list_conversations","arguments":{"view":"raw_owner_only"}}),
     );
     assert_eq!(forged["result"]["isError"], true, "{forged}");
+    for escalated in ["host_ui", "operator_audit"] {
+        for (tool, args) in [
+            ("list_conversations", serde_json::json!({"view": escalated})),
+            (
+                "query_transcript_timeline",
+                serde_json::json!({"conversation_id":"dialogue","view": escalated}),
+            ),
+            (
+                "search_transcripts",
+                serde_json::json!({"query_text":"inventory","view": escalated}),
+            ),
+        ] {
+            let denied_view = rpc(
+                &read,
+                "tools/call",
+                serde_json::json!({"name": tool, "arguments": args}),
+            );
+            assert_eq!(
+                denied_view["result"]["isError"], true,
+                "mcp must deny {escalated} view on {tool}: {denied_view}"
+            );
+        }
+    }
+    for forbidden_turn_tool in [
+        "create_conversation",
+        "update_conversation_meta",
+        "begin_turn",
+        "append_turn_items",
+        "finish_turn",
+        "record_work_milestone",
+    ] {
+        assert!(
+            !names.contains(&forbidden_turn_tool),
+            "mcp must not expose {forbidden_turn_tool}: {listed}"
+        );
+        let rejected = rpc(
+            &read,
+            "tools/call",
+            serde_json::json!({"name": forbidden_turn_tool, "arguments": {}}),
+        );
+        assert!(
+            rejected["error"].is_object() || rejected["result"]["isError"] == true,
+            "mcp must reject {forbidden_turn_tool}: {rejected}"
+        );
+    }
     let compact = serde_json::json!({"name":"compact_conversation","arguments":{"channel_id":"mcp-http","conversation_id":"dialogue","through_sequence":1}});
     let denied = rpc(&read, "tools/call", compact.clone());
     assert_eq!(denied["error"]["code"], -32602, "{denied}");
