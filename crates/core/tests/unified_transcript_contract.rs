@@ -1670,6 +1670,7 @@ fn canonical_turn_to_v33_records_roundtrips_losslessly_via_projection() {
         redaction_state: TranscriptRedactionState::RawAvailable,
         created_at: 200,
         updated_at: 210,
+        settled_at: Some(210),
     };
 
     let (header, items, blobs) = canonical_turn_to_v33_records(&original, 5, 10, &budget).unwrap();

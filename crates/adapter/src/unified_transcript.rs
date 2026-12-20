@@ -5,7 +5,7 @@ use bm_sdk::{
     ConversationLifecycleState, CreateConversationIntent, FinishTurnIntent, HostOpaqueRef,
     MemoryMutationOperationIdentity, MemoryMutationOperationKind, MemoryRuntime,
     MemoryTranscriptExportReport, MemoryTranscriptExportRequest, MemoryTurnSource,
-    PostTurnLearningEvidenceV3, ReadTranscriptBlobQuery, Result, StaleOpenTurnPolicy,
+    PostTurnLearningInputV3, ReadTranscriptBlobQuery, Result, StaleOpenTurnPolicy,
     TranscriptBlobContent, TranscriptBlobSlot, TranscriptExternalContentManifestV1,
     TranscriptItemCursor, TranscriptItemInput, TranscriptPerceptionItemUse, TranscriptReplayView,
     TranscriptTurnView, TurnExecutionObservation, TurnTerminalStatus, UpdateConversationMetaIntent,
@@ -229,7 +229,7 @@ pub struct FinishTurnArguments {
     #[serde(default)]
     pub execution_observation: Option<Box<TurnExecutionObservation>>,
     #[serde(default)]
-    pub learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
+    pub learning_input: Option<Box<PostTurnLearningInputV3>>,
     #[serde(default)]
     pub selection_receipt_id: Option<String>,
     #[serde(default)]
@@ -254,11 +254,12 @@ impl FinishTurnArguments {
                 turn_id: self.turn_id,
                 terminal_status: self.terminal_status,
                 execution_observation: self.execution_observation,
-                learning_evidence: self.learning_evidence,
+                learning_input: self.learning_input,
                 selection_receipt_id: self.selection_receipt_id,
                 now_secs: self.now_secs,
             },
             op,
+            None,
         )
     }
 }
@@ -478,7 +479,7 @@ pub(crate) fn schema(operation: AdapterOperation) -> Option<GovernedAdapterJsonC
                 "turn_id",
                 "terminal_status",
                 "execution_observation",
-                "learning_evidence",
+                "learning_input",
                 "selection_receipt_id",
                 "now_secs",
             ],
@@ -551,7 +552,7 @@ pub(crate) fn schema(operation: AdapterOperation) -> Option<GovernedAdapterJsonC
                 | "actor"
                 | "external_content_manifest"
                 | "execution_observation"
-                | "learning_evidence"
+                | "learning_input"
                 | "cursor" => json!({"type":"object"}),
                 "view" => json!({"enum":["model_context","host_ui","operator_audit"]}),
                 _ => json!({"type":"string"}),

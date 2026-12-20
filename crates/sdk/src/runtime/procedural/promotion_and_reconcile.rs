@@ -266,7 +266,7 @@ impl MemoryRuntime {
         Ok(evidence)
     }
 
-    pub(super) fn normalize_agent_tool_learning_feedback(
+    pub(in super::super) fn normalize_agent_tool_learning_feedback(
         &self,
         feedback: &bm_core::memory::AdmittedAgentToolEvidenceV1,
         conversation_id: &str,
@@ -297,7 +297,7 @@ impl MemoryRuntime {
         Ok(())
     }
 
-    pub(super) fn validate_feedback_sources(
+    pub(in super::super) fn validate_feedback_sources(
         &self,
         evidence: &PostTurnLearningEvidenceV3,
     ) -> Result<()> {

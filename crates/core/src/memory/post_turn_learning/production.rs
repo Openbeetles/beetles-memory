@@ -842,10 +842,11 @@ impl MethodTaskContributionV1 {
             .get(evaluation_ordinal as usize)
             .ok_or_else(invalid)?
             .clone();
+        let settled_at = transcript.effective_settled_at();
         if adoption.method != evaluation.method
             || adoption.task_id != evaluation.task_id
             || !adopted_material.validate_contract().accepted
-            || adopted_material.updated_at > transcript.created_at
+            || adopted_material.updated_at > settled_at
             || adopted_material.owner_revision_ref() != adoption.method.owner_revision
             || adopted_material.content_digest != adoption.method.content_digest
             || adopted_material.memory_space_id != adoption.method.memory_space_id
@@ -877,7 +878,7 @@ impl MethodTaskContributionV1 {
             if !fact.fact.validates_canonical_call(
                 &fact.tool.tool_id,
                 &transcript.tool_observations,
-                transcript.created_at,
+                settled_at,
             ) {
                 return Err(invalid());
             }
@@ -909,7 +910,7 @@ impl MethodTaskContributionV1 {
             method_content_digest,
             execution_refs,
             delivery_status: transcript.delivery_status,
-            observed_at: transcript.created_at,
+            observed_at: settled_at,
             contribution_id: String::new(),
             content_digest: String::new(),
         };
@@ -954,10 +955,11 @@ impl MethodTaskContributionV1 {
             .get(evaluation_ordinal as usize)
             .ok_or_else(invalid)?
             .clone();
+        let settled_at = header.settled_at.ok_or_else(invalid)?;
         if adoption.method != evaluation.method
             || adoption.task_id != evaluation.task_id
             || !adopted_material.validate_contract().accepted
-            || adopted_material.updated_at > header.created_at
+            || adopted_material.updated_at > settled_at
             || adopted_material.owner_revision_ref() != adoption.method.owner_revision
             || adopted_material.content_digest != adoption.method.content_digest
             || adopted_material.memory_space_id != adoption.method.memory_space_id
@@ -991,7 +993,7 @@ impl MethodTaskContributionV1 {
             if !fact.fact.validates_canonical_call(
                 &fact.tool.tool_id,
                 tool_observations,
-                header.created_at,
+                settled_at,
             ) {
                 return Err(invalid());
             }
@@ -1022,7 +1024,7 @@ impl MethodTaskContributionV1 {
             method_content_digest,
             execution_refs,
             delivery_status: summary.delivery_status,
-            observed_at: header.created_at,
+            observed_at: settled_at,
             contribution_id: String::new(),
             content_digest: String::new(),
         };

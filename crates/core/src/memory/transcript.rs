@@ -772,6 +772,8 @@ pub struct TranscriptTurnRecord {
     pub redaction_state: TranscriptRedactionState,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1151,7 +1153,15 @@ impl TranscriptTurnRecord {
             redaction_state: TranscriptRedactionState::RawAvailable,
             created_at: now_secs,
             updated_at: now_secs,
+            settled_at: Some(now_secs),
         })
+    }
+
+    /// Immutable settlement timestamp anchor used for learning intake and
+    /// downstream evidence validation; falls back to `created_at` for legacy
+    /// in-memory records without an explicit `settled_at`.
+    pub fn effective_settled_at(&self) -> u64 {
+        self.settled_at.unwrap_or(self.created_at)
     }
 
     #[inline(never)]
@@ -1316,6 +1326,7 @@ impl TranscriptTurnRecord {
             redaction_state: TranscriptRedactionState::RawAvailable,
             created_at: now_secs,
             updated_at: now_secs,
+            settled_at: Some(now_secs),
         })
     }
 

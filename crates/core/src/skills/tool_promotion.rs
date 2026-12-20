@@ -51,7 +51,7 @@ pub fn agent_tool_execution_matches_transcript(
     observation.validates_canonical_call(
         tool_id,
         &transcript.tool_observations,
-        transcript.created_at,
+        transcript.effective_settled_at(),
     )
 }
 

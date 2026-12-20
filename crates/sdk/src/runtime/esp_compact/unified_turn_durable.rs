@@ -14,7 +14,9 @@ use crate::ops::{
 };
 
 use super::store::CompactEspStore;
+use super::turn_transcript_ops::proc_err;
 use super::MemoryRuntime;
+use crate::{ProceduralLearningErrorKeyV1, ProceduralLearningSdkOperation};
 
 fn esp_durable_digest<T: serde::Serialize>(domain: &str, value: &T) -> Result<String> {
     let bytes = bm_core::compact_runtime::json::to_vec(value)
@@ -218,7 +220,18 @@ impl MemoryRuntime {
         &self,
         intent: FinishTurnIntent,
         operation: MemoryMutationOperationIdentity,
+        procedural_submission: Option<&crate::MemoryProceduralSubmissionCapability>,
     ) -> Result<V32DurableMutationExecution<V32FinishTurnReport>> {
+        if procedural_submission.is_some()
+            || intent.learning_input.as_deref().is_some_and(|input| {
+                input.has_authorized_content() || !input.agent_tool_feedback.is_empty()
+            })
+        {
+            return Err(proc_err(
+                ProceduralLearningSdkOperation::FinalizeTurn,
+                ProceduralLearningErrorKeyV1::CapabilityUnavailable,
+            ));
+        }
         if operation.operation_kind() != bm_core::memory::MemoryMutationOperationKind::FinishTurn {
             return Err(Error::invalid_input_code(
                 "transcript_operation",
@@ -227,9 +240,14 @@ impl MemoryRuntime {
         }
         let operation = operation
             .bind_runtime_subjects(self.scoped_runtime(), self.config.fact_partition.scope())?;
+        let producer_revision_ref: Option<bm_core::memory::ProceduralProducerRevisionRefV1> = None;
         let digest = esp_durable_digest(
             "v32_finish_turn_durable_v1",
-            &(self.config.fact_partition.scope(), &intent),
+            &(
+                self.config.fact_partition.scope(),
+                &intent,
+                &producer_revision_ref,
+            ),
         )?;
         let op = EspDurableOp {
             domain: "v32_finish_turn",

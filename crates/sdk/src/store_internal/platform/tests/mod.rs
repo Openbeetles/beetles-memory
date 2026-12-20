@@ -248,6 +248,7 @@ fn governed_recall_reads_only_the_registered_ledgers_for_visible_archive_chats()
                     ledger: Box::new(ledger),
                 })),
                 None,
+                None,
             )
             .unwrap();
     }

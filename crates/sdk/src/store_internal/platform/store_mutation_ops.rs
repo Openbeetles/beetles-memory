@@ -324,6 +324,17 @@ impl StorePlatform {
             .learning_input_commitment(space, turn, input)
     }
 
+    #[cfg_attr(feature = "target-esp", allow(dead_code))]
+    pub(crate) fn post_turn_learning_input_commitment_v32(
+        &self,
+        space: &str,
+        canonical_turn_digest: &str,
+        input: &bm_core::memory::PostTurnLearningInputV3,
+    ) -> Result<String> {
+        self.procedural_selection_authority(space)?
+            .learning_input_commitment_v32(space, canonical_turn_digest, input)
+    }
+
     pub(super) fn procedural_transaction_dependency_json_reads(
         &self,
         batch: &StoreMutationBatch,

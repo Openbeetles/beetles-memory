@@ -145,15 +145,18 @@ fn v33_bug_a_visual_perception_source_use_roundtrip_and_manifest() {
         .unwrap();
     assert_eq!(appended.items[0].item_seq, 2);
     let mut finished = runtime
-        .finish_turn(FinishTurnIntent {
-            key: key.clone(),
-            turn_id: "turn-a1".to_string(),
-            terminal_status: TurnTerminalStatus::Completed,
-            execution_observation: None,
-            learning_evidence: None,
-            selection_receipt_id: None,
-            now_secs: 20_003,
-        })
+        .finish_turn(
+            FinishTurnIntent {
+                key: key.clone(),
+                turn_id: "turn-a1".to_string(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs: 20_003,
+            },
+            None,
+        )
         .unwrap();
     let req_sha = format!("sha256:{}", "a".repeat(64));
     let ep_source = PerceptionEpisodeSourceRef {
@@ -300,15 +303,18 @@ fn v33_bug_b_tool_result_overrides_tool_call_on_same_call_id() {
         })
         .unwrap();
     let finished = runtime
-        .finish_turn(FinishTurnIntent {
-            key,
-            turn_id: "turn-b1".to_string(),
-            terminal_status: TurnTerminalStatus::Completed,
-            execution_observation: None,
-            learning_evidence: None,
-            selection_receipt_id: None,
-            now_secs: 20_014,
-        })
+        .finish_turn(
+            FinishTurnIntent {
+                key,
+                turn_id: "turn-b1".to_string(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs: 20_014,
+            },
+            None,
+        )
         .unwrap();
     let summary = finished.header.settled_summary.as_ref().unwrap();
     assert_eq!(summary.tool_observations.len(), 1);
@@ -441,15 +447,18 @@ fn v33_bug_d_blob_backed_message_tail_token_searchable_and_hydrated() {
         other => panic!("expected UserMessage, got {other:?}"),
     }
     runtime
-        .finish_turn(FinishTurnIntent {
-            key: key.clone(),
-            turn_id: "turn-d1".to_string(),
-            terminal_status: TurnTerminalStatus::Completed,
-            execution_observation: None,
-            learning_evidence: None,
-            selection_receipt_id: None,
-            now_secs: 20_031,
-        })
+        .finish_turn(
+            FinishTurnIntent {
+                key: key.clone(),
+                turn_id: "turn-d1".to_string(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs: 20_031,
+            },
+            None,
+        )
         .unwrap();
     let search = runtime
         .search_transcripts(MemoryTranscriptSearchRequest {
@@ -533,15 +542,18 @@ fn v33_bug_e_gateway_response_turn_map_subject_isolated_and_erased_on_delete_raw
             now_secs: 20_041,
         })
         .unwrap();
-        rt.finish_turn(FinishTurnIntent {
-            key: key.clone(),
-            turn_id: tid.to_string(),
-            terminal_status: TurnTerminalStatus::Completed,
-            execution_observation: None,
-            learning_evidence: None,
-            selection_receipt_id: None,
-            now_secs: 20_042,
-        })
+        rt.finish_turn(
+            FinishTurnIntent {
+                key: key.clone(),
+                turn_id: tid.to_string(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs: 20_042,
+            },
+            None,
+        )
         .unwrap();
         rt.bind_gateway_response_turn("resp-shared-id", key, tid)
             .unwrap();
@@ -601,15 +613,18 @@ fn v33_bug_f_delete_raw_with_transcript_attrs_is_atomic_without_attr_drift() {
         })
         .unwrap();
     runtime
-        .finish_turn(FinishTurnIntent {
-            key: key.clone(),
-            turn_id: "turn-f1".to_string(),
-            terminal_status: TurnTerminalStatus::Completed,
-            execution_observation: None,
-            learning_evidence: None,
-            selection_receipt_id: None,
-            now_secs: 20_051,
-        })
+        .finish_turn(
+            FinishTurnIntent {
+                key: key.clone(),
+                turn_id: "turn-f1".to_string(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs: 20_051,
+            },
+            None,
+        )
         .unwrap();
     let attr_report = runtime
         .record_transcript_attrs(MemoryTranscriptAttrWriteRequest {
@@ -723,15 +738,18 @@ fn v33_bug_g_archive_redacts_tool_observations_and_rejects_legacy_namespace() {
         })
         .unwrap();
     runtime
-        .finish_turn(FinishTurnIntent {
-            key: key.clone(),
-            turn_id: "turn-g1".to_string(),
-            terminal_status: TurnTerminalStatus::Completed,
-            execution_observation: None,
-            learning_evidence: None,
-            selection_receipt_id: None,
-            now_secs: 20_072,
-        })
+        .finish_turn(
+            FinishTurnIntent {
+                key: key.clone(),
+                turn_id: "turn-g1".to_string(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs: 20_072,
+            },
+            None,
+        )
         .unwrap();
 
     // 1. Public archive (ExcludePrivate) must exclude private transcript/tool observations
@@ -846,15 +864,18 @@ fn v33_bug_h_sqlite_tamper_on_turn_header_fails_closed_on_reopen() {
         })
         .unwrap();
     runtime
-        .finish_turn(FinishTurnIntent {
-            key,
-            turn_id: "turn-h1".to_string(),
-            terminal_status: TurnTerminalStatus::Completed,
-            execution_observation: None,
-            learning_evidence: None,
-            selection_receipt_id: None,
-            now_secs: 20_081,
-        })
+        .finish_turn(
+            FinishTurnIntent {
+                key,
+                turn_id: "turn-h1".to_string(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs: 20_081,
+            },
+            None,
+        )
         .unwrap();
     drop(runtime);
 
@@ -929,15 +950,18 @@ fn v34_begin(key: &ConversationKey, id: &str) -> BeginTurnIntent {
     }
 }
 fn v34_finish(rt: &MemoryRuntime, key: &ConversationKey, id: &str) {
-    rt.finish_turn(FinishTurnIntent {
-        key: key.clone(),
-        turn_id: id.into(),
-        terminal_status: TurnTerminalStatus::Completed,
-        execution_observation: None,
-        learning_evidence: None,
-        selection_receipt_id: None,
-        now_secs: 20_003,
-    })
+    rt.finish_turn(
+        FinishTurnIntent {
+            key: key.clone(),
+            turn_id: id.into(),
+            terminal_status: TurnTerminalStatus::Completed,
+            execution_observation: None,
+            learning_input: None,
+            selection_receipt_id: None,
+            now_secs: 20_003,
+        },
+        None,
+    )
     .unwrap();
 }
 

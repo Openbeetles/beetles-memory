@@ -137,6 +137,28 @@ impl ProceduralSelectionAuthority {
         Ok(format!("sha256:{:x}", mac.finalize().into_bytes()))
     }
 
+    /// Private equality commitment for a v32+ unified-turn submission bound to
+    /// the settled `canonical_turn_digest`, keyed by the Store-private secret.
+    #[cfg_attr(feature = "target-esp", allow(dead_code))]
+    pub(crate) fn learning_input_commitment_v32(
+        &self,
+        space: &str,
+        canonical_turn_digest: &str,
+        input: &bm_core::memory::PostTurnLearningInputV3,
+    ) -> Result<String> {
+        self.validate(&authority_key(space))?;
+        if self.memory_space_id != space {
+            return Err(invalid());
+        }
+        let bytes = bm_core::compact_runtime::json::to_vec(&(space, canonical_turn_digest, input))
+            .map_err(|_| invalid())?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret()?).map_err(|_| invalid())?;
+        mac.update(b"beetle.post-turn-learning.v32-submission.v1\0");
+        mac.update(self.incarnation.as_bytes());
+        mac.update(&bytes);
+        Ok(format!("sha256:{:x}", mac.finalize().into_bytes()))
+    }
+
     #[cfg(not(feature = "target-esp"))]
     pub(crate) fn incarnation(&self) -> &str {
         &self.incarnation
@@ -290,12 +312,15 @@ pub(crate) fn validate_store_image(json: &BTreeMap<(String, String), Value>) -> 
                 {
                     return Err(invalid());
                 }
+                let Some(settled_at) = header.settled_at else {
+                    return Err(invalid());
+                };
                 let mut ids = std::collections::BTreeSet::new();
                 for feedback in &evidence.agent_tool_feedback {
                     if !feedback.validates_canonical_turn(
                         tool_observations,
                         header.external_content_used,
-                        header.created_at,
+                        settled_at,
                     ) || feedback
                         .execution_facts
                         .iter()
@@ -445,8 +470,11 @@ pub(crate) fn validate_new_intakes(
         }
         producer_intake::validate_producer_and_tool_intake(&header, evidence, before, authority)?;
         if let Some(receipt) = &evidence.selection_receipt {
-            if receipt.issued_at > header.created_at
-                || header.created_at >= receipt.expires_at
+            let Some(settled_at) = header.settled_at else {
+                return Err(invalid());
+            };
+            if receipt.issued_at > settled_at
+                || settled_at >= receipt.expires_at
                 || receipt.expires_at.saturating_sub(receipt.issued_at) != 86_400
             {
                 return Err(invalid());

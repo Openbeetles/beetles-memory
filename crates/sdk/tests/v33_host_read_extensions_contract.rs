@@ -383,15 +383,18 @@ fn list_conversations_projects_title_and_active_turn_id_only_for_host_ui_and_own
         })
         .unwrap();
     runtime
-        .finish_turn(FinishTurnIntent {
-            key: active_key.clone(),
-            turn_id: "turn-settled-1".to_string(),
-            terminal_status: TurnTerminalStatus::Completed,
-            execution_observation: None,
-            learning_evidence: None,
-            selection_receipt_id: None,
-            now_secs: 20_003,
-        })
+        .finish_turn(
+            FinishTurnIntent {
+                key: active_key.clone(),
+                turn_id: "turn-settled-1".to_string(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs: 20_003,
+            },
+            None,
+        )
         .unwrap();
     runtime
         .begin_turn(BeginTurnIntent {
@@ -536,15 +539,18 @@ fn list_conversations_projects_title_and_active_turn_id_only_for_host_ui_and_own
         })
         .unwrap();
     runtime
-        .finish_turn(FinishTurnIntent {
-            key: active_key.clone(),
-            turn_id: "turn-open-2".to_string(),
-            terminal_status: TurnTerminalStatus::Completed,
-            execution_observation: None,
-            learning_evidence: None,
-            selection_receipt_id: None,
-            now_secs: 20_007,
-        })
+        .finish_turn(
+            FinishTurnIntent {
+                key: active_key.clone(),
+                turn_id: "turn-open-2".to_string(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs: 20_007,
+            },
+            None,
+        )
         .unwrap();
 
     let after = runtime

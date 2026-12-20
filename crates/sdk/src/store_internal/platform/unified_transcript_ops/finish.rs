@@ -15,6 +15,16 @@ use bm_core::memory::{
     TurnExecutionObservation, TurnPhase, TurnTerminalStatus,
 };
 
+pub(crate) type V32LearningAdmitter<'a> = &'a mut dyn FnMut(
+    &TranscriptTurnHeader,
+    &[bm_core::memory::TranscriptItemRecord],
+) -> Result<
+    Option<(
+        bm_core::memory::PostTurnLearningEvidenceV3,
+        Option<crate::learning::ProceduralIntakeAuthorization>,
+    )>,
+>;
+
 impl StorePlatform {
     #[cfg_attr(not(feature = "nonproduction-replay-harness"), allow(dead_code))]
     pub fn v32_finish_turn(
@@ -23,38 +33,46 @@ impl StorePlatform {
         intent: &FinishTurnIntent,
         budget: &TranscriptGovernanceBudget,
     ) -> Result<V32FinishTurnReport> {
-        self.v32_finish_turn_with_chat_id(subject_id, intent, budget, None)
+        self.v32_finish_turn_with_chat_id(subject_id, intent, budget, None, None)
     }
 
-    pub fn v32_finish_turn_with_chat_id(
+    pub(crate) fn v32_finish_turn_with_chat_id(
         &self,
         subject_id: &str,
         intent: &FinishTurnIntent,
         budget: &TranscriptGovernanceBudget,
         fallback_chat_id: Option<&str>,
+        admit_learning: Option<V32LearningAdmitter<'_>>,
     ) -> Result<V32FinishTurnReport> {
-        let (report, _, _) =
-            self.v32_finish_turn_inner(subject_id, intent, budget, None, fallback_chat_id)?;
+        let (report, _, _) = self.v32_finish_turn_inner(
+            subject_id,
+            intent,
+            budget,
+            None,
+            fallback_chat_id,
+            admit_learning,
+        )?;
         Ok(report.expect("non-replayed finish_turn"))
     }
 
     /// Single-transaction sugar unifying `begin_turn + append_turn_items + finish_turn`
     /// plus governed canonical settlement without intermediate multi-transaction partial states.
     #[allow(clippy::too_many_arguments)]
-    pub fn v32_finalize_unified_turn_atomic(
+    pub(crate) fn v32_finalize_unified_turn_atomic(
         &self,
         subject_id: &str,
         begin: &BeginTurnIntent,
         follow_up_items: &[TranscriptItemInput],
         terminal_status: TurnTerminalStatus,
         execution_observation: Option<Box<TurnExecutionObservation>>,
-        learning_evidence: Option<Box<bm_core::memory::PostTurnLearningEvidenceV3>>,
+        learning_input: Option<Box<bm_core::memory::PostTurnLearningInputV3>>,
         selection_receipt_id: Option<String>,
         source_scope: Option<Box<PrivateFactScope>>,
         learning_ceiling: Option<bm_core::memory::authorization::LearningControls>,
         fallback_chat_id: Option<&str>,
         budget: &TranscriptGovernanceBudget,
         now_secs: u64,
+        admit_learning: Option<V32LearningAdmitter<'_>>,
     ) -> Result<V32FinishTurnReport> {
         begin.validate()?;
         let _guard = self.lock_transaction("v32_finalize_unified_turn_atomic")?;
@@ -260,20 +278,11 @@ impl StorePlatform {
             turn_id: begin.turn_id.clone(),
             terminal_status,
             execution_observation,
-            learning_evidence,
+            learning_input,
             selection_receipt_id,
             now_secs,
         };
         finish_intent.validate()?;
-        if let Some(evidence) = finish_intent.learning_evidence.as_deref() {
-            if terminal_status != TurnTerminalStatus::Completed {
-                return Err(Error::config_code(
-                    STAGE,
-                    "learning_evidence_requires_completed_turn",
-                ));
-            }
-            validate_learning_evidence_items_inline(&all_items, evidence)?;
-        }
         bind_selection_receipt_to_header(&mut header, &finish_intent)?;
 
         let synthetic_orphans =
@@ -281,10 +290,6 @@ impl StorePlatform {
         if let Some(obs) = &finish_intent.execution_observation {
             header.execution_observation = Some(obs.clone());
         }
-        if let Some(evidence) = &finish_intent.learning_evidence {
-            header.learning_evidence = Some(evidence.clone());
-        }
-        header.validate_header()?;
         all_items.extend(synthetic_orphans.iter().cloned());
 
         let ext_thread = meta
@@ -293,6 +298,14 @@ impl StorePlatform {
             .filter(|_| meta.source_scope == header.source_scope)
             .or(fallback_chat_id);
         apply_session_chat_id(&mut header, ext_thread);
+
+        let intake_authority = admit_v32_learning_under_lock(
+            &mut header,
+            &all_items,
+            finish_intent.learning_input.is_some(),
+            admit_learning,
+        )?;
+        header.validate_header()?;
         let superseded_bundle = self.stage_superseded_v32_turn(
             subject_id,
             &header,
@@ -432,6 +445,11 @@ impl StorePlatform {
         scope.chat_id = header.session_chat_id().to_string();
         scope.conversation_id = Some(header.key.conversation_id.clone());
 
+        merge_v32_intake_authority_preconditions(
+            &header,
+            intake_authority.as_ref(),
+            &mut preconditions,
+        )?;
         let tx_seed = format!(
             "v32-finalize-turn:{}:{}",
             begin.key.conversation_id, begin.turn_id
@@ -448,7 +466,7 @@ impl StorePlatform {
             None,
             Some(now_secs),
             None,
-            None,
+            intake_authority.as_ref(),
         )?;
         let permits_post_turn_learning = header.permits_post_turn_learning();
         Ok(V32FinishTurnReport {
@@ -467,6 +485,7 @@ impl StorePlatform {
         budget: &TranscriptGovernanceBudget,
         durable: Option<V32DurableOp<'_>>,
         fallback_chat_id: Option<&str>,
+        admit_learning: Option<V32LearningAdmitter<'_>>,
     ) -> Result<(
         Option<V32FinishTurnReport>,
         Option<MemoryMutationReceipt>,
@@ -508,13 +527,24 @@ impl StorePlatform {
         if let Some(obs) = &intent.execution_observation {
             header.execution_observation = Some(obs.clone());
         }
-        if let Some(evidence) = &intent.learning_evidence {
-            header.learning_evidence = Some(evidence.clone());
-        }
-        header.validate_header()?;
 
         let mut all_items = existing_items;
         all_items.extend(synthetic_orphans.iter().cloned());
+
+        let chat_id = meta
+            .external_thread_id
+            .as_deref()
+            .filter(|_| meta.source_scope == header.source_scope)
+            .or(fallback_chat_id);
+        apply_session_chat_id(&mut header, chat_id);
+
+        let intake_authority = admit_v32_learning_under_lock(
+            &mut header,
+            &all_items,
+            intent.learning_input.is_some(),
+            admit_learning,
+        )?;
+        header.validate_header()?;
 
         let mut preconditions = vec![
             StoreJsonPrecondition::Exact {
@@ -538,12 +568,6 @@ impl StorePlatform {
             &mut owner_mutations,
         )?;
 
-        let chat_id = meta
-            .external_thread_id
-            .as_deref()
-            .filter(|_| meta.source_scope == header.source_scope)
-            .or(fallback_chat_id);
-        apply_session_chat_id(&mut header, chat_id);
         let settlement = self.plan_v33_settled_closure(
             subject_id,
             &intent.key,
@@ -650,6 +674,11 @@ impl StorePlatform {
         scope.chat_id = header.session_chat_id().to_string();
         scope.conversation_id = Some(header.key.conversation_id.clone());
 
+        merge_v32_intake_authority_preconditions(
+            &header,
+            intake_authority.as_ref(),
+            &mut preconditions,
+        )?;
         let mutation_report = self.commit_governed_memory_transaction_with_intake_authority(
             StoreMutationBatch {
                 transaction_id: operation_plan
@@ -665,7 +694,7 @@ impl StorePlatform {
             None,
             Some(now_secs),
             operation_plan.as_ref(),
-            None,
+            intake_authority.as_ref(),
         )?;
         let receipt = match &durable {
             Some(op) => self.check_v32_durable_receipt(op)?,
@@ -778,58 +807,56 @@ fn apply_session_chat_id(header: &mut TranscriptTurnHeader, external_thread_id: 
     }
 }
 
-fn validate_learning_evidence_items_inline(
-    items: &[bm_core::memory::TranscriptItemRecord],
-    evidence: &bm_core::memory::PostTurnLearningEvidenceV3,
-) -> Result<()> {
-    for group in &evidence.method_learning_inputs {
-        for material in &group.materials {
-            if let bm_core::memory::MethodLearningMaterialSourceV1::TranscriptItem {
-                item_seq,
-                item_id,
-            } = &material.source
-            {
-                let matched = items
-                    .iter()
-                    .find(|item| item.item_seq == *item_seq && item.item_id == *item_id)
-                    .ok_or_else(|| {
-                        Error::config_code(STAGE, "learning_evidence_transcript_item_missing")
-                    })?;
-                if !matched.permits_post_turn_learning() {
-                    return Err(Error::config_code(
-                        STAGE,
-                        "learning_evidence_item_ineligible",
-                    ));
-                }
-                let text = match &matched.payload {
-                    bm_core::memory::TranscriptItemPayload::UserMessage(body) => {
-                        body.text.preview_str()
-                    }
-                    bm_core::memory::TranscriptItemPayload::AssistantMessage(body) => {
-                        body.text.preview_str()
-                    }
-                    bm_core::memory::TranscriptItemPayload::ToolCall(body) => {
-                        body.arguments_json.summary_or_preview()
-                    }
-                    bm_core::memory::TranscriptItemPayload::ToolResult(body) => {
-                        body.output.summary_or_preview()
-                    }
-                    bm_core::memory::TranscriptItemPayload::SystemEvent(body) => {
-                        body.summary.as_str()
-                    }
-                    bm_core::memory::TranscriptItemPayload::WorkMilestone(body) => {
-                        body.summary.as_str()
-                    }
-                };
-                if text.trim().is_empty() || !text.contains(&material.text) {
-                    return Err(Error::config_code(
-                        STAGE,
-                        "learning_evidence_item_text_mismatch",
-                    ));
-                }
-            }
-        }
+fn admit_v32_learning_under_lock(
+    header: &mut TranscriptTurnHeader,
+    all_items: &[bm_core::memory::TranscriptItemRecord],
+    has_learning_input: bool,
+    admit_learning: Option<V32LearningAdmitter<'_>>,
+) -> Result<Option<crate::learning::ProceduralIntakeAuthorization>> {
+    if !has_learning_input {
+        return Ok(None);
     }
+    let Some(admitter) = admit_learning else {
+        return Err(Error::config_code(
+            STAGE,
+            "learning_input_requires_sdk_runtime_admission",
+        ));
+    };
+    let Some((evidence, authority)) = admitter(header, all_items)? else {
+        return Ok(None);
+    };
+    header.learning_evidence = Some(Box::new(evidence));
+    Ok(authority)
+}
+
+fn merge_v32_intake_authority_preconditions(
+    header: &TranscriptTurnHeader,
+    intake_authority: Option<&crate::learning::ProceduralIntakeAuthorization>,
+    preconditions: &mut Vec<StoreJsonPrecondition>,
+) -> Result<()> {
+    let Some(authority) = intake_authority else {
+        return Ok(());
+    };
+    if !authority.authorizes_header(header) {
+        return Err(Error::config(
+            "procedural_intake_authority",
+            "submission proof differs from the admitted turn",
+        ));
+    }
+    crate::store_internal::transaction::merge_json_preconditions(
+        preconditions,
+        authority.source_preconditions.clone(),
+    )?;
+    crate::store_internal::transaction::merge_json_preconditions(
+        preconditions,
+        [StoreJsonPrecondition::Exact {
+            namespace: crate::store_internal::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE.into(),
+            key: authority.current_head.binding_key.clone(),
+            value: bm_core::compact_runtime::json::to_value(&authority.current_head).map_err(
+                |_| Error::config("procedural_intake_authority", "invalid producer head"),
+            )?,
+        }],
+    )?;
     Ok(())
 }
 
@@ -845,19 +872,19 @@ fn bind_selection_receipt_to_header(
         {
             return Err(Error::config_code(STAGE, "invalid_selection_receipt_id"));
         }
-        if let Some(evidence) = intent.learning_evidence.as_deref() {
-            if let Some(ev_receipt) = evidence.selection_receipt.as_ref() {
+        if let Some(input) = intent.learning_input.as_deref() {
+            if let Some(ev_receipt) = input.selection_receipt.as_ref() {
                 if ev_receipt.selection_digest != receipt_id {
                     return Err(Error::conflict(
                         STAGE,
-                        "selection_receipt_id_differs_from_learning_evidence",
+                        "selection_receipt_id_differs_from_learning_input",
                     ));
                 }
             }
         }
         header.selection_receipt_id = Some(receipt_id.to_string());
-    } else if let Some(evidence) = intent.learning_evidence.as_deref() {
-        if let Some(ev_receipt) = evidence.selection_receipt.as_ref() {
+    } else if let Some(input) = intent.learning_input.as_deref() {
+        if let Some(ev_receipt) = input.selection_receipt.as_ref() {
             header.selection_receipt_id = Some(ev_receipt.selection_digest.clone());
         }
     }

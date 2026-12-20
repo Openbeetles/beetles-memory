@@ -257,15 +257,18 @@ fn v32_60_item_turn_packs_chunks_isolates_open_and_auto_interrupts_on_crash() {
         ledger: Box::new(TurnLedger::default()),
     };
     let finished = rt
-        .finish_turn(FinishTurnIntent {
-            key: key.clone(),
-            turn_id: "turn-60".into(),
-            terminal_status: TurnTerminalStatus::Completed,
-            execution_observation: Some(Box::new(obs)),
-            learning_evidence: None,
-            selection_receipt_id: None,
-            now_secs: 1_800_000_073,
-        })
+        .finish_turn(
+            FinishTurnIntent {
+                key: key.clone(),
+                turn_id: "turn-60".into(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: Some(Box::new(obs)),
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs: 1_800_000_073,
+            },
+            None,
+        )
         .unwrap();
     assert!(finished.permits_post_turn_learning);
     assert_eq!(finished.header.item_count, 60);
@@ -471,15 +474,18 @@ fn v32_large_turn_paginates_intra_turn_export_and_reclaims_chunks_in_bounded_ste
         })
         .unwrap();
     }
-    rt.finish_turn(FinishTurnIntent {
-        key: key.clone(),
-        turn_id: "turn-big".into(),
-        terminal_status: TurnTerminalStatus::Completed,
-        execution_observation: None,
-        learning_evidence: None,
-        selection_receipt_id: None,
-        now_secs: 1_800_000_130,
-    })
+    rt.finish_turn(
+        FinishTurnIntent {
+            key: key.clone(),
+            turn_id: "turn-big".into(),
+            terminal_status: TurnTerminalStatus::Completed,
+            execution_observation: None,
+            learning_input: None,
+            selection_receipt_id: None,
+            now_secs: 1_800_000_130,
+        },
+        None,
+    )
     .unwrap();
 
     // Constrain firmware heap so read_output_budget() is ~10 KiB -> forces intra-turn `item_position` paging.
@@ -622,31 +628,34 @@ fn v32_esp_lifecycle_preserves_header_fields_masks_plaintext_and_withdraws_swc()
     })
     .unwrap();
     let fin = rt
-        .finish_turn(FinishTurnIntent {
-            key: key.clone(),
-            turn_id: "turn-root".into(),
-            terminal_status: TurnTerminalStatus::Completed,
-            execution_observation: Some(Box::new(TurnExecutionObservation {
+        .finish_turn(
+            FinishTurnIntent {
                 key: key.clone(),
-                mounted_subject_id: rt.subject_id().to_owned(),
                 turn_id: "turn-root".into(),
-                turn_seq: 1,
-                observed_at: 1_800_000_101,
-                relationship_id: None,
-                ledger: Box::new(TurnLedger {
-                    req_id: "req-esp-mask".into(),
-                    reason: "mask_test".into(),
-                    user_preview: "mask".into(),
-                    reply_preview: "ok".into(),
-                    status: bm_core::memory::TurnLedgerStatus::Answered,
-                    updated_at_ms: 1_800_000_101_000,
-                    ..TurnLedger::default()
-                }),
-            })),
-            learning_evidence: None,
-            selection_receipt_id: Some("receipt-esp-1".into()),
-            now_secs: 1_800_000_101,
-        })
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: Some(Box::new(TurnExecutionObservation {
+                    key: key.clone(),
+                    mounted_subject_id: rt.subject_id().to_owned(),
+                    turn_id: "turn-root".into(),
+                    turn_seq: 1,
+                    observed_at: 1_800_000_101,
+                    relationship_id: None,
+                    ledger: Box::new(TurnLedger {
+                        req_id: "req-esp-mask".into(),
+                        reason: "mask_test".into(),
+                        user_preview: "mask".into(),
+                        reply_preview: "ok".into(),
+                        status: bm_core::memory::TurnLedgerStatus::Answered,
+                        updated_at_ms: 1_800_000_101_000,
+                        ..TurnLedger::default()
+                    }),
+                })),
+                learning_input: None,
+                selection_receipt_id: Some("receipt-esp-1".into()),
+                now_secs: 1_800_000_101,
+            },
+            None,
+        )
         .unwrap();
     assert!(fin.permits_post_turn_learning);
 
@@ -811,6 +820,7 @@ fn v32_esp_finish_turn_supersedes_old_turn_blocks_restore_and_enforces_durable_s
         TurnTerminalStatus::Completed,
         None,
         None,
+        None,
     )
     .unwrap();
 
@@ -849,6 +859,7 @@ fn v32_esp_finish_turn_supersedes_old_turn_blocks_restore_and_enforces_durable_s
         },
         Vec::new(),
         TurnTerminalStatus::Completed,
+        None,
         None,
         None,
     )
@@ -931,6 +942,7 @@ fn v32_esp_assistant_message_attachments_round_trip_and_clear_on_mask() {
         },
         Vec::new(),
         TurnTerminalStatus::Completed,
+        None,
         None,
         None,
     )
@@ -1064,15 +1076,18 @@ fn v33_esp_bug_i1_propose_share_hydrates_tx_item_chunks() {
         now_secs: 1_800_000_003,
     })
     .unwrap();
-    a.finish_turn(FinishTurnIntent {
-        key,
-        turn_id: "t-share-1".into(),
-        terminal_status: TurnTerminalStatus::Completed,
-        execution_observation: None,
-        learning_evidence: None,
-        selection_receipt_id: None,
-        now_secs: 1_800_000_004,
-    })
+    a.finish_turn(
+        FinishTurnIntent {
+            key,
+            turn_id: "t-share-1".into(),
+            terminal_status: TurnTerminalStatus::Completed,
+            execution_observation: None,
+            learning_input: None,
+            selection_receipt_id: None,
+            now_secs: 1_800_000_004,
+        },
+        None,
+    )
     .unwrap();
     let proposal = store
         .propose_share(
@@ -1180,15 +1195,18 @@ fn v33_esp_bug_i2_finish_and_auto_interrupt_update_turn_receipt_digest() {
         now_secs: 1_800_000_002,
     })
     .unwrap();
-    rt.finish_turn(FinishTurnIntent {
-        key: key.clone(),
-        turn_id: "t-gov-1".into(),
-        terminal_status: TurnTerminalStatus::Completed,
-        execution_observation: None,
-        learning_evidence: None,
-        selection_receipt_id: None,
-        now_secs: 1_800_000_003,
-    })
+    rt.finish_turn(
+        FinishTurnIntent {
+            key: key.clone(),
+            turn_id: "t-gov-1".into(),
+            terminal_status: TurnTerminalStatus::Completed,
+            execution_observation: None,
+            learning_input: None,
+            selection_receipt_id: None,
+            now_secs: 1_800_000_003,
+        },
+        None,
+    )
     .unwrap();
     clock.0.store(1_800_000_005, SeqCst);
     let engine = MemoryLearningEngine::attach(rt.clone()).unwrap();
@@ -1259,15 +1277,18 @@ fn v33_esp_bug_i2_finish_and_auto_interrupt_update_turn_receipt_digest() {
         interrupted.auto_interrupted_turn_id.as_deref(),
         Some("t-open-crash")
     );
-    rt.finish_turn(FinishTurnIntent {
-        key: key.clone(),
-        turn_id: "t-after-crash".into(),
-        terminal_status: TurnTerminalStatus::Completed,
-        execution_observation: None,
-        learning_evidence: None,
-        selection_receipt_id: None,
-        now_secs: 1_800_000_012,
-    })
+    rt.finish_turn(
+        FinishTurnIntent {
+            key: key.clone(),
+            turn_id: "t-after-crash".into(),
+            terminal_status: TurnTerminalStatus::Completed,
+            execution_observation: None,
+            learning_input: None,
+            selection_receipt_id: None,
+            now_secs: 1_800_000_012,
+        },
+        None,
+    )
     .unwrap();
     let compact = rt
         .compact_conversation(MemoryConversationCompactionRequest {
@@ -1318,15 +1339,18 @@ fn v34_esp_delete_open_with_deferred_pages_never_replays_old_contents() {
     let rt = runtime(flash.clone(), fw.clone());
     let key = ConversationKey::new(rt.memory_space_id(), "chat", "privacy").unwrap();
     rt.begin_turn(privacy_turn(&key, "old")).unwrap();
-    rt.finish_turn(FinishTurnIntent {
-        key: key.clone(),
-        turn_id: "old".into(),
-        terminal_status: TurnTerminalStatus::Completed,
-        execution_observation: None,
-        learning_evidence: None,
-        selection_receipt_id: None,
-        now_secs: 1_800_000_002,
-    })
+    rt.finish_turn(
+        FinishTurnIntent {
+            key: key.clone(),
+            turn_id: "old".into(),
+            terminal_status: TurnTerminalStatus::Completed,
+            execution_observation: None,
+            learning_input: None,
+            selection_receipt_id: None,
+            now_secs: 1_800_000_002,
+        },
+        None,
+    )
     .unwrap();
     rt.begin_turn(privacy_turn(&key, "active")).unwrap();
     let append = |i: u32| AppendTurnItemsIntent {
@@ -1477,15 +1501,18 @@ fn v34_esp_single_open_cancel_and_spill_visibility() {
     let mut divergent = begin;
     divergent.parent_turn_id = Some("other".into());
     assert!(rt.begin_turn(divergent).is_err());
-    rt.finish_turn(FinishTurnIntent {
-        key: key.clone(),
-        turn_id: "spill".into(),
-        terminal_status: TurnTerminalStatus::Completed,
-        execution_observation: None,
-        learning_evidence: None,
-        selection_receipt_id: None,
-        now_secs: 1_800_000_003,
-    })
+    rt.finish_turn(
+        FinishTurnIntent {
+            key: key.clone(),
+            turn_id: "spill".into(),
+            terminal_status: TurnTerminalStatus::Completed,
+            execution_observation: None,
+            learning_input: None,
+            selection_receipt_id: None,
+            now_secs: 1_800_000_003,
+        },
+        None,
+    )
     .unwrap();
     let view = |v| {
         serde_json::to_string(&rt.read_turn_items_page(&key, "spill", None, 8, v).unwrap()).unwrap()
@@ -1621,4 +1648,321 @@ fn v34_interrupted_esp_open_delete_publishes_head_and_tombstone_together() {
                 .contains("private-open"));
         }
     }
+}
+
+#[test]
+fn esp_v32_withdrawal_cancels_previously_failed_governance_job_cleanly() {
+    use bm_core::memory::{PostTurnGovernanceJobStatusV2, PostTurnGovernanceProviderProtocolV1};
+    use bm_core::Error;
+    use bm_sdk::{
+        GovernanceEgressAuthority, GovernanceExecutionOperation, GovernanceExecutionPort,
+        GovernanceExecutionPortFailure, ImmutableGovernanceExecutionBinding,
+        MemoryGovernanceBindingInstallRequest, MemoryGovernanceJobStatusRequest,
+        MemoryLearningCycleOutcome, MemoryLearningCycleRequest, MemoryLearningEngine,
+    };
+
+    struct EspRetryFailPort;
+    impl GovernanceExecutionPort for EspRetryFailPort {
+        fn execute(
+            &mut self,
+            _: &bm_sdk::AuthorizedGovernanceEnvelope,
+            _: &ImmutableGovernanceExecutionBinding,
+            _: &GovernanceEgressAuthority,
+            _: &mut dyn GovernanceExecutionOperation,
+        ) -> std::result::Result<(), GovernanceExecutionPortFailure> {
+            Err(GovernanceExecutionPortFailure::Other(Error::http(
+                "post_turn_governance",
+                503,
+            )))
+        }
+    }
+
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let clock = Arc::new(TestClock(AtomicU64::new(1_800_000_100)));
+    let rt = Arc::new(mount(handle(flash, fw).unwrap(), clock.clone()));
+    rt.install_governance_binding(MemoryGovernanceBindingInstallRequest {
+        source_owner_id: "esp-owner".into(),
+        source_config_id: "esp-provider".into(),
+        source_revision: 1,
+        protocol: PostTurnGovernanceProviderProtocolV1::OllamaNative,
+        endpoint: "http://127.0.0.1:11434/api".into(),
+        model_id: "esp-model".into(),
+        credential_reference: None,
+        request_timeout_ms: 15_000,
+        max_input_tokens: 2048,
+        max_output_tokens: 512,
+        provider_permission_generation: 1,
+    })
+    .unwrap();
+
+    let key = ConversationKey::new(rt.memory_space_id(), "chat", "esp-fail-cancel").unwrap();
+    rt.finalize_unified_turn(
+        BeginTurnIntent {
+            key: key.clone(),
+            turn_id: "turn-esp-fail".into(),
+            parent_turn_id: None,
+            supersedes_turn_id: None,
+            stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+            initial_items: vec![
+                TranscriptItemInput::UserMessage {
+                    text: "esp failure withdrawal test".into(),
+                    attachments: Vec::new(),
+                    steering: false,
+                    observed_at: 1_800_000_100,
+                    reply_to_item_id: None,
+                    actor: None,
+                    external_content: false,
+                },
+                TranscriptItemInput::AssistantMessage {
+                    text: "esp answer".into(),
+                    attachments: Vec::new(),
+                    settlement: AssistantMessageSettlement::Complete,
+                    observed_at: 1_800_000_101,
+                    reply_to_item_id: None,
+                    actor: None,
+                    external_content: false,
+                },
+            ],
+            source: v32_source(),
+            actor: None,
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: 1_800_000_100,
+        },
+        Vec::new(),
+        TurnTerminalStatus::Completed,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let engine = MemoryLearningEngine::attach(rt.clone()).unwrap();
+    let cycle = engine
+        .run_due_cycle(
+            MemoryLearningCycleRequest {
+                lease_owner: "esp-worker-fail".into(),
+                lease_duration_secs: 60,
+            },
+            &mut EspRetryFailPort,
+        )
+        .unwrap();
+    let MemoryLearningCycleOutcome::Retrying(retrying) = *cycle.outcome else {
+        panic!("expected Retrying outcome, got {:?}", cycle.outcome);
+    };
+    let job_id = retrying.job.job_id;
+
+    let failed = rt
+        .governance_job_status(MemoryGovernanceJobStatusRequest {
+            job_id: job_id.clone(),
+        })
+        .unwrap()
+        .job;
+    assert!(failed.last_error_class.is_some());
+    assert!(failed.last_failure_stage.is_some());
+    assert!(failed.last_failure_code.is_some());
+
+    clock.0.fetch_add(10, SeqCst);
+    rt.transition_transcript_lifecycle(
+        &key,
+        &TranscriptLifecycleGranularity::Turn {
+            turn_id: "turn-esp-fail".into(),
+        },
+        TranscriptLifecycleTransition::DeleteRaw,
+    )
+    .unwrap();
+
+    // Advance past retry backoff so the ESP worker inspects the withdrawn job
+    // and transitions it through `mark_esp_gov_job_cancelled` (`job.cancel(...)`).
+    let retry_due = failed.next_attempt_at.unwrap_or(1_800_000_200);
+    clock.0.store(retry_due.saturating_add(5), SeqCst);
+    let _ = engine
+        .run_due_cycle(
+            MemoryLearningCycleRequest {
+                lease_owner: "esp-worker-cancel".into(),
+                lease_duration_secs: 60,
+            },
+            &mut EspRetryFailPort,
+        )
+        .unwrap();
+
+    let cancelled = rt
+        .governance_job_status(MemoryGovernanceJobStatusRequest { job_id })
+        .unwrap()
+        .job;
+    assert_eq!(cancelled.status, PostTurnGovernanceJobStatusV2::Cancelled);
+    assert!(cancelled.last_error_class.is_none());
+    assert!(cancelled.last_failure_stage.is_none());
+    assert!(cancelled.last_failure_code.is_none());
+    assert!(cancelled.attempt_authority.is_none());
+    cancelled.validate().unwrap();
+}
+
+#[test]
+fn esp_v32_selection_receipt_incremental_ttl_and_producer_fail_closed() {
+    use bm_core::memory::{
+        AgentToolUsageFeedbackV3, PostTurnLearningInputV3, ProceduralFeedbackAuthorityV2,
+        ProceduralProjectionBindingV1, ProceduralSourceSensitivity, ToolExecutionFactV1,
+        ToolExecutionOutcome,
+    };
+    use bm_core::skills::AgentToolRegistryRef;
+    use bm_sdk::{
+        MemoryProjectionRequest, MemoryRecallTemporalOperation, PressureLevel,
+        RuntimeLifecycleModeInput,
+    };
+
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let clock = Arc::new(TestClock(AtomicU64::new(1_800_000_100)));
+    let rt = Arc::new(mount(handle(flash, fw).unwrap(), clock.clone()));
+    let key = ConversationKey::new(rt.memory_space_id(), "chat", "long").unwrap();
+
+    rt.begin_turn(BeginTurnIntent {
+        key: key.clone(),
+        turn_id: "esp-inc-1".into(),
+        parent_turn_id: None,
+        supersedes_turn_id: None,
+        stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+        initial_items: vec![TranscriptItemInput::UserMessage {
+            text: "esp incremental receipt".into(),
+            attachments: Vec::new(),
+            steering: false,
+            observed_at: 1_800_000_100,
+            reply_to_item_id: None,
+            actor: None,
+            external_content: false,
+        }],
+        source: v32_source(),
+        actor: None,
+        mounted_relationship_id: None,
+        host_refs: Vec::new(),
+        now_secs: 1_800_000_100,
+    })
+    .unwrap();
+
+    clock.0.store(1_800_000_102, SeqCst);
+    let proj = rt
+        .project(MemoryProjectionRequest {
+            binding: ProceduralProjectionBindingV1::Turn {
+                turn_id: "esp-inc-1".into(),
+            },
+            temporal_operation: MemoryRecallTemporalOperation::Current,
+            user_query: "esp incremental receipt".into(),
+            system_max_len: 2048,
+            recent_messages_limit: 4,
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    let receipt = proj
+        .report()
+        .selection_receipt()
+        .expect("esp signed receipt")
+        .clone();
+    assert_eq!(receipt.issued_at, 1_800_000_102);
+
+    let mut auth_input = PostTurnLearningInputV3::empty();
+    auth_input
+        .agent_tool_feedback
+        .push(AgentToolUsageFeedbackV3 {
+            registry_ref: AgentToolRegistryRef::new("reg", "fp"),
+            tool_id: "tool".into(),
+            schema_fingerprint: "schema".into(),
+            execution_facts: vec![ToolExecutionFactV1 {
+                observation_id: "obs-1".into(),
+                call_id: "call-1".into(),
+                outcome: ToolExecutionOutcome::Succeeded,
+                source_sensitivity: ProceduralSourceSensitivity::NonPrivate,
+                started_at: Some(1_800_000_103),
+                completed_at: Some(1_800_000_104),
+            }],
+            method_evidence: Vec::new(),
+        });
+    let cap_err = rt
+        .finish_turn(
+            FinishTurnIntent {
+                key: key.clone(),
+                turn_id: "esp-inc-1".into(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: Some(Box::new(auth_input)),
+                selection_receipt_id: None,
+                now_secs: 1_800_000_105,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        format!("{cap_err:?}").contains("CapabilityUnavailable"),
+        "expected CapabilityUnavailable, got {cap_err:?}"
+    );
+
+    let mut tampered = receipt.clone();
+    tampered.authority_tag = format!("sha256:{}", "0".repeat(64));
+    let mut tampered_input = PostTurnLearningInputV3::empty();
+    tampered_input.selection_receipt = Some(tampered);
+    assert!(rt
+        .finish_turn(
+            FinishTurnIntent {
+                key: key.clone(),
+                turn_id: "esp-inc-1".into(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: Some(Box::new(tampered_input)),
+                selection_receipt_id: None,
+                now_secs: 1_800_000_105,
+            },
+            None,
+        )
+        .is_err());
+
+    clock.0.store(receipt.expires_at + 10, SeqCst);
+    let mut backdated_input = PostTurnLearningInputV3::empty();
+    backdated_input.selection_receipt = Some(receipt.clone());
+    assert!(rt
+        .finish_turn(
+            FinishTurnIntent {
+                key: key.clone(),
+                turn_id: "esp-inc-1".into(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: Some(Box::new(backdated_input)),
+                selection_receipt_id: None,
+                now_secs: 1_800_000_105,
+            },
+            None,
+        )
+        .is_err());
+
+    clock.0.store(1_800_000_105, SeqCst);
+    let mut valid_input = PostTurnLearningInputV3::empty();
+    valid_input.selection_receipt = Some(receipt.clone());
+    let report = rt
+        .finish_turn(
+            FinishTurnIntent {
+                key,
+                turn_id: "esp-inc-1".into(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: Some(Box::new(valid_input)),
+                selection_receipt_id: None,
+                now_secs: 1_800_000_105,
+            },
+            None,
+        )
+        .unwrap();
+    let evidence = report
+        .header
+        .learning_evidence
+        .as_deref()
+        .expect("admitted evidence");
+    assert_eq!(evidence.authority, ProceduralFeedbackAuthorityV2::Empty);
+    assert_eq!(
+        Some(evidence.canonical_turn_digest.as_str()),
+        report.header.canonical_turn_digest.as_deref()
+    );
+    assert_eq!(evidence.selection_receipt.as_ref(), Some(&receipt));
 }

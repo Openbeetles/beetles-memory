@@ -249,25 +249,31 @@ impl GatewayActiveTurnSession {
         } else {
             if can_continue {
                 if let Some(old_open_id) = active_open_id {
-                    let finish_res = rt.finish_turn(FinishTurnIntent {
-                        key: key.clone(),
-                        turn_id: old_open_id.clone(),
-                        terminal_status: TurnTerminalStatus::Completed,
-                        execution_observation: None,
-                        learning_evidence: None,
-                        selection_receipt_id: None,
-                        now_secs,
-                    });
-                    if finish_res.is_err() {
-                        let _ = rt.finish_turn(FinishTurnIntent {
+                    let finish_res = rt.finish_turn(
+                        FinishTurnIntent {
                             key: key.clone(),
-                            turn_id: old_open_id,
-                            terminal_status: TurnTerminalStatus::InterruptedByCrash,
+                            turn_id: old_open_id.clone(),
+                            terminal_status: TurnTerminalStatus::Completed,
                             execution_observation: None,
-                            learning_evidence: None,
+                            learning_input: None,
                             selection_receipt_id: None,
                             now_secs,
-                        });
+                        },
+                        None,
+                    );
+                    if finish_res.is_err() {
+                        let _ = rt.finish_turn(
+                            FinishTurnIntent {
+                                key: key.clone(),
+                                turn_id: old_open_id,
+                                terminal_status: TurnTerminalStatus::InterruptedByCrash,
+                                execution_observation: None,
+                                learning_input: None,
+                                selection_receipt_id: None,
+                                now_secs,
+                            },
+                            None,
+                        );
                     }
                 }
             }
@@ -359,15 +365,18 @@ impl GatewayActiveTurnSession {
             return GatewayMaintenanceRunOutcome::Skipped;
         }
         let now_secs = now_unix_secs();
-        match self.runtime.runtime().finish_turn(FinishTurnIntent {
-            key: self.key.clone(),
-            turn_id: self.turn_id.clone(),
-            terminal_status: TurnTerminalStatus::UpstreamFailed,
-            execution_observation: None,
-            learning_evidence: None,
-            selection_receipt_id: None,
-            now_secs,
-        }) {
+        match self.runtime.runtime().finish_turn(
+            FinishTurnIntent {
+                key: self.key.clone(),
+                turn_id: self.turn_id.clone(),
+                terminal_status: TurnTerminalStatus::UpstreamFailed,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs,
+            },
+            None,
+        ) {
             Ok(_) => GatewayMaintenanceRunOutcome::Skipped,
             Err(_) => GatewayMaintenanceRunOutcome::Failed,
         }
@@ -493,21 +502,24 @@ impl GatewayActiveTurnSession {
         if terminal_status == TurnTerminalStatus::Completed && !output.tool_calls.is_empty() {
             terminal_status = TurnTerminalStatus::IncompleteStream;
         }
-        let report = match rt.finish_turn(FinishTurnIntent {
-            key: self.key.clone(),
-            turn_id: self.turn_id.clone(),
-            terminal_status,
-            execution_observation: None,
-            learning_evidence: None,
-            selection_receipt_id: if self.continued_existing_turn {
-                None
-            } else {
-                self.selection_receipt
-                    .as_ref()
-                    .map(|r| r.selection_digest.clone())
+        let report = match rt.finish_turn(
+            FinishTurnIntent {
+                key: self.key.clone(),
+                turn_id: self.turn_id.clone(),
+                terminal_status,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: if self.continued_existing_turn {
+                    None
+                } else {
+                    self.selection_receipt
+                        .as_ref()
+                        .map(|r| r.selection_digest.clone())
+                },
+                now_secs,
             },
-            now_secs,
-        }) {
+            None,
+        ) {
             Ok(report) => report,
             Err(_) => return GatewayMaintenanceRunOutcome::Failed,
         };

@@ -248,10 +248,12 @@ impl StorePlatform {
             identity,
             intent_digest,
             None,
+            None,
         )
     }
 
-    pub fn v32_finish_turn_durable_with_chat_id(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn v32_finish_turn_durable_with_chat_id(
         &self,
         subject_id: &str,
         intent: &FinishTurnIntent,
@@ -259,6 +261,7 @@ impl StorePlatform {
         identity: &MemoryMutationOperationIdentity,
         intent_digest: &str,
         fallback_chat_id: Option<&str>,
+        admit_learning: Option<super::finish::V32LearningAdmitter<'_>>,
     ) -> Result<V32DurableMutationExecution<V32FinishTurnReport>> {
         let (report, receipt, replayed) = self.v32_finish_turn_inner(
             subject_id,
@@ -269,6 +272,7 @@ impl StorePlatform {
                 intent_digest,
             }),
             fallback_chat_id,
+            admit_learning,
         )?;
         Ok(V32DurableMutationExecution {
             report,

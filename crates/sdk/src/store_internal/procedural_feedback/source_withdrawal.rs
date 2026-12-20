@@ -102,19 +102,7 @@ pub(crate) fn plan_transcript_learning_lifecycle(
             )) {
                 continue;
             }
-            let mut cancelled = job.clone();
-            cancelled.status = PostTurnGovernanceJobStatusV2::Cancelled;
-            cancelled.state_revision =
-                checked_increment(job.state_revision, stage, "job revision overflow")?;
-            cancelled.next_attempt_at = None;
-            cancelled.lease_owner = None;
-            cancelled.lease_until = None;
-            cancelled.execution_block_authority = None;
-            cancelled.blocking_reason = Some(reason.to_string());
-            cancelled.last_error_class = None;
-            cancelled.terminal_at = Some(now_secs);
-            cancelled.updated_at = now_secs;
-            cancelled.validate()?;
+            let cancelled = job.cancel(reason, now_secs)?;
             after
                 .active_jobs
                 .retain(|reference| reference.job_id != job.job_id);

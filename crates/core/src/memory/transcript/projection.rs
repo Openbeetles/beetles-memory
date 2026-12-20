@@ -440,6 +440,7 @@ where
         redaction_state: header.redaction_state,
         created_at: header.created_at,
         updated_at: header.updated_at,
+        settled_at: header.settled_at,
     };
     record.validate_canonical_intake()?;
     Ok(record)
@@ -660,7 +661,10 @@ pub fn canonical_turn_to_v33_records(
         (Some(first), Some(last)) => (first.item_seq, last.item_seq),
         _ => (0, 0),
     };
-    let settled_at = record.updated_at.max(record.created_at);
+    let settled_at = record
+        .settled_at
+        .unwrap_or(record.updated_at)
+        .max(record.created_at);
     let header = TranscriptTurnHeader {
         key: record.key.clone(),
         mounted_subject_id: record.subject.clone(),

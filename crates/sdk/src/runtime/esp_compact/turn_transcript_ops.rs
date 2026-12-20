@@ -44,7 +44,10 @@ pub(super) const NS_TX_TURN: &str = "tx_turn";
 pub(super) const NS_TX_CONV: &str = "tx_conv";
 pub(super) const NS_TX_ATTR: &str = "tx_attr";
 
-fn proc_err(op: ProceduralLearningSdkOperation, key: ProceduralLearningErrorKeyV1) -> Error {
+pub(super) fn proc_err(
+    op: ProceduralLearningSdkOperation,
+    key: ProceduralLearningErrorKeyV1,
+) -> Error {
     use ProceduralLearningErrorKeyV1 as K;
     use ProceduralLearningSdkErrorDisposition as D;
     let disposition = match key {

@@ -213,6 +213,7 @@ pub(super) fn into_turn_record_boxed(stored: CompactStoredTurnV1) -> Box<Transcr
         redaction_state: h.redaction_state,
         created_at: h.created_at,
         updated_at: h.updated_at,
+        settled_at: h.v32_ext.as_deref().and_then(|e| e.settled_at),
     })
 }
 

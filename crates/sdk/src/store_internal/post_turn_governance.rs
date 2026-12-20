@@ -1327,22 +1327,7 @@ pub(crate) fn cancel_governance_job(
                 "governance job is missing its exact scope index",
             )
         })?;
-    let mut after_job = before_job.clone();
-    after_job.status = PostTurnGovernanceJobStatusV2::Cancelled;
-    after_job.state_revision = after_job.state_revision.checked_add(1).ok_or_else(|| {
-        Error::config("post_turn_governance_cancel", "job state revision overflow")
-    })?;
-    after_job.next_attempt_at = None;
-    after_job.lease_owner = None;
-    after_job.lease_until = None;
-    after_job.execution_block_authority = None;
-    after_job.blocking_reason = Some(reason.to_string());
-    after_job.last_error_class = None;
-    after_job.last_failure_stage = None;
-    after_job.last_failure_code = None;
-    after_job.terminal_at = Some(now_secs);
-    after_job.updated_at = now_secs;
-    after_job.validate()?;
+    let after_job = before_job.cancel(reason, now_secs)?;
 
     let mut after_index = before_index.clone();
     let reference = after_index

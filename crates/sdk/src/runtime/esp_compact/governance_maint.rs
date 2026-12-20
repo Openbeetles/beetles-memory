@@ -1069,28 +1069,20 @@ impl MemoryRuntime {
         ) {
             return Ok(());
         }
-        Self::mark_esp_gov_job_cancelled(&mut job, self.governance_now_secs());
+        Self::mark_esp_gov_job_cancelled(&mut job, self.governance_now_secs())?;
         self.save_gov_job(&job)
     }
 
-    fn mark_esp_gov_job_cancelled(job: &mut PostTurnGovernanceJob, now: u64) {
-        job.status = PostTurnGovernanceJobStatusV2::Cancelled;
-        job.lease_owner = None;
-        job.lease_until = None;
-        job.attempt_authority = None;
-        job.execution_block_authority = None;
-        job.next_attempt_at = None;
-        job.blocking_reason = Some("source_withdrawn".to_owned());
-        job.terminal_at = Some(now.max(1));
-        job.updated_at = now.max(job.updated_at);
-        job.state_revision = job.state_revision.saturating_add(1);
+    fn mark_esp_gov_job_cancelled(job: &mut PostTurnGovernanceJob, now: u64) -> Result<()> {
+        *job = job.cancel("source_withdrawn", now)?;
+        Ok(())
     }
 
     fn cancel_withdrawn_governance(
         &self,
         mut job: Box<PostTurnGovernanceJob>,
     ) -> Result<MemoryGovernanceJobRunReport> {
-        Self::mark_esp_gov_job_cancelled(&mut job, self.governance_now_secs());
+        Self::mark_esp_gov_job_cancelled(&mut job, self.governance_now_secs())?;
         self.save_gov_job(&job)?;
         Ok(MemoryGovernanceJobRunReport {
             job: *job,

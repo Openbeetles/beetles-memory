@@ -35,7 +35,7 @@ struct ProceduralExperienceUpdate {
     method_inputs: Vec<(u32, u32)>,
 }
 
-fn feedback_error(key: crate::ProceduralLearningErrorKeyV1) -> Error {
+pub(super) fn feedback_error(key: crate::ProceduralLearningErrorKeyV1) -> Error {
     procedural_error(crate::ProceduralLearningSdkOperation::FinalizeTurn, key)
 }
 
@@ -279,7 +279,7 @@ impl MemoryRuntime {
         Ok((admitted, conditions))
     }
 
-    fn tighten_method_material_authority(
+    pub(super) fn tighten_method_material_authority(
         material: &mut bm_core::memory::MethodLearningMaterialV1,
         authority: bm_core::memory::MemoryEvidenceAuthority,
     ) {
@@ -306,10 +306,23 @@ impl MemoryRuntime {
         tool_id: &str,
         schema: &str,
     ) -> Result<()> {
+        self.validate_production_tool_for_conversation(
+            self.config.scope.conversation_id_or_chat_id(),
+            registry,
+            tool_id,
+            schema,
+        )
+    }
+
+    pub(super) fn validate_production_tool_for_conversation(
+        &self,
+        conversation_id: &str,
+        registry: &bm_core::skills::AgentToolRegistryRef,
+        tool_id: &str,
+        schema: &str,
+    ) -> Result<()> {
         if !self
-            .procedural_applicability_for_conversation(
-                self.config.scope.conversation_id_or_chat_id(),
-            )?
+            .procedural_applicability_for_conversation(conversation_id)?
             .permits_registry_scope(&registry.scope)
             || !self.agent_tool_registries().iter().any(|candidate| {
                 candidate.registry_ref() == *registry
@@ -332,6 +345,19 @@ impl MemoryRuntime {
         reference: &bm_core::memory::MethodContentRefV1,
         conditions: &mut Vec<StoreJsonPrecondition>,
     ) -> Result<()> {
+        self.resolve_production_method_reference_for_conversation(
+            self.config.scope.conversation_id_or_chat_id(),
+            reference,
+            conditions,
+        )
+    }
+
+    pub(super) fn resolve_production_method_reference_for_conversation(
+        &self,
+        conversation_id: &str,
+        reference: &bm_core::memory::MethodContentRefV1,
+        conditions: &mut Vec<StoreJsonPrecondition>,
+    ) -> Result<()> {
         use crate::ProceduralLearningErrorKeyV1 as Key;
         if !reference.validate_contract()
             || reference.memory_space_id != self.config.memory_space_id
@@ -339,7 +365,8 @@ impl MemoryRuntime {
         {
             return Err(feedback_error(Key::ScopeMismatch));
         }
-        self.validate_production_tool(
+        self.validate_production_tool_for_conversation(
+            conversation_id,
             &reference.registry_ref,
             &reference.tool_id,
             &reference.schema_fingerprint,
@@ -498,7 +525,7 @@ impl MemoryRuntime {
 
     /// Single source-authority resolver used by producer control, intake and
     /// application. A locator identifies the existing owner; it grants nothing.
-    fn resolve_procedural_source_authority(
+    pub(super) fn resolve_procedural_source_authority(
         &self,
         source: &bm_core::memory::ProceduralProducerSourceAuthorityV1,
         operation: crate::ProceduralLearningSdkOperation,
@@ -750,7 +777,7 @@ impl MemoryRuntime {
         self.procedural_submission_context_from_verified(&verified)
     }
 
-    fn verified_procedural_submission_capability(
+    pub(super) fn verified_procedural_submission_capability(
         &self,
         capability: &crate::MemoryProceduralSubmissionCapability,
     ) -> Result<crate::store_internal::procedural_feedback::VerifiedProceduralProducer> {
@@ -802,7 +829,7 @@ impl MemoryRuntime {
         Ok(verified)
     }
 
-    fn procedural_submission_context_from_verified(
+    pub(super) fn procedural_submission_context_from_verified(
         &self,
         verified: &crate::store_internal::procedural_feedback::VerifiedProceduralProducer,
     ) -> Result<ProceduralSubmissionContext> {

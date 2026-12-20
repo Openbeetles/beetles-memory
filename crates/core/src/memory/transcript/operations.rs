@@ -4,6 +4,7 @@ use super::model::{
     MAX_CONVERSATION_TITLE_BYTES,
 };
 use super::*;
+use crate::memory::PostTurnLearningInputV3;
 
 const OPS_STAGE: &str = "conversation_transcript_ops";
 
@@ -256,7 +257,7 @@ pub struct FinishTurnIntent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_observation: Option<Box<TurnExecutionObservation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
+    pub learning_input: Option<Box<PostTurnLearningInputV3>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_receipt_id: Option<String>,
     pub now_secs: u64,

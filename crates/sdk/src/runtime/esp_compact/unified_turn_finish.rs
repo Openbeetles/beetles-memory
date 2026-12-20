@@ -9,11 +9,12 @@ use bm_core::memory::{
     assess_soul_pulse_signals, build_interrupted_orphan_tool_results_with_items,
     compute_canonical_turn_digest_v3, AppendTurnItemsIntent, BeginTurnIntent, CanonicalTurnDelta,
     ConversationMeta, ConversationScope, FinishTurnIntent, MemoryMutationReceipt,
-    MemoryTurnDeliveryStatus, MethodLearningMaterialSourceV1, PostTurnGovernanceIdentityV2,
-    PostTurnLearningEvidenceV3, SelfRuntimeJobPayload, SelfRuntimeTrigger,
-    TranscriptAssistantMessage, TranscriptInputMessage, TranscriptItemInput, TranscriptItemRecord,
-    TranscriptLifecycleState, TranscriptRedactionState, TranscriptTurnHeader, TranscriptTurnRecord,
-    TurnExecutionObservation, TurnPhase, TurnTerminalStatus,
+    MemoryTurnDeliveryStatus, PostTurnGovernanceIdentityV2, PostTurnLearningEvidenceV3,
+    PostTurnLearningInputV3, ProceduralFeedbackAuthorityV2, SelfRuntimeJobPayload,
+    SelfRuntimeTrigger, TranscriptAssistantMessage, TranscriptInputMessage, TranscriptItemInput,
+    TranscriptItemRecord, TranscriptLifecycleState, TranscriptRedactionState, TranscriptTurnHeader,
+    TranscriptTurnRecord, TurnExecutionObservation, TurnPhase, TurnTerminalStatus,
+    POST_TURN_LEARNING_EVIDENCE_SCHEMA_VERSION,
 };
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
@@ -21,6 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::ops::V32FinishTurnReport;
 use crate::store_internal::event::MemoryStoreEventKind;
 use crate::store_internal::mutation::StoreMutationBatchReport;
+use crate::{ProceduralLearningErrorKeyV1, ProceduralLearningSdkOperation};
 
 use super::compact_turn_doc::{
     into_turn_record_boxed, put_stored_turn_boxed, CompactStoredTurnV1, CompactTurnV32ExtV1,
@@ -33,7 +35,7 @@ use super::governance_maint::NS_GOV_JOB;
 use super::soul_ops::NS_SOUL_INWARD;
 use super::store::{CompactEspStore, CompactMutation};
 use super::transcript_head::Head;
-use super::turn_transcript_ops::NS_TX_TURN;
+use super::turn_transcript_ops::{proc_err, NS_TX_TURN};
 use super::unified_turn_durable::EspDurableOp;
 use super::MemoryRuntime;
 
@@ -59,6 +61,7 @@ impl MemoryRuntime {
         intent: &FinishTurnIntent,
         seq: u64,
         stored_digest: String,
+        tool_count: u32,
         now: u64,
         records: &mut Vec<CompactMutation>,
     ) -> Result<bool> {
@@ -70,10 +73,6 @@ impl MemoryRuntime {
             &intent.key.conversation_id,
             &intent.turn_id,
         )?;
-        let tool_count = intent
-            .learning_evidence
-            .as_deref()
-            .map_or(0, |e| e.tool_call_count);
         let job = self.create_pending_gov_job_boxed(
             identity,
             seq,
@@ -188,43 +187,35 @@ impl MemoryRuntime {
         &self,
         intent: &FinishTurnIntent,
         header: &mut TranscriptTurnHeader,
-        all_items: &[TranscriptItemRecord],
     ) -> Result<()> {
-        if let Some(evidence) = intent.learning_evidence.as_deref() {
+        use ProceduralLearningErrorKeyV1 as K;
+        let op = ProceduralLearningSdkOperation::FinalizeTurn;
+        if let Some(input) = intent.learning_input.as_deref() {
+            if input.has_authorized_content() || !input.agent_tool_feedback.is_empty() {
+                return Err(proc_err(op, K::CapabilityUnavailable));
+            }
             if intent.terminal_status != TurnTerminalStatus::Completed {
                 return Err(Error::config_code(
                     STAGE,
-                    "learning_evidence_requires_completed_turn",
+                    "learning_input_requires_completed_turn",
                 ));
             }
-            if !evidence.validate_contract()
-                || evidence.memory_space_id != self.config.memory_space_id
-                || evidence.mounted_subject_id != self.config.subject_id
-                || evidence.conversation_id != intent.key.conversation_id
-                || evidence.turn_id != intent.turn_id
+            if input.has_signed_turn_context()
+                && !self
+                    .capabilities
+                    .procedural_learning
+                    .selection_receipt
+                    .visible
             {
-                return Err(Error::config_code(STAGE, "invalid_learning_evidence_scope"));
+                return Err(proc_err(op, K::CapabilityUnavailable));
             }
-            for group in &evidence.method_learning_inputs {
-                for material in &group.materials {
-                    if let MethodLearningMaterialSourceV1::TranscriptItem { item_id, item_seq } =
-                        &material.source
-                    {
-                        let matched = all_items.iter().any(|item| {
-                            item.item_id == *item_id
-                                && item.item_seq == *item_seq
-                                && item.redaction_state == TranscriptRedactionState::RawAvailable
-                        });
-                        if !matched {
-                            return Err(Error::config_code(
-                                STAGE,
-                                "learning_evidence_item_missing",
-                            ));
-                        }
-                    }
-                }
+            if !input.validate_production_contract() {
+                return Err(proc_err(op, K::EvidenceConflict));
             }
-            if let Some(receipt) = evidence.selection_receipt.as_ref() {
+            if input.human_confirmation_operation_id.is_some() {
+                return Err(proc_err(op, K::ConfirmationAuthorityInvalid));
+            }
+            if let Some(receipt) = input.selection_receipt.as_ref() {
                 if let Some(explicit) = intent.selection_receipt_id.as_deref() {
                     if explicit != receipt.selection_digest {
                         return Err(Error::config_code(STAGE, "selection_receipt_id_mismatch"));
@@ -238,6 +229,85 @@ impl MemoryRuntime {
             header.selection_receipt_id = Some(explicit.to_owned());
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    fn build_esp_v32_learning_evidence_boxed(
+        &self,
+        intent: &FinishTurnIntent,
+        header: &TranscriptTurnHeader,
+        settled_at: u64,
+        digest: &str,
+        tool_count: usize,
+    ) -> Result<Option<Box<PostTurnLearningEvidenceV3>>> {
+        use ProceduralLearningErrorKeyV1 as K;
+        let op = ProceduralLearningSdkOperation::FinalizeTurn;
+        let Some(input) = intent.learning_input.as_deref() else {
+            return Ok(None);
+        };
+        if header.key.memory_space_id != self.config.memory_space_id
+            || header.mounted_subject_id != self.config.subject_id
+            || header.key.channel_id != self.config.scope.channel
+            || header.session_chat_id() != self.config.scope.chat_id
+            || !self.procedural_subject_active()
+        {
+            return Err(proc_err(op, K::ScopeMismatch));
+        }
+        if let Some(receipt) = input.selection_receipt.as_ref() {
+            self.config
+                .store
+                .verify_procedural_selection_receipt(receipt)
+                .map_err(|_| proc_err(op, K::ReceiptInvalid))?;
+            if receipt.identity.memory_space_id != header.key.memory_space_id
+                || receipt.identity.mounted_subject_id != header.mounted_subject_id
+                || receipt.identity.channel != header.key.channel_id
+                || receipt.identity.chat_id != header.session_chat_id()
+                || receipt.identity.conversation_id != header.key.conversation_id
+                || receipt.identity.turn_id != header.turn_id
+                || receipt.applicability
+                    != self
+                        .procedural_applicability_for_conversation(&header.key.conversation_id)?
+            {
+                return Err(proc_err(op, K::ScopeMismatch));
+            }
+            let clock_now = self.config.clock.now_secs();
+            if receipt.issued_at > clock_now
+                || clock_now >= receipt.expires_at
+                || receipt.issued_at > settled_at
+                || settled_at >= receipt.expires_at
+                || receipt.expires_at.saturating_sub(receipt.issued_at) != 86_400
+            {
+                return Err(proc_err(op, K::ReceiptInvalid));
+            }
+        }
+        if input.tool_call_count as usize != tool_count {
+            return Err(proc_err(op, K::EvidenceConflict));
+        }
+        let mut evidence = Box::new(PostTurnLearningEvidenceV3 {
+            schema_version: POST_TURN_LEARNING_EVIDENCE_SCHEMA_VERSION,
+            memory_space_id: header.key.memory_space_id.clone(),
+            mounted_subject_id: header.mounted_subject_id.clone(),
+            conversation_id: header.key.conversation_id.clone(),
+            turn_id: header.turn_id.clone(),
+            canonical_turn_digest: digest.to_owned(),
+            tool_call_count: input.tool_call_count,
+            selection_receipt: input.selection_receipt.clone(),
+            runtime_skill_feedback: Vec::new(),
+            agent_skill_feedback: Vec::new(),
+            task_learning_feedback: Vec::new(),
+            agent_tool_feedback: Vec::new(),
+            method_learning_inputs: Vec::new(),
+            method_adoptions: Vec::new(),
+            method_task_evaluations: Vec::new(),
+            submitted_input_commitment: None,
+            authority: ProceduralFeedbackAuthorityV2::Empty,
+            learning_evidence_digest: String::new(),
+        });
+        evidence.learning_evidence_digest = evidence.canonical_digest()?;
+        if !evidence.validate_contract() {
+            return Err(proc_err(op, K::ReceiptInvalid));
+        }
+        Ok(Some(evidence))
     }
 
     #[inline(never)]
@@ -464,12 +534,23 @@ impl MemoryRuntime {
         header.settled_at = Some(settled_at);
         header.updated_at = header.updated_at.max(settled_at);
         header.execution_observation = intent.execution_observation.clone();
-        header.learning_evidence = intent.learning_evidence.clone();
+        header.learning_evidence = None;
         let digest = Self::populate_and_validate_esp_settled_header(
             header,
             all_items,
             &stored.head.session_chat_id,
         )?;
+        let tool_count = header
+            .settled_summary
+            .as_ref()
+            .map_or(0, |s| s.tool_observations.len());
+        let evidence = self.build_esp_v32_learning_evidence_boxed(
+            intent, header, settled_at, &digest, tool_count,
+        )?;
+        header.learning_evidence = evidence.clone();
+        if header.learning_evidence.is_some() {
+            header.validate_header()?;
+        }
         let permits = header.permits_post_turn_learning();
         stored.head.set_turn_phase(header.turn_phase);
         stored.head.delivery_status = delivery_for_terminal(intent.terminal_status);
@@ -478,7 +559,7 @@ impl MemoryRuntime {
         stored.head.last_item_seq = header.last_item_seq;
         stored.head.item_count = header.item_count as u32;
         stored.head.updated_at = header.updated_at;
-        stored.learning_evidence = intent.learning_evidence.clone();
+        stored.learning_evidence = evidence;
         let ext = stored
             .head
             .v32_ext
@@ -544,7 +625,15 @@ impl MemoryRuntime {
             stored_digest.clone(),
         )?);
         let enqueued = if permits {
-            self.enqueue_esp_learning_job_if_permitted(intent, seq, stored_digest, now, records)?
+            let tool_count = u32::try_from(rec.tool_observations.len()).unwrap_or(u32::MAX);
+            self.enqueue_esp_learning_job_if_permitted(
+                intent,
+                seq,
+                stored_digest,
+                tool_count,
+                now,
+                records,
+            )?
         } else {
             false
         };
@@ -567,7 +656,21 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    pub fn finish_turn(&self, intent: FinishTurnIntent) -> Result<V32FinishTurnReport> {
+    pub fn finish_turn(
+        &self,
+        intent: FinishTurnIntent,
+        procedural_submission: Option<&crate::MemoryProceduralSubmissionCapability>,
+    ) -> Result<V32FinishTurnReport> {
+        if procedural_submission.is_some()
+            || intent.learning_input.as_deref().is_some_and(|input| {
+                input.has_authorized_content() || !input.agent_tool_feedback.is_empty()
+            })
+        {
+            return Err(proc_err(
+                ProceduralLearningSdkOperation::FinalizeTurn,
+                ProceduralLearningErrorKeyV1::CapabilityUnavailable,
+            ));
+        }
         let (report, _, _) = self.finish_turn_ref(&intent, None)?;
         Ok(*report.expect("non-replayed finish_turn"))
     }
@@ -639,7 +742,7 @@ impl MemoryRuntime {
             now,
             &mut records,
         )?;
-        self.validate_esp_v32_learning_and_receipt(intent, &mut header, &all_items)?;
+        self.validate_esp_v32_learning_and_receipt(intent, &mut header)?;
         self.stage_esp_superseded_previous_turn(intent, &header, &mut head, now, &mut records)?;
         let (rec, stored_digest, permits) = self.finish_turn_seal_stored_esp(
             intent,
@@ -708,8 +811,19 @@ impl MemoryRuntime {
         follow_up_items: Vec<TranscriptItemInput>,
         terminal_status: TurnTerminalStatus,
         execution_observation: Option<Box<TurnExecutionObservation>>,
-        learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
+        learning_input: Option<Box<PostTurnLearningInputV3>>,
+        procedural_submission: Option<&crate::MemoryProceduralSubmissionCapability>,
     ) -> Result<V32FinishTurnReport> {
+        if procedural_submission.is_some()
+            || learning_input.as_deref().is_some_and(|input| {
+                input.has_authorized_content() || !input.agent_tool_feedback.is_empty()
+            })
+        {
+            return Err(proc_err(
+                ProceduralLearningSdkOperation::FinalizeTurn,
+                ProceduralLearningErrorKeyV1::CapabilityUnavailable,
+            ));
+        }
         let key = begin.key.clone();
         let turn_id = begin.turn_id.clone();
         let now_secs = if begin.now_secs == 0 {
@@ -736,7 +850,7 @@ impl MemoryRuntime {
             turn_id,
             terminal_status,
             execution_observation,
-            learning_evidence,
+            learning_input,
             selection_receipt_id: None,
             now_secs,
         };

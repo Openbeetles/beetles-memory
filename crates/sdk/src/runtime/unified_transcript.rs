@@ -6,14 +6,13 @@ use crate::store_internal::{
 use bm_core::memory::{
     AppendTurnItemsIntent, BeginTurnIntent, ConversationKey, ConversationMeta,
     CreateConversationIntent, FinishTurnIntent, MemoryMutationOperationIdentity,
-    MethodLearningMaterialSourceV1, PerceptionReplyEvidenceV1, PerceptionRetentionCeiling,
-    PostTurnLearningEvidenceV3, ReadTranscriptBlobQuery, TranscriptBlobContent,
-    TranscriptItemCursor, TranscriptItemInput, TranscriptItemPayload, TranscriptItemRecord,
-    TranscriptLifecycleGranularity, TranscriptLifecycleState, TranscriptLifecycleTransition,
-    TranscriptPerceptionItemUse, TranscriptRedactionState, TranscriptReplayView,
-    TranscriptTurnView, TurnExecutionObservation, TurnExecutionObservationQuery,
-    TurnExecutionObservationView, TurnTerminalStatus, UpdateConversationMetaIntent,
-    WorkMilestonePhase,
+    PerceptionReplyEvidenceV1, PerceptionRetentionCeiling, PostTurnLearningInputV3,
+    ReadTranscriptBlobQuery, TranscriptBlobContent, TranscriptItemCursor, TranscriptItemInput,
+    TranscriptItemPayload, TranscriptItemRecord, TranscriptLifecycleGranularity,
+    TranscriptLifecycleState, TranscriptLifecycleTransition, TranscriptPerceptionItemUse,
+    TranscriptRedactionState, TranscriptReplayView, TranscriptTurnView, TurnExecutionObservation,
+    TurnExecutionObservationQuery, TurnExecutionObservationView, TurnTerminalStatus,
+    UpdateConversationMetaIntent, WorkMilestonePhase,
 };
 use sha2::{Digest, Sha256};
 
@@ -136,7 +135,11 @@ impl MemoryRuntime {
         Ok(report)
     }
 
-    pub fn finish_turn(&self, mut intent: FinishTurnIntent) -> Result<V32FinishTurnReport> {
+    pub fn finish_turn(
+        &self,
+        mut intent: FinishTurnIntent,
+        procedural_submission: Option<&crate::MemoryProceduralSubmissionCapability>,
+    ) -> Result<V32FinishTurnReport> {
         const OP: &str = "write.turn.finish";
         self.ensure_visible(OP, self.capabilities.write)?;
         self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
@@ -145,33 +148,30 @@ impl MemoryRuntime {
         }
         let budget = self.runtime_budget().transcript_governance_budget;
         let platform = self.store_platform_for_memory_space(OP)?;
-        self.authorize_unified_turn(
-            self.store_platform_for_memory_space(OP)?,
-            &intent.key,
-            &intent.turn_id,
-        )?;
-        if let Some(evidence) = intent.learning_evidence.as_deref() {
-            if intent.terminal_status != TurnTerminalStatus::Completed {
-                return Err(Error::config_code(
-                    OP,
-                    "learning_evidence_requires_completed_turn",
-                ));
-            }
-            validate_v32_turn_learning_evidence(
-                platform,
-                &self.config.subject_id,
-                &intent.key,
-                &intent.turn_id,
-                evidence,
-            )?;
-        }
+        self.authorize_unified_turn(platform, &intent.key, &intent.turn_id)?;
         let fallback_chat_id = (intent.key.channel_id == self.config.scope.channel)
             .then_some(self.config.scope.chat_id.as_str());
+        let mut admit = |header: &bm_core::memory::TranscriptTurnHeader,
+                         all_items: &[TranscriptItemRecord]| {
+            let Some(input) = intent.learning_input.as_deref() else {
+                return Ok(None);
+            };
+            self.admit_v32_turn_learning_input(
+                platform,
+                header,
+                all_items,
+                intent.terminal_status,
+                input,
+                procedural_submission,
+            )
+            .map(Some)
+        };
         let report = platform.v32_finish_turn_with_chat_id(
             &self.config.subject_id,
             &intent,
             &budget,
             fallback_chat_id,
+            Some(&mut admit),
         )?;
         if report.permits_post_turn_learning {
             self.enqueue_post_turn_learning_for_v32_turn(platform, &report.header)?;
@@ -346,6 +346,7 @@ impl MemoryRuntime {
         &self,
         mut intent: FinishTurnIntent,
         operation: MemoryMutationOperationIdentity,
+        procedural_submission: Option<&crate::MemoryProceduralSubmissionCapability>,
     ) -> Result<V32DurableMutationExecution<V32FinishTurnReport>> {
         const OP: &str = "write.turn.finish";
         self.ensure_visible(OP, self.capabilities.write)?;
@@ -358,37 +359,40 @@ impl MemoryRuntime {
         }
         let operation = operation
             .bind_runtime_subjects(self.scoped_runtime(), &self.transcript_access_scope()?)?;
+        let producer_revision_ref = procedural_submission
+            .map(|cap| cap.binding.revision_ref())
+            .transpose()?;
         let intent_digest = durable_intent_digest(
             "v32_finish_turn_durable_v1",
-            &(&self.transcript_access_scope()?, &intent),
+            &(
+                &self.transcript_access_scope()?,
+                &intent,
+                &producer_revision_ref,
+            ),
         )?;
         if intent.now_secs == 0 {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let budget = self.runtime_budget().transcript_governance_budget;
         let platform = self.store_platform_for_memory_space(OP)?;
-        self.authorize_unified_turn(
-            self.store_platform_for_memory_space(OP)?,
-            &intent.key,
-            &intent.turn_id,
-        )?;
-        if let Some(evidence) = intent.learning_evidence.as_deref() {
-            if intent.terminal_status != TurnTerminalStatus::Completed {
-                return Err(Error::config_code(
-                    OP,
-                    "learning_evidence_requires_completed_turn",
-                ));
-            }
-            validate_v32_turn_learning_evidence(
-                platform,
-                &self.config.subject_id,
-                &intent.key,
-                &intent.turn_id,
-                evidence,
-            )?;
-        }
+        self.authorize_unified_turn(platform, &intent.key, &intent.turn_id)?;
         let fallback_chat_id = (intent.key.channel_id == self.config.scope.channel)
             .then_some(self.config.scope.chat_id.as_str());
+        let mut admit = |header: &bm_core::memory::TranscriptTurnHeader,
+                         all_items: &[TranscriptItemRecord]| {
+            let Some(input) = intent.learning_input.as_deref() else {
+                return Ok(None);
+            };
+            self.admit_v32_turn_learning_input(
+                platform,
+                header,
+                all_items,
+                intent.terminal_status,
+                input,
+                procedural_submission,
+            )
+            .map(Some)
+        };
         let exec = platform.v32_finish_turn_durable_with_chat_id(
             &self.config.subject_id,
             &intent,
@@ -396,6 +400,7 @@ impl MemoryRuntime {
             &operation,
             &intent_digest,
             fallback_chat_id,
+            Some(&mut admit),
         )?;
         if let Some(report) = exec
             .report
@@ -453,7 +458,8 @@ impl MemoryRuntime {
         follow_up_items: Vec<TranscriptItemInput>,
         terminal_status: TurnTerminalStatus,
         execution_observation: Option<Box<TurnExecutionObservation>>,
-        learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
+        learning_input: Option<Box<PostTurnLearningInputV3>>,
+        procedural_submission: Option<&crate::MemoryProceduralSubmissionCapability>,
     ) -> Result<V32FinishTurnReport> {
         const OP: &str = "write.turn.finalize";
         self.ensure_visible(OP, self.capabilities.write)?;
@@ -466,39 +472,40 @@ impl MemoryRuntime {
         begin.now_secs = now_secs;
         let budget = self.runtime_budget().transcript_governance_budget;
         let platform = self.store_platform_for_memory_space(OP)?;
-        if let Some(evidence) = learning_evidence.as_deref() {
-            if terminal_status != TurnTerminalStatus::Completed {
-                return Err(Error::config_code(
-                    OP,
-                    "learning_evidence_requires_completed_turn",
-                ));
-            }
-            for group in &evidence.method_learning_inputs {
-                for material in &group.materials {
-                    if let MethodLearningMaterialSourceV1::TranscriptItem { .. } = &material.source
-                    {
-                        // Validated against admitted items below inside single transaction.
-                    }
-                }
-            }
-        }
         let (source_scope, learning_ceiling) =
             self.resolve_v32_turn_governance_scope(&mut begin.mounted_relationship_id)?;
         let fallback_chat_id = (begin.key.channel_id == self.config.scope.channel)
             .then_some(self.config.scope.chat_id.as_str());
+        let learning_input_ref = learning_input.clone();
+        let mut admit = |header: &bm_core::memory::TranscriptTurnHeader,
+                         all_items: &[TranscriptItemRecord]| {
+            let Some(input) = learning_input_ref.as_deref() else {
+                return Ok(None);
+            };
+            self.admit_v32_turn_learning_input(
+                platform,
+                header,
+                all_items,
+                terminal_status,
+                input,
+                procedural_submission,
+            )
+            .map(Some)
+        };
         let report = platform.v32_finalize_unified_turn_atomic(
             &self.config.subject_id,
             &begin,
             &follow_up_items,
             terminal_status,
             execution_observation,
-            learning_evidence,
+            learning_input,
             None,
             source_scope,
             Some(learning_ceiling),
             fallback_chat_id,
             &budget,
             now_secs,
+            Some(&mut admit),
         )?;
         if report.permits_post_turn_learning {
             self.enqueue_post_turn_learning_for_v32_turn(platform, &report.header)?;
@@ -877,69 +884,6 @@ impl MemoryRuntime {
             Some(&self.transcript_access_scope()?),
         )
     }
-}
-
-fn validate_v32_turn_learning_evidence(
-    platform: &StorePlatform,
-    subject_id: &str,
-    key: &ConversationKey,
-    turn_id: &str,
-    evidence: &PostTurnLearningEvidenceV3,
-) -> Result<()> {
-    const OP: &str = "write.turn.finish";
-    let mut has_item_ref = false;
-    for group in &evidence.method_learning_inputs {
-        for material in &group.materials {
-            if matches!(
-                material.source,
-                MethodLearningMaterialSourceV1::TranscriptItem { .. }
-            ) {
-                has_item_ref = true;
-                break;
-            }
-        }
-    }
-    if !has_item_ref {
-        return Ok(());
-    }
-    let view = platform.v32_read_turn_items_page(subject_id, key, turn_id, None, usize::MAX)?;
-    for group in &evidence.method_learning_inputs {
-        for material in &group.materials {
-            let MethodLearningMaterialSourceV1::TranscriptItem { item_seq, item_id } =
-                &material.source
-            else {
-                continue;
-            };
-            let item: &TranscriptItemRecord = view
-                .items_page
-                .items
-                .iter()
-                .find(|candidate| candidate.item_seq == *item_seq && candidate.item_id == *item_id)
-                .ok_or_else(|| Error::config_code(OP, "learning_evidence_item_not_found"))?;
-            if item.synthetic {
-                return Err(Error::config_code(
-                    OP,
-                    "learning_evidence_synthetic_item_forbidden",
-                ));
-            }
-            if item.external_content {
-                return Err(Error::config_code(
-                    OP,
-                    "learning_evidence_external_item_forbidden",
-                ));
-            }
-            if item.redaction_state != TranscriptRedactionState::RawAvailable
-                || item.lifecycle_state == TranscriptLifecycleState::RawDeleted
-            {
-                return Err(Error::config_code(OP, "learning_evidence_raw_unavailable"));
-            }
-            let body = item_preview_text(item);
-            if !body.contains(&material.text) {
-                return Err(Error::config_code(OP, "learning_evidence_text_mismatch"));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn sanitize_turn_view_for_model_context(turn_view: &mut TranscriptTurnView) {

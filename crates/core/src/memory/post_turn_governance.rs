@@ -1501,6 +1501,42 @@ impl PostTurnGovernanceJob {
         Ok(job)
     }
 
+    /// Single source of truth for transitioning an active governance job into
+    /// the terminal `Cancelled` state across standard cancel, transcript
+    /// withdrawal (`DeleteRaw` / `Mask`), and ESP compact runtimes.
+    pub fn cancel(&self, reason: &str, now_secs: u64) -> Result<Self> {
+        if reason.trim().is_empty() || reason.chars().count() > MAX_POST_TURN_GOVERNANCE_ERROR_CHARS
+        {
+            return Err(Error::invalid_input(
+                "post_turn_governance_cancel",
+                "cancellation reason is required and must fit within contract bounds",
+            ));
+        }
+        if self.status.is_terminal() {
+            self.validate()?;
+            return Ok(self.clone());
+        }
+        let mut after = self.clone();
+        after.status = PostTurnGovernanceJobStatusV2::Cancelled;
+        after.state_revision = self.state_revision.checked_add(1).ok_or_else(|| {
+            Error::config("post_turn_governance_cancel", "job state revision overflow")
+        })?;
+        let ts = now_secs.max(self.updated_at).max(1);
+        after.next_attempt_at = None;
+        after.lease_owner = None;
+        after.lease_until = None;
+        after.attempt_authority = None;
+        after.execution_block_authority = None;
+        after.blocking_reason = Some(reason.to_string());
+        after.last_error_class = None;
+        after.last_failure_stage = None;
+        after.last_failure_code = None;
+        after.terminal_at = Some(ts);
+        after.updated_at = ts;
+        after.validate()?;
+        Ok(after)
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.identity.validate()?;
         if self.schema_version != POST_TURN_GOVERNANCE_JOB_SCHEMA_VERSION
