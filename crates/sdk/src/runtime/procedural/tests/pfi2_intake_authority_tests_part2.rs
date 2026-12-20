@@ -275,8 +275,14 @@ fn pfi2_source_delete_is_atomic_irreversible_and_reopen_preserves_identity() {
             mutations: ["shared-method-a", "shared-method-b"]
                 .into_iter()
                 .map(|id| MemoryEvidenceDocumentMutation::Delete {
-                    document_id: id.into(),
-                    expected_owner_revision: expected,
+                    owner: bm_core::memory::GovernedOwnerRevisionRef::try_new(
+                        bm_core::memory::GovernedMemoryOwnerRef::new(
+                            bm_core::memory::GovernedMemoryOwnerPlane::EvidenceDocument,
+                            id,
+                        ),
+                        expected,
+                    )
+                    .unwrap(),
                     scope: bm_core::memory::EvidenceDocumentScope::SpaceShared,
                 })
                 .collect(),

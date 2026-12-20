@@ -294,7 +294,12 @@ mod source_lineage_owner_tests {
             None,
             &bm_core::memory::SubjectSoulManifestAddressV1 {
                 namespace: "inner_life".into(),
-                physical_key: "inner:a".into(),
+                physical_key: crate::store_internal::schema::soul_layer::key(
+                    &owner,
+                    "inner_life",
+                    "inner:a",
+                )
+                .unwrap(),
             },
             &serde_json::json!({"raw":"private synthetic quote"}),
         )

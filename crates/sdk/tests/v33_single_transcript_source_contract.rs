@@ -161,6 +161,7 @@ fn v33_bug_a_visual_perception_source_use_roundtrip_and_manifest() {
         subject_id: SUBJECT.to_string(),
         relationship_id: None,
         source: PerceptionSourceKey {
+            subject_incarnation: 1,
             host_id: "host-bug-a".to_string(),
             device_id: Some("cam-0".to_string()),
             source_id: "src-bug-a".to_string(),
@@ -902,4 +903,548 @@ fn v33_bug_h_sqlite_tamper_on_turn_header_fails_closed_on_reopen() {
         }
     }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn v34_begin(key: &ConversationKey, id: &str) -> BeginTurnIntent {
+    BeginTurnIntent {
+        key: key.clone(),
+        turn_id: id.into(),
+        parent_turn_id: None,
+        supersedes_turn_id: None,
+        stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+        source: source(),
+        actor: None,
+        mounted_relationship_id: None,
+        host_refs: Vec::new(),
+        initial_items: vec![TranscriptItemInput::UserMessage {
+            text: format!("private-{id}"),
+            attachments: Vec::new(),
+            steering: false,
+            external_content: false,
+            observed_at: 20_001,
+            reply_to_item_id: None,
+            actor: None,
+        }],
+        now_secs: 20_001,
+    }
+}
+fn v34_finish(rt: &MemoryRuntime, key: &ConversationKey, id: &str) {
+    rt.finish_turn(FinishTurnIntent {
+        key: key.clone(),
+        turn_id: id.into(),
+        terminal_status: TurnTerminalStatus::Completed,
+        execution_observation: None,
+        learning_evidence: None,
+        selection_receipt_id: None,
+        now_secs: 20_003,
+    })
+    .unwrap();
+}
+
+#[test]
+fn v34_open_delete_atomic_and_reopen() {
+    for request in [false, true] {
+        for whole in [true, false] {
+            for mixed in [false, true] {
+                let (root, db, rt) = fresh_runtime(&format!("v34-{request}-{whole}-{mixed}"));
+                let key = conv_key("open-delete");
+                if mixed {
+                    rt.begin_turn(v34_begin(&key, "old")).unwrap();
+                    v34_finish(&rt, &key, "old");
+                }
+                let mut opening = v34_begin(&key, "open");
+                opening.initial_items.push(TranscriptItemInput::ToolCall {
+                    call_id: "orphan".into(),
+                    tool_name: "read".into(),
+                    arguments_json: "sensitive".repeat(5_000),
+                    risk_level: None,
+                    observed_at: 20_001,
+                    reply_to_item_id: None,
+                    actor: None,
+                });
+                let admitted = rt.begin_turn(opening).unwrap();
+                assert_eq!(admitted.items[1].owned_blob_keys().len(), 1);
+                let delete = || {
+                    if request {
+                        rt.request_transcript_lifecycle(bm_sdk::MemoryTranscriptLifecycleRequest {
+                            memory_space_id: SPACE.into(),
+                            channel_id: CHANNEL.into(),
+                            conversation_id: key.conversation_id.clone(),
+                            turn_id: (!whole).then(|| "open".into()),
+                            transition: TranscriptLifecycleTransition::DeleteRaw,
+                            reason: "erase".into(),
+                        })
+                        .unwrap()
+                        .transcript
+                        .affected_turns
+                    } else {
+                        let how = if whole {
+                            TranscriptLifecycleGranularity::Conversation
+                        } else {
+                            TranscriptLifecycleGranularity::Turn {
+                                turn_id: "open".into(),
+                            }
+                        };
+                        rt.transition_transcript_lifecycle(
+                            &key,
+                            &how,
+                            TranscriptLifecycleTransition::DeleteRaw,
+                        )
+                        .unwrap()
+                        .affected_turns
+                    }
+                };
+                assert_eq!(delete(), 1 + usize::from(mixed && whole));
+                assert_eq!(delete(), 0);
+                rt.verify_transcript_raw_deleted(&key, "open").unwrap();
+                if mixed {
+                    assert_eq!(rt.verify_transcript_raw_deleted(&key, "old").is_ok(), whole);
+                }
+                drop(rt);
+                let rt = open_runtime(&db, SUBJECT, 20_005);
+                rt.verify_transcript_raw_deleted(&key, "open").unwrap();
+                let begin = rt.begin_turn(v34_begin(&key, "new")).unwrap();
+                assert_eq!(begin.header.turn_seq, 2 + u64::from(mixed));
+                v34_finish(&rt, &key, "new");
+                drop(rt);
+                let verification = MemoryStoreHandle::verify_sqlite(
+                    &StoreBackendConfig::sqlite(&db, native_profile()).unwrap(),
+                )
+                .unwrap();
+                assert!(verification.is_valid(), "{verification:#?}");
+                std::fs::remove_dir_all(root).unwrap();
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "v33_single_transcript_source_contract/sqlite_compaction.rs"]
+mod sqlite_compaction;
+
+#[test]
+fn v34_spill_commitment_and_model_disclosure() {
+    let (root, db, rt) = fresh_runtime("spill-v34");
+    let key = conv_key("spill-direct");
+    let ceiling = rt
+        .runtime_budget()
+        .transcript_governance_budget
+        .tool_payload_blob_max_bytes;
+    let output = format!("secret-start{}secret-end", "あ".repeat(ceiling / 3));
+    let mut append = AppendTurnItemsIntent {
+        key: key.clone(),
+        turn_id: "spill".into(),
+        append_op_id: "result".into(),
+        items: vec![TranscriptItemInput::ToolResult {
+            call_id: "call".into(),
+            tool_name: "read".into(),
+            outcome: ToolResultOutcome::Succeeded,
+            summary: "safe-summary".into(),
+            output,
+            exit_code: None,
+            external_content: false,
+            external_spill_hint: Some("/tmp/private-hint".into()),
+            observed_at: 20_002,
+            reply_to_item_id: None,
+            actor: None,
+        }],
+        perception_source_uses: vec![],
+        external_content_manifest: None,
+        now_secs: 20_002,
+    };
+    for k in [&key, &conv_key("spill-other")] {
+        rt.begin_turn(v34_begin(k, "spill")).unwrap();
+        append.key = k.clone();
+        let report = rt.append_turn_items(append.clone()).unwrap();
+        assert_eq!(report.items.len(), 1);
+        assert!(report.items[0].owned_blob_keys().is_empty());
+    }
+    append.key = key.clone();
+    drop(rt);
+    let rt = open_runtime(&db, SUBJECT, 20_010);
+    append.now_secs += 3;
+    assert!(
+        rt.append_turn_items(append.clone())
+            .unwrap()
+            .already_applied
+    );
+    if let TranscriptItemInput::ToolResult {
+        external_spill_hint,
+        ..
+    } = &mut append.items[0]
+    {
+        *external_spill_hint = Some("/tmp/replaced".into());
+    }
+    assert!(rt.append_turn_items(append.clone()).is_err());
+    append.append_op_id = "op-2".into();
+    assert!(rt.append_turn_items(append).is_err());
+    let retry = rt.begin_turn(v34_begin(&key, "spill")).unwrap();
+    assert!(retry.already_committed);
+    assert_eq!(retry.items.len(), 1);
+    assert!(!serde_json::to_string(&retry)
+        .unwrap()
+        .contains("/tmp/private-hint"));
+    v34_finish(&rt, &key, "spill");
+    let view = |v| rt.read_turn_items_page(&key, "spill", None, 8, v).unwrap();
+    let ui = view(TranscriptReplayView::HostUi);
+    let item = ui.items_page.items.last().unwrap();
+    assert!(serde_json::to_string(&ui).unwrap().contains("private-hint"));
+    let model = serde_json::to_string(&view(TranscriptReplayView::ModelContext)).unwrap();
+    assert!(model.contains("safe-summary"));
+    for sentinel in ["secret-start", "secret-end", "private-hint"] {
+        assert!(!model.contains(sentinel));
+    }
+    let target = TranscriptLifecycleGranularity::Item {
+        turn_id: "spill".into(),
+        item_id: item.item_id.clone(),
+    };
+    rt.transition_transcript_lifecycle(&key, &target, TranscriptLifecycleTransition::Mask)
+        .unwrap();
+    for v in [
+        TranscriptReplayView::HostUi,
+        TranscriptReplayView::ModelContext,
+    ] {
+        let masked = serde_json::to_string(&view(v)).unwrap();
+        assert!(!masked.contains("safe-summary") && !masked.contains("private-hint"));
+    }
+    assert!(rt.begin_turn(v34_begin(&key, "spill")).is_err());
+    assert!(rt
+        .transition_transcript_lifecycle(&key, &target, TranscriptLifecycleTransition::Restore)
+        .is_err());
+    assert!(!serde_json::to_string(&view(TranscriptReplayView::HostUi))
+        .unwrap()
+        .contains("private-hint"));
+    rt.transition_transcript_lifecycle(
+        &key,
+        &TranscriptLifecycleGranularity::Item {
+            turn_id: "spill".into(),
+            item_id: item.item_id.clone(),
+        },
+        TranscriptLifecycleTransition::DeleteRaw,
+    )
+    .unwrap();
+    rt.verify_transcript_raw_deleted(&key, "spill").unwrap();
+    let serialized = serde_json::to_string(&view(TranscriptReplayView::ModelContext)).unwrap();
+    assert!(!serialized.contains("safe-summary"));
+    drop(rt);
+    let reopened = open_runtime(&db, SUBJECT, 20_020);
+    reopened
+        .verify_transcript_raw_deleted(&key, "spill")
+        .unwrap();
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn v34_transcript_ownership_checked_before_interrupt_read_and_erase() {
+    let (root, db, rt) = fresh_runtime("v34-ownership");
+    let key = conv_key("owners");
+    let blank = bm_sdk::CreateConversationIntent {
+        key: conv_key("reserved"),
+        title: Some("before-first-turn".into()),
+        external_thread_id: None,
+        now_secs: 20000,
+    };
+    rt.create_conversation(blank.clone()).unwrap();
+    let blank_report = rt
+        .transition_transcript_lifecycle(
+            &blank.key,
+            &TranscriptLifecycleGranularity::Conversation,
+            TranscriptLifecycleTransition::DeleteRaw,
+        )
+        .unwrap();
+    assert_eq!(
+        (blank_report.affected_turns, blank_report.affected_items),
+        (0, 0)
+    );
+    let mut forged = v34_begin(&key, "rejected");
+    forged.mounted_relationship_id = Some("forged-edge".into());
+    assert!(rt.begin_turn(forged).is_err());
+    rt.begin_turn(v34_begin(&key, "protected")).unwrap();
+    rt.bind_gateway_response_turn("protected-response", &key, "protected")
+        .unwrap();
+    let scoped = rt.scoped_runtime().clone();
+    drop(rt);
+    for delegated in [true, false] {
+        let mut other = scoped.clone();
+        if delegated {
+            other.actor_subject_id = bm_sdk::primary_human_subject_id(OWNER);
+        } else {
+            other.relationship_scope = Some(bm_core::memory::RelationshipScope {
+                relationship_id: "other".into(),
+                channel: CHANNEL.into(),
+                conversation_id: Some(key.conversation_id.clone()),
+            });
+        }
+        let handle =
+            MemoryStoreHandle::open(StoreBackendConfig::sqlite(&db, native_profile()).unwrap())
+                .unwrap();
+        let outsider = MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("v33-agent", OWNER).unwrap())
+            .subject_id(SUBJECT)
+            .scope(MemoryScope::new(CHANNEL, "conv-default").unwrap())
+            .scoped_runtime(other)
+            .store(handle)
+            .build()
+            .unwrap();
+        let mut interrupt = v34_begin(&key, "intruder");
+        interrupt.stale_open_turn_policy = StaleOpenTurnPolicy::AutoInterrupt;
+        assert!(outsider.begin_turn(interrupt).is_err());
+        assert!(outsider.read_conversation_meta(&key).is_err());
+        assert!(outsider
+            .update_conversation_meta(bm_sdk::UpdateConversationMetaIntent {
+                key: key.clone(),
+                title: Some(Some("hijack".into())),
+                lifecycle: None,
+                external_thread_id: None,
+                now_secs: 20003
+            })
+            .is_err());
+        assert!(outsider.read_conversation_meta(&blank.key).is_err());
+        assert!(outsider.create_conversation(blank.clone()).is_err());
+        assert!(outsider
+            .begin_turn(v34_begin(&blank.key, "hijack"))
+            .is_err());
+        assert!(outsider
+            .list_conversations(bm_sdk::MemoryConversationListRequest {
+                channel_id: None,
+                view: TranscriptReplayView::HostUi,
+                lifecycle: bm_sdk::TranscriptCatalogLifecycle::ActiveOnly,
+                limit: 10,
+                cursor: None
+            })
+            .unwrap()
+            .page
+            .conversations
+            .is_empty());
+        assert!(outsider
+            .bind_gateway_response_turn("attacker", &key, "protected")
+            .is_err());
+        assert_eq!(
+            outsider
+                .lookup_gateway_response_turn("protected-response")
+                .unwrap(),
+            None
+        );
+        assert!(outsider
+            .read_turn_items_page(&key, "protected", None, 8, TranscriptReplayView::HostUi)
+            .is_err());
+        assert!(outsider
+            .transition_transcript_lifecycle(
+                &key,
+                &TranscriptLifecycleGranularity::Conversation,
+                TranscriptLifecycleTransition::DeleteRaw
+            )
+            .is_err());
+        assert!(outsider
+            .request_transcript_lifecycle(bm_sdk::MemoryTranscriptLifecycleRequest {
+                memory_space_id: SPACE.into(),
+                channel_id: CHANNEL.into(),
+                conversation_id: key.conversation_id.clone(),
+                turn_id: Some("protected".into()),
+                transition: TranscriptLifecycleTransition::DeleteRaw,
+                reason: "foreign".into()
+            })
+            .is_err());
+    }
+    let rt = open_runtime(&db, SUBJECT, 20_010);
+    let view = rt
+        .read_turn_items_page(&key, "protected", None, 8, TranscriptReplayView::HostUi)
+        .unwrap();
+    assert!(view.header.turn_phase.is_open());
+    assert_eq!(view.items_page.items.len(), 1);
+    drop(rt);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn v34_recreated_mounted_subject_gets_fresh_turn_and_durable_receipt() {
+    use bm_sdk::{
+        MemoryMutationOperationIdentity, MemoryMutationOperationKind, SubjectLifecycleState,
+    };
+    let (root, db, rt) = fresh_runtime("recreation");
+    let key = conv_key("conv-default");
+    let compact = || bm_sdk::MemoryConversationCompactionRequest {
+        key: key.clone(),
+        through_sequence: 1,
+        request_governance: false,
+        operation: MemoryMutationOperationIdentity::new(
+            "compact-both",
+            SPACE,
+            SUBJECT,
+            SUBJECT,
+            MemoryMutationOperationKind::ConversationCompaction,
+        )
+        .unwrap(),
+    };
+    let op = || {
+        MemoryMutationOperationIdentity::new(
+            "same-op",
+            SPACE,
+            SUBJECT,
+            SUBJECT,
+            MemoryMutationOperationKind::BeginTurn,
+        )
+        .unwrap()
+    };
+    let bad = MemoryMutationOperationIdentity::new(
+        "same-op",
+        SPACE,
+        SUBJECT,
+        bm_sdk::primary_human_subject_id(OWNER),
+        MemoryMutationOperationKind::BeginTurn,
+    )
+    .unwrap();
+    assert!(rt.begin_turn_durable(v34_begin(&key, "same"), bad).is_err());
+    let prior = rt
+        .begin_turn_durable(v34_begin(&key, "same"), op())
+        .unwrap();
+    assert_eq!(prior.receipt.identity.mounted_incarnation(), 1);
+    v34_finish(&rt, &key, "same");
+    let old_checkpoint = rt.compact_conversation(compact()).unwrap();
+    let archive_scope = MemoryArchiveScope::subject(SPACE, SUBJECT).unwrap();
+    let policy = MemorySpacePrivateMaterialPolicy::IncludePrivate;
+    let export = || MemorySpaceExportRequest {
+        scope: archive_scope.clone(),
+        private_material_policy: policy,
+    };
+    let first_archive = rt.export_memory_space(export()).unwrap().archive;
+    drop(rt);
+    let store = MemoryStoreHandle::open(StoreBackendConfig::sqlite(&db, native_profile()).unwrap())
+        .unwrap();
+    let mount = || {
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("v33-agent", OWNER).unwrap())
+            .subject_id(SUBJECT)
+            .scope(MemoryScope::new(CHANNEL, "conv-default").unwrap())
+            .store(store.clone())
+            .build()
+            .unwrap()
+    };
+    let stale = mount();
+    let current = store.subject_authority_root(SPACE).unwrap().unwrap();
+    let id = current.registry.active_ref(SUBJECT).unwrap();
+    let original = current.registry.subject(SUBJECT).unwrap().clone();
+    let mut retired = original.clone();
+    retired.lifecycle_state = SubjectLifecycleState::Retired;
+    let mut rows = current.registry.clone();
+    rows.upsert_subject(retired).unwrap();
+    let retired = store
+        .compare_exchange_subject_registry(&current, rows)
+        .unwrap();
+    let mut rows = retired.registry.clone();
+    rows.recreate_subject(&id, original).unwrap();
+    store
+        .compare_exchange_subject_registry(&retired, rows)
+        .unwrap();
+    assert!(stale
+        .read_turn_items_page(&key, "same", None, 2, TranscriptReplayView::HostUi)
+        .is_err());
+    assert!(stale
+        .begin_turn_durable(v34_begin(&key, "same"), op())
+        .is_err());
+    assert!(stale.read_conversation_meta(&key).is_err());
+    assert!(stale.lookup_gateway_response_turn("any").is_err());
+    let current = mount();
+    assert_eq!(current.subject_id(), SUBJECT);
+    assert!(current
+        .read_turn_items_page(&key, "same", None, 2, TranscriptReplayView::HostUi)
+        .is_err());
+    let mut begin = v34_begin(&key, "same");
+    if let TranscriptItemInput::UserMessage { text, .. } = &mut begin.initial_items[0] {
+        *text = "new-generation".into();
+    }
+    assert!(current
+        .begin_turn_durable(begin.clone(), prior.receipt.identity.clone())
+        .is_err());
+    let fresh = current.begin_turn_durable(begin.clone(), op()).unwrap();
+    assert!(!fresh.replayed);
+    assert_eq!(fresh.receipt.identity.mounted_incarnation(), 2);
+    assert_ne!(
+        prior.receipt.identity.storage_key(),
+        fresh.receipt.identity.storage_key()
+    );
+    assert!(current.begin_turn_durable(begin, op()).unwrap().replayed);
+    v34_finish(&current, &key, "same");
+    let checkpoint = current.compact_conversation(compact()).unwrap();
+    assert!(!checkpoint.replayed);
+    assert_eq!(checkpoint.receipt.identity.mounted_incarnation(), 2);
+    assert_ne!(
+        checkpoint.receipt.identity.storage_key(),
+        old_checkpoint.receipt.identity.storage_key()
+    );
+    assert!(current.compact_conversation(compact()).unwrap().replayed);
+    assert!(stale
+        .transition_transcript_lifecycle(
+            &key,
+            &TranscriptLifecycleGranularity::Conversation,
+            TranscriptLifecycleTransition::DeleteRaw
+        )
+        .is_err());
+    drop((current, stale, store));
+    let current = open_runtime(&db, SUBJECT, 20_009);
+    let view = current
+        .read_turn_items_page(&key, "same", None, 2, TranscriptReplayView::HostUi)
+        .unwrap();
+    let json = serde_json::to_string(&view).unwrap();
+    assert!(json.contains("new-generation") && !json.contains("private-same"));
+    let exported = current.export_memory_space(export()).unwrap().archive;
+    assert_ne!(first_archive.root().scope, exported.root().scope);
+    let encoded = exported.to_verified_bytes().unwrap();
+    let payload = String::from_utf8_lossy(&encoded);
+    assert!(payload.contains("new-generation") && !payload.contains("private-same"));
+    let envelope: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    let events = envelope["snapshot"]["events"].as_array().unwrap();
+    let owner = exported.root().scope.mounted_subject_id().unwrap();
+    assert!(!events.is_empty());
+    for event in events {
+        assert_eq!(event["scope"]["subject_id"], owner);
+        assert_eq!(
+            event["scope"]["physical_owning_scope"]["mounted_subject_id"],
+            owner
+        );
+    }
+    let original_events = || {
+        current
+            .replay_harness()
+            .export_store_snapshot()
+            .unwrap()
+            .events
+            .into_iter()
+            .filter(|e| e.scope.subject_id == SUBJECT)
+            .collect::<Vec<_>>()
+    };
+    let untouched = original_events();
+    assert!(!untouched.is_empty());
+    let restore = |archive| MemorySpaceImportRequest {
+        scope: archive_scope.clone(),
+        expected_private_material_policy: policy,
+        archive,
+    };
+    assert!(current.import_memory_space(restore(first_archive)).is_err());
+    current.import_memory_space(restore(exported)).unwrap();
+    assert_eq!(original_events(), untouched);
+    let stream = root.join("current.archive");
+    let restored = root.join("restored.sqlite3");
+    current
+        .export_memory_space_stream(export(), &stream, |_| std::ops::ControlFlow::Continue(()))
+        .unwrap();
+    current
+        .restore_memory_space_stream_to_new_sqlite(
+            archive_scope.clone(),
+            policy,
+            &stream,
+            &restored,
+            |_| std::ops::ControlFlow::Continue(()),
+        )
+        .unwrap();
+    drop(current);
+    let replay = open_runtime(&restored, SUBJECT, 20_020);
+    let view = replay
+        .read_turn_items_page(&key, "same", None, 2, TranscriptReplayView::HostUi)
+        .unwrap();
+    let payload = serde_json::to_string(&view).unwrap();
+    assert!(payload.contains("new-generation") && !payload.contains("private-same"));
+    drop(replay);
+    std::fs::remove_dir_all(root).unwrap();
 }

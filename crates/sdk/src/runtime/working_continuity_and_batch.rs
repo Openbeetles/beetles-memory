@@ -408,6 +408,17 @@ impl MemoryRuntime {
         result.map(|(report, _)| report)
     }
 
+    // Offline maintenance must use the leased connection for every planner,
+    // including graph and facet lookups which load through the runtime.
+    pub(super) fn maintenance_runtime(&self, store: StorePlatform, now: u64) -> Result<Self> {
+        self.batch_runtime(
+            store,
+            self.perception.clone(),
+            &Arc::new(BatchObservers::default()),
+            Arc::new(TurnBatchClock(now)),
+        )
+    }
+
     fn batch_runtime(
         &self,
         store: StorePlatform,

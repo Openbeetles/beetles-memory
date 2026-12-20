@@ -50,7 +50,11 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let platform = self.store_platform_for_memory_space(OP)?;
-        let meta = platform.v32_create_conversation(&self.config.subject_id, &intent)?;
+        let meta = platform.v32_create_conversation(
+            &self.config.subject_id,
+            &intent,
+            Some(&self.transcript_access_scope()?),
+        )?;
         self.audit(OP, true, "conversation_created");
         Ok(meta)
     }
@@ -66,7 +70,11 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let platform = self.store_platform_for_memory_space(OP)?;
-        let meta = platform.v32_update_conversation_meta(&self.config.subject_id, &intent)?;
+        let meta = platform.v32_update_conversation_meta(
+            &self.config.subject_id,
+            &intent,
+            Some(&self.transcript_access_scope()?),
+        )?;
         self.audit(OP, true, "conversation_meta_updated");
         Ok(meta)
     }
@@ -81,7 +89,7 @@ impl MemoryRuntime {
         let budget = self.runtime_budget().transcript_governance_budget;
         let platform = self.store_platform_for_memory_space(OP)?;
         let (source_scope, learning_ceiling) =
-            self.resolve_v32_turn_governance_scope(intent.mounted_relationship_id.as_deref())?;
+            self.resolve_v32_turn_governance_scope(&mut intent.mounted_relationship_id)?;
         let report = platform.v32_begin_turn_with_scope(
             &self.config.subject_id,
             &intent,
@@ -113,6 +121,7 @@ impl MemoryRuntime {
         }
         let budget = self.runtime_budget().transcript_governance_budget;
         let platform = self.store_platform_for_memory_space(OP)?;
+        self.authorize_unified_turn(platform, &intent.key, &intent.turn_id)?;
         self.attach_live_visual_and_external_taint(platform, &mut intent)?;
         let report = platform.v32_append_turn_items(&self.config.subject_id, &intent, &budget)?;
         self.audit(
@@ -136,6 +145,11 @@ impl MemoryRuntime {
         }
         let budget = self.runtime_budget().transcript_governance_budget;
         let platform = self.store_platform_for_memory_space(OP)?;
+        self.authorize_unified_turn(
+            self.store_platform_for_memory_space(OP)?,
+            &intent.key,
+            &intent.turn_id,
+        )?;
         if let Some(evidence) = intent.learning_evidence.as_deref() {
             if intent.terminal_status != TurnTerminalStatus::Completed {
                 return Err(Error::config_code(
@@ -174,7 +188,20 @@ impl MemoryRuntime {
         const OP: &str = "write.conversation.create";
         self.ensure_visible(OP, self.capabilities.write)?;
         self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
-        let intent_digest = durable_intent_digest("v32_create_conversation_durable_v1", &intent)?;
+        if operation.operation_kind()
+            != bm_core::memory::MemoryMutationOperationKind::CreateConversation
+        {
+            return Err(Error::invalid_input_code(
+                "transcript_operation",
+                "operation_kind_mismatch",
+            ));
+        }
+        let operation = operation
+            .bind_runtime_subjects(self.scoped_runtime(), &self.transcript_access_scope()?)?;
+        let intent_digest = durable_intent_digest(
+            "v32_create_conversation_durable_v1",
+            &(&self.transcript_access_scope()?, &intent),
+        )?;
         if intent.now_secs == 0 {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
@@ -182,6 +209,7 @@ impl MemoryRuntime {
         let exec = platform.v32_create_conversation_durable(
             &self.config.subject_id,
             &intent,
+            &self.transcript_access_scope()?,
             &operation,
             &intent_digest,
         )?;
@@ -197,8 +225,20 @@ impl MemoryRuntime {
         const OP: &str = "write.conversation.update";
         self.ensure_visible(OP, self.capabilities.write)?;
         self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
-        let intent_digest =
-            durable_intent_digest("v32_update_conversation_meta_durable_v1", &intent)?;
+        if operation.operation_kind()
+            != bm_core::memory::MemoryMutationOperationKind::UpdateConversationMeta
+        {
+            return Err(Error::invalid_input_code(
+                "transcript_operation",
+                "operation_kind_mismatch",
+            ));
+        }
+        let operation = operation
+            .bind_runtime_subjects(self.scoped_runtime(), &self.transcript_access_scope()?)?;
+        let intent_digest = durable_intent_digest(
+            "v32_update_conversation_meta_durable_v1",
+            &(&self.transcript_access_scope()?, &intent),
+        )?;
         if intent.now_secs == 0 {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
@@ -206,6 +246,7 @@ impl MemoryRuntime {
         let exec = platform.v32_update_conversation_meta_durable(
             &self.config.subject_id,
             &intent,
+            &self.transcript_access_scope()?,
             &operation,
             &intent_digest,
         )?;
@@ -221,14 +262,25 @@ impl MemoryRuntime {
         const OP: &str = "write.turn.begin";
         self.ensure_visible(OP, self.capabilities.write)?;
         self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
-        let intent_digest = durable_intent_digest("v32_begin_turn_durable_v1", &intent)?;
+        if operation.operation_kind() != bm_core::memory::MemoryMutationOperationKind::BeginTurn {
+            return Err(Error::invalid_input_code(
+                "transcript_operation",
+                "operation_kind_mismatch",
+            ));
+        }
+        let operation = operation
+            .bind_runtime_subjects(self.scoped_runtime(), &self.transcript_access_scope()?)?;
+        let intent_digest = durable_intent_digest(
+            "v32_begin_turn_durable_v1",
+            &(&self.transcript_access_scope()?, &intent),
+        )?;
         if intent.now_secs == 0 {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let budget = self.runtime_budget().transcript_governance_budget;
         let platform = self.store_platform_for_memory_space(OP)?;
         let (source_scope, learning_ceiling) =
-            self.resolve_v32_turn_governance_scope(intent.mounted_relationship_id.as_deref())?;
+            self.resolve_v32_turn_governance_scope(&mut intent.mounted_relationship_id)?;
         let exec = platform.v32_begin_turn_durable_with_scope(
             &self.config.subject_id,
             &intent,
@@ -250,12 +302,34 @@ impl MemoryRuntime {
         const OP: &str = "write.turn.append";
         self.ensure_visible(OP, self.capabilities.write)?;
         self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
-        let intent_digest = durable_intent_digest("v32_append_turn_items_durable_v1", &intent)?;
+        if operation.operation_kind()
+            != bm_core::memory::MemoryMutationOperationKind::AppendTurnItems
+            && !(operation.operation_kind()
+                == bm_core::memory::MemoryMutationOperationKind::RecordWorkMilestone
+                && matches!(
+                    intent.items.as_slice(),
+                    [TranscriptItemInput::WorkMilestone { .. }]
+                ))
+        {
+            return Err(Error::invalid_input_code(
+                "transcript_operation",
+                "operation_kind_mismatch",
+            ));
+        }
+        let operation = operation
+            .bind_runtime_subjects(self.scoped_runtime(), &self.transcript_access_scope()?)?;
+        let intent_digest = format!(
+            "sha256:{}",
+            intent
+                .append_commitment(Some(&self.transcript_access_scope()?))?
+                .1
+        );
         if intent.now_secs == 0 {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let budget = self.runtime_budget().transcript_governance_budget;
         let platform = self.store_platform_for_memory_space(OP)?;
+        self.authorize_unified_turn(platform, &intent.key, &intent.turn_id)?;
         self.attach_live_visual_and_external_taint(platform, &mut intent)?;
         let exec = platform.v32_append_turn_items_durable(
             &self.config.subject_id,
@@ -276,12 +350,28 @@ impl MemoryRuntime {
         const OP: &str = "write.turn.finish";
         self.ensure_visible(OP, self.capabilities.write)?;
         self.enforce_v32_memory_space(OP, &intent.key.memory_space_id)?;
-        let intent_digest = durable_intent_digest("v32_finish_turn_durable_v1", &intent)?;
+        if operation.operation_kind() != bm_core::memory::MemoryMutationOperationKind::FinishTurn {
+            return Err(Error::invalid_input_code(
+                "transcript_operation",
+                "operation_kind_mismatch",
+            ));
+        }
+        let operation = operation
+            .bind_runtime_subjects(self.scoped_runtime(), &self.transcript_access_scope()?)?;
+        let intent_digest = durable_intent_digest(
+            "v32_finish_turn_durable_v1",
+            &(&self.transcript_access_scope()?, &intent),
+        )?;
         if intent.now_secs == 0 {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let budget = self.runtime_budget().transcript_governance_budget;
         let platform = self.store_platform_for_memory_space(OP)?;
+        self.authorize_unified_turn(
+            self.store_platform_for_memory_space(OP)?,
+            &intent.key,
+            &intent.turn_id,
+        )?;
         if let Some(evidence) = intent.learning_evidence.as_deref() {
             if intent.terminal_status != TurnTerminalStatus::Completed {
                 return Err(Error::config_code(
@@ -393,7 +483,7 @@ impl MemoryRuntime {
             }
         }
         let (source_scope, learning_ceiling) =
-            self.resolve_v32_turn_governance_scope(begin.mounted_relationship_id.as_deref())?;
+            self.resolve_v32_turn_governance_scope(&mut begin.mounted_relationship_id)?;
         let fallback_chat_id = (begin.key.channel_id == self.config.scope.channel)
             .then_some(self.config.scope.chat_id.as_str());
         let report = platform.v32_finalize_unified_turn_atomic(
@@ -419,23 +509,23 @@ impl MemoryRuntime {
 
     fn resolve_v32_turn_governance_scope(
         &self,
-        requested_relationship_id: Option<&str>,
+        requested_relationship_id: &mut Option<String>,
     ) -> Result<(
         Option<Box<bm_core::memory::PrivateFactScope>>,
         bm_core::memory::authorization::LearningControls,
     )> {
-        let scope = bm_core::memory::PrivateFactScope::resolve(
-            &self.config.subject_registry,
-            &self.config.scoped_runtime,
-        )
-        .ok()
-        .filter(|resolved| {
-            resolved
-                .relationship()
-                .map(|edge| edge.relationship_id.as_str())
-                == requested_relationship_id
-        })
-        .map(Box::new);
+        let resolved = self.transcript_access_scope()?;
+        let mounted = resolved
+            .relationship()
+            .map(|edge| edge.relationship_id.as_str());
+        if requested_relationship_id
+            .as_deref()
+            .is_some_and(|id| Some(id) != mounted)
+        {
+            return Err(Error::conflict("turn.governance", "relationship_mismatch"));
+        }
+        *requested_relationship_id = mounted.map(str::to_owned);
+        let scope = Some(Box::new(resolved));
         let ceiling = self
             .config
             .subject_registry
@@ -615,9 +705,14 @@ impl MemoryRuntime {
         key: &ConversationKey,
     ) -> Result<Option<ConversationMeta>> {
         const OP: &str = "query.conversation.meta";
+        self.ensure_visible(OP, self.capabilities.transcript_replay)?;
         self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
         let platform = self.store_platform_for_memory_space(OP)?;
-        platform.v32_read_conversation_meta(&self.config.subject_id, key)
+        let meta = platform.v32_read_conversation_meta(&self.config.subject_id, key)?;
+        if let Some(meta) = &meta {
+            platform.check_metadata_access(meta, Some(&self.transcript_access_scope()?))?;
+        }
+        Ok(meta)
     }
 
     pub fn bind_gateway_response_turn(
@@ -632,7 +727,7 @@ impl MemoryRuntime {
         let platform = self.store_platform_for_memory_space(OP)?;
         let now_secs = self.config.clock.now_secs().max(1);
         platform.v32_bind_gateway_response_turn(
-            &self.config.subject_id,
+            &self.transcript_access_scope()?,
             response_id,
             key,
             turn_id,
@@ -645,14 +740,25 @@ impl MemoryRuntime {
         response_id: &str,
     ) -> Result<Option<(ConversationKey, String)>> {
         const OP: &str = "query.gateway.response_turn_map";
+        self.ensure_visible(OP, self.capabilities.transcript_replay)?;
         let platform = self.store_platform_for_memory_space(OP)?;
-        platform.v32_lookup_gateway_response_turn(
-            &self.config.memory_space_id,
-            &self.config.subject_id,
-            response_id,
-        )
+        platform.v32_lookup_gateway_response_turn(&self.transcript_access_scope()?, response_id)
     }
 
+    fn authorize_unified_turn(
+        &self,
+        platform: &StorePlatform,
+        key: &ConversationKey,
+        id: &str,
+    ) -> Result<()> {
+        let head = platform
+            .v32_read_turn_items_page(&self.config.subject_id, key, id, None, 0)?
+            .header;
+        if !self.transcript_access_scope()?.permits_turn_header(&head) {
+            return Err(Error::not_found("transcript", "turn not found"));
+        }
+        Ok(())
+    }
     pub fn read_turn_items_page(
         &self,
         key: &ConversationKey,
@@ -682,8 +788,22 @@ impl MemoryRuntime {
             cursor,
             bounded,
         )?;
+        if !self
+            .transcript_access_scope()?
+            .permits_turn_header(&turn_view.header)
+        {
+            return Err(Error::not_found(OP, "turn not found"));
+        }
+        for item in &mut turn_view.items_page.items {
+            item.project_for_transcript_view(view, turn_view.header.redaction_state);
+        }
         if view == TranscriptReplayView::ModelContext {
             sanitize_turn_view_for_model_context(&mut turn_view);
+        }
+        // Settled observations are internal derived material and can refer to a masked
+        // item outside this page. Only the authorized item projection may disclose it.
+        if let Some(summary) = turn_view.header.settled_summary.as_mut() {
+            summary.tool_observations.clear();
         }
         Ok(turn_view)
     }
@@ -696,6 +816,7 @@ impl MemoryRuntime {
         self.ensure_transcript_query_visible(OP, self.capabilities.transcript_replay, query.view)?;
         self.enforce_v32_memory_space(OP, &query.key.memory_space_id)?;
         let platform = self.store_platform_for_memory_space(OP)?;
+        self.authorize_unified_turn(platform, &query.key, &query.turn_id)?;
         platform.v32_read_transcript_blob(&self.config.subject_id, query)
     }
 
@@ -711,14 +832,18 @@ impl MemoryRuntime {
         let now_secs = self.config.clock.now_secs().max(1);
         let budget = self.runtime_budget().transcript_governance_budget;
         let platform = self.store_platform_for_memory_space(OP)?;
-        let report = platform.v32_transition_lifecycle(
+        let report = platform.transition_in_scope(
             &self.config.subject_id,
             key,
             granularity,
             transition,
             now_secs,
             &budget,
+            Some(&self.transcript_access_scope()?),
         )?;
+        if report.mutation_report.learning_work_enqueued {
+            self.notify_learning_wake_sinks();
+        }
         self.audit(OP, true, "transcript_lifecycle_transitioned");
         Ok(report)
     }
@@ -732,6 +857,7 @@ impl MemoryRuntime {
         self.ensure_visible(OP, self.capabilities.inspection)?;
         self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
         let platform = self.store_platform_for_memory_space(OP)?;
+        self.authorize_unified_turn(platform, key, turn_id)?;
         platform.v32_verify_raw_deleted(&self.config.subject_id, key, turn_id)
     }
 
@@ -745,7 +871,11 @@ impl MemoryRuntime {
             self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
         }
         let platform = self.store_platform_for_memory_space(OP)?;
-        platform.v32_query_execution_observations(&self.config.subject_id, query)
+        platform.scoped_execution_observations(
+            &self.config.subject_id,
+            query,
+            Some(&self.transcript_access_scope()?),
+        )
     }
 }
 
@@ -836,44 +966,6 @@ fn sanitize_turn_view_for_model_context(turn_view: &mut TranscriptTurnView) {
                         | bm_core::memory::MemoryEvidenceAuthority::OperatorDiagnostic
                 )
         });
-        for item in &mut turn_view.items_page.items {
-            match &mut item.payload {
-                TranscriptItemPayload::ToolCall(body) => {
-                    if let bm_core::memory::PayloadRef::BlobBacked {
-                        head_tail_preview,
-                        byte_len,
-                        ..
-                    } = &body.arguments_json
-                    {
-                        body.arguments_json = bm_core::memory::PayloadRef::SummaryOnly {
-                            summary: head_tail_preview.clone(),
-                            original_byte_len: *byte_len,
-                            external_spill_hint: None,
-                        };
-                    }
-                }
-                TranscriptItemPayload::ToolResult(body) => {
-                    if let bm_core::memory::PayloadRef::BlobBacked {
-                        head_tail_preview,
-                        byte_len,
-                        ..
-                    } = &body.output
-                    {
-                        let summary = if body.summary.is_empty() {
-                            head_tail_preview.clone()
-                        } else {
-                            body.summary.clone()
-                        };
-                        body.output = bm_core::memory::PayloadRef::SummaryOnly {
-                            summary,
-                            original_byte_len: *byte_len,
-                            external_spill_hint: None,
-                        };
-                    }
-                }
-                _ => {}
-            }
-        }
     }
     let (visible_refs, _, _) = bm_core::memory::filter_host_refs_for_transcript_view(
         &turn_view.header.turn_id,

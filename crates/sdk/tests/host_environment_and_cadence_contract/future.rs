@@ -104,7 +104,7 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    #[cfg(feature = "sqlite-store")]
+    #[cfg(all(feature = "sqlite-store", feature = "deferred-source-proof"))]
     pub(crate) fn sqlite_path(&self) -> std::path::PathBuf {
         self.root.join("memory.sqlite")
     }
@@ -192,17 +192,47 @@ fn seed_delayed(revision: Option<&str>, delay: u64) -> Fixture {
         )
         .unwrap(),
     };
+    seed_registered(&fixture, revision, delay);
+    fixture
+}
+
+fn seed_registered(fixture: &Fixture, revision: Option<&str>, delay: u64) {
     run_idle_scenario(
         false,
         Some(Seed {
-            fixture: &fixture,
+            fixture,
             delay,
             revision,
             subject: &bm_sdk::default_agent_subject_id("idle-agent"),
         }),
         Some(900),
     );
-    fixture
+}
+
+pub(crate) fn recreate_and_seed(fixture: &Fixture, focus: &str) {
+    let store = fixture.store();
+    let root = store
+        .subject_authority_root(&bm_sdk::default_memory_space_id("idle-owner"))
+        .unwrap()
+        .unwrap();
+    let id = root
+        .registry
+        .active_ref(&bm_sdk::default_agent_subject_id("idle-agent"))
+        .unwrap();
+    let original = root.registry.subject(&id.subject_id).unwrap().clone();
+    let mut registry = root.registry.clone();
+    let graph = bm_sdk::SubjectRelationshipGraph::single_agent_default(&registry).unwrap();
+    registry.retire_with_relationships(&id, &graph).unwrap();
+    let root = store
+        .compare_exchange_subject_registry(&root, registry)
+        .unwrap();
+    let mut registry = root.registry.clone();
+    registry.recreate_subject(&id, original).unwrap();
+    store
+        .compare_exchange_subject_registry(&root, registry)
+        .unwrap();
+    drop(store);
+    seed_registered(fixture, Some(focus), 0);
 }
 
 // This consumer receives neither the seeding model nor the group label. It
@@ -556,6 +586,7 @@ pub(crate) fn withdraw(runtime: &MemoryRuntime) {
         .unwrap();
 }
 
+#[cfg(feature = "deferred-source-proof")]
 pub(crate) fn delete_raw(runtime: &MemoryRuntime) {
     runtime
         .request_transcript_lifecycle(bm_sdk::MemoryTranscriptLifecycleRequest {

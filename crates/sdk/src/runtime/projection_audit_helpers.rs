@@ -14,17 +14,7 @@ impl MemoryRuntime {
         // The same mounted agent may serve multiple humans. Maintenance
         // preserves their anchors too, even when the actor initiating it differs.
         self.validate_subject_visibility_policy_registry_membership(policy)?;
-        let registry = &self.config.subject_registry;
-        let Ok(mounted) = registry.active_ref(mounted_subject_id) else {
-            return Ok(false);
-        };
-        if let Some(scope) = policy.private_scope() {
-            return Ok(scope.mounted() == &mounted
-                && registry.active_ref(&scope.actor().subject_id).as_ref().ok()
-                    == Some(scope.actor()));
-        }
-        Ok(policy.decision_for_subject(mounted_subject_id)?
-            == MemorySubjectVisibilityDecision::Allowed)
+        policy.permits_graph_placement(&self.config.memory_space_id, mounted_subject_id)
     }
 
     pub(super) fn graph_owner_bindings_from_store_for_subject(

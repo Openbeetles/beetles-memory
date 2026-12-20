@@ -180,6 +180,15 @@ fn production_seeded_small_subject_archive_round_trips_after_governed_writes() {
         &fixture.root.join("restored.sqlite3"),
         counts.iter().sum::<u64>() as i64,
     );
+    // Retain only the closed synthetic source for the independent offline
+    // verifier. Never overwrite an existing database or reuse a live handle.
+    if let Some(output) = std::env::var_os("BM_TEST_RETAIN_GOVERNED_FIXTURE") {
+        let mut source = std::fs::File::open(&path).unwrap();
+        let mut copy = std::fs::File::create_new(output).unwrap();
+        let copied = std::io::copy(&mut source, &mut copy).unwrap();
+        assert_eq!(copied, source.metadata().unwrap().len());
+        copy.sync_all().unwrap();
+    }
 }
 
 #[test]

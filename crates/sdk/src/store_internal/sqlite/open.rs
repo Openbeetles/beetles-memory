@@ -144,7 +144,7 @@ fn sqlite_schema_inventory(connection: &Connection, limit: i64) -> Result<Vec<Sq
                     CASE WHEN octet_length(sql)<=16384 THEN sql END
              FROM sqlite_schema
              WHERE type IN ('table', 'index', 'trigger', 'view')
-             ORDER BY rowid LIMIT ?1",
+             ORDER BY type, name, tbl_name LIMIT ?1",
         )
         .map_err(|error| Error::storage("sqlite_store_open_preflight", error))?;
     let rows = statement
@@ -244,6 +244,23 @@ fn sqlite_cache_misses(db: &Connection) -> Result<u64> {
     Ok(misses as u64)
 }
 
+fn minimum_schema_bytes() -> Result<u64> {
+    static SIZE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    if let Some(bytes) = SIZE.get() {
+        return Ok(*bytes);
+    }
+    let db = Connection::open_in_memory().map_err(|e| Error::storage("sqlite_store_schema", e))?;
+    store_root::install_schema(&db)?;
+    let bytes = db
+        .query_row(
+            "SELECT page_size * page_count FROM pragma_page_size, pragma_page_count",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|e| Error::storage("sqlite_store_schema", e))?;
+    Ok(*SIZE.get_or_init(|| bytes as u64))
+}
+
 impl SqliteStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
     pub fn open_with_capacity(
@@ -282,7 +299,51 @@ impl SqliteStoreEngine {
             std::fs::create_dir_all(parent)
                 .map_err(|error| Error::io("sqlite_store_open", error))?;
         }
+        // Reject a provably impossible fresh installation before creating
+        // even a lock file. Actual writes still run through WriteFence.
+        if matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+            && matches!(std::fs::symlink_metadata(recovery::sidecar(&path,".bm-lock")), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+        {
+            if let Some(room) = open_preflight.sqlite_growth_budget(0, 1)? {
+                if room < minimum_schema_bytes()? {
+                    return Err(Error::config_code(
+                        crate::store_internal::error::STORE_MEDIUM_CAPACITY_STAGE,
+                        "insufficient_space_for_schema",
+                    ));
+                }
+            }
+        }
+        let lease = maintenance::Lease::mount(&path, config, open_preflight)?;
+        Self::open_leased(
+            config,
+            capacity,
+            admission_authority,
+            open_preflight,
+            path,
+            lease,
+            false,
+        )
+    }
+
+    pub(super) fn open_leased(
+        config: &StoreBackendConfig,
+        capacity: StoreCapacityBudget,
+        admission_authority: StoreAdmissionAuthority,
+        open_preflight: &StoreOpenPreflight,
+        path: PathBuf,
+        lease: maintenance::Lease,
+        existing_only: bool,
+    ) -> Result<(Self, StoreSchemaManifest)> {
+        if capacity != open_preflight.capacity() {
+            return Err(Error::config_code(
+                "sqlite_store_open",
+                "admission_capacity_changed",
+            ));
+        }
         let existing = admission::ExistingDatabase::inspect(&path)?;
+        if existing_only && existing.is_none() {
+            return Err(Error::config_code(maintenance::STAGE, "missing_store"));
+        }
         let mut fresh_placeholder = if let Some(files) = &existing {
             validate_store_format(&checked_header(&path, &files.main)?)?;
             None
@@ -306,12 +367,12 @@ impl SqliteStoreEngine {
 
         let result = Self::open_claimed_path(
             config,
-            capacity,
             admission_authority,
             open_preflight,
             path,
             expected_identity,
             existing.as_ref(),
+            lease,
         );
         match result {
             Ok(result) => {
@@ -331,13 +392,14 @@ impl SqliteStoreEngine {
 
     fn open_claimed_path(
         config: &StoreBackendConfig,
-        capacity: StoreCapacityBudget,
         admission_authority: StoreAdmissionAuthority,
         open_preflight: &StoreOpenPreflight,
         path: PathBuf,
         expected_identity: &SqliteFileIdentity,
         existing: Option<&admission::ExistingDatabase>,
+        lease: maintenance::Lease,
     ) -> Result<(Self, StoreSchemaManifest)> {
+        let capacity = open_preflight.capacity();
         if existing.is_none() {
             validate_sqlite_sidecar_absence(&path)?;
         }
@@ -425,7 +487,7 @@ impl SqliteStoreEngine {
                 connection: atomic_turn_batch::StoreConnection::mounted(connection),
                 soul_certificate:
                     crate::store_internal::subject_soul::StoreOpenClosureCertificate::sqlite(
-                        soul_scope::OwnerProof::new(mounted_identity, root.id),
+                        soul_scope::OwnerProof::new(mounted_identity, root.id, lease),
                         root.generation,
                     ),
                 open_observation,

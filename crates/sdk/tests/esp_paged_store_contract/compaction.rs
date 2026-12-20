@@ -609,3 +609,46 @@ fn projection_budget_binds_only_visible_memory_and_skills_through_finalize() {
         rt.finalize_turn(input).unwrap();
     }
 }
+
+#[test]
+fn rebuilt_subject_compaction_commits_and_replays_its_own_receipt() {
+    let store = handle(Arc::new(Flash::default()), Arc::new(Firmware::default())).unwrap();
+    let open = || {
+        mount(
+            store.clone(),
+            Arc::new(TestClock(AtomicU64::new(1_800_000_001))),
+        )
+    };
+    let first = open();
+    first.finalize_turn(turn(&first, "long", 1)).unwrap();
+    let operation = request(&first, 1, "recreated-checkpoint", false);
+    let old = first.compact_conversation(operation.clone()).unwrap();
+    let root = store
+        .subject_authority_root(first.memory_space_id())
+        .unwrap()
+        .unwrap();
+    let target = root.registry.active_ref(first.subject_id()).unwrap();
+    let original = root.registry.subject(first.subject_id()).unwrap().clone();
+    let mut retired = original.clone();
+    retired.lifecycle_state = SubjectLifecycleState::Retired;
+    let mut rows = root.registry.clone();
+    rows.upsert_subject(retired).unwrap();
+    let retired = store
+        .compare_exchange_subject_registry(&root, rows)
+        .unwrap();
+    let mut rows = retired.registry.clone();
+    rows.recreate_subject(&target, original).unwrap();
+    store
+        .compare_exchange_subject_registry(&retired, rows)
+        .unwrap();
+    let fresh = open();
+    fresh.finalize_turn(turn(&fresh, "long", 1)).unwrap();
+    let new = fresh.compact_conversation(operation.clone()).unwrap();
+    assert!(!new.replayed);
+    assert_eq!(new.receipt.identity.mounted_incarnation(), 2);
+    assert_ne!(
+        old.receipt.identity.storage_key(),
+        new.receipt.identity.storage_key()
+    );
+    assert!(fresh.compact_conversation(operation).unwrap().replayed);
+}

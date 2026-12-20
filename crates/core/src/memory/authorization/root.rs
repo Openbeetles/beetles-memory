@@ -47,6 +47,8 @@ impl SubjectAuthorityRoot {
             self.revision > 0
                 && self.store_incarnation > 0
                 && canonical(&self.registry.memory_space_id)
+                && !self.registry.has_reserved_addresses()
+                && self.registry.valid_retirement_endpoints()
                 && self.registry.validate_contract().accepted,
             DenyReason::InvalidContract,
         )?;
@@ -55,6 +57,12 @@ impl SubjectAuthorityRoot {
                 row.incarnation <= self.revision,
                 DenyReason::InvalidTransition,
             )?;
+            if self.revision == 1 {
+                require(
+                    row.lifecycle_state != SubjectLifecycleState::Retired,
+                    DenyReason::InvalidTransition,
+                )?;
+            }
             if row.incarnation > 1 {
                 if let Some(soul) = &row.soul_binding {
                     let identity = SubjectRef::new(
@@ -129,7 +137,9 @@ impl SubjectAuthorityRoot {
     fn check_registry_transition(&self, next: &SubjectRegistry) -> Decision<()> {
         use SubjectLifecycleState::{Active, Retired};
         require(
-            self.registry.memory_space_id == next.memory_space_id && self.registry != *next,
+            self.registry.memory_space_id == next.memory_space_id
+                && self.registry != *next
+                && next.preserves_retirements(&self.registry),
             DenyReason::InvalidTransition,
         )?;
         // validate_contract binds every watermark to a unique row and its precise lifecycle.
@@ -142,11 +152,34 @@ impl SubjectAuthorityRoot {
             .collect_btree_map();
         for row in &next.subjects {
             let Some(old) = previous.remove(row.subject_id.as_str()) else {
-                require(row.incarnation == 1, DenyReason::InvalidTransition)?;
+                require(
+                    row.incarnation == 1 && row.lifecycle_state != Retired,
+                    DenyReason::InvalidTransition,
+                )?;
                 continue;
             };
             if old == row {
                 continue;
+            }
+            if old.lifecycle_state != Retired && row.lifecycle_state == Retired {
+                let target =
+                    SubjectRef::new(&next.memory_space_id, &row.subject_id, row.incarnation)?;
+                let relationships = next
+                    .retired_relationships(&target)
+                    .map_err(|_| DenyReason::InvalidIdentity)?;
+                for edge in relationships {
+                    for (id, n) in [
+                        (&edge.from_subject_id, edge.from_incarnation),
+                        (&edge.to_subject_id, edge.to_incarnation),
+                    ] {
+                        require(
+                            self.registry
+                                .active_ref(id)
+                                .is_ok_and(|prior| prior.incarnation == n),
+                            DenyReason::InvalidTransition,
+                        )?;
+                    }
+                }
             }
             require(old.kind == row.kind, DenyReason::InvalidTransition)?;
             if old.lifecycle_state == Retired {

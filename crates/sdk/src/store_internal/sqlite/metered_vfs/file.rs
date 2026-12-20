@@ -272,6 +272,15 @@ pub(super) unsafe extern "C" fn open(
         }
         (*main.cast::<WrappedFile>()).meter.clone()
     } else if flags & ffi::SQLITE_OPEN_MAIN_DB != 0 && !name.is_null() {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            match super::vacuum::candidate(CStr::from_ptr(name)) {
+                Err(()) => return ffi::SQLITE_CANTOPEN,
+                Ok(Some(meter)) => meter,
+                Ok(None) => Meter::default(),
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         Meter::default()
     } else {
         // The Store admits a single rollback database with in-memory temp
@@ -290,6 +299,14 @@ pub(super) unsafe extern "C" fn open(
         native,
         if journal {
             flags | ffi::SQLITE_OPEN_NOFOLLOW
+        } else if meter
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .is_some()
+        {
+            (flags | ffi::SQLITE_OPEN_NOFOLLOW) & !ffi::SQLITE_OPEN_CREATE
         } else {
             flags
         },

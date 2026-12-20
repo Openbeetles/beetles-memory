@@ -23,6 +23,8 @@ pub struct MemoryCapabilityPolicy {
     pub replay_harness_enabled: bool,
     pub evolution_sandbox_enabled: bool,
     pub communication_adapter_enabled: bool,
+    pub memory_graph_inspect_enabled: bool,
+    pub subject_erasure_enabled: bool,
     pub long_term_control_inspect_enabled: bool,
     pub long_term_control_mutation_enabled: bool,
     pub long_term_control_policy_enabled: bool,
@@ -49,6 +51,8 @@ impl MemoryCapabilityPolicy {
             replay_harness_enabled: true,
             evolution_sandbox_enabled: true,
             communication_adapter_enabled: false,
+            memory_graph_inspect_enabled: true,
+            subject_erasure_enabled: true,
             long_term_control_inspect_enabled: true,
             long_term_control_mutation_enabled: true,
             long_term_control_policy_enabled: true,
@@ -366,6 +370,8 @@ pub struct MemoryCapabilityCatalog {
     pub replay: MemoryOperationVisibility,
     pub export: MemoryOperationVisibility,
     pub import: MemoryOperationVisibility,
+    pub memory_graph_inspect: MemoryOperationVisibility,
+    pub subject_erasure: MemoryOperationVisibility,
     pub long_term_control_inspect: MemoryOperationVisibility,
     pub long_term_control_mutation: MemoryOperationVisibility,
     pub long_term_control_policy: MemoryOperationVisibility,
@@ -400,6 +406,8 @@ impl MemoryCapabilityCatalog {
             replay: MemoryOperationVisibility::hidden(),
             export: MemoryOperationVisibility::hidden(),
             import: MemoryOperationVisibility::hidden(),
+            memory_graph_inspect: MemoryOperationVisibility::hidden(),
+            subject_erasure: MemoryOperationVisibility::hidden(),
             long_term_control_inspect: MemoryOperationVisibility::hidden(),
             long_term_control_mutation: MemoryOperationVisibility::hidden(),
             long_term_control_policy: MemoryOperationVisibility::hidden(),
@@ -514,6 +522,28 @@ impl MemoryCapabilityCatalog {
                 policy.import_enabled,
                 true,
                 privacy.import_allowed,
+            ),
+            memory_graph_inspect: visible(
+                entry.target != TargetFeature::Esp
+                    && profile_kind.long_term_control_inspect_allowed,
+                !compiled.target_esp,
+                policy.memory_graph_inspect_enabled
+                    && policy.long_term_control_inspect_enabled
+                    && policy.recall_enabled,
+                true,
+                privacy.operator_inspection_allowed,
+            ),
+            subject_erasure: visible(
+                entry.target != TargetFeature::Esp
+                    && profile_kind.inspection_allowed
+                    && profile_kind.maintenance_allowed,
+                !compiled.target_esp,
+                policy.subject_erasure_enabled
+                    && policy.maintenance_enabled
+                    && policy.inspection_enabled
+                    && policy.write_enabled,
+                true,
+                privacy.operator_inspection_allowed,
             ),
             long_term_control_inspect: visible(
                 profile_kind.long_term_control_inspect_allowed,

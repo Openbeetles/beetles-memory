@@ -78,6 +78,7 @@ pub(crate) struct PerceptionEpisodeDeletionPlan {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PerceptionSourceFenceV1 {
+    pub(crate) subject_incarnation: u64,
     pub(crate) schema_version: u32,
     pub(crate) memory_space_id: String,
     pub(crate) subject_id: String,
@@ -109,6 +110,7 @@ impl PerceptionSourceFenceV1 {
         now_secs: u64,
     ) -> Result<Self> {
         let fence = Self {
+            subject_incarnation: source.subject_incarnation,
             schema_version: PERCEPTION_EPISODE_SCHEMA_VERSION,
             memory_space_id: scope.memory_space_id.clone(),
             subject_id: scope.subject_id.clone(),
@@ -130,6 +132,7 @@ impl PerceptionSourceFenceV1 {
 
     fn from_episode_source(source: &PerceptionEpisodeSourceRef, now_secs: u64) -> Result<Self> {
         let fence = Self {
+            subject_incarnation: source.source.subject_incarnation,
             schema_version: PERCEPTION_EPISODE_SCHEMA_VERSION,
             memory_space_id: source.memory_space_id.clone(),
             subject_id: source.subject_id.clone(),
@@ -151,6 +154,7 @@ impl PerceptionSourceFenceV1 {
             &self.subject_id,
             self.relationship_id.as_deref(),
             &PerceptionSourceKey {
+                subject_incarnation: self.subject_incarnation,
                 host_id: self.host_id.clone(),
                 device_id: self.device_id.clone(),
                 source_id: self.source_id.clone(),
@@ -634,6 +638,7 @@ pub(crate) fn rebuild_perception_archive_roots(snapshot: &mut crate::StoreSnapsh
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PerceptionSourceRetentionBanV1 {
+    pub(crate) subject_incarnation: u64,
     pub(crate) schema_version: u32,
     pub(crate) memory_space_id: String,
     pub(crate) subject_id: String,
@@ -653,6 +658,7 @@ impl PerceptionSourceRetentionBanV1 {
             &self.subject_id,
             self.relationship_id.as_deref(),
             &PerceptionSourceKey {
+                subject_incarnation: self.subject_incarnation,
                 host_id: self.host_id.clone(),
                 device_id: self.device_id.clone(),
                 source_id: self.source_id.clone(),
@@ -683,6 +689,7 @@ impl PerceptionSourceRetentionBanV1 {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PerceptionSourceEpisodeCountV1 {
+    pub(crate) subject_incarnation: u64,
     pub(crate) schema_version: u32,
     pub(crate) memory_space_id: String,
     pub(crate) subject_id: String,
@@ -701,6 +708,7 @@ impl PerceptionSourceEpisodeCountV1 {
             &self.subject_id,
             self.relationship_id.as_deref(),
             &PerceptionSourceKey {
+                subject_incarnation: self.subject_incarnation,
                 host_id: self.host_id.clone(),
                 device_id: self.device_id.clone(),
                 source_id: self.source_id.clone(),
@@ -732,6 +740,7 @@ impl PerceptionSourceEpisodeCountV1 {
             source_id: episode.source.source_id.clone(),
             revision,
             active_count: count,
+            subject_incarnation: episode.source.subject_incarnation,
         }
     }
 }
@@ -826,6 +835,7 @@ pub(crate) struct PerceptionEpisodeTombstoneV1 {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PerceptionTurnTaintV1 {
+    pub(crate) subject_incarnation: u64,
     pub(crate) schema_version: u32,
     pub(crate) memory_space_id: String,
     pub(crate) subject_id: String,
@@ -849,6 +859,7 @@ impl PerceptionTurnTaintV1 {
         perception_turn_taint_key(
             &self.memory_space_id,
             &self.subject_id,
+            self.subject_incarnation,
             &self.session_id,
             &self.turn_id,
         )
@@ -1125,6 +1136,7 @@ pub(crate) fn perception_source_fence_key(
         memory_space_id,
         subject_id,
         relationship_id,
+        source.subject_incarnation,
         source.host_id.as_str(),
         source.device_id.as_deref(),
         source.source_id.as_str(),
@@ -1470,15 +1482,24 @@ pub(crate) fn perception_transaction_dependency_addresses(
 pub(crate) fn perception_turn_taint_key(
     memory_space_id: &str,
     subject_id: &str,
+    subject_incarnation: u64,
     session_id: &str,
     turn_id: &str,
 ) -> Result<String> {
+    if subject_incarnation == 0 {
+        return Err(invalid("turn taint requires a subject incarnation"));
+    }
     for value in [memory_space_id, subject_id, session_id, turn_id] {
         require_nonempty(value, "turn taint scope")?;
     }
-    let bytes =
-        bm_core::compact_runtime::json::to_vec(&(memory_space_id, subject_id, session_id, turn_id))
-            .map_err(|error| invalid(error.to_string()))?;
+    let bytes = bm_core::compact_runtime::json::to_vec(&(
+        memory_space_id,
+        subject_id,
+        subject_incarnation,
+        session_id,
+        turn_id,
+    ))
+    .map_err(|error| invalid(error.to_string()))?;
     Ok(format!("turn:sha256:{:x}", Sha256::digest(bytes)))
 }
 

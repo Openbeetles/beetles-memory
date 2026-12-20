@@ -80,3 +80,64 @@ impl StorePlatform {
         })
     }
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl StoreOpenPreflight {
+    pub(in crate::store_internal) fn verify_compaction_image(
+        &self,
+        db: &rusqlite::Connection,
+        config: &StoreBackendConfig,
+    ) -> Result<()> {
+        let report = super::super::sqlite::verify::inspect(
+            db,
+            config,
+            self.capacity,
+            &self.governed_state_budget,
+            |snapshot, capacity| {
+                validate_subject_soul_open_snapshot(snapshot)?;
+                validate_snapshot_import_contract(snapshot, &self.governed_state_budget, capacity)
+            },
+        )?;
+        if !report.is_valid() {
+            return Err(Error::config_code(
+                "sqlite_store_compact",
+                "verification_failed",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl StorePlatform {
+    pub(crate) fn compact_sqlite(
+        config: &StoreBackendConfig,
+    ) -> Result<crate::SqliteCompactionReport> {
+        if config.backend != StoreBackendKind::Sqlite {
+            return Err(Error::config_code(
+                "sqlite_store_compact",
+                "sqlite_store_required",
+            ));
+        }
+        let prep = StorePlatformPreparation::prepare(config.clone(), None)?;
+        let budget = &prep.runtime_budget;
+        let capacity = StoreCapacityBudget::from_runtime_budget(budget.store_budget);
+        let preflight = StoreOpenPreflight::new(
+            capacity,
+            &prep,
+            build_runtime_event(config, "open", current_unix_secs()),
+        );
+        let authority = StoreAdmissionAuthority::new();
+        let admission = StoreTransactionAdmission::from_validated_runtime_budget(
+            budget,
+            prep.runtime_budget_authority.clone(),
+            &authority,
+        );
+        super::super::sqlite::compact::run(
+            config,
+            &preflight,
+            authority,
+            admission,
+            budget.store_working_set.max_staging_bytes,
+        )
+    }
+}

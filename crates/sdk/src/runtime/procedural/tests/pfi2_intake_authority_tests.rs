@@ -1950,8 +1950,14 @@ fn shared_sources_fence_every_dependent_once_and_reopen(change: &str) {
                         mutations: ["shared-method-a", "shared-method-b"]
                             .into_iter()
                             .map(|id| MemoryEvidenceDocumentMutation::Delete {
-                                document_id: id.into(),
-                                expected_owner_revision: 1,
+                                owner: bm_core::memory::GovernedOwnerRevisionRef::try_new(
+                                    bm_core::memory::GovernedMemoryOwnerRef::new(
+                                        bm_core::memory::GovernedMemoryOwnerPlane::EvidenceDocument,
+                                        id,
+                                    ),
+                                    1,
+                                )
+                                .unwrap(),
                                 scope: bm_core::memory::EvidenceDocumentScope::SpaceShared,
                             })
                             .collect(),

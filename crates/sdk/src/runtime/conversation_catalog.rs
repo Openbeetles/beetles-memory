@@ -230,8 +230,24 @@ impl MemoryRuntime {
                                 "directory_meta_owner_mismatch",
                             ));
                         }
+                        if !meta.permits_metadata(&scope) {
+                            continue;
+                        }
                         entry.title = meta.title.clone();
-                        entry.active_turn_id = meta.active_turn_id.clone();
+                        if let Some(active) = &meta.active_turn_id {
+                            let header = store_platform
+                                .v32_read_turn_items_page(
+                                    mounted_subject_id,
+                                    &entry.key,
+                                    active,
+                                    None,
+                                    0,
+                                )?
+                                .header;
+                            if scope.permits_turn_header(&header) {
+                                entry.active_turn_id = Some(active.clone());
+                            }
+                        }
                     }
                 }
             }
@@ -243,7 +259,7 @@ impl MemoryRuntime {
                 let existing_keys: std::collections::BTreeSet<String> =
                     conversations.iter().map(|e| e.key.storage_key()).collect();
                 let metas = store_platform.v32_list_blank_conversation_metas(
-                    mounted_subject_id,
+                    &scope,
                     &self.config.memory_space_id,
                     query.channel_id.as_deref(),
                     include_archived,
@@ -275,7 +291,7 @@ impl MemoryRuntime {
                         head_revision: meta.revision,
                         head_digest: format!("meta:rev:{}", meta.revision),
                     };
-                    if let Some(title) = meta.title.as_deref().filter(|t| !t.trim().is_empty()) {
+                    if let Some(title) = entry.title.as_deref().filter(|t| !t.trim().is_empty()) {
                         entry.preview =
                             Some(Box::new(bm_core::memory::ConversationCatalogPreview {
                                 anchor: bm_core::memory::TranscriptAnchor {

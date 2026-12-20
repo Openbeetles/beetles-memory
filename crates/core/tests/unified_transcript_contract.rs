@@ -900,6 +900,7 @@ fn esp_stack_frame_size_guard_and_conversation_meta_validation() {
     );
 
     let meta = ConversationMeta {
+        source_scope: None,
         key: sample_key(),
         mounted_subject_id: "subject-qingchuan".to_string(),
         title: Some("Sprint Planning".to_string()),
@@ -1542,6 +1543,7 @@ fn projected_record_preserves_visual_perception_uses_and_external_content_manife
         subject_id: header.mounted_subject_id.clone(),
         relationship_id: header.mounted_relationship_id.clone(),
         source: PerceptionSourceKey {
+            subject_incarnation: 1,
             host_id: "host-mac".into(),
             device_id: Some("cam-0".into()),
             source_id: "eye".into(),
@@ -1688,4 +1690,84 @@ fn canonical_turn_to_v33_records_roundtrips_losslessly_via_projection() {
     let evidence_ref =
         TranscriptEvidenceRef::from_message(&key, &original, &original.input_messages[0]);
     assert!(evidence_ref.is_available_in_header(&header));
+}
+
+#[test]
+fn v34_spill_hint_bounds_dedup_and_tombstone() {
+    let mut budget = profile_budget(ProfileId::DesktopMacosEmbeddedSdk);
+    budget.tool_payload_inline_max_bytes = 12;
+    budget.tool_payload_blob_max_bytes = 24;
+    let mut header = sample_open_header("spill", 1);
+    let result = |n, hint| TranscriptItemInput::ToolResult {
+        call_id: "spill-1".into(),
+        tool_name: "read".into(),
+        outcome: ToolResultOutcome::Succeeded,
+        summary: "safe".into(),
+        output: "x".repeat(n),
+        exit_code: None,
+        external_content: false,
+        external_spill_hint: hint,
+        observed_at: 10,
+        reply_to_item_id: None,
+        actor: None,
+    };
+    for hint in [
+        "".to_owned(),
+        "x ".into(),
+        " x".into(),
+        "a\0b".into(),
+        "x\ny".into(),
+        "x".repeat(257),
+    ] {
+        assert!(admit_turn_items_batch(
+            &mut header,
+            &[result(1, Some(hint))],
+            1,
+            &[],
+            &[],
+            &budget,
+            10
+        )
+        .is_err());
+    }
+    let hint = Some("界".repeat(85) + "x");
+    for n in [12, 13, 24, 25] {
+        let mut probe = header.clone();
+        let batch = admit_turn_items_batch(
+            &mut probe,
+            &[result(n, hint.clone())],
+            1,
+            &[],
+            &[],
+            &budget,
+            10,
+        )
+        .unwrap();
+        assert_eq!(batch.blobs.len(), usize::from(n > 12 && n <= 24));
+    }
+    let mut batch = admit_turn_items_batch(
+        &mut header,
+        &[result(25, hint.clone())],
+        1,
+        &[],
+        &[],
+        &budget,
+        10,
+    )
+    .unwrap();
+    assert_eq!(
+        admit_turn_items_batch(&mut header, &[result(25, hint)], 2, &[], &[], &budget, 10)
+            .unwrap()
+            .skipped_duplicate_tool_results,
+        1
+    );
+    assert!(
+        admit_turn_items_batch(&mut header, &[result(25, None)], 2, &[], &[], &budget, 10).is_err()
+    );
+    let mut item = batch.items.remove(0);
+    item.lifecycle_state = TranscriptLifecycleState::RawDeleted;
+    item.redaction_state = TranscriptRedactionState::RawDeleted;
+    assert!(item.validate_item().is_err());
+    item.redact_raw_tombstone();
+    item.validate_item().unwrap();
 }

@@ -222,9 +222,16 @@ impl TranscriptTurnHeader {
         turn_id: &str,
     ) -> String {
         format!(
-            "{}__{}",
-            encode_labeled_key_component("subject", mounted_subject_id),
+            "{}{}",
+            Self::owner_prefix(mounted_subject_id),
             key.turn_storage_key(turn_id)
+        )
+    }
+
+    pub(crate) fn owner_prefix(mounted_subject_id: &str) -> String {
+        format!(
+            "{}__",
+            encode_labeled_key_component("subject", mounted_subject_id)
         )
     }
 
@@ -370,7 +377,11 @@ impl TranscriptTurnHeader {
         let Some(summary) = self.settled_summary.as_mut() else {
             return false;
         };
-        let mut touched = false;
+        let count = summary.tool_observations.len();
+        summary
+            .tool_observations
+            .retain(|obs| obs.observation_id != item_id);
+        let mut touched = count != summary.tool_observations.len();
         for msg in &mut summary.message_refs {
             if msg.message_id == item_id {
                 msg.raw_deleted = true;

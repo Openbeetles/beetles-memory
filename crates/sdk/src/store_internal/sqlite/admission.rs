@@ -87,9 +87,20 @@ impl ExistingDatabase {
     }
 }
 
+pub(in crate::store_internal) struct Sample {
+    _connection: Connection,
+    _lease: maintenance::Lease,
+}
+
 pub(in crate::store_internal) fn committed_page_sample(
     path: &Path,
-) -> Result<(u64, Option<Connection>)> {
+) -> Result<(u64, Option<Sample>)> {
+    // No SQLite object is opened for an absent path. A racing creation
+    // only consumes space relative to the zero baseline.
+    if matches!(std::fs::symlink_metadata(path), Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
+        return Ok((0, None));
+    }
+    let lease = maintenance::Lease::shared(path, std::time::Duration::ZERO)?;
     let Some(files) = ExistingDatabase::inspect(path)? else {
         return Ok((0, None));
     };
@@ -113,6 +124,9 @@ pub(in crate::store_internal) fn committed_page_sample(
         .map_err(|e| Error::storage("sqlite_store_open", e))?;
     Ok((
         u64::from(snapshot.pages) * u64::from(size),
-        Some(connection),
+        Some(Sample {
+            _connection: connection,
+            _lease: lease,
+        }),
     ))
 }

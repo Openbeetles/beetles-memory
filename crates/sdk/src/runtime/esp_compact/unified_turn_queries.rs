@@ -3,12 +3,11 @@
 use bm_core::memory::{
     filter_host_refs_for_transcript_view, ConversationKey, ConversationLifecycleState,
     ConversationMeta, CreateConversationIntent, MemoryEvidenceAuthority, MemoryMutationReceipt,
-    ReadTranscriptBlobQuery, TextBodyRef, TranscriptBlobContent, TranscriptItemCursor,
-    TranscriptItemPage, TranscriptItemPayload, TranscriptItemRecord,
-    TranscriptLifecycleGranularity, TranscriptLifecycleState, TranscriptLifecycleTransition,
-    TranscriptRedactionState, TranscriptReplayView, TranscriptTurnHeader, TranscriptTurnView,
-    TurnExecutionObservation, TurnExecutionObservationQuery, TurnExecutionObservationView,
-    UpdateConversationMetaIntent,
+    ReadTranscriptBlobQuery, TranscriptBlobContent, TranscriptItemCursor, TranscriptItemPage,
+    TranscriptItemRecord, TranscriptLifecycleGranularity, TranscriptLifecycleState,
+    TranscriptLifecycleTransition, TranscriptRedactionState, TranscriptReplayView,
+    TranscriptTurnHeader, TranscriptTurnView, TurnExecutionObservation,
+    TurnExecutionObservationQuery, TurnExecutionObservationView, UpdateConversationMetaIntent,
 };
 use bm_core::{Error, Result};
 
@@ -71,21 +70,38 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
+    pub(super) fn scoped_meta(
+        &self,
+        key: &ConversationKey,
+    ) -> Result<Option<Box<ConversationMeta>>> {
+        let row = self
+            .config
+            .store
+            .get_json_boxed::<ConversationMeta>(NS_TX_META, &self.head_key(key))?;
+        if let Some(meta) = &row {
+            meta.validate()?;
+            if meta.key != *key || !meta.permits_metadata(self.config.fact_partition.scope()) {
+                return Err(Error::not_found(
+                    "compact_esp_transcript",
+                    "conversation not found",
+                ));
+            }
+        }
+        Ok(row)
+    }
+
+    #[inline(never)]
     pub(super) fn load_or_init_meta_boxed(
         &self,
         key: &ConversationKey,
         head: &Head,
         now: u64,
     ) -> Result<Box<ConversationMeta>> {
-        let mkey = self.head_key(key);
-        if let Some(meta) = self
-            .config
-            .store
-            .get_json_boxed::<ConversationMeta>(NS_TX_META, &mkey)?
-        {
+        if let Some(meta) = self.scoped_meta(key)? {
             return Ok(meta);
         }
         Ok(Box::new(ConversationMeta {
+            source_scope: Some(Box::new(self.config.fact_partition.scope().clone())),
             key: key.clone(),
             mounted_subject_id: self.config.subject_id.clone(),
             title: None,
@@ -171,12 +187,11 @@ impl MemoryRuntime {
         let h = &stored.head;
         let mut out = Vec::new();
         for idx in 0..h.item_chunk_count {
-            if let Some(chunk) = self.load_turn_chunk_boxed(&hkey, h.sequence, idx, usize::MAX)? {
-                for item in &chunk.items {
-                    out.push(compact_to_transcript_item(
-                        item, key, &h.subject, &h.turn_id, h.sequence, &h.actor,
-                    ));
-                }
+            let chunk = self.load_turn_chunk_boxed(&hkey, h.sequence, idx, usize::MAX)?;
+            for item in &chunk.items {
+                out.push(compact_to_transcript_item(
+                    item, key, &h.subject, &h.turn_id, h.sequence, &h.actor,
+                ));
             }
         }
         Ok(out)
@@ -192,12 +207,8 @@ impl MemoryRuntime {
         self.ensure_visible(OP, self.capabilities.transcript_replay)?;
         self.enforce_esp_space(OP, &key.memory_space_id)?;
         let _guard = self.config.store.transcript_guard()?;
-        let mkey = self.head_key(key);
-        Ok(self
-            .config
-            .store
-            .get_json_boxed::<ConversationMeta>(NS_TX_META, &mkey)?
-            .map(|m| *m))
+        self.read_head(key)?;
+        Ok(self.scoped_meta(key)?.map(|m| *m))
     }
 
     #[inline(never)]
@@ -236,11 +247,8 @@ impl MemoryRuntime {
             intent.now_secs
         };
         let mkey = self.head_key(&intent.key);
-        if let Some(existing) = self
-            .config
-            .store
-            .get_json_boxed::<ConversationMeta>(NS_TX_META, &mkey)?
-        {
+        self.read_head(&intent.key)?;
+        if let Some(existing) = self.scoped_meta(&intent.key)? {
             if existing.title == intent.title
                 && existing.external_thread_id == intent.external_thread_id
             {
@@ -261,6 +269,7 @@ impl MemoryRuntime {
             return Err(Error::conflict(STAGE, "conversation_meta_already_exists"));
         }
         let meta = Box::new(ConversationMeta {
+            source_scope: Some(Box::new(self.config.fact_partition.scope().clone())),
             key: intent.key.clone(),
             mounted_subject_id: self.config.subject_id.clone(),
             title: intent.title.clone(),
@@ -364,9 +373,10 @@ impl MemoryRuntime {
         const OP: &str = "query.transcript.turn_items";
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible(OP, self.capabilities.transcript_replay)?;
+        self.ensure_visible(OP, self.view_visibility(view))?;
         self.enforce_esp_space(OP, &key.memory_space_id)?;
         let _guard = self.config.store.transcript_guard()?;
-        let _head = self.read_head(key)?;
+        let head = self.read_head(key)?;
         let receipt = self
             .receipt(key, turn_id)?
             .ok_or_else(|| Error::config_code(OP, "turn_not_found"))?;
@@ -374,7 +384,11 @@ impl MemoryRuntime {
         let stored = self
             .load_stored_turn_raw_boxed(&skey, usize::MAX)?
             .ok_or_else(|| Error::config_code(OP, "turn_not_found"))?;
+        head.authorize_stored_turn(&stored, receipt.sequence, turn_id)?;
         let mut header = Self::header_from_stored_boxed(&stored);
+        if receipt.sequence < head.visible_start() {
+            header.redaction_state = TranscriptRedactionState::Masked;
+        }
         let has_obs = stored
             .head
             .v32_ext
@@ -432,11 +446,7 @@ impl MemoryRuntime {
         let mut items = Vec::new();
         let mut has_more = false;
         'chunks: for idx in 0..stored.head.item_chunk_count {
-            let Some(chunk) =
-                self.load_turn_chunk_boxed(&hkey, receipt.sequence, idx, usize::MAX)?
-            else {
-                continue;
-            };
+            let chunk = self.load_turn_chunk_boxed(&hkey, receipt.sequence, idx, usize::MAX)?;
             for item in &chunk.items {
                 if item.item_seq <= after_seq {
                     continue;
@@ -471,26 +481,8 @@ impl MemoryRuntime {
                     {
                         continue;
                     }
-                } else if view != TranscriptReplayView::RawOwnerOnly
-                    && (decoded.redaction_state != TranscriptRedactionState::RawAvailable
-                        || header.redaction_state != TranscriptRedactionState::RawAvailable)
-                {
-                    match &mut decoded.payload {
-                        TranscriptItemPayload::UserMessage(body) => {
-                            body.text = TextBodyRef::Inline {
-                                text: String::new(),
-                            };
-                            body.attachments.clear();
-                        }
-                        TranscriptItemPayload::AssistantMessage(body) => {
-                            body.text = TextBodyRef::Inline {
-                                text: String::new(),
-                            };
-                            body.attachments.clear();
-                        }
-                        _ => {}
-                    }
                 }
+                decoded.project_for_transcript_view(view, header.redaction_state);
                 items.push(decoded);
             }
         }
@@ -594,17 +586,18 @@ impl MemoryRuntime {
         let stored = self
             .load_stored_turn_raw_boxed(&skey, usize::MAX)?
             .ok_or_else(|| Error::config_code(STAGE, "turn_not_found"))?;
+        old.authorize_stored_turn(&stored, seq, turn_id)?;
         let mut records = Vec::new();
         let mut affected_items = 0usize;
+        let mut found = false;
         for idx in 0..stored.head.item_chunk_count {
-            let Some(mut chunk) = self.load_turn_chunk_boxed(&hkey, seq, idx, usize::MAX)? else {
-                continue;
-            };
+            let mut chunk = self.load_turn_chunk_boxed(&hkey, seq, idx, usize::MAX)?;
             let mut modified = false;
             for citem in &mut chunk.items {
                 if citem.body.item_id != item_id {
                     continue;
                 }
+                found = true;
                 let mut full = compact_to_transcript_item(
                     citem,
                     key,
@@ -644,6 +637,9 @@ impl MemoryRuntime {
                 )?);
                 break;
             }
+        }
+        if !found {
+            return Err(Error::not_found(STAGE, "transcript item not found"));
         }
         if affected_items > 0 {
             let mut head = old.clone();
@@ -697,13 +693,16 @@ impl MemoryRuntime {
         let stored = self
             .load_stored_turn_raw_boxed(&skey, usize::MAX)?
             .ok_or_else(|| Error::config_code(OP, "turn_not_found"))?;
-        if stored.head.redaction_state != TranscriptRedactionState::RawDeleted
-            && seq >= head.visible_start()
-        {
+        if stored.head.redaction_state != TranscriptRedactionState::RawDeleted || seq > head.last {
             return Err(Error::config_code(OP, "turn_raw_not_deleted"));
         }
         let prefix = format!("{hkey}:{seq:016x}:");
-        if self.config.store.count_namespace(NS_TX_ITEM, &prefix)? != 0 {
+        if self.config.store.count_namespace(NS_TX_ITEM, &prefix)? != 0
+            || self.config.store.count_namespace(
+                super::transcript_head::open_delete::NS_APPEND_PAGES,
+                &prefix,
+            )? != 0
+        {
             return Err(Error::config_code(OP, "turn_item_chunks_remain"));
         }
         if self
@@ -735,6 +734,9 @@ impl MemoryRuntime {
                 for seq in (head.visible_start()..=head.effective_settled_last()).rev() {
                     let skey = self.seq_key(key, seq);
                     if let Some(stored) = self.load_stored_turn_raw_boxed(&skey, usize::MAX)? {
+                        if stored.head.redaction_state != TranscriptRedactionState::RawAvailable {
+                            continue;
+                        }
                         let has_obs = stored
                             .head
                             .v32_ext
@@ -760,6 +762,9 @@ impl MemoryRuntime {
                 for seq in (head.visible_start()..=head.effective_settled_last()).rev() {
                     let skey = self.seq_key(&key, seq);
                     if let Some(stored) = self.load_stored_turn_raw_boxed(&skey, usize::MAX)? {
+                        if stored.head.redaction_state != TranscriptRedactionState::RawAvailable {
+                            continue;
+                        }
                         let has_obs = stored
                             .head
                             .v32_ext

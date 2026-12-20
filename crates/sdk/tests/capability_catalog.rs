@@ -358,6 +358,7 @@ fn indexed_transcript_search_and_activity_are_explicit_profile_capabilities() {
     let privacy = MemoryPrivacyPolicy::standard_private_boundary();
 
     for profile in [
+        ProfileId::LinuxDeviceStandaloneMemory,
         ProfileId::LinuxDeviceEmbeddedSdk,
         ProfileId::DesktopMacosStandaloneMemory,
         ProfileId::DesktopMacosEmbeddedSdk,
@@ -373,11 +374,7 @@ fn indexed_transcript_search_and_activity_are_explicit_profile_capabilities() {
         assert!(catalog.transcript_activity.visible, "{}", profile.as_str());
     }
 
-    for profile in [
-        ProfileId::EspStandaloneMemory,
-        ProfileId::EspEmbeddedSdk,
-        ProfileId::LinuxDeviceStandaloneMemory,
-    ] {
+    for profile in [ProfileId::EspStandaloneMemory, ProfileId::EspEmbeddedSdk] {
         let catalog = resolve_memory_capabilities(profile, &policy, &privacy).expect("catalog");
         assert!(!catalog.transcript_search.visible, "{}", profile.as_str());
         assert!(!catalog.transcript_activity.visible, "{}", profile.as_str());
@@ -682,4 +679,33 @@ fn policy_can_disable_replay_harness_and_evolution_sandbox_independently() {
     assert!(!catalog.validation.full_proposal_sandbox.config_enabled);
     assert!(!catalog.validation.full_proposal_sandbox.visible);
     assert!(!catalog.validation.proposal_submission.visible);
+}
+
+#[test]
+fn governed_extensions_follow_policy_and_compact_boundaries() {
+    let mut policy = MemoryCapabilityPolicy::strict_profile();
+    let privacy = MemoryPrivacyPolicy::standard_private_boundary();
+    for profile in [ProfileId::EspEmbeddedSdk, ProfileId::EspStandaloneMemory] {
+        let compact = resolve_memory_capabilities(profile, &policy, &privacy).unwrap();
+        assert!(!compact.subject_erasure.visible && !compact.memory_graph_inspect.visible);
+    }
+    let host = ProfileId::DesktopMacosEmbeddedSdk;
+    let active = resolve_memory_capabilities(host, &policy, &privacy).unwrap();
+    if !active.compiled.target_esp {
+        assert!(active.subject_erasure.visible && active.memory_graph_inspect.visible);
+    }
+    policy.memory_graph_inspect_enabled = false;
+    policy.subject_erasure_enabled = false;
+    let restricted = resolve_memory_capabilities(host, &policy, &privacy).unwrap();
+    assert!(!restricted.subject_erasure.visible && !restricted.memory_graph_inspect.visible);
+    let restricted = resolve_memory_capabilities(
+        host,
+        &MemoryCapabilityPolicy::strict_profile(),
+        &MemoryPrivacyPolicy {
+            operator_inspection_allowed: false,
+            ..privacy
+        },
+    )
+    .unwrap();
+    assert!(!restricted.subject_erasure.visible && !restricted.memory_graph_inspect.visible);
 }

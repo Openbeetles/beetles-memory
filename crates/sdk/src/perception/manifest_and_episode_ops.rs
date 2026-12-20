@@ -2,6 +2,20 @@
 use super::*;
 
 impl MemoryRuntime {
+    pub(crate) fn validate_visual_source_owner(&self, source: &PerceptionSourceKey) -> Result<()> {
+        if self
+            .subject_registry()
+            .active_ref(self.subject_id())?
+            .incarnation
+            != source.subject_incarnation
+        {
+            return Err(invalid(
+                "visual source belongs to another subject incarnation",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn assert_visual_source_live(
         &self,
         scope: &PerceptionScope,
@@ -54,6 +68,7 @@ impl MemoryRuntime {
         authorization: VisualSourceAuthorization,
     ) -> Result<()> {
         self.ensure_visual_sdk_profile()?;
+        self.validate_visual_source_owner(&authorization.source_key)?;
         let scope = self.visual_authorization_scope(
             authorization
                 .user_attachment
@@ -724,14 +739,15 @@ impl MemoryRuntime {
     pub fn submit_visual_input(
         &self,
         handle: &PerceptionHostHandle,
-        input: PerceptionInputEnvelope<VisualInput>,
+        mut input: PerceptionInputEnvelope<VisualInput>,
         retention: PerceptionRetentionCeiling,
         position: VisualTurnPosition,
         capture_context: Option<VisualCaptureContext>,
     ) -> Result<VisualSubmissionReport> {
         self.ensure_visual_sdk_profile()?;
+        self.validate_visual_source_owner(&input.source.key)?;
         if input.scope.memory_space_id != self.config.memory_space_id
-            || input.scope.subject_id != self.config.subject_id
+            || input.scope.subject_id != self.subject_id()
             || input.scope.relationship_id.as_deref()
                 != self
                     .config
@@ -745,6 +761,7 @@ impl MemoryRuntime {
                 "visual input scope differs from the mounted Runtime",
             ));
         }
+        input.scope.subject_id.clone_from(&self.config.subject_id);
         if input.source.kind == PerceptionSourceKind::HumanUserSharedMedia
             && input.scope.turn_id.is_none()
         {
@@ -886,6 +903,10 @@ impl MemoryRuntime {
         {
             let scope = self.visual_authorization_scope(None);
             let key = PerceptionSourceKey {
+                subject_incarnation: self
+                    .subject_registry()
+                    .active_ref(self.subject_id())?
+                    .incarnation,
                 host_id: identity.host_id,
                 device_id: identity.device_id,
                 source_id: identity.source_id,
@@ -924,11 +945,89 @@ impl MemoryRuntime {
         Ok(revoked)
     }
 
-    /// Used only by a Store composite deletion that advances its own fences in
-    /// the same transaction as episode and owner deletion.
-    pub(crate) fn clear_perception_session_ram_only(&self) -> Result<Vec<VisualSourceRevocation>> {
+    /// Evict stale RAM references only after an authoritative withdrawal. A
+    /// newer authorization may already be live, including for the same device.
+    pub(crate) fn invalidate_withdrawn_visual_source(
+        &self,
+        source: &PerceptionEpisodeSourceRef,
+    ) -> Result<()> {
         self.ensure_visual_sdk_profile()?;
-        Ok(self.perception_state()?.clear_session())
+        let key = &source.source;
+        let fence = self
+            .config
+            .store_platform
+            .as_ref()
+            .ok_or_else(|| invalid("visual withdrawal has no Store"))?
+            .read_perception_source_fence(&self.visual_authorization_scope(None), key)?
+            .ok_or_else(|| invalid("visual withdrawal did not persist a fence"))?;
+        let revoked = (fence.revoked_source_generation, fence.revoked_epoch);
+        let mut state = self.perception_state()?;
+        let identity = SourceIdentity::from_key(key);
+        let matches = |candidate: &PerceptionSourceKey| {
+            candidate.subject_incarnation == key.subject_incarnation
+                && candidate.host_id == key.host_id
+                && candidate.device_id == key.device_id
+                && candidate.source_id == key.source_id
+                && candidate.source_generation <= revoked.0
+        };
+        let stale = |candidate: &PerceptionSourceKey, epoch: u64| {
+            matches(candidate) && (candidate.source_generation, epoch) <= revoked
+        };
+        if let Some(epoch) = state.sources.get_mut(&identity) {
+            if (epoch.generation, epoch.revoke_epoch) <= revoked {
+                epoch.revoked = true;
+                epoch.revoke_epoch = epoch.revoke_epoch.saturating_add(1);
+            }
+        }
+        if state
+            .source_authorizations
+            .get(&identity)
+            .is_some_and(|auth| stale(&auth.source_key, auth.revoke_epoch))
+        {
+            state.source_authorizations.remove(&identity);
+        }
+        let mut removed_bytes = 0usize;
+        let mut expired = Vec::new();
+        state.active.retain(|entry| {
+            if !stale(&entry.source_key, entry.revoke_epoch) {
+                return true;
+            }
+            removed_bytes = removed_bytes.saturating_add(entry.media_bytes);
+            expired.push(entry.input_id.clone());
+            false
+        });
+        state.media_bytes = state.media_bytes.saturating_sub(removed_bytes);
+        state.remove_packets_using_inputs(&expired);
+        for taint in state.tainted_turns.values_mut().flatten() {
+            if stale(&taint.source_key, taint.revoke_epoch) {
+                taint.revoked = true;
+                taint.delivery = None;
+            }
+        }
+        state
+            .ephemeral_turns
+            .retain(|turn| !turn.source_keys.iter().any(&matches));
+        state.replay_receipts.retain(|_, receipt| {
+            !receipt.ephemeral_source_keys.iter().any(&matches)
+                && !receipt
+                    .uses
+                    .iter()
+                    .any(|usage| stale(&usage.source.source, usage.source.revoke_epoch))
+                && !receipt
+                    .unresolved_subject_sources
+                    .iter()
+                    .any(|src| stale(&src.source, src.revoke_epoch))
+        });
+        state.external_content_manifests.retain(|_, (_, manifest)| {
+            !manifest.uses.iter().any(|usage| match usage {
+                TranscriptExternalContentUseV1::Visual { source, .. }
+                | TranscriptExternalContentUseV1::ReplayedVisual { source, .. } => {
+                    stale(&source.source, source.revoke_epoch)
+                }
+                _ => false,
+            })
+        });
+        Ok(())
     }
 
     /// Atomically invalidates all current visual media and source generations
@@ -951,6 +1050,10 @@ impl MemoryRuntime {
         revoked: &[VisualSourceRevocation],
     ) -> Result<()> {
         let scope = self.visual_authorization_scope(None);
+        let subject_incarnation = self
+            .subject_registry()
+            .active_ref(self.subject_id())?
+            .incarnation;
         let fences = revoked
             .iter()
             .filter(|entry| entry.prior_source_generation > 0)
@@ -958,6 +1061,7 @@ impl MemoryRuntime {
                 (
                     scope.clone(),
                     PerceptionSourceKey {
+                        subject_incarnation,
                         host_id: entry.host_id.clone(),
                         device_id: entry.device_id.clone(),
                         source_id: entry.source_id.clone(),
@@ -1208,6 +1312,9 @@ impl MemoryRuntime {
         platform.read_perception_turn_taint(
             &self.config.memory_space_id,
             &self.config.subject_id,
+            self.subject_registry()
+                .active_ref(self.subject_id())?
+                .incarnation,
             self.config.scope.conversation_id_or_chat_id(),
             turn_id,
         )
@@ -1326,7 +1433,7 @@ impl MemoryRuntime {
         Ok(())
     }
 
-    pub(super) fn ensure_visual_sdk_profile(&self) -> Result<()> {
+    pub(crate) fn ensure_visual_sdk_profile(&self) -> Result<()> {
         if self.visual_sdk_profile_supported() {
             self.ensure_subject_authority()
         } else {
@@ -1363,6 +1470,7 @@ pub(super) fn packet_digest(turn_id: &str, revision: u64, parts: &[ProviderVisua
                 .as_bytes(),
         );
         hash_framed(&mut hasher, part.source_key.source_id.as_bytes());
+        hasher.update(part.source_key.subject_incarnation.to_be_bytes());
         hasher.update(part.source_key.source_generation.to_be_bytes());
         hasher.update([match part.source_kind {
             PerceptionSourceKind::HostVisualObservation => 1,

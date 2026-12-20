@@ -324,9 +324,19 @@ impl MemoryRuntime {
     }
 
     fn require_visual_memory_requester(&self, requester_subject_id: &str) -> Result<()> {
+        self.ensure_visual_sdk_profile()?;
+        let mount = self.scoped_runtime();
+        if requester_subject_id != mount.actor_subject_id
+            && !(mount.actor_subject_id == mount.mounted_subject_id
+                && requester_subject_id
+                    == bm_core::memory::primary_human_subject_id(&self.config.identity.owner_id))
+        {
+            return Err(invalid(
+                "visual requester differs from the authenticated caller",
+            ));
+        }
         let requester = self
-            .config
-            .subject_registry
+            .subject_registry()
             .subject(requester_subject_id)
             .ok_or_else(|| invalid("visual memory requester is not registered"))?;
         if requester.kind != SubjectKind::HumanUser
@@ -335,8 +345,7 @@ impl MemoryRuntime {
             return Err(invalid("visual memory requester is not an active human"));
         }
         let active_humans = self
-            .config
-            .subject_registry
+            .subject_registry()
             .subjects
             .iter()
             .filter(|subject| {
@@ -350,18 +359,20 @@ impl MemoryRuntime {
             .relationship_scope
             .as_ref()
             .map(|scope| scope.relationship_id.as_str());
-        let bound = self
+        let graph = self
             .config
-            .subject_relationship_graph
-            .edges
-            .iter()
-            .any(|edge| {
-                edge.from_subject_id == requester_subject_id
-                    && edge.to_subject_id == self.config.scoped_runtime.mounted_subject_id
-                    && edge.kind == bm_core::memory::SubjectRelationshipKind::CollaboratesWith
-                    && (edge.relationship_id.as_deref() == relationship_id
-                        || active_humans.len() == 1 && edge.relationship_id.is_none())
+            .names
+            .as_ref()
+            .map_or(&self.config.subject_relationship_graph, |names| {
+                &names.graph
             });
+        let bound = graph.edges.iter().any(|edge| {
+            edge.from_subject_id == requester_subject_id
+                && edge.to_subject_id == self.subject_id()
+                && edge.kind == bm_core::memory::SubjectRelationshipKind::CollaboratesWith
+                && (edge.relationship_id.as_deref() == relationship_id
+                    || active_humans.len() == 1 && edge.relationship_id.is_none())
+        });
         if !bound || (active_humans.len() != 1 && relationship_id.is_none()) {
             return Err(invalid(
                 "visual memory requester lacks this relationship scope",
@@ -370,13 +381,11 @@ impl MemoryRuntime {
         Ok(())
     }
 
-    fn visual_memory_episode(
-        &self,
-        source: &PerceptionEpisodeSourceRef,
-    ) -> Result<PerceptionEpisodeEvidenceV1> {
+    fn validate_visual_episode_scope(&self, source: &PerceptionEpisodeSourceRef) -> Result<()> {
+        self.validate_visual_source_owner(&source.source)?;
         source.validate_contract()?;
         if source.memory_space_id != self.config.memory_space_id
-            || source.subject_id != self.config.scoped_runtime.mounted_subject_id
+            || source.subject_id != self.subject_id()
             || source.relationship_id.as_deref()
                 != self
                     .config
@@ -387,6 +396,32 @@ impl MemoryRuntime {
         {
             return Err(invalid("visual memory source escapes the mounted scope"));
         }
+        Ok(())
+    }
+
+    fn visual_memory_episode(
+        &self,
+        source: &PerceptionEpisodeSourceRef,
+    ) -> Result<PerceptionEpisodeEvidenceV1> {
+        self.validate_visual_episode_scope(source)?;
+        self.live_visual_memory_episode(&self.bound_visual_episode(source))
+    }
+
+    pub(super) fn bound_visual_episode(
+        &self,
+        source: &PerceptionEpisodeSourceRef,
+    ) -> PerceptionEpisodeSourceRef {
+        let mut source = source.clone();
+        source
+            .subject_id
+            .clone_from(&self.config.scoped_runtime.mounted_subject_id);
+        source
+    }
+
+    fn live_visual_memory_episode(
+        &self,
+        source: &PerceptionEpisodeSourceRef,
+    ) -> Result<PerceptionEpisodeEvidenceV1> {
         let platform = self
             .config
             .store_platform
@@ -427,7 +462,8 @@ impl MemoryRuntime {
     /// Lists only this mounted subject's durable visual experiences. The host
     /// must authenticate the human before calling this method.
     pub fn list_visual_memory(&self, requester_subject_id: &str) -> Result<Vec<VisualMemoryEntry>> {
-        self.ensure_visible(
+        let _lease = self.ensure_active_runtime_budget_lease()?;
+        self.ensure_operation_visibility(
             "visual_memory.inspect",
             self.capabilities.long_term_control_inspect,
         )?;
@@ -438,13 +474,15 @@ impl MemoryRuntime {
             .as_ref()
             .ok_or_else(|| invalid("visual memory requires a transactional Store"))?;
         let mut entries = Vec::new();
+        let mounted = self.subject_registry().active_ref(self.subject_id())?;
         for doc in platform.read_json_namespace(PERCEPTION_EPISODE_NAMESPACE)? {
             let episode: PerceptionEpisodeEvidenceV1 =
                 bm_core::compact_runtime::json::from_value(doc.value)
                     .map_err(|error| invalid(error.to_string()))?;
             episode.validate_contract()?;
-            let source = episode.source_ref()?;
-            if source.memory_space_id != self.config.memory_space_id
+            let mut source = episode.source_ref()?;
+            if source.source.subject_incarnation != mounted.incarnation
+                || source.memory_space_id != self.config.memory_space_id
                 || source.subject_id != self.config.scoped_runtime.mounted_subject_id
                 || source.relationship_id.as_deref()
                     != self
@@ -462,6 +500,7 @@ impl MemoryRuntime {
             {
                 continue;
             }
+            source.subject_id = self.subject_id().into();
             entries.push(VisualMemoryEntry {
                 source,
                 observed_at_unix_ms: episode.time.observed_at_unix_ms,
@@ -485,7 +524,8 @@ impl MemoryRuntime {
         requester_subject_id: &str,
         source: &PerceptionEpisodeSourceRef,
     ) -> Result<Option<(String, Vec<u8>)>> {
-        self.ensure_visible(
+        let _lease = self.ensure_active_runtime_budget_lease()?;
+        self.ensure_operation_visibility(
             "visual_memory.inspect",
             self.capabilities.long_term_control_inspect,
         )?;
@@ -509,469 +549,6 @@ impl MemoryRuntime {
         }
         Ok(Some((media.mime, bytes)))
     }
-
-    pub fn forget_visual_memory(
-        &self,
-        requester_subject_id: &str,
-        source: PerceptionEpisodeSourceRef,
-    ) -> Result<VisualMemoryDeleteReport> {
-        self.withdraw_visual_memory(requester_subject_id, source, false)
-    }
-
-    /// Withdraw every retained episode from one mounted sensory source and
-    /// durably forbid that source identity from future persistent retention.
-    pub fn forbid_visual_source_memory(
-        &self,
-        requester_subject_id: &str,
-        source: PerceptionEpisodeSourceRef,
-    ) -> Result<VisualMemoryDeleteReport> {
-        self.withdraw_visual_memory(requester_subject_id, source, true)
-    }
-
-    fn withdraw_visual_memory(
-        &self,
-        requester_subject_id: &str,
-        source: PerceptionEpisodeSourceRef,
-        forbid_source_identity: bool,
-    ) -> Result<VisualMemoryDeleteReport> {
-        self.ensure_visible("visual_memory.delete", self.capabilities.write)?;
-        self.require_visual_memory_requester(requester_subject_id)?;
-        let episode = self.visual_memory_episode(&source)?;
-        let platform = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual memory requires a transactional Store"))?;
-        let mut siblings = Vec::new();
-        for doc in platform.read_json_namespace(PERCEPTION_EPISODE_NAMESPACE)? {
-            let sibling: PerceptionEpisodeEvidenceV1 =
-                bm_core::compact_runtime::json::from_value(doc.value)
-                    .map_err(|error| invalid(error.to_string()))?;
-            sibling.validate_contract()?;
-            if sibling.memory_space_id != episode.memory_space_id
-                || sibling.subject_id != episode.subject_id
-                || sibling.relationship_id != episode.relationship_id
-                || sibling.source.host_id != episode.source.host_id
-                || sibling.source.device_id != episode.source.device_id
-                || sibling.source.source_id != episode.source.source_id
-                || (!forbid_source_identity
-                    && (sibling.input_id != episode.input_id
-                        || sibling.source != episode.source
-                        || sibling.revoke_epoch != episode.revoke_epoch
-                        || sibling.time != episode.time))
-            {
-                continue;
-            }
-            let sibling_ref = sibling.source_ref()?;
-            let root_doc = platform
-                .read_json_docs_by_keys(PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE, &[sibling.key()?])?
-                .into_iter()
-                .next()
-                .ok_or_else(|| invalid("visual source dependents root is missing"))?;
-            let root: PerceptionSourceDependentsRootV1 =
-                bm_core::compact_runtime::json::from_value(root_doc.value)
-                    .map_err(|error| invalid(error.to_string()))?;
-            root.validate_contract()?;
-            if root.source != sibling_ref {
-                return Err(invalid("visual source dependents root differs"));
-            }
-            siblings.push((sibling_ref, root));
-        }
-        if siblings.is_empty() || !siblings.iter().any(|(sibling, _)| sibling == &source) {
-            return Err(invalid("visual capture group is missing"));
-        }
-        // Stop live delivery before touching durable owners. Any later Store
-        // failure remains fail closed and can be retried by the requester.
-        self.clear_perception_session_ram_only()?;
-        let mut long_term_owners = BTreeSet::new();
-        for (sibling_ref, edge) in siblings.iter().flat_map(|(sibling_ref, root)| {
-            root.edges
-                .iter()
-                .filter(|edge| edge.kind == PerceptionSourceDependentKindV1::LongTermOwnerRevision)
-                .map(move |edge| (sibling_ref, edge))
-        }) {
-            let doc = platform
-                .read_json_docs_by_keys(
-                    crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-                    std::slice::from_ref(&edge.owner_key),
-                )?
-                .into_iter()
-                .next()
-                .ok_or_else(|| invalid("visual long-term owner material is missing"))?;
-            let material: bm_core::memory::LongTermMemoryVersionMaterial =
-                bm_core::compact_runtime::json::from_value(doc.value)
-                    .map_err(|error| invalid(error.to_string()))?;
-            if !material
-                .governed_content
-                .perception_sources
-                .contains(sibling_ref)
-                || Some(material.owner_revision) != edge.owner_revision
-                || format!("sha256:{}", material.content_digest) != edge.content_digest
-            {
-                return Err(invalid(
-                    "visual long-term material differs from source root",
-                ));
-            }
-            long_term_owners.insert(material.owner_ref.owner_id);
-        }
-        let mut transcript_targets = BTreeMap::<(String, String, String), BTreeSet<String>>::new();
-        let mut shared_changed_records = Vec::new();
-        let mut seen_turns = BTreeSet::new();
-        let now_secs = self.config.clock.now_secs();
-        for edge in siblings
-            .iter()
-            .flat_map(|(_, root)| &root.edges)
-            .filter(|edge| edge.kind == PerceptionSourceDependentKindV1::TranscriptTurn)
-        {
-            if !seen_turns.insert(edge.owner_key.clone()) {
-                continue;
-            }
-            let header_doc = platform
-                .read_json_docs_by_keys(
-                    crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
-                    std::slice::from_ref(&edge.owner_key),
-                )?
-                .into_iter()
-                .next()
-                .ok_or_else(|| invalid("visual Transcript owner is missing"))?;
-            let header: bm_core::memory::TranscriptTurnHeader =
-                bm_core::compact_runtime::json::from_value(header_doc.value)
-                    .map_err(|error| invalid(error.to_string()))?;
-            let record = platform.load_and_project_turn_record(&header)?;
-            let mut changed = record.clone();
-            changed.apply_lifecycle_transition(TranscriptLifecycleTransition::DeleteRaw, now_secs);
-            if changed == record {
-                return Err(invalid("visual Transcript owner is already withdrawn"));
-            }
-            shared_changed_records.push((record.clone(), changed));
-            transcript_targets
-                .entry((
-                    record.key.memory_space_id,
-                    record.key.channel_id,
-                    record.key.conversation_id,
-                ))
-                .or_default()
-                .insert(record.turn_id);
-        }
-        shared_changed_records.compact_sort_by(|(left, _), (right, _)| {
-            (
-                &left.key.memory_space_id,
-                &left.key.channel_id,
-                &left.key.conversation_id,
-                &left.turn_id,
-            )
-                .cmp(&(
-                    &right.key.memory_space_id,
-                    &right.key.channel_id,
-                    &right.key.conversation_id,
-                    &right.turn_id,
-                ))
-        });
-        let mut plan = MemoryStoreMutationPlan::default();
-        let mut control_transaction_id = None;
-        if !long_term_owners.is_empty() {
-            let planning = PlanningLongTermMemoryStore::new(
-                self.config.long_term_memory_read_store.as_ref(),
-                &self.config.scoped_runtime.actor_subject_id,
-                self.long_term_sources(None),
-            )?;
-            let owner_ids = long_term_owners.iter().cloned().collect::<Vec<_>>();
-            planning.stage_delete_ids(&owner_ids)?;
-            let mut long_term_plan = planning.into_plan(
-                &self.config.memory_space_id,
-                &self.config.memory_space_id,
-                platform,
-                self.runtime_budget()
-                    .governed_state_budget
-                    .max_retained_long_term_revisions_per_owner,
-            )?;
-            for mutation in &mut long_term_plan.mutations {
-                if let StoreMutation::PutJson {
-                    namespace, value, ..
-                } = mutation
-                {
-                    if namespace == LONG_TERM_CONTROL_AUDIT_NAMESPACE {
-                        let mut audit: bm_core::memory::LongTermMemoryControlAuditEvent =
-                            bm_core::compact_runtime::json::from_value(value.clone())
-                                .map_err(|error| invalid(error.to_string()))?;
-                        audit.transaction_id = format!(
-                            "sha256:{:x}",
-                            Sha256::digest(audit.transaction_id.as_bytes())
-                        );
-                        *value = bm_core::compact_runtime::json::to_value(&audit)
-                            .map_err(|error| invalid(error.to_string()))?;
-                        if control_transaction_id
-                            .replace(audit.transaction_id)
-                            .is_some()
-                        {
-                            return Err(invalid(
-                                "visual withdrawal has multiple long-term control audits",
-                            ));
-                        }
-                    }
-                }
-            }
-            if control_transaction_id.is_none() {
-                return Err(invalid("visual withdrawal lacks a long-term control audit"));
-            }
-            let facets = self.plan_long_term_facet_index_mutations_for_store_mutations(
-                &long_term_plan.mutations,
-            )?;
-            long_term_plan.merge(facets)?;
-            // The final batch deletes every source root. Intermediate root puts
-            // from the long-term planner would conflict with that exact delete.
-            long_term_plan.mutations.retain(|mutation| {
-                !matches!(mutation,
-                    StoreMutation::PutJson { namespace, .. }
-                        if namespace == PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE
-                            || namespace == crate::store_internal::schema::CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE
-                )
-            });
-            long_term_plan.preconditions.retain(|precondition| {
-                !matches!(precondition,
-                    StoreJsonPrecondition::Exact { namespace, .. }
-                        | StoreJsonPrecondition::Absent { namespace, .. }
-                        if namespace == crate::store_internal::schema::CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE)
-            });
-            plan.merge(long_term_plan)?;
-        }
-        let mut redacted_turns = 0usize;
-        let mut catalog_heads = Vec::new();
-        let mut soul_context = None;
-        for (group_index, ((space, channel, conversation), target_turn_ids)) in
-            transcript_targets.into_iter().enumerate()
-        {
-            let key = ConversationKey::new(space, channel, conversation)?;
-            let lifecycle = bm_core::memory::TranscriptLifecycleRequest {
-                key,
-                turn_id: None,
-                transition: TranscriptLifecycleTransition::DeleteRaw,
-                reason: format!("visual_source_withdrawn:{requester_subject_id}"),
-                requested_by: requester_subject_id.into(),
-                requested_at: now_secs,
-            };
-            let planned = platform.plan_transcript_lifecycle_request(
-                &self.config.scoped_runtime.mounted_subject_id,
-                &lifecycle,
-                crate::store_internal::TranscriptLifecyclePlanOptions {
-                    target_turn_ids: Some(&target_turn_ids),
-                    close_perception_roots: false,
-                    purged_long_term_owner_ids: &long_term_owners,
-                    shared_changed_records: if group_index == 0 {
-                        Some(&shared_changed_records)
-                    } else {
-                        None
-                    },
-                    include_shared: group_index == 0,
-                    include_query_indexes: false,
-                },
-            )?;
-            if planned.report.affected_turns != target_turn_ids.len() {
-                return Err(invalid(
-                    "visual Transcript withdrawal did not match every target",
-                ));
-            }
-            redacted_turns = redacted_turns.saturating_add(planned.report.affected_turns);
-            let owner = planned
-                .owner_plan
-                .ok_or_else(|| invalid("visual Transcript withdrawal has no owner plan"))?;
-            catalog_heads.push(owner.catalog_head.clone());
-            soul_context.get_or_insert_with(|| (owner.scope.clone(), owner.request.clone()));
-            plan.merge(MemoryStoreMutationPlan {
-                mutations: owner.mutations,
-                preconditions: owner.preconditions,
-                blob_preconditions: Vec::new(),
-            })?;
-        }
-        if !catalog_heads.is_empty() {
-            plan.merge(platform.plan_multi_transcript_query_lifecycle_indexes(
-                &shared_changed_records,
-                &catalog_heads,
-            )?)?;
-        }
-        if !shared_changed_records.is_empty() {
-            let deleting_roots = siblings
-                .iter()
-                .map(|(source, _)| {
-                    perception_episode_storage_key(
-                        &source.memory_space_id,
-                        &source.subject_id,
-                        &source.source,
-                        &source.episode_id,
-                    )
-                })
-                .try_collect_btree_set()?;
-            let (mut root_mutations, mut root_preconditions) =
-                platform.plan_perception_transcript_withdrawal(&shared_changed_records, &[])?;
-            root_mutations.retain(|mutation| {
-                !matches!(mutation, StoreMutation::PutJson { namespace, key, .. }
-                    if namespace == PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE && deleting_roots.contains(key))
-            });
-            root_preconditions.retain(|precondition| {
-                !matches!(precondition, StoreJsonPrecondition::Exact { namespace, key, .. }
-                    if namespace == PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE && deleting_roots.contains(key))
-            });
-            plan.merge(MemoryStoreMutationPlan {
-                mutations: root_mutations,
-                preconditions: root_preconditions,
-                blob_preconditions: Vec::new(),
-            })?;
-        }
-        let event_scope = crate::store_internal::StoreEventScope::new(
-            &self.config.identity.agent_id,
-            &self.config.identity.owner_id,
-            &self.config.scope.channel,
-            &self.config.scope.chat_id,
-        )
-        .with_memory_space(&self.config.memory_space_id)
-        .with_subject(&self.config.scoped_runtime.mounted_subject_id)
-        .with_conversation(self.config.scope.conversation_id_or_chat_id());
-        for (sibling_ref, root) in &siblings {
-            if root.edges.iter().any(|edge| {
-                !matches!(
-                    edge.kind,
-                    PerceptionSourceDependentKindV1::MediaEvidence
-                        | PerceptionSourceDependentKindV1::TranscriptTurn
-                        | PerceptionSourceDependentKindV1::LongTermOwnerRevision
-                        | PerceptionSourceDependentKindV1::SoulRoot
-                        | PerceptionSourceDependentKindV1::SoulRevision
-                )
-            }) {
-                return Err(invalid("visual source has an unplanned derived owner"));
-            }
-            let deletion = platform
-                .plan_perception_episode_deletion(sibling_ref, now_secs)?
-                .ok_or_else(|| invalid("visual episode was concurrently withdrawn"))?;
-            if deletion.dependents != *root {
-                return Err(invalid(
-                    "visual source dependents changed during withdrawal",
-                ));
-            }
-            plan.merge(MemoryStoreMutationPlan {
-                mutations: deletion.mutations,
-                preconditions: deletion.preconditions,
-                blob_preconditions: deletion.blob_preconditions,
-            })?;
-        }
-        let (fence_mutations, fence_preconditions) = platform
-            .plan_perception_source_fence_for_withdrawal(
-                &siblings
-                    .iter()
-                    .map(|(source, _)| source.clone())
-                    .collect::<Vec<_>>(),
-                now_secs,
-            )?;
-        plan.merge(MemoryStoreMutationPlan {
-            mutations: fence_mutations,
-            preconditions: fence_preconditions,
-            blob_preconditions: Vec::new(),
-        })?;
-        let (count_mutations, count_preconditions) =
-            platform.plan_perception_source_episode_count_delta(&plan.mutations)?;
-        plan.merge(MemoryStoreMutationPlan {
-            mutations: count_mutations,
-            preconditions: count_preconditions,
-            blob_preconditions: Vec::new(),
-        })?;
-        if forbid_source_identity {
-            let withdrawn_sources = siblings
-                .iter()
-                .map(|(source, _)| source.clone())
-                .collect::<Vec<_>>();
-            let (ban_mutations, ban_preconditions) = platform
-                .plan_perception_source_retention_ban_for_withdrawal(
-                    &withdrawn_sources,
-                    crate::PerceptionRetentionCeiling::EphemeralSession,
-                    now_secs,
-                )?;
-            plan.merge(MemoryStoreMutationPlan {
-                mutations: ban_mutations,
-                preconditions: ban_preconditions,
-                blob_preconditions: Vec::new(),
-            })?;
-            let (auth_mutations, auth_preconditions) = platform
-                .plan_perception_source_authorization_downgrade(
-                    &source,
-                    crate::PerceptionRetentionCeiling::EphemeralSession,
-                    now_secs,
-                )?;
-            plan.merge(MemoryStoreMutationPlan {
-                mutations: auth_mutations,
-                preconditions: auth_preconditions,
-                blob_preconditions: Vec::new(),
-            })?;
-        }
-        let fallback_transaction_id = format!(
-            "visual-forget:sha256:{:x}",
-            Sha256::digest(
-                bm_core::compact_runtime::json::to_vec(&(
-                    siblings
-                        .iter()
-                        .map(|(source, _)| source)
-                        .collect::<Vec<_>>(),
-                    requester_subject_id,
-                ))
-                .map_err(|error| invalid(error.to_string()))?
-            )
-        );
-        let transaction_id = control_transaction_id.unwrap_or(fallback_transaction_id);
-        let runtime_budget = self.runtime_budget();
-        if let Some((soul_scope, soul_request)) = soul_context {
-            let withdrawn_sources = siblings
-                .iter()
-                .map(|(source, _)| source.clone())
-                .collect::<Vec<_>>();
-            if let Some(soul_plan) =
-                crate::store_internal::subject_soul::plan_transcript_subject_soul_withdrawal(
-                    platform,
-                    &soul_scope,
-                    &shared_changed_records,
-                    &soul_request,
-                    crate::store_internal::subject_soul::SubjectSoulWithdrawalContext {
-                        additional_mutations: &plan.mutations,
-                        additional_preconditions: &plan.preconditions,
-                        additional_blob_preconditions: &plan.blob_preconditions,
-                        withdrawn_perception_sources: &withdrawn_sources,
-                        transaction_id: Some(&transaction_id),
-                        runtime_budget: &runtime_budget,
-                    },
-                )?
-            {
-                let outcome = platform
-                    .commit_subject_soul_mutation_with_runtime_budget(soul_plan, &runtime_budget)
-                    .map_err(
-                        crate::store_internal::subject_soul::SubjectSoulStoreFailure::into_store_error,
-                    )?;
-                if outcome.learning_work_enqueued() {
-                    self.notify_learning_wake_sinks();
-                }
-                return Ok(VisualMemoryDeleteReport {
-                    source,
-                    deleted: true,
-                    redacted_turns,
-                });
-            }
-        }
-        let report = platform
-            .commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget_at(
-                StoreMutationBatch {
-                    transaction_id,
-                    operation: "visual_source_withdrawal".into(),
-                    scope: event_scope,
-                    mutations: plan.mutations,
-                },
-                &plan.preconditions,
-                &plan.blob_preconditions,
-                &runtime_budget,
-                now_secs,
-            )?;
-        if report.learning_work_enqueued {
-            self.notify_learning_wake_sinks();
-        }
-        Ok(VisualMemoryDeleteReport {
-            source,
-            deleted: true,
-            redacted_turns,
-        })
-    }
 }
+
+mod withdrawal;

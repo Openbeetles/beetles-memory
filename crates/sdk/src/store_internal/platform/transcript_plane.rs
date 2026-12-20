@@ -70,6 +70,7 @@ impl StorePlatform {
                 meta
             }
             None => ConversationMeta {
+                source_scope: None,
                 key: key.clone(),
                 mounted_subject_id: subject_id.to_string(),
                 title: None,
@@ -375,6 +376,7 @@ impl StorePlatform {
                     .map_err(|error| Error::config("conversation_meta", error.to_string()))?
             }
             None => ConversationMeta {
+                source_scope: record.source_scope.clone(),
                 key: record.key.clone(),
                 mounted_subject_id: record.subject.clone(),
                 title: None,
@@ -390,6 +392,13 @@ impl StorePlatform {
                 updated_at: record.updated_at.max(1),
             },
         };
+        meta.check_turn_owner(record.source_scope.as_deref())?;
+        if meta.active_turn_id.is_some() {
+            return Err(Error::conflict(
+                "conversation_transcript_append",
+                "open_turn_in_progress",
+            ));
+        }
         if let Some(ext) = external_thread_id {
             meta.external_thread_id = Some(ext.to_string());
         }

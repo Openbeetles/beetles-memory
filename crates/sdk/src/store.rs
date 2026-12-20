@@ -84,20 +84,6 @@ impl ReplayStoreHarness<'_> {
             .private_doc_store()
             .set(mounted_subject_id, workspace)
     }
-
-    pub fn seed_private_garden_doc(
-        &self,
-        mounted_subject_id: &str,
-        path: &str,
-        content: &str,
-        updated_at: u64,
-    ) -> Result<()> {
-        use bm_core::platform::Platform as _;
-        self.platform
-            .private_garden_store()
-            .write(mounted_subject_id, path, content, updated_at)
-            .map(|_| ())
-    }
 }
 
 pub(crate) mod sharing;
@@ -181,6 +167,15 @@ impl MemoryStoreHandle {
         StorePlatform::verify_sqlite(config)
     }
 
+    /// Offline compaction of a verified SQLite store. All SDK handles must
+    /// be released and independent clients excluded by the host. This only
+    /// verifies the current file. Archive reclamation batches commit before
+    /// publication. On failure, see [`crate::SqliteCompactionReport::reclaimed_before_error`].
+    #[cfg(feature = "sqlite-store")]
+    pub fn compact_sqlite(config: &StoreBackendConfig) -> Result<crate::SqliteCompactionReport> {
+        StorePlatform::compact_sqlite(config)
+    }
+
     /// Rebuild proven derived data in one admitted transaction and reverify it.
     /// An unresolved finding leaves the original Store intact.
     #[cfg(feature = "sqlite-store")]
@@ -226,7 +221,7 @@ impl MemoryStoreHandle {
         self.inner.capacity()
     }
 
-    #[cfg(feature = "nonproduction-replay-harness")]
+    #[cfg(any(not(feature = "target-esp"), feature = "nonproduction-replay-harness"))]
     pub(crate) fn platform(&self) -> &StorePlatform {
         &self.inner
     }

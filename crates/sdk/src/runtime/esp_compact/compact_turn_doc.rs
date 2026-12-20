@@ -45,8 +45,8 @@ pub(super) struct CompactTurnV32ExtV1 {
     pub open_seen_tool_call_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_execution_observation: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub applied_append_ops: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub append_pages: u16,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_result_digests: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,11 +377,18 @@ impl MemoryRuntime {
         turn_seq: u64,
         chunk_idx: u16,
         limit: usize,
-    ) -> Result<Option<Box<CompactTurnItemChunkV1>>> {
+    ) -> Result<Box<CompactTurnItemChunkV1>> {
         let key = item_chunk_key(head_hash, turn_seq, chunk_idx);
         self.config
             .store
-            .get_json_boxed_with_limit::<CompactTurnItemChunkV1>(NS_TX_ITEM, &key, limit)
+            .get_json_boxed_with_limit::<CompactTurnItemChunkV1>(NS_TX_ITEM, &key, limit)?
+            .filter(|chunk| chunk.chunk_index == chunk_idx && !chunk.items.is_empty())
+            .ok_or_else(|| {
+                bm_core::Error::config_code(
+                    "compact_esp_transcript",
+                    "missing_or_invalid_item_chunk",
+                )
+            })
     }
 
     #[inline(never)]
@@ -403,16 +410,15 @@ impl MemoryRuntime {
             && record.assistant_messages.is_empty()
         {
             for idx in 0..chunk_count {
-                if let Some(chunk) = self.load_turn_chunk_boxed(head_hash, seq, idx, limit)? {
-                    for item in &chunk.items {
-                        append_compact_item_to_session_parts(
-                            item,
-                            &record.turn_id,
-                            &record.actor,
-                            &mut record.input_messages,
-                            &mut record.assistant_messages,
-                        );
-                    }
+                let chunk = self.load_turn_chunk_boxed(head_hash, seq, idx, limit)?;
+                for item in &chunk.items {
+                    append_compact_item_to_session_parts(
+                        item,
+                        &record.turn_id,
+                        &record.actor,
+                        &mut record.input_messages,
+                        &mut record.assistant_messages,
+                    );
                 }
             }
         }

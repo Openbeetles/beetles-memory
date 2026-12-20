@@ -2196,6 +2196,7 @@ mod perception_replay_tests {
             subject_id: "soul".into(),
             relationship_id: None,
             source: super::super::PerceptionSourceKey {
+                subject_incarnation: 1,
                 host_id: "host".into(),
                 device_id: Some("device".into()),
                 source_id: "eye".into(),

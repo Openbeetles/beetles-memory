@@ -1,5 +1,6 @@
 //! Governed projection-visible evidence-document schema and revision planner.
 
+mod instance;
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -484,6 +485,11 @@ pub fn governed_evidence_source_ref_from_document(
             "evidence source ref requires a current document with an owner incarnation",
         ));
     }
+    document.scope.document_name(
+        &document.mounted_subject_id,
+        document.owner_incarnation,
+        &document.document_id,
+    )?;
     let owner_ref = GovernedMemoryOwnerRef::new(
         GovernedMemoryOwnerPlane::EvidenceDocument,
         document.document_id.clone(),
@@ -572,6 +578,14 @@ pub fn validate_governed_evidence_document(
     if document.owner_revision == 0 {
         return Err(GovernedEvidenceDocumentRejection::InvalidOwnerRevision);
     }
+    document
+        .scope
+        .document_name(
+            &document.mounted_subject_id,
+            document.owner_incarnation,
+            &document.document_id,
+        )
+        .map_err(|_| GovernedEvidenceDocumentRejection::IdentityMismatch)?;
     let draft = draft_from_document(document);
     validate_content(&draft)?;
     if document.created_at == 0
@@ -608,6 +622,19 @@ pub fn plan_governed_evidence_document_upsert(
             .expect("validated evidence document owner identity");
 
     let Some(existing) = existing else {
+        if draft
+            .scope
+            .document_name(
+                &draft.mounted_subject_id,
+                owner_incarnation,
+                &draft.document_id,
+            )
+            .is_err()
+        {
+            return GovernedEvidenceDocumentPlan::Rejected(
+                GovernedEvidenceDocumentRejection::IdentityMismatch,
+            );
+        }
         let updated_at = now_secs.max(draft.observed_at);
         return GovernedEvidenceDocumentPlan::Created(document_from_draft(
             draft,
@@ -727,7 +754,7 @@ fn validate_content(
     {
         return Err(GovernedEvidenceDocumentRejection::MountedSubjectIdTooLarge);
     }
-    if draft.document_id.len() > GovernedEvidenceDocumentDraft::MAX_DOCUMENT_ID_BYTES {
+    if instance::document_id_len(draft) > GovernedEvidenceDocumentDraft::MAX_DOCUMENT_ID_BYTES {
         return Err(GovernedEvidenceDocumentRejection::DocumentIdTooLarge);
     }
     if draft.memory_space_id != draft.memory_space_id.trim()

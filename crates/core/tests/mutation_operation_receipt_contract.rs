@@ -169,3 +169,20 @@ fn persisted_receipt_and_audit_never_contain_the_raw_caller_operation_id() {
     );
     assert!(!persisted.contains("host-operation-0001"));
 }
+
+#[test]
+fn receipt_key_separates_mounted_and_requester_incarnations() {
+    use bm_core::memory::authorization::SubjectRef;
+    let key = |agent, human| {
+        MemoryMutationOperationIdentity::for_subjects(
+            "same-operation",
+            &SubjectRef::new("test", "assistant", agent).unwrap(),
+            &SubjectRef::new("test", "human", human).unwrap(),
+            MemoryMutationOperationKind::Write,
+        )
+        .unwrap()
+        .storage_key()
+    };
+    assert_ne!(key(1, 1), key(2, 1));
+    assert_ne!(key(2, 1), key(2, 2));
+}

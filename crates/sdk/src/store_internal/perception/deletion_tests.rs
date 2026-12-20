@@ -66,6 +66,7 @@ fn episode() -> PerceptionEpisodeEvidenceV1 {
         subject_id: "soul".into(),
         relationship_id: None,
         source: PerceptionSourceKey {
+            subject_incarnation: 1,
             host_id: "host".into(),
             device_id: Some("device".into()),
             source_id: "camera".into(),
@@ -286,6 +287,7 @@ fn snapshot_import_requires_closed_visual_source_graph() {
     let mut banned = valid;
     let episode = episode();
     let ban = PerceptionSourceRetentionBanV1 {
+        subject_incarnation: episode.source.subject_incarnation,
         schema_version: PERCEPTION_EPISODE_SCHEMA_VERSION,
         memory_space_id: episode.memory_space_id.clone(),
         subject_id: episode.subject_id.clone(),
@@ -466,6 +468,7 @@ fn archive_replay_cannot_override_local_tombstone_ban_or_stricter_authority() {
     assert!(validate(&tombstoned).is_err());
 
     let ban = PerceptionSourceRetentionBanV1 {
+        subject_incarnation: episode.source.subject_incarnation,
         schema_version: PERCEPTION_EPISODE_SCHEMA_VERSION,
         memory_space_id: episode.memory_space_id.clone(),
         subject_id: episode.subject_id.clone(),
@@ -527,6 +530,7 @@ fn empty_subject_archive_preserves_local_visual_authority_and_taint() {
     authority["retention_ceiling"] =
         serde_json::to_value(PerceptionRetentionCeiling::EphemeralSession).expect("ceiling JSON");
     let taint = PerceptionTurnTaintV1 {
+        subject_incarnation: episode.source.subject_incarnation,
         schema_version: PERCEPTION_EPISODE_SCHEMA_VERSION,
         memory_space_id: episode.memory_space_id.clone(),
         subject_id: episode.subject_id.clone(),

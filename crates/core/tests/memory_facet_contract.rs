@@ -179,6 +179,7 @@ fn visual_long_term_owner_derives_evidence_binding_from_exact_episode_source() {
         subject_id: "subject:user".into(),
         relationship_id: None,
         source: bm_core::memory::PerceptionSourceKey {
+            subject_incarnation: 1,
             host_id: "host".into(),
             device_id: Some("camera".into()),
             source_id: "eye".into(),

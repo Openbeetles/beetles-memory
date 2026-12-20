@@ -22,8 +22,7 @@ use super::CoreRevisionConflictClass;
 use super::{
     governed_memory_recall_candidate_id, CoreRevisionLedger, CoreRevisionOutcome,
     CoreRevisionRecord, CoreRevisionRecordChange, GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef,
-    MemoryPrivacyClass, MemorySubjectVisibilityDecision, RelationshipConstitutionAudit,
-    SelfAuthoredCore, TurnSoulFeedbackLedger,
+    MemoryPrivacyClass, RelationshipConstitutionAudit, SelfAuthoredCore, TurnSoulFeedbackLedger,
 };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -963,10 +962,9 @@ impl MemoryGraphOwnerObservations {
         if let Some(owner) = image.after.as_ref() {
             let subject_visible = match owner
                 .subject_visibility
-                .decision_for_subject(mounted_subject_id)
+                .permits_graph_placement(memory_space_id, mounted_subject_id)
             {
-                Ok(MemorySubjectVisibilityDecision::Allowed) => true,
-                Ok(MemorySubjectVisibilityDecision::Denied) => false,
+                Ok(allowed) => allowed,
                 Err(_) => {
                     failures.push("memory_graph_owner_subject_visibility_invalid".to_string());
                     false
@@ -1966,8 +1964,8 @@ mod graph_read_chain_tests {
     }
 }
 
+mod graph_list;
 mod vault_migration;
-#[allow(unused_imports)]
 pub use self::vault_migration::build_memory_graph_persistence_plan;
 #[allow(unused_imports)]
 pub use self::vault_migration::build_soul_kernel2_gate_report;
@@ -2065,6 +2063,11 @@ pub use self::vault_migration::VaultMigrationPreflight;
 pub use self::vault_migration::WorkbenchApiMap;
 #[allow(unused_imports)]
 pub use self::vault_migration::WorkbenchSurface;
+pub use self::vault_migration::{
+    memory_graph_scope_prefix, memory_graph_scope_revision_key,
+    validate_memory_graph_physical_chain,
+};
+pub use graph_list::*;
 mod graph_read_chain;
 #[allow(unused_imports)]
 use self::graph_read_chain::accepted;

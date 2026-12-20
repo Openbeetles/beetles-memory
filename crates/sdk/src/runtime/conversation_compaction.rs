@@ -29,7 +29,7 @@ impl MemoryRuntime {
     pub(super) fn compaction_soul_id(&self) -> Option<&str> {
         self.config
             .subject_registry
-            .subject(self.subject_id())
+            .subject(self.config.subject_id.as_str())
             .and_then(|subject| subject.soul_binding.as_ref())
             .map(|binding| binding.soul_id.as_str())
     }
@@ -54,7 +54,7 @@ impl MemoryRuntime {
         self.ensure_visible(STAGE, self.capabilities.projection)?;
         req.validate_for(
             self.memory_space_id(),
-            self.subject_id(),
+            self.config.subject_id.as_str(),
             &self.config.scoped_runtime.actor_subject_id,
         )?;
         if !self.procedural_subject_active()
@@ -119,14 +119,17 @@ impl MemoryRuntime {
 
     fn compact_conversation_prefix(
         &self,
-        req: MemoryConversationCompactionRequest,
+        mut req: MemoryConversationCompactionRequest,
         mut model: Option<&mut dyn ConversationCompactionModel>,
     ) -> Result<MemoryConversationCompactionReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
+        req.operation = req
+            .operation
+            .bind_runtime_subjects(self.scoped_runtime(), &self.compaction_source_scope()?)?;
         self.authorize_compaction(&req)?;
         let budget = self.runtime_budget();
         let platform = self.store_platform_for_memory_space(STAGE)?;
-        let subject = self.subject_id();
+        let subject = self.config.subject_id.as_str();
         let source = platform.compaction_source(&req.key, subject)?;
         let source_scope = self.compaction_source_scope()?;
         if !source.catalog.exclusively_owned_by(&source_scope) {
@@ -482,7 +485,7 @@ impl MemoryRuntime {
                 let source_scope = self.compaction_source_scope()?;
                 platform.visit_compaction_turns(
                     &req.key,
-                    self.subject_id(),
+                    self.config.subject_id.as_str(),
                     sequence,
                     sequence,
                     budget,

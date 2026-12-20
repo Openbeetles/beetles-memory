@@ -20,6 +20,7 @@ pub(crate) fn run(
         .data_path
         .as_ref()
         .ok_or_else(|| Error::config_code(STAGE, "missing_store_path"))?;
+    let _lease = maintenance::Lease::shared(path, config.lock_timeout)?;
     let identity =
         sqlite_file_identity(path)?.ok_or_else(|| Error::config_code(STAGE, "missing_store"))?;
     validate_sqlite_sidecar_absence(path)?;
@@ -34,7 +35,7 @@ pub(crate) fn run(
     inspect(&tx, config, capacity, governed, check_closures)
 }
 
-pub(super) fn inspect(
+pub(in crate::store_internal) fn inspect(
     tx: &Connection,
     config: &StoreBackendConfig,
     capacity: StoreCapacityBudget,
@@ -225,14 +226,18 @@ pub(super) fn inspect(
     }
     verify_mutation_operation_pairs(tx, capacity.snapshot_max_bytes, &mut report)?;
     if let Some(image) = closure {
-        if let Err(e) = check_closures(&image, capacity) {
-            finding(&mut report, e.stage(), None, None, false);
+        match check_closures(&image, capacity) {
+            Ok(()) => {
+                report.logical_complete = true;
+                return Ok(report);
+            }
+            // Snapshot validation stops at the first fault. A bad derived
+            // index can mask an independent loss of authority. Release the
+            // image before collecting row-level findings on the same read.
+            Err(e) => finding(&mut report, e.stage(), None, None, false),
         }
-        report.logical_complete = true;
-    } else {
-        report.logical_complete =
-            super::verify_stream::inspect(tx, capacity, governed, &mut report)?;
     }
+    report.logical_complete = super::verify_stream::inspect(tx, capacity, governed, &mut report)?;
     Ok(report)
 }
 
@@ -414,21 +419,45 @@ fn verify_mutation_operation_pairs(
             Err(error @ (Error::Storage { .. } | Error::Io { .. })) => return Err(error),
             Err(_) => None,
         };
-        let valid = audit_value.is_some_and(|audit_json| {
-            let Ok(receipt) =
-                bm_core::compact_runtime::json::from_str::<MemoryMutationReceipt>(raw)
-            else {
-                return false;
-            };
-            let Ok(audit) =
-                bm_core::compact_runtime::json::from_value::<MemoryMutationAuditRecord>(audit_json)
-            else {
-                return false;
-            };
-            receipt.identity.storage_key() == key
-                && audit.identity.storage_key() == key
-                && receipt.validate_pair_with_audit(&audit).is_ok()
-        });
+        use crate::store_internal::schema::{
+            composite_result_required_for, validate_composite_result,
+            SubjectSoulDurableOperationResultV1, SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
+        };
+        let parsed = bm_core::compact_runtime::json::from_str::<MemoryMutationReceipt>(raw);
+        let valid = if let (Ok(receipt), Some(audit)) = (parsed, audit_value) {
+            let pair =
+                bm_core::compact_runtime::json::from_value::<MemoryMutationAuditRecord>(audit)
+                    .is_ok_and(|audit| {
+                        receipt.identity.storage_key() == key
+                            && receipt.validate_pair_with_audit(&audit).is_ok()
+                    });
+            if pair && composite_result_required_for(receipt.identity.operation_kind()) {
+                match cell::json(
+                    tx,
+                    SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
+                    key,
+                    record_bytes,
+                    REPAIR_STAGE,
+                ) {
+                    Ok(result) => result
+                        .map(
+                            bm_core::compact_runtime::json::from_value::<
+                                SubjectSoulDurableOperationResultV1,
+                            >,
+                        )
+                        .transpose()
+                        .is_ok_and(|result| {
+                            validate_composite_result(&receipt, result.as_ref()).is_ok()
+                        }),
+                    Err(error @ (Error::Storage { .. } | Error::Io { .. })) => return Err(error),
+                    Err(_) => false,
+                }
+            } else {
+                pair
+            }
+        } else {
+            false
+        };
         if !valid {
             finding(
                 report,

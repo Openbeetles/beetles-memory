@@ -642,9 +642,12 @@ fn local_sync_rejects_api_takeover_even_with_file_kind_and_known_locator() {
     assert!(runtime
         .write(MemoryWriteRequest::GovernedEvidenceDocuments {
             mutations: vec![Mutation::Delete {
-                document_id: doc.document_id.clone(),
-                scope: cfg.scope,
-                expected_owner_revision: doc.owner_revision
+                owner: bm_sdk::GovernedOwnerRevisionRef::try_new(
+                    doc.owner_ref.clone(),
+                    doc.owner_revision
+                )
+                .unwrap(),
+                scope: cfg.scope
             }]
         })
         .is_err());

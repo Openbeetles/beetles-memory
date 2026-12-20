@@ -275,6 +275,8 @@ impl MemoryRuntime {
         &self,
         request: SubjectSoulReadRequestV1,
     ) -> SubjectSoulSdkResult<SubjectSoulReadOutcomeV1> {
+        let mut request = request;
+        self.bind_soul_target(&mut request.target_subject_id);
         self.shared_runtime_budget();
         let op = SubjectSoulSdkOperation::Read;
         request
@@ -479,6 +481,8 @@ impl MemoryRuntime {
         &self,
         request: SubjectSoulGovernedDisclosureRequestV1,
     ) -> SubjectSoulSdkResult<SubjectSoulGovernedDisclosureReportV1> {
+        let mut request = request;
+        self.bind_soul_target(&mut request.target_subject_id);
         self.shared_runtime_budget();
         let op = SubjectSoulSdkOperation::Read;
         if request.relationship_id.trim().is_empty() {
@@ -594,20 +598,20 @@ impl MemoryRuntime {
         let intent_hex = subject_soul_provision_intent_digest_v1(&owner, &intent)
             .map_err(|e| soul_sdk_err(op, e.key, soul_key_disposition(e.key)))?;
         let mor_intent_digest = format!("sha256:{intent_hex}");
-        let mor_id = MemoryMutationOperationIdentity::new(
-            operation_id,
-            &owner.memory_space_id,
-            &owner.subject_id,
-            human_actor_subject_id,
-            MemoryMutationOperationKind::SoulProvision,
-        )
-        .map_err(|_| {
-            soul_sdk_err(
-                op,
-                SubjectSoulLifecycleErrorKey::OperationConflict,
-                SoulGovernanceSdkErrorDisposition::OperationConflict,
+        let mor_id = self
+            .mounted_operation_identity(
+                operation_id,
+                &owner.subject_id,
+                human_actor_subject_id,
+                MemoryMutationOperationKind::SoulProvision,
             )
-        })?;
+            .map_err(|_| {
+                soul_sdk_err(
+                    op,
+                    SubjectSoulLifecycleErrorKey::OperationConflict,
+                    SoulGovernanceSdkErrorDisposition::OperationConflict,
+                )
+            })?;
         if let Some(existing_mor) = self.config.store.read_mor_receipt(&mor_id).map_err(|_| {
             soul_sdk_err(
                 op,
@@ -847,6 +851,8 @@ impl MemoryRuntime {
         &self,
         request: SubjectSoulLifecycleMutationRequestV1,
     ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
+        let mut request = request;
+        self.bind_lifecycle_target(&mut request);
         self.shared_runtime_budget();
         if matches!(
             request.authority,

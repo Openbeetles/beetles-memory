@@ -47,7 +47,7 @@ pub fn build_settled_summary_from_items(
     // Pass 1: collect ToolResult observations first so real output summaries & external_content
     // taint flags always win over earlier ToolCall items for the same call_id.
     for item in items {
-        if item.synthetic {
+        if item.synthetic || item.redaction_state != TranscriptRedactionState::RawAvailable {
             continue;
         }
         if let TranscriptItemPayload::ToolResult(body) = &item.payload {
@@ -142,7 +142,8 @@ pub fn build_settled_summary_from_items(
                 });
             }
             TranscriptItemPayload::ToolCall(body) => {
-                if tool_observations.len() < crate::memory::MAX_PROCEDURAL_EVIDENCE_ITEMS
+                if item.redaction_state == TranscriptRedactionState::RawAvailable
+                    && tool_observations.len() < crate::memory::MAX_PROCEDURAL_EVIDENCE_ITEMS
                     && seen_tool_call_ids.insert(body.call_id.clone())
                 {
                     tool_observations.push(ToolObservationDigest {

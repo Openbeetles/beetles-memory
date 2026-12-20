@@ -7,6 +7,119 @@ use super::*;
 
 const ITEM_VALIDATION_STAGE: &str = "conversation_transcript_item";
 
+pub(super) fn validate_spill_hint(hint: Option<&str>) -> Result<()> {
+    if hint.is_some_and(|s| {
+        s.is_empty() || s.len() > 256 || s.trim() != s || s.chars().any(char::is_control)
+    }) {
+        return Err(Error::invalid_input_code(
+            ITEM_VALIDATION_STAGE,
+            "invalid_external_spill_hint",
+        ));
+    }
+    Ok(())
+}
+
+impl PayloadRef {
+    fn validate_tool_content(&self, deleted: bool) -> Result<()> {
+        if deleted && !matches!(self,Self::Inline{text} if text.is_empty()) {
+            return Err(Error::config_code(
+                ITEM_VALIDATION_STAGE,
+                "raw_deleted_item_retains_tool_content",
+            ));
+        }
+        if let Self::SummaryOnly {
+            external_spill_hint,
+            ..
+        } = self
+        {
+            validate_spill_hint(external_spill_hint.as_deref())?;
+        }
+        Ok(())
+    }
+
+    fn project_tool_content(&mut self, view: TranscriptReplayView, summary: &str) {
+        match view {
+            TranscriptReplayView::HostUi | TranscriptReplayView::RawOwnerOnly => {}
+            TranscriptReplayView::ModelContext => {
+                let (preview, len) = match self {
+                    Self::Inline { .. } => return,
+                    Self::BlobBacked {
+                        head_tail_preview,
+                        byte_len,
+                        ..
+                    } => (head_tail_preview, *byte_len),
+                    Self::SummaryOnly {
+                        summary,
+                        original_byte_len,
+                        ..
+                    } => (summary, *original_byte_len),
+                };
+                *self = Self::SummaryOnly {
+                    summary: if summary.is_empty() {
+                        super::admission::head_tail_utf8_truncate(
+                            preview,
+                            super::model::MAX_TEXT_PREVIEW_BYTES,
+                        )
+                    } else {
+                        summary.into()
+                    },
+                    original_byte_len: len,
+                    external_spill_hint: None,
+                };
+            }
+            TranscriptReplayView::OperatorAudit | TranscriptReplayView::Export => {
+                if let Self::SummaryOnly {
+                    external_spill_hint,
+                    ..
+                } = self
+                {
+                    *external_spill_hint = None;
+                }
+            }
+        }
+    }
+}
+
+impl TranscriptItemRecord {
+    /// Apply disclosure after caller and turn authorization, before serializing any item page.
+    pub fn project_for_transcript_view(
+        &mut self,
+        view: TranscriptReplayView,
+        turn_redaction: TranscriptRedactionState,
+    ) {
+        let hidden = turn_redaction != TranscriptRedactionState::RawAvailable
+            || self.redaction_state != TranscriptRedactionState::RawAvailable;
+        if hidden && view != TranscriptReplayView::RawOwnerOnly {
+            let lifecycle = self.lifecycle_state;
+            let redaction = self.redaction_state;
+            self.redact_raw_tombstone();
+            self.lifecycle_state = lifecycle;
+            self.redaction_state = redaction;
+            return;
+        }
+        match &mut self.payload {
+            TranscriptItemPayload::ToolCall(body) => {
+                if hidden {
+                    body.arguments_json = PayloadRef::inline("");
+                    body.risk_level = None;
+                } else {
+                    body.arguments_json.project_tool_content(view, "");
+                }
+            }
+            TranscriptItemPayload::ToolResult(body) => {
+                if hidden {
+                    body.output = PayloadRef::inline("");
+                    body.summary.clear();
+                    body.content_sha256.clear();
+                } else {
+                    body.output.project_tool_content(view, &body.summary);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl TranscriptAttachmentRef {
     pub fn validate_for_item(
         &self,
@@ -203,6 +316,9 @@ impl TranscriptItemRecord {
                 }
             }
             TranscriptItemPayload::ToolCall(body) => {
+                body.arguments_json.validate_tool_content(
+                    self.lifecycle_state == TranscriptLifecycleState::RawDeleted,
+                )?;
                 if self.lifecycle_state != TranscriptLifecycleState::RawDeleted {
                     require_canonical_transcript_query_component(&body.call_id, "call_id")?;
                     require_canonical_transcript_query_component(&body.tool_name, "tool_name")?;
@@ -215,6 +331,17 @@ impl TranscriptItemRecord {
                 }
             }
             TranscriptItemPayload::ToolResult(body) => {
+                body.output.validate_tool_content(
+                    self.lifecycle_state == TranscriptLifecycleState::RawDeleted,
+                )?;
+                if self.lifecycle_state == TranscriptLifecycleState::RawDeleted
+                    && (!body.summary.is_empty() || !body.content_sha256.is_empty())
+                {
+                    return Err(Error::config_code(
+                        ITEM_VALIDATION_STAGE,
+                        "raw_deleted_item_retains_tool_summary",
+                    ));
+                }
                 if self.lifecycle_state != TranscriptLifecycleState::RawDeleted {
                     require_canonical_transcript_query_component(&body.call_id, "call_id")?;
                     require_canonical_transcript_query_component(&body.tool_name, "tool_name")?;

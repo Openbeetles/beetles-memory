@@ -210,6 +210,29 @@ pub struct AppendTurnItemsIntent {
 }
 
 impl AppendTurnItemsIntent {
+    /// An operation is scoped to one authenticated conversation. Retry time is not intent.
+    pub fn append_commitment(
+        &self,
+        scope: Option<&crate::memory::PrivateFactScope>,
+    ) -> Result<(String, String)> {
+        let framed = crate::compact_runtime::json::to_vec(&(
+            "bm.transcript.append.v34",
+            scope,
+            &self.key,
+            &self.turn_id,
+            &self.append_op_id,
+        ))
+        .map_err(|_| Error::invalid_input_code(OPS_STAGE, "invalid_append_identity"))?;
+        let id = super::reasoning_and_digest::sha256_hex(&framed);
+        let body = crate::compact_runtime::json::to_vec(&(
+            &id,
+            &self.items,
+            &self.perception_source_uses,
+            &self.external_content_manifest,
+        ))
+        .map_err(|_| Error::invalid_input_code(OPS_STAGE, "invalid_append_intent"))?;
+        Ok((id, super::reasoning_and_digest::sha256_hex(&body)))
+    }
     pub fn validate(&self) -> Result<()> {
         self.key.validate()?;
         require_canonical_transcript_query_component(&self.turn_id, "turn_id")?;

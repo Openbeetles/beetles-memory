@@ -10,7 +10,6 @@ impl PrivateGardenStore for PlanningSubjectSoulGenerationStores {
                 "private garden list escaped the mounted Soul owner",
             ));
         }
-        let prefix = private_garden_storage_key_prefix(mounted_subject_id);
         let mut records = self
             .base
             .list(mounted_subject_id, usize::MAX)?
@@ -22,13 +21,10 @@ impl PrivateGardenStore for PlanningSubjectSoulGenerationStores {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .iter()
-            .filter(|((layer, key), _)| {
-                *layer == SubjectSoulGenerationLayerKindV1::PrivateGarden
-                    && key.starts_with(&prefix)
-            })
+            .filter(|((layer, _), _)| *layer == SubjectSoulGenerationLayerKindV1::PrivateGarden)
         {
             let _ = layer;
-            let path = key.trim_start_matches(&prefix).to_string();
+            let path = key.clone();
             match value {
                 Some(value) => {
                     let doc = serde_json::from_value::<PrivateGardenDoc>(value.clone()).map_err(
@@ -62,10 +58,7 @@ impl PrivateGardenStore for PlanningSubjectSoulGenerationStores {
             ));
         }
         let path = normalize_private_garden_doc_path(doc_path)?;
-        self.get_typed(
-            SubjectSoulGenerationLayerKindV1::PrivateGarden,
-            &private_garden_storage_key(mounted_subject_id, &path),
-        )
+        self.get_typed(SubjectSoulGenerationLayerKindV1::PrivateGarden, &path)
     }
 
     fn write(
@@ -91,11 +84,7 @@ impl PrivateGardenStore for PlanningSubjectSoulGenerationStores {
             updated_at: now_secs,
             revision,
         };
-        self.set_typed(
-            SubjectSoulGenerationLayerKindV1::PrivateGarden,
-            &private_garden_storage_key(mounted_subject_id, &path),
-            &doc,
-        )?;
+        self.set_typed(SubjectSoulGenerationLayerKindV1::PrivateGarden, &path, &doc)?;
         Ok(private_garden_doc_record(&doc))
     }
 
@@ -118,10 +107,7 @@ impl PrivateGardenStore for PlanningSubjectSoulGenerationStores {
         let path = normalize_private_garden_doc_path(doc_path)?;
         let existed = self.read(mounted_subject_id, &path)?.is_some();
         if existed {
-            self.clear_typed(
-                SubjectSoulGenerationLayerKindV1::PrivateGarden,
-                &private_garden_storage_key(mounted_subject_id, &path),
-            )?;
+            self.clear_typed(SubjectSoulGenerationLayerKindV1::PrivateGarden, &path)?;
         }
         Ok(existed)
     }
@@ -259,13 +245,10 @@ impl PrivateGardenStore for VerifiedSubjectSoulProjectionStores {
                 "private garden list escaped the verified mounted Soul owner",
             ));
         }
-        let prefix = private_garden_storage_key_prefix(mounted_subject_id);
         let mut records = self
             .documents
             .iter()
-            .filter(|((namespace, key), _)| {
-                namespace == "private_garden" && key.starts_with(&prefix)
-            })
+            .filter(|((namespace, _), _)| namespace == "private_garden")
             .map(|(_, document)| {
                 self.persona.mark_sources(&document.source_lineage)?;
                 serde_json::from_value::<PrivateGardenDoc>(document.body.clone())
@@ -293,10 +276,7 @@ impl PrivateGardenStore for VerifiedSubjectSoulProjectionStores {
             ));
         }
         let path = normalize_private_garden_doc_path(doc_path)?;
-        self.get_typed(
-            "private_garden",
-            &private_garden_storage_key(mounted_subject_id, &path),
-        )
+        self.get_typed("private_garden", &path)
     }
 
     fn write(
@@ -392,15 +372,21 @@ impl MemoryRuntime {
     }
 
     pub fn subject_id(&self) -> &str {
-        &self.config.subject_id
+        &self.scoped_runtime().mounted_subject_id
     }
 
     pub fn scoped_runtime(&self) -> &SubjectScopedRuntime {
-        &self.config.scoped_runtime
+        self.config
+            .names
+            .as_ref()
+            .map_or(&self.config.scoped_runtime, |names| &names.runtime)
     }
 
     pub fn subject_registry(&self) -> &SubjectRegistry {
-        &self.config.subject_registry
+        self.config
+            .names
+            .as_ref()
+            .map_or(&self.config.subject_registry, |names| &names.registry)
     }
 
     /// Reads only the operator-safe Subject Soul view for the exact mounted
@@ -409,6 +395,8 @@ impl MemoryRuntime {
         &self,
         request: SubjectSoulReadRequestV1,
     ) -> SubjectSoulSdkResult<SubjectSoulReadOutcomeV1> {
+        let mut request = request;
+        self.bind_soul_target(&mut request.target_subject_id);
         let operation = SubjectSoulSdkOperation::Read;
         if request.view != SubjectSoulReadViewV1::OperatorSafe {
             return Err(subject_soul_sdk_error(
@@ -541,6 +529,8 @@ impl MemoryRuntime {
         &self,
         request: SubjectSoulGovernedDisclosureRequestV1,
     ) -> SubjectSoulSdkResult<SubjectSoulGovernedDisclosureReportV1> {
+        let mut request = request;
+        self.bind_soul_target(&mut request.target_subject_id);
         let operation = SubjectSoulSdkOperation::Read;
         if request.relationship_id.trim().is_empty() {
             return Err(subject_soul_sdk_error(
@@ -1067,20 +1057,20 @@ impl MemoryRuntime {
                             subject_soul_error_disposition(error.key),
                         )
                     })?;
-                let identity = MemoryMutationOperationIdentity::new(
-                    operation_id,
-                    &owner.memory_space_id,
-                    &owner.subject_id,
-                    human_actor_subject_id,
-                    MemoryMutationOperationKind::SoulProvision,
-                )
-                .map_err(|_| {
-                    subject_soul_sdk_error(
-                        operation,
-                        SubjectSoulLifecycleErrorKey::OperationConflict,
-                        SoulGovernanceSdkErrorDisposition::OperationConflict,
+                let identity = self
+                    .mounted_operation_identity(
+                        operation_id,
+                        &owner.subject_id,
+                        human_actor_subject_id,
+                        MemoryMutationOperationKind::SoulProvision,
                     )
-                })?;
+                    .map_err(|_| {
+                        subject_soul_sdk_error(
+                            operation,
+                            SubjectSoulLifecycleErrorKey::OperationConflict,
+                            SoulGovernanceSdkErrorDisposition::OperationConflict,
+                        )
+                    })?;
                 let runtime_budget = self.runtime_budget();
                 if let Some(report) = store
                     .preflight_subject_soul_operation(&identity, &intent_digest, &runtime_budget)

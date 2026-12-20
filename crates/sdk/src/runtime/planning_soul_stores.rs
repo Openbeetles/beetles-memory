@@ -862,6 +862,7 @@ pub(super) const fn runtime_skill_deep_premise_sources_allowed(profile: ProfileI
 
 #[derive(Clone)]
 pub(super) struct VerifiedSubjectSoulProjectionStores {
+    owner: Option<SubjectSoulOwnerV1>,
     pub(super) mounted_subject_id: String,
     pub(super) core: Option<SelfAuthoredCore>,
     pub(super) ledger: Option<CoreRevisionLedger>,
@@ -981,6 +982,7 @@ impl SubjectSoulRelationshipRuntimeReadStore for VerifiedSubjectSoulRelationship
 impl VerifiedSubjectSoulProjectionStores {
     pub(super) fn empty(mounted_subject_id: &str) -> Self {
         Self {
+            owner: None,
             mounted_subject_id: mounted_subject_id.to_string(),
             core: None,
             ledger: None,
@@ -1036,6 +1038,7 @@ impl VerifiedSubjectSoulProjectionStores {
             }
         }
         Ok(Self {
+            owner: Some(owner.clone()),
             mounted_subject_id: mounted_subject_id.to_string(),
             core: selected_core,
             ledger: include_current_generation_layers
@@ -1071,8 +1074,7 @@ impl VerifiedSubjectSoulProjectionStores {
         namespace: &str,
         key: &str,
     ) -> Result<Option<T>> {
-        self.documents
-            .get(&(namespace.to_string(), key.to_string()))
+        self.document(namespace, key)?
             .map(|document| {
                 self.persona.mark_sources(&document.source_lineage)?;
                 serde_json::from_value(document.body.clone()).map_err(|error| {
@@ -1083,6 +1085,18 @@ impl VerifiedSubjectSoulProjectionStores {
                 })
             })
             .transpose()
+    }
+
+    pub(super) fn document(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<&SubjectSoulOwnedDocumentV1>> {
+        let Some(owner) = self.owner.as_ref() else {
+            return Ok(None);
+        };
+        let physical = crate::store_internal::schema::soul_layer::key(owner, namespace, key)?;
+        Ok(self.documents.get(&(namespace.to_owned(), physical)))
     }
 
     pub(super) fn reject_write(operation: &'static str) -> Result<()> {
@@ -1265,9 +1279,14 @@ impl PlanningSubjectSoulGenerationStores {
             let namespace = layer.canonical_namespace().to_string();
             let address = SubjectSoulManifestAddressV1 {
                 namespace: namespace.clone(),
-                physical_key: key.clone(),
+                physical_key: crate::store_internal::schema::soul_layer::key(
+                    owner, &namespace, &key,
+                )?,
             };
-            let prior = self.base.documents.get(&(namespace, key));
+            let prior = self
+                .base
+                .documents
+                .get(&(namespace, address.physical_key.clone()));
             match value {
                 Some(body) => {
                     let document = SubjectSoulOwnedDocumentV1::new(
@@ -1568,9 +1587,10 @@ pub(super) fn self_runtime_relationship_scope_id(
 }
 
 pub(super) fn self_runtime_initial_effects_from_private_garden_mutations(
-    mounted_subject_id: &str,
+    base: &SubjectSoulAutonomousPlanningBase,
     mutations: &[SubjectSoulGenerationLayerMutationV1],
 ) -> Result<Vec<SelfRuntimePlannedEffectV1>> {
+    let mounted_subject_id = &base.owner.subject_id;
     mutations
         .iter()
         .map(|mutation| match mutation {
@@ -1590,16 +1610,19 @@ pub(super) fn self_runtime_initial_effects_from_private_garden_mutations(
                 ..
             } => Ok(SelfRuntimePlannedEffectV1::DeletePrivateGardenDoc {
                 subject_id: mounted_subject_id.to_string(),
-                doc_path: address
-                    .physical_key
-                    .strip_prefix(&private_garden_storage_key_prefix(mounted_subject_id))
+                doc_path: base
+                    .verified
+                    .closure_documents
+                    .iter()
+                    .find(|((ns, key), _)| ns == &address.namespace && key == &address.physical_key)
+                    .and_then(|(_, value)| value.get("body")?.get("path")?.as_str())
                     .ok_or_else(|| {
-                        Error::config(
+                        Error::config_code(
                             "subject_soul_autonomous_cycle",
-                            "private-garden mutation address escaped the mounted owner",
+                            "missing_verified_garden_path",
                         )
                     })?
-                    .to_string(),
+                    .to_owned(),
             }),
             _ => Err(Error::config(
                 "subject_soul_autonomous_cycle",

@@ -102,9 +102,15 @@ fn check_streams(store: MemoryStoreHandle, root: &std::path::Path) {
             let source = observations[0].source.clone();
             assert!(
                 mounted
-                    .forget_visual_memory(&requester, source.clone())
+                    .forget_visual_memory(&requester, source.clone(), "sqlite-withdraw")
                     .unwrap()
                     .deleted
+            );
+            assert!(
+                observer
+                    .forget_visual_memory(&requester, source.clone(), "sqlite-withdraw")
+                    .unwrap()
+                    .replayed
             );
             let err = mounted
                 .import_memory_space_stream(scope.clone(), policy, &path, |_| {

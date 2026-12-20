@@ -1,17 +1,17 @@
 use std::path::Path;
 
 use super::error::STORE_MEDIUM_CAPACITY_STAGE;
+use super::sqlite::Sample;
 use bm_core::budget::RuntimeBudgetReport;
 use bm_core::resource::StoreFileSample;
 use bm_core::{Error, Result};
-use rusqlite::Connection;
 
 /// The read transaction keeps the committed page count stable until the host's
 /// filesystem observation has completed. A concurrently created file can only
 /// consume space relative to the zero baseline.
 struct MainFileSample {
     bytes: u64,
-    _read_transaction: Option<Connection>,
+    _read_transaction: Option<Sample>,
 }
 
 impl StoreFileSample for MainFileSample {

@@ -1,6 +1,7 @@
 pub(crate) mod governed_indexes;
 
 mod long_term_sources;
+mod memory_graph_list;
 
 pub mod perception_memory;
 
@@ -18,6 +19,7 @@ pub use subject_cognition::{
     VerifiedSubjectEvidence,
 };
 mod governance_yield_and_subject_discovery;
+mod residue;
 mod task_execution_ops;
 mod unified_transcript;
 mod working_continuity_and_batch;
@@ -502,6 +504,7 @@ mod historical_as_of_profile_admission_tests {
 
 #[derive(Clone)]
 pub struct MemoryRuntimeConfig {
+    names: Option<Box<crate::instance_mount::MountNames>>,
     pub identity: MemoryIdentity,
     pub memory_space_id: String,
     pub subject_id: String,
@@ -728,10 +731,12 @@ impl MemoryRuntime {
             MemorySubjectVisibilityPolicy::OnlySubjects(subject_ids)
             | MemorySubjectVisibilityPolicy::HiddenFromSubjects(subject_ids) => subject_ids,
         };
-        if subject_ids
-            .iter()
-            .any(|subject_id| self.config.subject_registry.subject(subject_id).is_none())
-        {
+        if subject_ids.iter().any(|subject_id| match policy {
+            MemorySubjectVisibilityPolicy::OnlySubjects(_) => {
+                !self.subject_registry().recognizes_subject_owner(subject_id)
+            }
+            _ => self.subject_registry().subject(subject_id).is_none(),
+        }) {
             return Err(Error::config(
                 "long_term_subject_visibility",
                 "subject visibility policy references a subject absent from SubjectRegistry",
@@ -941,8 +946,13 @@ impl MemoryRuntime {
                 .execute_with_runtime_budget_lease(&lease, || self.list_runtime_skills(request));
         }
         self.ensure_visible("inspect.skills", self.capabilities.inspection)?;
-        let (read_availability, records) =
-            self.read_public_runtime_skill_scope(&request.owning_scope)?;
+        let mut scope = request.owning_scope;
+        if let RuntimeSkillOwningScope::Subject { mounted_subject_id } = &mut scope {
+            if mounted_subject_id == self.subject_id() {
+                mounted_subject_id.clone_from(&self.config.subject_id);
+            }
+        }
+        let (read_availability, records) = self.read_public_runtime_skill_scope(&scope)?;
         let mut rows = Vec::new();
         let query = request
             .query
@@ -1957,10 +1967,6 @@ use self::operator_surface_helpers::plan_runtime_skill_owner_upserts;
 use self::operator_surface_helpers::planned_json_put;
 #[allow(unused_imports)]
 use self::operator_surface_helpers::private_garden_doc_record;
-#[allow(unused_imports)]
-use self::operator_surface_helpers::private_garden_storage_key;
-#[allow(unused_imports)]
-use self::operator_surface_helpers::private_garden_storage_key_prefix;
 #[allow(unused_imports)]
 use self::operator_surface_helpers::runtime_skill_last_outcome_note;
 #[cfg(feature = "nonproduction-replay-harness")]

@@ -459,6 +459,20 @@ impl MemoryRuntime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let mut config = self.config.clone();
+        if let Some(names) = &mut config.names {
+            let actor = config
+                .subject_registry
+                .active_ref(&next_scoped_rt.actor_subject_id)?;
+            names.runtime.actor_subject_id = names
+                .registry
+                .instance_by_owner_component(&actor.subject_id, actor.incarnation)?
+                .subject_id;
+            names
+                .runtime
+                .relationship_scope
+                .clone_from(&next_scoped_rt.relationship_scope);
+        }
         Ok(Arc::new(MemoryRuntime {
             config: MemoryRuntimeConfig {
                 scoped_runtime: next_scoped_rt,
@@ -467,7 +481,7 @@ impl MemoryRuntime {
                 scope: next_scope,
                 platform: store.clone().into_arc(),
                 store_platform: Some(store),
-                ..self.config.clone()
+                ..config
             },
             capabilities: self.capabilities.clone(),
             runtime_skill_materializer_resolver: self.runtime_skill_materializer_resolver.clone(),

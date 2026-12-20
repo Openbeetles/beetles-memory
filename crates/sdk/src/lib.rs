@@ -160,7 +160,9 @@ mod learning_wake;
 pub mod local_knowledge_sync;
 mod local_time;
 mod semantic_discovery;
-pub use bm_core::memory::authorization::{LearningControls, SubjectAuthorityRoot};
+pub use bm_core::memory::authorization::{
+    LearningControls, ReadStamp, SubjectAuthorityRoot, SubjectRef,
+};
 pub use bm_core::memory::{
     derive_contextual_user_attribution, AdmittedMethodLearningInputV1, ExternalContentCategoryV1,
     ExternalContentCompletenessV1, HostEnvironmentSnapshot, MethodAdoptionEvidenceV1,
@@ -202,6 +204,8 @@ pub use perception::{
     VisualInferenceAuthorization, VisualSourceAuthorization, VisualSourceRevocation,
     VisualSubmissionReport, VisualToolRegistrySnapshot, VisualTurnPosition,
 };
+mod erasure;
+mod instance_mount;
 mod ops;
 #[cfg(feature = "nonproduction-replay-harness")]
 mod p8_semantic_off_run;
@@ -210,6 +214,7 @@ mod perception_memory_types;
 #[cfg_attr(feature = "target-esp", path = "runtime_esp.rs")]
 mod runtime;
 mod runtime_facade_types;
+pub use erasure::*;
 pub use runtime::perception_memory::{
     BeetleVisualInferenceClient, BeetleVisualInferenceRequest, BeetleVisualInferenceResponse,
     VisualMemoryDeleteReport, VisualMemoryEntry, VisualMemoryObservationDecision,
@@ -278,10 +283,12 @@ pub use bm_core::memory::{
     GraphRecallCandidateScore, GraphRecallExpansionBudget, GraphRecallExpansionBudgetReport,
     GraphRecallRerankReport, MemoryAutopilotInput, MemoryGraphBacklinkMembership,
     MemoryGraphDependencyRef, MemoryGraphEdge, MemoryGraphEdgeKind, MemoryGraphEdgeMembership,
-    MemoryGraphEvidence, MemoryGraphNode, MemoryGraphNodeKind, MemoryGraphNodeMembership,
-    MemoryGraphOwnerBinding, MemoryGraphPersistencePlan, MemoryGraphReadChainValidation,
-    MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc, MemoryGraphScopeManifest,
-    PrivateDisclosureIntegrityGuard, PrivateMaterialRedactionReport,
+    MemoryGraphEvidence, MemoryGraphInspectView, MemoryGraphListFilter, MemoryGraphListReport,
+    MemoryGraphListRequest, MemoryGraphNode, MemoryGraphNodeKind, MemoryGraphNodeMembership,
+    MemoryGraphOwnerBinding, MemoryGraphPageBacklink, MemoryGraphPageEdge, MemoryGraphPageNode,
+    MemoryGraphPersistencePlan, MemoryGraphPublicSourceKind, MemoryGraphReadChainValidation,
+    MemoryGraphReadState, MemoryGraphRecallIndexDoc, MemoryGraphRevisionDoc,
+    MemoryGraphScopeManifest, PrivateDisclosureIntegrityGuard, PrivateMaterialRedactionReport,
     ProceduralMemoryPromotionInput, ProceduralMemoryPromotionPolicy,
     ProceduralMemoryPromotionReport, ProjectionBudgetDecision, ProjectionFaithfulnessCheck,
     ProjectionPrivacyDecision, QueryFacetInput, RelationshipBoundaryAudit, SkillEvolutionReport,
@@ -340,18 +347,19 @@ pub use bm_core::memory::{
     MemoryCandidateTarget, MemoryEvidenceAuthority, MemoryGovernancePolicyMutation,
     MemoryGovernancePolicyRef, MemoryGovernanceSelector, MemoryGovernanceSuppressionDuration,
     MemoryLongTermControlDecision, MemoryLongTermControlView, MemoryLongTermGovernancePolicy,
-    MemoryLongTermMutation, MemoryLongTermSelector, MemoryLongTermTarget, MemoryMutationEffect,
-    MemoryMutationOperationIdentity, MemoryMutationOperationKind, MemoryMutationReceipt,
-    MemoryPlaneGovernanceReport, MemoryPrivacyClass, MemorySemanticJudgmentSource,
-    MemorySubjectVisibilityPolicy, MemoryTurnDeliveryStatus, MemoryTurnProtocol, MemoryTurnSource,
-    MemoryWriteAuthority, MemoryWriteCandidate, MemoryWriteDomain,
-    PostTurnGovernanceAttemptAuthorityV3, PostTurnGovernanceBindingRevisionIndexV1,
-    PostTurnGovernanceBindingRevisionRefV1, PostTurnGovernanceBindingSnapshotV1,
-    PostTurnGovernanceDecisionDispositionV1, PostTurnGovernanceDecisionSummaryV1,
-    PostTurnGovernanceErrorClassV2, PostTurnGovernanceExecutionBindingV1,
-    PostTurnGovernanceExecutionBlockAuthorityV1, PostTurnGovernanceExecutionBlockReasonV1,
-    PostTurnGovernanceFailureCode, PostTurnGovernanceFailureStage, PostTurnGovernanceIdentityV2,
-    PostTurnGovernanceJob, PostTurnGovernanceJobRefV2, PostTurnGovernanceJobStatusV2,
+    MemoryLongTermMutation, MemoryLongTermSelector, MemoryLongTermTarget,
+    MemoryMutationBusinessResult, MemoryMutationEffect, MemoryMutationOperationIdentity,
+    MemoryMutationOperationKind, MemoryMutationReceipt, MemoryPlaneGovernanceReport,
+    MemoryPrivacyClass, MemorySemanticJudgmentSource, MemorySubjectVisibilityPolicy,
+    MemoryTurnDeliveryStatus, MemoryTurnProtocol, MemoryTurnSource, MemoryWriteAuthority,
+    MemoryWriteCandidate, MemoryWriteDomain, PostTurnGovernanceAttemptAuthorityV3,
+    PostTurnGovernanceBindingRevisionIndexV1, PostTurnGovernanceBindingRevisionRefV1,
+    PostTurnGovernanceBindingSnapshotV1, PostTurnGovernanceDecisionDispositionV1,
+    PostTurnGovernanceDecisionSummaryV1, PostTurnGovernanceErrorClassV2,
+    PostTurnGovernanceExecutionBindingV1, PostTurnGovernanceExecutionBlockAuthorityV1,
+    PostTurnGovernanceExecutionBlockReasonV1, PostTurnGovernanceFailureCode,
+    PostTurnGovernanceFailureStage, PostTurnGovernanceIdentityV2, PostTurnGovernanceJob,
+    PostTurnGovernanceJobRefV2, PostTurnGovernanceJobStatusV2,
     PostTurnGovernanceMethodApplicationV1, PostTurnGovernancePrivacyAuthorityV1,
     PostTurnGovernanceProviderProtocolV1, PostTurnGovernanceReceiptV4,
     PostTurnGovernanceReconciliationCursorV1, PostTurnGovernanceScopeIndexV4,
@@ -669,9 +677,19 @@ pub use store::{
 pub use store_internal::mutation::{
     InMemoryMutationCapacity, SqliteMutationCapacity, StoreMutationBudgetReport,
 };
+#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+pub use store_internal::SqliteCompactionReport;
 
 #[cfg(feature = "nonproduction-replay-harness")]
 pub mod nonproduction_replay_harness {
+    pub fn soul_layer_address(
+        owner: &bm_core::memory::SubjectSoulOwnerV1,
+        namespace: &str,
+        logical: &str,
+    ) -> crate::Result<String> {
+        crate::store_internal::schema::soul_layer::key(owner, namespace, logical)
+    }
+
     pub fn export_memory_space(
         handle: &crate::MemoryStoreHandle,
         request: crate::MemorySpaceExportRequest,

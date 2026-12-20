@@ -105,7 +105,7 @@ fn pfi2_producer_documents_have_typed_store_admission_before_first_turn() {
 
 fn binding(owner: &str, claim: &str, revision: u64) -> GovernedEvidenceOwnerClaimBinding {
     GovernedEvidenceOwnerClaimBinding::new(
-        owner,
+        bm_core::memory::scoped_governed_evidence_document_key("space:a", owner).unwrap(),
         claim,
         revision,
         revision,
@@ -209,22 +209,40 @@ fn source_claim_manifest_binds_each_incarnation_and_rejects_replayed_identity() 
         privacy: MemoryPrivacyClass::SharedWithSubject,
         observed_at: 90,
     };
-    let GovernedEvidenceDocumentPlan::Created(owner) =
-        plan_governed_evidence_document_upsert(None, &draft, 100, 7)
-    else {
-        panic!("expected a canonical observation")
+    let create = |incarnation| {
+        let mut d = draft.clone();
+        let subject = bm_core::memory::authorization::SubjectRef::new(
+            &d.memory_space_id,
+            &d.mounted_subject_id,
+            incarnation,
+        )
+        .unwrap();
+        d.mounted_subject_id = subject.owner_component();
+        d.document_id = d
+            .scope
+            .bind_document_id(&d.mounted_subject_id, incarnation, &draft.document_id)
+            .unwrap();
+        plan_governed_evidence_document_upsert(None, &d, 100, incarnation)
+            .changed_document()
+            .unwrap()
+            .clone()
     };
+    let owner = create(7);
     let claim = governed_evidence_source_ref_from_document(&owner).unwrap();
     let original = GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &claim).unwrap();
     assert_eq!(original.owner_incarnation, 7);
     let mut other = owner.clone();
     other.owner_incarnation += 1;
+    assert!(governed_evidence_source_ref_from_document(&other).is_err());
+    let other = create(8);
     let replacement = governed_evidence_source_ref_from_document(&other).unwrap();
+    assert_ne!(owner.physical_key, other.physical_key);
+    assert_ne!(claim.physical_key, replacement.physical_key);
     assert!(GovernedEvidenceOwnerClaimBinding::from_document_claim(&owner, &replacement).is_err());
     let rebound =
         GovernedEvidenceOwnerClaimBinding::from_document_claim(&other, &replacement).unwrap();
     assert_ne!(original.binding_digest, rebound.binding_digest);
-    let root = |binding| {
+    let root = |owner: &GovernedEvidenceDocument, binding| {
         GovernedEvidenceSourceClaimManifest::build(
             &owner.memory_space_id,
             &owner.mounted_subject_id,
@@ -233,10 +251,10 @@ fn source_claim_manifest_binds_each_incarnation_and_rejects_replayed_identity() 
         )
         .unwrap()
     };
-    let manifest = root(original);
+    let manifest = root(&owner, original);
     assert_ne!(
         manifest.closure_digest,
-        root(rebound.clone()).closure_digest
+        root(&other, rebound.clone()).closure_digest
     );
     assert!(manifest
         .validate_exact(
@@ -670,8 +688,8 @@ fn terminal_visibility_tombstone_admission_is_exact_v5_and_canonical() {
 }
 
 #[test]
-fn legacy_conversation_transcript_namespace_is_forbidden_in_v33() {
-    assert_eq!(crate::manifest::STORE_SCHEMA_VERSION, 33);
+fn unrecognized_transcript_namespace_is_rejected() {
+    assert_eq!(crate::manifest::STORE_SCHEMA_VERSION, 34);
     assert_eq!(
         classify_store_json_address("conversation_transcript", "any-turn-key").unwrap(),
         StoreAddressAdmission::ForbiddenLegacy(
@@ -684,6 +702,6 @@ fn legacy_conversation_transcript_namespace_is_forbidden_in_v33() {
         &serde_json::json!({"turn_id": "legacy"}),
         "test_v33_legacy_rejection",
     )
-    .expect_err("legacy conversation_transcript must be rejected in Store v33");
+    .expect_err("legacy conversation_transcript must be rejected in the current Store");
     assert_eq!(err.stage(), "test_v33_legacy_rejection");
 }

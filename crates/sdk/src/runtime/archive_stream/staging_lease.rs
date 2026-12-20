@@ -106,9 +106,23 @@ fn owns_file(name: &str) -> bool {
 /// Validate the entire inventory before unlinking only files created by the archive pipeline.
 pub(super) fn clear_payload(dir: &Path) -> io::Result<bool> {
     let mut owned = Vec::new();
+    let mut payload_lock = None;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_name() == MARKER {
+            continue;
+        }
+        // Only unpublished databases in this private, leased workspace
+        // retire their lock alongside the entire workspace.
+        if entry.file_name() == "payload.bm-lock" && entry.file_type()?.is_file() {
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(entry.path())?;
+            if file.metadata()?.len() != 0 || file.try_lock().is_err() {
+                return Ok(false);
+            }
+            payload_lock = Some((entry.path(), file));
             continue;
         }
         if !entry.file_type()?.is_file() || !entry.file_name().to_str().is_some_and(owns_file) {
@@ -117,6 +131,9 @@ pub(super) fn clear_payload(dir: &Path) -> io::Result<bool> {
         owned.push(entry.path());
     }
     for path in owned {
+        fs::remove_file(path)?;
+    }
+    if let Some((path, _file)) = payload_lock {
         fs::remove_file(path)?;
     }
     Ok(true)

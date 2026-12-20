@@ -180,11 +180,24 @@ impl MemoryRuntime {
             ));
         }
         let partition = FactPartition::new(turn.require_source_scope()?.clone())?;
+        // The governed pulse checked this exact turn admission before
+        // planning. Retain its owner rather than resolving a new live Soul.
+        let owner = &turn
+            .learning_evidence
+            .as_ref()
+            .and_then(|e| e.selection_receipt.as_ref())
+            .and_then(|r| r.soul_source_admission.as_ref())
+            .ok_or_else(|| Error::config_code("private_garden", "missing_soul_owner"))?
+            .owner;
         let key = format!(
             "pg:{}",
             bare_hex_sha256(
                 "compact_garden_source",
-                &[partition.digest().as_bytes(), path.as_bytes()]
+                &[
+                    partition.digest().as_bytes(),
+                    owner.soul_id.as_bytes(),
+                    path.as_bytes()
+                ]
             )
         );
         let prior = self
@@ -192,6 +205,9 @@ impl MemoryRuntime {
             .store
             .get_json_boxed::<Sourced<PrivateGardenDoc>>(NS_PG_DOC, &key)?;
         let revision = match prior {
+            Some(old) if old.value.path != path => {
+                return Err(Error::config_code("private_garden", "address_mismatch"))
+            }
             Some(old) if self.soul_field_live(&partition, Some(&old.source))? => {
                 old.value.revision.saturating_add(1)
             }

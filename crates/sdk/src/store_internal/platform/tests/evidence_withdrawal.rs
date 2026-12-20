@@ -180,7 +180,12 @@ fn transaction_post_image_checks_the_exact_version_even_after_runtime_validation
             None,
             &SubjectSoulManifestAddressV1 {
                 namespace: "inner_life".into(),
-                physical_key: "inner:synthetic".into(),
+                physical_key: crate::store_internal::schema::soul_layer::key(
+                    &owner,
+                    "inner_life",
+                    "inner:synthetic",
+                )
+                .unwrap(),
             },
             &serde_json::json!({"synthetic":true}),
         )

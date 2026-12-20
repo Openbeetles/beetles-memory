@@ -171,8 +171,15 @@ fn run_idle_scenario(
     cap.maintenance_enabled = true;
     let mut builder = MemoryRuntime::builder();
     if let Some(context) = seed {
+        let current = store
+            .subject_authority_root(&bm_sdk::default_memory_space_id("idle-owner"))
+            .unwrap();
         builder = builder
-            .subject_registry(future::registry())
+            .subject_registry(
+                current
+                    .map(|root| root.registry)
+                    .unwrap_or_else(future::registry),
+            )
             .subject_id(context.subject);
     }
     let prefix = seed.map_or("seed", |context| context.subject);
@@ -332,6 +339,9 @@ fn run_idle_scenario(
                 &mut port,
             )
             .unwrap();
+        if let bm_sdk::MemoryLearningCycleOutcome::Failed(ref state) = *cycle.outcome {
+            panic!("signed turn failed: {}", state.reason);
+        }
         assert!(
             matches!(
                 *cycle.outcome,

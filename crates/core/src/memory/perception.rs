@@ -25,6 +25,7 @@ pub enum PerceptionModality {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PerceptionSourceKey {
+    pub subject_incarnation: u64,
     pub host_id: String,
     /// A user-shared attachment can have no capture device.
     pub device_id: Option<String>,
@@ -39,8 +40,10 @@ impl PerceptionSourceKey {
             valid_id(device_id, "device_id")?;
         }
         valid_id(&self.source_id, "source_id")?;
-        if self.source_generation == 0 {
-            return Err(invalid("source_generation must be positive"));
+        if self.subject_incarnation == 0 || self.source_generation == 0 {
+            return Err(invalid(
+                "subject_incarnation and source_generation must be positive",
+            ));
         }
         Ok(())
     }
@@ -141,8 +144,17 @@ impl PerceptionSourceDependentEdgeV1 {
         if self.memory_space_id != source.memory_space_id || self.subject_id != source.subject_id {
             return Err(invalid("dependent owner escapes source scope"));
         }
-        if self.owner_key.is_empty()
-            || self.owner_key.len() > 192
+        // The transcript owner is a separately bounded, authenticated field.
+        // Charge its exact framed prefix once, independently of the turn locator.
+        let locator = if self.kind == PerceptionSourceDependentKindV1::TranscriptTurn {
+            self.owner_key
+                .strip_prefix(&super::TranscriptTurnHeader::owner_prefix(&self.subject_id))
+                .unwrap_or(&self.owner_key)
+        } else {
+            self.owner_key.as_str()
+        };
+        if locator.is_empty()
+            || locator.len() > 192
             || !valid_dependent_owner_key(&self.owner_key)
             || self.owner_revision == Some(0)
             || !valid_sha256(&self.content_digest)
@@ -220,6 +232,7 @@ impl PerceptionSourceDependentsRootV1 {
         hash_text(&mut hash, &self.source.source.host_id);
         hash_optional_text(&mut hash, self.source.source.device_id.as_deref());
         hash_text(&mut hash, &self.source.source.source_id);
+        hash.update(self.source.source.subject_incarnation.to_be_bytes());
         hash.update(self.source.source.source_generation.to_be_bytes());
         hash.update(self.source.revoke_epoch.to_be_bytes());
         hash_text(&mut hash, &self.source.episode_id);
@@ -538,6 +551,7 @@ impl VisualCaptureContext {
         hash_text(&mut hash, &self.source_key.host_id);
         hash_optional_text(&mut hash, self.source_key.device_id.as_deref());
         hash_text(&mut hash, &self.source_key.source_id);
+        hash.update(self.source_key.subject_incarnation.to_be_bytes());
         hash.update(self.source_key.source_generation.to_be_bytes());
         hash.update([match self.device_use {
             VisualDeviceUse::PersonalSingleUser => 1,
@@ -1458,6 +1472,7 @@ mod tests {
             modality: PerceptionModality::Visual,
             source: PerceptionSource {
                 key: PerceptionSourceKey {
+                    subject_incarnation: 1,
                     host_id: "host".into(),
                     device_id: Some("camera".into()),
                     source_id: "source".into(),
@@ -1709,6 +1724,7 @@ mod tests {
             subject_id: "subject".into(),
             relationship_id: Some("relationship".into()),
             source: PerceptionSourceKey {
+                subject_incarnation: 1,
                 host_id: "host".into(),
                 device_id: Some("camera".into()),
                 source_id: "source".into(),
@@ -1755,6 +1771,21 @@ mod tests {
         let mut tampered = root;
         tampered.edges[0].content_digest = format!("sha256:{}", "c".repeat(64));
         assert!(tampered.validate_contract().is_err());
+    }
+
+    #[test]
+    fn transcript_dependency_budget_excludes_only_its_exact_owner_prefix() {
+        let source = episode_source();
+        let prefix = crate::memory::TranscriptTurnHeader::owner_prefix(&source.subject_id);
+        let address = format!("{prefix}{}", "x".repeat(192));
+        let mut turn = edge(PerceptionSourceDependentKindV1::TranscriptTurn, &address);
+        turn.validate_for(&source).unwrap();
+        turn.owner_key.push('x');
+        assert!(turn.validate_for(&source).is_err());
+        turn.owner_key = address.replacen("subject", "foreign", 1);
+        assert!(turn.validate_for(&source).is_err());
+        let media = edge(PerceptionSourceDependentKindV1::MediaEvidence, &address);
+        assert!(media.validate_for(&source).is_err());
     }
 
     #[test]

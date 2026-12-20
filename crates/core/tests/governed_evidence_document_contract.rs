@@ -695,8 +695,35 @@ fn private_owner_is_bound_before_replay_or_scope_changes() {
     assert_eq!(claim.owner_incarnation, 1);
     let mut next = private.clone();
     next.owner_incarnation = 2;
+    assert!(governed_evidence_source_ref_from_document(&next).is_err());
+    assert_eq!(
+        validate_governed_evidence_document(&next),
+        Err(GovernedEvidenceDocumentRejection::IdentityMismatch)
+    );
+    let mut recreated = fixture_draft();
+    let owner = bm_core::memory::authorization::SubjectRef::new(
+        &recreated.memory_space_id,
+        &recreated.mounted_subject_id,
+        2,
+    )
+    .unwrap();
+    recreated.mounted_subject_id = owner.owner_component();
+    assert!(matches!(
+        plan_governed_evidence_document_upsert(None, &recreated, NOW, 2),
+        GovernedEvidenceDocumentPlan::Rejected(GovernedEvidenceDocumentRejection::IdentityMismatch)
+    ));
+    recreated.document_id = recreated
+        .scope
+        .bind_document_id(&recreated.mounted_subject_id, 2, &recreated.document_id)
+        .unwrap();
+    next = plan_governed_evidence_document_upsert(None, &recreated, NOW, 2)
+        .changed_document()
+        .unwrap()
+        .clone();
+    assert_ne!(private.physical_key, next.physical_key);
     let new_claim = governed_evidence_source_ref_from_document(&next).unwrap();
-    assert_eq!(claim.physical_key, new_claim.physical_key);
+    assert_ne!(claim.physical_key, new_claim.physical_key);
+    assert_ne!(claim.owner_ref, new_claim.owner_ref);
     assert_eq!(
         validate_governed_evidence_source_ref(&next, &claim),
         Err(GovernedEvidenceDocumentRejection::SourceRefMismatch)

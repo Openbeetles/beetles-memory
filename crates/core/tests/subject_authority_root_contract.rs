@@ -193,3 +193,55 @@ fn ordinary_runtime_needs_both_actor_and_mounted_subject_active() {
         }
     }
 }
+
+#[test]
+fn historical_soul_binding_is_immutable_through_recreation_and_restore() {
+    let mut registry = registry();
+    let mut first = registry.default_agent().unwrap().clone();
+    first.soul_binding.as_mut().unwrap().soul_id = "custom:initial".into();
+    registry.upsert_subject(first.clone()).unwrap();
+    let root = SubjectAuthorityRoot::new(registry, 71).unwrap();
+    let id = &first.subject_id;
+    let original = root.registry.active_ref(id).unwrap();
+    let retired = root
+        .next(with_state(
+            &root.registry,
+            id,
+            SubjectLifecycleState::Retired,
+        ))
+        .unwrap();
+    let mut next = retired.registry.clone();
+    let fresh = next.recreate_subject(&original, first.clone()).unwrap();
+    assert_ne!(original.storage_subject_id(), fresh.storage_subject_id());
+    let recreated = retired.next(next).unwrap();
+    let restored = recreated.for_new_store(72).unwrap();
+    assert_eq!(restored.registry.retired_through(id), 1);
+    assert_eq!(
+        restored.registry.retired_soul_id(&original).unwrap(),
+        Some("custom:initial")
+    );
+    assert!(restored.registry.retired_soul_id(&fresh).is_err());
+    let mut tampered = serde_json::to_value(&restored.registry).unwrap();
+    tampered["retired"][id][0]["soul_id"] = "substituted".into();
+    assert!(restored
+        .next(serde_json::from_value(tampered).unwrap())
+        .is_err());
+}
+
+#[test]
+fn retirement_requires_a_prior_registered_instance() {
+    let initial = root();
+    let rows = &initial.registry;
+    let retired = with_state(
+        rows,
+        &rows.subjects[0].subject_id,
+        SubjectLifecycleState::Retired,
+    );
+    assert!(SubjectAuthorityRoot::new(retired, 17).is_err());
+    let mut extended = rows.clone();
+    extended
+        .upsert_subject(SubjectDescriptor::agent_persona("added", "added"))
+        .unwrap();
+    let planted = with_state(&extended, "added", SubjectLifecycleState::Retired);
+    assert!(initial.next(planted).is_err());
+}

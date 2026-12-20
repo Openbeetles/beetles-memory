@@ -119,7 +119,8 @@ impl StorePlatform {
         mounted_subject_id: &str,
         channel_id: Option<&str>,
     ) -> Result<TranscriptQueryKeyringV1> {
-        if let Some(seed) = &self.read_only_cursor_seed {
+        if self.open_report.mount_mode == crate::StoreMountMode::ReadOnlyCapacity {
+            let seed = &self.mount_cursor_seed;
             let now = current_unix_secs();
             if let Some(ring) = self.stored_query_keyring(memory_space_id)? {
                 if ring.current.expires_at > now {

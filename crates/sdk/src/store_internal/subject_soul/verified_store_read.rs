@@ -771,7 +771,7 @@ pub(crate) enum RelationshipSourceStoreMutationOutcome {
 pub(crate) enum SubjectSoulStoreMutationOutcome {
     Committed {
         result: SubjectSoulMutationReportV1,
-        learning_work_enqueued: bool,
+        report: Box<crate::store_internal::StoreMutationBatchReport>,
     },
     Replayed {
         result: SubjectSoulMutationReportV1,
@@ -780,13 +780,7 @@ pub(crate) enum SubjectSoulStoreMutationOutcome {
 
 impl SubjectSoulStoreMutationOutcome {
     pub(crate) fn learning_work_enqueued(&self) -> bool {
-        matches!(
-            self,
-            Self::Committed {
-                learning_work_enqueued: true,
-                ..
-            }
-        )
+        matches!(self, Self::Committed { report, .. } if report.learning_work_enqueued)
     }
 }
 
@@ -1215,7 +1209,7 @@ impl StorePlatform {
             StoreMutationOperationOutcome::Committed { report, .. } => {
                 Ok(SubjectSoulStoreMutationOutcome::Committed {
                     result: stored_result.committed_report,
-                    learning_work_enqueued: report.learning_work_enqueued,
+                    report: Box::new(report),
                 })
             }
             StoreMutationOperationOutcome::Replayed { .. } => {

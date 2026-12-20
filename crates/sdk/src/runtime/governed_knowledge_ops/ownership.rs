@@ -70,17 +70,18 @@ fn admit<'a>(
 fn admit_draft<'a>(
     groups: &mut HashMap<Group<'a>, Source>,
     part: &'a GovernedEvidenceDocumentDraft,
+    document_name: &str,
     local: bool,
 ) -> Result<()> {
     if local {
         verify_local(
             part.logical_document_id.as_deref().ok_or_else(conflict)?,
             part.part_index,
-            &part.document_id,
+            document_name,
             part.source_kind,
             &governed_evidence_source_locator_digest(&part.source_locator),
         )?;
-    } else if reserved(&part.document_id)
+    } else if reserved(document_name)
         || part.logical_document_id.as_deref().is_some_and(reserved)
         || part.source_locator.starts_with("local-knowledge://")
     {
@@ -110,24 +111,32 @@ pub(super) fn replacement_fence(
     }
     let mut groups = HashMap::new();
     for part in &request.parts {
-        admit_draft(&mut groups, part, local)?;
+        admit_draft(&mut groups, part, &part.document_id, local)?;
     }
     let mut expected = local_snapshot
         .unwrap_or_default()
         .iter()
         .map(|part| (part.document_id.as_str(), part))
         .collect::<HashMap<_, _>>();
-    for binding in manifest.into_iter().flat_map(|m| &m.owner_claim_bindings) {
+    for (manifest, binding) in manifest
+        .into_iter()
+        .flat_map(|m| m.owner_claim_bindings.iter().map(move |b| (m, b)))
+    {
+        let name = binding.scope.document_name(
+            &manifest.mounted_subject_id,
+            binding.owner_incarnation,
+            &binding.document_id,
+        )?;
         if binding.scope != request.scope
             || binding.collection_id.as_deref() != collection
             || binding.logical_document_id.as_deref() != Some(logical)
         {
-            if incoming.contains_key(binding.document_id.as_str()) {
+            if incoming.contains_key(name) {
                 return Err(conflict());
             }
             continue;
         }
-        if let Some(part) = incoming.get(binding.document_id.as_str()) {
+        if let Some(part) = incoming.get(name) {
             if binding.source_locator_digest
                 != governed_evidence_source_locator_digest(&part.source_locator)
             {
@@ -143,13 +152,11 @@ pub(super) fn replacement_fence(
             verify_local(
                 logical,
                 binding.part_index,
-                &binding.document_id,
+                name,
                 binding.source_kind,
                 &binding.source_locator_digest,
             )?;
-            let seen = expected
-                .remove(binding.document_id.as_str())
-                .ok_or_else(conflict)?;
+            let seen = expected.remove(name).ok_or_else(conflict)?;
             if seen.owner_revision != binding.owner_revision
                 || seen.content_digest != binding.content_digest
                 || seen.source_locator_digest != binding.source_locator_digest
@@ -171,6 +178,8 @@ pub(in crate::runtime) fn validate_batch(
     manifest: Option<&GovernedEvidenceSourceClaimManifest>,
     mutations: &[MemoryEvidenceDocumentMutation],
     fence: Option<&ReplacementFence>,
+    subject: &str,
+    incarnation: u64,
 ) -> Result<()> {
     // The replacement already verified every part. Each successful batch advances this
     // expectation to its own post-image, never to a concurrently refreshed manifest.
@@ -185,11 +194,15 @@ pub(in crate::runtime) fn validate_batch(
     for mutation in mutations {
         match mutation {
             MemoryEvidenceDocumentMutation::Upsert { draft } => {
-                admit_draft(&mut groups, draft, false)?;
+                let name = draft
+                    .scope
+                    .document_name(subject, incarnation, &draft.document_id)?;
+                admit_draft(&mut groups, draft, name, false)?;
                 touched.insert(draft.document_id.as_str(), Some(draft.as_ref()));
             }
-            MemoryEvidenceDocumentMutation::Delete { document_id, .. } => {
-                if reserved(document_id) {
+            MemoryEvidenceDocumentMutation::Delete { owner, scope } => {
+                let document_id = &owner.owner_ref.owner_id;
+                if reserved(scope.document_name(subject, incarnation, document_id)?) {
                     return Err(conflict());
                 }
                 touched.insert(document_id.as_str(), None);
@@ -322,5 +335,137 @@ fn existing_mixed_manifest_blocks_cleanup_even_if_file_kind_is_spoofed() {
             &BTreeMap::new(),
         );
         assert_eq!(res.is_ok(), locator.is_none());
+    }
+}
+
+impl MemoryRuntime {
+    /// A public name and a private name remain mutually exclusive even
+    /// when a recreated subject occupies a different owner address. Fence
+    /// both creation orders; neither scan nor rewrite historical documents.
+    pub(in crate::runtime) fn evidence_creation_guards(
+        &self,
+        store: &StorePlatform,
+        budget: &bm_core::budget::RuntimeBudgetReport,
+        mutations: &[MemoryEvidenceDocumentMutation],
+        existing: &BTreeMap<String, GovernedEvidenceDocument>,
+    ) -> Result<Vec<StoreJsonPrecondition>> {
+        let space = &self.config.memory_space_id;
+        let mut excluded = BTreeSet::new();
+        let mut predecessor_keys = BTreeSet::new();
+        let cap = budget.store_working_set.max_transaction_addresses;
+        let private = EvidenceDocumentScope::SubjectPrivate;
+        for change in mutations {
+            let MemoryEvidenceDocumentMutation::Upsert { draft } = change else {
+                continue;
+            };
+            if existing.contains_key(&draft.document_id) {
+                continue;
+            }
+            let active = self
+                .config
+                .subject_registry
+                .active_ref(&draft.mounted_subject_id)?;
+            let name = draft.scope.document_name(
+                &draft.mounted_subject_id,
+                active.incarnation,
+                &draft.document_id,
+            )?;
+            if draft.scope == private && active.incarnation > 1 {
+                // A new branch may start at the same business ID but may
+                // not continue a preceding instance's source revision.
+                if draft.source_revision > 1 {
+                    let mut id = self.subject_registry().active_ref(self.subject_id())?;
+                    for n in 1..id.incarnation {
+                        id.incarnation = n;
+                        let old = private.bind_document_id(&id.owner_component(), n, name)?;
+                        predecessor_keys
+                            .insert(scoped_governed_evidence_document_key(space, &old)?);
+                        if predecessor_keys.len() > cap {
+                            return Err(conflict());
+                        }
+                    }
+                }
+                // The global key may still contain a retired private row.
+                // Only the Governor's actual claim is authoritative for sharing.
+                if let Some(governor) = self.active_system_governor_subject_id() {
+                    let key = governed_evidence_source_claim_manifest_key(space, governor)?;
+                    excluded.insert((GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE, key));
+                }
+            }
+            if draft.scope == EvidenceDocumentScope::SpaceShared {
+                for row in self.config.subject_registry.subjects.iter().filter(|s| {
+                    s.incarnation > 1
+                        && s.lifecycle_state == bm_core::memory::SubjectLifecycleState::Active
+                }) {
+                    let id = private.bind_document_id(&row.subject_id, row.incarnation, name)?;
+                    excluded.insert((
+                        GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+                        scoped_governed_evidence_document_key(space, &id)?,
+                    ));
+                    if excluded.len() > cap {
+                        return Err(conflict());
+                    }
+                }
+            }
+        }
+        if !predecessor_keys.is_empty()
+            && !store
+                .read_governed_evidence_owners_by_keys(
+                    budget,
+                    &predecessor_keys.into_iter().collect::<Vec<_>>(),
+                )?
+                .is_empty()
+        {
+            return Err(conflict());
+        }
+        if excluded.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut checks = Vec::with_capacity(excluded.len());
+        let (ns, _) = excluded.first().ok_or_else(conflict)?;
+        let ns = *ns;
+        let keys = excluded.into_iter().map(|(_, key)| key).collect::<Vec<_>>();
+        let mut rows = store
+            .read_json_docs_by_keys(ns, &keys)?
+            .into_iter()
+            .map(|d| (d.key, d.value))
+            .collect::<BTreeMap<_, _>>();
+        for key in keys {
+            let value = rows.remove(&key);
+            if let Some(raw) = &value {
+                if ns == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE {
+                    return Err(conflict());
+                }
+                let manifest: GovernedEvidenceSourceClaimManifest =
+                    serde_json::from_value(raw.clone()).map_err(|_| conflict())?;
+                manifest.validate_exact(
+                    space,
+                    self.active_system_governor_subject_id()
+                        .ok_or_else(conflict)?,
+                    manifest.owner_claim_bindings.clone(),
+                    store.capacity().kv_max_entries,
+                )?;
+                for mutation in mutations {
+                    if let MemoryEvidenceDocumentMutation::Upsert { draft } = mutation {
+                        let name = private.document_name(
+                            &draft.mounted_subject_id,
+                            self.config
+                                .subject_registry
+                                .active_ref(&draft.mounted_subject_id)?
+                                .incarnation,
+                            &draft.document_id,
+                        )?;
+                        if manifest
+                            .binding_for_owner(&scoped_governed_evidence_document_key(space, name)?)
+                            .is_some()
+                        {
+                            return Err(conflict());
+                        }
+                    }
+                }
+            }
+            checks.push(json_precondition(ns, &key, value));
+        }
+        Ok(checks)
     }
 }

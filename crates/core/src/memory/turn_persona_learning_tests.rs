@@ -104,6 +104,7 @@ fn visual_persona_observation(
         subject_id: "agent-a".into(),
         relationship_id: Some("relation".into()),
         source: crate::memory::PerceptionSourceKey {
+            subject_incarnation: 1,
             host_id: "host".into(),
             device_id: Some("device".into()),
             source_id: "eye".into(),

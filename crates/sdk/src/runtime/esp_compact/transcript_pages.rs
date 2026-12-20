@@ -133,7 +133,7 @@ impl MemoryRuntime {
             .mount_keyring(&self.config.memory_space_id, now)
             .map(Box::new)
     }
-    fn view_visibility(&self, view: TranscriptReplayView) -> MemoryOperationVisibility {
+    pub(super) fn view_visibility(&self, view: TranscriptReplayView) -> MemoryOperationVisibility {
         match view {
             TranscriptReplayView::HostUi => self.capabilities.transcript_replay,
             TranscriptReplayView::ModelContext => self.capabilities.projection,
@@ -374,7 +374,7 @@ impl MemoryRuntime {
             .store
             .get_json_boxed::<ConversationMeta>(NS_TX_META, id)?
         {
-            if meta.key != cat.key || meta.mounted_subject_id != self.config.subject_id {
+            if meta.key != cat.key || !meta.permits_metadata(self.config.fact_partition.scope()) {
                 return Err(Error::config_code(
                     "query.transcript.catalog",
                     "directory_meta_owner_mismatch",
@@ -432,9 +432,7 @@ impl MemoryRuntime {
         let mut has_more_in_turn = false;
         let mut best_part: Option<(RedactedTranscriptSlice, usize)> = None;
         'chunks: for idx in 0..chunk_count {
-            let Some(chunk) = self.load_turn_chunk_boxed(&hkey, seq, idx, usize::MAX)? else {
-                continue;
-            };
+            let chunk = self.load_turn_chunk_boxed(&hkey, seq, idx, usize::MAX)?;
             for item in &chunk.items {
                 let current_idx = seen_items;
                 seen_items = seen_items.saturating_add(1);

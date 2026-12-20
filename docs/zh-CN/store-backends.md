@@ -31,11 +31,11 @@ let open_report = store.open_report();
 
 `open_report().mount_mode` 给出打开时的状态。已有 SQLite 数据库达到安全水位时，SDK 可用 `ReadOnlyCapacity` 挂载。此时可以读取已获授权的历史，`open_event_id` 只在 Store 实际记录打开事件时返回。释放空间后，通过 `runtime.refresh_runtime_resource_snapshot()?` 更新原 Runtime 的预算，再重试写入。`open_report().repair` 提供本次打开的检查结果。
 
-SQLite v28 将全库检查放在显式维护入口。可直接对数据库配置调用 `MemoryStoreHandle::verify_sqlite(&config)`，查看 `physical_complete`、`logical_complete` 和 `findings`。需要重建可从权威记录推导的索引时，调用 `MemoryStoreHandle::repair_sqlite(&config)` 并检查返回的 `repaired` 和核验报告。权威记录缺失或核验未完成时，修复会保留原件。
+SQLite v34 将全库检查与离线紧缩放在显式维护入口。可直接对数据库配置调用 `MemoryStoreHandle::verify_sqlite(&config)`，查看 `physical_complete`、`logical_complete` 和 `findings`。需要重建可从权威记录推导的索引时，调用 `MemoryStoreHandle::repair_sqlite(&config)` 并检查返回的 `repaired` 和核验报告。需要清理主文件空闲页并紧缩时，关闭全部句柄后调用 `MemoryStoreHandle::compact_sqlite(&config)`。权威记录缺失或核验未完成时，修复与紧缩都会保留原件。
 
-## 当前源码 Schema 准入：Store v28
+## 当前源码 Schema 准入：Store v34
 
-当前源码仅接受 **Store v28**（`STORE_SCHEMA_VERSION = 28`），在 [0.16.0 源码发布说明](release-notes-0.16.0.md) 记录的 Store v21 基础上补齐增量归属清单、中文查询切面、可注入 `EmbeddedStorageIo` 与追加式 `wal.log`、跨会话近期情景连续体、原子批量回合提交以及 SQLite 显式核验修复入口。旧代次 Store（含 Store v27 及更早代次）在打开时只读拒绝，不提供自动迁移或静默重建。
+当前源码仅接受 **Store v34**（`STORE_SCHEMA_VERSION = 34`），在 [0.16.0 源码发布说明](release-notes-0.16.0.md) 记录的 Store v21 基础上补齐全平面跨化身隔离、物理单真源统一转录、未结单回合原子 `DeleteRaw`、SQLite 显式核验修复与离线紧缩、退役主体与化身擦除、时态记忆图受治理分页，以及可注入 `EmbeddedStorageIo` 与追加式 `wal.log`。旧代次 Store（含 Store v33 及更早代次）在打开时只读拒绝，不提供自动迁移或静默重建。
 
 ## 历史 0.12.0 Schema 准入：Store v17
 

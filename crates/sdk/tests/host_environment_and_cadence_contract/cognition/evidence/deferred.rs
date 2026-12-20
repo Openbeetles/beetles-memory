@@ -406,3 +406,22 @@ fn transcript_lineage_proof_passes_and_fails_closed_on_delete_raw_or_tamper() {
         );
     }
 }
+
+#[test]
+fn new_incarnation_deferred_proof_reopens_and_expires_on_its_own_withdrawal() {
+    let f = seed(Some("retired focus"));
+    let (old, bytes, _) = attempt(&f, "ok", true);
+    old.unwrap();
+    let retired_proof = Proof::from_bytes(&bytes).unwrap();
+    super::super::super::standard_idle::future::recreate_and_seed(&f, INITIAL);
+    let (result, bytes, rev) = attempt(&f, "ok", true);
+    result.unwrap();
+    let proof = Proof::from_bytes(&bytes).unwrap();
+    let rt = f.mount(DUE + 10);
+    assert!(rt
+        .check_deferred_sources(&effect(), &retired_proof)
+        .is_err());
+    rt.check_deferred_sources(&effect(), &proof).unwrap();
+    delete(&rt, rev);
+    assert!(rt.check_deferred_sources(&effect(), &proof).is_err());
+}

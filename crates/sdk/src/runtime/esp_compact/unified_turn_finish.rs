@@ -259,6 +259,9 @@ impl MemoryRuntime {
             .receipt(&intent.key, old_turn_id)?
             .ok_or_else(|| Error::config_code(STAGE, "superseded_turn_not_found"))?;
         let old_seq = old_receipt.sequence;
+        if old_seq < head.visible_start() {
+            return Err(Error::conflict(STAGE, "superseded_turn_unavailable"));
+        }
         let old_skey = self.seq_key(&intent.key, old_seq);
         let mut old_stored = self
             .load_stored_turn_raw_boxed(&old_skey, usize::MAX)?
@@ -283,17 +286,14 @@ impl MemoryRuntime {
             records.push(put_stored_turn_boxed(&old_skey, &old_stored)?);
             let hkey = self.head_key(&intent.key);
             for idx in 0..old_stored.head.item_chunk_count {
-                if let Some(mut chunk) =
-                    self.load_turn_chunk_boxed(&hkey, old_seq, idx, usize::MAX)?
-                {
-                    for item in &mut chunk.items {
-                        mark_compact_item_superseded(item);
-                    }
-                    let ckey = item_chunk_key(&hkey, old_seq, idx);
-                    records.push(CompactEspStore::put_json_serialized(
-                        NS_TX_ITEM, &ckey, &*chunk,
-                    )?);
+                let mut chunk = self.load_turn_chunk_boxed(&hkey, old_seq, idx, usize::MAX)?;
+                for item in &mut chunk.items {
+                    mark_compact_item_superseded(item);
                 }
+                let ckey = item_chunk_key(&hkey, old_seq, idx);
+                records.push(CompactEspStore::put_json_serialized(
+                    NS_TX_ITEM, &ckey, &*chunk,
+                )?);
             }
             records.push(CompactEspStore::put_json_serialized(
                 super::transcript_head::NS_APPLIED,
@@ -485,6 +485,12 @@ impl MemoryRuntime {
             .get_or_insert_with(|| Box::new(CompactTurnV32ExtV1::default()));
         ext.open_tool_call_ids.clear();
         ext.open_seen_tool_call_ids.clear();
+        self.stage_append_cleanup(
+            &intent.key,
+            header.turn_seq,
+            std::mem::take(&mut ext.append_pages),
+            records,
+        )?;
         ext.tool_result_digests.clear();
         ext.has_execution_observation = intent.execution_observation.is_some();
         ext.settled_at = Some(settled_at);
@@ -601,6 +607,7 @@ impl MemoryRuntime {
         let mut stored = self
             .load_stored_turn_raw_boxed(&skey, usize::MAX)?
             .ok_or_else(|| Error::config_code(STAGE, "turn_record_missing"))?;
+        old.authorize_stored_turn(&stored, seq, &intent.turn_id)?;
         if let TurnPhase::Settled(existing) = stored.head.turn_phase() {
             if existing == intent.terminal_status {
                 let rep = self.finish_turn_replay_boxed(intent, &old, &skey, stored, now)?;

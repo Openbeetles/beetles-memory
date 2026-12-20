@@ -31,8 +31,9 @@ impl StorePlatform {
         &self,
         subject_id: &str,
         intent: &CreateConversationIntent,
+        caller: Option<&bm_core::memory::PrivateFactScope>,
     ) -> Result<ConversationMeta> {
-        let (meta, _, _) = self.v32_create_conversation_inner(subject_id, intent, None)?;
+        let (meta, _, _) = self.v32_create_conversation_inner(subject_id, intent, caller, None)?;
         Ok(meta.expect("non-replayed create_conversation"))
     }
 
@@ -40,6 +41,7 @@ impl StorePlatform {
         &self,
         subject_id: &str,
         intent: &CreateConversationIntent,
+        caller: Option<&bm_core::memory::PrivateFactScope>,
         durable: Option<V32DurableOp<'_>>,
     ) -> Result<(
         Option<ConversationMeta>,
@@ -56,6 +58,7 @@ impl StorePlatform {
         let meta_key = ConversationMeta::storage_key_for(&intent.key, subject_id);
         let now_secs = intent.now_secs.max(1);
         if let Some(existing) = self.read_v32_meta(&meta_key)? {
+            self.check_metadata_access(&existing, caller)?;
             if existing.title == intent.title
                 && existing.external_thread_id == intent.external_thread_id
             {
@@ -72,6 +75,7 @@ impl StorePlatform {
             return Err(Error::conflict(STAGE, "conversation_meta_already_exists"));
         }
         let meta = ConversationMeta {
+            source_scope: caller.cloned().map(Box::new),
             key: intent.key.clone(),
             mounted_subject_id: subject_id.to_string(),
             title: intent.title.clone(),
@@ -119,8 +123,10 @@ impl StorePlatform {
         &self,
         subject_id: &str,
         intent: &UpdateConversationMetaIntent,
+        caller: Option<&bm_core::memory::PrivateFactScope>,
     ) -> Result<ConversationMeta> {
-        let (meta, _, _) = self.v32_update_conversation_meta_inner(subject_id, intent, None)?;
+        let (meta, _, _) =
+            self.v32_update_conversation_meta_inner(subject_id, intent, caller, None)?;
         Ok(meta.expect("non-replayed update_conversation_meta"))
     }
 
@@ -128,6 +134,7 @@ impl StorePlatform {
         &self,
         subject_id: &str,
         intent: &UpdateConversationMetaIntent,
+        caller: Option<&bm_core::memory::PrivateFactScope>,
         durable: Option<V32DurableOp<'_>>,
     ) -> Result<(
         Option<ConversationMeta>,
@@ -147,6 +154,7 @@ impl StorePlatform {
             .get_json_value(CONVERSATION_META_NAMESPACE, &meta_key)?
             .ok_or_else(|| Error::config_code(STAGE, "conversation_meta_not_found"))?;
         let mut meta: ConversationMeta = decode_json_value(raw_before.clone())?;
+        self.check_metadata_access(&meta, caller)?;
         if let Some(title) = &intent.title {
             meta.title = title.clone();
         }
@@ -189,7 +197,26 @@ impl StorePlatform {
         Ok((Some(meta), receipt, false))
     }
 
-    #[cfg_attr(not(feature = "nonproduction-replay-harness"), allow(dead_code))]
+    fn authorize_begin_target(
+        &self,
+        subject_id: &str,
+        intent: &BeginTurnIntent,
+        scope: Option<&bm_core::memory::PrivateFactScope>,
+    ) -> Result<()> {
+        let Some(scope) = scope else { return Ok(()) };
+        if let Some(catalog) = self.load_catalog_head_exact(&intent.key, subject_id)? {
+            if !catalog
+                .source_scope
+                .as_deref()
+                .is_some_and(|owner| owner.same_account(scope))
+            {
+                return Err(Error::conflict(STAGE, "conversation_owner_mismatch"));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "nonproduction-replay-harness")]
     pub fn v32_begin_turn(
         &self,
         subject_id: &str,
@@ -234,6 +261,7 @@ impl StorePlatform {
     )> {
         intent.validate()?;
         let _guard = self.lock_transaction("v32_begin_turn")?;
+        self.authorize_begin_target(subject_id, intent, source_scope.as_deref())?;
         if let Some(op) = &durable {
             if let Some(receipt) = self.check_v32_durable_receipt(op)? {
                 return Ok((None, Some(receipt), true));
@@ -250,6 +278,7 @@ impl StorePlatform {
         let mut meta = match &raw_meta_before {
             Some(raw) => decode_json_value::<ConversationMeta>(raw.clone())?,
             None => ConversationMeta {
+                source_scope: source_scope.clone(),
                 key: intent.key.clone(),
                 mounted_subject_id: subject_id.to_string(),
                 title: None,
@@ -266,13 +295,26 @@ impl StorePlatform {
             },
         };
 
+        meta.check_turn_owner(source_scope.as_deref())?;
         // Idempotency check if this exact turn_id already exists.
         if let Some(raw_existing) = self
             .engine
             .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
         {
             let existing_header: TranscriptTurnHeader = decode_json_value(raw_existing)?;
+            if existing_header.source_scope != source_scope
+                || existing_header.redaction_state
+                    != bm_core::memory::TranscriptRedactionState::RawAvailable
+            {
+                return Err(Error::not_found(STAGE, "turn not found"));
+            }
             let existing_items = self.load_turn_items(subject_id, &existing_header)?;
+            if existing_items
+                .iter()
+                .any(|item| item.redaction_state != TranscriptRedactionState::RawAvailable)
+            {
+                return Err(Error::not_found(STAGE, "turn not found"));
+            }
             let probe_actor = intent
                 .actor
                 .clone()
@@ -336,9 +378,9 @@ impl StorePlatform {
                 };
                 return Ok((
                     Some(V32BeginTurnReport {
-                        meta,
+                        meta: meta.for_turn_report(&existing_header),
                         header: existing_header,
-                        items: existing_items,
+                        items: probe.items,
                         auto_interrupted_turn_id: None,
                         already_committed: true,
                         mutation_report: None,
@@ -396,6 +438,9 @@ impl StorePlatform {
                         .ok_or_else(|| Error::config_code(STAGE, "missing_active_open_turn"))?;
                     let mut stale_header: TranscriptTurnHeader =
                         decode_json_value(raw_stale.clone())?;
+                    if stale_header.source_scope != source_scope {
+                        return Err(Error::not_found(STAGE, "turn not found"));
+                    }
                     preconditions.push(StoreJsonPrecondition::Exact {
                         namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
                         key: stale_key.clone(),
@@ -634,7 +679,7 @@ impl StorePlatform {
             };
             return Ok((
                 Some(V32BeginTurnReport {
-                    meta,
+                    meta: meta.for_turn_report(&header),
                     header,
                     items: admitted.items,
                     auto_interrupted_turn_id,
@@ -687,7 +732,7 @@ impl StorePlatform {
         let tx_report = self.engine.commit_transaction_admitted(&tx, &admission)?;
         Ok((
             Some(V32BeginTurnReport {
-                meta,
+                meta: meta.for_turn_report(&header),
                 header,
                 items: admitted.items,
                 auto_interrupted_turn_id,
@@ -729,51 +774,64 @@ impl StorePlatform {
         }
         let now_secs = intent.now_secs.max(1);
 
-        let op_identity = MemoryMutationOperationIdentity::new(
-            format!("v32_append:{}:{}", intent.turn_id, intent.append_op_id),
-            &intent.key.memory_space_id,
-            subject_id,
-            subject_id,
-            MemoryMutationOperationKind::Write,
-        )?;
+        let turn_key =
+            TranscriptTurnHeader::storage_key_for(&intent.key, subject_id, &intent.turn_id);
+        let raw_header = self
+            .engine
+            .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
+            .ok_or_else(|| Error::config_code(STAGE, "turn_header_not_found"))?;
+        let mut header: TranscriptTurnHeader = decode_json_value(raw_header.clone())?;
+        let (op_key, body_hash) = intent.append_commitment(header.source_scope.as_deref())?;
+        let actor = header
+            .source_scope
+            .as_deref()
+            .map_or(subject_id, |s| s.actor().subject_id.as_str())
+            .to_owned();
+        let operation_id = format!("append:{op_key}");
+        let op_identity = match header.source_scope.as_deref() {
+            Some(scope) => MemoryMutationOperationIdentity::for_subjects(
+                operation_id,
+                scope.mounted(),
+                scope.actor(),
+                MemoryMutationOperationKind::Write,
+            )?,
+            None => MemoryMutationOperationIdentity::new(
+                operation_id,
+                &intent.key.memory_space_id,
+                subject_id,
+                &actor,
+                MemoryMutationOperationKind::Write,
+            )?,
+        };
         let receipt_key = op_identity.storage_key();
-        let intent_digest = hash_serializable("v32_append_turn_items_v1", intent)?;
+        let intent_digest = format!("sha256:{body_hash}");
         if let Some(raw_receipt) = self
             .engine
             .get_json_value(MEMORY_MUTATION_RECEIPT_NAMESPACE, &receipt_key)?
         {
             let receipt: MemoryMutationReceipt = decode_json_value(raw_receipt)?;
-            if receipt.intent_digest == intent_digest {
-                let turn_key =
-                    TranscriptTurnHeader::storage_key_for(&intent.key, subject_id, &intent.turn_id);
-                let raw_header = self
-                    .engine
-                    .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
-                    .ok_or_else(|| Error::config_code(STAGE, "turn_header_not_found"))?;
-                let header: TranscriptTurnHeader = decode_json_value(raw_header)?;
-                let durable_receipt = match &durable {
-                    Some(op) => Some(self.commit_v32_noop_durable_receipt(
-                        op,
-                        &format!("v32-append-noop:{}:{}", intent.turn_id, intent.append_op_id),
-                        now_secs,
-                    )?),
-                    None => None,
-                };
-                return Ok((
-                    Some(V32AppendTurnItemsReport {
-                        header,
-                        items: Vec::new(),
-                        skipped_duplicate_tool_results: 0,
-                        already_applied: true,
-                        mutation_report: None,
-                    }),
-                    durable_receipt,
-                    false,
-                ));
+            receipt.classify_replay(&op_identity, &intent_digest)?;
+            if header.redaction_state != bm_core::memory::TranscriptRedactionState::RawAvailable {
+                return Err(Error::not_found(STAGE, "turn not found"));
             }
-            return Err(Error::conflict(
-                STAGE,
-                "append_op_id_reused_with_different_payload",
+            let durable_receipt = match &durable {
+                Some(op) => Some(self.commit_v32_noop_durable_receipt(
+                    op,
+                    &format!("v32-append-noop:{}:{}", intent.turn_id, intent.append_op_id),
+                    now_secs,
+                )?),
+                None => None,
+            };
+            return Ok((
+                Some(V32AppendTurnItemsReport {
+                    header,
+                    items: Vec::new(),
+                    skipped_duplicate_tool_results: 0,
+                    already_applied: true,
+                    mutation_report: None,
+                }),
+                durable_receipt,
+                false,
             ));
         }
 
@@ -784,13 +842,6 @@ impl StorePlatform {
             .ok_or_else(|| Error::config_code(STAGE, "conversation_meta_not_found"))?;
         let mut meta: ConversationMeta = decode_json_value(raw_meta.clone())?;
 
-        let turn_key =
-            TranscriptTurnHeader::storage_key_for(&intent.key, subject_id, &intent.turn_id);
-        let raw_header = self
-            .engine
-            .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
-            .ok_or_else(|| Error::config_code(STAGE, "turn_header_not_found"))?;
-        let mut header: TranscriptTurnHeader = decode_json_value(raw_header.clone())?;
         if !header.turn_phase.is_open() {
             return Err(Error::config_code(
                 STAGE,
@@ -842,15 +893,7 @@ impl StorePlatform {
         meta.updated_at = meta.updated_at.max(now_secs);
         meta.validate()?;
 
-        let tx_id = hash_serializable(
-            "v32_append_tx_v1",
-            &(
-                &intent.key,
-                subject_id,
-                &intent.turn_id,
-                &intent.append_op_id,
-            ),
-        )?;
+        let tx_id = format!("sha256:{op_key}");
         let receipt = MemoryMutationReceipt::new(
             op_identity.clone(),
             intent_digest.clone(),
@@ -871,7 +914,7 @@ impl StorePlatform {
             tx_id.clone(),
             receipt.effect,
             admitted.items.len(),
-            subject_id,
+            &actor,
             now_secs,
         )?;
 

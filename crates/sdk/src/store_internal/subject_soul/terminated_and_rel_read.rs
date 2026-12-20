@@ -691,13 +691,19 @@ pub(in super::super) mod tests {
                 .expect("in-memory config"),
         )
         .expect("open store");
-        let key = "canonical-envelope-without-lifecycle";
+        let owner = SubjectSoulOwnerV1 {
+            memory_space_id: "space-envelope".to_string(),
+            subject_id: "agent-envelope".to_string(),
+            soul_id: "soul-envelope".to_string(),
+        };
+        let key = crate::store_internal::schema::soul_layer::key(
+            &owner,
+            "self_model",
+            "canonical-envelope-without-lifecycle",
+        )
+        .unwrap();
         let envelope = SubjectSoulOwnedDocumentV1::new(
-            &SubjectSoulOwnerV1 {
-                memory_space_id: "space-envelope".to_string(),
-                subject_id: "agent-envelope".to_string(),
-                soul_id: "soul-envelope".to_string(),
-            },
+            &owner,
             1,
             None,
             &SubjectSoulManifestAddressV1 {
@@ -1637,7 +1643,7 @@ pub(crate) struct SubjectSoulWithdrawalContext<'a> {
     pub(crate) additional_preconditions: &'a [StoreJsonPrecondition],
     pub(crate) additional_blob_preconditions: &'a [StoreBlobPrecondition],
     pub(crate) withdrawn_perception_sources: &'a [bm_core::memory::PerceptionEpisodeSourceRef],
-    pub(crate) transaction_id: Option<&'a str>,
+    pub(crate) withdrawal_operation: Option<&'a StoreMutationOperationPlan>,
     pub(crate) runtime_budget: &'a RuntimeBudgetReport,
 }
 
@@ -1656,7 +1662,7 @@ pub(crate) fn plan_transcript_subject_soul_withdrawal(
         additional_preconditions,
         additional_blob_preconditions,
         withdrawn_perception_sources,
-        transaction_id,
+        withdrawal_operation,
         runtime_budget,
     } = context;
     use super::super::{MemoryStoreEvent, MemoryStoreEventKind};
@@ -1739,9 +1745,21 @@ pub(crate) fn plan_transcript_subject_soul_withdrawal(
         } // A completed reset already erased this source generation.
         let sources = bm_core::memory::merge_subject_soul_source_lineage_v1(&owner, [&sources[..]])
             .map_err(|error| closure_error(error.to_string()))?;
-        let request_bytes = bm_core::compact_runtime::json::to_vec(&(request, &sources))
-            .map_err(|error| closure_error(error.to_string()))?;
-        let operation_id = format!("soul-source-withdrawal:{:x}", Sha256::digest(request_bytes));
+        let operation_id = if let Some(op) = withdrawal_operation {
+            if op.identity().operation_kind() != MemoryMutationOperationKind::VisualMemoryWithdrawal
+                || op.identity().actor_subject_id() != request.requested_by
+                || !sources
+                    .iter()
+                    .any(|source| matches!(source, SubjectSoulSourceRefV1::Perception(_)))
+            {
+                return Err(closure_error("invalid visual withdrawal authority"));
+            }
+            op.identity().storage_key()
+        } else {
+            let request_bytes = bm_core::compact_runtime::json::to_vec(&(request, &sources))
+                .map_err(|error| closure_error(error.to_string()))?;
+            format!("soul-source-withdrawal:{:x}", Sha256::digest(request_bytes))
+        };
         let intent = SubjectSoulSourceWithdrawalIntentV1 {
             operation_id: operation_id.clone(),
             actor_subject_id: request.requested_by.clone(),
@@ -1777,21 +1795,26 @@ pub(crate) fn plan_transcript_subject_soul_withdrawal(
             additional_preconditions,
             additional_blob_preconditions,
         )?;
-        let identity = MemoryMutationOperationIdentity::new(
-            &operation_id,
-            &owner.memory_space_id,
-            &owner.subject_id,
-            &request.requested_by,
-            MemoryMutationOperationKind::ProceduralLifecycle,
-        )?;
-        let operation = StoreMutationOperationPlan::new(
-            identity.clone(),
-            canonical_mor_intent_digest_from_core_digest(&full_digest)?,
-            MemoryMutationEffect::Changed,
-            mutations.len() + additional_mutations.len(),
-            &request.requested_by,
-            request.requested_at,
-        )?;
+        let operation = if let Some(op) = withdrawal_operation {
+            op.clone()
+        } else {
+            let identity = MemoryMutationOperationIdentity::new(
+                &operation_id,
+                &owner.memory_space_id,
+                &owner.subject_id,
+                &request.requested_by,
+                MemoryMutationOperationKind::ProceduralLifecycle,
+            )?;
+            StoreMutationOperationPlan::new(
+                identity.clone(),
+                canonical_mor_intent_digest_from_core_digest(&full_digest)?,
+                MemoryMutationEffect::Changed,
+                mutations.len() + additional_mutations.len(),
+                &request.requested_by,
+                request.requested_at,
+            )?
+        };
+        let identity = operation.identity();
         mutations.extend_from_slice(additional_mutations);
         crate::store_internal::merge_json_preconditions(
             &mut preconditions,
@@ -1818,7 +1841,7 @@ pub(crate) fn plan_transcript_subject_soul_withdrawal(
             scope: scope.clone(),
             mutations,
         };
-        let mut plan = SubjectSoulStoreMutationPlan::new(
+        let plan = SubjectSoulStoreMutationPlan::new(
             &intent_digest,
             &full_digest,
             expected_state,
@@ -1842,14 +1865,6 @@ pub(crate) fn plan_transcript_subject_soul_withdrawal(
             additional_blob_preconditions,
         )
         .map_err(SubjectSoulStoreFailure::into_store_error)?;
-        if let Some(transaction_id) = transaction_id {
-            let mut batch = plan.batch.clone();
-            batch.transaction_id = transaction_id.to_string();
-            plan = plan
-                .clone()
-                .bind_governance_completion(batch, plan.preconditions.clone())
-                .map_err(SubjectSoulStoreFailure::into_store_error)?;
-        }
         result = Some(plan);
     }
     Ok(result)

@@ -804,6 +804,7 @@ fn withdrawing_any_transcript_from_visual_owner_redacts_whole_fact() {
         subject_id: "soul-1".into(),
         relationship_id: None,
         source: crate::memory::PerceptionSourceKey {
+            subject_incarnation: 1,
             host_id: "host-1".into(),
             device_id: Some("device-1".into()),
             source_id: "camera-1".into(),
@@ -1233,6 +1234,7 @@ fn rendered_long_term_visual_lineage_excludes_budget_dropped_owner() {
         subject_id: "soul".into(),
         relationship_id: None,
         source: super::super::PerceptionSourceKey {
+            subject_incarnation: 1,
             host_id: "host".into(),
             device_id: Some("device".into()),
             source_id: "eye".into(),

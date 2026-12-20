@@ -846,6 +846,7 @@ pub(super) fn append_mutation_operation_records(
         &batch.operation,
         &batch.scope,
         &batch.mutations,
+        &operation.business_result,
     ))
     .map_err(|error| Error::config("memory_mutation_effect_plan_digest", error.to_string()))?;
     let effect_plan_digest = canonical_mutation_operation_digest(
@@ -853,7 +854,7 @@ pub(super) fn append_mutation_operation_records(
         &[&encoded_effect_plan],
     );
     let key = operation.identity.storage_key();
-    let audit = MemoryMutationAuditRecord::new(
+    let mut audit = MemoryMutationAuditRecord::new(
         operation.identity.clone(),
         &operation.intent_digest,
         &effect_plan_digest,
@@ -868,7 +869,7 @@ pub(super) fn append_mutation_operation_records(
         &operation.actor_subject_id,
         operation.committed_at_unix_secs,
     )?;
-    let receipt = MemoryMutationReceipt::new(
+    let mut receipt = MemoryMutationReceipt::new(
         operation.identity.clone(),
         &operation.intent_digest,
         &effect_plan_digest,
@@ -882,6 +883,8 @@ pub(super) fn append_mutation_operation_records(
         })?,
         operation.committed_at_unix_secs,
     )?;
+    receipt.business_result = operation.business_result.clone();
+    audit.business_result_digest = receipt.business_result_digest()?;
     preconditions.push(StoreJsonPrecondition::Absent {
         namespace: MEMORY_MUTATION_AUDIT_NAMESPACE.to_string(),
         key: key.clone(),
@@ -985,6 +988,39 @@ pub(super) fn validate_mutation_operation_closure(
     receipt
         .validate_pair_with_audit(&audit)
         .map_err(|error| Error::config("memory_mutation_operation_closure", error.to_string()))?;
+    use crate::store_internal::schema::{
+        composite_result_required_for, validate_composite_result,
+        SubjectSoulDurableOperationResultV1, SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
+    };
+    if composite_result_required_for(receipt.identity.operation_kind()) {
+        let owner = batch
+            .mutations
+            .iter()
+            .find_map(|mutation| match mutation {
+                StoreMutation::PutJson {
+                    namespace,
+                    key: address,
+                    value,
+                    ..
+                } if namespace == SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE && address == &key => {
+                    Some(value)
+                }
+                _ => None,
+            })
+            .map(|value| {
+                bm_core::compact_runtime::json::from_value::<SubjectSoulDurableOperationResultV1>(
+                    value.clone(),
+                )
+            })
+            .transpose()
+            .map_err(|_| {
+                Error::config_code(
+                    "memory_mutation_operation_closure",
+                    "invalid_composite_owner_result",
+                )
+            })?;
+        validate_composite_result(&receipt, owner.as_ref())?;
+    }
     Ok(())
 }
 

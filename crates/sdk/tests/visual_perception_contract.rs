@@ -4,6 +4,8 @@
 #[path = "visual_perception_contract/sqlite_maintenance.rs"]
 mod sqlite_maintenance;
 mod support;
+#[path = "visual_perception_contract/withdrawal.rs"]
+mod withdrawal;
 
 use bm_core::memory::{
     default_memory_space_id, primary_human_subject_id, relationship_scope, ConversationKey,
@@ -257,6 +259,7 @@ impl GovernanceExecutionPort for VisualPersonaPort<'_> {
 
 fn source_key(device_id: Option<&str>, source_id: &str) -> PerceptionSourceKey {
     PerceptionSourceKey {
+        subject_incarnation: 1,
         host_id: "host-a".into(),
         device_id: device_id.map(str::to_string),
         source_id: source_id.into(),
@@ -509,7 +512,12 @@ fn commit_camera_turn(
             },
         )
         .unwrap();
-    let key = source_key(Some("desktop-a"), stream);
+    let mut key = source_key(Some("desktop-a"), stream);
+    key.subject_incarnation = runtime
+        .subject_registry()
+        .active_ref(runtime.subject_id())
+        .unwrap()
+        .incarnation;
     let input = visual_input(
         episode_id,
         turn_id,
@@ -712,7 +720,7 @@ fn compacted_visual_dialogue_replays_its_exact_transcript_source_and_disappears_
         .source;
     assert!(
         runtime
-            .forget_visual_memory(&requester, source)
+            .forget_visual_memory(&requester, source, "compact-visual")
             .unwrap()
             .deleted
     );
@@ -1074,7 +1082,7 @@ fn midturn_camera(store: bm_sdk::MemoryStoreHandle, inspect_durable_episode: imp
     assert_eq!(media.0, "image/png");
     assert_eq!(media.1, png());
     let deleted = runtime
-        .forget_visual_memory(&requester, memories[0].source.clone())
+        .forget_visual_memory(&requester, memories[0].source.clone(), "withdraw-memory")
         .unwrap();
     assert!(deleted.deleted);
     assert_eq!(runtime.list_visual_memory(&requester).unwrap().len(), 0);
@@ -1298,9 +1306,35 @@ fn deleting_one_of_two_visual_sources_redacts_the_turn_but_preserves_the_other_m
     );
     assert!(
         runtime
-            .forget_visual_memory(&requester, source_a)
+            .forget_visual_memory(&requester, source_a.clone(), "withdraw-a")
             .unwrap()
             .deleted
+    );
+    assert_eq!(
+        runtime
+            .forbid_visual_source_memory(&requester, source_a.clone(), "withdraw-a")
+            .unwrap_err()
+            .class(),
+        Some(bm_core::ErrorClass::Conflict)
+    );
+    assert_eq!(
+        runtime
+            .forget_visual_memory(&requester, source_b.clone(), "withdraw-a")
+            .unwrap_err()
+            .class(),
+        Some(bm_core::ErrorClass::Conflict)
+    );
+    assert!(runtime
+        .forget_visual_memory("unregistered", source_a.clone(), "withdraw-a")
+        .is_err());
+    let mut outside = source_a.clone();
+    outside.relationship_id = Some("other-scope".to_string());
+    assert_ne!(
+        runtime
+            .forget_visual_memory(&requester, outside, "withdraw-a")
+            .unwrap_err()
+            .class(),
+        Some(bm_core::ErrorClass::Conflict)
     );
     let remaining = runtime.list_visual_memory(&requester).unwrap();
     assert_eq!(remaining.len(), 1);
@@ -1338,12 +1372,18 @@ fn deleting_one_of_two_visual_sources_redacts_the_turn_but_preserves_the_other_m
     );
     assert!(
         runtime
-            .forbid_visual_source_memory(&requester, source_b.clone())
+            .forbid_visual_source_memory(&requester, source_b.clone(), "forbid-b")
             .unwrap()
             .deleted
     );
     drop(runtime);
     let reopened = self::runtime(store);
+    assert!(
+        reopened
+            .forbid_visual_source_memory(&requester, source_b.clone(), "forbid-b")
+            .unwrap()
+            .replayed
+    );
     assert!(reopened.list_visual_memory(&requester).unwrap().is_empty());
     assert!(reopened
         .read_visual_memory_media(&requester, &source_b)
@@ -1704,12 +1744,35 @@ fn independent_beetle_sight_survives_without_a_host_reply_receipt_but_reply_is_m
             doc.namespace != "conversation_transcript"
                 && doc.namespace != "conversation_transcript_turn"
         }));
-    assert!(
-        runtime
-            .forget_visual_memory(&requester, entries[0].source.clone())
-            .unwrap()
-            .deleted
-    );
+    let first = runtime
+        .forget_visual_memory(&requester, entries[0].source.clone(), "independent")
+        .unwrap();
+    assert!(first.deleted && !first.replayed);
+    assert_eq!(first.redacted_turns, 0);
+    assert_eq!(first.receipt.changed_count, 1);
+    let scope =
+        MemoryArchiveScope::subject(runtime.memory_space_id(), runtime.subject_id()).unwrap();
+    let policy = MemorySpacePrivateMaterialPolicy::IncludePrivate;
+    let archived = runtime
+        .export_memory_space(MemorySpaceExportRequest {
+            scope: scope.clone(),
+            private_material_policy: policy,
+        })
+        .unwrap()
+        .archive;
+    runtime
+        .import_memory_space(MemorySpaceImportRequest {
+            scope,
+            expected_private_material_policy: policy,
+            archive: archived,
+        })
+        .unwrap();
+    let replay = self::runtime(store.clone())
+        .forget_visual_memory(&requester, entries[0].source.clone(), "independent")
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.redacted_turns, 0);
+    assert_eq!(first.receipt, replay.receipt);
     assert!(runtime.list_visual_memory(&requester).unwrap().is_empty());
 }
 
@@ -2501,6 +2564,15 @@ fn durable_source_fence_survives_runtime_reopen() {
 
 #[test]
 fn two_source_visual_persona_evidence_is_withdrawn_with_its_episode() {
+    withdraw_persona_source(false);
+}
+
+#[test]
+fn forbidding_visual_source_replays_only_with_its_bound_soul_result() {
+    withdraw_persona_source(true);
+}
+
+fn withdraw_persona_source(forbid: bool) {
     let store = empty_store_platform(support::host_test_profile());
     let runtime = Arc::new(runtime(store.clone()));
     runtime
@@ -2710,13 +2782,36 @@ fn two_source_visual_persona_evidence_is_withdrawn_with_its_episode() {
         .find(|entry| entry.source.source.source_id == "persona-camera-a")
         .unwrap()
         .source;
-    runtime.forget_visual_memory(&requester, source_a).unwrap();
+    let withdraw = || {
+        if forbid {
+            runtime.forbid_visual_source_memory(&requester, source_a.clone(), "withdraw-a")
+        } else {
+            runtime.forget_visual_memory(&requester, source_a.clone(), "withdraw-a")
+        }
+    };
+    let first = withdraw().unwrap();
+    assert!(!first.replayed);
+    let replay = withdraw().unwrap();
+    assert!(replay.replayed);
+    assert_eq!(first.receipt, replay.receipt);
+    assert_eq!(first.redacted_turns, replay.redacted_turns);
     assert!(store
         .export_replay_snapshot()
         .unwrap()
         .json_docs
         .iter()
         .all(|doc| doc.namespace != "soul_turn_persona_evidence"));
+    store
+        .replay_harness()
+        .delete_json_document_for_nonproduction_harness(
+            "subject_soul_operation_results",
+            &first.receipt.audit_record_id,
+        )
+        .unwrap();
+    assert_eq!(
+        withdraw().unwrap_err().stage(),
+        "memory_write_transaction_repair_required"
+    );
 }
 
 fn unscoped_visual_persona_case(

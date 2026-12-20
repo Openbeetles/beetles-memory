@@ -1,5 +1,7 @@
 #![cfg(feature = "nonproduction-replay-harness")]
 
+#[path = "memory_graph_v2_contract/inspection.rs"]
+mod inspection;
 mod support;
 
 use bm_core::memory::{

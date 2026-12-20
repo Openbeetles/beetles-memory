@@ -1397,9 +1397,37 @@ fn assert_production_autonomous_bootstrap(
         .replay_harness()
         .export_store_snapshot()
         .expect("first governed evidence snapshot");
-    assert!(first_evidence_snapshot.json_docs.iter().any(|document| {
-        document.namespace == "mental_privacy" && document.key.contains(relationship_id)
-    }));
+    let owner = bm_core::memory::SubjectSoulOwnerV1 {
+        memory_space_id: runtime.memory_space_id().into(),
+        subject_id: mounted_subject_id.clone(),
+        soul_id: runtime
+            .subject_registry()
+            .subject(&mounted_subject_id)
+            .unwrap()
+            .soul_binding
+            .as_ref()
+            .unwrap()
+            .soul_id
+            .clone(),
+    };
+    let address = bm_sdk::nonproduction_replay_harness::soul_layer_address(
+        &owner,
+        "mental_privacy",
+        relationship_id,
+    )
+    .unwrap();
+    assert!(!address.contains(relationship_id));
+    let document = first_evidence_snapshot
+        .json_docs
+        .iter()
+        .find(|doc| doc.namespace == "mental_privacy" && doc.key == address)
+        .expect("mental privacy for this exact relationship");
+    let layer: bm_core::memory::SubjectSoulOwnedDocumentV1 =
+        serde_json::from_value(document.value.clone()).unwrap();
+    layer.validate_contract().unwrap();
+    assert_eq!(layer.physical_key, address);
+    assert_eq!(layer.subject_id, owner.subject_id);
+    assert_eq!(layer.soul_id, owner.soul_id);
 
     clock.set(1_800_000_200);
     let bootstrap_request = admit_soul_turn(

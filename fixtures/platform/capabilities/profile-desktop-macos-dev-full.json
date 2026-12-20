@@ -1,5 +1,5 @@
 {
-  "schema": "beetle-memory.platform.capability.v5",
+  "schema": "beetle-memory.platform.capability.v6",
   "profile": "profile-desktop-macos-dev-full",
   "target": "target-desktop-macos",
   "role": "role-dev-full",
@@ -32,6 +32,8 @@
     "replay": true,
     "export": true,
     "import": true,
+    "memory_graph_inspect": true,
+    "subject_erasure": true,
     "long_term_control_inspect": true,
     "long_term_control_mutation": true,
     "long_term_control_policy": true,

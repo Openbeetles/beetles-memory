@@ -115,12 +115,14 @@ impl StorePlatform {
         &self,
         subject_id: &str,
         intent: &CreateConversationIntent,
+        caller: &bm_core::memory::PrivateFactScope,
         identity: &MemoryMutationOperationIdentity,
         intent_digest: &str,
     ) -> Result<V32DurableMutationExecution<ConversationMeta>> {
         let (report, receipt, replayed) = self.v32_create_conversation_inner(
             subject_id,
             intent,
+            Some(caller),
             Some(V32DurableOp {
                 identity,
                 intent_digest,
@@ -137,12 +139,14 @@ impl StorePlatform {
         &self,
         subject_id: &str,
         intent: &UpdateConversationMetaIntent,
+        caller: &bm_core::memory::PrivateFactScope,
         identity: &MemoryMutationOperationIdentity,
         intent_digest: &str,
     ) -> Result<V32DurableMutationExecution<ConversationMeta>> {
         let (report, receipt, replayed) = self.v32_update_conversation_meta_inner(
             subject_id,
             intent,
+            Some(caller),
             Some(V32DurableOp {
                 identity,
                 intent_digest,

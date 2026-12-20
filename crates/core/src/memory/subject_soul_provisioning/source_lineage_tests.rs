@@ -29,6 +29,7 @@ fn perception_source(index: usize) -> SubjectSoulSourceRefV1 {
         subject_id: "agent:a".into(),
         relationship_id: Some("relationship:a".into()),
         source: crate::memory::PerceptionSourceKey {
+            subject_incarnation: 1,
             host_id: "host:a".into(),
             device_id: Some("camera:a".into()),
             source_id: "visual:a".into(),

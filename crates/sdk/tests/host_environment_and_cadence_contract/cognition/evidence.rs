@@ -1,6 +1,8 @@
 //! One synthetic device observation through the public document and cognition APIs.
 #[path = "evidence/incarnation.rs"]
 mod incarnation;
+#[path = "evidence/retired.rs"]
+mod retired;
 
 use super::*;
 use bm_core::memory::canonical_recall_evidence_group;
@@ -113,11 +115,19 @@ fn record_sample(
 }
 
 fn delete(rt: &MemoryRuntime, revision: u64) {
+    let owner = rt
+        .read_governed_evidence_documents(MemoryEvidenceDocumentReadRequest {
+            memory_space_id: rt.memory_space_id().into(),
+            document_ids: vec![DOC.into()],
+        })
+        .unwrap()
+        .documents
+        .remove(0)
+        .owner_ref;
     let report = rt
         .write(MemoryWriteRequest::GovernedEvidenceDocuments {
             mutations: vec![Mutation::Delete {
-                document_id: DOC.into(),
-                expected_owner_revision: revision,
+                owner: bm_sdk::GovernedOwnerRevisionRef::try_new(owner, revision).unwrap(),
                 scope: EvidenceDocumentScope::SubjectPrivate,
             }],
         })
@@ -168,7 +178,8 @@ impl SubjectCognition for ReadDocument {
                     panic!("the observation must retain its exact evidence dependency");
                 };
                 assert_eq!(source.memory_space_id, scope.mount.memory_space_id);
-                assert_eq!(source.mounted_subject_id, scope.subject.subject_id);
+                assert_eq!(source.mounted_subject_id, scope.subject.owner_component());
+                assert_eq!(source.owner_incarnation, scope.subject.incarnation);
                 assert_eq!(source.owner_ref, self.view.owner_ref);
                 assert_eq!(source.source_revision, self.view.source_revision);
                 assert_eq!(source.owner_revision, self.view.owner_revision);
@@ -202,7 +213,7 @@ impl SubjectCognition for ReadDocument {
                 }
                 let doc = &self.view;
                 let evidence = guard.evidence_document(
-                    &doc.owner_ref.owner_id,
+                    &doc.document_id,
                     doc.owner_revision,
                     doc.source_revision,
                     &doc.content_digest,
@@ -680,3 +691,21 @@ fn external_content_with_world_authority_stays_out_of_private_cognition() {
 #[cfg(feature = "deferred-source-proof")]
 #[path = "evidence/deferred.rs"]
 mod deferred;
+
+#[test]
+fn new_incarnation_reconsiders_only_its_own_private_reading() {
+    let f = seed(Some("retired focus"));
+    let old = upsert(&f.mount(DUE), 1, 33);
+    super::super::standard_idle::future::recreate_and_seed(&f, INITIAL);
+    let current = upsert(&f.mount(DUE), 1, 86);
+    assert_ne!(old.owner_ref, current.owner_ref);
+    let driver = ReadDocument::new(current);
+    let reader = Arc::new(Reader::default());
+    let runtime = build(&f, DUE, reader.clone(), Some(driver))
+        .build()
+        .unwrap();
+    run(&runtime).unwrap();
+    assert_eq!(*reader.inputs.lock().unwrap(), [INITIAL, INITIAL]);
+    drop(runtime);
+    assert_eq!(reconsider(&f), ["Recheck Thermal probe: 86 C"]);
+}

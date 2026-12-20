@@ -30,20 +30,20 @@ impl MemoryRuntime {
                 relationship_source_error_disposition(error.key),
             )
         })?;
-        let identity = MemoryMutationOperationIdentity::new(
-            &intent.operation_id,
-            &intent.memory_space_id,
-            &intent.mounted_subject_id,
-            intent.authority.actor_subject_id(),
-            MemoryMutationOperationKind::RelationshipControl,
-        )
-        .map_err(|_| {
-            relationship_source_sdk_error(
-                operation,
-                RelationshipSourceControlErrorKeyV1::OperationConflict,
-                SoulGovernanceSdkErrorDisposition::OperationConflict,
+        let identity = self
+            .mounted_operation_identity(
+                &intent.operation_id,
+                &intent.mounted_subject_id,
+                intent.authority.actor_subject_id(),
+                MemoryMutationOperationKind::RelationshipControl,
             )
-        })?;
+            .map_err(|_| {
+                relationship_source_sdk_error(
+                    operation,
+                    RelationshipSourceControlErrorKeyV1::OperationConflict,
+                    SoulGovernanceSdkErrorDisposition::OperationConflict,
+                )
+            })?;
         let store = self.config.store_platform.as_ref().ok_or_else(|| {
             relationship_source_sdk_error(
                 operation,
@@ -735,7 +735,12 @@ impl MemoryRuntime {
     }
 
     pub fn subject_relationship_graph(&self) -> &SubjectRelationshipGraph {
-        &self.config.subject_relationship_graph
+        self.config
+            .names
+            .as_ref()
+            .map_or(&self.config.subject_relationship_graph, |names| {
+                &names.graph
+            })
     }
 
     pub fn scope(&self) -> &MemoryScope {
@@ -1187,14 +1192,23 @@ impl MemoryRuntime {
                 "evidence_document_read_identity_invalid_or_duplicate",
             ));
         }
-        let physical_keys = request
+        let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
+        let identity = self
+            .config
+            .subject_registry
+            .active_ref(mounted_subject_id)?;
+        let mut physical_keys = request
             .document_ids
             .iter()
             .map(|document_id| {
-                scoped_governed_evidence_document_key(&self.config.memory_space_id, document_id)
+                let owner_id = EvidenceDocumentScope::SubjectPrivate.bind_document_id(
+                    mounted_subject_id,
+                    identity.incarnation,
+                    document_id,
+                )?;
+                scoped_governed_evidence_document_key(&self.config.memory_space_id, &owner_id)
             })
             .collect::<Result<Vec<_>>>()?;
-        let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
         let governor_id = self
             .active_system_governor_subject_id()
             .filter(|id| *id != mounted_subject_id)
@@ -1257,11 +1271,14 @@ impl MemoryRuntime {
             .filter(|read| read.owner.is_some() || read.claim.is_some() || read.claim_key.is_some())
             .map(|read| (read.owner_key.clone(), read))
             .collect::<BTreeMap<_, _>>();
-        let remaining_keys: Vec<String> = physical_keys
-            .iter()
-            .filter(|key| !exact_reads.contains_key(*key))
-            .cloned()
-            .collect();
+        let mut remaining_keys = Vec::new();
+        for (key, business) in physical_keys.iter_mut().zip(&request.document_ids) {
+            if !exact_reads.contains_key(key) {
+                *key =
+                    scoped_governed_evidence_document_key(&self.config.memory_space_id, business)?;
+                remaining_keys.push(key.clone());
+            }
+        }
         if !remaining_keys.is_empty() {
             if let Some(governor_id) = governor_id {
                 let gov_exact = store.read_governed_evidence_exact(
@@ -1310,7 +1327,11 @@ impl MemoryRuntime {
                 }
             };
             if document.physical_key != physical_key
-                || document.document_id != document_id
+                || document.scope.document_name(
+                    &document.mounted_subject_id,
+                    document.owner_incarnation,
+                    &document.document_id,
+                )? != document_id
                 || exact_read.claim_key.as_deref() != Some(source_ref.physical_key.as_str())
                 || validate_governed_evidence_source_ref(&document, &source_ref).is_err()
             {
@@ -1325,12 +1346,17 @@ impl MemoryRuntime {
             }
             verified(&document, &source_ref)?;
             documents.push(MemoryEvidenceDocumentView {
+                document_id,
                 owner_ref: GovernedMemoryOwnerRef::new(
                     GovernedMemoryOwnerPlane::EvidenceDocument,
                     document.document_id,
                 ),
                 memory_space_id: document.memory_space_id,
-                mounted_subject_id: document.mounted_subject_id,
+                mounted_subject_id: if document.mounted_subject_id == self.config.subject_id {
+                    self.subject_id().to_owned()
+                } else {
+                    document.mounted_subject_id
+                },
                 scope: document.scope,
                 collection_id: document.collection_id,
                 logical_document_id: document.logical_document_id,
@@ -1371,6 +1397,10 @@ impl MemoryRuntime {
                 self.mutate_long_term_memory(request)
             });
         }
+        let mut request = request;
+        if let Some(names) = &self.config.names {
+            names.bind_control(self, &mut request.operation)?;
+        }
         self.mutate_long_term_memory_internal(request, None)
             .map(|execution| execution.report)
     }
@@ -1385,6 +1415,10 @@ impl MemoryRuntime {
             return self.execute_with_runtime_budget_lease(&lease, || {
                 self.mutate_long_term_memory_operation(operation_id, request)
             });
+        }
+        let mut request = request;
+        if let Some(names) = &self.config.names {
+            names.bind_control(self, &mut request.operation)?;
         }
         let operation_kind = MemoryMutationOperationKind::LongTermControl {
             operation: long_term_control_operation(&request.operation),

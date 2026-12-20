@@ -405,3 +405,77 @@ fn models_probe_distinguishes_empty_catalog_from_malformed_success() {
     }
     assert!(probe(json!({"data":[]})).unwrap().models.is_empty());
 }
+
+#[test]
+fn duplicate_upstream_response_id_settles_turns_without_overwriting_existing_binding() {
+    let config = gateway_config();
+    let gateway = GatewayRuntime::open(config.clone()).unwrap();
+    let scope = scope_request();
+    let mut upstream = MockOpenAiUpstream::default();
+
+    for prompt in ["first-turn-msg", "second-turn-msg"] {
+        let response = handle_openai_request(
+            &gateway,
+            OpenAiGatewayRequest::post_json(
+                "/v1/responses",
+                scope.clone(),
+                json!({"model": "local", "stream": false, "input": prompt}),
+            ),
+            &mut upstream,
+        )
+        .unwrap();
+        assert_eq!(response.status_code, 200);
+    }
+
+    let resolved = bm_llm_gateway::GatewayScopeResolver::new(config.scope.clone())
+        .resolve(&scope)
+        .unwrap();
+    let entry = gateway.runtime_for_scope(resolved.entry_scope).unwrap();
+    let runtime = entry.runtime();
+    let conversation_id = runtime
+        .scope()
+        .conversation_id
+        .clone()
+        .unwrap_or_else(|| runtime.scope().chat_id.clone());
+    let key = bm_sdk::ConversationKey::new(
+        runtime.memory_space_id(),
+        runtime.scope().channel.clone(),
+        conversation_id.clone(),
+    )
+    .unwrap();
+
+    let replay = runtime
+        .replay_transcript(bm_sdk::MemoryTranscriptReplayRequest {
+            memory_space_id: runtime.memory_space_id().into(),
+            channel_id: runtime.scope().channel.clone(),
+            conversation_id,
+            limit: 8,
+            cursor: None,
+            view: bm_sdk::TranscriptReplayView::HostUi,
+        })
+        .unwrap();
+    assert_eq!(replay.slice.turns.len(), 2);
+    assert_eq!(
+        replay.slice.turns[0].input_messages[0].content.as_deref(),
+        Some("first-turn-msg")
+    );
+    assert_eq!(
+        replay.slice.turns[1].input_messages[0].content.as_deref(),
+        Some("second-turn-msg")
+    );
+
+    let meta = runtime
+        .read_conversation_meta(&key)
+        .unwrap()
+        .expect("conversation meta must exist");
+    assert!(
+        meta.active_turn_id.is_none(),
+        "duplicate response_id must never leave a zombie open turn"
+    );
+
+    assert_eq!(
+        runtime.lookup_gateway_response_turn("resp-local").unwrap(),
+        Some((key, replay.slice.turns[0].turn_id.clone())),
+        "existing response_id binding must remain immutable on the first turn"
+    );
+}

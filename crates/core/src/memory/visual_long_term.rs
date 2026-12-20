@@ -161,6 +161,7 @@ mod tests {
             subject_id: "soul".into(),
             relationship_id: Some("relationship".into()),
             source: PerceptionSourceKey {
+                subject_incarnation: 1,
                 host_id: "host".into(),
                 device_id: Some("camera".into()),
                 source_id: "eye".into(),

@@ -125,8 +125,14 @@ fn requests() -> Vec<MemoryWriteRequest> {
                     draft: Box::new(document),
                 },
                 MemoryEvidenceDocumentMutation::Delete {
-                    document_id: "document:old-wire".into(),
-                    expected_owner_revision: 1,
+                    owner: bm_sdk::GovernedOwnerRevisionRef::try_new(
+                        bm_sdk::GovernedMemoryOwnerRef::new(
+                            bm_sdk::GovernedMemoryOwnerPlane::EvidenceDocument,
+                            "document:old-wire",
+                        ),
+                        1,
+                    )
+                    .unwrap(),
                     scope: Default::default(),
                 },
             ],

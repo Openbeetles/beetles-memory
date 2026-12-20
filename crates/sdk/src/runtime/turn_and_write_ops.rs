@@ -412,20 +412,20 @@ impl MemoryRuntime {
         let additional_blob_preconditions = additional_plan.blob_preconditions;
         preconditions.extend(additional_preconditions.clone());
         mutations.extend(additional_mutations.clone());
-        let identity = MemoryMutationOperationIdentity::new(
-            operation_id,
-            &owner.memory_space_id,
-            &owner.subject_id,
-            &owner.subject_id,
-            MemoryMutationOperationKind::SoulRevision,
-        )
-        .map_err(|_| {
-            subject_soul_sdk_error(
-                operation,
-                SubjectSoulLifecycleErrorKey::OperationConflict,
-                SoulGovernanceSdkErrorDisposition::OperationConflict,
+        let identity = self
+            .mounted_operation_identity(
+                operation_id,
+                &owner.subject_id,
+                &owner.subject_id,
+                MemoryMutationOperationKind::SoulRevision,
             )
-        })?;
+            .map_err(|_| {
+                subject_soul_sdk_error(
+                    operation,
+                    SubjectSoulLifecycleErrorKey::OperationConflict,
+                    SoulGovernanceSdkErrorDisposition::OperationConflict,
+                )
+            })?;
         let changed_count = mutations.len();
         let operation_plan = StoreMutationOperationPlan::new(
             identity.clone(),
@@ -540,6 +540,8 @@ impl MemoryRuntime {
         &self,
         request: SubjectSoulLifecycleMutationRequestV1,
     ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
+        let mut request = request;
+        self.bind_lifecycle_target(&mut request);
         if matches!(
             &request.authority,
             SubjectSoulLifecycleAuthorityV1::SelfGovernance { .. }
@@ -597,20 +599,20 @@ impl MemoryRuntime {
                     subject_soul_error_disposition(error.key),
                 )
             })?;
-        let identity = MemoryMutationOperationIdentity::new(
-            &request.operation_id,
-            &owner.memory_space_id,
-            &owner.subject_id,
-            &actor_subject_id,
-            operation_kind,
-        )
-        .map_err(|_| {
-            subject_soul_sdk_error(
-                operation,
-                SubjectSoulLifecycleErrorKey::OperationConflict,
-                SoulGovernanceSdkErrorDisposition::OperationConflict,
+        let identity = self
+            .mounted_operation_identity(
+                &request.operation_id,
+                &owner.subject_id,
+                &actor_subject_id,
+                operation_kind,
             )
-        })?;
+            .map_err(|_| {
+                subject_soul_sdk_error(
+                    operation,
+                    SubjectSoulLifecycleErrorKey::OperationConflict,
+                    SoulGovernanceSdkErrorDisposition::OperationConflict,
+                )
+            })?;
         let store = self.config.store_platform.as_ref().ok_or_else(|| {
             subject_soul_sdk_error(
                 operation,

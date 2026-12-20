@@ -36,6 +36,37 @@ pub(super) struct StagedWithdrawal {
 }
 
 impl SubjectSoulVerifiedStoreRead {
+    pub(crate) fn references_evidence_deletion(
+        &self,
+        preconditions: &[StoreJsonPrecondition],
+    ) -> Result<bool> {
+        let Some(manifest) = &self.manifest else {
+            return Ok(false);
+        };
+        let retained = self.retained_withdrawal_materials()?;
+        for condition in preconditions {
+            let StoreJsonPrecondition::Exact {
+                namespace, value, ..
+            } = condition
+            else {
+                continue;
+            };
+            if namespace != DOCUMENT {
+                continue;
+            }
+            let doc: GovernedEvidenceDocument = decode_value(value)?;
+            if !doc.permits_subject_cognition() {
+                continue;
+            }
+            let source =
+                SubjectSoulSourceRefV1::Evidence(governed_evidence_source_ref_from_document(&doc)?);
+            if has_live_source(manifest, &retained, &source) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn retained_withdrawal_materials(
         &self,
     ) -> Result<Vec<bm_core::memory::SubjectSoulRetainedMaterialV1>> {
@@ -166,6 +197,7 @@ pub(crate) fn append_evidence_withdrawal(
     preconditions: &mut Vec<StoreJsonPrecondition>,
     now: u64,
     budget: &RuntimeBudgetReport,
+    terminal: Option<&bm_core::memory::MemoryMutationOperationIdentity>,
 ) -> Result<Option<SubjectSoulStoreMutationAuthority>> {
     let mut changed = BTreeMap::new();
     for mutation in &batch.mutations {
@@ -187,6 +219,7 @@ pub(crate) fn append_evidence_withdrawal(
         return Ok(None);
     }
     let mut withdrawn = Vec::new();
+    let mut evidence_instance = None;
     for condition in preconditions.iter() {
         let StoreJsonPrecondition::Exact {
             namespace,
@@ -215,6 +248,12 @@ pub(crate) fn append_evidence_withdrawal(
                 "evidence withdrawal has a different subject or address",
             ));
         }
+        if evidence_instance
+            .replace(document.owner_incarnation)
+            .is_some_and(|n| n != document.owner_incarnation)
+        {
+            return Err(closure_error("evidence owners have different incarnations"));
+        }
         withdrawn.push(SubjectSoulSourceRefV1::Evidence(
             governed_evidence_source_ref_from_document(&document)?,
         ));
@@ -224,17 +263,43 @@ pub(crate) fn append_evidence_withdrawal(
     }
     let scope = &batch.scope;
     let registry = &platform.mounted_share_root()?.registry;
-    let Some(binding) = registry
-        .subject(&scope.subject_id)
-        .and_then(|subject| subject.soul_binding.as_ref())
-    else {
+    let incarnation = evidence_instance.ok_or_else(|| closure_error("missing evidence owner"))?;
+    let identity = registry.instance_by_owner_component(&scope.subject_id, incarnation)?;
+    let soul_id = if registry.retired_through(&identity.subject_id) >= incarnation {
+        registry.retired_soul_id(&identity)?
+    } else {
+        registry
+            .subject(&identity.subject_id)
+            .and_then(|s| s.soul_binding.as_ref())
+            .map(|b| b.soul_id.as_str())
+    };
+    let Some(soul_id) = soul_id else {
         return Ok(None);
     };
     let owner = SubjectSoulOwnerV1 {
         memory_space_id: scope.memory_space_id.clone(),
         subject_id: scope.subject_id.clone(),
-        soul_id: binding.soul_id.clone(),
+        soul_id: soul_id.to_owned(),
     };
+    if let Some(op) = terminal {
+        let key = subject_soul_scope_key(&owner.memory_space_id, &owner.subject_id, soul_id)?;
+        let post: SubjectSoulLifecycleHeadV1 = decode_value(
+            &mutation_put_value(batch, SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE, &key)
+                .map_err(SubjectSoulStoreFailure::into_store_error)?,
+        )?;
+        if op.mounted_subject_id() != owner.subject_id
+            || op.mounted_incarnation() != incarnation
+            || post.state != SubjectSoulLifecycleStateV1::Deleted
+            || post.soul_id != owner.soul_id
+        {
+            return Err(closure_error(
+                "terminal plan does not cover evidence dependencies",
+            ));
+        }
+        // The typed terminal plan is checked against the complete old manifest
+        // and retained material by validate_destructive_known_key_closure.
+        return Ok(None);
+    }
     let current = platform
         .read_verified_subject_soul(
             &owner.memory_space_id,
@@ -268,16 +333,7 @@ pub(crate) fn append_evidence_withdrawal(
         return Ok(None);
     };
     let retained = current.retained_withdrawal_materials()?;
-    withdrawn.retain(|source| {
-        !manifest.source_review.withdrawn_sources.contains(source)
-            && (manifest
-                .entries
-                .iter()
-                .any(|entry| entry.source_lineage.contains(source))
-                || retained
-                    .iter()
-                    .any(|revision| revision.material.source_lineage.contains(source)))
-    });
+    withdrawn.retain(|source| has_live_source(manifest, &retained, source));
     if withdrawn.is_empty() {
         return Ok(None);
     }
@@ -308,4 +364,19 @@ pub(crate) fn append_evidence_withdrawal(
     // This is one evidence lifecycle transaction. Its existing event covers the
     // derived Soul delta; the head records the exact withdrawal operation.
     Ok(Some(SubjectSoulStoreMutationAuthority::issue()))
+}
+
+fn has_live_source(
+    manifest: &SubjectSoulScopeManifestV1,
+    retained: &[bm_core::memory::SubjectSoulRetainedMaterialV1],
+    source: &SubjectSoulSourceRefV1,
+) -> bool {
+    !manifest.source_review.withdrawn_sources.contains(source)
+        && (manifest
+            .entries
+            .iter()
+            .any(|e| e.source_lineage.contains(source))
+            || retained
+                .iter()
+                .any(|r| r.material.source_lineage.contains(source)))
 }

@@ -147,6 +147,7 @@ fn run_parity_flow(platform: &StorePlatform, budget: &TranscriptGovernanceBudget
                 external_thread_id: Some("thread-ext-1".to_string()),
                 now_secs: 1_000,
             },
+            None,
         )
         .unwrap();
     assert_eq!(created.revision, 1);
@@ -162,6 +163,7 @@ fn run_parity_flow(platform: &StorePlatform, budget: &TranscriptGovernanceBudget
                 external_thread_id: None,
                 now_secs: 1_001,
             },
+            None,
         )
         .unwrap();
     assert_eq!(updated.revision, 2);
@@ -1162,6 +1164,7 @@ fn private_non_visual_archive_carries_transcript_blobs_and_excludes_open_turns()
                 external_thread_id: None,
                 now_secs: 6_200,
             },
+            None,
         )
         .unwrap();
     assert!(scrubbed_meta.active_turn_id.is_none());
@@ -1228,6 +1231,7 @@ fn private_non_visual_archive_carries_transcript_blobs_and_excludes_open_turns()
                 external_thread_id: None,
                 now_secs: 6_201,
             },
+            None,
         )
         .unwrap();
     assert!(stream_meta.active_turn_id.is_none());

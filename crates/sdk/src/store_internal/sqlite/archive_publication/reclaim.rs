@@ -9,6 +9,9 @@ const STALE:&str="SELECT h.address,g.id FROM bm_archive_owners h JOIN bm_archive
          THEN c.source_revision ELSE c.logical_revision END LIMIT 1";
 
 pub(super) fn retire_stale(db: &Connection) -> Result<bool> {
+    if !inventory::retirement_valid(db).map_err(sql)? {
+        return Err(Error::config_code(STAGE, "invalid_archive_retirement"));
+    }
     let stale: Option<(String, i64)> = db
         .query_row(STALE, [], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
@@ -33,6 +36,7 @@ struct Work {
     rows: usize,
     bytes: usize,
     first: bool,
+    deleted: u64,
 }
 
 impl Work {
@@ -42,6 +46,7 @@ impl Work {
         select: &str,
         bind: &[&dyn rusqlite::ToSql],
         mutation: &str,
+        deleting: bool,
     ) -> Result<bool> {
         let mut statement = db.prepare_cached(select).map_err(sql)?;
         let mut rows = statement.query(bind).map_err(sql)?;
@@ -67,7 +72,13 @@ impl Work {
         drop(statement);
         let mut write = db.prepare_cached(mutation).map_err(sql)?;
         for id in ids {
-            write.execute([id]).map_err(sql)?;
+            let changed = write.execute([id]).map_err(sql)?;
+            if changed != 1 {
+                return Err(conflict());
+            }
+            if deleting {
+                self.deleted += 1;
+            }
         }
         Ok(more || self.rows == 0)
     }
@@ -78,6 +89,15 @@ impl SqliteStoreEngine {
         &self,
         admission: &StoreTransactionAdmission,
     ) -> Result<bool> {
+        self.reclaim_archive_batch(admission)
+            .map(|batch| batch.is_some())
+    }
+
+    /// Counts retired data rows, not metadata, updates or transaction batches.
+    pub(in super::super) fn reclaim_archive_batch(
+        &self,
+        admission: &StoreTransactionAdmission,
+    ) -> Result<Option<u64>> {
         {
             let db = self
                 .connection
@@ -95,7 +115,7 @@ impl SqliteStoreEngine {
                     .map_err(sql)?
                     .is_none()
             {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let capacity = admission.operation_capacity();
@@ -104,8 +124,8 @@ impl SqliteStoreEngine {
             let item:Option<(String,i64,bool,bool)>=db.query_row("SELECT r.address,r.generation,coalesce(g.published,0),
                 h.generation=r.generation FROM bm_archive_retired r JOIN bm_archive_owners h ON h.address=r.address
                 LEFT JOIN bm_archive_generations g ON g.id=r.generation LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(sql)?;
-            let Some((owner,id,published,active))=item else{return Ok(stale.then_some(()))};
-            let mut work=Work{rows:(LIMIT as usize).min(capacity.kv_max_entries),bytes:capacity.snapshot_max_bytes.min(capacity.import_max_bytes),first:true};
+            let Some((owner,id,published,active))=item else{return Ok(stale.then_some(0))};
+            let mut work=Work{rows:(LIMIT as usize).min(capacity.kv_max_entries),bytes:capacity.snapshot_max_bytes.min(capacity.import_max_bytes),first:true,deleted:0};
             if work.rows==0{return Err(store_budget_error("archive reclamation has no row budget"))}
             if id!=0{
                 for (table,payload) in [("bm_kv_rows","value_json"),("bm_blob_rows","value_blob")]{
@@ -113,18 +133,18 @@ impl SqliteStoreEngine {
                         let op=if remove{format!("DELETE FROM {table}")}else{format!("UPDATE {table} SET {field}=0")};
                         let cap=i64::try_from(work.rows+1).unwrap_or(LIMIT+1);
                         let select=format!("SELECT rowid,octet_length({payload}) FROM {table} WHERE {field}=?1 AND {field}>0 LIMIT ?2");
-                        if work.apply(db,&select,&[&id,&cap],&format!("{op} WHERE rowid=?1"))?{return Ok(Some(()))}
+                        if work.apply(db,&select,&[&id,&cap],&format!("{op} WHERE rowid=?1"),remove)?{return Ok(Some(work.deleted))}
                     }
                 }
             }
             if !active {
                 let cap=i64::try_from(work.rows+1).unwrap_or(LIMIT+1);
                 if work.apply(db,"SELECT physical_id,octet_length(event_json) FROM bm_event_rows WHERE address=?1 AND generation=?2 LIMIT ?3",
-                    &[&owner,&id,&cap],"DELETE FROM bm_event_rows WHERE physical_id=?1")?{return Ok(Some(()))}
+                    &[&owner,&id,&cap],"DELETE FROM bm_event_rows WHERE physical_id=?1",true)?{return Ok(Some(work.deleted))}
                 db.execute("DELETE FROM bm_archive_generations WHERE address=?1 AND id=?2",params![owner,id]).map_err(sql)?;
             }
             db.execute("DELETE FROM bm_archive_retired WHERE address=?1 AND generation=?2",params![owner,id]).map_err(sql)?;
-            Ok(Some(()))
-        }).map(|done|done.is_some())
+            Ok(Some(work.deleted))
+        })
     }
 }

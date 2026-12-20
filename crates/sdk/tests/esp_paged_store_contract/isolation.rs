@@ -210,6 +210,24 @@ fn transcript_heads_and_previews_reject_other_actors_on_the_same_mount() {
     let b = user("bob");
     assert_eq!(a.subject_id(), b.subject_id());
     assert_eq!(a.memory_space_id(), b.memory_space_id());
+    let blank = CreateConversationIntent {
+        key: ConversationKey::new(a.memory_space_id(), "chat", "reserved").unwrap(),
+        title: Some("before-first-turn".into()),
+        external_thread_id: None,
+        now_secs: 1_800_000_001,
+    };
+    a.create_conversation(blank.clone()).unwrap();
+    assert!(b.read_conversation_meta(&blank.key).is_err());
+    assert!(b.create_conversation(blank.clone()).is_err());
+    assert!(b
+        .update_conversation_meta(UpdateConversationMetaIntent {
+            key: blank.key.clone(),
+            title: Some(Some("hijack".into())),
+            lifecycle: None,
+            external_thread_id: None,
+            now_secs: 1_800_000_002,
+        })
+        .is_err());
     let catalog = |rt: &MemoryRuntime| {
         rt.list_conversations(MemoryConversationListRequest {
             channel_id: None,
@@ -319,4 +337,55 @@ fn narrowing_to_chat_blocks_scope_expansion_and_cross_chat_access() {
     );
     assert!(detail(&a, &record.id).tombstone.is_some());
     assert!(detail(&other, &record.id).tombstone.is_none());
+}
+
+#[test]
+fn recreated_explicit_private_scope_cannot_reuse_the_preceding_partition() {
+    let flash = Arc::new(Flash::default());
+    let open = || handle(flash.clone(), Arc::new(Firmware::default())).unwrap();
+    let store = open();
+    let a = mounted(store.clone(), "a");
+    let private = |rt: &MemoryRuntime| {
+        MemorySubjectVisibilityPolicy::private_for(rt.subject_registry(), rt.scoped_runtime())
+            .unwrap()
+    };
+    let first = private(&a);
+    a.write(fact("initial", Some(first.clone()))).unwrap();
+    let root = store
+        .subject_authority_root(a.memory_space_id())
+        .unwrap()
+        .unwrap();
+    let mut next = root.registry.clone();
+    let prior = next.active_ref(a.subject_id()).unwrap();
+    let mut old = next.subject(a.subject_id()).unwrap().clone();
+    old.lifecycle_state = SubjectLifecycleState::Retired;
+    next.upsert_subject(old).unwrap();
+    let retired = store
+        .compare_exchange_subject_registry(&root, next)
+        .unwrap();
+    let mut next = retired.registry.clone();
+    next.recreate_subject(
+        &prior,
+        SubjectDescriptor::agent_persona(a.subject_id(), "renewed"),
+    )
+    .unwrap();
+    store
+        .compare_exchange_subject_registry(&retired, next)
+        .unwrap();
+    let b = mounted(open(), "a");
+    assert!(list(&b).records.is_empty());
+    assert!(b.write(fact("stale", Some(first))).is_err());
+    b.write(fact("renewed", Some(private(&b)))).unwrap();
+    let record = list(&b).records.remove(0).record;
+    assert_eq!(record.content, "renewed");
+    let change = control(MemoryLongTermMutation::ChangeScope {
+        target: MemoryLongTermTarget::RecordId(record.id.clone()),
+        source_scope: LongTermMemorySourceScope::Chat,
+        subject_visibility: private(&b),
+    });
+    assert!(b.mutate_long_term_memory(change).unwrap().accepted);
+    assert_eq!(
+        list(&mounted(open(), "a")).records[0].record.content,
+        "renewed"
+    );
 }

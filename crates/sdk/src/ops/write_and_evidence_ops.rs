@@ -8,8 +8,7 @@ pub enum MemoryEvidenceDocumentMutation {
         draft: Box<GovernedEvidenceDocumentDraft>,
     },
     Delete {
-        document_id: String,
-        expected_owner_revision: u64,
+        owner: bm_core::memory::GovernedOwnerRevisionRef,
         #[serde(default)]
         scope: EvidenceDocumentScope,
     },
@@ -83,6 +82,8 @@ pub struct MemoryEvidenceDocumentReadRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryEvidenceDocumentView {
+    /// Stable caller identifier. Use owner_ref and owner_revision for mutations.
+    pub document_id: String,
     pub owner_ref: GovernedMemoryOwnerRef,
     pub memory_space_id: String,
     pub mounted_subject_id: String,

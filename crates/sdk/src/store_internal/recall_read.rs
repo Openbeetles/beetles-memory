@@ -492,6 +492,38 @@ impl<'a> RecallImmutableReadContext<'a> {
         )
     }
 
+    /// A missing graph manifest means empty only if all its dependency lanes
+    /// are also empty in this same snapshot. Never enumerate another subject.
+    pub(crate) fn graph_has_residue(&mut self, space: &str, subject: &str) -> Result<bool> {
+        use bm_core::memory::{
+            memory_graph_scope_prefix, MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
+            MEMORY_GRAPH_BACKLINK_NAMESPACE, MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
+            MEMORY_GRAPH_EDGE_NAMESPACE, MEMORY_GRAPH_INDEX_NAMESPACE,
+            MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_NODE_NAMESPACE,
+            MEMORY_GRAPH_REVISION_NAMESPACE,
+        };
+        let prefix = memory_graph_scope_prefix(space, subject);
+        for namespace in [
+            MEMORY_GRAPH_REVISION_NAMESPACE,
+            MEMORY_GRAPH_INDEX_NAMESPACE,
+            MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE,
+            MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE,
+            MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE,
+            MEMORY_GRAPH_NODE_NAMESPACE,
+            MEMORY_GRAPH_EDGE_NAMESPACE,
+            MEMORY_GRAPH_BACKLINK_NAMESPACE,
+        ] {
+            if !self
+                .session
+                .json_keys_with_prefix(namespace, &prefix, "", 1)?
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn materialized_long_term_owner_count(&self) -> usize {
         self.long_term_owner_closures.len()
     }
@@ -741,11 +773,8 @@ impl<'a> RecallImmutableReadContext<'a> {
     ) -> Result<Option<T>> {
         self.read_json_value(namespace, key)?
             .map(|value| {
-                bm_core::compact_runtime::json::from_value(value).map_err(|error| {
-                    Error::config(
-                        "recall_immutable_read_session",
-                        format!("invalid typed JSON at {namespace}/{key}: {error}"),
-                    )
+                bm_core::compact_runtime::json::from_value(value).map_err(|_| {
+                    Error::config_code("recall_immutable_read_decode", "invalid_typed_document")
                 })
             })
             .transpose()
@@ -770,8 +799,7 @@ impl<'a> RecallImmutableReadContext<'a> {
         max_distinct_owners: usize,
     ) -> Result<Option<MaterializedLongTermOwnerClosure>> {
         if max_retained_revisions_per_owner == 0 {
-            return Err(Error::config(
-                "recall_long_term_owner_closure",
+            return Err(super::store_budget_error(
                 "request-pinned retention limit must be positive",
             ));
         }
@@ -851,11 +879,15 @@ impl<'a> RecallImmutableReadContext<'a> {
             || head.owner_ref != *owner_ref
             || head.memory_space_id != memory_space_id
             || head.factual_owner_id != factual_owner_id
-            || head.retained_revision_digests.len() > max_retained_revisions_per_owner
         {
             return Err(Error::config(
                 "recall_long_term_owner_closure",
-                "long-term head identity, digest, scope, or retention bound drift",
+                "long-term head identity, digest, or scope drift",
+            ));
+        }
+        if head.retained_revision_digests.len() > max_retained_revisions_per_owner {
+            return Err(super::store_budget_error(
+                "retained revision count exceeds request budget",
             ));
         }
 

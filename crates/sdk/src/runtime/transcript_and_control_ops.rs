@@ -78,7 +78,8 @@ impl MemoryRuntime {
             context.materialize_runtime_skill_premise_evidence(
                 memory_space_id,
                 mounted_subject_id,
-                self.subject_registry()
+                self.config
+                    .subject_registry
                     .active_ref(mounted_subject_id)?
                     .incarnation,
                 governed_state_budget.max_premise_evidence_reads,

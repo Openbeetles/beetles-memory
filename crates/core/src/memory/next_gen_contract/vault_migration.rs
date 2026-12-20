@@ -1,17 +1,25 @@
 #![allow(unused_imports)]
 use super::*;
 
+pub fn memory_graph_scope_prefix(space: &str, subject: &str) -> String {
+    format!("scope:{}:doc:", memory_graph_scope_digest(space, subject))
+}
+
 pub fn scoped_memory_graph_storage_key(
     memory_space_id: &str,
     mounted_subject_id: &str,
     logical_key: &str,
 ) -> String {
-    let scope = memory_graph_scope_digest(memory_space_id, mounted_subject_id);
+    let prefix = memory_graph_scope_prefix(memory_space_id, mounted_subject_id);
     let document = memory_graph_sha256(
         "memory_graph_storage_key_v4",
         &[logical_key.trim().as_bytes()],
     );
-    format!("scope:{scope}:doc:{document}")
+    format!("{prefix}{document}")
+}
+
+pub fn memory_graph_scope_revision_key(space: &str, subject: &str) -> String {
+    scoped_memory_graph_storage_key(space, subject, MEMORY_GRAPH_REVISION_LOGICAL_KEY)
 }
 
 pub fn memory_graph_scope_manifest_key(memory_space_id: &str, mounted_subject_id: &str) -> String {
@@ -1279,11 +1287,7 @@ pub fn build_memory_graph_persistence_plan(
         .collect::<Vec<_>>();
     recall_indexes.compact_sort_by(|left, right| left.index_key.cmp(&right.index_key));
 
-    let revision_key = scoped_memory_graph_storage_key(
-        &memory_space_id,
-        &mounted_subject_id,
-        MEMORY_GRAPH_REVISION_LOGICAL_KEY,
-    );
+    let revision_key = memory_graph_scope_revision_key(&memory_space_id, &mounted_subject_id);
     let mut revision = MemoryGraphRevisionDoc {
         schema_version: MEMORY_GRAPH_SCHEMA_VERSION,
         memory_space_id: memory_space_id.clone(),
@@ -1348,6 +1352,42 @@ pub fn build_memory_graph_persistence_plan(
 
 #[allow(clippy::too_many_arguments)]
 pub fn validate_memory_graph_read_chain(
+    manifest: &MemoryGraphScopeManifest,
+    indexes: &[MemoryGraphRecallIndexDoc],
+    node_memberships: &[MemoryGraphNodeMembership],
+    edge_memberships: &[MemoryGraphEdgeMembership],
+    backlink_memberships: &[MemoryGraphBacklinkMembership],
+    nodes: &[MemoryGraphNode],
+    edges: &[MemoryGraphEdge],
+    backlinks: &[EvidenceBacklink],
+    owner_bindings: &[MemoryGraphOwnerBinding],
+) -> MemoryGraphReadChainValidation {
+    let mut validation = validate_memory_graph_physical_chain(
+        manifest,
+        indexes,
+        node_memberships,
+        edge_memberships,
+        backlink_memberships,
+        nodes,
+        edges,
+        backlinks,
+        owner_bindings,
+    );
+    if owner_bindings.iter().any(|binding| !binding.visible) {
+        validation
+            .failures
+            .push("memory_graph_owner_privacy_scope_restricted".into());
+        validation.failures.compact_sort();
+        validation.verified = false;
+    }
+    validation
+}
+
+/// Checks every physical dependency and exact owner revision. Visibility is
+/// enforced separately by inspection, and by validate_memory_graph_read_chain
+/// for recall, where a restricted owner must invalidate the selection.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_memory_graph_physical_chain(
     manifest: &MemoryGraphScopeManifest,
     indexes: &[MemoryGraphRecallIndexDoc],
     node_memberships: &[MemoryGraphNodeMembership],
@@ -1485,9 +1525,6 @@ pub fn validate_memory_graph_read_chain(
         for source_anchor_node_id in &index.source_anchor_node_ids {
             match owners.get(&(&index.owner_ref, source_anchor_node_id.as_str())) {
                 None => failures.push("memory_graph_owner_missing".to_string()),
-                Some(owner) if !owner.visible => {
-                    failures.push("memory_graph_owner_privacy_scope_restricted".to_string())
-                }
                 Some(owner) if owner.owner_revision != index.owner_revision => {
                     failures.push("memory_graph_owner_revision_drift".to_string())
                 }
@@ -1567,9 +1604,6 @@ pub fn validate_memory_graph_read_chain(
         }
         match owners.get(&(&membership.owner_ref, membership.node_id.as_str())) {
             None => failures.push("memory_graph_owner_missing".to_string()),
-            Some(owner) if !owner.visible => {
-                failures.push("memory_graph_owner_privacy_scope_restricted".to_string())
-            }
             Some(owner) if owner.owner_revision != membership.owner_revision => {
                 failures.push("memory_graph_owner_revision_drift".to_string())
             }

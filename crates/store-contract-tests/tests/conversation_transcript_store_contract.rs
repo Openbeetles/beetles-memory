@@ -1022,6 +1022,16 @@ fn sqlite_reopen_preserves_delete_raw_transcript_and_summary_erasure() {
         .unwrap();
     assert_eq!(record.lifecycle_state, TranscriptLifecycleState::RawDeleted);
     drop(reopened);
+    // The derived transcript reader holds its own shared maintenance lease.
+    let busy = bm_sdk::MemoryStoreHandle::repair_sqlite(
+        &config.clone().with_lock_timeout(std::time::Duration::ZERO),
+    )
+    .unwrap_err();
+    assert!(
+        busy.to_string().contains("sqlite_maintenance_busy"),
+        "{busy}"
+    );
+    drop(transcript);
     sqlite_maintenance::check_erased_session(&root, &config, &record);
 }
 
@@ -2560,12 +2570,14 @@ fn sqlite_clean_reopen_defers_missing_catalog_row_to_query_and_offline_verify() 
         "{verify:?}"
     );
     assert_eq!(sqlite_tree_bytes(&root), before);
+    drop(store);
     let repaired = bm_sdk::MemoryStoreHandle::repair_sqlite(&config).unwrap();
     assert!(
         repaired.repaired && repaired.verification.is_valid(),
         "{repaired:?}"
     );
-    let restored = store
+    let restored = support::open_store(config)
+        .unwrap()
         .conversation_transcript_store()
         .list_conversation_catalog("subject-store", &query)
         .unwrap();

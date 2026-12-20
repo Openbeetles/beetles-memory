@@ -45,7 +45,7 @@ impl MaterializedProceduralReadAuthority {
 impl RecallImmutableReadContext<'_> {
     /// Read the current subject fence in the same immutable session as every
     /// candidate. Historical content never selects historical authorization.
-    pub(super) fn materialize_subject_learning_fence(
+    pub(crate) fn materialize_subject_learning_fence(
         &mut self,
         memory_space_id: &str,
         subject_id: &str,

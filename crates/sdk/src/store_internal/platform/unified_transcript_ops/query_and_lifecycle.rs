@@ -10,6 +10,31 @@ use bm_core::budget::TranscriptGovernanceBudget;
 use sha2::{Digest, Sha256};
 
 impl StorePlatform {
+    pub(crate) fn check_metadata_access(
+        &self,
+        meta: &ConversationMeta,
+        caller: Option<&bm_core::memory::PrivateFactScope>,
+    ) -> Result<()> {
+        let Some(caller) = caller else {
+            return meta.check_turn_owner(None);
+        };
+        if !meta.permits_metadata(caller) {
+            return Err(Error::not_found(STAGE, "conversation not found"));
+        }
+        if meta.last_settled_turn_seq > 0 {
+            self.require_conversation_owner(&meta.key, caller)?;
+        }
+        if let Some(active) = &meta.active_turn_id {
+            let header = self
+                .v32_read_turn_items_page(&meta.mounted_subject_id, &meta.key, active, None, 0)?
+                .header;
+            if !caller.permits_turn_header(&header) {
+                return Err(Error::not_found(STAGE, "conversation not found"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn v32_read_conversation_meta(
         &self,
         subject_id: &str,
@@ -24,7 +49,7 @@ impl StorePlatform {
     /// `create_conversation` so they immediately appear in `list_conversations`.
     pub fn v32_list_blank_conversation_metas(
         &self,
-        subject_id: &str,
+        scope: &bm_core::memory::PrivateFactScope,
         memory_space_id: &str,
         channel_id: Option<&str>,
         include_archived: bool,
@@ -33,6 +58,7 @@ impl StorePlatform {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        let subject_id = &scope.mounted().subject_id;
         let prefix = match channel_id {
             Some(ch) => format!(
                 "{}__{}__{}__",
@@ -61,7 +87,7 @@ impl StorePlatform {
                 continue;
             };
             let meta: ConversationMeta = decode_json_value(raw)?;
-            if meta.mounted_subject_id != subject_id
+            if !meta.permits_metadata(scope)
                 || meta.key.memory_space_id != memory_space_id
                 || meta.last_settled_turn_seq > 0
             {
@@ -88,13 +114,26 @@ impl StorePlatform {
 
     pub fn v32_bind_gateway_response_turn(
         &self,
-        subject_id: &str,
+        scope: &bm_core::memory::PrivateFactScope,
         response_id: &str,
         key: &ConversationKey,
         turn_id: &str,
         now_secs: u64,
     ) -> Result<()> {
         let _guard = self.lock_transaction("v32_bind_gateway_response_turn")?;
+        let subject_id = &scope.mounted().subject_id;
+        let turn_key = TranscriptTurnHeader::storage_key_for(key, subject_id, turn_id);
+        let raw = self
+            .engine
+            .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
+            .ok_or_else(|| Error::not_found(STAGE, "turn not found"))?;
+        let header: TranscriptTurnHeader = decode_json_value(raw.clone())?;
+        if header.storage_key() != turn_key
+            || !scope.permits_turn_header(&header)
+            || header.redaction_state != TranscriptRedactionState::RawAvailable
+        {
+            return Err(Error::not_found(STAGE, "turn not found"));
+        }
         let record = GatewayResponseTurnMapRecord {
             response_id: response_id.to_string(),
             key: key.clone(),
@@ -104,9 +143,32 @@ impl StorePlatform {
         };
         record.validate()?;
         let storage_key = record.storage_key();
+        if let Some(previous) = self
+            .engine
+            .get_json_value(GATEWAY_RESPONSE_TURN_MAP_NAMESPACE, &storage_key)?
+        {
+            let previous: GatewayResponseTurnMapRecord = decode_json_value(previous)?;
+            if previous.key == record.key
+                && previous.turn_id == record.turn_id
+                && previous.storage_key() == storage_key
+            {
+                return Ok(());
+            }
+            return Err(Error::conflict(STAGE, "response_id_already_bound"));
+        }
         let tx = StoreTransactionRequest::new(
             format!("v32-gateway-resp-map:{storage_key}"),
-            Vec::new(),
+            vec![
+                StoreJsonPrecondition::Exact {
+                    namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.into(),
+                    key: turn_key,
+                    value: raw,
+                },
+                StoreJsonPrecondition::Absent {
+                    namespace: GATEWAY_RESPONSE_TURN_MAP_NAMESPACE.into(),
+                    key: storage_key.clone(),
+                },
+            ],
             vec![StoreEngineMutation::PutJson {
                 namespace: GATEWAY_RESPONSE_TURN_MAP_NAMESPACE.to_string(),
                 key: storage_key,
@@ -121,10 +183,11 @@ impl StorePlatform {
 
     pub fn v32_lookup_gateway_response_turn(
         &self,
-        memory_space_id: &str,
-        subject_id: &str,
+        scope: &bm_core::memory::PrivateFactScope,
         response_id: &str,
     ) -> Result<Option<(ConversationKey, String)>> {
+        let subject_id = &scope.mounted().subject_id;
+        let memory_space_id = &scope.mounted().space_id;
         if response_id.trim().is_empty() {
             return Ok(None);
         }
@@ -138,6 +201,22 @@ impl StorePlatform {
         };
         let record: GatewayResponseTurnMapRecord = decode_json_value(raw)?;
         record.validate()?;
+        if record.storage_key() != storage_key {
+            return Err(Error::config_code(STAGE, "response_binding_mismatch"));
+        }
+        let turn_key =
+            TranscriptTurnHeader::storage_key_for(&record.key, subject_id, &record.turn_id);
+        let Some(header): Option<TranscriptTurnHeader> =
+            self.json_get(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
+        else {
+            return Ok(None);
+        };
+        if header.storage_key() != turn_key
+            || !scope.permits_turn_header(&header)
+            || header.redaction_state != TranscriptRedactionState::RawAvailable
+        {
+            return Ok(None);
+        }
         Ok(Some((record.key, record.turn_id)))
     }
 
@@ -155,6 +234,9 @@ impl StorePlatform {
             .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
             .ok_or_else(|| Error::config_code(STAGE, "turn_header_not_found"))?;
         let header: TranscriptTurnHeader = decode_json_value(raw_header)?;
+        if header.storage_key() != turn_key {
+            return Err(Error::config_code(STAGE, "turn_header_binding_mismatch"));
+        }
         if header.item_count == 0 || page_size == 0 {
             return Ok(TranscriptTurnView {
                 header,
@@ -196,9 +278,7 @@ impl StorePlatform {
             if item.item_seq > header.last_item_seq {
                 break;
             }
-            if item.turn_id != header.turn_id {
-                continue;
-            }
+            verify_loaded_item(&item, &header, &item_key)?;
             if items.len() == page_size {
                 has_more = true;
                 break;
@@ -238,6 +318,11 @@ impl StorePlatform {
         let items = self.load_turn_items(subject_id, &header)?;
         if query.view == TranscriptReplayView::ModelContext
             && (header.turn_phase.is_open()
+                || matches!(
+                    query.slot,
+                    bm_core::memory::TranscriptBlobSlot::ToolOutput
+                        | bm_core::memory::TranscriptBlobSlot::ToolArguments
+                )
                 || !matches!(
                     header.lifecycle_state,
                     TranscriptLifecycleState::Active | TranscriptLifecycleState::Archived
@@ -253,7 +338,9 @@ impl StorePlatform {
             .into_iter()
             .find(|candidate| candidate.item_id == query.item_id)
             .ok_or_else(|| Error::config_code(STAGE, "transcript_item_not_found"))?;
-        if item.redaction_state != TranscriptRedactionState::RawAvailable {
+        if header.redaction_state != TranscriptRedactionState::RawAvailable
+            || item.redaction_state != TranscriptRedactionState::RawAvailable
+        {
             return Err(Error::config_code(STAGE, "transcript_item_raw_unavailable"));
         }
         if query.view == TranscriptReplayView::ModelContext
@@ -319,6 +406,7 @@ impl StorePlatform {
         })
     }
 
+    #[cfg(feature = "nonproduction-replay-harness")]
     pub fn v32_transition_lifecycle(
         &self,
         subject_id: &str,
@@ -328,236 +416,125 @@ impl StorePlatform {
         now_secs: u64,
         budget: &TranscriptGovernanceBudget,
     ) -> Result<V32TransitionLifecycleReport> {
+        self.transition_in_scope(
+            subject_id,
+            key,
+            granularity,
+            transition,
+            now_secs,
+            budget,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn transition_in_scope(
+        &self,
+        subject_id: &str,
+        key: &ConversationKey,
+        granularity: &TranscriptLifecycleGranularity,
+        transition: TranscriptLifecycleTransition,
+        now_secs: u64,
+        budget: &TranscriptGovernanceBudget,
+        access: Option<&bm_core::memory::PrivateFactScope>,
+    ) -> Result<V32TransitionLifecycleReport> {
         if transition == TranscriptLifecycleTransition::DeleteRaw {
-            let report = self.v32_delete_raw(subject_id, key, granularity, now_secs)?;
+            let report =
+                self.delete_raw_in_scope(subject_id, key, granularity, now_secs, access)?;
             return Ok(V32TransitionLifecycleReport {
                 affected_turns: report.affected_turns,
                 affected_items: report.affected_items,
                 mutation_report: report.mutation_report,
             });
         }
-        // Delegate settled Turn/Conversation lifecycle transitions directly to the single-tx
-        // governed `apply_transcript_lifecycle` engine (zero two-transaction split).
-        match granularity {
-            TranscriptLifecycleGranularity::Turn { turn_id } => {
-                let turn_key = TranscriptTurnHeader::storage_key_for(key, subject_id, turn_id);
-                let raw = self
-                    .engine
-                    .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
-                    .ok_or_else(|| Error::config_code(STAGE, "turn_header_not_found"))?;
-                let header: TranscriptTurnHeader = decode_json_value(raw)?;
-                if !header.turn_phase.is_open() {
-                    reject_explicit_forbidden_restore(transition, header.lifecycle_state)?;
-                    let items_count = self.load_turn_items(subject_id, &header)?.len();
-                    let req = bm_core::memory::TranscriptLifecycleRequest {
-                        key: key.clone(),
-                        turn_id: Some(turn_id.clone()),
-                        transition,
-                        reason: "v33_lifecycle".to_string(),
-                        requested_by: subject_id.to_string(),
-                        requested_at: now_secs,
-                    };
-                    let (report, learning_work_enqueued) =
-                        self.apply_transcript_lifecycle(subject_id, &req)?;
-                    let changed_items = if report.affected_turns > 0 {
-                        items_count
-                    } else {
-                        0
-                    };
-                    let changed_total = report.affected_turns.saturating_add(changed_items);
-                    return Ok(V32TransitionLifecycleReport {
-                        affected_turns: report.affected_turns,
-                        affected_items: changed_items,
-                        mutation_report: StoreMutationBatchReport {
-                            transaction_id: format!("v33-lifecycle:{}:{now_secs}", turn_id),
-                            admitted: true,
-                            committed: report.affected_turns > 0,
-                            mutations: changed_total,
-                            events: changed_total,
-                            changed_json: changed_total,
-                            changed_blobs: 0,
-                            learning_work_enqueued,
-                            budget_report: crate::StoreMutationBudgetReport::default(),
-                            event_ids: Vec::new(),
-                        },
-                    });
-                }
-            }
-            TranscriptLifecycleGranularity::Conversation
-                if self
-                    .load_conversation_recall_manifest(key, subject_id)?
-                    .1
-                    .is_some() =>
-            {
-                let headers = self.list_settled_turn_headers(key, subject_id)?;
-                let mut total_items = 0usize;
-                for h in &headers {
-                    if h.lifecycle_state != TranscriptLifecycleState::RawDeleted
-                        && h.lifecycle_state != TranscriptLifecycleState::Superseded
-                    {
-                        total_items += self.load_turn_items(subject_id, h)?.len();
-                    }
-                }
-                let req = bm_core::memory::TranscriptLifecycleRequest {
-                    key: key.clone(),
-                    turn_id: None,
-                    transition,
-                    reason: "v33_lifecycle_conversation".to_string(),
-                    requested_by: subject_id.to_string(),
-                    requested_at: now_secs,
-                };
-                let (report, learning_work_enqueued) =
-                    self.apply_transcript_lifecycle(subject_id, &req)?;
-                let changed_items = if report.affected_turns > 0 {
-                    total_items
-                } else {
-                    0
-                };
-                let changed_total = report.affected_turns.saturating_add(changed_items);
-                return Ok(V32TransitionLifecycleReport {
-                    affected_turns: report.affected_turns,
-                    affected_items: changed_items,
-                    mutation_report: StoreMutationBatchReport {
-                        transaction_id: format!("v33-lifecycle:{}:{now_secs}", key.conversation_id),
-                        admitted: true,
-                        committed: report.affected_turns > 0,
-                        mutations: changed_total,
-                        events: changed_total,
-                        changed_json: changed_total,
-                        changed_blobs: 0,
-                        learning_work_enqueued,
-                        budget_report: crate::StoreMutationBudgetReport::default(),
-                        event_ids: Vec::new(),
-                    },
-                });
-            }
-            _ => {}
-        }
-
+        let TranscriptLifecycleGranularity::Item { turn_id, item_id } = granularity else {
+            let req = bm_core::memory::TranscriptLifecycleRequest {
+                key: key.clone(),
+                turn_id: match granularity {
+                    TranscriptLifecycleGranularity::Turn { turn_id } => Some(turn_id.clone()),
+                    _ => None,
+                },
+                transition,
+                reason: "transcript_lifecycle".into(),
+                requested_by: access
+                    .map_or(subject_id, |s| s.actor().subject_id.as_str())
+                    .into(),
+                requested_at: now_secs,
+            };
+            let (report, affected_items, _, batch) =
+                self.apply_scoped_transcript_lifecycle(subject_id, &req, access)?;
+            return Ok(V32TransitionLifecycleReport {
+                affected_turns: report.affected_turns,
+                affected_items,
+                mutation_report: batch.unwrap_or_else(super::delete_raw::empty_lifecycle_report),
+            });
+        };
         let _guard = self.lock_transaction("v32_transition_lifecycle")?;
         let now_secs = now_secs.max(1);
         let mut preconditions = Vec::new();
         let mut mutations = Vec::new();
-        let mut affected_turns = 0usize;
-        let mut affected_items = 0usize;
-
-        match granularity {
-            TranscriptLifecycleGranularity::Item { turn_id, item_id } => {
-                let turn_key = TranscriptTurnHeader::storage_key_for(key, subject_id, turn_id);
-                let raw_header = self
-                    .engine
-                    .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
-                    .ok_or_else(|| Error::config_code(STAGE, "turn_header_not_found"))?;
-                let header: TranscriptTurnHeader = decode_json_value(raw_header.clone())?;
-                if transition == TranscriptLifecycleTransition::Restore {
-                    if header.lifecycle_state == TranscriptLifecycleState::Superseded {
-                        return Err(Error::config_code(
-                            STAGE,
-                            "superseded_turn_cannot_be_restored",
-                        ));
-                    }
-                    if header.lifecycle_state == TranscriptLifecycleState::RawDeleted {
-                        return Err(Error::config_code(STAGE, "raw_deleted_cannot_be_restored"));
-                    }
-                }
-                let items = self.load_turn_items(subject_id, &header)?;
-                let mut item = items
-                    .into_iter()
-                    .find(|candidate| &candidate.item_id == item_id)
-                    .ok_or_else(|| Error::config_code(STAGE, "transcript_item_not_found"))?;
-                reject_explicit_forbidden_restore(transition, item.lifecycle_state)?;
-                let item_key = item.storage_key();
-                let raw_item = self
-                    .engine
-                    .get_json_value(CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, &item_key)?
-                    .ok_or_else(|| Error::config_code(STAGE, "transcript_item_not_found"))?;
-                preconditions.push(StoreJsonPrecondition::Exact {
-                    namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
-                    key: turn_key,
-                    value: raw_header,
-                });
-                preconditions.push(StoreJsonPrecondition::Exact {
-                    namespace: CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
-                    key: item_key.clone(),
-                    value: raw_item,
-                });
-                let (next_life, next_redaction) =
-                    transition.states_after(item.lifecycle_state, item.redaction_state);
-                item.lifecycle_state = next_life;
-                item.redaction_state = next_redaction;
-                item.validate_item()?;
-                mutations.push(StoreEngineMutation::PutJson {
-                    namespace: CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
-                    key: item_key,
-                    value: to_json_value(&item)?,
-                });
-                if !header.turn_phase.is_open() {
-                    let index_budget =
-                        crate::store_internal::message_index::portable_message_index_budget(budget);
-                    for row in
-                        MessageIndexRow::for_turn_header_and_items(&header, &[item], &index_budget)?
-                    {
-                        mutations.push(StoreEngineMutation::PutJson {
-                            namespace: MESSAGE_INDEX_NAMESPACE.to_string(),
-                            key: row.key(),
-                            value: to_json_value(&row)?,
-                        });
-                    }
-                }
-                affected_items = 1;
+        let turn_key = TranscriptTurnHeader::storage_key_for(key, subject_id, turn_id);
+        let raw_header = self
+            .engine
+            .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
+            .ok_or_else(|| Error::config_code(STAGE, "turn_header_not_found"))?;
+        let header: TranscriptTurnHeader = decode_json_value(raw_header.clone())?;
+        if access.is_some_and(|scope| !scope.permits_turn_header(&header)) {
+            return Err(Error::not_found(STAGE, "turn not found"));
+        }
+        if transition == TranscriptLifecycleTransition::Restore {
+            if header.lifecycle_state == TranscriptLifecycleState::Superseded {
+                return Err(Error::config_code(
+                    STAGE,
+                    "superseded_turn_cannot_be_restored",
+                ));
             }
-            TranscriptLifecycleGranularity::Turn { turn_id } => {
-                let (t_count, i_count) = self.stage_turn_lifecycle_transition(
-                    subject_id,
-                    key,
-                    turn_id,
-                    transition,
-                    true,
-                    now_secs,
-                    budget,
-                    &mut preconditions,
-                    &mut mutations,
-                )?;
-                affected_turns += t_count;
-                affected_items += i_count;
-            }
-            TranscriptLifecycleGranularity::Conversation => {
-                let turn_prefix = format!(
-                    "{}__{}",
-                    encode_labeled_prefix("subject", subject_id),
-                    key.turn_storage_key_prefix()
-                );
-                let turn_keys = self.engine.list_json_keys_by_prefix_window(
-                    CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
-                    &turn_prefix,
-                    None,
-                    usize::MAX,
-                )?;
-                for turn_key in turn_keys {
-                    let Some(raw) = self
-                        .engine
-                        .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
-                    else {
-                        continue;
-                    };
-                    let header: TranscriptTurnHeader = decode_json_value(raw)?;
-                    let (t_count, i_count) = self.stage_turn_lifecycle_transition(
-                        subject_id,
-                        key,
-                        &header.turn_id,
-                        transition,
-                        false,
-                        now_secs,
-                        budget,
-                        &mut preconditions,
-                        &mut mutations,
-                    )?;
-                    affected_turns += t_count;
-                    affected_items += i_count;
-                }
+            if header.lifecycle_state == TranscriptLifecycleState::RawDeleted {
+                return Err(Error::config_code(STAGE, "raw_deleted_cannot_be_restored"));
             }
         }
-
+        let items = self.load_turn_items(subject_id, &header)?;
+        let mut item = items
+            .into_iter()
+            .find(|candidate| &candidate.item_id == item_id)
+            .ok_or_else(|| Error::config_code(STAGE, "transcript_item_not_found"))?;
+        reject_explicit_forbidden_restore(transition, item.lifecycle_state)?;
+        let item_key = item.storage_key();
+        // Compare the actual image that supplied the mutation. A second read
+        // could authorize an overwrite of an intervening deletion.
+        let raw_item = to_json_value(&item)?;
+        preconditions.push(StoreJsonPrecondition::Exact {
+            namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+            key: turn_key,
+            value: raw_header,
+        });
+        preconditions.push(StoreJsonPrecondition::Exact {
+            namespace: CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
+            key: item_key.clone(),
+            value: raw_item,
+        });
+        let (next_life, next_redaction) =
+            transition.states_after(item.lifecycle_state, item.redaction_state);
+        item.lifecycle_state = next_life;
+        item.redaction_state = next_redaction;
+        item.validate_item()?;
+        mutations.push(StoreEngineMutation::PutJson {
+            namespace: CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
+            key: item_key,
+            value: to_json_value(&item)?,
+        });
+        if !header.turn_phase.is_open() {
+            let index_budget =
+                crate::store_internal::message_index::portable_message_index_budget(budget);
+            for row in MessageIndexRow::for_turn_header_and_items(&header, &[item], &index_budget)?
+            {
+                mutations.push(StoreEngineMutation::PutJson {
+                    namespace: MESSAGE_INDEX_NAMESPACE.to_string(),
+                    key: row.key(),
+                    value: to_json_value(&row)?,
+                });
+            }
+        }
         let tx = StoreTransactionRequest::new(
             format!("v32-lifecycle:{}:{now_secs}", key.conversation_id),
             preconditions,
@@ -569,8 +546,8 @@ impl StorePlatform {
         drop(_guard);
 
         Ok(V32TransitionLifecycleReport {
-            affected_turns,
-            affected_items,
+            affected_turns: 0,
+            affected_items: 1,
             mutation_report: tx_report_to_batch_report(tx_report, tx.mutations.len()),
         })
     }
@@ -579,6 +556,15 @@ impl StorePlatform {
         &self,
         subject_id: &str,
         query: &TurnExecutionObservationQuery,
+    ) -> Result<TurnExecutionObservationView> {
+        self.scoped_execution_observations(subject_id, query, None)
+    }
+
+    pub(crate) fn scoped_execution_observations(
+        &self,
+        subject_id: &str,
+        query: &TurnExecutionObservationQuery,
+        scope: Option<&bm_core::memory::PrivateFactScope>,
     ) -> Result<TurnExecutionObservationView> {
         let mut observations = Vec::new();
         let (prefix, relationship_filter, limit) = match query {
@@ -614,6 +600,9 @@ impl StorePlatform {
                 continue;
             };
             let header: TranscriptTurnHeader = decode_json_value(raw)?;
+            if scope.is_some_and(|scope| !scope.permits_turn_header(&header)) {
+                continue;
+            }
             if header.turn_phase.is_open()
                 || !matches!(
                     header.lifecycle_state,
@@ -675,85 +664,30 @@ impl StorePlatform {
             if item.item_seq > header.last_item_seq {
                 break;
             }
-            if item.turn_id == header.turn_id {
-                items.push(item);
-            }
+            verify_loaded_item(&item, header, &key)?;
+            items.push(item);
         }
         Ok(items)
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn stage_turn_lifecycle_transition(
-        &self,
-        subject_id: &str,
-        key: &ConversationKey,
-        turn_id: &str,
-        transition: TranscriptLifecycleTransition,
-        strict_explicit_target: bool,
-        now_secs: u64,
-        budget: &TranscriptGovernanceBudget,
-        preconditions: &mut Vec<StoreJsonPrecondition>,
-        mutations: &mut Vec<StoreEngineMutation>,
-    ) -> Result<(usize, usize)> {
-        let turn_key = TranscriptTurnHeader::storage_key_for(key, subject_id, turn_id);
-        let raw_header = self
-            .engine
-            .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &turn_key)?
-            .ok_or_else(|| Error::config_code(STAGE, "turn_header_not_found"))?;
-        let mut header: TranscriptTurnHeader = decode_json_value(raw_header.clone())?;
-        if strict_explicit_target {
-            reject_explicit_forbidden_restore(transition, header.lifecycle_state)?;
-        }
-        let (next_life, next_redaction) =
-            transition.states_after(header.lifecycle_state, header.redaction_state);
-        if next_life == header.lifecycle_state && next_redaction == header.redaction_state {
-            return Ok((0, 0));
-        }
-        preconditions.push(StoreJsonPrecondition::Exact {
-            namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
-            key: turn_key.clone(),
-            value: raw_header,
-        });
-        header.lifecycle_state = next_life;
-        header.redaction_state = next_redaction;
-        header.updated_at = header.updated_at.max(now_secs);
-        header.validate_header()?;
-
-        let mut items = self.load_turn_items(subject_id, &header)?;
-        let mut updated_items = 0usize;
-        for item in &mut items {
-            let (i_life, i_redaction) =
-                transition.states_after(item.lifecycle_state, item.redaction_state);
-            if i_life != item.lifecycle_state || i_redaction != item.redaction_state {
-                item.lifecycle_state = i_life;
-                item.redaction_state = i_redaction;
-                item.validate_item()?;
-                mutations.push(StoreEngineMutation::PutJson {
-                    namespace: CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
-                    key: item.storage_key(),
-                    value: to_json_value(item)?,
-                });
-                updated_items += 1;
-            }
-        }
-        if !header.turn_phase.is_open() {
-            let index_budget =
-                crate::store_internal::message_index::portable_message_index_budget(budget);
-            for row in MessageIndexRow::for_turn_header_and_items(&header, &items, &index_budget)? {
-                mutations.push(StoreEngineMutation::PutJson {
-                    namespace: MESSAGE_INDEX_NAMESPACE.to_string(),
-                    key: row.key(),
-                    value: to_json_value(&row)?,
-                });
-            }
-        }
-        mutations.push(StoreEngineMutation::PutJson {
-            namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
-            key: turn_key,
-            value: to_json_value(&header)?,
-        });
-        Ok((1, updated_items))
+fn verify_loaded_item(
+    item: &TranscriptItemRecord,
+    header: &TranscriptTurnHeader,
+    key: &str,
+) -> Result<()> {
+    if item.key != header.key
+        || item.mounted_subject_id != header.mounted_subject_id
+        || item.turn_id != header.turn_id
+        || item.turn_seq != header.turn_seq
+        || item.storage_key() != key
+    {
+        return Err(Error::config_code(
+            STAGE,
+            "transcript_item_binding_mismatch",
+        ));
     }
+    item.validate_item()
 }
 
 fn reject_explicit_forbidden_restore(

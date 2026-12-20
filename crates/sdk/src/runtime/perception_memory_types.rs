@@ -17,6 +17,8 @@ pub struct VisualMemoryDeleteReport {
     pub source: PerceptionEpisodeSourceRef,
     pub deleted: bool,
     pub redacted_turns: usize,
+    pub replayed: bool,
+    pub receipt: bm_core::memory::MemoryMutationReceipt,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

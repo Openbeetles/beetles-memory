@@ -55,6 +55,26 @@ fn native_sqlite_profile() -> ProfileId {
 }
 
 fn build_runtime(tag: &str, policy: MemoryCapabilityPolicy) -> (PathBuf, PathBuf, MemoryRuntime) {
+    build_scoped_runtime(tag, policy, None)
+}
+
+fn build_scoped_runtime(
+    tag: &str,
+    policy: MemoryCapabilityPolicy,
+    relationship: Option<&str>,
+) -> (PathBuf, PathBuf, MemoryRuntime) {
+    let mut scoped = bm_core::memory::SubjectScopedRuntime::single_agent_default(
+        OWNER,
+        "u3a-agent",
+        relationship.map(|id| bm_core::memory::RelationshipScope {
+            relationship_id: id.into(),
+            channel: CHANNEL.into(),
+            conversation_id: None,
+        }),
+    )
+    .unwrap();
+    scoped.mounted_subject_id = SUBJECT.into();
+    scoped.actor_subject_id = SUBJECT.into();
     let root = std::env::temp_dir().join(format!(
         "bm-u3a-runtime-contract-{tag}-{}",
         std::process::id()
@@ -67,6 +87,7 @@ fn build_runtime(tag: &str, policy: MemoryCapabilityPolicy) -> (PathBuf, PathBuf
     let runtime = MemoryRuntime::builder()
         .identity(MemoryIdentity::new("u3a-agent", OWNER).unwrap())
         .subject_id(SUBJECT)
+        .scoped_runtime(scoped)
         .scope(MemoryScope::new(CHANNEL, "conv-default").unwrap())
         .store(handle)
         .clock(Arc::new(FixedClock(10_000)))
@@ -200,7 +221,12 @@ fn runtime_v32_create_begin_append_finish_paginate_and_hydrate_blob() {
                     tool_name: "check_status".to_string(),
                     outcome: ToolResultOutcome::Succeeded,
                     summary: "healthy".to_string(),
-                    output: "disk ok".to_string(),
+                    output: "disk ok".repeat(
+                        runtime
+                            .runtime_budget()
+                            .transcript_governance_budget
+                            .tool_payload_inline_max_bytes,
+                    ),
                     exit_code: Some(0),
                     external_content: false,
                     external_spill_hint: None,
@@ -254,6 +280,26 @@ fn runtime_v32_create_begin_append_finish_paginate_and_hydrate_blob() {
         .unwrap();
     assert_eq!(p2.items_page.items.len(), 2);
     assert!(!p2.items_page.has_more);
+    let result = &p2.items_page.items[0];
+    let mut output = ReadTranscriptBlobQuery {
+        key: key.clone(),
+        turn_id: "turn-1".into(),
+        item_id: result.item_id.clone(),
+        slot: TranscriptBlobSlot::ToolOutput,
+        blob_key: result.owned_blob_keys()[0].to_string(),
+        view: TranscriptReplayView::HostUi,
+        offset: 0,
+        max_bytes: Some(7),
+    };
+    assert_eq!(
+        runtime.read_transcript_blob(&output).unwrap().bytes,
+        b"disk ok"
+    );
+    output.view = TranscriptReplayView::ModelContext;
+    assert!(
+        runtime.read_transcript_blob(&output).is_err(),
+        "model can bypass tool summary using a host blob key"
+    );
 
     let blob = runtime
         .read_transcript_blob(&ReadTranscriptBlobQuery {
@@ -565,7 +611,11 @@ fn runtime_v32_superseded_and_single_item_delete_raw_enforce_lifecycle_gates() {
 
 #[test]
 fn runtime_v32_execution_observations_dual_dimension_and_indexed_task_run_artifacts() {
-    let (root, _db, runtime) = build_runtime("obs-task", MemoryCapabilityPolicy::strict_profile());
+    let (root, _db, runtime) = build_scoped_runtime(
+        "obs-task",
+        MemoryCapabilityPolicy::strict_profile(),
+        Some("rel-owner"),
+    );
     let key = conv_key("conv-obs");
 
     runtime
@@ -1008,7 +1058,11 @@ fn runtime_v32_finalize_unified_turn_sugar_and_pfi2_rejects_external_or_unsettle
 
 #[test]
 fn runtime_v32_read_projections_bridge_active_work_and_turn_ledger() {
-    let (root, _db, runtime) = build_runtime("bridge", MemoryCapabilityPolicy::strict_profile());
+    let (root, _db, runtime) = build_scoped_runtime(
+        "bridge",
+        MemoryCapabilityPolicy::strict_profile(),
+        Some("rel-bridge"),
+    );
     // Default runtime scope uses chat_id = "conv-default".
     let key = conv_key("conv-default");
 

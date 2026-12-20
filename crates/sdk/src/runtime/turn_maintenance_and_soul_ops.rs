@@ -272,6 +272,9 @@ impl MemoryRuntime {
         if store_platform.has_perception_taint_in_session(
             &self.config.memory_space_id,
             &self.config.subject_id,
+            self.subject_registry()
+                .active_ref(self.subject_id())?
+                .incarnation,
             self.config.scope.conversation_id_or_chat_id(),
         )? {
             return Err(Error::config(
@@ -534,6 +537,10 @@ impl MemoryRuntime {
         pulse_recorded: &mut bool,
     ) -> Result<MemoryTurnFinalizeReport> {
         self.ensure_visible("write.turn", self.capabilities.write)?;
+        let mut request = request;
+        if let Some(names) = &self.config.names {
+            names.bind_turn(&self.config.scoped_runtime, &mut request.turn);
+        }
         validate_turn_scope(
             &self.config.scope,
             &self.config.scoped_runtime,
@@ -555,6 +562,9 @@ impl MemoryRuntime {
             store.has_other_perception_taint_in_session(
                 &self.config.memory_space_id,
                 &self.config.subject_id,
+                self.subject_registry()
+                    .active_ref(self.subject_id())?
+                    .incarnation,
                 self.config.scope.conversation_id_or_chat_id(),
                 &request.turn.turn_id,
             )?
@@ -1125,8 +1135,15 @@ impl MemoryRuntime {
                 writes,
                 moves,
                 deletes,
-                manifest,
+                mut manifest,
             } => {
+                for entry in &mut manifest {
+                    entry.store_key = crate::store_internal::schema::soul_layer::key(
+                        &base.owner,
+                        "private_garden",
+                        &entry.path,
+                    )?;
+                }
                 let layer_mutations = planning_soul_stores.into_layer_mutations(
                     &base.owner,
                     base.generation,
@@ -1415,22 +1432,18 @@ impl MemoryRuntime {
                 .documents
                 .iter()
                 .filter(|((namespace, _), _)| namespace == "soul_turn_persona_evidence")
-                .map(|((_, key), document)| {
+                .map(|(_, document)| {
                     serde_json::from_value::<bm_core::memory::GovernedTurnPersonaEvidenceV1>(
                         document.body.clone(),
                     )
-                    .map(|value| (value.observed_at, value.evidence_id, key.clone()))
+                    .map(|value| (value.observed_at, value.evidence_id))
                     .map_err(|_| {
                         Error::config("post_turn.persona_evidence", "invalid retained evidence")
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            retained.retain(|(_, id, _)| id != &evidence.evidence_id);
-            retained.push((
-                evidence.observed_at,
-                evidence.evidence_id.clone(),
-                evidence.evidence_id.clone(),
-            ));
+            retained.retain(|(_, id)| id != &evidence.evidence_id);
+            retained.push((evidence.observed_at, evidence.evidence_id.clone()));
             retained.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
             if review_basis.is_some()
                 && !matches!(refresh_plan, SelfAuthoredCoreRefreshPlanV1::Adopt { .. })
@@ -1441,7 +1454,7 @@ impl MemoryRuntime {
                     "pending review evidence capacity exhausted",
                 ));
             }
-            for (_, _, key) in retained
+            for (_, key) in retained
                 .into_iter()
                 .skip(bm_core::memory::TURN_CONTINUITY_EVIDENCE_HISTORY_MAX_ITEMS)
             {

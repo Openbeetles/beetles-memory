@@ -1667,8 +1667,14 @@ fn delete_atomically_removes_evidence_owner_facet_graph_membership_and_writes_li
     let report = runtime
         .write(MemoryWriteRequest::GovernedEvidenceDocuments {
             mutations: vec![MemoryEvidenceDocumentMutation::Delete {
-                document_id: document_id.to_string(),
-                expected_owner_revision: 1,
+                owner: bm_sdk::GovernedOwnerRevisionRef::try_new(
+                    bm_sdk::GovernedMemoryOwnerRef::new(
+                        bm_sdk::GovernedMemoryOwnerPlane::EvidenceDocument,
+                        document_id.to_string(),
+                    ),
+                    1,
+                )
+                .unwrap(),
                 scope: Default::default(),
             }],
         })
@@ -1728,8 +1734,14 @@ fn delete_with_the_wrong_expected_owner_revision_fails_closed() {
     runtime
         .write(MemoryWriteRequest::GovernedEvidenceDocuments {
             mutations: vec![MemoryEvidenceDocumentMutation::Delete {
-                document_id: "evidence:delete-conflict".to_string(),
-                expected_owner_revision: 2,
+                owner: bm_sdk::GovernedOwnerRevisionRef::try_new(
+                    bm_sdk::GovernedMemoryOwnerRef::new(
+                        bm_sdk::GovernedMemoryOwnerPlane::EvidenceDocument,
+                        "evidence:delete-conflict".to_string(),
+                    ),
+                    2,
+                )
+                .unwrap(),
                 scope: Default::default(),
             }],
         })

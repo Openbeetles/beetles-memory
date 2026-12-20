@@ -244,6 +244,7 @@ impl StorePlatform {
                 }
             }
             let ban = PerceptionSourceRetentionBanV1 {
+                subject_incarnation: source.source.subject_incarnation,
                 schema_version: PERCEPTION_EPISODE_SCHEMA_VERSION,
                 memory_space_id: source.memory_space_id.clone(),
                 subject_id: source.subject_id.clone(),
@@ -904,6 +905,7 @@ impl StorePlatform {
         &self,
         memory_space_id: &str,
         subject_id: &str,
+        subject_incarnation: u64,
         session_id: &str,
     ) -> Result<bool> {
         for document in self.read_json_namespace(PERCEPTION_TURN_TAINT_NAMESPACE)? {
@@ -916,6 +918,7 @@ impl StorePlatform {
             }
             if taint.memory_space_id == memory_space_id
                 && taint.subject_id == subject_id
+                && taint.subject_incarnation == subject_incarnation
                 && taint.session_id == session_id
             {
                 return Ok(true);
@@ -928,6 +931,7 @@ impl StorePlatform {
         &self,
         memory_space_id: &str,
         subject_id: &str,
+        subject_incarnation: u64,
         session_id: &str,
         except_turn_id: &str,
     ) -> Result<bool> {
@@ -942,6 +946,7 @@ impl StorePlatform {
             }
             if taint.memory_space_id == memory_space_id
                 && taint.subject_id == subject_id
+                && taint.subject_incarnation == subject_incarnation
                 && taint.session_id == session_id
                 && taint.turn_id != except_turn_id
             {
@@ -955,10 +960,17 @@ impl StorePlatform {
         &self,
         memory_space_id: &str,
         subject_id: &str,
+        subject_incarnation: u64,
         session_id: &str,
         turn_id: &str,
     ) -> Result<Option<PerceptionTurnTaintV1>> {
-        let key = perception_turn_taint_key(memory_space_id, subject_id, session_id, turn_id)?;
+        let key = perception_turn_taint_key(
+            memory_space_id,
+            subject_id,
+            subject_incarnation,
+            session_id,
+            turn_id,
+        )?;
         self.read_json_docs_by_keys(PERCEPTION_TURN_TAINT_NAMESPACE, &[key])?
             .into_iter()
             .next()
@@ -967,6 +979,9 @@ impl StorePlatform {
                     bm_core::compact_runtime::json::from_value(doc.value)
                         .map_err(|error| invalid(error.to_string()))?;
                 taint.validate_contract()?;
+                if taint.key()? != doc.key {
+                    return Err(invalid("perception taint owner key mismatch"));
+                }
                 Ok(taint)
             })
             .transpose()
@@ -993,6 +1008,7 @@ impl StorePlatform {
         let key = perception_turn_taint_key(
             &scope.memory_space_id,
             &scope.subject_id,
+            input.source.subject_incarnation,
             &scope.session_id,
             turn_id,
         )?;
@@ -1010,6 +1026,7 @@ impl StorePlatform {
             old.validate_contract()?;
             if old.memory_space_id != scope.memory_space_id
                 || old.subject_id != scope.subject_id
+                || old.subject_incarnation != input.source.subject_incarnation
                 || old.session_id != scope.session_id
                 || old.turn_id != turn_id
             {
@@ -1018,6 +1035,7 @@ impl StorePlatform {
             old
         } else {
             PerceptionTurnTaintV1 {
+                subject_incarnation: input.source.subject_incarnation,
                 schema_version: PERCEPTION_EPISODE_SCHEMA_VERSION,
                 memory_space_id: scope.memory_space_id.clone(),
                 subject_id: scope.subject_id.clone(),

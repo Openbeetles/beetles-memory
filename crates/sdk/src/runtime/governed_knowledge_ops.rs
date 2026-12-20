@@ -117,7 +117,10 @@ impl MemoryRuntime {
             )
         })?;
         let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
-        let viewer = self.subject_registry().active_ref(mounted_subject_id)?;
+        let viewer = self
+            .config
+            .subject_registry
+            .active_ref(mounted_subject_id)?;
         let subject_ids = match request.scope {
             Some(EvidenceDocumentScope::SubjectPrivate) => vec![mounted_subject_id.to_string()],
             Some(EvidenceDocumentScope::SpaceShared) => self
@@ -172,11 +175,21 @@ impl MemoryRuntime {
                 if !request.include_expired && !binding_valid_at(&binding, now_secs) {
                     continue;
                 }
-                summaries.push(summary_from_binding(
+                let logical = binding
+                    .scope
+                    .document_name(&subject_id, binding.owner_incarnation, &binding.document_id)?
+                    .to_owned();
+                let mut summary = summary_from_binding(
                     &self.config.memory_space_id,
-                    &subject_id,
+                    if subject_id == mounted_subject_id {
+                        self.subject_id()
+                    } else {
+                        &subject_id
+                    },
                     binding,
-                ));
+                );
+                summary.document_id = logical;
+                summaries.push(summary);
             }
         }
         summaries.sort_by(|left, right| left.document_id.cmp(&right.document_id));
@@ -304,9 +317,11 @@ impl MemoryRuntime {
             let caller_subject_matches = match request.scope {
                 EvidenceDocumentScope::SubjectPrivate => {
                     part.mounted_subject_id == mounted_subject_id
+                        || part.mounted_subject_id == self.subject_id()
                 }
                 EvidenceDocumentScope::SpaceShared => {
                     part.mounted_subject_id == mounted_subject_id
+                        || part.mounted_subject_id == self.subject_id()
                         || part.mounted_subject_id == target_subject_id
                 }
             };
@@ -329,9 +344,15 @@ impl MemoryRuntime {
                 ));
             }
             let mut normalized_part = part.clone();
-            if request.scope == EvidenceDocumentScope::SpaceShared {
-                normalized_part.mounted_subject_id = target_subject_id.clone();
-            }
+            normalized_part.mounted_subject_id = target_subject_id.clone();
+            normalized_part.document_id = request.scope.bind_document_id(
+                &target_subject_id,
+                self.config
+                    .subject_registry
+                    .active_ref(&target_subject_id)?
+                    .incarnation,
+                &part.document_id,
+            )?;
             if bm_core::memory::validate_governed_evidence_document_draft(&normalized_part).is_err()
             {
                 return Err(Error::config(
@@ -374,7 +395,10 @@ impl MemoryRuntime {
             &self.config.memory_space_id,
             std::slice::from_ref(&target_subject_id),
         )?;
-        let target = self.subject_registry().active_ref(&target_subject_id)?;
+        let target = self
+            .config
+            .subject_registry
+            .active_ref(&target_subject_id)?;
         let mut manifests = manifests;
         for (_, manifest) in &mut manifests {
             manifest.owner_claim_bindings.retain(|binding| {
@@ -389,21 +413,33 @@ impl MemoryRuntime {
             local_snapshot,
             &incoming_ids,
         )?;
-        let deletes: Vec<MemoryEvidenceDocumentMutation> = manifests
+        let mut deletes = Vec::new();
+        for binding in manifests
             .into_iter()
-            .flat_map(|(_, manifest)| manifest.owner_claim_bindings)
-            .filter(|binding| {
-                binding.scope == request.scope
-                    && binding.logical_document_id.as_deref() == Some(logical_document_id.as_str())
-                    && binding.collection_id == target_collection_id
-                    && !incoming_ids.contains_key(binding.document_id.as_str())
-            })
-            .map(|binding| MemoryEvidenceDocumentMutation::Delete {
-                document_id: binding.document_id,
-                expected_owner_revision: binding.owner_revision,
-                scope: request.scope,
-            })
-            .collect();
+            .flat_map(|(_, m)| m.owner_claim_bindings)
+        {
+            let name = binding.scope.document_name(
+                &target_subject_id,
+                binding.owner_incarnation,
+                &binding.document_id,
+            )?;
+            if binding.scope == request.scope
+                && binding.logical_document_id.as_deref() == Some(logical_document_id.as_str())
+                && binding.collection_id == target_collection_id
+                && !incoming_ids.contains_key(name)
+            {
+                deletes.push(MemoryEvidenceDocumentMutation::Delete {
+                    owner: bm_core::memory::GovernedOwnerRevisionRef::try_new(
+                        GovernedMemoryOwnerRef::new(
+                            GovernedMemoryOwnerPlane::EvidenceDocument,
+                            binding.document_id,
+                        ),
+                        binding.owner_revision,
+                    )?,
+                    scope: request.scope,
+                });
+            }
+        }
         if request.parts.is_empty() && deletes.is_empty() {
             return Ok(crate::MemoryLogicalEvidenceDocumentReplaceReport {
                 accepted: true,
@@ -591,7 +627,10 @@ impl MemoryRuntime {
             }
         }
         let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
-        let viewer = self.subject_registry().active_ref(mounted_subject_id)?;
+        let viewer = self
+            .config
+            .subject_registry
+            .active_ref(mounted_subject_id)?;
         let now_secs = self.config.clock.now_secs();
         let mut scanned_long_term_records = 0usize;
         let mut all_drifted_ids = Vec::new();

@@ -8,8 +8,8 @@ use bm_core::memory::{
     admit_turn_items_batch, build_interrupted_orphan_tool_results_with_items,
     compute_canonical_turn_digest_v3, ActorAttribution, AppendTurnItemsIntent, BeginTurnIntent,
     ConversationMeta, MemoryMutationReceipt, MemoryTurnDeliveryStatus, StaleOpenTurnPolicy,
-    TranscriptItemPayload, TranscriptItemRecord, TranscriptLifecycleState,
-    TranscriptRedactionState, TranscriptTurnHeader, TurnPhase, TurnTerminalStatus,
+    TranscriptItemRecord, TranscriptLifecycleState, TranscriptRedactionState, TranscriptTurnHeader,
+    TurnPhase, TurnTerminalStatus,
 };
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
@@ -45,6 +45,7 @@ impl MemoryRuntime {
             return Ok(None);
         }
         self.load_turn_chunk_boxed(head_hash, turn_seq, chunk_count - 1, usize::MAX)
+            .map(Some)
     }
 
     #[inline(never)]
@@ -101,7 +102,15 @@ impl MemoryRuntime {
             .v32_ext
             .get_or_insert_with(|| Box::new(CompactTurnV32ExtV1::default()));
         ext.open_tool_call_ids.clear();
-        ext.settled_at = Some(now);
+        self.stage_append_cleanup(
+            &head.key,
+            seq,
+            std::mem::take(&mut ext.append_pages),
+            records,
+        )?;
+        ext.open_seen_tool_call_ids.clear();
+        ext.tool_result_digests.clear();
+        ext.settled_at = Some(now.max(header.created_at));
         let turn_put = put_stored_turn_boxed(&skey, &stored)?;
         let stored_digest = match &turn_put {
             CompactMutation::PutJson { raw_json, .. } => {
@@ -145,8 +154,39 @@ impl MemoryRuntime {
         let stored = self
             .load_stored_turn_raw_boxed(&skey, usize::MAX)?
             .ok_or_else(|| Error::config_code(STAGE, "turn_record_missing"))?;
+        old.authorize_stored_turn(&stored, seq, &intent.turn_id)?;
+        if seq < old.visible_start()
+            || stored.head.redaction_state != TranscriptRedactionState::RawAvailable
+        {
+            return Err(Error::not_found(STAGE, "turn not found"));
+        }
         let items = self.load_all_turn_items_esp(&intent.key, &stored)?;
+        if items
+            .iter()
+            .any(|item| item.redaction_state != TranscriptRedactionState::RawAvailable)
+        {
+            return Err(Error::not_found(STAGE, "turn not found"));
+        }
         let mut header = Self::header_from_stored_boxed(&stored);
+        let mut probe = self.init_begin_turn_header_boxed(intent, seq, header.created_at);
+        let initial = admit_turn_items_batch(
+            &mut probe,
+            &intent.initial_items,
+            header.first_item_seq.max(1),
+            &[],
+            &[],
+            &self.shared_runtime_budget().transcript_governance_budget,
+            header.created_at,
+        )?;
+        if header.parent_turn_id != intent.parent_turn_id
+            || header.supersedes_turn_id != intent.supersedes_turn_id
+            || !items.starts_with(&initial.items)
+        {
+            return Err(Error::conflict(
+                STAGE,
+                "turn_id_already_exists_with_divergent_initial_input",
+            ));
+        }
         let has_obs = stored
             .head
             .v32_ext
@@ -156,7 +196,12 @@ impl MemoryRuntime {
         header.execution_observation = self.load_turn_observation_boxed(&skey, has_obs)?;
         let meta = self.load_or_init_meta_boxed(&intent.key, old, now)?;
         Ok(Self::pack_begin_turn_report_boxed(
-            meta, header, items, None, true, None,
+            meta,
+            header,
+            initial.items,
+            None,
+            true,
+            None,
         ))
     }
 
@@ -253,7 +298,7 @@ impl MemoryRuntime {
                     open_tool_call_ids: header.open_tool_call_ids.clone(),
                     open_seen_tool_call_ids: header.open_seen_tool_call_ids.clone(),
                     has_execution_observation: false,
-                    applied_append_ops: Vec::new(),
+                    append_pages: 0,
                     tool_result_digests: tool_digests,
                     parent_turn_id: header.parent_turn_id.clone(),
                     settled_at: None,
@@ -308,6 +353,17 @@ impl MemoryRuntime {
         self.ensure_visible(OP, self.capabilities.write)?;
         self.enforce_esp_space(OP, &intent.key.memory_space_id)?;
         intent.validate()?;
+        if intent.mounted_relationship_id.as_deref().is_some_and(|id| {
+            Some(id)
+                != self
+                    .config
+                    .fact_partition
+                    .scope()
+                    .relationship()
+                    .map(|edge| edge.relationship_id.as_str())
+        }) {
+            return Err(Error::conflict(STAGE, "relationship_mismatch"));
+        }
         if intent.supersedes_turn_id.as_deref() == Some(intent.turn_id.as_str()) {
             return Err(Error::config_code(STAGE, "turn_cannot_supersede_itself"));
         }
@@ -377,12 +433,7 @@ impl MemoryRuntime {
         let (chunk_count, chunk_muts) =
             pack_turn_item_chunks(&hkey, turn_seq, 0, None, compact_items)?;
         records.extend(chunk_muts);
-        let mut tool_digests = Vec::new();
-        for item in &admitted.items {
-            if let TranscriptItemPayload::ToolResult(body) = &item.payload {
-                tool_digests.push((body.call_id.clone(), body.content_sha256.clone()));
-            }
-        }
+        let tool_digests = header.open_tool_result_digests.clone();
         let stored = self.build_begin_stored_turn_boxed(
             intent,
             &header,
@@ -504,12 +555,13 @@ impl MemoryRuntime {
         let mut stored = self
             .load_stored_turn_raw_boxed(&skey, usize::MAX)?
             .ok_or_else(|| Error::config_code(STAGE, "turn_record_missing"))?;
-        if stored
-            .head
-            .v32_ext
-            .as_deref()
-            .is_some_and(|e| e.applied_append_ops.contains(&intent.append_op_id))
-        {
+        old.authorize_stored_turn(&stored, seq, &intent.turn_id)?;
+        if !stored.head.turn_phase().is_open() {
+            return Err(Error::conflict(STAGE, "turn_is_not_open"));
+        }
+        let pages = stored.head.v32_ext.as_deref().map_or(0, |e| e.append_pages);
+        let pending = self.plan_append_commitment(intent, &hkey, seq, pages)?;
+        let Some((page_count, commitment)) = pending else {
             let header = Self::header_from_stored_boxed(&stored);
             let mor = if let Some(op) = durable {
                 let mut mor_recs = Vec::with_capacity(1);
@@ -534,7 +586,7 @@ impl MemoryRuntime {
                 mor,
                 false,
             ));
-        }
+        };
         let mut header = Self::header_from_stored_boxed(&stored);
         let existing_results = stored
             .head
@@ -584,16 +636,9 @@ impl MemoryRuntime {
             .get_or_insert_with(|| Box::new(CompactTurnV32ExtV1::default()));
         ext.open_tool_call_ids = header.open_tool_call_ids.clone();
         ext.open_seen_tool_call_ids = header.open_seen_tool_call_ids.clone();
-        ext.applied_append_ops.push(intent.append_op_id.clone());
-        if ext.applied_append_ops.len() > 64 {
-            ext.applied_append_ops.remove(0);
-        }
-        for item in &admitted.items {
-            if let TranscriptItemPayload::ToolResult(body) = &item.payload {
-                ext.tool_result_digests
-                    .push((body.call_id.clone(), body.content_sha256.clone()));
-            }
-        }
+        ext.append_pages = page_count;
+        ext.tool_result_digests = header.open_tool_result_digests.clone();
+        records.push(commitment);
         records.push(put_stored_turn_boxed(&skey, &stored)?);
         let mut head = old.clone();
         head.next_item_seq = header.last_item_seq.max(head.next_item_seq);

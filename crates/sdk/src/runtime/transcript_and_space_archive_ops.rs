@@ -360,12 +360,10 @@ impl MemoryRuntime {
             request.channel_id,
             request.conversation_id,
         )?;
-        self.store_platform_for_memory_space("conversation_transcript")?
-            .require_conversation_owner(&key, &self.transcript_access_scope()?)?;
-
-        let (mut transcript, learning_work_enqueued) = self
+        let access = self.transcript_access_scope()?;
+        let (mut transcript, _, _, batch) = self
             .store_platform_for_memory_space("transcript.lifecycle")?
-            .apply_transcript_lifecycle(
+            .apply_scoped_transcript_lifecycle(
                 &self.config.scoped_runtime.mounted_subject_id,
                 &CoreTranscriptLifecycleRequest {
                     key: key.clone(),
@@ -375,6 +373,7 @@ impl MemoryRuntime {
                     requested_by: self.config.scoped_runtime.actor_subject_id.clone(),
                     requested_at: self.config.clock.now_secs(),
                 },
+                Some(&access),
             )?;
         sanitize_transcript_lifecycle_report_for_view(
             &mut transcript,
@@ -386,7 +385,7 @@ impl MemoryRuntime {
             runtime_budget.transcript_governance_budget,
         );
         let transcript_changed = transcript.affected_turns > 0;
-        if learning_work_enqueued {
+        if batch.is_some_and(|batch| batch.learning_work_enqueued) {
             self.notify_learning_wake_sinks();
         }
         self.audit(
@@ -447,10 +446,10 @@ impl MemoryRuntime {
 
     pub fn export_memory_space(
         &self,
-        request: MemorySpaceExportRequest,
+        mut request: MemorySpaceExportRequest,
     ) -> Result<MemorySpaceExportReport> {
         self.ensure_visible("export.memory_space", self.capabilities.export)?;
-        self.ensure_runtime_archive_scope(
+        request.scope = self.ensure_runtime_archive_scope(
             "export.memory_space",
             &request.scope,
             request.private_material_policy,
@@ -468,10 +467,10 @@ impl MemoryRuntime {
 
     pub fn export_memory_space_with_visual_media(
         &self,
-        request: MemorySpaceExportRequest,
+        mut request: MemorySpaceExportRequest,
     ) -> Result<MemorySpaceExportReport> {
         self.ensure_visible("export.memory_space.visual_media", self.capabilities.export)?;
-        self.ensure_runtime_archive_scope(
+        request.scope = self.ensure_runtime_archive_scope(
             "export.memory_space.visual_media",
             &request.scope,
             request.private_material_policy,
@@ -493,10 +492,10 @@ impl MemoryRuntime {
 
     pub fn import_memory_space(
         &self,
-        request: MemorySpaceImportRequest,
+        mut request: MemorySpaceImportRequest,
     ) -> Result<MemorySpaceImportReport> {
         self.ensure_visible("import.memory_space", self.capabilities.import)?;
-        self.ensure_runtime_archive_scope(
+        request.scope = self.ensure_runtime_archive_scope(
             "import.memory_space",
             &request.scope,
             request.expected_private_material_policy,
@@ -770,8 +769,28 @@ impl MemoryRuntime {
         operation: &'static str,
         requested_scope: &MemoryArchiveScope,
         private_material_policy: crate::MemorySpacePrivateMaterialPolicy,
-    ) -> Result<()> {
+    ) -> Result<MemoryArchiveScope> {
         requested_scope.validate()?;
+        // Bind the caller's logical scope before selecting any documents,
+        // events, or restore destination. The archive's own root is never rebound.
+        let mut bound = requested_scope.clone();
+        if let MemoryArchiveScope::Subject {
+            mounted_subject_id, ..
+        } = &mut bound
+        {
+            if mounted_subject_id == self.subject_id() {
+                mounted_subject_id.clone_from(&self.config.scoped_runtime.mounted_subject_id);
+            } else if self
+                .subject_registry()
+                .system_governor()
+                .is_some_and(|row| row.subject_id == *mounted_subject_id)
+            {
+                if let Some(governor) = self.active_system_governor_subject_id() {
+                    *mounted_subject_id = governor.to_owned();
+                }
+            }
+        }
+        let requested_scope = &bound;
         let delegated_governor_scope =
             requested_scope
                 .mounted_subject_id()
@@ -797,7 +816,7 @@ impl MemoryRuntime {
                         || delegated_governor_scope
                 });
         if matches_runtime {
-            return Ok(());
+            return Ok(bound);
         }
         self.audit(operation, false, "memory_archive_scope_mismatch");
         Err(Error::config(
@@ -1092,7 +1111,7 @@ impl MemoryRuntime {
         let view_visibility = self.transcript_replay_visibility(view);
         let query_bits = memory_operation_visibility_bits(query_visibility);
         let view_bits = memory_operation_visibility_bits(view_visibility);
-        let scope = self.scoped_runtime();
+        let scope = &self.config.scoped_runtime;
         let capability_context_digest = sha256_field_digest(&[
             b"beetle.transcript.cursor.sdk-capability-context.v1",
             crate::PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA.as_bytes(),

@@ -12,7 +12,7 @@ pub(super) fn validate_evidence_claim_manifest_structure(
     )?;
     let mut bindings = manifest.owner_claim_bindings.clone();
     for binding in &bindings {
-        binding.validate()?;
+        binding.validate_for_scope(&manifest.memory_space_id, &manifest.mounted_subject_id)?;
     }
     bindings.compact_sort_by(|left, right| {
         left.owner_physical_key
@@ -596,6 +596,21 @@ pub struct GovernedEvidenceOwnerClaimBinding {
 }
 
 impl GovernedEvidenceOwnerClaimBinding {
+    fn validate_for_scope(&self, space: &str, subject: &str) -> Result<()> {
+        self.validate()?;
+        self.scope
+            .document_name(subject, self.owner_incarnation, &self.document_id)?;
+        if bm_core::memory::scoped_governed_evidence_document_key(space, &self.document_id)?
+            != self.owner_physical_key
+        {
+            return Err(Error::config_code(
+                "governed_evidence_source_claim_manifest",
+                "evidence_address_mismatch",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn from_document_claim(
         document: &GovernedEvidenceDocument,
         claim: &GovernedEvidenceSourceRef,
@@ -748,8 +763,8 @@ pub struct GovernedEvidenceSourceClaimManifest {
     pub claim_keys: Vec<String>,
     pub owner_keys_digest: String,
     pub claim_keys_digest: String,
-    // A name can be retired and reused. Incarnation belongs to each immutable
-    // owner identity, so old and new documents can coexist under this root.
+    // Each manifest belongs to a bound owner. A new incarnation has a
+    // different root even if every logical document name is reused.
     pub owner_claim_bindings: Vec<GovernedEvidenceOwnerClaimBinding>,
     pub closure_digest: String,
 }
@@ -773,7 +788,7 @@ impl GovernedEvidenceSourceClaimManifest {
         )?;
         let mut owner_claim_bindings = bindings.into_iter().collect::<Vec<_>>();
         for binding in &owner_claim_bindings {
-            binding.validate()?;
+            binding.validate_for_scope(memory_space_id, mounted_subject_id)?;
         }
         owner_claim_bindings.compact_sort_by(|left, right| {
             left.owner_physical_key

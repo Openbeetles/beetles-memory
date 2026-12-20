@@ -172,7 +172,7 @@ impl MemoryRuntime {
             || lineage.issued_at > effect.not_before
             || lineage.sources.iter().any(|s| {
                 s.memory_space_id() != self.memory_space_id()
-                    || s.subject_id() != self.subject_id()
+                    || s.subject_id() != self.config.subject_id
                     || base
                         .verified
                         .manifest

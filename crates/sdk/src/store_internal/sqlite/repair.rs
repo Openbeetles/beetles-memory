@@ -14,6 +14,8 @@ pub(crate) fn run(
         .data_path
         .as_ref()
         .ok_or_else(|| Error::config_code(STAGE, "missing_store_path"))?;
+    let lease = maintenance::Lease::exclusive(path, config.lock_timeout)?;
+    compact::recover(&lease, path, config, preflight)?;
     let identity =
         sqlite_file_identity(path)?.ok_or_else(|| Error::config_code(STAGE, "missing_store"))?;
     validate_sqlite_sidecar_absence(path)?;

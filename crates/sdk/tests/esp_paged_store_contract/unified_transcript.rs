@@ -1286,3 +1286,339 @@ fn v33_esp_bug_i2_finish_and_auto_interrupt_update_turn_receipt_digest() {
         .unwrap();
     assert!(compact.governance_requested);
 }
+
+fn privacy_turn(key: &ConversationKey, id: &str) -> BeginTurnIntent {
+    BeginTurnIntent {
+        key: key.clone(),
+        turn_id: id.into(),
+        parent_turn_id: None,
+        supersedes_turn_id: None,
+        stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+        source: v32_source(),
+        actor: None,
+        mounted_relationship_id: None,
+        host_refs: vec![],
+        initial_items: vec![TranscriptItemInput::UserMessage {
+            text: format!("private-{id}"),
+            attachments: vec![],
+            steering: false,
+            observed_at: 1_800_000_000,
+            reply_to_item_id: None,
+            actor: None,
+            external_content: false,
+        }],
+        now_secs: 1_800_000_001,
+    }
+}
+
+#[test]
+fn v34_esp_delete_open_with_deferred_pages_never_replays_old_contents() {
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let rt = runtime(flash.clone(), fw.clone());
+    let key = ConversationKey::new(rt.memory_space_id(), "chat", "privacy").unwrap();
+    rt.begin_turn(privacy_turn(&key, "old")).unwrap();
+    rt.finish_turn(FinishTurnIntent {
+        key: key.clone(),
+        turn_id: "old".into(),
+        terminal_status: TurnTerminalStatus::Completed,
+        execution_observation: None,
+        learning_evidence: None,
+        selection_receipt_id: None,
+        now_secs: 1_800_000_002,
+    })
+    .unwrap();
+    rt.begin_turn(privacy_turn(&key, "active")).unwrap();
+    let append = |i: u32| AppendTurnItemsIntent {
+        key: key.clone(),
+        turn_id: "active".into(),
+        append_op_id: format!("op-{i}"),
+        items: vec![TranscriptItemInput::AssistantMessage {
+            text: format!("private-{i}-{}", "m".repeat(215)),
+            attachments: vec![],
+            settlement: AssistantMessageSettlement::Complete,
+            observed_at: 1_800_000_002,
+            reply_to_item_id: None,
+            actor: None,
+            external_content: false,
+        }],
+        perception_source_uses: vec![],
+        external_content_manifest: None,
+        now_secs: 1_800_000_002,
+    };
+    for idx in 0..65 {
+        rt.append_turn_items(append(idx)).unwrap();
+    }
+    drop(rt);
+    let rt = runtime(flash.clone(), fw.clone());
+    let mut first = append(0);
+    first.now_secs += 1;
+    assert!(rt.append_turn_items(first.clone()).unwrap().already_applied);
+    first.items = append(5).items;
+    assert!(rt.append_turn_items(first).is_err());
+    let report = rt
+        .request_transcript_lifecycle(MemoryTranscriptLifecycleRequest {
+            memory_space_id: key.memory_space_id.clone(),
+            channel_id: key.channel_id.clone(),
+            conversation_id: key.conversation_id.clone(),
+            turn_id: None,
+            transition: TranscriptLifecycleTransition::DeleteRaw,
+            reason: "erase".into(),
+        })
+        .unwrap();
+    assert_eq!(report.transcript.affected_turns, 2);
+    assert!(rt.verify_transcript_raw_deleted(&key, "active").is_err());
+    let verify_hidden = |rt: &MemoryRuntime| {
+        for id in ["old", "active"] {
+            for view in [
+                TranscriptReplayView::HostUi,
+                TranscriptReplayView::ModelContext,
+            ] {
+                assert!(rt.read_turn_items_page(&key, id, None, 1, view).is_err());
+            }
+            assert!(rt.begin_turn(privacy_turn(&key, id)).is_err());
+        }
+    };
+    verify_hidden(&rt);
+    drop(rt);
+    let rt = runtime(flash, fw);
+    verify_hidden(&rt);
+    for _ in 0..10 {
+        rt.run_retention_compaction(MemoryRetentionCompactionRequest {
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .unwrap();
+    }
+    verify_hidden(&rt);
+    rt.verify_transcript_raw_deleted(&key, "active").unwrap();
+    rt.verify_transcript_raw_deleted(&key, "old").unwrap();
+    assert_eq!(
+        rt.begin_turn(privacy_turn(&key, "new"))
+            .unwrap()
+            .header
+            .turn_seq,
+        3
+    );
+}
+
+#[test]
+fn v34_esp_single_open_cancel_and_spill_visibility() {
+    let rt = runtime(Arc::new(Flash::default()), Arc::new(Firmware::default()));
+    let key = ConversationKey::new(rt.memory_space_id(), "chat", "privacy-single").unwrap();
+    rt.begin_turn(privacy_turn(&key, "first")).unwrap();
+    assert!(
+        rt.finalize_turn(turn(&rt, "privacy-single", 1)).is_err(),
+        "canonical append must not jump ahead of an open turn"
+    );
+    let target = TranscriptLifecycleGranularity::Turn {
+        turn_id: "first".into(),
+    };
+    for denied in [
+        TranscriptLifecycleTransition::Archive,
+        TranscriptLifecycleTransition::Restore,
+        TranscriptLifecycleTransition::Mask,
+    ] {
+        assert!(rt
+            .transition_transcript_lifecycle(&key, &target, denied)
+            .is_err());
+    }
+    assert_eq!(
+        rt.transition_transcript_lifecycle(&key, &target, TranscriptLifecycleTransition::DeleteRaw)
+            .unwrap()
+            .affected_turns,
+        1
+    );
+    rt.verify_transcript_raw_deleted(&key, "first").unwrap();
+    assert_eq!(
+        rt.begin_turn(privacy_turn(&key, "spill"))
+            .unwrap()
+            .header
+            .turn_seq,
+        2
+    );
+    let output = format!(
+        "private-head{}private-tail",
+        "x".repeat(
+            rt.runtime_budget()
+                .transcript_governance_budget
+                .tool_payload_inline_max_bytes
+        )
+    );
+    let append = AppendTurnItemsIntent {
+        key: key.clone(),
+        turn_id: "spill".into(),
+        append_op_id: "result".into(),
+        items: vec![TranscriptItemInput::ToolResult {
+            call_id: "read".into(),
+            tool_name: "read".into(),
+            outcome: ToolResultOutcome::Succeeded,
+            summary: "safe".into(),
+            output,
+            exit_code: None,
+            external_content: false,
+            external_spill_hint: Some("/tmp/private-hint".into()),
+            observed_at: 1_800_000_002,
+            reply_to_item_id: None,
+            actor: None,
+        }],
+        perception_source_uses: vec![],
+        external_content_manifest: None,
+        now_secs: 1_800_000_002,
+    };
+    rt.append_turn_items(append).unwrap();
+    let begin = privacy_turn(&key, "spill");
+    let retry = rt.begin_turn(begin.clone()).unwrap();
+    assert!(retry.already_committed);
+    assert_eq!(retry.items.len(), begin.initial_items.len());
+    assert!(!serde_json::to_string(&retry)
+        .unwrap()
+        .contains("/tmp/private-hint"));
+    let mut divergent = begin;
+    divergent.parent_turn_id = Some("other".into());
+    assert!(rt.begin_turn(divergent).is_err());
+    rt.finish_turn(FinishTurnIntent {
+        key: key.clone(),
+        turn_id: "spill".into(),
+        terminal_status: TurnTerminalStatus::Completed,
+        execution_observation: None,
+        learning_evidence: None,
+        selection_receipt_id: None,
+        now_secs: 1_800_000_003,
+    })
+    .unwrap();
+    let view = |v| {
+        serde_json::to_string(&rt.read_turn_items_page(&key, "spill", None, 8, v).unwrap()).unwrap()
+    };
+    assert!(view(TranscriptReplayView::HostUi).contains("private-hint"));
+    let model = view(TranscriptReplayView::ModelContext);
+    assert!(model.contains("safe"));
+    assert!(
+        !model.contains("private-hint")
+            && !model.contains("private-head")
+            && !model.contains("private-tail")
+    );
+}
+
+#[test]
+fn v34_esp_recreated_subject_reuses_durable_turn_id_without_old_history() {
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let store = handle(flash.clone(), fw.clone()).unwrap();
+    let old = mount(
+        store.clone(),
+        Arc::new(TestClock(AtomicU64::new(1_800_000_000))),
+    );
+    let key = ConversationKey::new(old.memory_space_id(), "chat", "recreate").unwrap();
+    let operation = |rt: &MemoryRuntime| {
+        MemoryMutationOperationIdentity::new(
+            "same-op",
+            rt.memory_space_id(),
+            rt.subject_id(),
+            &rt.scoped_runtime().actor_subject_id,
+            MemoryMutationOperationKind::BeginTurn,
+        )
+        .unwrap()
+    };
+    let first = old
+        .begin_turn_durable(privacy_turn(&key, "reuse"), operation(&old))
+        .unwrap();
+    let current = store
+        .subject_authority_root(old.memory_space_id())
+        .unwrap()
+        .unwrap();
+    let id = current.registry.active_ref(old.subject_id()).unwrap();
+    let original = current.registry.subject(old.subject_id()).unwrap().clone();
+    let mut retired = original.clone();
+    retired.lifecycle_state = SubjectLifecycleState::Retired;
+    let mut rows = current.registry.clone();
+    rows.upsert_subject(retired).unwrap();
+    let retired = store
+        .compare_exchange_subject_registry(&current, rows)
+        .unwrap();
+    let mut rows = retired.registry.clone();
+    rows.recreate_subject(&id, original).unwrap();
+    store
+        .compare_exchange_subject_registry(&retired, rows)
+        .unwrap();
+    assert!(old
+        .begin_turn_durable(privacy_turn(&key, "reuse"), operation(&old))
+        .is_err());
+    let new = mount(
+        store.clone(),
+        Arc::new(TestClock(AtomicU64::new(1_800_000_005))),
+    );
+    assert!(new
+        .read_turn_items_page(&key, "reuse", None, 2, TranscriptReplayView::HostUi)
+        .is_err());
+    let mut begin = privacy_turn(&key, "reuse");
+    if let TranscriptItemInput::UserMessage { text, .. } = &mut begin.initial_items[0] {
+        *text = "second-generation".into();
+    }
+    assert!(new
+        .begin_turn_durable(begin.clone(), first.receipt.identity.clone())
+        .is_err());
+    let second = new
+        .begin_turn_durable(begin.clone(), operation(&new))
+        .unwrap();
+    assert!(!second.replayed);
+    assert_eq!(second.receipt.identity.mounted_incarnation(), 2);
+    assert_ne!(
+        first.receipt.identity.storage_key(),
+        second.receipt.identity.storage_key()
+    );
+    drop((old, new, store));
+    let new = runtime(flash, fw);
+    assert!(
+        new.begin_turn_durable(begin, operation(&new))
+            .unwrap()
+            .replayed
+    );
+    let view = new
+        .read_turn_items_page(&key, "reuse", None, 2, TranscriptReplayView::HostUi)
+        .unwrap();
+    let payload = serde_json::to_string(&view).unwrap();
+    assert!(payload.contains("second-generation") && !payload.contains("private-reuse"));
+}
+
+#[test]
+fn v34_interrupted_esp_open_delete_publishes_head_and_tombstone_together() {
+    for (cut, committed) in [
+        (Cut::PartialPage, false),
+        (Cut::SwitchedRoot, false),
+        (Cut::TornSeal, false),
+        (Cut::Sealed, true),
+    ] {
+        let flash = Arc::new(Flash::default());
+        let fw = Arc::new(Firmware::default());
+        let rt = runtime(flash.clone(), fw.clone());
+        let key = ConversationKey::new(rt.memory_space_id(), "chat", "erase-cut").unwrap();
+        rt.begin_turn(privacy_turn(&key, "open")).unwrap();
+        flash.arm(cut);
+        let err = rt
+            .transition_transcript_lifecycle(
+                &key,
+                &TranscriptLifecycleGranularity::Conversation,
+                TranscriptLifecycleTransition::DeleteRaw,
+            )
+            .unwrap_err();
+        assert_eq!(err.stage(), "test_power_cut");
+        drop(rt);
+        let rt = runtime(flash, fw);
+        let meta = rt.read_conversation_meta(&key).unwrap().unwrap();
+        assert_eq!(meta.active_turn_id.is_none(), committed);
+        assert_eq!(meta.last_settled_turn_seq, u64::from(committed));
+        assert_eq!(
+            rt.verify_transcript_raw_deleted(&key, "open").is_ok(),
+            committed
+        );
+        let read = rt.read_turn_items_page(&key, "open", None, 1, TranscriptReplayView::HostUi);
+        if committed {
+            assert!(read.is_err());
+        } else {
+            assert!(serde_json::to_string(&read.unwrap())
+                .unwrap()
+                .contains("private-open"));
+        }
+    }
+}

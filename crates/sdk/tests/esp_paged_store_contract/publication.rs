@@ -32,7 +32,19 @@ fn conversation_delete_withdraws_shared_hits_without_failing_recall() {
     exercise_withdrawal(None, TranscriptLifecycleTransition::DeleteRaw);
 }
 
+#[test]
+fn recreated_source_and_human_share_fresh_turn_and_fact_after_reopen() {
+    exercise_generation(None, TranscriptLifecycleTransition::DeleteRaw, true);
+}
 fn exercise_withdrawal(turn_id: Option<&str>, transition: TranscriptLifecycleTransition) {
+    exercise_generation(turn_id, transition, false);
+}
+
+fn exercise_generation(
+    turn_id: Option<&str>,
+    transition: TranscriptLifecycleTransition,
+    recreate: bool,
+) {
     let flash = Arc::new(Flash::default());
     let open = || handle(flash.clone(), Arc::new(Firmware::default())).unwrap();
     let store = open();
@@ -65,6 +77,33 @@ fn exercise_withdrawal(turn_id: Option<&str>, transition: TranscriptLifecycleTra
             .build()
             .unwrap()
     };
+    if recreate {
+        let first = sender(store.clone());
+        first.finalize_turn(turn(&first, "long", 1)).unwrap();
+        for who in [
+            first.subject_id(),
+            first.scoped_runtime().actor_subject_id.as_str(),
+        ] {
+            let current = store
+                .subject_authority_root(first.memory_space_id())
+                .unwrap()
+                .unwrap();
+            let previous = current.registry.active_ref(who).unwrap();
+            let original = current.registry.subject(who).unwrap().clone();
+            let mut retired = original.clone();
+            retired.lifecycle_state = SubjectLifecycleState::Retired;
+            let mut rows = current.registry.clone();
+            rows.upsert_subject(retired).unwrap();
+            let retired = store
+                .compare_exchange_subject_registry(&current, rows)
+                .unwrap();
+            let mut rows = retired.registry.clone();
+            rows.recreate_subject(&previous, original).unwrap();
+            store
+                .compare_exchange_subject_registry(&retired, rows)
+                .unwrap();
+        }
+    }
     let a = sender(store.clone());
     let recipient = |store: MemoryStoreHandle| {
         MemoryRuntime::builder()
@@ -78,6 +117,37 @@ fn exercise_withdrawal(turn_id: Option<&str>, transition: TranscriptLifecycleTra
     };
     let b = recipient(store.clone());
     a.finalize_turn(turn(&a, "long", 1)).unwrap();
+    if recreate {
+        assert_eq!(
+            a.subject_registry()
+                .active_ref(a.subject_id())
+                .unwrap()
+                .incarnation,
+            2
+        );
+        let mut manual = turn(&a, "long", 1);
+        manual.turn.turn_id = "manual".into();
+        let report = a
+            .commit_transcript(bm_sdk::MemoryTranscriptCommitRequest {
+                turn: manual.turn,
+                host_refs: vec![],
+            })
+            .unwrap();
+        assert!(report.transcript_commit.unwrap().committed);
+        let mut batch = turn(&a, "long", 1);
+        batch.turn.turn_id = "batch".into();
+        let report = a
+            .finalize_turn_batch(bm_sdk::MemoryTurnBatchFinalizeRequest {
+                items: vec![bm_sdk::MemoryTurnBatchFinalizeItem {
+                    turn: batch.turn,
+                    learning: batch.learning,
+                }],
+                pressure: batch.pressure,
+                mode_input: batch.mode_input,
+            })
+            .unwrap();
+        assert_eq!(report.committed_count, 1);
+    }
     let proposal = store
         .propose_share(
             &a,

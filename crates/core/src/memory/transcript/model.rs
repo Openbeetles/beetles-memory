@@ -21,6 +21,8 @@ pub enum ConversationLifecycleState {
 pub struct ConversationMeta {
     pub key: ConversationKey,
     pub mounted_subject_id: SubjectId,
+    /// The creator also owns a blank conversation before a catalog head exists.
+    pub source_scope: Option<Box<crate::memory::PrivateFactScope>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,8 +53,54 @@ impl ConversationMeta {
         )
     }
 
+    pub fn permits_metadata(&self, scope: &crate::memory::PrivateFactScope) -> bool {
+        self.source_scope.as_deref() == Some(scope)
+            && self.mounted_subject_id == scope.mounted().subject_id
+            && self.key.memory_space_id == scope.mounted().space_id
+    }
+
+    /// Turn operations may share an account across relationships. Only the
+    /// creator can see conversation-level fields and other relationships' IDs
+    /// must never be copied into their reports.
+    pub fn for_turn_report(mut self, header: &TranscriptTurnHeader) -> Self {
+        if self.source_scope != header.source_scope {
+            self.title = None;
+            self.external_thread_id = None;
+            self.source_scope = None;
+        }
+        if self.active_turn_id.as_deref() != Some(header.turn_id.as_str()) {
+            self.active_turn_id = None;
+        }
+        if self.last_execution_observation_turn_id.as_deref() != Some(header.turn_id.as_str()) {
+            self.last_execution_observation_turn_id = None;
+        }
+        self
+    }
+
+    pub fn check_turn_owner(&self, caller: Option<&crate::memory::PrivateFactScope>) -> Result<()> {
+        match (self.source_scope.as_deref(), caller) {
+            (None, None) => Ok(()),
+            (Some(owner), Some(scope))
+                if owner == scope
+                    || (self.last_settled_turn_seq > 0 && owner.same_account(scope)) =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::not_found(MODEL_STAGE, "conversation not found")),
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.key.validate()?;
+        if let Some(owner) = self.source_scope.as_deref() {
+            owner.validate()?;
+            if !self.permits_metadata(owner) {
+                return Err(Error::config_code(
+                    MODEL_STAGE,
+                    "conversation_owner_mismatch",
+                ));
+            }
+        }
         require_canonical_transcript_query_component(
             &self.mounted_subject_id,
             "mounted_subject_id",

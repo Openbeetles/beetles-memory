@@ -43,6 +43,16 @@ impl MemoryRuntime {
             return Ok(false);
         }
         source.validate_contract()?;
+        self.validate_visual_source_owner(&source.source)?;
+        let bound;
+        let source = if source.subject_id == self.subject_id()
+            && self.subject_id() != self.config.scoped_runtime.mounted_subject_id
+        {
+            bound = self.bound_visual_episode(source);
+            &bound
+        } else {
+            source
+        };
         if source.memory_space_id != self.config.memory_space_id
             || source.subject_id != self.config.scoped_runtime.mounted_subject_id
             || source.relationship_id.as_deref()

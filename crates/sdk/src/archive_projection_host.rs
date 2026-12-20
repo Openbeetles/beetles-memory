@@ -398,11 +398,11 @@ pub(super) fn validate_memory_space_projection_ownership(
         .iter()
         .map(|doc| ((doc.namespace.clone(), doc.key.clone()), doc.value.clone()))
         .collect_btree_map();
-    let namespaces = docs
-        .keys()
-        .map(|(namespace, _)| namespace.clone())
-        .collect_btree_set()
-        .into_iter()
+    // Empty owner lanes still participate in the archive. Inferring the
+    // selection from surviving rows loses head/material namespaces when the
+    // last record was deleted but its authoritative scope root remains.
+    let namespaces = store_internal::schema::store_memory_space_archive_json_namespaces()
+        .map(str::to_owned)
         .collect::<Vec<_>>();
     let owned_addresses = store_internal::scoped_projection_json_addresses(
         &namespaces,

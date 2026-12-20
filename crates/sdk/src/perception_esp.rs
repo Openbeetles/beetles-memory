@@ -165,10 +165,6 @@ impl MemoryRuntime {
         Err(unsupported())
     }
 
-    pub(crate) fn clear_perception_session_ram_only(&self) -> Result<Vec<VisualSourceRevocation>> {
-        Ok(Vec::new())
-    }
-
     pub fn revoke_all_current_visual_sources(
         &self,
         _unavailable_capabilities: Vec<PerceptionCapabilitySnapshot>,

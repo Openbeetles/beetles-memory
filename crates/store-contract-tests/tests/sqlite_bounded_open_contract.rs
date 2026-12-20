@@ -98,7 +98,10 @@ fn verify_retained_production_sqlite_corruption_and_repair() {
         std::fs::read(&path).unwrap() == before,
         "authority failure changed the database"
     );
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    let lock = root.join("copy.sqlite3.bm-lock");
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+    assert_eq!(std::fs::symlink_metadata(&lock).unwrap().len(), 0);
+    std::fs::remove_file(lock).unwrap();
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(root).unwrap();
 }

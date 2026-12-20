@@ -387,3 +387,108 @@ fn joint_fact_requires_every_human_and_all_sources_to_remain_live() {
     assert!(store.read_shared_message(&c, &live.id).is_err());
     assert!(recall().is_empty());
 }
+
+#[test]
+fn recreated_sender_and_controller_can_share_only_current_instance() {
+    let store = support::empty_store_platform(support::host_test_profile());
+    let prior = mount(&store, AGENTS[0], WRITE_CHAT);
+    let peer = mount(&store, AGENTS[1], "shared");
+    let publish = |sender: &MemoryRuntime, recipient: &MemoryRuntime, name: &str| {
+        sender.finalize_turn(turn(sender, name)).unwrap();
+        let offer = store
+            .propose_share(
+                sender,
+                ShareDraft {
+                    operation_id: "repeat",
+                    conversation_id: "window-a",
+                    turn_id: "turn-name",
+                    sequence: 1,
+                    recipients: &[recipient],
+                    expires_at: 1_900_000_000,
+                    reason: "verified sender",
+                },
+            )
+            .unwrap();
+        let approved = store
+            .decide_share(sender, &offer, Approve, &mut Owner)
+            .unwrap();
+        let live = store
+            .decide_share(sender, &approved, Publish, &mut Owner)
+            .unwrap();
+        assert_eq!(
+            store.read_shared_message(recipient, &live.id).unwrap(),
+            format!("以后叫我{name}")
+        );
+        live
+    };
+    let old = publish(&prior, &peer, "Before");
+    for who in [
+        prior.subject_id(),
+        prior.scoped_runtime().actor_subject_id.as_str(),
+    ] {
+        let current = root(&store);
+        let previous = current.registry.active_ref(who).unwrap();
+        let original = current.registry.subject(who).unwrap().clone();
+        let mut retired = original.clone();
+        retired.lifecycle_state = bm_sdk::SubjectLifecycleState::Retired;
+        let mut rows = current.registry.clone();
+        rows.upsert_subject(retired).unwrap();
+        let retired = store
+            .compare_exchange_subject_registry(&current, rows)
+            .unwrap();
+        let mut rows = retired.registry.clone();
+        rows.recreate_subject(&previous, original).unwrap();
+        store
+            .compare_exchange_subject_registry(&retired, rows)
+            .unwrap();
+    }
+    let mount_fresh = |agent, chat| {
+        support::test_runtime_with_subject_registry(
+            store.clone(),
+            agent,
+            &primary_human_subject_id("owner-default"),
+            chat,
+            root(&store).registry,
+        )
+    };
+    let current = mount_fresh(AGENTS[0], WRITE_CHAT);
+    let receiver = mount_fresh(AGENTS[1], "shared");
+    assert!(store.read_shared_message(&receiver, &old.id).is_err());
+    assert_eq!(
+        current
+            .subject_registry()
+            .active_ref(current.subject_id())
+            .unwrap()
+            .incarnation,
+        2
+    );
+    {
+        let mut manual = turn(&current, "Batch");
+        manual.turn.conversation.conversation_id = Some("manual-archive".into());
+        manual.turn.turn_id = "manual".into();
+        let report = current
+            .commit_transcript(bm_sdk::MemoryTranscriptCommitRequest {
+                turn: manual.turn,
+                host_refs: vec![],
+            })
+            .unwrap();
+        assert!(report.transcript_commit.unwrap().committed);
+        let mut batch = turn(&current, "Batch");
+        batch.turn.conversation.conversation_id = Some("manual-archive".into());
+        batch.turn.turn_id = "batch".into();
+        let report = current
+            .finalize_turn_batch(bm_sdk::MemoryTurnBatchFinalizeRequest {
+                items: vec![bm_sdk::MemoryTurnBatchFinalizeItem {
+                    turn: batch.turn,
+                    learning: batch.learning,
+                }],
+                pressure: batch.pressure,
+                mode_input: batch.mode_input,
+            })
+            .unwrap();
+        assert_eq!(report.committed_count, 1);
+    }
+    let new = publish(&current, &receiver, "After");
+    assert_ne!(old.id, new.id);
+    assert!(store.read_shared_message(&peer, &new.id).is_err());
+}

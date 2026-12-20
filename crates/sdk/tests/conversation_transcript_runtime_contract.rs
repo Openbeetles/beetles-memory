@@ -2208,13 +2208,12 @@ fn private_garden_self_work_records_private_garden_derived_refs_without_raw_cont
         .iter()
         .find(|derived| derived.plane == DerivedMemoryPlane::PrivateGarden)
         .expect("private garden self-work should be linked to transcript evidence");
+    assert_eq!(private_ref.store_key, before[0].key);
     assert_eq!(
         private_ref.store_key,
-        format!(
-            "private_garden:{}::journal/qingchuan.md",
-            runtime.subject_id()
-        )
+        report.private_garden_self_work.manifest[0].store_key
     );
+    assert!(!private_ref.store_key.contains("qingchuan.md"));
     assert_eq!(private_ref.source.turn_id, turn_id);
     assert!(private_ref.source.message_id.is_none());
     assert_eq!(
@@ -3475,3 +3474,7 @@ fn admit_soul_turn(
         .is_some());
     request
 }
+
+#[cfg(feature = "sqlite-store")]
+#[path = "conversation_transcript_runtime_contract/garden.rs"]
+mod garden;

@@ -356,10 +356,13 @@ impl MemoryRuntime {
     #[inline(never)]
     pub fn commit_transcript(
         &self,
-        request: MemoryTranscriptCommitRequest,
+        mut request: MemoryTranscriptCommitRequest,
     ) -> Result<MemoryTranscriptCommitReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("commit_transcript", self.capabilities.write)?;
+        if let Some(names) = &self.config.names {
+            names.bind_turn(&self.config.scoped_runtime, &mut request.turn);
+        }
         let _guard = self.config.store.transcript_guard()?;
         let committed = self.commit_turn_core(&request.turn, request.host_refs, None, false)?;
         let lifecycle_report = self.make_lifecycle_report(
@@ -387,6 +390,10 @@ impl MemoryRuntime {
         &self,
         request: MemoryTurnFinalizeRequest,
     ) -> Result<MemoryTurnFinalizeReport> {
+        let mut request = request;
+        if let Some(names) = &self.config.names {
+            names.bind_turn(&self.config.scoped_runtime, &mut request.turn);
+        }
         self.finalize_turn_ref(&request)
     }
 

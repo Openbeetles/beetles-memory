@@ -291,7 +291,7 @@ impl StorePlatform {
             governance_current_binding: Arc::default(),
             schema_manifest,
             open_report: report,
-            read_only_cursor_seed: None,
+            mount_cursor_seed: Arc::new(query_keyring::MountCursorSeed::new()?),
             subject_authority: None,
             runtime_budget_authority,
             subject_soul_open_closure_certificate,
@@ -327,9 +327,6 @@ impl StorePlatform {
                 }
                 Err(error) => return Err(error),
             }
-        }
-        if platform.open_report.mount_mode == crate::StoreMountMode::ReadOnlyCapacity {
-            platform.read_only_cursor_seed = Some(Arc::new(query_keyring::MountCursorSeed::new()?));
         }
         let report = platform.open_report.clone();
         Ok((platform, report))
@@ -823,10 +820,21 @@ impl StorePlatform {
         intent_digest: Option<&str>,
     ) -> Result<Option<MemoryMutationReceipt>> {
         let key = identity.storage_key();
-        let addresses = [
+        use crate::store_internal::schema::{
+            composite_result_required_for, validate_composite_result,
+            SubjectSoulDurableOperationResultV1, SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
+        };
+        let composite = composite_result_required_for(identity.operation_kind());
+        let mut addresses = vec![
             (MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(), key.clone()),
             (MEMORY_MUTATION_AUDIT_NAMESPACE.to_string(), key.clone()),
         ];
+        if composite {
+            addresses.push((
+                SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE.to_owned(),
+                key.clone(),
+            ));
+        }
         for (namespace, key) in &addresses {
             admit_store_json_address(namespace, key, "memory_mutation_operation_pair_read")?;
         }
@@ -849,6 +857,33 @@ impl StorePlatform {
             .map(bm_core::compact_runtime::json::from_value::<MemoryMutationAuditRecord>)
             .transpose()
             .map_err(|error| Error::config("memory_mutation_audit_read", error.to_string()))?;
+        if composite {
+            let result =
+                pair.json
+                    .iter()
+                    .find(|doc| doc.namespace == SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE)
+                    .and_then(|row| row.value.clone())
+                    .map(
+                        bm_core::compact_runtime::json::from_value::<
+                            SubjectSoulDurableOperationResultV1,
+                        >,
+                    )
+                    .transpose()
+                    .map_err(|_| {
+                        Error::config_code(
+                            "memory_write_transaction_repair_required",
+                            "invalid_composite_owner_result",
+                        )
+                    })?;
+            if let Some(receipt) = &receipt {
+                validate_composite_result(receipt, result.as_ref())?;
+            } else if result.is_some() {
+                return Err(Error::config_code(
+                    "memory_write_transaction_repair_required",
+                    "orphan_composite_owner_result",
+                ));
+            }
+        }
         match (receipt, audit) {
             (None, None) => Ok(None),
             (Some(receipt), Some(audit)) => {
@@ -1195,6 +1230,7 @@ impl StorePlatform {
             &mut preconditions,
             transaction_timestamp,
             runtime_budget,
+            mutation_operation.filter(|op|op.subject_soul_authorized() && op.identity().operation_kind()==bm_core::memory::MemoryMutationOperationKind::RetiredSubjectResidueErase).map(|op|op.identity()),
         )?;
         super::super::procedural_feedback::source_dependents::append(
             self,

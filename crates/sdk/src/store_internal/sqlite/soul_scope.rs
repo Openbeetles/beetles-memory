@@ -162,13 +162,15 @@ pub(crate) struct OwnerProof {
     file: SqliteFileIdentity,
     pub(crate) id: [u8; 16],
     reader: std::sync::Arc<Mutex<Option<Connection>>>,
+    _lease: maintenance::Lease,
 }
 impl OwnerProof {
-    pub(super) fn new(file: SqliteFileIdentity, id: [u8; 16]) -> Self {
+    pub(super) fn new(file: SqliteFileIdentity, id: [u8; 16], lease: maintenance::Lease) -> Self {
         Self {
             file,
             id,
             reader: Default::default(),
+            _lease: lease,
         }
     }
     pub(crate) fn proves_absence(&self, space: &str, subject: Option<&str>, object: &str) -> bool {

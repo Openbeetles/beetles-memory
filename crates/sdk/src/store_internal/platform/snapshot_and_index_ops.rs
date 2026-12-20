@@ -1384,27 +1384,6 @@ pub(super) fn build_runtime_event(
     .with_payload("result", "ok")
 }
 
-pub(super) fn private_garden_key_prefix(mounted_subject_id: &str) -> String {
-    format!("{mounted_subject_id}::")
-}
-
-pub(super) fn private_garden_key(mounted_subject_id: &str, doc_path: &str) -> String {
-    format!(
-        "{}{doc_path}",
-        private_garden_key_prefix(mounted_subject_id)
-    )
-}
-
-pub(super) fn private_garden_record(doc: &PrivateGardenDoc) -> PrivateGardenDocRecord {
-    PrivateGardenDocRecord {
-        path: doc.path.clone(),
-        updated_at: doc.updated_at,
-        revision: doc.revision,
-        bytes: doc.content.len(),
-        preview: doc.content.chars().take(160).collect(),
-    }
-}
-
 pub(super) fn triple_key(a: &str, b: &str, c: &str) -> String {
     format!("{a}::{b}::{c}")
 }

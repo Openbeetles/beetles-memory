@@ -8,7 +8,7 @@ use super::LongTermControlOperation;
 pub const MEMORY_MUTATION_RECEIPT_SCHEMA_VERSION: u32 = 1;
 pub const MEMORY_MUTATION_RECEIPT_NAMESPACE: &str = "memory_mutation_receipts";
 pub const MEMORY_MUTATION_AUDIT_NAMESPACE: &str = "memory_mutation_audits";
-const OPERATION_STORAGE_KEY_DOMAIN: &str = "memory_mutation_operation_storage_key_v1";
+const OPERATION_STORAGE_KEY_DOMAIN: &str = "memory_mutation_operation_storage_key_v2";
 const OPERATION_ID_DIGEST_DOMAIN: &str = "memory_mutation_operation_id_v1";
 const MAX_OPERATION_COMPONENT_BYTES: usize = 256;
 
@@ -16,6 +16,8 @@ const MAX_OPERATION_COMPONENT_BYTES: usize = 256;
 #[serde(deny_unknown_fields)]
 pub struct MemoryMutationOperationIdentity {
     operation_id_digest: String,
+    mounted_incarnation: u64,
+    actor_incarnation: u64,
     memory_space_id: String,
     mounted_subject_id: String,
     actor_subject_id: String,
@@ -23,6 +25,72 @@ pub struct MemoryMutationOperationIdentity {
 }
 
 impl MemoryMutationOperationIdentity {
+    pub fn for_subjects(
+        operation_id: impl Into<String>,
+        mounted: &super::authorization::SubjectRef,
+        actor: &super::authorization::SubjectRef,
+        kind: MemoryMutationOperationKind,
+    ) -> Result<Self> {
+        if mounted.space_id != actor.space_id || mounted.incarnation == 0 || actor.incarnation == 0
+        {
+            return Err(Error::invalid_input(
+                "mutation_operation_identity",
+                "invalid subject instances",
+            ));
+        }
+        let mut identity = Self::new(
+            operation_id,
+            &mounted.space_id,
+            &mounted.subject_id,
+            &actor.subject_id,
+            kind,
+        )?;
+        identity.mounted_incarnation = mounted.incarnation;
+        identity.actor_incarnation = actor.incarnation;
+        Ok(identity)
+    }
+
+    /// Bind a caller's logical identity to a verified runtime without rehashing
+    /// the operation ID. An already-bound request must belong to these instances.
+    pub fn bind_runtime_subjects(
+        mut self,
+        public: &super::SubjectScopedRuntime,
+        bound: &super::PrivateFactScope,
+    ) -> Result<Self> {
+        self.validate_contract()?;
+        let mounted = bound.mounted();
+        let actor = bound.actor();
+        if self.memory_space_id != public.memory_space_id
+            || self.memory_space_id != mounted.space_id
+            || self.mounted_subject_id != public.mounted_subject_id
+            || self.actor_subject_id != public.actor_subject_id
+            || public.relationship_scope.as_ref() != bound.relationship()
+            || (self.mounted_incarnation != 0
+                && (self.mounted_incarnation != mounted.incarnation
+                    || self.actor_incarnation != actor.incarnation))
+        {
+            return Err(Error::conflict(
+                "mutation_operation_identity",
+                "operation_subject_mismatch",
+            ));
+        }
+        self.mounted_subject_id.clone_from(&mounted.subject_id);
+        self.actor_subject_id.clone_from(&actor.subject_id);
+        self.mounted_incarnation = mounted.incarnation;
+        self.actor_incarnation = actor.incarnation;
+        self.validate_contract()?;
+        Ok(self)
+    }
+
+    pub fn mounted_incarnation(&self) -> u64 {
+        self.mounted_incarnation
+    }
+    pub fn actor_incarnation(&self) -> u64 {
+        self.actor_incarnation
+    }
+
+    /// For non-instance operations. Mounted operations must use for_subjects.
+
     pub fn new(
         operation_id: impl Into<String>,
         memory_space_id: impl Into<String>,
@@ -33,6 +101,8 @@ impl MemoryMutationOperationIdentity {
         let operation_id = operation_id.into();
         validate_component(&operation_id, "operation_id")?;
         let identity = Self {
+            mounted_incarnation: 0,
+            actor_incarnation: 0,
             operation_id_digest: domain_separated_sha256(
                 OPERATION_ID_DIGEST_DOMAIN,
                 &[operation_id.as_bytes()],
@@ -73,7 +143,9 @@ impl MemoryMutationOperationIdentity {
             &[
                 self.memory_space_id.as_bytes(),
                 self.mounted_subject_id.as_bytes(),
+                self.mounted_incarnation.to_be_bytes().as_slice(),
                 self.actor_subject_id.as_bytes(),
+                self.actor_incarnation.to_be_bytes().as_slice(),
                 operation_kind.as_bytes(),
                 self.operation_id_digest.as_bytes(),
             ],
@@ -81,6 +153,12 @@ impl MemoryMutationOperationIdentity {
     }
 
     pub fn validate_contract(&self) -> Result<()> {
+        if (self.mounted_incarnation == 0) != (self.actor_incarnation == 0) {
+            return Err(Error::invalid_input(
+                "mutation_operation_identity",
+                "incomplete instance binding",
+            ));
+        }
         validate_sha256_digest(&self.operation_id_digest, "operation_id_digest")?;
         validate_component(&self.memory_space_id, "memory_space_id")?;
         validate_component(&self.mounted_subject_id, "mounted_subject_id")?;
@@ -91,6 +169,10 @@ impl MemoryMutationOperationIdentity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "plane", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MemoryMutationOperationKind {
+    RetiredSubjectResidueErase,
+    RuntimeSkillErase,
+    ContinuityCapsuleErase,
+    VisualMemoryWithdrawal,
     Write,
     ConversationCompaction,
     CreateConversation,
@@ -119,6 +201,10 @@ pub enum MemoryMutationOperationKind {
 impl MemoryMutationOperationKind {
     fn canonical_key(self) -> String {
         match self {
+            Self::RetiredSubjectResidueErase => "retired_subject_residue_erase".to_string(),
+            Self::RuntimeSkillErase => "runtime_skill_erase".to_string(),
+            Self::ContinuityCapsuleErase => "continuity_capsule_erase".to_string(),
+            Self::VisualMemoryWithdrawal => "visual_memory_withdrawal".to_string(),
             Self::Write => "write".to_string(),
             Self::ConversationCompaction => "conversation_compaction".to_string(),
             Self::CreateConversation => "create_conversation".to_string(),
@@ -157,6 +243,53 @@ pub enum MemoryMutationEffect {
     Noop,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ResidueSelection {
+    pub evidence: bool,
+    pub runtime_skills: bool,
+    pub continuity_capsules: bool,
+    pub working_continuity: bool,
+    /// Includes every protected layer, including private garden.
+    pub soul: bool,
+}
+
+impl ResidueSelection {
+    fn includes(&self, n: &ResidueCounts) -> bool {
+        (self.evidence || n.evidence == 0)
+            && (self.runtime_skills || n.runtime_skills == 0)
+            && (self.continuity_capsules || n.continuity_capsules == 0)
+            && (self.working_continuity || n.working_continuity == 0)
+            && (self.soul || (n.souls == 0 && n.soul_layers == 0 && n.private_garden_docs == 0))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResidueCounts {
+    pub evidence: u64,
+    pub runtime_skills: u64,
+    pub continuity_capsules: u64,
+    pub working_continuity: u64,
+    // One lifecycle owner including all its private layers and history.
+    pub souls: u64,
+    pub soul_layers: u64,
+    pub private_garden_docs: u64,
+}
+impl ResidueCounts {
+    pub fn total(&self) -> Option<u64> {
+        [
+            self.evidence,
+            self.runtime_skills,
+            self.continuity_capsules,
+            self.working_continuity,
+            self.souls,
+        ]
+        .into_iter()
+        .try_fold(0u64, u64::checked_add)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryMutationReplayDecision {
     Replay,
@@ -164,7 +297,25 @@ pub enum MemoryMutationReplayDecision {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub enum MemoryMutationBusinessResult {
+    Erasure {
+        planes: ResidueSelection,
+        erased: ResidueCounts,
+        remaining: ResidueCounts,
+        soul_result_digest: Option<String>,
+    },
+    VisualWithdrawal {
+        owner_effect_digest: String,
+        deleted: bool,
+        redacted_turns: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryMutationReceipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_result: Option<MemoryMutationBusinessResult>,
     pub schema_version: u32,
     pub identity: MemoryMutationOperationIdentity,
     pub intent_digest: String,
@@ -179,6 +330,8 @@ pub struct MemoryMutationReceipt {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryMutationAuditRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_result_digest: Option<String>,
     pub schema_version: u32,
     pub audit_record_id: String,
     pub identity: MemoryMutationOperationIdentity,
@@ -210,6 +363,7 @@ impl MemoryMutationAuditRecord {
             )
         })?;
         let record = Self {
+            business_result_digest: None,
             schema_version: MEMORY_MUTATION_RECEIPT_SCHEMA_VERSION,
             audit_record_id: identity.storage_key(),
             identity,
@@ -227,6 +381,7 @@ impl MemoryMutationAuditRecord {
 
     pub fn validate_contract(&self) -> Result<()> {
         let receipt = MemoryMutationReceipt {
+            business_result: None,
             schema_version: self.schema_version,
             identity: self.identity.clone(),
             intent_digest: self.intent_digest.clone(),
@@ -273,6 +428,7 @@ impl MemoryMutationReceipt {
             )
         })?;
         let receipt = Self {
+            business_result: None,
             schema_version: MEMORY_MUTATION_RECEIPT_SCHEMA_VERSION,
             audit_record_id: identity.storage_key(),
             identity,
@@ -338,12 +494,79 @@ impl MemoryMutationReceipt {
         }
     }
 
+    /// Stored under the receipt key. Bind the public result to the independent
+    /// audit row, including the exact operation, effect plan and transaction.
+    pub fn business_result_digest(&self) -> Result<Option<String>> {
+        match (self.identity.operation_kind(), &self.business_result) {
+            (
+                MemoryMutationOperationKind::VisualMemoryWithdrawal,
+                Some(MemoryMutationBusinessResult::VisualWithdrawal {
+                    deleted: true,
+                    owner_effect_digest,
+                    ..
+                }),
+            ) if self.changed_count == 1 && self.effect == MemoryMutationEffect::Changed => {
+                validate_sha256_digest(owner_effect_digest, "owner_effect_digest")?;
+            }
+            (
+                MemoryMutationOperationKind::RetiredSubjectResidueErase
+                | MemoryMutationOperationKind::RuntimeSkillErase
+                | MemoryMutationOperationKind::ContinuityCapsuleErase,
+                Some(MemoryMutationBusinessResult::Erasure {
+                    planes,
+                    erased,
+                    remaining,
+                    soul_result_digest,
+                }),
+            ) if *planes != ResidueSelection::default()
+                && planes.includes(erased)
+                && planes.includes(remaining)
+                && erased.total() == Some(self.changed_count)
+                && erased.private_garden_docs <= erased.soul_layers
+                && remaining.private_garden_docs <= remaining.soul_layers
+                && remaining.total().is_some()
+                && erased.souls == u64::from(soul_result_digest.is_some()) =>
+            {
+                if let Some(digest) = soul_result_digest {
+                    validate_sha256_digest(digest, "soul_result_digest")?;
+                }
+            }
+            (
+                MemoryMutationOperationKind::RetiredSubjectResidueErase
+                | MemoryMutationOperationKind::RuntimeSkillErase
+                | MemoryMutationOperationKind::ContinuityCapsuleErase
+                | MemoryMutationOperationKind::VisualMemoryWithdrawal,
+                _,
+            )
+            | (_, Some(_)) => {
+                return Err(Error::config_code(
+                    "memory_write_transaction_repair_required",
+                    "mutation_business_result_mismatch",
+                ));
+            }
+            (_, None) => return Ok(None),
+        }
+        let bytes = crate::compact_runtime::json::to_vec(&(
+            &self.audit_record_id,
+            &self.intent_digest,
+            &self.effect_plan_digest,
+            &self.transaction_id,
+            &self.business_result,
+        ))
+        .map_err(|error| Error::config("memory_mutation_business_result", error.to_string()))?;
+        Ok(Some(domain_separated_sha256(
+            "memory_mutation_business_result_v1",
+            &[&bytes],
+        )))
+    }
+
     /// Verifies that a durable mutation receipt and its authoritative audit
     /// record are both contract-valid and bound to the exact same operation.
     pub fn validate_pair_with_audit(&self, audit: &MemoryMutationAuditRecord) -> Result<()> {
         self.validate_contract()?;
         audit.validate_contract()?;
-        if audit.audit_record_id != self.audit_record_id
+        if audit.business_result_digest != self.business_result_digest()?
+            || audit.audit_record_id != self.audit_record_id
             || audit.identity != self.identity
             || audit.intent_digest != self.intent_digest
             || audit.effect_plan_digest != self.effect_plan_digest

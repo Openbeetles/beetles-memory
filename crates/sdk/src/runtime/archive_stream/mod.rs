@@ -70,7 +70,7 @@ impl MemoryRuntime {
 
     fn write_scope_stream(
         &self,
-        request: MemorySpaceExportRequest,
+        mut request: MemorySpaceExportRequest,
         destination: &Path,
         visual: bool,
         mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
@@ -81,7 +81,7 @@ impl MemoryRuntime {
             EXPORT
         };
         self.ensure_visible(operation, self.capabilities.export)?;
-        self.ensure_runtime_archive_scope(
+        request.scope = self.ensure_runtime_archive_scope(
             operation,
             &request.scope,
             request.private_material_policy,
@@ -203,7 +203,7 @@ impl MemoryRuntime {
         mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
     ) -> Result<MemorySpaceArchiveStreamReport> {
         self.ensure_visible(IMPORT, self.capabilities.import)?;
-        self.ensure_runtime_archive_scope(IMPORT, &scope, policy)?;
+        let scope = self.ensure_runtime_archive_scope(IMPORT, &scope, policy)?;
         let platform = self.store_platform_for_memory_space(IMPORT)?;
         let native = platform.sqlite_archive_source()?;
         let store_scope = crate::store_scoped_projection_scope(&scope)?;
@@ -308,7 +308,7 @@ impl MemoryRuntime {
         mut on_progress: impl FnMut(u64) -> ControlFlow<()>,
     ) -> Result<MemorySpaceArchiveStreamReport> {
         self.ensure_visible(IMPORT, self.capabilities.import)?;
-        self.ensure_runtime_archive_scope(IMPORT, &scope, policy)?;
+        let scope = self.ensure_runtime_archive_scope(IMPORT, &scope, policy)?;
         let platform = self.store_platform_for_memory_space(IMPORT)?;
         platform.sqlite_archive_source()?;
         let budget = self.runtime_budget();

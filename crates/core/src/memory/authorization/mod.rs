@@ -1,5 +1,6 @@
 //! Pure contracts. The SDK resolves trusted inputs and issues the actual one-effect permit.
 mod identity;
+mod instance;
 pub use identity::*;
 
 use serde::{Deserialize, Serialize};

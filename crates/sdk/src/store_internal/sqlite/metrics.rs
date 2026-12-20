@@ -6,6 +6,7 @@ pub(crate) fn read_external(
     path: &Path,
     capacity: StoreCapacityBudget,
 ) -> Result<StoreMetricEventSourceRead> {
+    let _lease = maintenance::Lease::shared(path, std::time::Duration::ZERO)?;
     let identity = sqlite_file_identity(path)?.ok_or_else(|| {
         Error::config(
             "runtime_metrics_event_store_root",

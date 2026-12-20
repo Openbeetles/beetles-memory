@@ -2,9 +2,26 @@
 
 SDK API 是主要入口。宿主项目应通过 `bm-sdk` 进入，或通过 `bm-entry` 加协议 adapter 进入；不应自行实现记忆 schema、store envelope、replay 格式或 adapter dispatch 规则。
 
+## Store v34 的数据管理
+
+新库使用 v34。遇到格式不匹配请保留原库及其伴随文件，停止写入。SDK 不会自动迁移或清空旧库。重新创建同名主体会分配新化身。请重新挂载，并从当前运行时读取新的对象引用、版本和分页光标。
+
+| 操作 | 调用与结果 |
+| --- | --- |
+| 删除转录 | 对回合或整个会话请求 `DeleteRaw` 可包含未结单回合。整批须属于获授权的账户和关系。删除生效后原文不可再读，ESP 可分批回收存储。 |
+| 回查超限工具输出 | 宿主先保存外部内容并在追加时传入 `external_spill_hint`。首包丢失时，以原操作 ID 重试，用 `read_turn_items_page` 按回合和 `call_id` 定位。仅获授权的 `HostUi` 和 `RawOwnerOnly` 可取回保留的指针。宿主负责外部对象校验和清理。 |
+| 撤回视觉记忆 | 调用 `forget_visual_memory(requester, source, operation_id)` 或 `forbid_visual_source_memory(requester, source, operation_id)`。重试保持全部参数一致。检查 `deleted`、`redacted_turns`、`replayed` 和 `receipt`，独立视觉记忆被删除时脱敏回合数可以为零。 |
+| 删除证据 | `MemoryEvidenceDocumentMutation::Delete` 使用读取时取得的 `owner`（含 revision）与 `scope`。同名新文档须重新取引用。 |
+| 检查记忆图 | 有 `memory_graph_inspect` 能力时调用 `list_memory_graph`。保持视图和过滤条件一致，原样回传 `next_cursor`。冲突后重新分页。`MaintenanceRequired` 表示无法验证，不应显示为空图。 |
+| 清理当前主体 | 使用 `erase_retired_runtime_skill` 提交已退役技能的精确 locator。先取 `continuity_capsule_set_digest`，再用 `erase_continuity_capsules` 清理确认过的集合。两个操作都要求自己的操作 ID。 |
+
+退役前通过 `SubjectRegistry::retire_with_relationships` 记录关系并用 `compare_exchange_subject_registry` 提交。宿主在受信边界实现 `RetirementAuthority`，固定授权版本并验证请求和人类确认。用同一 Store 的治理者运行时调用 `inspect_retired_subject_residue`，通过 `plane(...)` 读取选择范围内的计数及阻断状态。向 `erase_retired_subject_residue` 提交相同选择、`authority`、`set_digest`、`result_incarnation` 及操作 ID。删除 Soul 涵盖 Private Garden，须另附关联人类的 Delete 确认。阻断多个 Soul 时整笔无写入，按单代分别重新检查和授权。ESP 不提供这组擦除和图谱检查操作。
+
+SQLite 紧缩仅在通过文件系统检查的 macOS 和 Linux 上开放。关闭所有 Store、派生读句柄和外部 SQLite 连接，防止其他程序打开文件，再调用 `MemoryStoreHandle::compact_sqlite(&config)`。保留同目录维护锁。检查 `verified` 和前后字节数。失败时用 `SqliteCompactionReport::reclaimed_before_error(&err)` 查询已提交的归档回收行数。发布状态未确认时先重开验证，保留无法识别的残留。紧缩结果只覆盖当前主文件，备份、快照、外部对象和底层介质另行管理。
+
 ## 0.16.0 SDK 连续体、批量提交、协作让权与嵌入式存储合同
 
-`v0.16.0` 标签使用 Store v21。当前 `bm-sdk` 工作区使用 **Store v28**（`STORE_SCHEMA_VERSION = 28`，拒绝读取 Store v27 及更早旧代次数据，无自动迁移），提供 `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` 与 `MemoryProjectionOptions` 统一投影选项、`EntryRuntime::builder` 构造器、可注入 `EmbeddedStorageIo`（`StoreBackendConfig::with_embedded_storage_io`）与追加式 `wal.log`、跨会话受关系门禁约束的 `SubjectWorkingContinuityV1`、平级 `MemoryRuntime::finalize_turn_batch` 与 `MemoryRuntime::project_brief` 入口，以及后台治理协作让权（`GovernanceExecutionPortFailure::Yielded`、`MemoryLearningCycleOutcome::Yielded` 与 `MemoryLearningEngine::attach_subject_wide`）。同时完整保留 0.15.2 的有界重试 owner、`PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`。历史 tag 发布说明见[0.16.0 源码说明](release-notes-0.16.0.md)、[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
+`v0.16.0` 标签使用 Store v21。当前 `bm-sdk` 工作区使用 **Store v34**（`STORE_SCHEMA_VERSION = 34`，拒绝读取 Store v33 及更早旧代次数据，无自动迁移），提供 `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` 与 `MemoryProjectionOptions` 统一投影选项、`EntryRuntime::builder` 构造器、可注入 `EmbeddedStorageIo`（`StoreBackendConfig::with_embedded_storage_io`）与追加式 `wal.log`、跨会话受关系门禁约束的 `SubjectWorkingContinuityV1`、平级 `MemoryRuntime::finalize_turn_batch` 与 `MemoryRuntime::project_brief` 入口，以及后台治理协作让权（`GovernanceExecutionPortFailure::Yielded`、`MemoryLearningCycleOutcome::Yielded` 与 `MemoryLearningEngine::attach_subject_wide`）。同时完整保留 0.15.2 的有界重试 owner、`PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`。历史 tag 发布说明见[0.16.0 源码说明](release-notes-0.16.0.md)、[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
 
 ## 0.14.0 macOS SDK 视觉感知
 

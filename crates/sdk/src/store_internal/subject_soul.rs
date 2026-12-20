@@ -209,6 +209,8 @@ pub(crate) struct SubjectSoulStoreMutationPlan {
     composite_binding_verified: bool,
 }
 
+mod retirement;
+
 impl SubjectSoulStoreMutationPlan {
     pub(crate) fn new(
         core_intent_digest: &str,
@@ -283,6 +285,42 @@ impl SubjectSoulStoreMutationPlan {
             plane: SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE.to_string(),
             record_key: receipt_key,
         });
+        let visual_withdrawal = operation.identity().operation_kind()
+            == bm_core::memory::MemoryMutationOperationKind::VisualMemoryWithdrawal;
+        let retirement = operation.identity().operation_kind()
+            == bm_core::memory::MemoryMutationOperationKind::RetiredSubjectResidueErase;
+        let operation = if retirement {
+            retirement::bind_result(operation, &durable_result, &batch)?
+        } else if visual_withdrawal {
+            use bm_core::memory::MemoryMutationBusinessResult::VisualWithdrawal;
+            let Some(VisualWithdrawal {
+                deleted: true,
+                redacted_turns,
+                ..
+            }) = operation.business_result()
+            else {
+                return Err(SubjectSoulStoreFailure::repair(
+                    "missing visual withdrawal result",
+                ));
+            };
+            if batch.operation != "conversation.transcript.lifecycle.subject_soul"
+                || !batch.mutations.iter().any(|m| matches!(m,StoreMutation::PutJson{namespace,..} if namespace==super::perception::PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE))
+            {
+                return Err(SubjectSoulStoreFailure::repair("invalid visual withdrawal plan"));
+            }
+            let redacted_turns = *redacted_turns;
+            let owner_effect_digest = super::schema::visual_owner_effect_digest(
+                operation.transaction_id(),
+                Some(&durable_result),
+            );
+            operation.with_business_result(VisualWithdrawal {
+                deleted: true,
+                redacted_turns,
+                owner_effect_digest,
+            })
+        } else {
+            operation
+        };
         let plan = Self {
             expected_state,
             post_image,
@@ -293,9 +331,10 @@ impl SubjectSoulStoreMutationPlan {
             durable_result,
             core_intent_digest: core_intent_digest.to_string(),
             full_intent_digest: full_intent_digest.to_string(),
-            composite_binding_verified: core_intent_digest == full_intent_digest,
+            composite_binding_verified: !retirement && core_intent_digest == full_intent_digest,
         };
-        if plan.operation.intent_digest() != mor_intent_digest {
+        if !visual_withdrawal && !retirement && plan.operation.intent_digest() != mor_intent_digest
+        {
             return Err(SubjectSoulStoreFailure::repair(
                 "Subject Soul operation MOR intent is not bound to the full owner plan digest",
             ));
@@ -364,6 +403,38 @@ impl SubjectSoulStoreMutationPlan {
         preconditions: &[StoreJsonPrecondition],
         blob_preconditions: &[StoreBlobPrecondition],
     ) -> std::result::Result<Self, SubjectSoulStoreFailure> {
+        self.verify_additional_owner_plan(mutations, preconditions, blob_preconditions)?;
+        self.blob_preconditions = blob_preconditions.to_vec();
+        self.composite_binding_verified = true;
+        Ok(self)
+    }
+
+    fn verify_additional_owner_plan(
+        &self,
+        mutations: &[StoreMutation],
+        preconditions: &[StoreJsonPrecondition],
+        blob_preconditions: &[StoreBlobPrecondition],
+    ) -> std::result::Result<(), SubjectSoulStoreFailure> {
+        let expected = Self::additional_owner_digest(
+            &self.core_intent_digest,
+            mutations,
+            preconditions,
+            blob_preconditions,
+        )?;
+        if expected != self.full_intent_digest {
+            return Err(SubjectSoulStoreFailure::repair(
+                "Subject Soul operation full intent does not bind every additional owner effect",
+            ));
+        }
+        Ok(())
+    }
+
+    fn additional_owner_digest(
+        core: &str,
+        mutations: &[StoreMutation],
+        preconditions: &[StoreJsonPrecondition],
+        blob_preconditions: &[StoreBlobPrecondition],
+    ) -> std::result::Result<String, SubjectSoulStoreFailure> {
         let protected = mutations.iter().any(|mutation| {
             matches!(mutation,
                 StoreMutation::PutJson { namespace, .. }
@@ -380,21 +451,13 @@ impl SubjectSoulStoreMutationPlan {
                 "additional owner plan must not contain protected Soul/Relationship addresses",
             ));
         }
-        let expected = canonical_subject_soul_full_intent_digest(
-            &self.core_intent_digest,
+        canonical_subject_soul_full_intent_digest(
+            core,
             mutations,
             preconditions,
             blob_preconditions,
         )
-        .map_err(SubjectSoulStoreFailure::from_store)?;
-        if expected != self.full_intent_digest {
-            return Err(SubjectSoulStoreFailure::repair(
-                "Subject Soul operation full intent does not bind every additional owner effect",
-            ));
-        }
-        self.blob_preconditions = blob_preconditions.to_vec();
-        self.composite_binding_verified = true;
-        Ok(self)
+        .map_err(SubjectSoulStoreFailure::from_store)
     }
 
     pub(super) fn append_governance_blob_preconditions(
@@ -1179,6 +1242,10 @@ fn validate_subject_soul_closure_map(
             ))
             .ok_or_else(|| closure_error("Soul result audit lineage is missing"))?,
         )?;
+        if super::schema::composite_result_required_for(receipt.identity.operation_kind()) {
+            receipt.validate_pair_with_audit(&audit)?;
+            super::schema::validate_composite_result(&receipt, Some(&result))?;
+        }
         if receipt.identity != result.identity
             || audit.identity != result.identity
             || receipt.transaction_id

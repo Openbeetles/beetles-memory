@@ -35,6 +35,18 @@ impl SubjectRef {
         )
     }
 
+    /// Opaque, bounded owner component for physical keys. Never an authorization grant.
+    pub fn storage_subject_id(&self) -> String {
+        let mut hash = Sha256::new();
+        hash.update(b"bm/subject-instance/1");
+        for component in [&self.space_id, &self.subject_id] {
+            hash.update((component.len() as u64).to_be_bytes());
+            hash.update(component.as_bytes());
+        }
+        hash.update(self.incarnation.to_be_bytes());
+        encode_hex_32(&hash.finalize().into())
+    }
+
     pub(super) fn in_space(&self, space: &str) -> Decision<()> {
         self.validate()?;
         require(self.space_id == space, DenyReason::InvalidIdentity)

@@ -185,7 +185,7 @@ impl MemoryRuntime {
         // A relationship is an explicit continuity boundary. Never infer one
         // from the owner alone when the mount has no relationship grant.
         let owner = bm_core::memory::resolve_relationship_id(
-            self.subject_id(),
+            &c.scoped_runtime.mounted_subject_id,
             relationship.map(|r| r.relationship_id.as_str()),
             &scope.channel,
             scope.conversation_id_or_chat_id(),
@@ -195,7 +195,8 @@ impl MemoryRuntime {
             base.generation,
             c.subject_registry
                 .active_ref(&c.scoped_runtime.actor_subject_id)?,
-            c.subject_registry.active_ref(self.subject_id())?,
+            c.subject_registry
+                .active_ref(&c.scoped_runtime.mounted_subject_id)?,
             relationship.is_some(),
             owner,
         ))
@@ -205,7 +206,7 @@ impl MemoryRuntime {
             &[&address],
         );
         let ns = LAYER.canonical_namespace();
-        let prior = if let Some(doc) = stores.documents.get(&(ns.to_owned(), key.clone())) {
+        let prior = if let Some(doc) = stores.document(ns, &key)? {
             let review = Review::decode(&doc.body)?;
             if include_scheduled || review.at <= now {
                 stores.persona.mark_sources(&doc.source_lineage)?;

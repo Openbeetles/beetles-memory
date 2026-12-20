@@ -255,7 +255,7 @@ impl MemoryRuntime {
         );
         let planned_at = self.config.clock.now_secs();
         let initial_effects = self_runtime_initial_effects_from_private_garden_mutations(
-            &subject_soul_base.owner.subject_id,
+            &subject_soul_base,
             &private_garden_layer_mutations,
         )?;
         let PostTurnSelfRuntimePlan {
@@ -985,9 +985,12 @@ impl MemoryRuntime {
 
     pub fn commit_transcript(
         &self,
-        request: MemoryTranscriptCommitRequest,
+        mut request: MemoryTranscriptCommitRequest,
     ) -> Result<MemoryTranscriptCommitReport> {
         self.ensure_visible("write.transcript", self.capabilities.write)?;
+        if let Some(names) = &self.config.names {
+            names.bind_turn(&self.config.scoped_runtime, &mut request.turn);
+        }
         validate_turn_scope(
             &self.config.scope,
             &self.config.scoped_runtime,

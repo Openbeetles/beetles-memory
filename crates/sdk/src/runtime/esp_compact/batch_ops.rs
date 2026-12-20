@@ -224,6 +224,11 @@ impl MemoryRuntime {
     ) -> Result<MemoryTurnBatchFinalizeReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("finalize_turn_batch", self.capabilities.write)?;
+        if let Some(names) = &self.config.names {
+            for item in &mut request.items {
+                names.bind_turn(&self.config.scoped_runtime, &mut item.turn);
+            }
+        }
         Self::validate_esp_batch_items(&request.items)?;
         let guard = self.config.store.transcript_guard()?;
         let mut acc = self.init_esp_batch_accumulator(&request)?;

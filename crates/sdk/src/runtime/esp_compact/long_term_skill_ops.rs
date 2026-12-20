@@ -327,6 +327,10 @@ impl MemoryRuntime {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("write", self.capabilities.write)?;
         validate_public_memory_write_authority(&request)?;
+        let mut request = request;
+        if let Some(names) = &self.config.names {
+            names.bind_write(self, &mut request)?;
+        }
         let _guard = self.config.store.transcript_guard()?;
         let budget_report_id = self.shared_runtime_budget().report_id.clone();
         self.execute_write_inner(request, None, budget_report_id)
@@ -342,11 +346,14 @@ impl MemoryRuntime {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("write_operation", self.capabilities.write)?;
         validate_public_memory_write_authority(&request)?;
+        let mut request = request;
+        if let Some(names) = &self.config.names {
+            names.bind_write(self, &mut request)?;
+        }
         let _guard = self.config.store.transcript_guard()?;
         let op_id = operation_id.into();
-        let identity = MemoryMutationOperationIdentity::new(
+        let identity = self.mounted_operation_identity(
             &op_id,
-            &self.config.memory_space_id,
             &self.config.subject_id,
             &self.config.scoped_runtime.actor_subject_id,
             MemoryMutationOperationKind::Write,
@@ -728,6 +735,10 @@ impl MemoryRuntime {
             self.capabilities.long_term_control_mutation,
         )?;
         let _guard = self.config.store.transcript_guard()?;
+        let mut request = request;
+        if let Some(names) = &self.config.names {
+            names.bind_control(self, &mut request.operation)?;
+        }
         self.apply_fact_control(request, None)
     }
 
@@ -1128,6 +1139,10 @@ impl MemoryRuntime {
         )?;
         let _guard = self.config.store.transcript_guard()?;
         let op_id = operation_id.into();
+        let mut request = request;
+        if let Some(names) = &self.config.names {
+            names.bind_control(self, &mut request.operation)?;
+        }
         let op_kind = match &request.operation {
             MemoryLongTermMutation::Correct { .. } => LongTermControlOperation::Correct,
             MemoryLongTermMutation::Supersede { .. } => LongTermControlOperation::Supersede,
@@ -1138,9 +1153,8 @@ impl MemoryRuntime {
             MemoryLongTermMutation::ChangeScope { .. } => LongTermControlOperation::ChangeScope,
             MemoryLongTermMutation::ChangePrivacy { .. } => LongTermControlOperation::ChangePrivacy,
         };
-        let identity = MemoryMutationOperationIdentity::new(
+        let identity = self.mounted_operation_identity(
             &op_id,
-            &self.config.memory_space_id,
             &self.config.subject_id,
             &self.config.scoped_runtime.actor_subject_id,
             MemoryMutationOperationKind::LongTermControl { operation: op_kind },
@@ -1265,6 +1279,17 @@ impl MemoryRuntime {
         )?;
         Err(Error::config_code(
             "evidence_dependent_reconcile",
+            "unsupported_plane_on_esp",
+        ))
+    }
+
+    pub fn list_memory_graph(
+        &self,
+        _request: crate::MemoryGraphListRequest,
+    ) -> Result<crate::MemoryGraphListReport> {
+        self.ensure_visible("memory_graph.list", self.capabilities.memory_graph_inspect)?;
+        Err(Error::config_code(
+            "memory_graph.list",
             "unsupported_plane_on_esp",
         ))
     }

@@ -600,11 +600,10 @@ impl MemoryRuntime {
             .unwrap_or(&self.config.scoped_runtime.mounted_subject_id)
             .to_string();
         Ok(MemoryMutationExecutionContext {
-            identity: MemoryMutationOperationIdentity::new(
+            identity: self.mounted_operation_identity(
                 operation_id,
-                self.config.memory_space_id.clone(),
-                mounted_subject_id,
-                self.config.scoped_runtime.actor_subject_id.clone(),
+                &mounted_subject_id,
+                &self.config.scoped_runtime.actor_subject_id,
                 operation_kind,
             )?,
             intent_digest: sha256_field_digest(&[
@@ -637,6 +636,10 @@ impl MemoryRuntime {
             let lease = self.acquire_runtime_budget_lease()?;
             return self.execute_with_runtime_budget_lease(&lease, || self.write(request));
         }
+        let mut request = request;
+        if let Some(names) = &self.config.names {
+            names.bind_write(self, &mut request)?;
+        }
         self.write_internal(request, None, None)
     }
 
@@ -660,6 +663,12 @@ impl MemoryRuntime {
                 "replay.seed_runtime_skills",
                 "synthetic replay harness is disabled",
             ));
+        }
+        let mut owning_scope = owning_scope;
+        if let RuntimeSkillOwningScope::Subject { mounted_subject_id } = &mut owning_scope {
+            if mounted_subject_id == self.subject_id() {
+                mounted_subject_id.clone_from(&self.config.subject_id);
+            }
         }
         self.runtime_skill_transaction_scope(&owning_scope)?;
         let now = self.config.clock.now_secs();
@@ -733,6 +742,10 @@ impl MemoryRuntime {
             return self.execute_with_runtime_budget_lease(&lease, || {
                 self.write_operation(operation_id, request)
             });
+        }
+        let mut request = request;
+        if let Some(names) = &self.config.names {
+            names.bind_write(self, &mut request)?;
         }
         let canonical_request = canonical_memory_write_operation_request(&request);
         let space_shared_governor = match &request {
@@ -903,9 +916,18 @@ impl MemoryRuntime {
             loaded.existing_manifest.as_ref(),
             &mutations,
             fence.as_deref(),
+            &prepared.target_subject_id,
+            prepared.owner_incarnation,
         )?;
-        let planned_batch =
+        let guards = self.evidence_creation_guards(
+            store,
+            &runtime_budget,
+            &mutations,
+            &loaded.existing_by_id,
+        )?;
+        let mut planned_batch =
             self.plan_evidence_document_mutations(&prepared, &loaded, mutations, now_secs)?;
+        merge_json_preconditions(&mut planned_batch.preconditions, guards)?;
         let changed = planned_batch
             .summary
             .created
@@ -919,41 +941,12 @@ impl MemoryRuntime {
                 mutation_operation,
             );
         }
-        let mut owner_mutations = planned_batch.owner_mutations;
-        let next_manifest = GovernedEvidenceSourceClaimManifest::build(
-            &self.config.memory_space_id,
+        let (planned, next_digest) = self.evidence_owner_plan(
+            &mut planned_batch,
+            &loaded,
             &prepared.target_subject_id,
-            planned_batch.next_bindings.into_values(),
             store.capacity().kv_max_entries,
         )?;
-        owner_mutations.push(StoreMutation::PutJson {
-            namespace: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
-            key: next_manifest.physical_key.clone(),
-            value: serde_json::to_value(&next_manifest).map_err(|error| {
-                Error::config("evidence_document_write_manifest", error.to_string())
-            })?,
-            event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
-            record_key: next_manifest.physical_key,
-        });
-        let facet_plan = self.plan_governed_owner_facet_index_changes(
-            planned_batch.facet_changes,
-            &prepared.target_subject_id,
-        )?;
-        let graph_plan = self.plan_evidence_document_graph_changes(
-            &planned_batch.owner_changes,
-            loaded.existing_manifest.as_ref(),
-            &prepared.target_subject_id,
-        )?;
-        let mut planned = MemoryStoreMutationPlan {
-            mutations: owner_mutations,
-            preconditions: planned_batch.preconditions,
-            blob_preconditions: Vec::new(),
-        };
-        planned.mutations.extend(facet_plan.mutations);
-        merge_json_preconditions(&mut planned.preconditions, facet_plan.preconditions)?;
-        planned.mutations.extend(graph_plan.mutations);
-        merge_json_preconditions(&mut planned.preconditions, graph_plan.preconditions)?;
         let (lifecycle_report, transaction) = self
             .commit_memory_write_transaction_with_graph_repair_authority_and_scope(
                 MemoryWriteTransactionCommit {
@@ -976,7 +969,7 @@ impl MemoryRuntime {
                 None,
             )?;
         if let Some(fence) = fence {
-            fence.expected = Some(next_manifest.closure_digest);
+            fence.expected = Some(next_digest);
         }
         Ok(MemoryWriteReport {
             accepted: true,
@@ -1111,12 +1104,20 @@ impl MemoryRuntime {
                 governor_id.to_string()
             }
         };
+        let owner_incarnation = self
+            .config
+            .subject_registry
+            .active_ref(&target_subject_id)?
+            .incarnation;
         let mut seen_document_ids = BTreeSet::new();
         let mut document_ids = Vec::with_capacity(mutations.len());
         let mut total_input_bytes = 0_usize;
         for mutation in mutations {
             let document_id = match mutation {
                 MemoryEvidenceDocumentMutation::Upsert { draft } => {
+                    if draft.mounted_subject_id == self.subject_id() {
+                        draft.mounted_subject_id = mounted_subject_id.into();
+                    }
                     let caller_subject_matches = match batch_scope {
                         EvidenceDocumentScope::SubjectPrivate => {
                             draft.mounted_subject_id == mounted_subject_id
@@ -1137,6 +1138,11 @@ impl MemoryRuntime {
                     if batch_scope == EvidenceDocumentScope::SpaceShared {
                         draft.mounted_subject_id = target_subject_id.clone();
                     }
+                    draft.document_id = batch_scope.bind_document_id(
+                        &target_subject_id,
+                        owner_incarnation,
+                        &draft.document_id,
+                    )?;
                     let document_bytes = draft
                         .checked_caller_controlled_persisted_bytes(0)
                         .ok_or_else(|| {
@@ -1169,7 +1175,22 @@ impl MemoryRuntime {
                             })?;
                     draft.document_id.as_str()
                 }
-                MemoryEvidenceDocumentMutation::Delete { document_id, .. } => document_id.as_str(),
+                MemoryEvidenceDocumentMutation::Delete { owner, .. } => {
+                    if !owner.is_valid()
+                        || owner.owner_ref.owner_plane != GovernedMemoryOwnerPlane::EvidenceDocument
+                    {
+                        return Err(Error::invalid_input(
+                            "evidence_document_write",
+                            "invalid_evidence_locator",
+                        ));
+                    }
+                    batch_scope.document_name(
+                        &target_subject_id,
+                        owner_incarnation,
+                        &owner.owner_ref.owner_id,
+                    )?;
+                    owner.owner_ref.owner_id.as_str()
+                }
             };
             if document_id.trim().is_empty()
                 || document_id != document_id.trim()
@@ -1199,10 +1220,7 @@ impl MemoryRuntime {
             &target_subject_id,
         )?;
         Ok(PreparedEvidenceDocumentBatch {
-            owner_incarnation: self
-                .subject_registry()
-                .active_ref(&target_subject_id)?
-                .incarnation,
+            owner_incarnation,
             target_subject_id,
             document_ids,
             physical_keys,
@@ -1462,7 +1480,9 @@ impl MemoryRuntime {
         for (mutation, physical_key) in mutations.into_iter().zip(&prepared.physical_keys) {
             let document_id = match &mutation {
                 MemoryEvidenceDocumentMutation::Upsert { draft } => draft.document_id.clone(),
-                MemoryEvidenceDocumentMutation::Delete { document_id, .. } => document_id.clone(),
+                MemoryEvidenceDocumentMutation::Delete { owner, .. } => {
+                    owner.owner_ref.owner_id.clone()
+                }
             };
             let owner_ref = GovernedMemoryOwnerRef::new(
                 GovernedMemoryOwnerPlane::EvidenceDocument,
@@ -1482,10 +1502,8 @@ impl MemoryRuntime {
                         now_secs,
                     )?;
                 }
-                MemoryEvidenceDocumentMutation::Delete {
-                    expected_owner_revision,
-                    ..
-                } => {
+                MemoryEvidenceDocumentMutation::Delete { owner, .. } => {
+                    let expected_owner_revision = owner.owner_revision;
                     plan_evidence_document_delete_mutation(
                         loaded,
                         &mut planned,
@@ -1776,3 +1794,5 @@ struct PlannedEvidenceDocumentMutations {
     owner_changes: BTreeMap<GovernedMemoryOwnerRef, Option<Box<GovernedEvidenceDocument>>>,
     summary: MemoryEvidenceDocumentWriteSummary,
 }
+
+mod evidence_plan;

@@ -1,5 +1,5 @@
 {
-  "schema": "beetle-memory.platform.capability.v5",
+  "schema": "beetle-memory.platform.capability.v6",
   "profile": "profile-esp-embedded-sdk",
   "target": "target-esp",
   "role": "role-embedded-sdk",
@@ -32,6 +32,8 @@
     "replay": false,
     "export": false,
     "import": false,
+    "memory_graph_inspect": false,
+    "subject_erasure": false,
     "long_term_control_inspect": true,
     "long_term_control_mutation": true,
     "long_term_control_policy": false,

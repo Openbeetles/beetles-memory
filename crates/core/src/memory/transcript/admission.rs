@@ -99,7 +99,9 @@ pub fn admit_tool_payload(
     if raw.len() <= budget.tool_payload_inline_max_bytes {
         return (PayloadRef::inline(raw), None);
     }
-    if budget.tool_payload_blob_max_bytes == 0 {
+    if budget.tool_payload_blob_max_bytes == 0
+        || (raw.len() > budget.tool_payload_blob_max_bytes && external_spill_hint.is_some())
+    {
         return (
             PayloadRef::SummaryOnly {
                 summary: head_tail_utf8_truncate(raw, budget.tool_payload_inline_max_bytes),
@@ -423,9 +425,22 @@ pub fn admit_turn_items_batch(
                 }
                 require_canonical_transcript_query_component(call_id, "call_id")?;
                 require_canonical_transcript_query_component(tool_name, "tool_name")?;
+                super::item_validation::validate_spill_hint(external_spill_hint.as_deref())?;
                 let content_sha256 = sha256_hex(output.as_bytes());
+                // The full output hash remains available for the host. Bind only retained
+                // locators to the separate open-turn deduplication commitment.
+                let retained_hint = external_spill_hint.as_deref().filter(|_| {
+                    output.len() > budget.tool_payload_inline_max_bytes
+                        && output.len() > budget.tool_payload_blob_max_bytes
+                });
+                let result_digest = match retained_hint {
+                    Some(hint) => {
+                        sha256_hex(format!("bm.tool.spill.v1:{content_sha256}:{hint}").as_bytes())
+                    }
+                    None => content_sha256.clone(),
+                };
                 if let Some(previous_sha) = seen_results.get(call_id) {
-                    if previous_sha == &content_sha256 {
+                    if previous_sha == &result_digest {
                         skipped_duplicate_tool_results += 1;
                         continue;
                     }
@@ -434,7 +449,7 @@ pub fn admit_turn_items_batch(
                         "conflicting_tool_result_for_call_id",
                     ));
                 }
-                seen_results.insert(call_id.clone(), content_sha256.clone());
+                seen_results.insert(call_id.clone(), result_digest);
                 next_open_calls.retain(|id| id != call_id);
                 let (output_ref, maybe_blob) = admit_tool_payload(
                     output,

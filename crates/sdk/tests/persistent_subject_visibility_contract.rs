@@ -1,5 +1,7 @@
 #![cfg(feature = "nonproduction-replay-harness")]
 
+#[path = "persistent_subject_visibility_contract/recreated.rs"]
+mod recreated;
 mod support;
 
 #[cfg(feature = "sqlite-store")]

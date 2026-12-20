@@ -71,6 +71,23 @@ fn mount(store: MemoryStoreHandle, clock: Arc<TestClock>) -> MemoryRuntime {
         .unwrap()
 }
 
+#[test]
+fn graph_inspection_is_not_advertised_as_an_empty_graph_on_compact() {
+    let rt = runtime(Arc::new(Flash::default()), Arc::new(Firmware::default()));
+    let error = rt
+        .list_memory_graph(MemoryGraphListRequest {
+            filter: MemoryGraphListFilter::default(),
+            view: MemoryGraphInspectView::HostUi,
+            limit: 1,
+            cursor: None,
+        })
+        .unwrap_err();
+    assert!(matches!(
+        error.stage(),
+        "memory_graph.list" | "memory_capability_gate"
+    ));
+}
+
 fn turn(runtime: &MemoryRuntime, conversation: &str, sequence: usize) -> MemoryTurnFinalizeRequest {
     MemoryTurnFinalizeRequest {
         turn: CanonicalTurnDelta {

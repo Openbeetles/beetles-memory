@@ -99,6 +99,21 @@ impl StorePlatform {
             capacity,
         )?;
         preserve_local_transcript_sources(request, &observed, &self.schema_manifest)?;
+        // Local visual taints are retained by every backend. Avoid inserting
+        // an identical imported marker twice. The observed scope receipt
+        // fences concurrent changes. A different marker remains a conflict.
+        let taints = observed
+            .json_docs
+            .iter()
+            .filter(|row| {
+                row.namespace == crate::store_internal::perception::PERCEPTION_TURN_TAINT_NAMESPACE
+            })
+            .map(|row| (row.key.as_str(), &row.value))
+            .collect::<BTreeMap<_, _>>();
+        request.json_docs.retain(|row| {
+            row.namespace != crate::store_internal::perception::PERCEPTION_TURN_TAINT_NAMESPACE
+                || taints.get(row.key.as_str()).copied() != Some(&row.value)
+        });
         let mut before = BTreeMap::new();
         for document in &observed.json_docs {
             if source_image_namespace(&document.namespace)

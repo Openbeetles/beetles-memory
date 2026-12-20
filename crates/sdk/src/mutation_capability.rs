@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryMutationSurface {
+    RetiredSubjectResidueErase,
+    RuntimeSkillErase,
+    ContinuityCapsuleErase,
+    VisualMemoryWithdrawal,
     WriteWithOperation,
     WriteWithoutOperation,
     LongTermMutateWithOperation,
@@ -36,7 +40,11 @@ pub enum MemoryMutationSurface {
 }
 
 impl MemoryMutationSurface {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 34] = [
+        Self::RetiredSubjectResidueErase,
+        Self::RuntimeSkillErase,
+        Self::ContinuityCapsuleErase,
+        Self::VisualMemoryWithdrawal,
         Self::WriteWithOperation,
         Self::WriteWithoutOperation,
         Self::LongTermMutateWithOperation,
@@ -71,7 +79,11 @@ impl MemoryMutationSurface {
 
     pub const fn reliability(self) -> MemoryMutationReliability {
         match self {
-            Self::WriteWithOperation
+            Self::RetiredSubjectResidueErase
+            | Self::RuntimeSkillErase
+            | Self::ContinuityCapsuleErase
+            | Self::VisualMemoryWithdrawal
+            | Self::WriteWithOperation
             | Self::ConversationCompaction
             | Self::LongTermMutateWithOperation
             | Self::MemoryGovernancePolicy
@@ -169,6 +181,10 @@ mod tests {
                 .map(|item| item.surface)
                 .collect::<HashSet<_>>(),
             HashSet::from([
+                MemoryMutationSurface::RetiredSubjectResidueErase,
+                MemoryMutationSurface::RuntimeSkillErase,
+                MemoryMutationSurface::ContinuityCapsuleErase,
+                MemoryMutationSurface::VisualMemoryWithdrawal,
                 MemoryMutationSurface::WriteWithOperation,
                 MemoryMutationSurface::LongTermMutateWithOperation,
                 MemoryMutationSurface::MemoryGovernancePolicy,

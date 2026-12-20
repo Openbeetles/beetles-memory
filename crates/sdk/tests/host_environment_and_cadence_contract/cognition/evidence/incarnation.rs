@@ -144,8 +144,14 @@ fn exact_owner_revision_does_not_authorize_deletion_after_recreation() {
     recreated(|rt, revision| {
         if let Ok(report) = rt.write(MemoryWriteRequest::GovernedEvidenceDocuments {
             mutations: vec![Mutation::Delete {
-                document_id: DOC.into(),
-                expected_owner_revision: revision,
+                owner: bm_sdk::GovernedOwnerRevisionRef::try_new(
+                    bm_sdk::GovernedMemoryOwnerRef::new(
+                        bm_sdk::GovernedMemoryOwnerPlane::EvidenceDocument,
+                        DOC,
+                    ),
+                    revision,
+                )
+                .unwrap(),
                 scope: EvidenceDocumentScope::SubjectPrivate,
             }],
         }) {
@@ -236,14 +242,14 @@ fn same_name_cannot_recall_or_derive_from_the_old_reading() {
         let own = record_sample(rt, FRESH, 1, 23, None);
         assert_eq!(list(rt), [FRESH]);
         assert!(!recalled(rt, DOC));
-        assert!(recalled(rt, FRESH));
+        assert!(recalled(rt, &own.owner_ref.owner_id));
         let err = derive(rt, DOC, revision).unwrap_err();
         assert!(
             err.to_string()
                 .contains("long_term_governed_evidence_not_visible"),
             "{err}"
         );
-        assert!(derive(rt, FRESH, own.owner_revision).unwrap());
+        assert!(derive(rt, &own.owner_ref.owner_id, own.owner_revision).unwrap());
         assert!(!recalled(rt, DOC));
         assert_eq!(list(rt), [FRESH]);
     });

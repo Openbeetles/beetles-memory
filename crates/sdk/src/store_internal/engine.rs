@@ -289,7 +289,11 @@ pub struct StoreScopedProjectionReplaceRequest {
 fn operation_kind_is_protected_owner(operation_kind: MemoryMutationOperationKind) -> bool {
     matches!(
         operation_kind,
-        MemoryMutationOperationKind::ConversationCompaction
+        MemoryMutationOperationKind::ContinuityCapsuleErase
+            | MemoryMutationOperationKind::RuntimeSkillErase
+            | MemoryMutationOperationKind::RetiredSubjectResidueErase
+            | MemoryMutationOperationKind::VisualMemoryWithdrawal
+            | MemoryMutationOperationKind::ConversationCompaction
             | MemoryMutationOperationKind::SoulEvidence
             | MemoryMutationOperationKind::SoulProvision
             | MemoryMutationOperationKind::SoulRevision

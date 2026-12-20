@@ -15,6 +15,10 @@ pub(super) struct SqliteFileIdentity {
 }
 
 impl SqliteFileIdentity {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn object(&self) -> (u64, u64) {
+        (self.device, self.inode)
+    }
     pub(super) fn same_file_object(&self, other: &Self) -> bool {
         #[cfg(unix)]
         {
@@ -143,7 +147,7 @@ fn sqlite_windows_file_identity(file: &std::fs::File) -> Result<WindowsSqliteFil
     })
 }
 
-fn sqlite_file_identity_from_open_file(
+pub(super) fn sqlite_file_identity_from_open_file(
     path: &Path,
     file: &std::fs::File,
 ) -> Result<SqliteFileIdentity> {
@@ -163,6 +167,13 @@ fn sqlite_file_identity_from_metadata(
     metadata: &std::fs::Metadata,
     #[cfg(windows)] windows: WindowsSqliteFileIdentity,
 ) -> Result<SqliteFileIdentity> {
+    #[cfg(unix)]
+    if metadata.nlink() != 1 {
+        return Err(Error::config_code(
+            "sqlite_store_open_preflight",
+            "multiply_linked_database",
+        ));
+    }
     if !metadata.is_file() {
         return Err(Error::config(
             "sqlite_store_open_preflight",
@@ -323,6 +334,12 @@ pub(super) fn validate_sqlite_sidecar_absence(path: &Path) -> Result<()> {
 pub(in crate::store_internal) fn validate_sqlite_physical_open_preflight(
     path: &Path,
 ) -> Result<()> {
+    if matches!(std::fs::symlink_metadata(path), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+        && matches!(std::fs::symlink_metadata(recovery::sidecar(path,".bm-lock")), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+    {
+        return validate_sqlite_sidecar_absence(path);
+    }
+    let _lease = maintenance::Lease::shared(path, std::time::Duration::ZERO)?;
     validate_sqlite_sidecar_absence(path)?;
     let Some(identity) = sqlite_file_identity(path)? else {
         return Ok(());

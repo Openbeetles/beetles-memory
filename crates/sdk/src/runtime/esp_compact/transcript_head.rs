@@ -1,3 +1,4 @@
+pub(super) mod open_delete;
 use super::compact_turn_items::{
     item_chunk_key, MAX_RECLAIM_CHUNKS_PER_STEP, NS_TX_ITEM, NS_TX_OBS,
 };
@@ -24,6 +25,7 @@ pub(super) const NS_TX_RECLAIM: &str = "tx_reclaim";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct ReclaimTargetV1 {
+    pub append_pages: bool,
     pub key: ConversationKey,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub single_turn_seq: Option<u64>,
@@ -302,6 +304,12 @@ impl Head {
         self.bump(digest.as_bytes())
     }
     pub fn append(&mut self, turn: &TranscriptTurnRecord, digest: &str) -> Result<()> {
+        if self.active_turn_id.is_some() {
+            return Err(Error::conflict(
+                "compact_esp_transcript",
+                "open_turn_in_progress",
+            ));
+        }
         if turn.sequence != self.next()?
             || turn.key != self.key
             || !self.source_scope.permits_turn(turn)
@@ -581,15 +589,13 @@ pub(super) fn share_source_locked(
     use super::turn_transcript_ops::NS_TX_TURN;
     use bm_core::compact_runtime::json::from_slice;
 
-    let address = transcript_head_key(&i.key, &i.sender.agent.subject_id);
+    let address = transcript_head_key(&i.key, &i.sender.agent.owner_component());
     let head = from_slice::<Box<Head>>(&read(NS_TX_CONV, &address)?.ok_or_else(invalid)?)
         .map_err(|_| invalid())?;
     if head.key != i.key
         || i.sequence == 0
         || i.sequence > head.last
-        || head.source_scope.mounted() != &i.sender.agent
-        || head.source_scope.actor() != &i.sender.human
-        || head.source_scope.relationship().is_some()
+        || !i.permits_source_scope(&head.source_scope)
     {
         return Err(invalid());
     }
@@ -645,6 +651,9 @@ impl MemoryRuntime {
     pub(super) fn read_head(&self, key: &ConversationKey) -> Result<Box<Head>> {
         let head = self.load_head(key)?;
         self.authorize_transcript_head(&head)?;
+        if head.last == 0 {
+            self.scoped_meta(key)?;
+        }
         Ok(head)
     }
 
@@ -969,7 +978,26 @@ impl MemoryRuntime {
     ) -> Result<(usize, Vec<String>, u64)> {
         let old = self.read_head(key)?;
         if old.last == 0 {
+            if id.is_some() || self.scoped_meta(key)?.is_none() {
+                return Err(Error::not_found(
+                    "compact_esp_transcript",
+                    "conversation not found",
+                ));
+            }
             return Ok((0, Vec::new(), 0));
+        }
+        if old
+            .active_turn_id
+            .as_deref()
+            .is_some_and(|active| id.is_none_or(|target| target == active))
+        {
+            if transition != TranscriptLifecycleTransition::DeleteRaw {
+                return Err(Error::conflict(
+                    "compact_esp_transcript",
+                    "open_turn_in_progress",
+                ));
+            }
+            return self.erase_active_turn(&old, id.is_none(), now);
         }
         let mut head = old.clone();
         let mut records = Vec::new();
@@ -978,7 +1006,7 @@ impl MemoryRuntime {
         let mut extra_pending = 0u64;
         let count = if let Some(id) = id {
             let Some(receipt) = self.receipt(key, id)? else {
-                return Ok((0, Vec::new(), head.pending_delete()));
+                return Err(Error::not_found("compact_esp_transcript", "turn not found"));
             };
             let skey = self.seq_key(key, receipt.sequence);
             let (chunk_count, has_obs) = self
@@ -1033,6 +1061,7 @@ impl MemoryRuntime {
                     if chunk_count > inline_end {
                         extra_pending = 1;
                         let target = ReclaimTargetV1 {
+                            append_pages: false,
                             key: key.clone(),
                             single_turn_seq: Some(turn.sequence),
                             total_chunks: chunk_count,
@@ -1060,18 +1089,6 @@ impl MemoryRuntime {
             affected.push(id.to_owned());
             1
         } else {
-            if head.active_turn_id.is_some()
-                && matches!(
-                    transition,
-                    TranscriptLifecycleTransition::DeleteRaw
-                        | TranscriptLifecycleTransition::Archive
-                )
-            {
-                return Err(Error::conflict(
-                    "compact_esp_transcript",
-                    "open_turn_in_progress",
-                ));
-            }
             let affected = head.bulk_transition(transition, now)?;
             if affected == 0 {
                 return Ok((0, Vec::new(), head.pending_delete()));
@@ -1079,6 +1096,7 @@ impl MemoryRuntime {
             if transition == TranscriptLifecycleTransition::DeleteRaw && head.pending_delete() != 0
             {
                 let target = ReclaimTargetV1 {
+                    append_pages: false,
                     key: key.clone(),
                     single_turn_seq: None,
                     total_chunks: 0,
@@ -1130,7 +1148,12 @@ impl MemoryRuntime {
                 .min(target.total_chunks);
             for idx in target.next_chunk..end {
                 records.push(CompactMutation::DeleteJson {
-                    namespace: NS_TX_ITEM.into(),
+                    namespace: if target.append_pages {
+                        open_delete::NS_APPEND_PAGES
+                    } else {
+                        NS_TX_ITEM
+                    }
+                    .into(),
                     key: item_chunk_key(&hkey, seq, idx),
                 });
             }

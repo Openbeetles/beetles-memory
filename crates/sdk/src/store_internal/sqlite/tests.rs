@@ -923,3 +923,33 @@ fn current_store_open_distinguishes_a_live_rollback_writer_from_an_abandoned_jou
 
 #[cfg(feature = "nonproduction-replay-harness")]
 mod mounted_cold_journal;
+
+#[test]
+fn sqlite_compact_bundled_ddl_and_root_positions() {
+    with_capacity_fixture(|path, db| {
+        store_root::install_schema(db).unwrap();
+        store_root::initialize(db).unwrap();
+        let options: String = db
+            .query_row(
+                "SELECT group_concat(compile_options) FROM pragma_compile_options",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let env:(String,String,i64,i64) = db.query_row("SELECT sqlite_version(),sqlite_source_id(),page_size,secure_delete FROM pragma_page_size,pragma_secure_delete", [], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        eprintln!("sqlite: {env:?} {options}");
+        let target = path.with_extension("vacuum");
+        db.execute("VACUUM INTO ?1", [target.to_str().unwrap()])
+            .unwrap();
+        let db2 = Connection::open_with_flags(&target, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert!(store_root::valid_location(&db2).unwrap());
+        validate_store_format(
+            &checked_header(&target, &sqlite_file_identity(&target).unwrap().unwrap()).unwrap(),
+        )
+        .unwrap();
+        let verdict = validate_sqlite_schema_inventory(&db2);
+        drop(db2);
+        std::fs::remove_file(target).unwrap();
+        verdict.unwrap();
+    });
+}

@@ -71,6 +71,7 @@ use crate::{LlmClient, MemoryMutationCapabilityCatalog, MemoryStoreHandle};
 use self::store::CompactEspStore;
 
 pub struct MemoryRuntimeConfig {
+    names: Option<Box<crate::instance_mount::MountNames>>,
     pub identity: MemoryIdentity,
     pub memory_space_id: String,
     pub subject_id: String,
@@ -123,19 +124,30 @@ impl MemoryRuntime {
     }
 
     pub fn subject_id(&self) -> &str {
-        &self.config.subject_id
+        &self.scoped_runtime().mounted_subject_id
     }
 
     pub fn scoped_runtime(&self) -> &SubjectScopedRuntime {
-        &self.config.scoped_runtime
+        self.config
+            .names
+            .as_ref()
+            .map_or(&self.config.scoped_runtime, |names| &names.runtime)
     }
 
     pub fn subject_registry(&self) -> &SubjectRegistry {
-        &self.config.subject_registry
+        self.config
+            .names
+            .as_ref()
+            .map_or(&self.config.subject_registry, |names| &names.registry)
     }
 
     pub fn subject_relationship_graph(&self) -> &SubjectRelationshipGraph {
-        &self.config.subject_relationship_graph
+        self.config
+            .names
+            .as_ref()
+            .map_or(&self.config.subject_relationship_graph, |names| {
+                &names.graph
+            })
     }
 
     pub fn scope(&self) -> &MemoryScope {
@@ -773,7 +785,12 @@ impl MemoryRuntimeBuilder {
         expected: Option<bm_core::memory::authorization::ReadStamp>,
         capabilities: Box<MemoryCapabilityCatalog>,
     ) -> Result<MemoryRuntime> {
-        let (subject_registry, scoped_runtime, subject_relationship_graph) = *topology;
+        let (mut subject_registry, mut scoped_runtime, mut subject_relationship_graph) = *topology;
+        let names = crate::instance_mount::MountNames::bind(
+            &mut subject_registry,
+            &mut scoped_runtime,
+            &mut subject_relationship_graph,
+        )?;
         let subject_id = scoped_runtime.mounted_subject_id.trim().to_owned();
         let clock = this
             .clock
@@ -795,7 +812,25 @@ impl MemoryRuntimeBuilder {
         let partition =
             bm_core::memory::PrivateFactScope::resolve(&subject_registry, &scoped_runtime)?;
         let fact_partition = long_term_skill_ops::FactPartition::new(partition)?;
-        store.bind_registry(&subject_registry, expected)?;
+        if names.is_some() {
+            *store = store.with_runtime_event_scope(
+                StoreEventScope::new(
+                    identity.agent_id.clone(),
+                    identity.owner_id.clone(),
+                    scope.channel.clone(),
+                    scope.chat_id.clone(),
+                )
+                .with_memory_space(memory_space_id.clone())
+                .with_subject(subject_id.clone())
+                .with_conversation(scope.conversation_id_or_chat_id().to_owned()),
+            );
+        }
+        store.bind_registry(
+            names
+                .as_ref()
+                .map_or(&*subject_registry, |names| &names.registry),
+            expected,
+        )?;
         let procedural_selection_signer =
             if capabilities.procedural_learning.selection_receipt.visible {
                 store
@@ -811,6 +846,7 @@ impl MemoryRuntimeBuilder {
         );
         let tool_regs = std::mem::take(&mut this.agent_tool_registries);
         let config = Box::new(MemoryRuntimeConfig {
+            names,
             fact_partition,
             identity,
             memory_space_id,

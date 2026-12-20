@@ -183,11 +183,19 @@ impl SubjectContractValidation {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct RetiredBinding {
+    pub(super) soul_id: Option<String>,
+    pub(super) relationships: Vec<SubjectRelationshipEdge>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SubjectRegistry {
     pub memory_space_id: MemorySpaceId,
     pub subjects: Vec<SubjectDescriptor>,
-    // All generations through this watermark are permanently ineligible.
-    retired_through: BTreeMap<SubjectId, u64>,
+    // Entry i is the immutable Soul binding (if any) of retired incarnation i + 1.
+    // Length is the sole retirement watermark, including for non-persona subjects.
+    pub(super) retired: BTreeMap<SubjectId, Vec<RetiredBinding>>,
 }
 
 impl SubjectRegistry {
@@ -202,7 +210,7 @@ impl SubjectRegistry {
         Self {
             memory_space_id: memory_space_id.into().trim().to_string(),
             subjects: Vec::new(),
-            retired_through: BTreeMap::new(),
+            retired: BTreeMap::new(),
         }
     }
 
@@ -279,16 +287,20 @@ impl SubjectRegistry {
             {
                 return Err("subject_identity_change".into());
             }
-        } else if self.retired_through.contains_key(&subject.subject_id) || subject.incarnation != 1
-        {
+        } else if self.retired.contains_key(&subject.subject_id) || subject.incarnation != 1 {
             return Err("subject_initial_incarnation_invalid".into());
         }
         if !self.valid_incarnation_before_retirement(&subject) {
             return Err("subject_incarnation_invalid".into());
         }
         if subject.lifecycle_state == SubjectLifecycleState::Retired {
-            self.retired_through
-                .insert(subject.subject_id.clone(), subject.incarnation);
+            self.retired
+                .entry(subject.subject_id.clone())
+                .or_default()
+                .push(RetiredBinding {
+                    soul_id: subject.soul_binding.as_ref().map(|s| s.soul_id.clone()),
+                    relationships: Vec::new(),
+                });
         }
         if let Some(existing) = self
             .subjects
@@ -302,13 +314,39 @@ impl SubjectRegistry {
         Ok(())
     }
 
+    pub fn retired_through(&self, id: &str) -> u64 {
+        self.retired
+            .get(id)
+            .map_or(0, |entries| entries.len() as u64)
+    }
+
+    /// A missing binding for a verified non-persona is distinct from an unknown instance.
+    pub fn retired_soul_id(
+        &self,
+        target: &super::authorization::SubjectRef,
+    ) -> crate::Result<Option<&str>> {
+        let entry = target
+            .incarnation
+            .checked_sub(1)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|_| target.space_id == self.memory_space_id)
+            .and_then(|i| self.retired.get(&target.subject_id)?.get(i))
+            .ok_or_else(|| {
+                crate::Error::config_code("subject_registry", "unknown_retired_instance")
+            })?;
+        Ok(entry.soul_id.as_deref())
+    }
+
+    pub(super) fn preserves_retirements(&self, old: &Self) -> bool {
+        old.retired.iter().all(|(id, entries)| {
+            self.retired
+                .get(id)
+                .is_some_and(|next| next.starts_with(entries))
+        })
+    }
+
     fn valid_incarnation_before_retirement(&self, subject: &SubjectDescriptor) -> bool {
-        self.retired_through
-            .get(&subject.subject_id)
-            .copied()
-            .unwrap_or(0)
-            .checked_add(1)
-            == Some(subject.incarnation)
+        self.retired_through(&subject.subject_id).checked_add(1) == Some(subject.incarnation)
     }
 
     /// Registration of a new instance is distinct from editing a live descriptor.
@@ -320,7 +358,7 @@ impl SubjectRegistry {
     ) -> Result<super::authorization::SubjectRef, String> {
         if retired.space_id != self.memory_space_id
             || retired.subject_id != fresh.subject_id
-            || self.retired_through.get(&fresh.subject_id) != Some(&retired.incarnation)
+            || self.retired_through(&fresh.subject_id) != retired.incarnation
             || fresh.incarnation != 1
             || fresh.lifecycle_state != SubjectLifecycleState::Active
         {
@@ -444,12 +482,31 @@ impl SubjectRegistry {
                 return SubjectContractValidation::rejected("subject_id_non_canonical");
             }
             let valid_instance = if subject.lifecycle_state == SubjectLifecycleState::Retired {
-                self.retired_through.get(&subject.subject_id) == Some(&subject.incarnation)
+                self.retired_through(&subject.subject_id) == subject.incarnation
+                    && self.retired[&subject.subject_id]
+                        .last()
+                        .and_then(|s| s.soul_id.as_deref())
+                        == subject.soul_binding.as_ref().map(|s| s.soul_id.as_str())
             } else {
                 self.valid_incarnation_before_retirement(subject)
             };
             if !valid_instance || subject.subject_id.chars().any(char::is_control) {
                 return SubjectContractValidation::rejected("subject_incarnation_invalid");
+            }
+            if let Some(entries) = self.retired.get(&subject.subject_id) {
+                for soul in entries.iter().take((subject.incarnation - 1) as usize) {
+                    match &soul.soul_id {
+                        Some(id)
+                            if !id.is_empty()
+                                && id.trim() == id
+                                && soul_owner_ids.insert(id.clone()) =>
+                        {
+                            ()
+                        }
+                        None if subject.kind != SubjectKind::AgentPersona => (),
+                        _ => return SubjectContractValidation::rejected("invalid_retired_soul"),
+                    }
+                }
             }
             if !seen.insert(subject.subject_id.clone()) {
                 return SubjectContractValidation::rejected("subject_id_duplicate");
@@ -498,9 +555,9 @@ impl SubjectRegistry {
             }
         }
         if self
-            .retired_through
+            .retired
             .iter()
-            .any(|(id, n)| *n == 0 || !seen.contains(id))
+            .any(|(id, entries)| entries.is_empty() || !seen.contains(id))
         {
             return SubjectContractValidation::rejected("subject_retirement_invalid");
         }

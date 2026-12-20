@@ -180,14 +180,24 @@ impl Intent {
     }
 }
 impl Source {
+    /// Controllers and grants retain the registered identities. Transcript rows
+    /// instead carry the execution owners compiled from those exact instances.
+    pub(crate) fn permits_source_scope(&self, scope: &bm_core::memory::PrivateFactScope) -> bool {
+        let matches = |stored: &SubjectRef, registered: &SubjectRef| {
+            stored.space_id == registered.space_id
+                && stored.incarnation == registered.incarnation
+                && stored.subject_id == registered.owner_component()
+        };
+        matches(scope.mounted(), &self.sender.agent)
+            && matches(scope.actor(), &self.sender.human)
+            && scope.relationship().is_none()
+    }
+
     fn body<'a>(&self, t: &'a TranscriptTurnRecord) -> Result<&'a str> {
         let s = t.source_scope.as_deref().ok_or_else(denied)?;
         check(
-            s.mounted() == &self.sender.agent
-                && s.actor() == &self.sender.human
-                && s.relationship().is_none()
+            self.permits_source_scope(s)
                 && s.permits_turn(t)
-                && t.subject == self.sender.agent.subject_id
                 && t.key == self.key
                 && t.sequence == self.sequence
                 && t.turn_id == self.turn_id

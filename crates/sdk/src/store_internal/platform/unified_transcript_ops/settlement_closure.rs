@@ -32,6 +32,45 @@ pub(crate) struct V33SettlementClosurePlan {
 }
 
 impl StorePlatform {
+    pub(in super::super) fn transcript_factual_guard(
+        &self,
+        key: &ConversationKey,
+    ) -> Result<(u64, StoreJsonPrecondition)> {
+        let factual_root_key =
+            long_term_version_scope_manifest_key(&key.memory_space_id, &key.memory_space_id)?;
+        let factual_root_before = self.engine.get_json_value(
+            crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
+            &factual_root_key,
+        )?;
+        let factual_revision = factual_root_before
+            .as_ref()
+            .map(|value| {
+                bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionScopeManifest>(
+                    value.clone(),
+                )
+            })
+            .transpose()
+            .map_err(|error| Error::config("transcript_factual_admission", error.to_string()))?
+            .map(|root| root.manifest_revision)
+            .unwrap_or(0);
+
+        let precondition = match factual_root_before {
+            Some(value) => StoreJsonPrecondition::Exact {
+                namespace: crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE
+                    .to_string(),
+                key: factual_root_key,
+                value,
+            },
+            None => StoreJsonPrecondition::Absent {
+                namespace: crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE
+                    .to_string(),
+                key: factual_root_key,
+            },
+        };
+
+        Ok((factual_revision, precondition))
+    }
+
     /// Hydrates a settled v33 `TranscriptTurnHeader` on demand into a read-only in-memory
     /// `TranscriptTurnRecord` projection (including `BlobBacked` message bodies).
     pub(crate) fn load_and_project_turn_record(
@@ -109,38 +148,9 @@ impl StorePlatform {
             self.validate_conversation_manifest_subject(head, subject_id)?;
         }
 
-        let factual_root_key =
-            long_term_version_scope_manifest_key(&key.memory_space_id, &key.memory_space_id)?;
-        let factual_root_before = self.engine.get_json_value(
-            crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
-            &factual_root_key,
-        )?;
-        let factual_revision = factual_root_before
-            .as_ref()
-            .map(|value| {
-                bm_core::compact_runtime::json::from_value::<LongTermMemoryVersionScopeManifest>(
-                    value.clone(),
-                )
-            })
-            .transpose()
-            .map_err(|error| Error::config("transcript_factual_admission", error.to_string()))?
-            .map(|root| root.manifest_revision)
-            .unwrap_or(0);
-
+        let (factual_revision, factual_guard) = self.transcript_factual_guard(key)?;
         let mut owner_mutations = Vec::new();
-        let mut extra_preconditions = vec![match factual_root_before {
-            Some(value) => StoreJsonPrecondition::Exact {
-                namespace: crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE
-                    .to_string(),
-                key: factual_root_key,
-                value,
-            },
-            None => StoreJsonPrecondition::Absent {
-                namespace: crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE
-                    .to_string(),
-                key: factual_root_key,
-            },
-        }];
+        let mut extra_preconditions = vec![factual_guard];
 
         let mut pages = BTreeMap::<
             u64,

@@ -334,3 +334,43 @@ fn query_keyring(memory_space_id: &str, now: u64, secret: &[u8]) -> TranscriptQu
 pub(crate) fn fresh_keyring(space: &str, now: u64) -> Result<TranscriptQueryKeyringV1> {
     Ok(query_keyring(space, now, &random_key()?))
 }
+
+#[cfg(not(feature = "target-esp"))]
+impl MountCursorSeed {
+    fn graph_mac(&self, domain: &[u8], payload: &[u8]) -> Result<Hmac<Sha256>> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.0)
+            .map_err(|_| Error::config_code("memory_graph.list", "invalid_mount_key"))?;
+        mac.update(b"bm.memory_graph.list.v1");
+        mac.update(&(domain.len() as u64).to_be_bytes());
+        mac.update(domain);
+        mac.update(payload);
+        Ok(mac)
+    }
+
+    pub(crate) fn graph_tag(&self, domain: &[u8], payload: &[u8]) -> Result<String> {
+        Ok(hex_encode(
+            &self.graph_mac(domain, payload)?.finalize().into_bytes(),
+        ))
+    }
+
+    pub(crate) fn graph_cursor(&self, payload: &[u8]) -> Result<String> {
+        Ok(format!(
+            "{}.{}",
+            hex_encode(payload),
+            self.graph_tag(b"cursor", payload)?
+        ))
+    }
+
+    pub(crate) fn open_graph_cursor(&self, cursor: &str) -> Result<Vec<u8>> {
+        let invalid = || Error::invalid_input("memory_graph.list", "invalid cursor");
+        if cursor.len() > 2048 {
+            return Err(invalid());
+        }
+        let (payload, tag) = cursor.split_once('.').ok_or_else(invalid)?;
+        let payload = hex_decode(payload).map_err(|_| invalid())?;
+        self.graph_mac(b"cursor", &payload)?
+            .verify_slice(&hex_decode(tag).map_err(|_| invalid())?)
+            .map_err(|_| invalid())?;
+        Ok(payload)
+    }
+}

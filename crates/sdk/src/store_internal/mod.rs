@@ -60,6 +60,8 @@ pub(crate) mod recall_read;
 pub(crate) mod schema;
 #[cfg(all(not(feature = "target-esp"), feature = "sqlite-store"))]
 mod sqlite;
+#[cfg(all(not(feature = "target-esp"), feature = "sqlite-store"))]
+pub use sqlite::compact::SqliteCompactionReport;
 #[cfg(feature = "sqlite-store")]
 mod sqlite_capacity_sample;
 #[cfg(not(feature = "target-esp"))]
@@ -70,7 +72,7 @@ mod transaction;
 pub(crate) mod unified_transcript;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod unified_transcript_cas;
-#[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
+#[cfg(not(feature = "target-esp"))]
 pub(crate) use transaction::serialized_len;
 #[cfg(all(feature = "sqlite-store", not(feature = "target-esp")))]
 pub(crate) mod archive_volume;

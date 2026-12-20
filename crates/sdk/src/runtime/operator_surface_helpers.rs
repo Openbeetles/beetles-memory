@@ -416,17 +416,6 @@ pub(super) fn plan_control_writes(
     Ok(plan)
 }
 
-pub(super) fn private_garden_storage_key_prefix(mounted_subject_id: &str) -> String {
-    format!("{mounted_subject_id}::")
-}
-
-pub(super) fn private_garden_storage_key(mounted_subject_id: &str, doc_path: &str) -> String {
-    format!(
-        "{}{doc_path}",
-        private_garden_storage_key_prefix(mounted_subject_id)
-    )
-}
-
 pub(super) fn private_garden_doc_record(doc: &PrivateGardenDoc) -> PrivateGardenDocRecord {
     PrivateGardenDocRecord {
         path: doc.path.clone(),
@@ -894,7 +883,7 @@ impl MemoryRuntimeBuilder {
         })?;
         let memory_space_id = default_memory_space_id(&identity.owner_id);
         let observed = store_platform.read_subject_authority(&memory_space_id)?;
-        let subject_registry = match (observed.as_ref(), self.subject_registry) {
+        let mut subject_registry = match (observed.as_ref(), self.subject_registry) {
             (Some(root), Some(expected)) if root.registry != expected => {
                 return Err(Error::conflict(
                     "subject_authority",
@@ -921,7 +910,7 @@ impl MemoryRuntimeBuilder {
                 "subject_registry_memory_space_mismatch",
             ));
         }
-        let scoped_runtime = match self.scoped_runtime {
+        let mut scoped_runtime = match self.scoped_runtime {
             Some(scoped_runtime) => scoped_runtime,
             None => SubjectScopedRuntime {
                 memory_space_id: memory_space_id.clone(),
@@ -948,7 +937,7 @@ impl MemoryRuntimeBuilder {
                 "runtime_mounted_subject_empty",
             ));
         }
-        let subject_relationship_graph = match self.subject_relationship_graph {
+        let mut subject_relationship_graph = match self.subject_relationship_graph {
             Some(graph) => graph,
             None => SubjectRelationshipGraph::single_agent_default_for_subject(
                 &subject_registry,
@@ -964,6 +953,12 @@ impl MemoryRuntimeBuilder {
                 graph_validation.reason,
             ));
         }
+        let names = crate::instance_mount::MountNames::bind(
+            &mut subject_registry,
+            &mut scoped_runtime,
+            &mut subject_relationship_graph,
+        )?;
+        let subject_id = scoped_runtime.mounted_subject_id.clone();
         let runtime_event_scope = StoreEventScope::new(
             identity.agent_id.clone(),
             identity.owner_id.clone(),
@@ -1030,8 +1025,12 @@ impl MemoryRuntimeBuilder {
             validate_agent_tool_registry_snapshot(profile, registry)
                 .map_err(|error| Error::config(error.stage(), error.to_string()))?;
         }
-        let (store_platform, subject_authority_stamp) =
-            store_platform.bind_authority(observed, &subject_registry)?;
+        let (store_platform, subject_authority_stamp) = store_platform.bind_authority(
+            observed,
+            names
+                .as_ref()
+                .map_or(&subject_registry, |names| &names.registry),
+        )?;
         let platform = store_platform.clone().into_arc();
         let long_term_memory_read_store = store_platform
             .memory_space_long_term_memory_read_store(&memory_space_id)
@@ -1051,6 +1050,7 @@ impl MemoryRuntimeBuilder {
             }
         }
         let config = MemoryRuntimeConfig {
+            names,
             identity,
             memory_space_id,
             subject_id,

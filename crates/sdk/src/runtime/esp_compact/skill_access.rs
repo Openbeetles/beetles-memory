@@ -36,10 +36,13 @@ impl MemoryRuntime {
     }
 
     fn skill_prefix(&self, scope: &RuntimeSkillOwningScope) -> Result<String> {
-        let subject = self.config.subject_registry.active_ref(self.subject_id())?;
+        let subject = self
+            .config
+            .subject_registry
+            .active_ref(&self.config.subject_id)?;
         let incarnation = match scope {
             RuntimeSkillOwningScope::Subject { mounted_subject_id }
-                if mounted_subject_id == self.subject_id() =>
+                if mounted_subject_id == &self.config.subject_id =>
             {
                 subject.incarnation
             }
@@ -90,7 +93,7 @@ impl MemoryRuntime {
     fn skill_scopes(&self) -> [RuntimeSkillOwningScope; 2] {
         [
             RuntimeSkillOwningScope::Subject {
-                mounted_subject_id: self.subject_id().to_owned(),
+                mounted_subject_id: self.config.subject_id.clone(),
             },
             RuntimeSkillOwningScope::SharedProgram,
         ]
@@ -192,7 +195,13 @@ impl MemoryRuntime {
         let mut total = 0;
         let mut active = 0;
         let mut disabled = 0;
-        let mut records = self.scope_records(&request.owning_scope)?;
+        let mut scope = request.owning_scope;
+        if let RuntimeSkillOwningScope::Subject { mounted_subject_id } = &mut scope {
+            if mounted_subject_id == self.subject_id() {
+                mounted_subject_id.clone_from(&self.config.subject_id);
+            }
+        }
+        let mut records = self.scope_records(&scope)?;
         records.compact_sort_by(|a, b| {
             b.lifecycle
                 .updated_at

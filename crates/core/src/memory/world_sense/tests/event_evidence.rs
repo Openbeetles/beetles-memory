@@ -93,6 +93,7 @@ fn a_visual_view_without_retention_authority_is_not_a_durable_change_signal() {
         let view = PerceptionView::Visual(VisualView {
             input_id: "image-1".into(),
             source_key: PerceptionSourceKey {
+                subject_incarnation: 1,
                 host_id: "host".into(),
                 device_id: None,
                 source_id: "source".into(),

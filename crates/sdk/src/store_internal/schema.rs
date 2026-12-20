@@ -157,6 +157,8 @@ pub(crate) const SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE: &str = "subject_soul_o
 pub(crate) const RELATIONSHIP_SOURCE_OPERATION_RESULT_NAMESPACE: &str =
     "relationship_source_operation_results";
 
+pub(crate) mod soul_layer;
+
 pub(crate) fn subject_soul_scope_key(
     memory_space_id: &str,
     subject_id: &str,
@@ -892,6 +894,86 @@ pub(crate) struct SubjectSoulDurableOperationResultV1 {
     pub(crate) content_digest: String,
 }
 
+/// Opaque even in the absence of a child result. Do not expose a private
+/// owner address, its revision, or its lifecycle details on visual replay.
+pub(crate) fn visual_owner_effect_digest(
+    transaction_id: &str,
+    result: Option<&SubjectSoulDurableOperationResultV1>,
+) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"bm.visual-owner-effect.v1");
+    hash.update(transaction_id.as_bytes());
+    if let Some(result) = result {
+        hash.update(result.content_digest.as_bytes());
+    }
+    format!("sha256:{:x}", hash.finalize())
+}
+
+pub(crate) fn composite_result_required_for(
+    kind: bm_core::memory::MemoryMutationOperationKind,
+) -> bool {
+    use bm_core::memory::MemoryMutationOperationKind::*;
+    matches!(kind, VisualMemoryWithdrawal | RetiredSubjectResidueErase)
+}
+
+pub(crate) fn validate_composite_result(
+    receipt: &MemoryMutationReceipt,
+    result: Option<&SubjectSoulDurableOperationResultV1>,
+) -> Result<()> {
+    use bm_core::memory::{
+        MemoryMutationBusinessResult, MemoryMutationOperationKind, SubjectSoulLifecycleStateV1,
+    };
+    let invalid = || {
+        Error::config_code(
+            "memory_write_transaction_repair_required",
+            "invalid_composite_owner_result",
+        )
+    };
+    if let Some(result) = result {
+        result.validate_contract().map_err(|_| invalid())?;
+        if result.identity != receipt.identity
+            || result.committed_report.transaction_id.as_deref() != Some(&receipt.transaction_id)
+            || result.committed_report.durable_receipt_ref.as_deref()
+                != Some(&receipt.audit_record_id)
+        {
+            return Err(invalid());
+        }
+    }
+    match (&receipt.business_result, receipt.identity.operation_kind()) {
+        (
+            Some(MemoryMutationBusinessResult::VisualWithdrawal {
+                owner_effect_digest,
+                ..
+            }),
+            MemoryMutationOperationKind::VisualMemoryWithdrawal,
+        ) if *owner_effect_digest
+            == visual_owner_effect_digest(&receipt.transaction_id, result) =>
+        {
+            Ok(())
+        }
+        (
+            Some(MemoryMutationBusinessResult::Erasure {
+                erased,
+                soul_result_digest,
+                ..
+            }),
+            MemoryMutationOperationKind::RetiredSubjectResidueErase,
+        ) if (erased.souls == 0 && result.is_none() && soul_result_digest.is_none())
+            || (erased.souls == 1
+                && result.is_some_and(|r| {
+                    r.committed_report.state_after == SubjectSoulLifecycleStateV1::Deleted
+                        && soul_result_digest
+                            .as_deref()
+                            .and_then(|d| d.strip_prefix("sha256:"))
+                            == Some(r.content_digest.as_str())
+                })) =>
+        {
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
+}
+
 impl SubjectSoulDurableOperationResultV1 {
     pub(crate) fn new(
         identity: MemoryMutationOperationIdentity,
@@ -927,6 +1009,8 @@ impl SubjectSoulDurableOperationResultV1 {
                     | bm_core::memory::MemoryMutationOperationKind::SoulReset
                     | bm_core::memory::MemoryMutationOperationKind::SoulReseed
                     | bm_core::memory::MemoryMutationOperationKind::SoulDelete
+                    | bm_core::memory::MemoryMutationOperationKind::RetiredSubjectResidueErase
+                    | bm_core::memory::MemoryMutationOperationKind::VisualMemoryWithdrawal
                     | bm_core::memory::MemoryMutationOperationKind::ProceduralLifecycle
             )
             || self.committed_report.outcome != SubjectSoulMutationOutcomeV1::Committed
@@ -1189,6 +1273,7 @@ fn validate_store_json_value(
                     "subject Soul owner envelope physical key mismatch".to_string(),
                 ));
             }
+            soul_layer::validate(&document).map_err(|error| invalid(error.to_string()))?;
             if namespace == "soul_turn_persona_evidence" {
                 let evidence: bm_core::memory::GovernedTurnPersonaEvidenceV1 =
                     decode_json(&document.body, invalid)?;

@@ -1040,12 +1040,31 @@ impl StorePlatform {
         mounted_subject_id: &str,
         request: &TranscriptLifecycleRequest,
     ) -> Result<(TranscriptLifecycleReport, bool)> {
+        let (report, _, _, batch) =
+            self.apply_scoped_transcript_lifecycle(mounted_subject_id, request, None)?;
+        Ok((
+            report,
+            batch.is_some_and(|batch| batch.learning_work_enqueued),
+        ))
+    }
+
+    pub(crate) fn apply_scoped_transcript_lifecycle(
+        &self,
+        mounted_subject_id: &str,
+        request: &TranscriptLifecycleRequest,
+        access: Option<&bm_core::memory::PrivateFactScope>,
+    ) -> Result<(
+        TranscriptLifecycleReport,
+        usize,
+        bool,
+        Option<StoreMutationBatchReport>,
+    )> {
         let _transaction_guard = self.lock_transaction("conversation_recall_manifest_lifecycle")?;
         let target_turn_ids = request
             .turn_id
             .as_ref()
             .map(|turn_id| bm_core::compact_runtime::btree_set([turn_id.clone()]));
-        let planned = self.plan_transcript_lifecycle_request(
+        let planned = self.plan_scoped_transcript_lifecycle_request(
             mounted_subject_id,
             request,
             TranscriptLifecyclePlanOptions {
@@ -1056,8 +1075,13 @@ impl StorePlatform {
                 include_shared: true,
                 include_query_indexes: true,
             },
+            access,
         )?;
-        let learning_work_enqueued = if let Some(owner_plan) = planned.owner_plan {
+        let mut affected_items = 0;
+        let mut invalidated = false;
+        let batch = if let Some(owner_plan) = planned.owner_plan {
+            invalidated=owner_plan.mutations.iter().any(|m|matches!(m,StoreMutation::DeleteJson{namespace,..} if namespace==crate::store_internal::compaction::CHECKPOINT));
+            affected_items=owner_plan.mutations.iter().filter(|m| matches!(m,StoreMutation::PutJson{namespace,..} if namespace == crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE)).count();
             let TranscriptLifecycleOwnerPlan {
                 request,
                 scope,
@@ -1078,14 +1102,24 @@ impl StorePlatform {
                         additional_preconditions: &preconditions,
                         additional_blob_preconditions: &[],
                         withdrawn_perception_sources: &[],
-                        transaction_id: None,
+                        withdrawal_operation: None,
                         runtime_budget: &runtime_budget,
                     },
                 )?
             {
-                self.commit_subject_soul_mutation_with_runtime_budget(soul_plan, &runtime_budget)
-                    .map_err(super::super::subject_soul::SubjectSoulStoreFailure::into_store_error)?
-                    .learning_work_enqueued()
+                match self
+                    .commit_subject_soul_mutation_with_runtime_budget(soul_plan, &runtime_budget)
+                    .map_err(
+                        super::super::subject_soul::SubjectSoulStoreFailure::into_store_error,
+                    )? {
+                    super::super::subject_soul::SubjectSoulStoreMutationOutcome::Committed {
+                        report,
+                        ..
+                    } => Some(*report),
+                    super::super::subject_soul::SubjectSoulStoreMutationOutcome::Replayed {
+                        ..
+                    } => None,
+                }
             } else {
                 let intent_bytes =
                     bm_core::compact_runtime::json::to_vec(&(&request, &mutations, &preconditions))
@@ -1093,13 +1127,22 @@ impl StorePlatform {
                             Error::config("transcript_lifecycle_plan", error.to_string())
                         })?;
                 let intent_digest = format!("sha256:{:x}", Sha256::digest(&intent_bytes));
-                let identity = MemoryMutationOperationIdentity::new(
-                    format!("transcript-lifecycle-{intent_digest}"),
-                    &scope.memory_space_id,
-                    &scope.subject_id,
-                    &request.requested_by,
-                    MemoryMutationOperationKind::ProceduralLifecycle,
-                )?;
+                let operation_id = format!("transcript-lifecycle-{intent_digest}");
+                let identity = match access {
+                    Some(source) => MemoryMutationOperationIdentity::for_subjects(
+                        operation_id,
+                        source.mounted(),
+                        source.actor(),
+                        MemoryMutationOperationKind::ProceduralLifecycle,
+                    )?,
+                    None => MemoryMutationOperationIdentity::new(
+                        operation_id,
+                        &scope.memory_space_id,
+                        &scope.subject_id,
+                        &request.requested_by,
+                        MemoryMutationOperationKind::ProceduralLifecycle,
+                    )?,
+                };
                 let operation = StoreMutationOperationPlan::new(
                     identity,
                     intent_digest,
@@ -1119,10 +1162,13 @@ impl StorePlatform {
                     operation,
                     &runtime_budget,
                 )?;
-                matches!(outcome, StoreMutationOperationOutcome::Committed { report, .. } if report.learning_work_enqueued)
+                match outcome {
+                    StoreMutationOperationOutcome::Committed { report, .. } => Some(report),
+                    StoreMutationOperationOutcome::Replayed { .. } => None,
+                }
             }
         } else {
-            false
+            None
         };
         let mut report = planned.report;
         drop(_transaction_guard);
@@ -1135,7 +1181,7 @@ impl StorePlatform {
                     Some(turn_id),
                 )?);
         }
-        Ok((report, learning_work_enqueued))
+        Ok((report, affected_items, invalidated, batch))
     }
 }
 

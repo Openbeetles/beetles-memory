@@ -22,6 +22,8 @@ bm-sdk = { workspace = true, features = ["nonproduction-replay-harness"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]

@@ -93,6 +93,10 @@ pub(in crate::store_internal) fn validate(address: &str, value: &Value) -> Resul
 }
 
 impl StorePlatform {
+    pub(crate) fn shares_engine_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.engine, &other.engine)
+    }
+
     pub(crate) fn with_subject_authority(mut self, root: Arc<SubjectAuthorityRoot>) -> Self {
         self.subject_authority = Some(root);
         self
@@ -332,7 +336,7 @@ use crate::store::sharing::{
 use bm_core::memory::TranscriptTurnRecord;
 impl StorePlatform {
     pub(crate) fn share_source(&self, i: &Source) -> Result<Box<TranscriptTurnRecord>> {
-        self.get_turn(&i.key, &i.sender.agent.subject_id, &i.turn_id)?
+        self.get_turn(&i.key, &i.sender.agent.owner_component(), &i.turn_id)?
             .map(Box::new)
             .ok_or_else(invalid)
     }
@@ -582,7 +586,7 @@ impl recall::Reader for RecallImmutableReadContext<'_> {
         };
         let key = bm_core::memory::TranscriptTurnHeader::storage_key_for(
             &s.key,
-            &s.sender.agent.subject_id,
+            &s.sender.agent.owner_component(),
             &s.turn_id,
         );
         let Some(header): Option<bm_core::memory::TranscriptTurnHeader> =

@@ -334,6 +334,7 @@ pub(crate) const GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE: &str = "governed_eviden
 
 #[derive(Clone, Debug)]
 pub(crate) struct StoreMutationOperationPlan {
+    business_result: Option<bm_core::memory::MemoryMutationBusinessResult>,
     identity: MemoryMutationOperationIdentity,
     intent_digest: String,
     effect: MemoryMutationEffect,
@@ -348,6 +349,18 @@ pub(crate) struct StoreMutationOperationPlan {
 }
 
 impl StoreMutationOperationPlan {
+    pub(crate) fn with_business_result(
+        mut self,
+        result: bm_core::memory::MemoryMutationBusinessResult,
+    ) -> Self {
+        self.business_result = Some(result);
+        self
+    }
+
+    pub(crate) fn business_result(&self) -> Option<&bm_core::memory::MemoryMutationBusinessResult> {
+        self.business_result.as_ref()
+    }
+
     pub(crate) fn with_long_term_control_authority(
         mut self,
         authority: Option<crate::runtime::LongTermControlAuthorization>,
@@ -398,6 +411,7 @@ impl StoreMutationOperationPlan {
             committed_at_unix_secs,
             transaction_id,
             subject_soul_authorized: false,
+            business_result: None,
             long_term_control_authority: None,
             procedural_mutation_authority: None,
         })
@@ -636,7 +650,7 @@ pub struct StorePlatform {
     mounted_engine_id: usize,
     schema_manifest: StoreSchemaManifest,
     open_report: StoreOpenReport,
-    read_only_cursor_seed: Option<Arc<query_keyring::MountCursorSeed>>,
+    pub(crate) mount_cursor_seed: Arc<query_keyring::MountCursorSeed>,
     runtime_budget_authority: Arc<RuntimeBudgetAuthority>,
     subject_soul_open_closure_certificate: Arc<StoreOpenClosureCertificate>,
 }
@@ -651,6 +665,8 @@ pub(crate) struct StoreMemorySpaceProjectionReport {
 #[cfg(feature = "sqlite-store")]
 mod archive_stream;
 mod atomic_write;
+#[cfg(not(feature = "target-esp"))]
+mod retirement_inventory;
 pub(super) mod subject_authority;
 
 struct StoreBatchEventContext<'a> {
@@ -1032,12 +1048,6 @@ use self::snapshot_and_index_ops::enforce_snapshot_logical_budget;
 use self::snapshot_and_index_ops::governance_index_refs;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::next_event_id;
-#[allow(unused_imports)]
-use self::snapshot_and_index_ops::private_garden_key;
-#[allow(unused_imports)]
-use self::snapshot_and_index_ops::private_garden_key_prefix;
-#[allow(unused_imports)]
-use self::snapshot_and_index_ops::private_garden_record;
 #[cfg(not(feature = "sqlite-store"))]
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::sqlite_engine;

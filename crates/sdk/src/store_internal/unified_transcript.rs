@@ -746,6 +746,7 @@ mod tests {
     fn v32_schema_admits_valid_records_and_rejects_mismatched_or_shared_blob_keys() {
         let key = ConversationKey::new("space-u2", "native.host", "conv-u2").unwrap();
         let meta = ConversationMeta {
+            source_scope: None,
             key: key.clone(),
             mounted_subject_id: "subject-qingchuan".to_string(),
             title: Some("Architecture Review".to_string()),

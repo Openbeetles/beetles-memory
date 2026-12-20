@@ -58,6 +58,7 @@ impl StorePlatform {
     ) -> Result<V32FinishTurnReport> {
         begin.validate()?;
         let _guard = self.lock_transaction("v32_finalize_unified_turn_atomic")?;
+        self.authorize_begin_target(subject_id, begin, source_scope.as_deref())?;
         let now_secs = now_secs.max(begin.now_secs).max(1);
         let meta_key = ConversationMeta::storage_key_for(&begin.key, subject_id);
         let raw_meta = self
@@ -70,6 +71,7 @@ impl StorePlatform {
         let mut meta = match &raw_meta {
             Some(raw) => decode_json_value::<ConversationMeta>(raw.clone())?,
             None => ConversationMeta {
+                source_scope: source_scope.clone(),
                 key: begin.key.clone(),
                 mounted_subject_id: subject_id.to_string(),
                 title: None,
@@ -85,6 +87,7 @@ impl StorePlatform {
                 updated_at: now_secs,
             },
         };
+        meta.check_turn_owner(source_scope.as_deref())?;
         let mut preconditions = vec![match raw_meta {
             Some(value) => StoreJsonPrecondition::Exact {
                 namespace: CONVERSATION_META_NAMESPACE.to_string(),
@@ -137,6 +140,9 @@ impl StorePlatform {
                         .ok_or_else(|| Error::config_code(STAGE, "missing_active_open_turn"))?;
                     let mut stale_header: TranscriptTurnHeader =
                         decode_json_value(raw_stale.clone())?;
+                    if stale_header.source_scope != source_scope {
+                        return Err(Error::not_found(STAGE, "turn not found"));
+                    }
                     preconditions.push(StoreJsonPrecondition::Exact {
                         namespace: CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
                         key: stale_key.clone(),
@@ -281,7 +287,11 @@ impl StorePlatform {
         header.validate_header()?;
         all_items.extend(synthetic_orphans.iter().cloned());
 
-        let ext_thread = meta.external_thread_id.as_deref().or(fallback_chat_id);
+        let ext_thread = meta
+            .external_thread_id
+            .as_deref()
+            .filter(|_| meta.source_scope == header.source_scope)
+            .or(fallback_chat_id);
         apply_session_chat_id(&mut header, ext_thread);
         let superseded_bundle = self.stage_superseded_v32_turn(
             subject_id,
@@ -442,7 +452,7 @@ impl StorePlatform {
         )?;
         let permits_post_turn_learning = header.permits_post_turn_learning();
         Ok(V32FinishTurnReport {
-            meta,
+            meta: meta.for_turn_report(&header),
             header,
             synthetic_orphan_items: synthetic_orphans,
             permits_post_turn_learning,
@@ -528,10 +538,12 @@ impl StorePlatform {
             &mut owner_mutations,
         )?;
 
-        apply_session_chat_id(
-            &mut header,
-            meta.external_thread_id.as_deref().or(fallback_chat_id),
-        );
+        let chat_id = meta
+            .external_thread_id
+            .as_deref()
+            .filter(|_| meta.source_scope == header.source_scope)
+            .or(fallback_chat_id);
+        apply_session_chat_id(&mut header, chat_id);
         let settlement = self.plan_v33_settled_closure(
             subject_id,
             &intent.key,
@@ -662,7 +674,7 @@ impl StorePlatform {
         let permits_post_turn_learning = header.permits_post_turn_learning();
         Ok((
             Some(V32FinishTurnReport {
-                meta,
+                meta: meta.for_turn_report(&header),
                 header,
                 synthetic_orphan_items: synthetic_orphans,
                 permits_post_turn_learning,
@@ -704,6 +716,9 @@ impl StorePlatform {
             .get_json_value(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE, &old_turn_key)?
             .ok_or_else(|| Error::config_code(STAGE, "superseded_turn_not_found"))?;
         let mut old_header: TranscriptTurnHeader = decode_json_value(raw_old.clone())?;
+        if old_header.source_scope != header.source_scope {
+            return Err(Error::not_found(STAGE, "turn not found"));
+        }
         if old_header.turn_phase.is_open() {
             return Err(Error::conflict(
                 STAGE,

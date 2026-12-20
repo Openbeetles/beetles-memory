@@ -274,7 +274,8 @@ impl MemoryRuntime {
                 subject_id,
                 binding.owner_incarnation,
                 mounted_subject_id,
-                self.subject_registry()
+                self.config
+                    .subject_registry
                     .active_ref(mounted_subject_id)?
                     .incarnation,
             ) {
@@ -781,7 +782,8 @@ impl MemoryRuntime {
         validate_governed_evidence_document(document).is_ok()
             && document.memory_space_id == self.config.memory_space_id
             && self
-                .subject_registry()
+                .config
+                .subject_registry
                 .active_ref(mounted_subject_id.trim())
                 .is_ok_and(|viewer| {
                     bm_core::memory::evidence_document_visible_to_subject(

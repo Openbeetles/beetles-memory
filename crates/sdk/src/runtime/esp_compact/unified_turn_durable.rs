@@ -81,7 +81,20 @@ impl MemoryRuntime {
         intent: CreateConversationIntent,
         operation: MemoryMutationOperationIdentity,
     ) -> Result<V32DurableMutationExecution<ConversationMeta>> {
-        let digest = esp_durable_digest("v32_create_conversation_durable_v1", &intent)?;
+        if operation.operation_kind()
+            != bm_core::memory::MemoryMutationOperationKind::CreateConversation
+        {
+            return Err(Error::invalid_input_code(
+                "transcript_operation",
+                "operation_kind_mismatch",
+            ));
+        }
+        let operation = operation
+            .bind_runtime_subjects(self.scoped_runtime(), self.config.fact_partition.scope())?;
+        let digest = esp_durable_digest(
+            "v32_create_conversation_durable_v1",
+            &(self.config.fact_partition.scope(), &intent),
+        )?;
         let op = EspDurableOp {
             domain: "v32_create_conv",
             identity: &operation,
@@ -101,7 +114,20 @@ impl MemoryRuntime {
         intent: UpdateConversationMetaIntent,
         operation: MemoryMutationOperationIdentity,
     ) -> Result<V32DurableMutationExecution<ConversationMeta>> {
-        let digest = esp_durable_digest("v32_update_conversation_meta_durable_v1", &intent)?;
+        if operation.operation_kind()
+            != bm_core::memory::MemoryMutationOperationKind::UpdateConversationMeta
+        {
+            return Err(Error::invalid_input_code(
+                "transcript_operation",
+                "operation_kind_mismatch",
+            ));
+        }
+        let operation = operation
+            .bind_runtime_subjects(self.scoped_runtime(), self.config.fact_partition.scope())?;
+        let digest = esp_durable_digest(
+            "v32_update_conversation_meta_durable_v1",
+            &(self.config.fact_partition.scope(), &intent),
+        )?;
         let op = EspDurableOp {
             domain: "v32_update_conv",
             identity: &operation,
@@ -121,7 +147,18 @@ impl MemoryRuntime {
         intent: BeginTurnIntent,
         operation: MemoryMutationOperationIdentity,
     ) -> Result<V32DurableMutationExecution<V32BeginTurnReport>> {
-        let digest = esp_durable_digest("v32_begin_turn_durable_v1", &intent)?;
+        if operation.operation_kind() != bm_core::memory::MemoryMutationOperationKind::BeginTurn {
+            return Err(Error::invalid_input_code(
+                "transcript_operation",
+                "operation_kind_mismatch",
+            ));
+        }
+        let operation = operation
+            .bind_runtime_subjects(self.scoped_runtime(), self.config.fact_partition.scope())?;
+        let digest = esp_durable_digest(
+            "v32_begin_turn_durable_v1",
+            &(self.config.fact_partition.scope(), &intent),
+        )?;
         let op = EspDurableOp {
             domain: "v32_begin_turn",
             identity: &operation,
@@ -141,7 +178,28 @@ impl MemoryRuntime {
         intent: AppendTurnItemsIntent,
         operation: MemoryMutationOperationIdentity,
     ) -> Result<V32DurableMutationExecution<V32AppendTurnItemsReport>> {
-        let digest = esp_durable_digest("v32_append_turn_items_durable_v1", &intent)?;
+        if operation.operation_kind()
+            != bm_core::memory::MemoryMutationOperationKind::AppendTurnItems
+            && !(operation.operation_kind()
+                == bm_core::memory::MemoryMutationOperationKind::RecordWorkMilestone
+                && matches!(
+                    intent.items.as_slice(),
+                    [TranscriptItemInput::WorkMilestone { .. }]
+                ))
+        {
+            return Err(Error::invalid_input_code(
+                "transcript_operation",
+                "operation_kind_mismatch",
+            ));
+        }
+        let operation = operation
+            .bind_runtime_subjects(self.scoped_runtime(), self.config.fact_partition.scope())?;
+        let digest = format!(
+            "sha256:{}",
+            intent
+                .append_commitment(Some(self.config.fact_partition.scope()))?
+                .1
+        );
         let op = EspDurableOp {
             domain: "v32_append_items",
             identity: &operation,
@@ -161,7 +219,18 @@ impl MemoryRuntime {
         intent: FinishTurnIntent,
         operation: MemoryMutationOperationIdentity,
     ) -> Result<V32DurableMutationExecution<V32FinishTurnReport>> {
-        let digest = esp_durable_digest("v32_finish_turn_durable_v1", &intent)?;
+        if operation.operation_kind() != bm_core::memory::MemoryMutationOperationKind::FinishTurn {
+            return Err(Error::invalid_input_code(
+                "transcript_operation",
+                "operation_kind_mismatch",
+            ));
+        }
+        let operation = operation
+            .bind_runtime_subjects(self.scoped_runtime(), self.config.fact_partition.scope())?;
+        let digest = esp_durable_digest(
+            "v32_finish_turn_durable_v1",
+            &(self.config.fact_partition.scope(), &intent),
+        )?;
         let op = EspDurableOp {
             domain: "v32_finish_turn",
             identity: &operation,

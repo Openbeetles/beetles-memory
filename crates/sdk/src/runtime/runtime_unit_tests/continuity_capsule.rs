@@ -319,6 +319,9 @@ fn renamed_and_completed_run_keeps_identity(path: WritePath) {
     assert_scope_indexes_match_owners(&reopened);
 }
 
+#[path = "continuity_capsule/erasure.rs"]
+mod erasure;
+
 #[test]
 fn direct_preserves_distinct_runs_on_reopen() {
     distinct_runs_survive_reopen(WritePath::Direct);

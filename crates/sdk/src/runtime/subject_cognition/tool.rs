@@ -193,7 +193,7 @@ fn read(runtime: &MemoryRuntime, id: &str) -> Result<(GovernedEvidenceSourceRef,
             },
             |doc, source| {
                 if found.is_some()
-                    || doc.mounted_subject_id != runtime.subject_id()
+                    || doc.mounted_subject_id != runtime.config.subject_id
                     || !doc.permits_subject_cognition()
                 {
                     return Err(denied());
@@ -210,7 +210,16 @@ fn read(runtime: &MemoryRuntime, id: &str) -> Result<(GovernedEvidenceSourceRef,
 }
 
 fn validate(runtime: &MemoryRuntime, expected: &GovernedEvidenceSourceRef) -> Result<()> {
-    if read(runtime, &expected.owner_ref.owner_id)?.0 != *expected {
+    // Source refs carry immutable instance-bound owners. Public exact reads
+    // take business IDs and bind them once to the current mount.
+    let logical = bm_core::memory::EvidenceDocumentScope::SubjectPrivate
+        .document_name(
+            &runtime.config.subject_id,
+            expected.owner_incarnation,
+            &expected.owner_ref.owner_id,
+        )
+        .map_err(|_| denied())?;
+    if read(runtime, logical)?.0 != *expected {
         return Err(denied());
     }
     Ok(())

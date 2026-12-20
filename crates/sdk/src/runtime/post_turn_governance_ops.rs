@@ -105,7 +105,7 @@ impl MemoryRuntime {
             )
             .map_err(|error| Error::config("post_turn.persona_evidence", error.to_string()))?;
         let initial_effects = self_runtime_initial_effects_from_private_garden_mutations(
-            &subject_soul_base.owner.subject_id,
+            &subject_soul_base,
             &private_garden_layer_mutations,
         )?;
         let autonomous_operation_id = format!("post-turn-autonomous:{}", request.turn.turn_id);

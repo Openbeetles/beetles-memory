@@ -91,6 +91,7 @@ fn public_restore_rejects_private_documents_with_exact_declared_count() {
 fn conv_meta_row(subject: &str, conv: &str) -> ArchiveDataRow {
     let key = bm_core::memory::ConversationKey::new("archive-space", "native", conv).unwrap();
     let meta = bm_core::memory::ConversationMeta {
+        source_scope: None,
         key: key.clone(),
         mounted_subject_id: subject.into(),
         title: None,

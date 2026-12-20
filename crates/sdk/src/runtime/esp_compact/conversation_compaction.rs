@@ -65,7 +65,7 @@ impl MemoryRuntime {
         &self,
         request: MemoryConversationCompactionRequest,
     ) -> Result<MemoryConversationCompactionReport> {
-        Ok(*self.compact_prefix(&request, None)?)
+        Ok(*self.compact_prefix(request, None)?)
     }
 
     pub fn compact_conversation_with_model(
@@ -73,7 +73,7 @@ impl MemoryRuntime {
         request: MemoryConversationCompactionRequest,
         model: &mut dyn ConversationCompactionModel,
     ) -> Result<MemoryConversationCompactionReport> {
-        Ok(*self.compact_prefix(&request, Some(model))?)
+        Ok(*self.compact_prefix(request, Some(model))?)
     }
 
     pub(super) fn projection_conversation_key(&self) -> Result<ConversationKey> {
@@ -174,9 +174,13 @@ impl MemoryRuntime {
     #[inline(never)]
     fn compact_prefix(
         &self,
-        req: &MemoryConversationCompactionRequest,
+        mut request: MemoryConversationCompactionRequest,
         model: Option<&mut dyn ConversationCompactionModel>,
     ) -> Result<Box<MemoryConversationCompactionReport>> {
+        request.operation = request
+            .operation
+            .bind_runtime_subjects(self.scoped_runtime(), self.config.fact_partition.scope())?;
+        let req = &request;
         self.authorize_compaction(req)?;
         if model.is_some()
             && !self

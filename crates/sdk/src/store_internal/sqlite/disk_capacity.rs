@@ -18,7 +18,13 @@ pub(super) fn configure_write_connection(db: &Connection) -> Result<()> {
             "SQLite writes require DELETE journal mode",
         ));
     }
-    // This Store owns one database and never ATTACHes another. Disabling
+    let secure: i64 = db
+        .pragma_update_and_check(Some("main"), "secure_delete", "ON", |r| r.get(0))
+        .map_err(|e| map_sqlite_storage_error(PAGER_STAGE, e))?;
+    if secure != 1 {
+        return Err(Error::config_code(PAGER_STAGE, "secure_delete_required"));
+    }
+    // Ordinary writes only touch the main database. Disabling
     // dirty-page spills keeps the rollback journal in a single segment.
     // SQLite also uses temp_store for temporary b-trees and statement
     // subjournals. Dirty pages are retained in memory until commit.

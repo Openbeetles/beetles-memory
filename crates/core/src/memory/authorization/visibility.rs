@@ -36,7 +36,7 @@ impl PrivateFactScope {
                 self.actor == self.mounted
                     && self.relationship.is_none()
                     && ids.len() == 1
-                    && ids[0] == self.mounted.subject_id
+                    && ids[0] == self.mounted.audience_subject()
             }
             _ => false,
         }
@@ -117,8 +117,8 @@ impl PrivateFactScope {
     pub fn fact_id(&self, kind: LongTermMemoryKind, topic: &str) -> Option<String> {
         self.validate().ok()?;
         let mut slot = FactSlot::private(
-            self.mounted.clone(),
-            Compartment::Account(self.actor.clone()),
+            self.mounted.clone().into_owner(),
+            Compartment::Account(self.actor.clone().into_owner()),
             kind,
             topic,
         )
@@ -184,7 +184,7 @@ impl MemorySubjectVisibilityPolicy {
                 a.iter().all(|id| b.binary_search(id).is_ok())
             }
             (OnlySubjects(a), HiddenFromSubjects(b)) => {
-                a.iter().all(|id| b.binary_search(id).is_err())
+                a.iter().all(|id| !super::instance::excluded_by(b, id))
             }
             _ => false,
         }
@@ -203,7 +203,7 @@ impl MemorySubjectVisibilityPolicy {
             // Combining evidence may keep the same private partition even though
             // an in-place ChangeScope may never move a fact into that partition.
             (Private(scope), policy) | (policy, Private(scope)) => (policy
-                .decision_for_subject(&scope.mounted().subject_id)
+                .decision_for_subject(&scope.mounted().audience_subject())
                 .ok()?
                 == MemorySubjectVisibilityDecision::Allowed)
                 .then(|| Private(scope.clone())),
@@ -219,7 +219,7 @@ impl MemorySubjectVisibilityPolicy {
                     .iter()
                     .filter(|id| match policy {
                         OnlySubjects(b) => b.binary_search(id).is_ok(),
-                        HiddenFromSubjects(b) => b.binary_search(id).is_err(),
+                        HiddenFromSubjects(b) => !super::instance::excluded_by(b, id),
                         _ => false,
                     })
                     .cloned()
@@ -228,6 +228,22 @@ impl MemorySubjectVisibilityPolicy {
             }
             _ => None,
         }
+    }
+
+    /// A physical graph can be shared by multiple actors of one mounted
+    /// subject. This proves placement only. It never grants a caller access.
+    pub fn permits_graph_placement(
+        &self,
+        memory_space_id: &str,
+        mounted_subject_id: &str,
+    ) -> Result<bool> {
+        if let Self::Private(scope) = self {
+            scope.validate()?;
+            return Ok(scope.mounted().space_id == memory_space_id
+                && scope.mounted().subject_id == mounted_subject_id);
+        }
+        Ok(self.decision_for_subject(mounted_subject_id)?
+            == MemorySubjectVisibilityDecision::Allowed)
     }
 
     pub fn decision_for_subject(
@@ -255,10 +271,7 @@ impl MemorySubjectVisibilityPolicy {
                 }
             }
             Self::HiddenFromSubjects(subject_ids) => {
-                if subject_ids
-                    .binary_search_by(|subject_id| subject_id.as_str().cmp(mounted_subject_id))
-                    .is_ok()
-                {
+                if super::instance::excluded_by(subject_ids, mounted_subject_id) {
                     MemorySubjectVisibilityDecision::Denied
                 } else {
                     MemorySubjectVisibilityDecision::Allowed
@@ -288,15 +301,20 @@ impl MemorySubjectVisibilityPolicy {
         registry: &SubjectRegistry,
         runtime: &SubjectScopedRuntime,
     ) -> Result<MemorySubjectVisibilityDecision> {
-        let current = PrivateFactScope::resolve(registry, runtime)?;
+        let mut current = PrivateFactScope::resolve(registry, runtime)?;
         if let Self::Private(scope) = self {
+            if **scope == current {
+                return Ok(MemorySubjectVisibilityDecision::Allowed);
+            }
+            current.mounted = current.mounted.into_owner();
+            current.actor = current.actor.into_owner();
             return Ok(if **scope == current {
                 MemorySubjectVisibilityDecision::Allowed
             } else {
                 MemorySubjectVisibilityDecision::Denied
             });
         }
-        self.decision_for_subject(&runtime.mounted_subject_id)
+        self.decision_for_subject(&current.mounted.into_owner().subject_id)
     }
 }
 

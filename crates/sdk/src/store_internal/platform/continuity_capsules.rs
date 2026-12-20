@@ -306,6 +306,13 @@ impl StorePlatform {
         self.capsule_mutations(snapshot.rows, upserts, removals)
     }
 
+    pub(crate) fn plan_erase_capsules(&self) -> Result<(usize, StoreOwnerMutationPlan)> {
+        let CapsuleSnapshot { rows, capsules } = self.capsule_snapshot()?;
+        let count = capsules.len();
+        let removals = capsules.into_iter().map(|c| c.capsule_id).collect();
+        Ok((count, self.capsule_mutations(rows, Vec::new(), removals)?))
+    }
+
     fn capsule_mutations(
         &self,
         rows: BTreeMap<String, PreviousRow>,

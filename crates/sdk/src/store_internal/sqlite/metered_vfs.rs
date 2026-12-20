@@ -11,7 +11,11 @@ use rusqlite::{ffi, Connection, OpenFlags};
 
 mod allocation;
 mod file;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod vacuum;
 pub(super) use file::Meter;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) use vacuum::copy;
 
 const NAME: &std::ffi::CStr = c"beetle-memory-metered-rollback";
 const STAGE: &str = "sqlite_store_pager";

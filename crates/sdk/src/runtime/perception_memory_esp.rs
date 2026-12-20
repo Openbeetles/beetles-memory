@@ -38,6 +38,7 @@ impl MemoryRuntime {
         &self,
         _requester_subject_id: &str,
         _source: PerceptionEpisodeSourceRef,
+        _operation_id: &str,
     ) -> Result<VisualMemoryDeleteReport> {
         Err(unsupported())
     }
@@ -46,6 +47,7 @@ impl MemoryRuntime {
         &self,
         _requester_subject_id: &str,
         _source: PerceptionEpisodeSourceRef,
+        _operation_id: &str,
     ) -> Result<VisualMemoryDeleteReport> {
         Err(unsupported())
     }

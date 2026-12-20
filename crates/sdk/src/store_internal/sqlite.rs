@@ -55,7 +55,7 @@ pub struct SqliteStoreEngine {
     pub(crate) open_observation: super::error::SqliteOpenObservation,
 }
 
-pub(super) use self::admission::committed_page_sample;
+pub(super) use self::admission::{committed_page_sample, Sample};
 #[cfg(test)]
 pub(crate) fn install_schema_for_test(db: &Connection) -> Result<()> {
     store_root::install_schema(db)
@@ -1527,7 +1527,9 @@ use archive_roots::{json_prefix_keys, read_scoped_json_exact};
 mod admission;
 mod atomic_turn_batch;
 mod cell;
+pub(crate) mod compact;
 mod disk_capacity;
+mod maintenance;
 mod message_index;
 mod metered_vfs;
 pub(super) mod metrics;

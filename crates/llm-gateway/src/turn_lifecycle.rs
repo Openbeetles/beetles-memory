@@ -455,13 +455,18 @@ impl GatewayActiveTurnSession {
                 return GatewayMaintenanceRunOutcome::Failed;
             }
         }
+        let mut response_bind_error = false;
         if let Some(resp_id) = output.response_id.as_deref() {
-            if !resp_id.trim().is_empty()
-                && rt
-                    .bind_gateway_response_turn(resp_id, &self.key, &self.turn_id)
-                    .is_err()
-            {
-                return GatewayMaintenanceRunOutcome::Failed;
+            if !resp_id.trim().is_empty() {
+                match rt.bind_gateway_response_turn(resp_id, &self.key, &self.turn_id) {
+                    Ok(()) => {}
+                    // Upstream providers (e.g. local models or proxies) may reuse a response id.
+                    // Keep the original binding immutable and still settle this turn cleanly.
+                    Err(bm_sdk::Error::Conflict { .. }) => {}
+                    Err(_) => {
+                        response_bind_error = true;
+                    }
+                }
             }
         }
         // Only leave a turn Open awaiting tool results when the conversation can actually be
@@ -470,7 +475,11 @@ impl GatewayActiveTurnSession {
         let awaiting_tools =
             self.can_continue && stream_completed && !is_interrupted && proposed_tool_calls;
         if awaiting_tools {
-            return GatewayMaintenanceRunOutcome::Skipped;
+            return if response_bind_error {
+                GatewayMaintenanceRunOutcome::Failed
+            } else {
+                GatewayMaintenanceRunOutcome::Skipped
+            };
         }
         let mut terminal_status = match terminal_override {
             Some(TurnTerminalStatus::Cancelled) => TurnTerminalStatus::Cancelled,
@@ -502,6 +511,9 @@ impl GatewayActiveTurnSession {
             Ok(report) => report,
             Err(_) => return GatewayMaintenanceRunOutcome::Failed,
         };
+        if response_bind_error {
+            return GatewayMaintenanceRunOutcome::Failed;
+        }
         if report.permits_post_turn_learning {
             GatewayMaintenanceRunOutcome::Queued
         } else {
