@@ -236,9 +236,8 @@ pub fn plan_governed_shared_memory<S>(
 where
     S: LongTermMemoryReadStore + ?Sized,
 {
-    let existing_entries = store.list(usize::MAX)?;
     plan_governed_shared_memory_erased(
-        &existing_entries,
+        &|stable_id| store.get(stable_id),
         drafts,
         now_secs,
         source,
@@ -248,17 +247,14 @@ where
 
 #[inline(never)]
 fn plan_governed_shared_memory_erased(
-    existing_entries: &[LongTermMemoryEntry],
+    fetch_existing: &dyn Fn(&str) -> Result<Option<LongTermMemoryEntry>>,
     drafts: &[LongTermMemoryDraft],
     now_secs: u64,
     source: SharedMemoryWriteSource,
     factual_admission_revision: &dyn Fn(&LongTermMemoryDraft) -> Result<Option<u64>>,
 ) -> Result<SharedMemoryWritePlan> {
-    use crate::compact_runtime::CompactBTreeExt;
-    let existing_by_id = existing_entries
-        .iter()
-        .map(|entry| (entry.id.as_str(), entry))
-        .collect_btree_map();
+    let mut existing_cache: std::collections::BTreeMap<String, Option<LongTermMemoryEntry>> =
+        std::collections::BTreeMap::new();
     let mut accepted_drafts = Vec::with_capacity(drafts.len());
     let mut accepted_entries = Vec::with_capacity(drafts.len());
     let mut reports = Vec::with_capacity(drafts.len());
@@ -319,9 +315,15 @@ fn plan_governed_shared_memory_erased(
             });
             continue;
         }
-        let existing = factual_draft
-            .stable_id()
-            .and_then(|stable_id| existing_by_id.get(stable_id.as_str()).copied());
+        let existing = if let Some(stable_id) = factual_draft.stable_id() {
+            if !existing_cache.contains_key(&stable_id) {
+                let fetched = fetch_existing(&stable_id)?;
+                existing_cache.insert(stable_id.clone(), fetched);
+            }
+            existing_cache.get(&stable_id).and_then(Option::as_ref)
+        } else {
+            None
+        };
         match plan_long_term_memory_upsert(
             existing,
             &factual_draft,
@@ -521,8 +523,14 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn get(&self, _id: &str) -> Result<Option<LongTermMemoryEntry>> {
-            Ok(None)
+        fn get(&self, id: &str) -> Result<Option<LongTermMemoryEntry>> {
+            Ok(self
+                .entries
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|entry| entry.id == id)
+                .cloned())
         }
 
         fn list(&self, limit: usize) -> Result<Vec<LongTermMemoryEntry>> {

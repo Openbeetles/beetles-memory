@@ -173,7 +173,7 @@ fi
 
 require_fixed "unified-conversation-transcript-architecture-plan.md" dev-docs/README.md
 require_fixed "v33-physical-single-transcript-source-plan.md" dev-docs/README.md
-require_fixed "pub const STORE_SCHEMA_VERSION: u32 = 34;" crates/sdk/src/store_internal/manifest.rs
+require_fixed "pub const STORE_SCHEMA_VERSION: u32 = 35;" crates/sdk/src/store_internal/manifest.rs
 require_fixed "create_conversation" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "begin_turn" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md
 require_fixed "append_turn_items" crates/sdk/src/runtime/unified_transcript.rs docs/en/api.md docs/zh-CN/api.md
@@ -194,13 +194,13 @@ require_fixed "LegacyConversationTranscriptAlias" crates/sdk/src/store_internal/
 require_fixed "LegacyConversationTranscript" crates/sdk/src/store_internal/schema.rs
 
 if [[ -e crates/sdk/src/store_internal/platform/unified_transcript_ops/settlement_bridge.rs ]]; then
-  echo "Store v34 must not retain retired settlement_bridge.rs dual-write mirror" >&2
+  echo "Store v35 must not retain retired settlement_bridge.rs dual-write mirror" >&2
   exit 1
 fi
 
 if rg -n "'conversation_transcript'|transcript_turn_storage_key" \
   crates/sdk/src --glob '!*test*' --glob '!**/tests/**'; then
-  echo "Store v34 production SDK code must not reference retired physical conversation_transcript SQL or transcript_turn_storage_key" >&2
+  echo "Store v35 production SDK code must not reference retired physical conversation_transcript SQL or transcript_turn_storage_key" >&2
   exit 1
 fi
 

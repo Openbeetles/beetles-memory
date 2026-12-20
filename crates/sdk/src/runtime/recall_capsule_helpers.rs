@@ -895,8 +895,32 @@ pub(super) fn parse_runtime_query_facets(
         return Ok(unique);
     }
 
+    let trimmed = query.trim();
+    if trimmed.chars().count() == 1 && trimmed.chars().next().is_some_and(bm_core::util::is_cjk) {
+        let mut single_facets =
+            QueryFacetParser::parse(QueryFacetInput::Keyword(trimmed.to_string())).facets;
+        single_facets.extend(
+            QueryFacetParser::parse(QueryFacetInput::TopicFull(trimmed.to_string())).facets,
+        );
+        for facet in single_facets {
+            if !unique.iter().any(|existing| existing == &facet) {
+                unique.push(facet);
+            }
+            if unique.len() >= limit {
+                break;
+            }
+        }
+        return Ok(unique);
+    }
+
     // Core owns free-text tokenization. Keep explicit structured facets first,
-    // then spend the profile-bounded remainder on mixed Latin + Chinese terms.
+    // then spend the profile-bounded remainder on mixed Latin + Chinese terms
+    // while reserving up to 2 slots for topic facets when capacity allows.
+    let remaining = limit.saturating_sub(unique.len());
+    let topic_reserve = if remaining >= 6 { 2 } else { 0 };
+    let free_text_limit = unique
+        .len()
+        .saturating_add(remaining.saturating_sub(topic_reserve));
     let bounded_free_text = if query.chars().count() > 128 {
         let head: String = query.chars().take(64).collect();
         let tail: String = query
@@ -908,12 +932,15 @@ pub(super) fn parse_runtime_query_facets(
         query.to_string()
     };
     for facet in QueryFacetParser::parse(QueryFacetInput::FreeText(bounded_free_text)).facets {
+        if unique.len() >= free_text_limit {
+            break;
+        }
         if !unique.iter().any(|existing| existing == &facet) {
             unique.push(facet);
         }
-        if unique.len() >= limit {
-            return Ok(unique);
-        }
+    }
+    if unique.len() >= limit {
+        return Ok(unique);
     }
 
     let mut text_facets =
@@ -957,6 +984,23 @@ mod visual_query_facet_tests {
             parse_runtime_query_facets(query, &[structured], 1).unwrap(),
             expected
         );
+
+        // Single-char CJK query uses Keyword + TopicFull without touching FreeText.
+        let single = parse_runtime_query_facets("茶", &[], 8).unwrap();
+        let tea_kw = QueryFacetParser::parse(QueryFacetInput::Keyword("茶".into()))
+            .facets
+            .into_iter()
+            .next()
+            .unwrap();
+        assert!(single.contains(&tea_kw));
+        assert!(single.len() <= 2);
+
+        // Topic reserve preserves TopicFull/TopicSegments when remaining >= 6.
+        let reserved = parse_runtime_query_facets("饮食偏好/杭州龙井茶", &[], 16).unwrap();
+        assert!(reserved.len() <= 16);
+        assert!(reserved
+            .iter()
+            .any(|f| f.namespace() == bm_core::memory::MemoryFacetNamespace::Topic));
     }
 }
 

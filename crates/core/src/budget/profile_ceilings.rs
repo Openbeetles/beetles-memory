@@ -761,7 +761,14 @@ pub(super) const fn profile_budget(spec: ProfileBudgetSpec) -> ProfileBudgetCeil
             eval_recall_multi_hop_allowed: spec.graph_eval_recall_multi_hop_allowed,
         },
         facet_recall_budget: FacetRecallRuntimeBudget {
-            max_query_facets: max_usize(spec.source_chars / 256, 4),
+            max_query_facets: {
+                let raw = max_usize(spec.source_chars / 128, 8);
+                if raw > 64 {
+                    64
+                } else {
+                    raw
+                }
+            },
             max_facet_index_docs_read: max_usize(spec.records / 8, 32),
             max_facet_anchor_candidates: max_usize(spec.records / 128, 8),
             max_facet_expanded_candidates: max_usize(spec.records / 256, 8),

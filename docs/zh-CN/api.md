@@ -2,9 +2,9 @@
 
 SDK API 是主要入口。宿主项目应通过 `bm-sdk` 进入，或通过 `bm-entry` 加协议 adapter 进入；不应自行实现记忆 schema、store envelope、replay 格式或 adapter dispatch 规则。
 
-## Store v34 的数据管理
+## Store v35 的数据管理
 
-新库使用 v34。遇到格式不匹配请保留原库及其伴随文件，停止写入。SDK 不会自动迁移或清空旧库。重新创建同名主体会分配新化身。请重新挂载，并从当前运行时读取新的对象引用、版本和分页光标。
+新库使用 v35。遇到格式不匹配请保留原库及其伴随文件，停止写入。SDK 不会自动迁移或清空旧库。重新创建同名主体会分配新化身。请重新挂载，并从当前运行时读取新的对象引用、版本和分页光标。
 
 | 操作 | 调用与结果 |
 | --- | --- |
@@ -21,7 +21,7 @@ SQLite 紧缩仅在通过文件系统检查的 macOS 和 Linux 上开放。关�
 
 ## 0.16.0 SDK 连续体、批量提交、协作让权与嵌入式存储合同
 
-`v0.16.0` 标签使用 Store v21。当前 `bm-sdk` 工作区使用 **Store v34**（`STORE_SCHEMA_VERSION = 34`，拒绝读取 Store v33 及更早旧代次数据，无自动迁移），提供 `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` 与 `MemoryProjectionOptions` 统一投影选项、`EntryRuntime::builder` 构造器、可注入 `EmbeddedStorageIo`（`StoreBackendConfig::with_embedded_storage_io`）与追加式 `wal.log`、跨会话受关系门禁约束的 `SubjectWorkingContinuityV1`、平级 `MemoryRuntime::finalize_turn_batch` 与 `MemoryRuntime::project_brief` 入口，以及后台治理协作让权（`GovernanceExecutionPortFailure::Yielded`、`MemoryLearningCycleOutcome::Yielded` 与 `MemoryLearningEngine::attach_subject_wide`）。同时完整保留 0.15.2 的有界重试 owner、`PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`。历史 tag 发布说明见[0.16.0 源码说明](release-notes-0.16.0.md)、[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
+`v0.16.0` 标签使用 Store v21。当前 `bm-sdk` 工作区使用 **Store v35**（`STORE_SCHEMA_VERSION = 35`，拒绝读取 Store v34 及更早旧代次数据，无自动迁移），提供 `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` 与 `MemoryProjectionOptions` 统一投影选项、`EntryRuntime::builder` 构造器、可注入 `EmbeddedStorageIo`（`StoreBackendConfig::with_embedded_storage_io`）与追加式 `wal.log`、跨会话受关系门禁约束的 `SubjectWorkingContinuityV1`、平级 `MemoryRuntime::finalize_turn_batch` 与 `MemoryRuntime::project_brief` 入口，以及后台治理协作让权（`GovernanceExecutionPortFailure::Yielded`、`MemoryLearningCycleOutcome::Yielded` 与 `MemoryLearningEngine::attach_subject_wide`）。同时完整保留 0.15.2 的有界重试 owner、`PostTurnGovernanceProviderProtocolV1::AnthropicMessages`（`/v1/messages`）绑定、`*-embedded-sdk` 进程内 `recover` / `export_memory_space` / `import_memory_space` 以及 `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`。历史 tag 发布说明见[0.16.0 源码说明](release-notes-0.16.0.md)、[0.15.2 源码说明](release-notes-0.15.2.md)、[0.15.1 源码说明](release-notes-0.15.1.md)与[0.15.0 源码说明](release-notes-0.15.0.md)。
 
 ## 0.14.0 macOS SDK 视觉感知
 

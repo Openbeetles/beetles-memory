@@ -1,6 +1,9 @@
 #![allow(unused_imports)]
 use super::*;
 
+mod long_term_root_delta;
+pub(crate) use self::long_term_root_delta::long_term_head_transition_predecessors;
+
 pub(super) fn validate_recall_index_mutation_closure(
     batch: &StoreMutationBatch,
     bound_aux: &BTreeSet<String>,
@@ -989,7 +992,7 @@ pub(crate) fn validate_governed_transaction_post_image(
         after,
         operation_capacity.kv_max_entries,
     )?;
-    validate_long_term_version_root_post_image(batch, after, limits.long_term_retention)?;
+    validate_long_term_version_root_post_image(batch, before, after, limits.long_term_retention)?;
     validate_runtime_skill_owner_post_image(batch, before, after, limits.runtime_skill_owners)?;
     crate::store_internal::perception::validate_perception_transaction_post_image(
         batch, before, after,
@@ -1149,7 +1152,10 @@ pub(crate) fn long_term_source_dependency_addresses(
         }
         namespace
             if graph_facet_post_image::append_thick_long_term_source_dependencies(
-                namespace, value, &mut reads,
+                namespace,
+                value,
+                withdrawal.is_transcript_withdrawal(),
+                &mut reads,
             )? => {}
         crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE => {
             let material: LongTermMemoryVersionMaterial =
@@ -1193,6 +1199,13 @@ pub(crate) fn long_term_source_dependency_addresses(
             let head: LongTermMemoryHeadManifest =
                 decode_transaction_dependency(value, "long-term head")?;
             reads.push((
+                crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE.to_string(),
+                long_term_version_scope_manifest_key(
+                    &head.memory_space_id,
+                    &head.factual_owner_id,
+                )?,
+            ));
+            reads.push((
                 MEMORY_FACET_INDEX_NAMESPACE.to_string(),
                 scoped_memory_facet_owner_storage_key(
                     &head.memory_space_id,
@@ -1230,19 +1243,21 @@ pub(crate) fn long_term_source_dependency_addresses(
                     |error| Error::config("long_term_source_closure", error.to_string()),
                 )?,
             ));
-            reads.extend(root.head_bindings.into_iter().map(|binding| {
-                (
-                    crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
-                    binding.head_physical_key,
-                )
-            }));
-            if !withdrawal.current_only() {
-                reads.extend(root.transition_bindings.into_iter().map(|binding| {
+            if withdrawal.is_transcript_withdrawal() {
+                reads.extend(root.head_bindings.into_iter().map(|binding| {
                     (
-                        LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string(),
-                        binding.control_revision_physical_key,
+                        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
+                        binding.head_physical_key,
                     )
                 }));
+                if !withdrawal.current_only() {
+                    reads.extend(root.transition_bindings.into_iter().map(|binding| {
+                        (
+                            LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string(),
+                            binding.control_revision_physical_key,
+                        )
+                    }));
+                }
             }
         }
         LONG_TERM_CONTROL_REVISION_NAMESPACE => {
@@ -1257,6 +1272,27 @@ pub(crate) fn long_term_source_dependency_addresses(
                     revision.transition.predecessor.owner_revision,
                 )?,
             ));
+            if let Some(successor) = &revision.transition.successor {
+                if successor.owner_ref != revision.transition.predecessor.owner_ref {
+                    reads.push((
+                        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
+                        long_term_version_head_key(
+                            &revision.memory_space_id,
+                            &revision.factual_owner_id,
+                            &successor.owner_ref,
+                        )?,
+                    ));
+                    reads.push((
+                        crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
+                        long_term_version_material_key(
+                            &revision.memory_space_id,
+                            &revision.factual_owner_id,
+                            &successor.owner_ref,
+                            successor.owner_revision,
+                        )?,
+                    ));
+                }
+            }
             if let bm_core::memory::LongTermTransitionBasis::SourceGoverned {
                 authoritative_sources,
             } = revision.basis
@@ -1287,6 +1323,7 @@ pub(crate) fn long_term_source_dependency_addresses(
             reads.extend(
                 root.entries
                     .into_iter()
+                    .filter(|entry| entry.namespace == LONG_TERM_GOVERNANCE_POLICY_NAMESPACE)
                     .map(|entry| (entry.namespace, entry.key)),
             );
         }
@@ -1654,6 +1691,7 @@ pub(super) fn mutates_factual_versions(batch: &StoreMutationBatch) -> bool {
 
 pub(super) fn validate_long_term_version_root_post_image(
     batch: &StoreMutationBatch,
+    before: &BackendTransactionState,
     after: &BackendTransactionState,
     governed_long_term_retention_limit: Option<usize>,
 ) -> Result<()> {
@@ -1670,12 +1708,24 @@ pub(super) fn validate_long_term_version_root_post_image(
         })?;
     let memory_space_id = batch.scope.memory_space_id.as_str();
     let factual_owner_id = memory_space_id;
-    validate_long_term_version_scope_image(
+    let stage = "memory_write_transaction_long_term_root_post_image_invalid";
+    if batch_withdraws_transcript_sources(batch) {
+        return validate_long_term_version_scope_image(
+            after,
+            memory_space_id,
+            factual_owner_id,
+            max_retained,
+            stage,
+        );
+    }
+    long_term_root_delta::validate_long_term_version_root_delta_post_image(
+        batch,
+        before,
         after,
         memory_space_id,
         factual_owner_id,
         max_retained,
-        "memory_write_transaction_long_term_root_post_image_invalid",
+        stage,
     )
 }
 

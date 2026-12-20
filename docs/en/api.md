@@ -2,9 +2,9 @@
 
 The SDK API is the primary entry point. Host projects should enter through `bm-sdk` or through `bm-entry` plus a protocol adapter. They should not implement their own memory schema, store envelope, replay format, or adapter dispatch rules.
 
-## Managing data in Store v34
+## Managing data in Store v35
 
-New stores use v34. On a format mismatch, stop writes and preserve the database and its sidecars. The SDK does not migrate or erase an older store automatically. Recreating a subject under the same name allocates a new incarnation. Remount and obtain fresh object references, revisions and cursors.
+New stores use v35. On a format mismatch, stop writes and preserve the database and its sidecars. The SDK does not migrate or erase an older store automatically. Recreating a subject under the same name allocates a new incarnation. Remount and obtain fresh object references, revisions and cursors.
 
 | Task | Calls and results |
 | --- | --- |
@@ -21,7 +21,7 @@ SQLite compaction is available on supported macOS and Linux filesystems. Close e
 
 ## 0.16.0 SDK continuity, batch commit, cooperative yield, and embedded storage contracts
 
-The `v0.16.0` tag uses Store v21. The current `bm-sdk` working tree uses **Store v34** (`STORE_SCHEMA_VERSION = 34`, rejecting Store v33 and older stores without automatic migration) and provides unified `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` (`MemoryProjectionOptions`), `EntryRuntime::builder`, `EmbeddedStorageIo` (`StoreBackendConfig::with_embedded_storage_io`) with CRC32 append-only `wal.log` commits, cross-session relationship-gated `SubjectWorkingContinuityV1`, sibling `MemoryRuntime::finalize_turn_batch` and `MemoryRuntime::project_brief` entry points, and cooperative learning yield (`GovernanceExecutionPortFailure::Yielded`, `MemoryLearningCycleOutcome::Yielded`, and `MemoryLearningEngine::attach_subject_wide`). It retains all 0.15.2 contracts: bounded governance retry ownership, `PostTurnGovernanceProviderProtocolV1::AnthropicMessages` (`/v1/messages`) bindings, in-process `recover` / `export_memory_space` / `import_memory_space` across `*-embedded-sdk` profiles, and `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`. See the historical [0.16.0 source notes](release-notes-0.16.0.md), [0.15.2 source notes](release-notes-0.15.2.md), [0.15.1 source notes](release-notes-0.15.1.md), and [0.15.0 source notes](release-notes-0.15.0.md).
+The `v0.16.0` tag uses Store v21. The current `bm-sdk` working tree uses **Store v35** (`STORE_SCHEMA_VERSION = 35`, rejecting Store v34 and older stores without automatic migration) and provides unified `MemoryRuntime::project_with_options` / `project_brief_with_options` / `project_safe_with_options` (`MemoryProjectionOptions`), `EntryRuntime::builder`, `EmbeddedStorageIo` (`StoreBackendConfig::with_embedded_storage_io`) with CRC32 append-only `wal.log` commits, cross-session relationship-gated `SubjectWorkingContinuityV1`, sibling `MemoryRuntime::finalize_turn_batch` and `MemoryRuntime::project_brief` entry points, and cooperative learning yield (`GovernanceExecutionPortFailure::Yielded`, `MemoryLearningCycleOutcome::Yielded`, and `MemoryLearningEngine::attach_subject_wide`). It retains all 0.15.2 contracts: bounded governance retry ownership, `PostTurnGovernanceProviderProtocolV1::AnthropicMessages` (`/v1/messages`) bindings, in-process `recover` / `export_memory_space` / `import_memory_space` across `*-embedded-sdk` profiles, and `MemorySpaceArchive::to_verified_bytes` / `from_verified_bytes`. See the historical [0.16.0 source notes](release-notes-0.16.0.md), [0.15.2 source notes](release-notes-0.15.2.md), [0.15.1 source notes](release-notes-0.15.1.md), and [0.15.0 source notes](release-notes-0.15.0.md).
 
 ## 0.14.0 Visual Perception macOS SDK
 

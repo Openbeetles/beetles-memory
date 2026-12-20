@@ -83,25 +83,6 @@ impl StorePlatform {
                     "existing control-plane manifest differs from the transaction scope",
                 ));
             }
-            for entry in &previous.entries {
-                let value = self
-                    .engine
-                    .get_json_value(&entry.namespace, &entry.key)?
-                    .ok_or_else(|| {
-                        Error::config(
-                            "control_plane_scope_manifest",
-                            "manifested control-plane document is missing",
-                        )
-                    })?;
-                entry.validate_value(&value)?;
-                validate_control_document_for_scope(
-                    &entry.namespace,
-                    &entry.key,
-                    &value,
-                    &batch.scope.memory_space_id,
-                    control_owner_id,
-                )?;
-            }
         }
         let mut entries = previous
             .as_ref()
@@ -417,13 +398,58 @@ impl StorePlatform {
                 "procedural dependency closure exceeds Store KV budget",
             ));
         }
+        let mut terminal_lt_refs = BTreeSet::new();
+        let mut seen_lt_scopes: Vec<LongTermMemoryVersionScopeManifest> = Vec::new();
         while let Some((namespace, key, value)) = pending.pop() {
             admit_store_json_document(&namespace, &key, &value, stage)?;
             // Proposed roots never grant reverse-fanout read authority. The
             // independent, verified before-image walk already supplies it.
-            let node = super::super::procedural_feedback::procedural_dependency_node(
+            let mut node = super::super::procedural_feedback::procedural_dependency_node(
                 &namespace, &value, false,
             )?;
+            if namespace == crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE {
+                if let Ok(head) = bm_core::compact_runtime::json::from_value::<
+                    LongTermMemoryHeadManifest,
+                >(value.clone())
+                {
+                    for predecessor_ref in super::long_term_head_transition_predecessors(&head)? {
+                        if terminal_lt_refs.insert(predecessor_ref.clone()) {
+                            for scope in &seen_lt_scopes {
+                                if let Some(binding) = scope
+                                    .transition_bindings
+                                    .iter()
+                                    .find(|item| item.predecessor == predecessor_ref)
+                                {
+                                    node.addresses.push((
+                                        LONG_TERM_CONTROL_REVISION_NAMESPACE.into(),
+                                        binding.control_revision_physical_key.clone(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if namespace == crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE
+            {
+                if let Ok(scope) = bm_core::compact_runtime::json::from_value::<
+                    LongTermMemoryVersionScopeManifest,
+                >(value.clone())
+                {
+                    for terminal_ref in &terminal_lt_refs {
+                        if let Some(binding) = scope
+                            .transition_bindings
+                            .iter()
+                            .find(|item| item.predecessor == *terminal_ref)
+                        {
+                            node.addresses.push((
+                                LONG_TERM_CONTROL_REVISION_NAMESPACE.into(),
+                                binding.control_revision_physical_key.clone(),
+                            ));
+                        }
+                    }
+                    seen_lt_scopes.push(scope);
+                }
+            }
             proof.admit_node(
                 &namespace,
                 &key,

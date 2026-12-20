@@ -1,5 +1,10 @@
 //! Governed typed facet index contract for memory recall.
 
+mod delta_post_image;
+mod lexical;
+pub use delta_post_image::validate_memory_facet_delta_post_image;
+pub use lexical::extract_mixed_lexical_terms;
+
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactBTreeExt;
 #[allow(unused_imports)]
@@ -243,106 +248,6 @@ impl QueryFacetParser {
             facets,
         }
     }
-}
-
-/// Extracts interleaved normalized Latin/alphanumeric identifiers and CJK
-/// 2/3-gram terms as the single source of truth for mixed lexical retrieval.
-pub fn extract_mixed_lexical_terms(input: &str, max_terms: usize) -> Vec<String> {
-    const STOP_WORDS: &[&str] = &[
-        "a", "an", "and", "are", "at", "be", "did", "do", "does", "for", "from", "has", "have",
-        "in", "is", "it", "of", "on", "or", "the", "to", "was", "were", "what", "when", "where",
-        "which", "who", "why", "with", "would",
-    ];
-    if max_terms == 0 {
-        return Vec::new();
-    }
-    let mut latin_terms = Vec::new();
-    let mut latin_token = String::new();
-    let mut cjk_runs = Vec::<Vec<char>>::new();
-    let flush_latin = |token: &mut String, out: &mut Vec<String>| {
-        if token.is_empty() {
-            return;
-        }
-        let raw = std::mem::take(token);
-        let trimmed = raw
-            .trim_matches(|ch: char| ch == '-' || ch == '_')
-            .to_ascii_lowercase();
-        let len = trimmed.chars().count();
-        if len >= 2 && len <= 64 && !STOP_WORDS.contains(&trimmed.as_str()) {
-            out.push(trimmed);
-        }
-    };
-    for ch in input.chars().chain(std::iter::once(' ')) {
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-            if cjk_runs.last().is_some_and(|run| !run.is_empty()) {
-                cjk_runs.push(Vec::new());
-            }
-            latin_token.push(ch);
-        } else if crate::util::is_cjk(ch) {
-            flush_latin(&mut latin_token, &mut latin_terms);
-            if cjk_runs.last().is_none_or(|run| run.is_empty()) {
-                cjk_runs.push(Vec::new());
-            }
-            cjk_runs.last_mut().expect("CJK run exists").push(ch);
-        } else {
-            flush_latin(&mut latin_token, &mut latin_terms);
-            if cjk_runs.last().is_some_and(|run| !run.is_empty()) {
-                cjk_runs.push(Vec::new());
-            }
-        }
-    }
-    let active_runs: Vec<&Vec<char>> = cjk_runs.iter().filter(|run| run.len() >= 2).collect();
-    let max_run_len = active_runs.iter().map(|run| run.len()).max().unwrap_or(0);
-    let mut cjk_terms = Vec::new();
-    let max_cjk_terms = max_terms.saturating_mul(2);
-    'cjk_outer: for distance in 0..max_run_len {
-        let mut any_in_range = false;
-        for run in &active_runs {
-            for width in [3usize, 2] {
-                if run.len() < width {
-                    continue;
-                }
-                let max_distance = (run.len() - width) / 2;
-                if distance > max_distance {
-                    continue;
-                }
-                any_in_range = true;
-                let right = run.len() - width - distance;
-                let left = distance;
-                let starts: &[usize] = if right == left {
-                    &[left]
-                } else {
-                    &[right, left]
-                };
-                for &start in starts {
-                    cjk_terms.push(run[start..start + width].iter().collect::<String>());
-                    if cjk_terms.len() >= max_cjk_terms {
-                        break 'cjk_outer;
-                    }
-                }
-            }
-        }
-        if !any_in_range {
-            break;
-        }
-    }
-    let mut seen = BTreeSet::new();
-    let mut merged = Vec::with_capacity(max_terms.min(latin_terms.len() + cjk_terms.len()));
-    let max_len = latin_terms.len().max(cjk_terms.len());
-    for index in 0..max_len {
-        for candidate in [latin_terms.get(index), cjk_terms.get(index)]
-            .into_iter()
-            .flatten()
-        {
-            if seen.insert(candidate.clone()) {
-                merged.push(candidate.clone());
-                if merged.len() >= max_terms {
-                    return merged;
-                }
-            }
-        }
-    }
-    merged
 }
 
 fn mixed_free_text_keyword_facets(query: &str) -> Vec<QueryFacet> {
@@ -1578,9 +1483,29 @@ pub fn build_long_term_memory_facet_index_doc(
         );
     }
 
+    let mut explicit_keywords = BTreeSet::new();
     for keyword in &entry.keywords {
         let normalized = normalize_text_value(keyword);
         if normalized.is_empty() {
+            continue;
+        }
+        explicit_keywords.insert(normalized.clone());
+        push_facet(
+            &mut exact_facets,
+            &owner_ref,
+            MemoryFacetNamespace::Keyword,
+            MemoryFacetValue::Keyword { normalized },
+            vec![primary_evidence.clone()],
+        );
+    }
+    for derived in lexical::extract_long_term_derived_lexical_terms(
+        &entry.topic,
+        &entry.content,
+        &entry.keywords,
+        &explicit_keywords,
+    ) {
+        let normalized = normalize_text_value(&derived);
+        if normalized.is_empty() || !explicit_keywords.insert(normalized.clone()) {
             continue;
         }
         push_facet(

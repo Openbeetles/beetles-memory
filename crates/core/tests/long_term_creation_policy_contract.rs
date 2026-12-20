@@ -390,7 +390,7 @@ fn model_inferred_is_a_distinct_unconfirmed_authority() {
 
 #[test]
 fn long_term_material_and_control_wire_versions_are_pinned() {
-    assert_eq!(LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION, 8);
+    assert_eq!(LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION, 9);
     assert_eq!(bm_core::memory::LONG_TERM_CONTROL_SCHEMA_VERSION, 5);
     assert_eq!(
         bm_core::memory::LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,

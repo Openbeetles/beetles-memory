@@ -287,6 +287,7 @@ pub(crate) fn validate_snapshot_topology(
                 &state,
                 source,
                 &owners,
+                super::graph_facet_post_image::FacetPostImageMode::FullSnapshot,
             )?;
         }
 

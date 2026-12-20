@@ -132,27 +132,31 @@ impl<'a> LongTermMemoryVersionScopeBuilder<'a> {
             ));
         }
 
+        let head_count = bounded_count("head_count", self.heads.len())?;
+        let material_count = bounded_count("material_count", self.materials.len())?;
+        let transition_count = bounded_count("transition_count", self.transitions.len())?;
+        let closure_digest = scope_closure_digest(
+            memory_space_id,
+            factual_owner_id,
+            manifest_revision,
+            head_count,
+            material_count,
+            transition_count,
+            &head_bindings,
+            &transition_bindings,
+        )?;
         Ok(LongTermMemoryVersionScopeManifest {
             schema_version: LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
             physical_key: long_term_version_scope_manifest_key(memory_space_id, factual_owner_id)?,
             memory_space_id: memory_space_id.to_owned(),
             factual_owner_id: factual_owner_id.to_owned(),
             manifest_revision,
-            head_bindings: head_bindings.clone(),
-            transition_bindings: transition_bindings.clone(),
-            head_count: bounded_count("head_count", self.heads.len())?,
-            material_count: bounded_count("material_count", self.materials.len())?,
-            transition_count: bounded_count("transition_count", self.transitions.len())?,
-            closure_digest: scope_closure_digest(
-                memory_space_id,
-                factual_owner_id,
-                manifest_revision,
-                self.heads,
-                self.materials,
-                self.transitions,
-                &head_bindings,
-                &transition_bindings,
-            )?,
+            head_bindings,
+            transition_bindings,
+            head_count,
+            material_count,
+            transition_count,
+            closure_digest,
         })
     }
 }

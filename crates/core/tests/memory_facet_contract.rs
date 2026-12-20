@@ -1704,3 +1704,69 @@ fn k1_mixed_latin_and_long_chinese_document_tail_terms_match_within_64_budget() 
         "pure-Chinese >128 char multi-run query must retain tail run coverage, got {extracted:?}"
     );
 }
+
+#[test]
+fn ltm_derived_lexical_facets_are_bounded_stopword_filtered_and_exclude_citations() {
+    let mut entry = fixture_long_term_entry();
+    entry.topic = "饮食禁忌与花生过敏".to_string();
+    entry.content =
+        "用户平时喜欢喝龙井茶，对花生严重过敏，周末经常在杭州西湖边骑行并且需要随身携带抗过敏药。"
+            .to_string();
+    entry.keywords = vec!["茶".to_string(), "过敏".to_string(), "控制花销".to_string()];
+    entry.supporting_citations = vec!["external_eval:secret_citation_token:99".to_string()];
+
+    let index_doc = build_long_term_memory_facet_index_doc(
+        &entry,
+        "space:main",
+        vec!["subject:user".to_string()],
+        1,
+    );
+    let keyword_facets: Vec<&str> = index_doc
+        .exact_facets
+        .iter()
+        .filter_map(|facet| match &facet.value {
+            bm_core::memory::MemoryFacetValue::Keyword { normalized } => Some(normalized.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    // Explicit keywords (including single-char explicit keyword "茶" and 4-char "控制花销") are preserved.
+    assert!(keyword_facets.contains(&"茶"));
+    assert!(keyword_facets.contains(&"过敏"));
+    assert!(keyword_facets.contains(&"控制花销"));
+    assert!(
+        keyword_facets.contains(&"控制") || keyword_facets.contains(&"花销"),
+        "4-char CJK explicit keyword must derive 2/3-gram matchable terms, got {keyword_facets:?}"
+    );
+    // Derived lexical terms stay bounded: <= explicit (3) + 12 = 15.
+    assert!(
+        keyword_facets.len() <= 15,
+        "expected <= 15 keyword facets (3 explicit + 12 derived), got {}: {keyword_facets:?}",
+        keyword_facets.len()
+    );
+    // Topic & substantive content terms are indexed, while citations and derived single-char CJK are excluded.
+    assert!(
+        keyword_facets.iter().any(|k| *k == "花生" || *k == "饮食"),
+        "expected derived topic/content CJK terms, got {keyword_facets:?}"
+    );
+    assert!(!keyword_facets
+        .iter()
+        .any(|k| k.contains("secret_citation_token")));
+    for k in &keyword_facets {
+        if *k != "茶" {
+            assert!(
+                k.chars().count() >= 2,
+                "derived lexical facet must not emit single-char CJK posting: {k}"
+            );
+        }
+    }
+
+    // Repeated Chinese prefixes must not trigger early stop before tail substantive nouns.
+    let repeated_query =
+        "请问你知道吗？请问你知道吗？请问你知道吗？请问你知道吗？我养的那只橘猫叫什么名字吗？";
+    let terms = bm_core::memory::extract_mixed_lexical_terms(repeated_query, 8);
+    assert!(
+        terms.iter().any(|t| t == "橘猫" || t == "名字"),
+        "repeated prefix must not crowd out tail substantive nouns, got {terms:?}"
+    );
+}

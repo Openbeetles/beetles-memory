@@ -104,6 +104,7 @@ pub(super) fn validate_complete_snapshot_facet_graph_closure(
 pub(super) fn append_thick_long_term_source_dependencies(
     _namespace: &str,
     _value: &serde_json::Value,
+    _expand_all_facet_postings: bool,
     _reads: &mut Vec<(String, String)>,
 ) -> Result<bool> {
     Ok(false)

@@ -4,7 +4,7 @@ Use this checklist for maintainer release candidates.
 
 ## Current Source Candidate
 
-- Confirm Store v34 (`STORE_SCHEMA_VERSION = 34`) opens only v34 against Core, SDK, Store, and the bilingual release notes; an attempted older Store open (including v33 and earlier) fails without writes. Verify full cross-incarnation isolation, atomic Open Turn `DeleteRaw`, spill-hint isolation, visual withdrawal MOR, SQLite offline compaction, retired subject erasure, governed memory graph pagination, injectable `EmbeddedStorageIo`, unified `MemoryProjectionOptions`, `EntryRuntime::builder`, and subject-wide cooperative learning scheduling.
+- Confirm Store v35 (`STORE_SCHEMA_VERSION = 35`) opens only v35 against Core, SDK, Store, and the bilingual release notes; an attempted older Store open (including v34 and earlier) fails without writes. Verify full cross-incarnation isolation, atomic Open Turn `DeleteRaw`, spill-hint isolation, visual withdrawal MOR, SQLite offline compaction, retired subject erasure, governed memory graph pagination, injectable `EmbeddedStorageIo`, unified `MemoryProjectionOptions`, `EntryRuntime::builder`, and subject-wide cooperative learning scheduling.
 - Do not use archive import as migration or run destructive operations on the only real Store copy. Record the targeted Core/SDK/Store/Entry/Adapter/Console evidence and explicitly list unrun Provider, GUI, real-data, and target-platform checks.
 - Only after source checks and documentation agree, record the source commit, immutable `v0.16.0` tag, and both remote readbacks. Do not count a local tag, crates.io package, hosted Release, binary, or deployment as evidence for another surface.
 

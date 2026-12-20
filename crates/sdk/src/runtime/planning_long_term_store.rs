@@ -176,12 +176,50 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
             factual_owner_id,
             max_retained_revisions_per_owner,
         };
-        let mut closure = load_long_term_root_closure(store_platform, &env)?;
+        let changed_owner_refs = changes
+            .iter()
+            .filter_map(|(id, intent)| match intent {
+                PlanningLongTermVersionIntent::Create { .. } => None,
+                PlanningLongTermVersionIntent::Advance { .. }
+                | PlanningLongTermVersionIntent::Terminal { .. } => Some(
+                    GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, id.clone()),
+                ),
+            })
+            .collect::<BTreeSet<_>>();
+        let mut closure = load_long_term_root_closure(store_platform, &env, &changed_owner_refs)?;
         let mut plan = MemoryStoreMutationPlan {
             preconditions: source_preconditions,
             ..Default::default()
         };
         closure.seed_preconditions(&mut plan);
+        let mut has_explicit_basis = false;
+        let mut source_governed_batch_created_at: Option<u64> = None;
+        for value in changes.values() {
+            let transition = match value {
+                PlanningLongTermVersionIntent::Advance { transition, .. }
+                | PlanningLongTermVersionIntent::Terminal { transition, .. } => Some(transition),
+                PlanningLongTermVersionIntent::Create { .. } => None,
+            };
+            if let Some(transition) = transition {
+                match transition.basis {
+                    bm_core::memory::LongTermTransitionBasis::ExplicitControl => {
+                        has_explicit_basis = true;
+                    }
+                    bm_core::memory::LongTermTransitionBasis::SourceGoverned { .. } => {
+                        let ts = transition.created_at.max(1);
+                        source_governed_batch_created_at =
+                            Some(source_governed_batch_created_at.map_or(ts, |prev| prev.max(ts)));
+                    }
+                }
+            }
+        }
+        if has_explicit_basis && source_governed_batch_created_at.is_some() {
+            return Err(Error::config(
+                "long_term_control_plan",
+                "cannot mix explicit and source-governed control transitions in one batch",
+            ));
+        }
+        let mut emitted_audits = Vec::new();
         for (id, mut value) in changes {
             prepare_long_term_intent_context(
                 &self.sources,
@@ -222,6 +260,14 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                             "advance intent does not match the exact planning read",
                         ));
                     }
+                    if let Some(batch_ts) = source_governed_batch_created_at {
+                        if matches!(
+                            transition.basis,
+                            bm_core::memory::LongTermTransitionBasis::SourceGoverned { .. }
+                        ) {
+                            transition.created_at = batch_ts;
+                        }
+                    }
                     admit_advance_transition_refs(
                         &self.sources,
                         &after,
@@ -229,7 +275,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                         &mut staged_evidence_refs,
                         &mut plan.preconditions,
                     )?;
-                    if before.id != after.id {
+                    let audit = if before.id != after.id {
                         plan_long_term_supersede_intent(
                             &mut closure,
                             &mut plan,
@@ -237,7 +283,7 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                             &before,
                             &after,
                             &transition,
-                        )?;
+                        )?
                     } else {
                         plan_long_term_same_owner_advance_intent(
                             &mut closure,
@@ -246,24 +292,57 @@ impl<'a> PlanningLongTermMemoryStore<'a> {
                             &before,
                             &after,
                             &transition,
-                        )?;
-                    }
+                        )?
+                    };
+                    emitted_audits.push(audit);
                 }
-                PlanningLongTermVersionIntent::Terminal { before, transition } => {
+                PlanningLongTermVersionIntent::Terminal {
+                    before,
+                    mut transition,
+                } => {
                     if prior.as_ref() != Some(before.as_ref()) {
                         return Err(Error::config(
                             "long_term_version_plan",
                             "terminal intent does not match the exact planning read",
                         ));
                     }
-                    plan_long_term_terminal_intent(
+                    if let Some(batch_ts) = source_governed_batch_created_at {
+                        if matches!(
+                            transition.basis,
+                            bm_core::memory::LongTermTransitionBasis::SourceGoverned { .. }
+                        ) {
+                            transition.created_at = batch_ts;
+                        }
+                    }
+                    let audit = plan_long_term_terminal_intent(
                         &mut closure,
                         &mut plan,
                         &env,
                         &before,
                         &transition,
                     )?;
+                    emitted_audits.push(audit);
                 }
+            }
+        }
+        if !emitted_audits.is_empty() {
+            let batched =
+                bm_core::memory::bind_long_term_control_audit_batch("pending", &emitted_audits)?;
+            let mut seen_ops = BTreeSet::new();
+            for audit in &batched {
+                if !seen_ops.insert(audit.operation) {
+                    return Err(Error::config(
+                        "long_term_control_plan",
+                        "batched control transitions produced duplicate audits for one operation",
+                    ));
+                }
+                push_long_term_control_audit(&mut plan, env.memory_space_id, audit)?;
+            }
+            if has_explicit_basis && batched.len() != 1 {
+                return Err(Error::config(
+                    "long_term_control_plan",
+                    "explicit control batch must produce exactly one canonical audit",
+                ));
             }
         }
         finalize_long_term_root_closure(store_platform, closure, &env, plan)
@@ -280,6 +359,8 @@ struct LongTermRootClosure {
     scope_key: String,
     previous_scope_value: Option<serde_json::Value>,
     next_scope_revision: u64,
+    untouched_head_bindings: Vec<bm_core::memory::LongTermMemoryVersionHeadBinding>,
+    untouched_transition_bindings: Vec<bm_core::memory::LongTermMemoryVersionTransitionBinding>,
     head_values: BTreeMap<String, serde_json::Value>,
     heads: Vec<LongTermMemoryHeadManifest>,
     material_values: BTreeMap<String, serde_json::Value>,
@@ -290,6 +371,14 @@ struct LongTermRootClosure {
 }
 
 impl LongTermRootClosure {
+    fn has_owner_head(&self, owner_ref: &GovernedMemoryOwnerRef) -> bool {
+        self.heads.iter().any(|head| &head.owner_ref == owner_ref)
+            || self
+                .untouched_head_bindings
+                .iter()
+                .any(|binding| &binding.owner_ref == owner_ref)
+    }
+
     fn seed_preconditions(&self, plan: &mut MemoryStoreMutationPlan) {
         for (key, value) in &self.head_values {
             plan.preconditions.push(json_precondition(
@@ -318,6 +407,7 @@ impl LongTermRootClosure {
 fn load_long_term_root_closure(
     store_platform: &StorePlatform,
     env: &PlanningLongTermEnv<'_>,
+    changed_owner_refs: &BTreeSet<GovernedMemoryOwnerRef>,
 ) -> Result<LongTermRootClosure> {
     let scope_key =
         long_term_version_scope_manifest_key(env.memory_space_id, env.factual_owner_id)?;
@@ -332,16 +422,36 @@ fn load_long_term_root_closure(
         .transpose()
         .map_err(|error| Error::config("long_term_version_plan", error.to_string()))?;
 
-    let head_keys = previous_scope
-        .as_ref()
-        .map(|scope| {
-            scope
-                .head_bindings
-                .iter()
-                .map(|binding| binding.head_physical_key.clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let mut untouched_head_bindings = Vec::new();
+    let mut touched_head_bindings = Vec::new();
+    let mut untouched_transition_bindings = Vec::new();
+    let mut touched_transition_bindings = Vec::new();
+    if let Some(scope) = previous_scope.as_ref() {
+        bm_core::memory::validate_long_term_scope_manifest_root(
+            scope,
+            env.memory_space_id,
+            env.factual_owner_id,
+        )?;
+        for binding in &scope.head_bindings {
+            if changed_owner_refs.contains(&binding.owner_ref) {
+                touched_head_bindings.push(binding.clone());
+            } else {
+                untouched_head_bindings.push(binding.clone());
+            }
+        }
+        for binding in &scope.transition_bindings {
+            if changed_owner_refs.contains(&binding.predecessor.owner_ref) {
+                touched_transition_bindings.push(binding.clone());
+            } else {
+                untouched_transition_bindings.push(binding.clone());
+            }
+        }
+    }
+
+    let head_keys = touched_head_bindings
+        .iter()
+        .map(|binding| binding.head_physical_key.clone())
+        .collect::<Vec<_>>();
     let head_docs = store_platform.read_json_docs_by_keys(
         crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
         &head_keys,
@@ -399,16 +509,10 @@ fn load_long_term_root_closure(
         ));
     }
 
-    let control_revision_keys = previous_scope
-        .as_ref()
-        .map(|scope| {
-            scope
-                .transition_bindings
-                .iter()
-                .map(|binding| binding.control_revision_physical_key.clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let control_revision_keys = touched_transition_bindings
+        .iter()
+        .map(|binding| binding.control_revision_physical_key.clone())
+        .collect::<Vec<_>>();
     let control_revision_docs = store_platform
         .read_json_docs_by_keys(LONG_TERM_CONTROL_REVISION_NAMESPACE, &control_revision_keys)?;
     if control_revision_docs.len() != control_revision_keys.len() {
@@ -432,19 +536,12 @@ fn load_long_term_root_closure(
         .iter()
         .map(|revision| revision.transition.clone())
         .collect::<Vec<_>>();
-    let transition_bindings = previous_scope
-        .as_ref()
-        .map(|scope| scope.transition_bindings.clone())
-        .unwrap_or_default();
-    validate_loaded_long_term_closure(
+    validate_loaded_touched_long_term_closure(
         env.memory_space_id,
-        previous_scope.as_ref(),
+        &touched_head_bindings,
         &heads,
-        &materials,
-        &transitions,
-        &transition_bindings,
+        &touched_transition_bindings,
         &control_revisions,
-        env.max_retained_revisions_per_owner,
     )?;
     let next_scope_revision = previous_scope
         .as_ref()
@@ -457,48 +554,33 @@ fn load_long_term_root_closure(
         scope_key,
         previous_scope_value,
         next_scope_revision,
+        untouched_head_bindings,
+        untouched_transition_bindings,
         head_values,
         heads,
         material_values,
         materials,
         control_revision_values,
         transitions,
-        transition_bindings,
+        transition_bindings: touched_transition_bindings,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validate_loaded_long_term_closure(
+fn validate_loaded_touched_long_term_closure(
     memory_space_id: &str,
-    previous_scope: Option<&LongTermMemoryVersionScopeManifest>,
+    expected_head_bindings: &[bm_core::memory::LongTermMemoryVersionHeadBinding],
     heads: &[LongTermMemoryHeadManifest],
-    materials: &[LongTermMemoryVersionMaterial],
-    transitions: &[bm_core::memory::GovernedOwnerTransition],
     transition_bindings: &[bm_core::memory::LongTermMemoryVersionTransitionBinding],
     control_revisions: &[bm_core::memory::LongTermMemoryControlRevision],
-    max_retained_revisions_per_owner: usize,
 ) -> Result<()> {
-    let Some(scope) = previous_scope else {
-        if !heads.is_empty()
-            || !materials.is_empty()
-            || !control_revisions.is_empty()
-            || !transition_bindings.is_empty()
-        {
-            return Err(Error::config(
-                "long_term_version_plan",
-                "typed long-term documents exist without their scope root",
-            ));
-        }
-        return Ok(());
-    };
-    let validation = scope.validate_exact(
-        heads,
-        materials,
-        transitions,
-        transition_bindings,
-        max_retained_revisions_per_owner,
-    );
-    if !validation.accepted
+    let mut actual_head_bindings = heads
+        .iter()
+        .map(bm_core::memory::LongTermMemoryVersionHeadBinding::from_head)
+        .collect::<Result<Vec<_>>>()?;
+    actual_head_bindings.sort();
+    let mut expected_sorted = expected_head_bindings.to_vec();
+    expected_sorted.sort();
+    if actual_head_bindings != expected_sorted
         || control_revisions
             .iter()
             .any(|revision| revision.validate_contract().is_err())
@@ -749,11 +831,7 @@ fn plan_long_term_create_intent(
     let head = bound_creation.head;
     let head_key =
         long_term_version_head_key(env.memory_space_id, env.factual_owner_id, &head.owner_ref)?;
-    if closure
-        .heads
-        .iter()
-        .any(|existing| existing.owner_ref == head.owner_ref)
-    {
+    if closure.has_owner_head(&head.owner_ref) {
         return Err(Error::config(
             "long_term_version_plan",
             "new owner already has a typed head",
@@ -795,7 +873,7 @@ fn plan_long_term_supersede_intent(
     before: &LongTermMemoryEntry,
     after: &LongTermMemoryEntry,
     transition: &PlanningLongTermTransitionIntent,
-) -> Result<()> {
+) -> Result<LongTermMemoryControlAuditEvent> {
     if transition.operation != bm_core::memory::LongTermControlOperation::Supersede
         || after.owner_revision != 1
     {
@@ -808,11 +886,7 @@ fn plan_long_term_supersede_intent(
         GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, before.id.clone());
     let successor_ref =
         GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, after.id.clone());
-    if closure
-        .heads
-        .iter()
-        .any(|head| head.owner_ref == successor_ref)
-    {
+    if closure.has_owner_head(&successor_ref) {
         return Err(Error::config(
             "long_term_version_plan",
             "supersede successor already has a typed head",
@@ -973,7 +1047,7 @@ fn plan_long_term_supersede_intent(
     closure.materials.push(successor);
     closure.transitions.push(revision.transition);
     closure.transition_bindings.push(binding);
-    push_long_term_control_audit(plan, env.memory_space_id, &bound.audit)
+    Ok(bound.audit)
 }
 
 fn plan_long_term_same_owner_advance_intent(
@@ -983,7 +1057,7 @@ fn plan_long_term_same_owner_advance_intent(
     before: &LongTermMemoryEntry,
     after: &LongTermMemoryEntry,
     transition: &PlanningLongTermTransitionIntent,
-) -> Result<()> {
+) -> Result<LongTermMemoryControlAuditEvent> {
     let owner_ref =
         GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, before.id.clone());
     let head_index = closure
@@ -1117,7 +1191,7 @@ fn plan_long_term_same_owner_advance_intent(
         &next_head,
         MemoryStoreEventKind::MemoryWrite,
     )?);
-    push_long_term_control_audit(plan, env.memory_space_id, &bound.audit)
+    Ok(bound.audit)
 }
 
 fn plan_long_term_terminal_intent(
@@ -1126,7 +1200,7 @@ fn plan_long_term_terminal_intent(
     env: &PlanningLongTermEnv<'_>,
     before: &LongTermMemoryEntry,
     transition: &PlanningLongTermTransitionIntent,
-) -> Result<()> {
+) -> Result<LongTermMemoryControlAuditEvent> {
     let owner_ref =
         GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, before.id.clone());
     let head_index = closure
@@ -1227,7 +1301,7 @@ fn plan_long_term_terminal_intent(
         closure.heads[head_index] = terminal_head;
         closure.transitions.push(revision.transition);
         closure.transition_bindings.push(binding);
-        return push_long_term_control_audit(plan, env.memory_space_id, &bound.audit);
+        return Ok(bound.audit);
     }
     for material in closure
         .materials
@@ -1287,7 +1361,7 @@ fn plan_long_term_terminal_intent(
         )
     })?;
     push_long_term_control_tombstone(plan, env.memory_space_id, &tombstone)?;
-    push_long_term_control_audit(plan, env.memory_space_id, &bound.audit)
+    Ok(bound.audit)
 }
 
 fn finalize_long_term_root_closure(
@@ -1296,15 +1370,24 @@ fn finalize_long_term_root_closure(
     env: &PlanningLongTermEnv<'_>,
     mut plan: MemoryStoreMutationPlan,
 ) -> Result<MemoryStoreMutationPlan> {
-    let next_scope = LongTermMemoryVersionScopeManifest::build(
+    let mut head_bindings = closure.untouched_head_bindings;
+    for head in &closure.heads {
+        if head.retained_revision_digests.len() > env.max_retained_revisions_per_owner {
+            return Err(Error::config(
+                "long_term_version_plan",
+                "owner retained revisions exceed profile budget",
+            ));
+        }
+        head_bindings.push(bm_core::memory::LongTermMemoryVersionHeadBinding::from_head(head)?);
+    }
+    let mut transition_bindings = closure.untouched_transition_bindings;
+    transition_bindings.extend(closure.transition_bindings);
+    let next_scope = LongTermMemoryVersionScopeManifest::build_from_bindings(
         env.memory_space_id,
         env.factual_owner_id,
         closure.next_scope_revision,
-        &closure.heads,
-        &closure.materials,
-        &closure.transitions,
-        &closure.transition_bindings,
-        env.max_retained_revisions_per_owner,
+        head_bindings,
+        transition_bindings,
     )?;
     plan.preconditions.push(json_precondition(
         crate::store_internal::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
@@ -1718,58 +1801,18 @@ pub(super) fn plan_owner_writes(
         max_retained_revisions_per_owner,
     )?;
 
-    let bound_audits = plan
-        .mutations
-        .iter()
-        .filter_map(|mutation| match mutation {
-            StoreMutation::PutJson {
-                namespace, value, ..
-            } if namespace == LONG_TERM_CONTROL_AUDIT_NAMESPACE => {
-                serde_json::from_value::<LongTermMemoryControlAuditEvent>(value.clone()).ok()
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    if bound_audits.is_empty() && requested_audit_count > 0 {
+    let has_bound_audit = plan.mutations.iter().any(|mutation| {
+        matches!(
+            mutation,
+            StoreMutation::PutJson { namespace, .. }
+                if namespace == LONG_TERM_CONTROL_AUDIT_NAMESPACE
+        )
+    });
+    if !has_bound_audit && requested_audit_count > 0 {
         return Err(Error::config(
             "long_term_control_plan",
             "bound control transition did not produce a core-owned audit",
         ));
-    }
-    plan.mutations.retain(|mutation| {
-        !matches!(
-            mutation,
-            StoreMutation::PutJson { namespace, .. }
-                | StoreMutation::DeleteJson { namespace, .. }
-                if namespace == LONG_TERM_CONTROL_AUDIT_NAMESPACE
-        )
-    });
-    plan.preconditions.retain(|precondition| {
-        !matches!(
-            precondition,
-            StoreJsonPrecondition::Absent { namespace, .. }
-                | StoreJsonPrecondition::Exact { namespace, .. }
-                if namespace == LONG_TERM_CONTROL_AUDIT_NAMESPACE
-        )
-    });
-    for audit in bm_core::memory::bind_long_term_control_audit_batch("pending", &bound_audits)? {
-        let audit_key = scoped_long_term_control_storage_key(
-            memory_space_id,
-            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-            &audit.event_id,
-        )?;
-        plan.preconditions.push(json_precondition(
-            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-            &audit_key,
-            None,
-        ));
-        plan.mutations.push(planned_json_put(
-            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-            audit_key,
-            audit.event_id.clone(),
-            &audit,
-            MemoryStoreEventKind::MemoryControl,
-        )?);
     }
     plan.merge(plan_control_writes(
         control_base,

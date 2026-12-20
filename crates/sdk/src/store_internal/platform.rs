@@ -887,8 +887,6 @@ use self::governed_write_plane::expected_json_owner_recall_roots;
 #[allow(unused_imports)]
 use self::governed_write_plane::factual_source_from_image;
 #[allow(unused_imports)]
-pub(crate) use self::governed_write_plane::long_term_source_dependency_addresses;
-#[allow(unused_imports)]
 pub(super) use self::governed_write_plane::project_long_term_evidence_from_image;
 #[allow(unused_imports)]
 use self::governed_write_plane::recall_index_namespace_for_blob_owner;
@@ -920,6 +918,10 @@ use self::governed_write_plane::validate_recall_index_mutation_closure;
 pub(crate) use self::governed_write_plane::validate_runtime_skill_owner_transitions;
 #[allow(unused_imports)]
 pub(crate) use self::governed_write_plane::GovernedTransactionPostImageLimits;
+#[allow(unused_imports)]
+pub(crate) use self::governed_write_plane::{
+    long_term_head_transition_predecessors, long_term_source_dependency_addresses,
+};
 mod soul_keyed_stores;
 #[allow(unused_imports)]
 pub(super) use self::soul_keyed_stores::batch_json_keys;

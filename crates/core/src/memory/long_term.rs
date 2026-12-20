@@ -227,6 +227,9 @@ impl LongTermRecallPolicy {
         recent_messages: &[SessionMessage],
     ) -> String {
         let trimmed = user_query.trim();
+        if trimmed.chars().count() == 1 && trimmed.chars().next().is_some_and(crate::util::is_cjk) {
+            return trimmed.to_string();
+        }
         let summary = summary_text
             .map(str::trim)
             .filter(|value| !value.is_empty())

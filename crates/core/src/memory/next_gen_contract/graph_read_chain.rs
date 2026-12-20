@@ -920,6 +920,15 @@ pub(super) fn lexical_graph_score(query: &str, node: Option<&MemoryGraphNode>) -
         return 0;
     };
     let haystack = graph_node_retrieval_text(node);
+    let normalized = normalize_retrieval_text(query);
+    if normalized.chars().count() == 1 && normalized.chars().next().is_some_and(crate::util::is_cjk)
+    {
+        return if haystack.contains(&normalized) {
+            25
+        } else {
+            0
+        };
+    }
     collect_retrieval_terms(query, 2, 32, &[2, 3])
         .into_iter()
         .filter(|term| haystack.contains(term))
@@ -1619,5 +1628,23 @@ pub(super) fn rejected(reason: &'static str) -> NextGenContractValidation {
     NextGenContractValidation {
         accepted: false,
         reason: reason.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod single_char_graph_tests {
+    use super::*;
+
+    #[test]
+    fn lexical_graph_score_handles_single_char_cjk_without_ascii_pollution() {
+        let node = MemoryGraphNode {
+            node_id: "node:tea".into(),
+            kind: MemoryGraphNodeKind::Concept,
+            label: "杭州龙井茶偏好".into(),
+            evidence_refs: vec!["ref:1".into()],
+        };
+        assert_eq!(lexical_graph_score("茶", Some(&node)), 25);
+        assert_eq!(lexical_graph_score("猫", Some(&node)), 0);
+        assert_eq!(lexical_graph_score("a", Some(&node)), 0);
     }
 }

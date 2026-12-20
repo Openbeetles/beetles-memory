@@ -272,7 +272,6 @@ impl MemoryRuntime {
                 ))
         });
         let mut plan = MemoryStoreMutationPlan::default();
-        let mut has_control_audit = false;
         if !long_term_owners.is_empty() {
             let planning = PlanningLongTermMemoryStore::new(
                 self.config.long_term_memory_read_store.as_ref(),
@@ -289,26 +288,17 @@ impl MemoryRuntime {
                     .governed_state_budget
                     .max_retained_long_term_revisions_per_owner,
             )?;
-            for mutation in &mut long_term_plan.mutations {
-                if let StoreMutation::PutJson {
-                    namespace, value, ..
-                } = mutation
-                {
-                    if namespace == LONG_TERM_CONTROL_AUDIT_NAMESPACE {
-                        let mut audit: bm_core::memory::LongTermMemoryControlAuditEvent =
-                            bm_core::compact_runtime::json::from_value(value.clone())
-                                .map_err(|error| invalid(error.to_string()))?;
-                        audit.transaction_id = operation.transaction_id().into();
-                        *value = bm_core::compact_runtime::json::to_value(&audit)
-                            .map_err(|error| invalid(error.to_string()))?;
-                        if std::mem::replace(&mut has_control_audit, true) {
-                            return Err(invalid(
-                                "visual withdrawal has multiple long-term control audits",
-                            ));
-                        }
-                    }
-                }
-            }
+            bind_control_audit_transaction_id(
+                &mut long_term_plan.mutations,
+                operation.transaction_id(),
+            )?;
+            let has_control_audit = long_term_plan.mutations.iter().any(|mutation| {
+                matches!(
+                    mutation,
+                    StoreMutation::PutJson { namespace, .. }
+                        if namespace == LONG_TERM_CONTROL_AUDIT_NAMESPACE
+                )
+            });
             if !has_control_audit {
                 return Err(invalid("visual withdrawal lacks a long-term control audit"));
             }

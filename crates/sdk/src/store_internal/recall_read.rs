@@ -1844,24 +1844,8 @@ pub(super) fn validate_long_term_scope_root_shape(
     memory_space_id: &str,
     factual_owner_id: &str,
 ) -> Result<()> {
-    if root.schema_version != LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION
-        || root.physical_key != expected_key
-        || root.memory_space_id != memory_space_id
-        || root.factual_owner_id != factual_owner_id
-        || root.manifest_revision == 0
-        || root.head_count != root.head_bindings.len() as u64
-        || root.transition_count != root.transition_bindings.len() as u64
-        || root.material_count < root.head_count
-        || root.closure_digest.len() != 64
-        || !root
-            .closure_digest
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        || root.head_bindings.windows(2).any(|pair| pair[0] >= pair[1])
-        || root
-            .transition_bindings
-            .windows(2)
-            .any(|pair| pair[0] >= pair[1])
+    if root.physical_key != expected_key
+        || validate_long_term_scope_manifest_root(root, memory_space_id, factual_owner_id).is_err()
     {
         return Err(Error::config(
             "recall_long_term_owner_closure",

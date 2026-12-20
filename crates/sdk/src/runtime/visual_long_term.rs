@@ -208,6 +208,7 @@ impl MemoryRuntime {
                 )?
             )
         );
+        bind_control_audit_transaction_id(&mut plan.mutations, &transaction_id)?;
         let now_secs = self.config.clock.now_secs();
         let report = platform
             .commit_governed_memory_transaction_with_blob_preconditions_and_runtime_budget_at(

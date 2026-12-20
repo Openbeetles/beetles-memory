@@ -95,7 +95,7 @@ struct EspConsolidatedPostTurnPulseV1 {
     private_garden: Option<CompactPrivateGardenPatch>,
 }
 
-const CONSOLIDATED_ESP_PULSE_PROMPT: &str = "You are the consolidated post-turn pulse runtime for Beetle Memory. Return single JSON {\"long_term\":[{\"topic\":\"...\",\"content\":\"...\"}],\"soul_pulse\":{\"inner_mood\":...,\"continuity_bridge\":...,\"outer_voice_tone\":...},\"private_garden\":{\"path\":\"notes/inner.md\",\"content\":\"...\"}} or {}.";
+const CONSOLIDATED_ESP_PULSE_PROMPT: &str = "You are the consolidated post-turn pulse runtime for Beetle Memory. Return single JSON {\"long_term\":[{\"topic\":\"...\",\"content\":\"...\",\"keywords\":[\"3-6 short search/synonym tags\"]}],\"soul_pulse\":{\"inner_mood\":...,\"continuity_bridge\":...,\"outer_voice_tone\":...},\"private_garden\":{\"path\":\"notes/inner.md\",\"content\":\"...\"}} or {}.";
 
 #[inline(never)]
 fn parse_consolidated_esp_pulse(raw: &str) -> Result<Box<EspConsolidatedPostTurnPulseV1>> {

@@ -603,24 +603,20 @@ fn p8_scoped_projection_manifests_expand_exact_known_key_closure() {
     let long_term_head_key =
         bm_core::memory::long_term_version_head_key("space-a", "space-a", &long_term_owner)
             .expect("long-term head key");
-    let long_term_root = bm_core::memory::LongTermMemoryVersionScopeManifest {
-        schema_version: bm_core::memory::LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
-        physical_key: long_term_root_key.clone(),
-        memory_space_id: "space-a".to_string(),
-        factual_owner_id: "space-a".to_string(),
-        manifest_revision: 1,
-        head_bindings: vec![bm_core::memory::LongTermMemoryVersionHeadBinding {
+    let long_term_root = bm_core::memory::LongTermMemoryVersionScopeManifest::build_from_bindings(
+        "space-a",
+        "space-a",
+        1,
+        vec![bm_core::memory::LongTermMemoryVersionHeadBinding {
             owner_ref: long_term_owner.clone(),
             head_physical_key: long_term_head_key.clone(),
             head_content_digest: "0".repeat(64),
             head_manifest_revision: 1,
+            retained_material_count: 1,
         }],
-        transition_bindings: Vec::new(),
-        head_count: 1,
-        material_count: 1,
-        transition_count: 0,
-        closure_digest: "0".repeat(64),
-    };
+        Vec::new(),
+    )
+    .expect("long-term root");
     let long_term_head = bm_core::memory::LongTermMemoryHeadManifest {
         schema_version: bm_core::memory::LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
         memory_space_id: "space-a".to_string(),

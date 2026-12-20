@@ -39,7 +39,8 @@ use bm_core::memory::{
     MemoryFacetIndexDoc, MemoryFacetIndexManifest, MemoryGraphScopeManifest,
     ProceduralFeedbackApplicationLedgerV3, ProceduralFeedbackJobV2, ProceduralFeedbackScopeIndexV2,
     RelationshipPortfolio, RelationshipTopology, TranscriptConversationAlias,
-    TranscriptSearchNormalizerV1, TranscriptTurnRecord, MEMORY_FACET_POSTING_NAMESPACE,
+    TranscriptSearchNormalizerV1, TranscriptTurnRecord, LONG_TERM_CONTROL_REVISION_NAMESPACE,
+    MEMORY_FACET_POSTING_NAMESPACE,
 };
 
 use bm_core::skills::{
@@ -1307,8 +1308,11 @@ pub(crate) fn expand_owner_transaction_dependencies(
     mut read_json: impl FnMut(&str, &str, usize) -> Result<Option<Value>>,
 ) -> Result<()> {
     use super::platform::withdrawal::Withdrawal;
+    use bm_core::memory::GovernedOwnerRevisionRef;
     fn enqueue(
         withdrawal: &mut Withdrawal<'_>,
+        terminal_lt_refs: &mut BTreeSet<(String, String, GovernedOwnerRevisionRef)>,
+        seen_lt_scopes: &mut Vec<LongTermMemoryVersionScopeManifest>,
         namespace: &str,
         value: &Value,
         capacity: StoreCapacityBudget,
@@ -1352,9 +1356,68 @@ pub(crate) fn expand_owner_transaction_dependencies(
         for address in node.addresses {
             emit(address)?;
         }
+        if namespace == LONG_TERM_HEAD_MANIFEST_NAMESPACE {
+            if let Ok(head) = bm_core::compact_runtime::json::from_value::<LongTermMemoryHeadManifest>(
+                value.clone(),
+            ) {
+                let predecessors = if withdrawal.current_only() {
+                    head.terminal_transition_ref.clone().into_iter().collect()
+                } else {
+                    super::platform::long_term_head_transition_predecessors(&head)?
+                };
+                for predecessor_ref in predecessors {
+                    let key = (
+                        head.memory_space_id.clone(),
+                        head.factual_owner_id.clone(),
+                        predecessor_ref.clone(),
+                    );
+                    if terminal_lt_refs.insert(key) {
+                        for scope in seen_lt_scopes.iter() {
+                            if scope.memory_space_id == head.memory_space_id
+                                && scope.factual_owner_id == head.factual_owner_id
+                            {
+                                if let Some(binding) = scope
+                                    .transition_bindings
+                                    .iter()
+                                    .find(|item| item.predecessor == predecessor_ref)
+                                {
+                                    emit((
+                                        LONG_TERM_CONTROL_REVISION_NAMESPACE.into(),
+                                        binding.control_revision_physical_key.clone(),
+                                    ))?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if namespace == LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE {
+            if let Ok(scope) = bm_core::compact_runtime::json::from_value::<
+                LongTermMemoryVersionScopeManifest,
+            >(value.clone())
+            {
+                for (space, owner, terminal_ref) in terminal_lt_refs.iter() {
+                    if scope.memory_space_id == *space && scope.factual_owner_id == *owner {
+                        if let Some(binding) = scope
+                            .transition_bindings
+                            .iter()
+                            .find(|item| item.predecessor == *terminal_ref)
+                        {
+                            emit((
+                                LONG_TERM_CONTROL_REVISION_NAMESPACE.into(),
+                                binding.control_revision_physical_key.clone(),
+                            ))?;
+                        }
+                    }
+                }
+                seen_lt_scopes.push(scope);
+            }
+        }
         Ok(())
     }
     let mut withdrawal = Withdrawal::new(request);
+    let mut terminal_lt_refs = BTreeSet::new();
+    let mut seen_lt_scopes = Vec::new();
     let mut visited = request.read_set().json.clone();
     visited.extend(touched.json.keys().cloned());
     let mut bytes = touched.json.values().try_fold(0usize, |total, value| {
@@ -1371,6 +1434,8 @@ pub(crate) fn expand_owner_transaction_dependencies(
     for ((namespace, _), value) in &touched.json {
         enqueue(
             &mut withdrawal,
+            &mut terminal_lt_refs,
+            &mut seen_lt_scopes,
             namespace,
             value,
             capacity,
@@ -1385,6 +1450,8 @@ pub(crate) fn expand_owner_transaction_dependencies(
         {
             enqueue(
                 &mut withdrawal,
+                &mut terminal_lt_refs,
+                &mut seen_lt_scopes,
                 namespace,
                 value,
                 capacity,
@@ -1426,6 +1493,8 @@ pub(crate) fn expand_owner_transaction_dependencies(
                 }
                 enqueue(
                     &mut withdrawal,
+                    &mut terminal_lt_refs,
+                    &mut seen_lt_scopes,
                     namespace,
                     &value,
                     capacity,

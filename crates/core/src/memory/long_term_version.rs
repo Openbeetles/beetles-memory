@@ -25,15 +25,15 @@ use super::{
     MemorySubjectVisibilityPolicy, MemoryUpdateLineageReport, LONG_TERM_CONTROL_REVISION_NAMESPACE,
 };
 
-pub const LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION: u32 = 8;
-const LONG_TERM_VERSION_MATERIAL_KEY_DOMAIN: &str = "long_term_version_material_key_v8";
-const LONG_TERM_VERSION_HEAD_KEY_DOMAIN: &str = "long_term_version_head_key_v8";
-const LONG_TERM_VERSION_SCOPE_MANIFEST_KEY_DOMAIN: &str = "long_term_version_scope_manifest_key_v8";
-const LONG_TERM_VERSION_CONTENT_DIGEST_DOMAIN: &str = "long_term_version_content_digest_v8";
+pub const LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION: u32 = 9;
+const LONG_TERM_VERSION_MATERIAL_KEY_DOMAIN: &str = "long_term_version_material_key_v9";
+const LONG_TERM_VERSION_HEAD_KEY_DOMAIN: &str = "long_term_version_head_key_v9";
+const LONG_TERM_VERSION_SCOPE_MANIFEST_KEY_DOMAIN: &str = "long_term_version_scope_manifest_key_v9";
+const LONG_TERM_VERSION_CONTENT_DIGEST_DOMAIN: &str = "long_term_version_content_digest_v9";
 const LONG_TERM_VERSION_HEAD_CONTENT_DIGEST_DOMAIN: &str =
-    "long_term_version_head_content_digest_v8";
+    "long_term_version_head_content_digest_v9";
 const LONG_TERM_VERSION_SCOPE_CLOSURE_DIGEST_DOMAIN: &str =
-    "long_term_version_scope_closure_digest_v8";
+    "long_term_version_scope_closure_digest_v9";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1485,6 +1485,56 @@ pub fn validate_long_term_scope_manifest_root<'a>(
 ) -> Result<VerifiedLongTermScopeManifest<'a>> {
     let canonical_scope_key =
         long_term_version_scope_manifest_key(memory_space_id, factual_owner_id)?;
+    let mut summed_materials: u64 = 0;
+    let mut head_bindings_valid = true;
+    for binding in &scope_manifest.head_bindings {
+        if binding.retained_material_count == 0
+            || !is_lowercase_sha256(&binding.head_content_digest)
+            || binding.head_manifest_revision == 0
+            || long_term_version_head_key(memory_space_id, factual_owner_id, &binding.owner_ref)
+                .ok()
+                .as_deref()
+                != Some(binding.head_physical_key.as_str())
+        {
+            head_bindings_valid = false;
+            break;
+        }
+        match summed_materials.checked_add(binding.retained_material_count) {
+            Some(next) => summed_materials = next,
+            None => {
+                head_bindings_valid = false;
+                break;
+            }
+        }
+    }
+    let head_order_unique = !scope_manifest
+        .head_bindings
+        .windows(2)
+        .any(|pair| pair[0] >= pair[1] || pair[0].owner_ref == pair[1].owner_ref);
+    let transition_order_unique = !scope_manifest.transition_bindings.windows(2).any(|pair| {
+        pair[0] >= pair[1]
+            || pair[0].predecessor == pair[1].predecessor
+            || pair[0].control_revision_physical_key == pair[1].control_revision_physical_key
+    });
+    let transition_bindings_valid = scope_manifest.transition_bindings.iter().all(|binding| {
+        LongTermMemoryVersionTransitionBinding::new(
+            binding.predecessor.clone(),
+            binding.control_revision_physical_key.clone(),
+            binding.control_revision_content_digest.clone(),
+        )
+        .is_ok_and(|canonical| canonical == *binding)
+    });
+    let expected_digest = scope_closure_digest(
+        memory_space_id,
+        factual_owner_id,
+        scope_manifest.manifest_revision,
+        scope_manifest.head_count,
+        scope_manifest.material_count,
+        scope_manifest.transition_count,
+        &scope_manifest.head_bindings,
+        &scope_manifest.transition_bindings,
+    )
+    .ok();
     if scope_manifest.schema_version != LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION
         || scope_manifest.physical_key != canonical_scope_key
         || scope_manifest.memory_space_id != memory_space_id
@@ -1492,16 +1542,13 @@ pub fn validate_long_term_scope_manifest_root<'a>(
         || scope_manifest.manifest_revision == 0
         || scope_manifest.head_count != scope_manifest.head_bindings.len() as u64
         || scope_manifest.transition_count != scope_manifest.transition_bindings.len() as u64
-        || scope_manifest.material_count < scope_manifest.head_count
+        || scope_manifest.material_count != summed_materials
+        || !head_bindings_valid
+        || !head_order_unique
+        || !transition_order_unique
+        || !transition_bindings_valid
         || !is_lowercase_sha256(&scope_manifest.closure_digest)
-        || scope_manifest
-            .head_bindings
-            .windows(2)
-            .any(|pair| pair[0] >= pair[1])
-        || scope_manifest
-            .transition_bindings
-            .windows(2)
-            .any(|pair| pair[0] >= pair[1])
+        || expected_digest.as_deref() != Some(scope_manifest.closure_digest.as_str())
     {
         return Err(Error::config(
             "long_term_current_recall_authority",
@@ -1850,6 +1897,7 @@ pub struct LongTermMemoryVersionHeadBinding {
     pub head_physical_key: String,
     pub head_content_digest: String,
     pub head_manifest_revision: u64,
+    pub retained_material_count: u64,
 }
 
 impl LongTermMemoryVersionHeadBinding {
@@ -1869,6 +1917,10 @@ impl LongTermMemoryVersionHeadBinding {
             )?,
             head_content_digest: head.canonical_content_digest()?,
             head_manifest_revision: head.manifest_revision,
+            retained_material_count: bounded_count(
+                "retained_material_count",
+                head.retained_revision_digests.len(),
+            )?,
         })
     }
 }
@@ -2139,20 +2191,73 @@ fn validate_scope_closure(
     contract_validation(failures)
 }
 
+impl LongTermMemoryVersionScopeManifest {
+    pub fn build_from_bindings(
+        memory_space_id: &str,
+        factual_owner_id: &str,
+        manifest_revision: u64,
+        mut head_bindings: Vec<LongTermMemoryVersionHeadBinding>,
+        mut transition_bindings: Vec<LongTermMemoryVersionTransitionBinding>,
+    ) -> Result<Self> {
+        if manifest_revision == 0 {
+            return Err(Error::config_code(
+                "long_term_version_scope_manifest",
+                "invalid_scope_or_revision",
+            ));
+        }
+        head_bindings.compact_sort();
+        transition_bindings.compact_sort();
+        let head_count = bounded_count("head_count", head_bindings.len())?;
+        let transition_count = bounded_count("transition_count", transition_bindings.len())?;
+        let mut material_count: u64 = 0;
+        for binding in &head_bindings {
+            material_count = material_count
+                .checked_add(binding.retained_material_count)
+                .ok_or_else(|| {
+                    Error::config(
+                        "long_term_version_scope_manifest",
+                        "material_count overflow",
+                    )
+                })?;
+        }
+        let manifest = Self {
+            schema_version: LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION,
+            physical_key: long_term_version_scope_manifest_key(memory_space_id, factual_owner_id)?,
+            memory_space_id: memory_space_id.to_owned(),
+            factual_owner_id: factual_owner_id.to_owned(),
+            manifest_revision,
+            closure_digest: scope_closure_digest(
+                memory_space_id,
+                factual_owner_id,
+                manifest_revision,
+                head_count,
+                material_count,
+                transition_count,
+                &head_bindings,
+                &transition_bindings,
+            )?,
+            head_bindings,
+            transition_bindings,
+            head_count,
+            material_count,
+            transition_count,
+        };
+        validate_long_term_scope_manifest_root(&manifest, memory_space_id, factual_owner_id)?;
+        Ok(manifest)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scope_closure_digest(
     memory_space_id: &str,
     factual_owner_id: &str,
     manifest_revision: u64,
-    mut canonical_heads: Vec<LongTermMemoryHeadManifest>,
-    mut canonical_materials: Vec<(GovernedMemoryOwnerRef, u64, String)>,
-    mut canonical_transitions: Vec<GovernedOwnerTransition>,
+    head_count: u64,
+    material_count: u64,
+    transition_count: u64,
     head_bindings: &[LongTermMemoryVersionHeadBinding],
     transition_bindings: &[LongTermMemoryVersionTransitionBinding],
 ) -> Result<String> {
-    canonical_heads.compact_sort_by(|left, right| left.owner_ref.cmp(&right.owner_ref));
-    canonical_materials.compact_sort();
-    canonical_transitions.compact_sort();
     let mut canonical_head_bindings = head_bindings.to_vec();
     canonical_head_bindings.compact_sort();
     let mut canonical_transition_bindings = transition_bindings.to_vec();
@@ -2161,9 +2266,9 @@ fn scope_closure_digest(
         memory_space_id,
         factual_owner_id,
         manifest_revision,
-        canonical_heads,
-        canonical_materials,
-        canonical_transitions,
+        head_count,
+        material_count,
+        transition_count,
         canonical_head_bindings,
         canonical_transition_bindings,
     ))

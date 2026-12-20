@@ -69,8 +69,8 @@ impl LongTermMemoryStore for StubLongTermMemoryStore {
         Ok(Vec::new())
     }
 
-    fn get(&self, _id: &str) -> Result<Option<LongTermMemoryEntry>> {
-        Ok(None)
+    fn get(&self, id: &str) -> Result<Option<LongTermMemoryEntry>> {
+        Ok(self.entries.iter().find(|entry| entry.id == id).cloned())
     }
 
     fn list(&self, _limit: usize) -> Result<Vec<LongTermMemoryEntry>> {

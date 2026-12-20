@@ -1427,3 +1427,31 @@ fn refresh_runner_defers_without_hitting_llm_when_pressure_is_not_normal() {
         }
     }
 }
+
+#[test]
+fn extraction_prompt_retains_prefix_and_guides_bounded_semantic_keywords() {
+    assert!(
+        LONG_TERM_MEMORY_EXTRACTION_SYSTEM_PROMPT.starts_with("You extract durable memory updates"),
+        "extraction prompt must keep its stable leading prefix"
+    );
+    assert!(LONG_TERM_MEMORY_EXTRACTION_SYSTEM_PROMPT
+        .contains("4 to 8 short retrieval anchor keywords"));
+    let raw = r#"[{
+        "plane": "factual",
+        "op": "upsert",
+        "kind": "constraint",
+        "topic": "饮食禁忌",
+        "content": "对花生严重过敏。",
+        "source_authority": "user_asserted",
+        "keywords": ["忌口", "饮食限制", "聚餐点菜", "坚果", "peanut"]
+    }]"#;
+    let parsed = parse_long_term_memory_extraction_response(
+        raw,
+        "chat-1",
+        &MemorySubjectVisibilityPolicy::AllSubjects,
+    );
+    assert_eq!(parsed.upserts.len(), 1);
+    assert!(parsed.upserts[0].keywords.contains(&"忌口".to_string()));
+    assert!(parsed.upserts[0].keywords.contains(&"peanut".to_string()));
+    assert!(parsed.upserts[0].keywords.len() <= crate::memory::MAX_LONG_TERM_MEMORY_KEYWORDS);
+}

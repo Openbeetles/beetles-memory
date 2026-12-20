@@ -3103,3 +3103,132 @@ fn long_term_policy_event_budget_rejects_without_partial_policy() {
         before_events
     );
 }
+
+#[test]
+fn long_term_extraction_commits_multi_refresh_and_mixed_refresh_delete_atomically() {
+    let platform = store_with_transaction_budget(512, 1024);
+    let runtime = test_runtime_with_scope(
+        platform.clone(),
+        support::host_test_profile(),
+        "llm.gateway",
+        "chat-a",
+    );
+    let make_draft = |topic: &str, content: &str, citation: &str, observed_at: u64, rev: u64| {
+        let mut draft = extraction_draft();
+        draft.topic = topic.to_string();
+        draft.content = content.to_string();
+        draft.keywords = vec![topic.to_string()];
+        draft.supporting_citations = vec![citation.to_string()];
+        draft.observed_at = Some(observed_at);
+        draft.source_revision = Some(rev);
+        draft
+    };
+    runtime
+        .write(MemoryWriteRequest::LongTermExtraction {
+            extraction: ParsedLongTermMemoryExtraction {
+                upserts: vec![
+                    make_draft(
+                        "batch_topic_1",
+                        "Old value one for batch refresh.",
+                        "cit:1",
+                        1_800_000_000,
+                        1,
+                    ),
+                    make_draft(
+                        "batch_topic_2",
+                        "Old value two for batch refresh.",
+                        "cit:2",
+                        1_800_000_000,
+                        1,
+                    ),
+                    make_draft(
+                        "batch_topic_3",
+                        "Old value three for mixed delete.",
+                        "cit:3",
+                        1_800_000_000,
+                        1,
+                    ),
+                ],
+                deletes: Vec::new(),
+                skill_writes: Vec::new(),
+            },
+        })
+        .expect("seed 3 extraction owners");
+
+    let r2 = runtime
+        .write(MemoryWriteRequest::LongTermExtraction {
+            extraction: ParsedLongTermMemoryExtraction {
+                upserts: vec![
+                    make_draft(
+                        "batch_topic_1",
+                        "New value one after batch refresh.",
+                        "cit:1b",
+                        1_800_000_100,
+                        2,
+                    ),
+                    make_draft(
+                        "batch_topic_2",
+                        "New value two after batch refresh.",
+                        "cit:2b",
+                        1_800_000_100,
+                        2,
+                    ),
+                ],
+                deletes: Vec::new(),
+                skill_writes: Vec::new(),
+            },
+        })
+        .expect("multi-refresh batch must commit cleanly");
+    assert_eq!(r2.changed, 2, "expected 2 refreshed entries: {r2:?}");
+
+    let r3 = runtime
+        .write(MemoryWriteRequest::LongTermExtraction {
+            extraction: ParsedLongTermMemoryExtraction {
+                upserts: vec![make_draft(
+                    "batch_topic_1",
+                    "Final value one after mixed refresh delete.",
+                    "cit:1c",
+                    1_800_000_200,
+                    3,
+                )],
+                deletes: vec![
+                    LongTermMemorySlot {
+                        scope: None,
+                        kind: LongTermMemoryKind::Profile,
+                        topic: "batch_topic_2".to_string(),
+                    },
+                    LongTermMemorySlot {
+                        scope: None,
+                        kind: LongTermMemoryKind::Profile,
+                        topic: "batch_topic_3".to_string(),
+                    },
+                ],
+                skill_writes: Vec::new(),
+            },
+        })
+        .expect("mixed refresh + multi-delete batch must commit cleanly");
+    assert_eq!(r3.changed, 3, "expected 1 refresh + 2 deletes: {r3:?}");
+
+    let entries = platform
+        .replay_harness()
+        .memory_space_long_term_memory_read_store(runtime.memory_space_id())
+        .expect("ltm store")
+        .list(16)
+        .expect("list ltm");
+    assert_eq!(entries.len(), 1, "expected 1 remaining entry: {entries:?}");
+    assert_eq!(
+        entries[0].content,
+        "Final value one after mixed refresh delete."
+    );
+    let audits = platform
+        .replay_harness()
+        .memory_space_long_term_memory_control_read_store(runtime.memory_space_id())
+        .expect("control store")
+        .list_long_term_control_audit(16)
+        .expect("list audits");
+    assert_eq!(
+        audits.len(),
+        3,
+        "expected 1 refresh audit from batch 2 + 1 refresh & 1 delete audit from batch 3"
+    );
+}

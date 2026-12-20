@@ -230,16 +230,21 @@ pub(super) fn governed_transaction_dependency_json_reads(
         // and proposed values under each backend's transaction fence.
         match namespace {
             CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE => {
-                let manifest = decode_transaction_dependency::<ControlPlaneScopeManifest>(
-                    value,
-                    "control plane scope manifest",
-                )?;
-                reads.extend(
-                    manifest
-                        .entries
-                        .into_iter()
-                        .map(|entry| (entry.namespace, entry.key)),
-                );
+                if batch_mutates_namespace(batch, LONG_TERM_GOVERNANCE_POLICY_NAMESPACE) {
+                    let manifest = decode_transaction_dependency::<ControlPlaneScopeManifest>(
+                        value,
+                        "control plane scope manifest",
+                    )?;
+                    reads.extend(
+                        manifest
+                            .entries
+                            .into_iter()
+                            .filter(|entry| {
+                                entry.namespace == LONG_TERM_GOVERNANCE_POLICY_NAMESPACE
+                            })
+                            .map(|entry| (entry.namespace, entry.key)),
+                    );
+                }
             }
 
             namespace
@@ -621,19 +626,16 @@ pub(super) fn validate_control_post_image(
             )
         })
         .collect::<Result<Vec<_>>>()?;
-    let operation = audits
+    let actor_subject_id = audits
         .iter()
-        .find_map(|image| image.after.as_ref().map(|audit| audit.operation))
+        .find_map(|image| image.after.as_ref())
+        .map(|audit| audit.actor_subject_id.clone())
         .ok_or_else(|| {
             Error::config(
                 "memory_write_transaction_control_post_image_invalid",
                 "control transaction has no typed audit operation",
             )
         })?;
-    let actor_subject_id = audits
-        .iter()
-        .find_map(|image| image.after.as_ref())
-        .and_then(|audit| audit.actor_subject_id.clone());
     let mut owner_ids = BTreeSet::new();
     for image in &revisions {
         if let Some(value) = image.after.as_ref().or(image.before.as_ref()) {
@@ -664,7 +666,7 @@ pub(super) fn validate_control_post_image(
         "memory_write_transaction_control_post_image_invalid",
         validate_long_term_control_post_image(&LongTermControlPostImageClosure {
             transaction_id: batch.transaction_id.clone(),
-            operation,
+            expected_operation: None,
             memory_space_id: memory_space_id.to_string(),
             factual_owner_id: memory_space_id.to_string(),
             actor_subject_id,

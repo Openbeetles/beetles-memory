@@ -52,6 +52,109 @@ use crate::ops::{
 use super::long_term_skill_ops::NS_LTM;
 use super::MemoryRuntime;
 
+fn contains_ascii_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle_lower.as_bytes();
+    if nb.is_empty() || nb.len() > hb.len() {
+        return false;
+    }
+    hb.windows(nb.len()).any(|window| {
+        window
+            .iter()
+            .zip(nb)
+            .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    })
+}
+
+#[inline(never)]
+fn score_ltm_entry_cjk_and_mixed(
+    entry: &LongTermMemoryEntry,
+    query_lower: &str,
+    topic_l: &str,
+    content_l: &str,
+) -> u32 {
+    let mut chars = query_lower.chars();
+    if let (Some(first), None) = (chars.next(), chars.next()) {
+        if bm_core::util::is_cjk(first) {
+            let mut single = 0u32;
+            if entry.topic.contains(query_lower) {
+                single += 24;
+            }
+            if entry.content.contains(query_lower) {
+                single += 16;
+            }
+            if entry.keywords.iter().any(|k| k.contains(query_lower)) {
+                single += 18;
+            }
+            return single;
+        }
+        return 0;
+    }
+
+    // 1. Contiguous ASCII alphanumeric runs embedded in spaceless mixed queries
+    // (e.g. "oom怎么排查", "4090显卡"), zero heap allocation.
+    let bytes = query_lower.as_bytes();
+    let mut ascii_bonus = 0u32;
+    let mut i = 0usize;
+    while i < bytes.len() && ascii_bonus < 36 {
+        if bytes[i].is_ascii_alphanumeric() {
+            let start = i;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            let run = query_lower[start..i].trim_matches(|c| c == '-' || c == '_');
+            let bounded_by_space = (start == 0 || bytes[start - 1].is_ascii_whitespace())
+                && (i == bytes.len() || bytes[i].is_ascii_whitespace());
+            if run.len() >= 2 && !bounded_by_space {
+                if topic_l.contains(run) {
+                    ascii_bonus = (ascii_bonus + 16).min(36);
+                }
+                if content_l.contains(run) {
+                    ascii_bonus = (ascii_bonus + 10).min(36);
+                }
+                if entry
+                    .keywords
+                    .iter()
+                    .any(|k| contains_ascii_ignore_case(k, run))
+                {
+                    ascii_bonus = (ascii_bonus + 14).min(36);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    // 2. Pure CJK 2-gram sliding window with zero heap allocations.
+    // CJK characters are case-invariant, so slice query_lower directly.
+    let mut cjk_bonus = 0u32;
+    let mut prev: Option<(usize, char)> = None;
+    for (idx, ch) in query_lower.char_indices() {
+        if let Some((prev_idx, prev_ch)) = prev {
+            if bm_core::util::is_cjk(prev_ch) && bm_core::util::is_cjk(ch) {
+                let gram = &query_lower[prev_idx..idx + ch.len_utf8()];
+                if entry.topic.contains(gram) {
+                    cjk_bonus = (cjk_bonus + 10).min(40);
+                }
+                if entry.content.contains(gram) {
+                    cjk_bonus = (cjk_bonus + 6).min(40);
+                }
+                if entry.keywords.iter().any(|k| k.contains(gram)) {
+                    cjk_bonus = (cjk_bonus + 8).min(40);
+                }
+                if cjk_bonus >= 40 {
+                    break;
+                }
+            }
+        }
+        prev = Some((idx, ch));
+    }
+
+    ascii_bonus.saturating_add(cjk_bonus)
+}
+
 fn score_ltm_entry(entry: &LongTermMemoryEntry, query_lower: &str) -> u32 {
     if query_lower.is_empty() {
         return 10;
@@ -72,12 +175,17 @@ fn score_ltm_entry(entry: &LongTermMemoryEntry, query_lower: &str) -> u32 {
         if entry
             .keywords
             .iter()
-            .any(|k| k.to_ascii_lowercase().contains(term))
+            .any(|k| contains_ascii_ignore_case(k, term))
         {
             score += 15;
         }
     }
-    score
+    score.saturating_add(score_ltm_entry_cjk_and_mixed(
+        entry,
+        query_lower,
+        &topic_l,
+        &content_l,
+    ))
 }
 
 impl MemoryRuntime {
@@ -1141,4 +1249,76 @@ fn truncate_esp_block_at_line_boundary(block: &mut String, max_chars: usize) -> 
     };
     block.truncate(cut);
     true
+}
+
+#[cfg(test)]
+mod esp_score_tests {
+    use super::*;
+    use bm_core::memory::{
+        LongTermMemoryConfidence, LongTermMemoryFreshness, LongTermMemoryKind,
+        LongTermMemoryProvenance, LongTermMemorySourceScope, LongTermMemorySourceType,
+        MemoryEvidenceAuthority, MemoryPrivacyClass, MemorySubjectVisibilityPolicy,
+    };
+
+    fn sample_entry(topic: &str, content: &str, keywords: &[&str]) -> LongTermMemoryEntry {
+        LongTermMemoryEntry {
+            id: "ltm:esp-score".into(),
+            kind: LongTermMemoryKind::Fact,
+            topic: topic.into(),
+            content: content.into(),
+            keywords: keywords.iter().map(|s| (*s).into()).collect(),
+            privacy: MemoryPrivacyClass::SharedWithSubject,
+            source_chat_id: Some("chat:esp".into()),
+            source_type: LongTermMemorySourceType::Conversation,
+            source_scope: LongTermMemorySourceScope::User,
+            subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+            provenance: LongTermMemoryProvenance::new(MemoryEvidenceAuthority::UserAsserted),
+            confidence: LongTermMemoryConfidence::High,
+            freshness: LongTermMemoryFreshness::Stable,
+            stale_hint: Default::default(),
+            supporting_citations: Vec::new(),
+            canonical_entities: Vec::new(),
+            evidence_count: 1,
+            created_at: 10,
+            updated_at: 10,
+            observed_at: 10,
+            last_confirmed_at: None,
+            source_revision: Some(1),
+            owner_revision: 1,
+            last_used_at: 0,
+            transcript_sources: Vec::new(),
+            perception_sources: Vec::new(),
+            control_barrier_scope_revision: None,
+        }
+    }
+
+    #[test]
+    fn esp_score_handles_spaceless_cjk_single_char_and_mixed_ascii_cjk_queries() {
+        let allergy = sample_entry(
+            "饮食禁忌",
+            "对花生严重过敏，外出就餐必须避开坚果。",
+            &["忌口", "饮食限制", "花生过敏"],
+        );
+        let gpu = sample_entry(
+            "开发机硬件",
+            "主力机器装了一张 RTX 4090 显卡，偶尔跑大模型会触发 OOM。",
+            &["显卡", "爆内存", "OOM"],
+        );
+        let unrelated = sample_entry("天气备忘", "明天上午十点开会讨论季度预算。", &["会议"]);
+
+        // Spaceless colloquial Chinese query matches via CJK 2-gram & semantic keyword.
+        assert!(
+            score_ltm_entry(&allergy, "晚上聚餐有什么忌口吗")
+                > score_ltm_entry(&unrelated, "晚上聚餐有什么忌口吗")
+        );
+        // Single-char CJK query matches directly.
+        assert!(score_ltm_entry(&allergy, "茶") <= 1);
+        let tea = sample_entry("饮品", "喜欢龙井茶", &["茶"]);
+        assert!(score_ltm_entry(&tea, "茶") > score_ltm_entry(&unrelated, "茶"));
+        // Spaceless mixed ASCII+CJK queries match ASCII runs ("oom", "4090") + CJK 2-grams.
+        assert!(score_ltm_entry(&gpu, "oom怎么排查") > score_ltm_entry(&unrelated, "oom怎么排查"));
+        assert!(
+            score_ltm_entry(&gpu, "4090显卡够用吗") > score_ltm_entry(&unrelated, "4090显卡够用吗")
+        );
+    }
 }

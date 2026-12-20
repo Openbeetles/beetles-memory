@@ -777,12 +777,10 @@ pub(crate) fn dependencies(
                 LT_MATERIAL.into(),
                 long_term_version_material_key(&space, &space, &owner, head.current_revision)?,
             ));
-            if head.terminal_transition_ref.is_some() {
-                addresses.push((
-                    LT_SCOPE.into(),
-                    long_term_version_scope_manifest_key(&space, &space)?,
-                ));
-            }
+            addresses.push((
+                LT_SCOPE.into(),
+                long_term_version_scope_manifest_key(&space, &space)?,
+            ));
         }
     }
     match namespace {
@@ -844,15 +842,7 @@ pub(crate) fn dependencies(
                 ));
             }
         }
-        LT_SCOPE => {
-            let scope: LongTermMemoryVersionScopeManifest = parse(value.clone())?;
-            addresses.extend(
-                scope
-                    .transition_bindings
-                    .into_iter()
-                    .map(|binding| (CONTROL.into(), binding.control_revision_physical_key)),
-            );
-        }
+        LT_SCOPE => {}
         _ => {}
     }
     Ok(addresses)
@@ -1009,6 +999,8 @@ impl SourceDependencyReadProof {
             pending.push(((ROOT.to_owned(), key), None::<ProceduralSubjectScopeV1>));
         }
         let mut visited = BTreeSet::new();
+        let mut terminal_lt_refs = BTreeSet::new();
+        let mut seen_lt_scopes: Vec<LongTermMemoryVersionScopeManifest> = Vec::new();
         while let Some((address, expected_subject)) = pending.pop() {
             let Some(value) = plan.before(&address.0, &address.1)? else {
                 continue;
@@ -1032,6 +1024,48 @@ impl SourceDependencyReadProof {
             }
             if !visited.insert(address.clone()) {
                 continue;
+            }
+            if address.0 == LT_HEAD {
+                let head: LongTermMemoryHeadManifest = parse(value.clone())?;
+                for predecessor_ref in
+                    crate::store_internal::platform::long_term_head_transition_predecessors(&head)?
+                {
+                    if terminal_lt_refs.insert(predecessor_ref.clone()) {
+                        for scope in &seen_lt_scopes {
+                            if let Some(binding) = scope
+                                .transition_bindings
+                                .iter()
+                                .find(|item| item.predecessor == predecessor_ref)
+                            {
+                                pending.push((
+                                    (
+                                        CONTROL.to_owned(),
+                                        binding.control_revision_physical_key.clone(),
+                                    ),
+                                    None,
+                                ));
+                            }
+                        }
+                    }
+                }
+            } else if address.0 == LT_SCOPE {
+                let scope: LongTermMemoryVersionScopeManifest = parse(value.clone())?;
+                for terminal_ref in &terminal_lt_refs {
+                    if let Some(binding) = scope
+                        .transition_bindings
+                        .iter()
+                        .find(|item| item.predecessor == *terminal_ref)
+                    {
+                        pending.push((
+                            (
+                                CONTROL.to_owned(),
+                                binding.control_revision_physical_key.clone(),
+                            ),
+                            None,
+                        ));
+                    }
+                }
+                seen_lt_scopes.push(scope);
             }
             let source_root = if address.0 == ROOT {
                 Some(parse::<Root>(value)?)

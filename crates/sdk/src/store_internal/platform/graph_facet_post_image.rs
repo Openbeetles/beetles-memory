@@ -59,7 +59,7 @@ fn scoped_graph_state_keys(
 
 #[path = "facet_post_image.rs"]
 mod facet;
-pub(super) use facet::{facet_post_image, validate_facet_post_image};
+pub(super) use facet::{facet_post_image, validate_facet_post_image, FacetPostImageMode};
 
 #[derive(Default)]
 struct GraphDependencyKeys {
@@ -1103,6 +1103,7 @@ pub(super) fn validate_governed_owner_facet_closure(
 pub(super) fn append_thick_long_term_source_dependencies(
     namespace: &str,
     value: &serde_json::Value,
+    expand_all_facet_postings: bool,
     reads: &mut Vec<(String, String)>,
 ) -> Result<bool> {
     match namespace {
@@ -1122,16 +1123,18 @@ pub(super) fn append_thick_long_term_source_dependencies(
             Ok(true)
         }
         MEMORY_FACET_POSTING_NAMESPACE => {
-            if let Ok(manifest) = bm_core::compact_runtime::json::from_value::<
-                MemoryFacetIndexManifest,
-            >(value.clone())
-            {
-                reads.extend(manifest.posting_revisions.into_iter().map(|posting| {
-                    (
-                        MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-                        posting.posting_key,
-                    )
-                }));
+            if expand_all_facet_postings {
+                if let Ok(manifest) = bm_core::compact_runtime::json::from_value::<
+                    MemoryFacetIndexManifest,
+                >(value.clone())
+                {
+                    reads.extend(manifest.posting_revisions.into_iter().map(|posting| {
+                        (
+                            MEMORY_FACET_POSTING_NAMESPACE.to_string(),
+                            posting.posting_key,
+                        )
+                    }));
+                }
             }
             Ok(true)
         }
@@ -1177,48 +1180,51 @@ pub(super) fn append_thick_transaction_dependency_reads(
             Ok(true)
         }
         MEMORY_FACET_POSTING_NAMESPACE => {
-            if let Ok(manifest) = bm_core::compact_runtime::json::from_value::<
-                MemoryFacetIndexManifest,
-            >(value.clone())
-            {
-                for owner in manifest.owner_versions {
-                    reads.insert((
-                        MEMORY_FACET_INDEX_NAMESPACE.to_string(),
-                        scoped_memory_facet_owner_storage_key(
-                            &batch.scope.memory_space_id,
-                            &batch.scope.subject_id,
-                            &owner.owner_ref,
-                        )
-                        .map_err(|error| {
-                            Error::config(
-                                "memory_write_transaction_dependency_read_set",
-                                format!("facet owner key: {error:?}"),
-                            )
-                        })?,
-                    ));
-                    if owner.owner_ref.owner_plane == GovernedMemoryOwnerPlane::EvidenceDocument {
+            if batch_withdraws_transcript_sources(batch) {
+                if let Ok(manifest) = bm_core::compact_runtime::json::from_value::<
+                    MemoryFacetIndexManifest,
+                >(value.clone())
+                {
+                    for owner in manifest.owner_versions {
                         reads.insert((
-                            GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
-                            governed_evidence_source_claim_manifest_key(
+                            MEMORY_FACET_INDEX_NAMESPACE.to_string(),
+                            scoped_memory_facet_owner_storage_key(
                                 &batch.scope.memory_space_id,
                                 &batch.scope.subject_id,
-                            )?,
+                                &owner.owner_ref,
+                            )
+                            .map_err(|error| {
+                                Error::config(
+                                    "memory_write_transaction_dependency_read_set",
+                                    format!("facet owner key: {error:?}"),
+                                )
+                            })?,
                         ));
-                    } else {
-                        reads.extend(governed_owner_storage_addresses(
-                            &batch.scope.memory_space_id,
-                            &batch.scope.subject_id,
-                            &owner.owner_ref,
-                            owner.owner_revision,
-                        )?);
+                        if owner.owner_ref.owner_plane == GovernedMemoryOwnerPlane::EvidenceDocument
+                        {
+                            reads.insert((
+                                GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
+                                governed_evidence_source_claim_manifest_key(
+                                    &batch.scope.memory_space_id,
+                                    &batch.scope.subject_id,
+                                )?,
+                            ));
+                        } else {
+                            reads.extend(governed_owner_storage_addresses(
+                                &batch.scope.memory_space_id,
+                                &batch.scope.subject_id,
+                                &owner.owner_ref,
+                                owner.owner_revision,
+                            )?);
+                        }
                     }
+                    reads.extend(manifest.posting_revisions.into_iter().map(|posting| {
+                        (
+                            MEMORY_FACET_POSTING_NAMESPACE.to_string(),
+                            posting.posting_key,
+                        )
+                    }));
                 }
-                reads.extend(manifest.posting_revisions.into_iter().map(|posting| {
-                    (
-                        MEMORY_FACET_POSTING_NAMESPACE.to_string(),
-                        posting.posting_key,
-                    )
-                }));
             }
             Ok(true)
         }

@@ -1425,27 +1425,13 @@ fn validate_store_json_value(
                 LongTermMemoryVersionScopeManifest,
             >(value.clone())
             .map_err(|error| invalid(error.to_string()))?;
-            let bindings_sorted = manifest
-                .head_bindings
-                .windows(2)
-                .all(|pair| pair[0] < pair[1])
-                && manifest
-                    .transition_bindings
-                    .windows(2)
-                    .all(|pair| pair[0] < pair[1]);
-            if manifest.schema_version != LONG_TERM_MEMORY_VERSION_SCHEMA_VERSION
-                || manifest.manifest_revision == 0
-                || manifest.head_count as usize != manifest.head_bindings.len()
-                || manifest.transition_count as usize != manifest.transition_bindings.len()
-                || !bindings_sorted
-                || long_term_version_scope_manifest_key(
+            if manifest.physical_key != key
+                || bm_core::memory::validate_long_term_scope_manifest_root(
+                    &manifest,
                     &manifest.memory_space_id,
                     &manifest.factual_owner_id,
                 )
-                .ok()
-                .as_deref()
-                    != Some(key)
-                || manifest.physical_key != key
+                .is_err()
             {
                 return Err(invalid(
                     "long-term scope manifest structure or physical key mismatch".to_string(),

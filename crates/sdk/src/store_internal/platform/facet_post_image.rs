@@ -1,12 +1,23 @@
 //! Reduce authoritative bodies to their proven facet revisions and privacy before validating the index.
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum FacetPostImageMode {
+    FullSnapshot,
+    TransactionDelta,
+}
+
 pub(in super::super) fn validate_facet_post_image(
     batch: &StoreMutationBatch,
     before: &BackendTransactionState,
     after: &BackendTransactionState,
 ) -> Result<()> {
-    facet_post_image(batch, before, after, None, &BTreeSet::new())
+    let mode = if batch_withdraws_transcript_sources(batch) {
+        FacetPostImageMode::FullSnapshot
+    } else {
+        FacetPostImageMode::TransactionDelta
+    };
+    facet_post_image(batch, before, after, None, &BTreeSet::new(), mode)
 }
 pub(in super::super) fn facet_post_image(
     batch: &StoreMutationBatch,
@@ -14,6 +25,7 @@ pub(in super::super) fn facet_post_image(
     after: &BackendTransactionState,
     source: Option<&dyn FactualSnapshotAuthority>,
     external_owners: &BTreeSet<GovernedMemoryOwnerRef>,
+    mode: FacetPostImageMode,
 ) -> Result<()> {
     let source_withdrawal = batch_withdraws_transcript_sources(batch);
     let facet_touched = !external_owners.is_empty()
@@ -100,22 +112,24 @@ pub(in super::super) fn facet_post_image(
 
     let mut owner_refs = BTreeSet::new();
     let mut posting_keys = BTreeSet::new();
-    for value in [manifest.before.as_ref(), manifest.after.as_ref()]
-        .into_iter()
-        .flatten()
-    {
-        owner_refs.extend(
-            value
-                .owner_versions
-                .iter()
-                .map(|owner| owner.owner_ref.clone()),
-        );
-        posting_keys.extend(
-            value
-                .posting_revisions
-                .iter()
-                .map(|posting| posting.posting_key.clone()),
-        );
+    if mode == FacetPostImageMode::FullSnapshot {
+        for value in [manifest.before.as_ref(), manifest.after.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            owner_refs.extend(
+                value
+                    .owner_versions
+                    .iter()
+                    .map(|owner| owner.owner_ref.clone()),
+            );
+            posting_keys.extend(
+                value
+                    .posting_revisions
+                    .iter()
+                    .map(|posting| posting.posting_key.clone()),
+            );
+        }
     }
 
     let mut facet_keys = batch_json_keys(batch, MEMORY_FACET_INDEX_NAMESPACE);
@@ -130,34 +144,6 @@ pub(in super::super) fn facet_post_image(
                 })?,
         );
     }
-    let mut facet_owners = Vec::new();
-    for key in facet_keys {
-        let image = governed_image::<MemoryFacetIndexDoc>(
-            MEMORY_FACET_INDEX_NAMESPACE,
-            &key,
-            before,
-            after,
-        )?;
-        if let Some(doc) = image.after.as_ref().or(image.before.as_ref()) {
-            owner_refs.insert(doc.owner_ref.clone());
-        }
-        facet_owners.push(image);
-    }
-
-    posting_keys.extend(batch_json_keys(batch, MEMORY_FACET_POSTING_NAMESPACE));
-    posting_keys.remove(&manifest_key);
-    let postings = posting_keys
-        .into_iter()
-        .map(|key| {
-            governed_image::<MemoryFacetPostingDoc>(
-                MEMORY_FACET_POSTING_NAMESPACE,
-                &key,
-                before,
-                after,
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
-
     for mutation in &batch.mutations {
         match mutation {
             StoreMutation::PutJson {
@@ -190,6 +176,19 @@ pub(in super::super) fn facet_post_image(
                         )
                     })?;
                 owner_refs.insert(head.owner_ref);
+            }
+            StoreMutation::DeleteJson { namespace, key, .. }
+                if namespace
+                    == crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
+            {
+                if let Some(value) = before.json.get(&(namespace.clone(), key.clone())) {
+                    if let Ok(head) = bm_core::compact_runtime::json::from_value::<
+                        LongTermMemoryHeadManifest,
+                    >(value.clone())
+                    {
+                        owner_refs.insert(head.owner_ref);
+                    }
+                }
             }
             StoreMutation::PutJson {
                 namespace,
@@ -229,6 +228,45 @@ pub(in super::super) fn facet_post_image(
         }
     }
     owner_refs.extend(external_owners.iter().cloned());
+    for owner_ref in &owner_refs {
+        facet_keys.insert(
+            scoped_memory_facet_owner_storage_key(memory_space_id, subject_id, owner_ref).map_err(
+                |error| {
+                    Error::config(
+                        "memory_write_transaction_owner_facet_post_image_invalid",
+                        format!("facet owner key: {error:?}"),
+                    )
+                },
+            )?,
+        );
+    }
+    let mut facet_owners = Vec::new();
+    for key in facet_keys {
+        let image = governed_image::<MemoryFacetIndexDoc>(
+            MEMORY_FACET_INDEX_NAMESPACE,
+            &key,
+            before,
+            after,
+        )?;
+        if let Some(doc) = image.after.as_ref().or(image.before.as_ref()) {
+            owner_refs.insert(doc.owner_ref.clone());
+        }
+        facet_owners.push(image);
+    }
+
+    posting_keys.extend(batch_json_keys(batch, MEMORY_FACET_POSTING_NAMESPACE));
+    posting_keys.remove(&manifest_key);
+    let postings = posting_keys
+        .into_iter()
+        .map(|key| {
+            governed_image::<MemoryFacetPostingDoc>(
+                MEMORY_FACET_POSTING_NAMESPACE,
+                &key,
+                before,
+                after,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
     let mut observed = MemoryFacetOwnerObservations::default();
     let evidence_manifest = if source.is_none() {
         let key = governed_evidence_source_claim_manifest_key(memory_space_id, subject_id)?;
@@ -350,20 +388,26 @@ pub(in super::super) fn facet_post_image(
             }
         }
     }
+    let closure = MemoryFacetPostImageClosure {
+        memory_space_id: memory_space_id.to_string(),
+        long_term_owner_id: memory_space_id.to_string(),
+        mounted_subject_id: subject_id.to_string(),
+        long_term_owners: Vec::new(),
+        evidence_document_owners: Vec::new(),
+        facet_owners,
+        postings,
+        manifest,
+    };
+    let validation = match mode {
+        FacetPostImageMode::FullSnapshot => {
+            validate_memory_facet_post_image_with_owners(&closure, observed)
+        }
+        FacetPostImageMode::TransactionDelta => {
+            bm_core::memory::validate_memory_facet_delta_post_image(&closure, observed)
+        }
+    };
     ensure_post_image_validation(
         "memory_write_transaction_owner_facet_post_image_invalid",
-        validate_memory_facet_post_image_with_owners(
-            &MemoryFacetPostImageClosure {
-                memory_space_id: memory_space_id.to_string(),
-                long_term_owner_id: memory_space_id.to_string(),
-                mounted_subject_id: subject_id.to_string(),
-                long_term_owners: Vec::new(),
-                evidence_document_owners: Vec::new(),
-                facet_owners,
-                postings,
-                manifest,
-            },
-            observed,
-        ),
+        validation,
     )
 }

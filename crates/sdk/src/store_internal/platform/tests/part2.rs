@@ -327,6 +327,7 @@ fn long_term_post_image_rejects_missing_request_pinned_retention_limit() {
     let error = validate_long_term_version_root_post_image(
         &batch,
         &BackendTransactionState::default(),
+        &BackendTransactionState::default(),
         None,
     )
     .expect_err("locked post-image validation must not derive its own retention cap");
@@ -336,6 +337,177 @@ fn long_term_post_image_rejects_missing_request_pinned_retention_limit() {
         "memory_write_transaction_long_term_root_post_image_invalid"
     );
     assert!(error.to_string().contains("request-pinned retention limit"));
+}
+
+#[test]
+fn long_term_delta_root_post_image_rejects_forged_revision_advance_without_control_revision() {
+    use bm_core::memory::{
+        bind_long_term_version_creation, LongTermMemoryConfidence, LongTermMemoryEntry,
+        LongTermMemoryFreshness, LongTermMemoryKind, LongTermMemoryProvenance,
+        LongTermMemoryRetainedRevisionDigest, LongTermMemorySourceScope, LongTermMemorySourceType,
+        LongTermMemoryVersionCreateIntent, LongTermMemoryVersionHeadBinding,
+        LongTermMemoryVersionMaterial, LongTermMemoryVersionScopeManifest,
+        LongTermVersionRetentionLease, MemoryEvidenceAuthority, MemoryPrivacyClass,
+        MemorySubjectVisibilityPolicy,
+    };
+
+    let space = "space:delta-forge";
+    let lease = LongTermVersionRetentionLease::try_new(4).expect("lease");
+    let entry_v1 = LongTermMemoryEntry {
+        id: "ltm:forged".into(),
+        kind: LongTermMemoryKind::Fact,
+        topic: "delta/forge".into(),
+        content: "Initial durable fact.".into(),
+        keywords: vec!["forge".into()],
+        privacy: MemoryPrivacyClass::SharedWithSubject,
+        source_chat_id: Some("chat:1".into()),
+        source_type: LongTermMemorySourceType::Conversation,
+        source_scope: LongTermMemorySourceScope::User,
+        subject_visibility: MemorySubjectVisibilityPolicy::AllSubjects,
+        provenance: LongTermMemoryProvenance::new(MemoryEvidenceAuthority::UserAsserted),
+        canonical_entities: Vec::new(),
+        confidence: LongTermMemoryConfidence::High,
+        freshness: LongTermMemoryFreshness::Stable,
+        stale_hint: Default::default(),
+        supporting_citations: Vec::new(),
+        evidence_count: 1,
+        created_at: 10,
+        observed_at: 10,
+        last_confirmed_at: None,
+        last_used_at: 0,
+        source_revision: Some(1),
+        updated_at: 10,
+        owner_revision: 1,
+        transcript_sources: Vec::new(),
+        perception_sources: Vec::new(),
+        control_barrier_scope_revision: None,
+    };
+    let created = bind_long_term_version_creation(
+        LongTermMemoryVersionCreateIntent {
+            memory_space_id: space.into(),
+            factual_owner_id: space.into(),
+            projection: entry_v1.clone(),
+            governed_evidence_refs: Vec::new(),
+            requested_at: 10,
+        },
+        lease,
+    )
+    .expect("create v1");
+    let root_key = long_term_version_scope_manifest_key(space, space).unwrap();
+    let head_key = long_term_version_head_key(space, space, &created.head.owner_ref).unwrap();
+    let mat1_key =
+        long_term_version_material_key(space, space, &created.head.owner_ref, 1).unwrap();
+    let before_scope = LongTermMemoryVersionScopeManifest::build_from_bindings(
+        space,
+        space,
+        1,
+        vec![LongTermMemoryVersionHeadBinding::from_head(&created.head).unwrap()],
+        Vec::new(),
+    )
+    .expect("before scope");
+
+    let mut entry_v2 = entry_v1.clone();
+    entry_v2.owner_revision = 2;
+    entry_v2.content = "Forged revision without control record.".into();
+    let mat2 = LongTermMemoryVersionMaterial::from_current_projection(
+        space,
+        space,
+        &entry_v2,
+        20,
+        Some(created.material.owner_revision_ref()),
+        Vec::new(),
+    )
+    .expect("mat2");
+    let mat2_key =
+        long_term_version_material_key(space, space, &created.head.owner_ref, 2).unwrap();
+    let mut head_v2 = created.head.clone();
+    head_v2.manifest_revision = 2;
+    head_v2.current_revision = 2;
+    head_v2
+        .retained_revision_digests
+        .push(LongTermMemoryRetainedRevisionDigest {
+            owner_revision: 2,
+            content_digest: mat2.content_digest.clone(),
+        });
+    let after_scope = LongTermMemoryVersionScopeManifest::build_from_bindings(
+        space,
+        space,
+        2,
+        vec![LongTermMemoryVersionHeadBinding::from_head(&head_v2).unwrap()],
+        Vec::new(),
+    )
+    .expect("after scope");
+
+    let head_ns = crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE;
+    let mat_ns = crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE;
+    let root_ns = crate::store_internal::schema::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE;
+    let mut before = BackendTransactionState::default();
+    before.json.insert(
+        (root_ns.into(), root_key.clone()),
+        serde_json::to_value(&before_scope).unwrap(),
+    );
+    before.json.insert(
+        (head_ns.into(), head_key.clone()),
+        serde_json::to_value(&created.head).unwrap(),
+    );
+    before.json.insert(
+        (mat_ns.into(), mat1_key.clone()),
+        serde_json::to_value(&created.material).unwrap(),
+    );
+    let mut after = before.clone();
+    after.json.insert(
+        (root_ns.into(), root_key.clone()),
+        serde_json::to_value(&after_scope).unwrap(),
+    );
+    after.json.insert(
+        (head_ns.into(), head_key.clone()),
+        serde_json::to_value(&head_v2).unwrap(),
+    );
+    after.json.insert(
+        (mat_ns.into(), mat2_key.clone()),
+        serde_json::to_value(&mat2).unwrap(),
+    );
+
+    let batch = StoreMutationBatch {
+        transaction_id: "tx:forged".into(),
+        operation: "long_term.forge".into(),
+        scope: StoreEventScope::new("agent", "owner", "runtime", "test")
+            .with_memory_space(space)
+            .with_subject("subject"),
+        mutations: vec![
+            StoreMutation::PutJson {
+                namespace: head_ns.into(),
+                key: head_key,
+                value: serde_json::to_value(&head_v2).unwrap(),
+                event_kind: MemoryStoreEventKind::MemoryWrite,
+                plane: head_ns.into(),
+                record_key: "ltm:forged".into(),
+            },
+            StoreMutation::PutJson {
+                namespace: mat_ns.into(),
+                key: mat2_key,
+                value: serde_json::to_value(&mat2).unwrap(),
+                event_kind: MemoryStoreEventKind::MemoryWrite,
+                plane: mat_ns.into(),
+                record_key: "ltm:forged".into(),
+            },
+            StoreMutation::PutJson {
+                namespace: root_ns.into(),
+                key: root_key,
+                value: serde_json::to_value(&after_scope).unwrap(),
+                event_kind: MemoryStoreEventKind::MemoryWrite,
+                plane: root_ns.into(),
+                record_key: space.into(),
+            },
+        ],
+    };
+
+    let err = validate_long_term_version_root_post_image(&batch, &before, &after, Some(4))
+        .expect_err("forged rev 1 -> rev 2 without control revision must be rejected");
+    assert_eq!(
+        err.stage(),
+        "memory_write_transaction_long_term_root_post_image_invalid"
+    );
 }
 
 #[test]

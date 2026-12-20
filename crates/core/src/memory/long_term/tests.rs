@@ -1500,3 +1500,79 @@ fn chat_restrictions_survive_reinforcement_correction_and_scope_changes() {
         LongTermMemoryEntryPlan::Rejected(LongTermMemoryEntryRejection::InvalidDraft)
     );
 }
+
+#[test]
+fn single_char_cjk_query_preserves_multi_turn_anchor_and_gates_rerank_zero_hits() {
+    let policy = super::super::profile::shared_long_term_governance_policy();
+    let recent = vec![
+        SessionMessage::synthetic("user", "昨天聊了好多部署流水线和监控告警的细节。"),
+        SessionMessage::synthetic("assistant", "好的，我记住了部署流水线相关细节。"),
+    ];
+    // Single-char CJK query must not be drowned by conversation history.
+    assert_eq!(
+        policy.build_recall_query("猫", Some("历史摘要：服务器监控和磁盘容量"), &recent),
+        "猫"
+    );
+    assert_eq!(policy.build_recall_query(" 茶 ", None, &recent), "茶");
+
+    let cat_entry = test_entry(
+        "cat",
+        LongTermMemoryKind::Fact,
+        "宠物/猫",
+        "家里养了一只叫咪咪的橘猫。",
+        vec!["橘猫"],
+        Some("chat-a"),
+        100,
+        100,
+    );
+    let unrelated_entry = test_entry(
+        "deploy",
+        LongTermMemoryKind::Project,
+        "ops/deploy",
+        "Kubernetes deployment uses helm charts and prometheus alerts.",
+        vec!["helm", "a"],
+        Some("chat-a"),
+        100,
+        100,
+    );
+
+    let hit = super::recall_rendering::score_long_term_memory_recall_breakdown(
+        "猫",
+        Some("chat-a"),
+        200,
+        &cat_entry,
+    );
+    assert!(hit.total_score > 0 && (hit.lexical_score > 0 || hit.keyword_score > 0));
+
+    // Unrelated entry must receive exact zero breakdown (no evidence quality overtake).
+    let miss = super::recall_rendering::score_long_term_memory_recall_breakdown(
+        "猫",
+        Some("chat-a"),
+        200,
+        &unrelated_entry,
+    );
+    assert_eq!(miss.total_score, 0);
+    assert_eq!(miss.evidence_quality_score, 0);
+
+    // Single-char ASCII and empty string must return zero.
+    assert_eq!(
+        super::recall_rendering::score_long_term_memory_recall_breakdown(
+            "a",
+            Some("chat-a"),
+            200,
+            &unrelated_entry,
+        )
+        .total_score,
+        0
+    );
+    assert_eq!(
+        super::recall_rendering::score_long_term_memory_recall_breakdown(
+            "",
+            Some("chat-a"),
+            200,
+            &cat_entry,
+        )
+        .total_score,
+        0
+    );
+}

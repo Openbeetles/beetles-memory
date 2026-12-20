@@ -689,7 +689,7 @@ fn terminal_visibility_tombstone_admission_is_exact_v5_and_canonical() {
 
 #[test]
 fn unrecognized_transcript_namespace_is_rejected() {
-    assert_eq!(crate::manifest::STORE_SCHEMA_VERSION, 34);
+    assert_eq!(crate::manifest::STORE_SCHEMA_VERSION, 35);
     assert_eq!(
         classify_store_json_address("conversation_transcript", "any-turn-key").unwrap(),
         StoreAddressAdmission::ForbiddenLegacy(

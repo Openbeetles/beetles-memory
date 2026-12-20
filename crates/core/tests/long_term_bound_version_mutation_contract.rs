@@ -533,7 +533,7 @@ fn control_post_image_rejects_terminal_visibility_drift_from_exact_predecessor()
     .expect("audit key");
     let closure = LongTermControlPostImageClosure {
         transaction_id: bound.audit.transaction_id.clone(),
-        operation: LongTermControlOperation::Delete,
+        expected_operation: Some(LongTermControlOperation::Delete),
         memory_space_id: MEMORY_SPACE_ID.into(),
         factual_owner_id: FACTUAL_OWNER_ID.into(),
         actor_subject_id: Some("operator-1".into()),
@@ -659,7 +659,7 @@ fn correct_post_image_closure() -> LongTermControlPostImageClosure {
     .expect("audit key");
     LongTermControlPostImageClosure {
         transaction_id: bound.audit.transaction_id.clone(),
-        operation: LongTermControlOperation::Correct,
+        expected_operation: Some(LongTermControlOperation::Correct),
         memory_space_id: MEMORY_SPACE_ID.into(),
         factual_owner_id: FACTUAL_OWNER_ID.into(),
         actor_subject_id: Some("operator-1".into()),

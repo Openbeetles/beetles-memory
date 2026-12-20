@@ -914,7 +914,7 @@ fn control_closure() -> LongTermControlPostImageClosure {
     );
     LongTermControlPostImageClosure {
         transaction_id: "tx:p7".to_string(),
-        operation: LongTermControlOperation::Correct,
+        expected_operation: Some(LongTermControlOperation::Correct),
         memory_space_id: SPACE.to_string(),
         factual_owner_id: SPACE.to_string(),
         actor_subject_id: Some("governor:p7".to_string()),
@@ -1070,4 +1070,633 @@ fn control_post_image_rejects_forged_owner_revision_jump() {
     assert!(validation
         .failures
         .contains(&"long_term_control_owner_revision_successor_drift".to_string()));
+}
+
+#[test]
+fn control_post_image_enforces_tier_b_source_governed_batch_bucketing_and_rejects_bypasses() {
+    use bm_core::memory::{
+        bind_long_term_control_audit_batch, bind_long_term_version_creation,
+        bind_long_term_version_mutation, LongTermMemoryTombstone,
+        LongTermMemoryVersionCreateIntent, LongTermMemoryVersionMutationIntent,
+        LongTermTransitionBasis, LongTermVersionOwnerSnapshot, LongTermVersionRetentionLease,
+        MemoryGovernanceSelector, MemoryLongTermGovernancePolicy, LONG_TERM_CONTROL_SCHEMA_VERSION,
+        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+    };
+
+    let lease = LongTermVersionRetentionLease::try_new(4).expect("lease");
+    let mut e1 = owner_entry("ltm:batch-refresh", 1);
+    e1.topic = "batch/refresh".to_string();
+    e1.last_confirmed_at = None;
+    let mut e2 = owner_entry("ltm:batch-delete", 1);
+    e2.topic = "batch/delete".to_string();
+    e2.last_confirmed_at = None;
+    let c1 = bind_long_term_version_creation(
+        LongTermMemoryVersionCreateIntent {
+            memory_space_id: SPACE.into(),
+            factual_owner_id: SPACE.into(),
+            projection: e1.clone(),
+            governed_evidence_refs: Vec::new(),
+            requested_at: 10,
+        },
+        lease,
+    )
+    .expect("c1");
+    let c2 = bind_long_term_version_creation(
+        LongTermMemoryVersionCreateIntent {
+            memory_space_id: SPACE.into(),
+            factual_owner_id: SPACE.into(),
+            projection: e2.clone(),
+            governed_evidence_refs: Vec::new(),
+            requested_at: 10,
+        },
+        lease,
+    )
+    .expect("c2");
+    let m1 = c1.material;
+    let m2 = c2.material;
+    let mut e1_after = e1.clone();
+    e1_after.owner_revision = 2;
+    e1_after.content = "Refreshed batch entry content.".to_string();
+    let mut refresh_ctrl = LongTermMemoryControlRevisionIntent::for_owner_change(
+        "rev:batch-refresh",
+        LongTermControlOperation::Refresh,
+        &e1,
+        Some(&e1_after),
+        "governed long-term refresh",
+        SPACE.to_string(),
+        Some("subject:user".to_string()),
+        SPACE,
+        20,
+        Vec::new(),
+    )
+    .expect("refresh ctrl");
+    refresh_ctrl.basis = LongTermTransitionBasis::SourceGoverned {
+        authoritative_sources: Vec::new(),
+    };
+    let bound_refresh = bind_long_term_version_mutation(
+        LongTermMemoryVersionMutationIntent {
+            control_revision_intent: refresh_ctrl,
+            successor_projection: Some(e1_after),
+            human_confirmation_authority: None,
+            audit_transaction_id: "tx:batch".into(),
+        },
+        &LongTermVersionOwnerSnapshot {
+            head: c1.head,
+            retained_materials: vec![m1.clone()],
+            transitions: Vec::new(),
+        },
+        lease,
+    )
+    .expect("bound refresh");
+
+    let mut delete_ctrl = LongTermMemoryControlRevisionIntent::for_owner_change(
+        "rev:batch-delete",
+        LongTermControlOperation::Delete,
+        &e2,
+        None,
+        "governed long-term deletion",
+        SPACE.to_string(),
+        Some("subject:user".to_string()),
+        SPACE,
+        20,
+        Vec::new(),
+    )
+    .expect("delete ctrl");
+    delete_ctrl.basis = LongTermTransitionBasis::SourceGoverned {
+        authoritative_sources: Vec::new(),
+    };
+    let bound_delete = bind_long_term_version_mutation(
+        LongTermMemoryVersionMutationIntent {
+            control_revision_intent: delete_ctrl,
+            successor_projection: None,
+            human_confirmation_authority: None,
+            audit_transaction_id: "tx:batch".into(),
+        },
+        &LongTermVersionOwnerSnapshot {
+            head: c2.head,
+            retained_materials: vec![m2.clone()],
+            transitions: Vec::new(),
+        },
+        lease,
+    )
+    .expect("bound delete");
+
+    let audits = bind_long_term_control_audit_batch(
+        "tx:batch",
+        &[bound_refresh.audit.clone(), bound_delete.audit.clone()],
+    )
+    .expect("batched audits");
+    assert_eq!(audits.len(), 2);
+    let m1_after = bound_refresh.successor_material.expect("m1 after");
+    let tombstone: LongTermMemoryTombstone = bound_delete.tombstone.expect("tombstone");
+    let mixed_closure = LongTermControlPostImageClosure {
+        transaction_id: "tx:batch".to_string(),
+        expected_operation: None,
+        memory_space_id: SPACE.to_string(),
+        factual_owner_id: SPACE.to_string(),
+        actor_subject_id: Some("subject:user".to_string()),
+        owner_records: vec![
+            LongTermMemoryVersionMaterialImage::updated(
+                long_term_version_material_key(SPACE, SPACE, &m1.owner_ref, m1.owner_revision)
+                    .unwrap(),
+                m1,
+                long_term_version_material_key(
+                    SPACE,
+                    SPACE,
+                    &m1_after.owner_ref,
+                    m1_after.owner_revision,
+                )
+                .unwrap(),
+                m1_after,
+            ),
+            LongTermMemoryVersionMaterialImage::deleted(
+                long_term_version_material_key(SPACE, SPACE, &m2.owner_ref, m2.owner_revision)
+                    .unwrap(),
+                m2,
+            ),
+        ],
+        revisions: vec![
+            GovernedDocumentImage::created(
+                scoped_long_term_control_storage_key(
+                    SPACE,
+                    LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                    &bound_refresh.control_revision.revision_id,
+                )
+                .unwrap(),
+                bound_refresh.control_revision,
+            ),
+            GovernedDocumentImage::created(
+                scoped_long_term_control_storage_key(
+                    SPACE,
+                    LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                    &bound_delete.control_revision.revision_id,
+                )
+                .unwrap(),
+                bound_delete.control_revision,
+            ),
+        ],
+        tombstones: vec![GovernedDocumentImage::created(
+            scoped_long_term_control_storage_key(
+                SPACE,
+                LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                &tombstone.record_id,
+            )
+            .unwrap(),
+            tombstone,
+        )],
+        policies: Vec::new(),
+        audits: audits
+            .into_iter()
+            .map(|audit| {
+                GovernedDocumentImage::created(
+                    scoped_long_term_control_storage_key(
+                        SPACE,
+                        LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+                        &audit.event_id,
+                    )
+                    .unwrap(),
+                    audit,
+                )
+            })
+            .collect(),
+    };
+    let valid = validate_long_term_control_post_image(&mixed_closure);
+    assert!(valid.accepted, "{:?}", valid.failures);
+
+    let mut smuggled = mixed_closure.clone();
+    let delete_idx = smuggled
+        .audits
+        .iter()
+        .position(|img| img.after.as_ref().unwrap().operation == LongTermControlOperation::Delete)
+        .unwrap();
+    let refresh_idx = 1 - delete_idx;
+    let moved_tombstone = smuggled.audits[delete_idx]
+        .after
+        .as_mut()
+        .unwrap()
+        .effects
+        .pop()
+        .unwrap();
+    smuggled.audits[refresh_idx]
+        .after
+        .as_mut()
+        .unwrap()
+        .effects
+        .push(moved_tombstone);
+    assert!(!validate_long_term_control_post_image(&smuggled).accepted);
+
+    let mut empty_revisions = mixed_closure.clone();
+    empty_revisions.revisions.clear();
+    let empty_res = validate_long_term_control_post_image(&empty_revisions);
+    assert!(!empty_res.accepted);
+    assert!(empty_res
+        .failures
+        .contains(&"long_term_control_exactly_one_audit_required".to_string()));
+
+    let policy = MemoryLongTermGovernancePolicy {
+        schema_version: LONG_TERM_CONTROL_SCHEMA_VERSION,
+        policy_revision: 1,
+        memory_space_id: SPACE.to_string(),
+        policy_id: "policy:pause-1".to_string(),
+        kind: "pause".to_string(),
+        selector: MemoryGovernanceSelector {
+            memory_space_id: Some(SPACE.to_string()),
+            subject_id: None,
+            kind: None,
+            topic_pattern: None,
+            source_chat_id: None,
+            source_scope: None,
+        },
+        duration: None,
+        expires_at: None,
+        reason: "pause".to_string(),
+        created_at: 20,
+        updated_at: 20,
+    };
+    let mut forged_policy_audit = LongTermMemoryControlAuditEvent::new(
+        "ltma-forged",
+        "tx:policy",
+        LongTermControlOperation::Delete,
+        vec![ControlEffectRef::Policy {
+            policy_id: policy.policy_id.clone(),
+            factual_owner_id: SPACE.to_string(),
+            policy_revision: 1,
+            deleted: false,
+        }],
+        "forged",
+        SPACE.to_string(),
+        Some("subject:user".to_string()),
+        SPACE,
+        20,
+    );
+    forged_policy_audit
+        .bind_canonical_event_id()
+        .expect("canonical audit id");
+    let policy_closure = LongTermControlPostImageClosure {
+        transaction_id: "tx:policy".to_string(),
+        expected_operation: None,
+        memory_space_id: SPACE.to_string(),
+        factual_owner_id: SPACE.to_string(),
+        actor_subject_id: Some("subject:user".to_string()),
+        owner_records: Vec::new(),
+        revisions: Vec::new(),
+        tombstones: Vec::new(),
+        policies: vec![GovernedDocumentImage::created(
+            scoped_long_term_control_storage_key(
+                SPACE,
+                LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+                &policy.policy_id,
+            )
+            .unwrap(),
+            policy,
+        )],
+        audits: vec![GovernedDocumentImage::created(
+            scoped_long_term_control_storage_key(
+                SPACE,
+                LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+                &forged_policy_audit.event_id,
+            )
+            .unwrap(),
+            forged_policy_audit,
+        )],
+    };
+    let policy_res = validate_long_term_control_post_image(&policy_closure);
+    assert!(!policy_res.accepted);
+    assert!(policy_res
+        .failures
+        .contains(&"long_term_control_policy_operation_drift".to_string()));
+}
+
+#[test]
+fn scope_manifest_root_rejects_duplicate_owner_ref_head_bindings() {
+    use bm_core::memory::{
+        bind_long_term_version_creation, validate_long_term_scope_manifest_root,
+        LongTermMemoryVersionCreateIntent, LongTermMemoryVersionHeadBinding,
+        LongTermMemoryVersionScopeManifest, LongTermVersionRetentionLease,
+    };
+
+    let lease = LongTermVersionRetentionLease::try_new(4).expect("lease");
+    let mut entry = owner_entry("ltm:dup-owner", 1);
+    entry.last_confirmed_at = None;
+    let created = bind_long_term_version_creation(
+        LongTermMemoryVersionCreateIntent {
+            memory_space_id: SPACE.into(),
+            factual_owner_id: SPACE.into(),
+            projection: entry,
+            governed_evidence_refs: Vec::new(),
+            requested_at: 10,
+        },
+        lease,
+    )
+    .expect("create");
+    let b1 = LongTermMemoryVersionHeadBinding::from_head(&created.head).expect("b1");
+    let mut b2 = b1.clone();
+    b2.head_manifest_revision = 2;
+    let err = LongTermMemoryVersionScopeManifest::build_from_bindings(
+        SPACE,
+        SPACE,
+        1,
+        vec![b1.clone(), b2.clone()],
+        Vec::new(),
+    )
+    .expect_err("duplicate owner_ref in build_from_bindings must be rejected");
+    assert!(err.to_string().contains("duplicate") || !err.to_string().is_empty());
+
+    let valid = LongTermMemoryVersionScopeManifest::build_from_bindings(
+        SPACE,
+        SPACE,
+        1,
+        vec![b1.clone()],
+        Vec::new(),
+    )
+    .expect("valid manifest");
+    validate_long_term_scope_manifest_root(&valid, SPACE, SPACE).expect("valid root");
+    let mut tampered = valid;
+    tampered.head_bindings.push(b2);
+    tampered.head_count = 2;
+    tampered.material_count = 2;
+    assert!(validate_long_term_scope_manifest_root(&tampered, SPACE, SPACE).is_err());
+}
+
+#[test]
+fn memory_facet_delta_post_image_covers_private_garden_transitions_and_shared_postings() {
+    use bm_core::memory::{validate_memory_facet_delta_post_image, MemoryFacetOwnerObservations};
+
+    let make_owner_img = |entry: Option<&LongTermMemoryEntry>,
+                          after: Option<&LongTermMemoryEntry>| {
+        let id = after
+            .or(entry)
+            .map(|e| e.id.as_str())
+            .expect("at least one entry");
+        let owner_ref = GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, id);
+        let mk_mat = |e: &LongTermMemoryEntry| {
+            let mut e_clean = e.clone();
+            e_clean.last_confirmed_at = None;
+            let predecessor = (e_clean.owner_revision > 1).then(|| {
+                GovernedOwnerRevisionRef::try_new(
+                    GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, &e_clean.id),
+                    e_clean.owner_revision - 1,
+                )
+                .unwrap()
+            });
+            version_material(&e_clean, SPACE, 10 + e_clean.owner_revision, predecessor)
+        };
+        match (entry, after) {
+            (None, Some(a)) => LongTermMemoryVersionMaterialImage::created(
+                long_term_version_material_key(SPACE, SPACE, &owner_ref, a.owner_revision).unwrap(),
+                mk_mat(a),
+            ),
+            (Some(b), Some(a)) => LongTermMemoryVersionMaterialImage::updated(
+                long_term_version_material_key(SPACE, SPACE, &owner_ref, b.owner_revision).unwrap(),
+                mk_mat(b),
+                long_term_version_material_key(SPACE, SPACE, &owner_ref, a.owner_revision).unwrap(),
+                mk_mat(a),
+            ),
+            _ => unreachable!(),
+        }
+    };
+
+    let manifest_key = memory_facet_manifest_key(SPACE, SPACE).unwrap();
+
+    // 1) Private update with empty manifest (before=None, after=None).
+    let mut priv_v1 = owner_entry("ltm:priv", 1);
+    priv_v1.privacy = MemoryPrivacyClass::PrivateGarden;
+    let mut priv_v2 = priv_v1.clone();
+    priv_v2.owner_revision = 2;
+    priv_v2.content = "Updated private garden thought.".into();
+    let priv_f1 = build_long_term_memory_facet_index_doc(&priv_v1, SPACE, vec![SPACE.into()], 1);
+    let priv_f2 = build_long_term_memory_facet_index_doc(&priv_v2, SPACE, vec![SPACE.into()], 2);
+    let priv_fkey =
+        scoped_memory_facet_owner_storage_key(SPACE, SPACE, &priv_f1.owner_ref).unwrap();
+    let mut obs1 = MemoryFacetOwnerObservations::default();
+    obs1.observe_long_term(
+        &make_owner_img(Some(&priv_v1), Some(&priv_v2)),
+        SPACE,
+        SPACE,
+        true,
+    );
+    let res1 = validate_memory_facet_delta_post_image(
+        &MemoryFacetPostImageClosure {
+            memory_space_id: SPACE.into(),
+            long_term_owner_id: SPACE.into(),
+            mounted_subject_id: SPACE.into(),
+            long_term_owners: Vec::new(),
+            evidence_document_owners: Vec::new(),
+            facet_owners: vec![GovernedDocumentImage::updated(
+                priv_fkey.clone(),
+                priv_f1.clone(),
+                priv_f2.clone(),
+            )],
+            postings: Vec::new(),
+            manifest: GovernedDocumentImage {
+                physical_key: manifest_key.clone(),
+                before: None,
+                after: None,
+            },
+        },
+        obs1,
+    );
+    assert!(
+        res1.accepted,
+        "private update empty manifest: {:?}",
+        res1.failures
+    );
+
+    // 2) Private -> Public transition creates postings and manifest.
+    let mut pub_v3 = priv_v2.clone();
+    pub_v3.owner_revision = 3;
+    pub_v3.privacy = MemoryPrivacyClass::SharedWithSubject;
+    let pub_f3 = build_long_term_memory_facet_index_doc(&pub_v3, SPACE, vec![SPACE.into()], 3);
+    let pub_ver = MemoryFacetOwnerVersion {
+        owner_ref: pub_f3.owner_ref.clone(),
+        owner_revision: 3,
+        facet_index_revision: 3,
+    };
+    let pub_keys = pub_f3.posting_keys_for_subject(SPACE).unwrap();
+    let pub_postings: Vec<_> = pub_keys
+        .iter()
+        .map(|pk| {
+            GovernedDocumentImage::created(
+                pk.clone(),
+                MemoryFacetPostingDoc {
+                    schema_version: MEMORY_FACET_SCHEMA_VERSION,
+                    memory_space_id: SPACE.into(),
+                    subject_id: SPACE.into(),
+                    posting_key: pk.clone(),
+                    revision: 1,
+                    owner_versions: vec![pub_ver.clone()],
+                },
+            )
+        })
+        .collect();
+    let manifest_v1 = MemoryFacetIndexManifest {
+        schema_version: MEMORY_FACET_SCHEMA_VERSION,
+        memory_space_id: SPACE.into(),
+        subject_id: SPACE.into(),
+        revision: 1,
+        owner_doc_count: 1,
+        posting_doc_count: pub_keys.len(),
+        owner_versions: vec![pub_ver.clone()],
+        posting_revisions: pub_keys
+            .iter()
+            .map(|pk| MemoryFacetPostingRevision {
+                posting_key: pk.clone(),
+                revision: 1,
+            })
+            .collect(),
+    };
+    let mut obs2 = MemoryFacetOwnerObservations::default();
+    obs2.observe_long_term(
+        &make_owner_img(Some(&priv_v2), Some(&pub_v3)),
+        SPACE,
+        SPACE,
+        true,
+    );
+    let closure2 = MemoryFacetPostImageClosure {
+        memory_space_id: SPACE.into(),
+        long_term_owner_id: SPACE.into(),
+        mounted_subject_id: SPACE.into(),
+        long_term_owners: Vec::new(),
+        evidence_document_owners: Vec::new(),
+        facet_owners: vec![GovernedDocumentImage::updated(
+            priv_fkey.clone(),
+            priv_f2,
+            pub_f3.clone(),
+        )],
+        postings: pub_postings.clone(),
+        manifest: GovernedDocumentImage::created(manifest_key.clone(), manifest_v1.clone()),
+    };
+    let res2 = validate_memory_facet_delta_post_image(&closure2, obs2);
+    assert!(res2.accepted, "private->public: {:?}", res2.failures);
+
+    // 3) Missing posting rejection when a required posting is omitted from delta.
+    let mut missing_posting = closure2.clone();
+    missing_posting.postings.pop();
+    let mut obs_missing = MemoryFacetOwnerObservations::default();
+    obs_missing.observe_long_term(
+        &make_owner_img(Some(&priv_v2), Some(&pub_v3)),
+        SPACE,
+        SPACE,
+        true,
+    );
+    assert!(!validate_memory_facet_delta_post_image(&missing_posting, obs_missing).accepted);
+
+    // 4) Private update with existing public manifest (untouched manifest stays identical).
+    let mut priv2_v1 = owner_entry("ltm:priv-2", 1);
+    priv2_v1.privacy = MemoryPrivacyClass::PrivateGarden;
+    let priv2_f1 = build_long_term_memory_facet_index_doc(&priv2_v1, SPACE, vec![SPACE.into()], 1);
+    let priv2_fkey =
+        scoped_memory_facet_owner_storage_key(SPACE, SPACE, &priv2_f1.owner_ref).unwrap();
+    let mut obs3 = MemoryFacetOwnerObservations::default();
+    obs3.observe_long_term(&make_owner_img(None, Some(&priv2_v1)), SPACE, SPACE, true);
+    let res3 = validate_memory_facet_delta_post_image(
+        &MemoryFacetPostImageClosure {
+            memory_space_id: SPACE.into(),
+            long_term_owner_id: SPACE.into(),
+            mounted_subject_id: SPACE.into(),
+            long_term_owners: Vec::new(),
+            evidence_document_owners: Vec::new(),
+            facet_owners: vec![GovernedDocumentImage::created(priv2_fkey, priv2_f1)],
+            postings: Vec::new(),
+            manifest: GovernedDocumentImage {
+                physical_key: manifest_key.clone(),
+                before: Some(manifest_v1.clone()),
+                after: Some(manifest_v1.clone()),
+            },
+        },
+        obs3,
+    );
+    assert!(
+        res3.accepted,
+        "private write with existing public manifest: {:?}",
+        res3.failures
+    );
+
+    // 5) Public -> Private with a shared untouched owner keeps shared postings minus this owner.
+    let mut other_pub = owner_entry("ltm:other-pub", 1);
+    other_pub.privacy = MemoryPrivacyClass::SharedWithSubject;
+    let other_ver = MemoryFacetOwnerVersion {
+        owner_ref: GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, "ltm:other-pub"),
+        owner_revision: 1,
+        facet_index_revision: 1,
+    };
+    let mut manifest_shared_before = manifest_v1.clone();
+    manifest_shared_before
+        .owner_versions
+        .push(other_ver.clone());
+    manifest_shared_before.owner_versions.sort();
+    manifest_shared_before.owner_doc_count = manifest_shared_before.owner_versions.len();
+    let mut manifest_shared_after = manifest_shared_before.clone();
+    manifest_shared_after.revision = 2;
+    manifest_shared_after
+        .owner_versions
+        .retain(|v| v.owner_ref != pub_f3.owner_ref);
+    manifest_shared_after.owner_doc_count = manifest_shared_after.owner_versions.len();
+    for pr in &mut manifest_shared_after.posting_revisions {
+        pr.revision = 2;
+    }
+    let shared_postings: Vec<_> = pub_keys
+        .iter()
+        .map(|pk| {
+            let mut before_owners = vec![pub_ver.clone(), other_ver.clone()];
+            before_owners.sort();
+            GovernedDocumentImage::updated(
+                pk.clone(),
+                MemoryFacetPostingDoc {
+                    schema_version: MEMORY_FACET_SCHEMA_VERSION,
+                    memory_space_id: SPACE.into(),
+                    subject_id: SPACE.into(),
+                    posting_key: pk.clone(),
+                    revision: 1,
+                    owner_versions: before_owners,
+                },
+                MemoryFacetPostingDoc {
+                    schema_version: MEMORY_FACET_SCHEMA_VERSION,
+                    memory_space_id: SPACE.into(),
+                    subject_id: SPACE.into(),
+                    posting_key: pk.clone(),
+                    revision: 2,
+                    owner_versions: vec![other_ver.clone()],
+                },
+            )
+        })
+        .collect();
+    let mut back_priv_v4 = pub_v3.clone();
+    back_priv_v4.owner_revision = 4;
+    back_priv_v4.privacy = MemoryPrivacyClass::PrivateGarden;
+    let back_priv_f4 =
+        build_long_term_memory_facet_index_doc(&back_priv_v4, SPACE, vec![SPACE.into()], 4);
+    let mut obs4 = MemoryFacetOwnerObservations::default();
+    obs4.observe_long_term(
+        &make_owner_img(Some(&pub_v3), Some(&back_priv_v4)),
+        SPACE,
+        SPACE,
+        true,
+    );
+    let res4 = validate_memory_facet_delta_post_image(
+        &MemoryFacetPostImageClosure {
+            memory_space_id: SPACE.into(),
+            long_term_owner_id: SPACE.into(),
+            mounted_subject_id: SPACE.into(),
+            long_term_owners: Vec::new(),
+            evidence_document_owners: Vec::new(),
+            facet_owners: vec![GovernedDocumentImage::updated(
+                priv_fkey,
+                pub_f3,
+                back_priv_f4,
+            )],
+            postings: shared_postings,
+            manifest: GovernedDocumentImage::updated(
+                manifest_key,
+                manifest_shared_before,
+                manifest_shared_after,
+            ),
+        },
+        obs4,
+    );
+    assert!(
+        res4.accepted,
+        "public->private shared posting: {:?}",
+        res4.failures
+    );
 }

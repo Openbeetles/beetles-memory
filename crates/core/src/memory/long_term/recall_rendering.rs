@@ -687,44 +687,6 @@ pub fn score_long_term_memory_query_match(
     now_secs: u64,
     entry: &LongTermMemoryEntry,
 ) -> (u32, u32) {
-    let normalized_query = normalize_for_match(query);
-    if normalized_query.chars().count() == 1 {
-        let normalized_topic = normalize_for_match(&entry.topic);
-        let normalized_content = normalize_for_match(&entry.content);
-        let mut query_relevance = 0u32;
-        if normalized_topic == normalized_query {
-            query_relevance = query_relevance.saturating_add(14);
-        } else if normalized_topic.contains(&normalized_query) {
-            query_relevance = query_relevance.saturating_add(6);
-        }
-        if normalized_content.contains(&normalized_query) {
-            query_relevance = query_relevance.saturating_add(4);
-        }
-        if entry
-            .keywords
-            .iter()
-            .any(|keyword| normalize_for_match(keyword) == normalized_query)
-        {
-            query_relevance = query_relevance.saturating_add(3);
-        }
-        if query_relevance == 0 {
-            return (0, 0);
-        }
-        let total_score = query_relevance
-            .saturating_add(entry.confidence.recall_bonus())
-            .saturating_add(recall_recency_bonus(now_secs, entry_observed_at(entry)))
-            .saturating_add(recall_last_used_bonus(now_secs, entry.last_used_at))
-            .saturating_add(
-                source_chat_id
-                    .filter(|chat_id| entry.source_chat_id.as_deref() == Some(*chat_id))
-                    .map(|_| recall_chat_affinity_bonus(&entry.kind))
-                    .unwrap_or(0),
-            )
-            .saturating_add(long_term_governance_recall_score(entry, now_secs))
-            .saturating_sub(long_term_stale_recall_penalty(entry, now_secs));
-        return (query_relevance, total_score);
-    }
-
     let breakdown = score_long_term_memory_recall_breakdown(query, source_chat_id, now_secs, entry);
     let query_relevance = breakdown
         .exact_match_score
@@ -796,8 +758,90 @@ pub(crate) fn score_long_term_memory_recall_breakdown(
     entry: &LongTermMemoryEntry,
 ) -> LongTermRecallScoreBreakdown {
     let normalized_query = normalize_for_match(query);
-    if normalized_query.chars().count() < 2 {
+    let query_chars = normalized_query.chars().count();
+    if query_chars == 0 {
         return LongTermRecallScoreBreakdown::default();
+    }
+    if query_chars == 1 {
+        if !normalized_query
+            .chars()
+            .next()
+            .is_some_and(crate::util::is_cjk)
+        {
+            return LongTermRecallScoreBreakdown::default();
+        }
+        let normalized_topic = normalize_for_match(&entry.topic);
+        let normalized_content = normalize_for_match(&entry.content);
+        let mut exact_match_score = 0u32;
+        let mut lexical_score = 0u32;
+        let mut keyword_score = 0u32;
+        let mut reasons = Vec::new();
+        if normalized_topic == normalized_query {
+            exact_match_score = exact_match_score.saturating_add(14);
+            reasons.push("exact topic match".to_string());
+        } else if normalized_topic.contains(&normalized_query) {
+            lexical_score = lexical_score.saturating_add(6);
+        }
+        if normalized_content.contains(&normalized_query) {
+            lexical_score = lexical_score.saturating_add(4);
+        }
+        if entry.keywords.iter().any(|keyword| {
+            let nk = normalize_for_match(keyword);
+            !nk.is_empty() && (nk == normalized_query || nk.contains(&normalized_query))
+        }) {
+            keyword_score = keyword_score.saturating_add(3);
+        }
+        if exact_match_score == 0 && lexical_score == 0 && keyword_score == 0 {
+            return LongTermRecallScoreBreakdown::default();
+        }
+        if lexical_score > 0 {
+            reasons.push("term overlap".to_string());
+        }
+        if keyword_score > 0 {
+            reasons.push("keyword overlap".to_string());
+        }
+        let scope_affinity_score = source_chat_id
+            .filter(|chat_id| entry.source_chat_id.as_deref() == Some(*chat_id))
+            .map(|_| recall_chat_affinity_bonus(&entry.kind))
+            .unwrap_or(0);
+        if scope_affinity_score > 0 {
+            reasons.push("same-chat affinity".to_string());
+        }
+        let confidence_score = entry.confidence.recall_bonus();
+        let recency_score = recall_recency_bonus(now_secs, entry_observed_at(entry));
+        let last_used_score = recall_last_used_bonus(now_secs, entry.last_used_at);
+        let governance_score = long_term_governance_recall_score(entry, now_secs);
+        let stale_penalty = long_term_stale_recall_penalty(entry, now_secs);
+        if stale_penalty > 0 {
+            reasons.push("stale penalty".to_string());
+        }
+        let total_score = exact_match_score
+            .saturating_add(lexical_score)
+            .saturating_add(keyword_score)
+            .saturating_add(recency_score)
+            .saturating_add(last_used_score)
+            .saturating_add(confidence_score)
+            .saturating_add(scope_affinity_score)
+            .saturating_add(governance_score)
+            .saturating_sub(stale_penalty);
+        return LongTermRecallScoreBreakdown {
+            lexical_score,
+            semantic_score: 0,
+            exact_match_score,
+            keyword_score,
+            entity_anchor_score: 0,
+            temporal_anchor_score: 0,
+            evidence_quality_score: 0,
+            source_authority_score: 0,
+            recency_score,
+            last_used_score,
+            confidence_score,
+            scope_affinity_score,
+            governance_score,
+            stale_penalty,
+            total_score,
+            reason_fragments: reasons,
+        };
     }
 
     let normalized_content = normalize_for_match(&entry.content);

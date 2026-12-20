@@ -239,8 +239,12 @@ impl<'a> Withdrawal<'a> {
         result
     }
 
-    pub(super) fn current_only(&self) -> bool {
+    pub(in crate::store_internal) fn current_only(&self) -> bool {
         !self.turns.is_empty() && !self.mutates_versions
+    }
+
+    pub(super) fn is_transcript_withdrawal(&self) -> bool {
+        !self.turns.is_empty()
     }
 
     pub(super) fn observe(&mut self, owner: &GovernedMemoryOwnerRef, source_key: &str) {
