@@ -507,6 +507,8 @@ pub struct ToolResultItemBody {
     pub output: PayloadRef,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     #[serde(default)]
     pub external_content: bool,
     pub content_sha256: String,

@@ -11,6 +11,8 @@ mod authority;
 mod catalog_preview;
 #[path = "esp_paged_store_contract/compaction.rs"]
 mod compaction;
+#[path = "esp_paged_store_contract/duration_ms.rs"]
+mod duration_ms;
 #[path = "esp_paged_store_contract/flash.rs"]
 mod flash;
 #[path = "esp_paged_store_contract/isolation.rs"]

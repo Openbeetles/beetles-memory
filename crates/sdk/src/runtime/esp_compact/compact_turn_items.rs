@@ -58,6 +58,8 @@ pub(super) struct CompactTurnItemMetaV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_byte_len: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spill_hint: Option<String>,
@@ -222,6 +224,7 @@ pub(super) fn compact_from_transcript_item(item: &TranscriptItemRecord) -> Compa
         content_digest: None,
         reply_to_item_id: item.reply_to_item_id.clone(),
         exit_code: None,
+        duration_ms: None,
         original_byte_len: None,
         spill_hint: None,
         artifact_ids: Vec::new(),
@@ -275,6 +278,7 @@ pub(super) fn compact_from_transcript_item(item: &TranscriptItemRecord) -> Compa
                 flags |= FLAG_EXTERNAL;
             }
             meta.exit_code = body.exit_code;
+            meta.duration_ms = body.duration_ms;
             meta.content_digest = Some(body.content_sha256.clone());
             let out = encode_payload_ref(&body.output, &mut flags, &mut meta);
             let status = match body.outcome {
@@ -426,6 +430,7 @@ pub(super) fn compact_to_transcript_item(
                 summary: body.text.clone().unwrap_or_default(),
                 output,
                 exit_code: meta.and_then(|m| m.exit_code),
+                duration_ms: meta.and_then(|m| m.duration_ms),
                 external_content: external,
                 content_sha256,
             }))
@@ -591,4 +596,62 @@ pub(super) fn pack_turn_item_chunks(
         )?);
     }
     Ok((chunk_count, mutations))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_turn_item_meta_v1_deserializes_legacy_json_without_duration_ms() {
+        let legacy = r#"{"exit_code":0,"created_at":100,"ordinal":2}"#;
+        let meta: CompactTurnItemMetaV1 =
+            bm_core::compact_runtime::json::from_str(legacy).expect("legacy meta decodes");
+        assert_eq!(meta.exit_code, Some(0));
+        assert_eq!(meta.duration_ms, None);
+        let encoded = bm_core::compact_runtime::json::to_string(&meta).expect("meta encodes");
+        assert!(!encoded.contains("duration_ms"));
+    }
+
+    #[test]
+    fn compact_tool_result_round_trips_duration_ms_losslessly() {
+        let key = ConversationKey::new("space-1", "sdk.direct", "conv-1").unwrap();
+        let actor = ActorAttribution::for_subject("subject-1");
+        let record = TranscriptItemRecord {
+            key: key.clone(),
+            mounted_subject_id: "subject-1".to_string(),
+            item_id: "item-1".to_string(),
+            item_seq: 1,
+            turn_id: "turn-1".to_string(),
+            turn_seq: 1,
+            item_ordinal_in_turn: 0,
+            observed_at: 100,
+            created_at: 100,
+            authority: MemoryEvidenceAuthority::RuntimeObservation,
+            actor: actor.clone(),
+            reply_to_item_id: None,
+            lifecycle_state: TranscriptLifecycleState::Active,
+            redaction_state: TranscriptRedactionState::RawAvailable,
+            synthetic: false,
+            external_content: false,
+            payload: TranscriptItemPayload::ToolResult(Box::new(ToolResultItemBody {
+                call_id: "call-1".to_string(),
+                tool_name: "read_file".to_string(),
+                outcome: ToolResultOutcome::Succeeded,
+                summary: "ok".to_string(),
+                output: PayloadRef::inline("done"),
+                exit_code: Some(0),
+                duration_ms: Some(1234),
+                external_content: false,
+                content_sha256: "a".repeat(64),
+            })),
+        };
+        let compact = compact_from_transcript_item(&record);
+        let encoded = bm_core::compact_runtime::json::to_vec(&compact).unwrap();
+        let decoded_compact: CompactTurnItemV1 =
+            bm_core::compact_runtime::json::from_slice(&encoded).unwrap();
+        let round_tripped =
+            compact_to_transcript_item(&decoded_compact, &key, "subject-1", "turn-1", 1, &actor);
+        assert_eq!(round_tripped, record);
+    }
 }

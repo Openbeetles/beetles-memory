@@ -855,6 +855,7 @@ mod tests {
                     summary: "found".to_string(),
                     output: "secret_tool_output".to_string(),
                     exit_code: Some(0),
+                    duration_ms: None,
                     external_content: false,
                     external_spill_hint: None,
                     observed_at: 103,

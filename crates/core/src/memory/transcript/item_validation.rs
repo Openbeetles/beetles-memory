@@ -111,6 +111,7 @@ impl TranscriptItemRecord {
                     body.output = PayloadRef::inline("");
                     body.summary.clear();
                     body.content_sha256.clear();
+                    body.duration_ms = None;
                 } else {
                     body.output.project_tool_content(view, &body.summary);
                 }
@@ -340,6 +341,14 @@ impl TranscriptItemRecord {
                     return Err(Error::config_code(
                         ITEM_VALIDATION_STAGE,
                         "raw_deleted_item_retains_tool_summary",
+                    ));
+                }
+                if self.lifecycle_state == TranscriptLifecycleState::RawDeleted
+                    && body.duration_ms.is_some()
+                {
+                    return Err(Error::config_code(
+                        ITEM_VALIDATION_STAGE,
+                        "raw_deleted_item_retains_tool_duration",
                     ));
                 }
                 if self.lifecycle_state != TranscriptLifecycleState::RawDeleted {
@@ -574,6 +583,7 @@ impl TranscriptItemRecord {
                 body.summary.clear();
                 body.output = PayloadRef::inline(String::new());
                 body.content_sha256.clear();
+                body.duration_ms = None;
             }
             TranscriptItemPayload::SystemEvent(body) => {
                 body.summary.clear();

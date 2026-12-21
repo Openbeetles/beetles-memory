@@ -329,6 +329,7 @@ pub fn build_interrupted_orphan_tool_results_with_items(
                 summary: "interrupted_before_tool_result".to_string(),
                 output: PayloadRef::inline(String::new()),
                 exit_code: None,
+                duration_ms: None,
                 external_content: false,
                 content_sha256: empty_sha.clone(),
             })),
