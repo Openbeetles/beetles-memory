@@ -945,88 +945,54 @@ fn pfi2_transcript_item_source_contract() {
 }
 
 #[test]
-fn attachment_blob_key_idor_is_rejected_and_multi_attachments_are_distinct() {
+fn retired_transcript_blob_attachment_and_slot_are_rejected() {
     use bm_core::memory::{
-        synthesize_transcript_item_id, transcript_attachment_blob_storage_key,
         TranscriptAttachmentKind, TranscriptAttachmentRef, TranscriptAttachmentStorage,
+        TranscriptBlobSlot,
     };
+
+    assert!(
+        serde_json::from_value::<TranscriptAttachmentStorage>(serde_json::json!({
+            "kind": "transcript_blob",
+            "blob_key": "subject__s__ms__m__ch__c__cv__v__turn__t__item__i__slot__attachment__att__a1",
+        }))
+        .is_err(),
+        "retired transcript_blob attachment storage must be rejected"
+    );
+    assert!(
+        serde_json::from_value::<TranscriptBlobSlot>(serde_json::json!("attachment")).is_err(),
+        "retired attachment blob slot must be rejected"
+    );
 
     let budget = profile_budget(ProfileId::DesktopMacosEmbeddedSdk);
-    let mut header = sample_open_header("turn-att-sec", 1);
-    let item_id =
-        synthesize_transcript_item_id(&header.key, &header.mounted_subject_id, &header.turn_id, 1);
+    let mut header = sample_open_header("turn-att-ext", 1);
     let valid_sha = "a".repeat(64);
-    let k1 = transcript_attachment_blob_storage_key(
-        &header.key,
-        &header.mounted_subject_id,
-        &header.turn_id,
-        &item_id,
-        "att-1",
-    );
-    let k2 = transcript_attachment_blob_storage_key(
-        &header.key,
-        &header.mounted_subject_id,
-        &header.turn_id,
-        &item_id,
-        "att-2",
-    );
-    assert_ne!(k1, k2, "multiple attachments on one item must not collide");
-
-    let victim_key = transcript_attachment_blob_storage_key(
-        &header.key,
-        "subject-victim",
-        "turn-victim",
-        "item-victim",
-        "att-1",
-    );
-    let forged = TranscriptItemInput::UserMessage {
-        text: "steal victim blob".into(),
-        attachments: vec![TranscriptAttachmentRef {
-            attachment_id: "att-1".into(),
-            kind: TranscriptAttachmentKind::Document,
-            mime_type: "text/plain".into(),
-            filename: Some("secret.txt".into()),
-            byte_len: 128,
-            sha256: valid_sha.clone(),
-            caption_or_transcript_hint: None,
-            storage: TranscriptAttachmentStorage::TranscriptBlob {
-                blob_key: victim_key,
-            },
-        }],
-        steering: false,
-        observed_at: 100,
-        reply_to_item_id: None,
-        actor: None,
-        external_content: false,
-    };
-    let err = admit_turn_items_batch(&mut header, &[forged], 1, &[], &[], &budget, 100)
-        .expect_err("forged cross-subject attachment blob_key must be rejected");
-    assert!(err
-        .to_string()
-        .contains("attachment_blob_key_scope_mismatch"));
-
     let legit = TranscriptItemInput::UserMessage {
-        text: "two attachments".into(),
+        text: "two external attachments".into(),
         attachments: vec![
             TranscriptAttachmentRef {
                 attachment_id: "att-1".into(),
-                kind: TranscriptAttachmentKind::Document,
-                mime_type: "text/plain".into(),
-                filename: None,
-                byte_len: 10,
+                kind: TranscriptAttachmentKind::Video,
+                mime_type: "video/mp4".into(),
+                filename: Some("clip.mp4".into()),
+                byte_len: 1024,
                 sha256: valid_sha.clone(),
-                caption_or_transcript_hint: None,
-                storage: TranscriptAttachmentStorage::TranscriptBlob { blob_key: k1 },
+                caption_or_transcript_hint: Some("short clip".into()),
+                storage: TranscriptAttachmentStorage::ExternalHostOpaque {
+                    ref_id: "host-vid-1".into(),
+                },
             },
             TranscriptAttachmentRef {
                 attachment_id: "att-2".into(),
-                kind: TranscriptAttachmentKind::Image,
-                mime_type: "image/png".into(),
+                kind: TranscriptAttachmentKind::Document,
+                mime_type: "application/pdf".into(),
                 filename: None,
-                byte_len: 20,
+                byte_len: 2048,
                 sha256: valid_sha,
                 caption_or_transcript_hint: None,
-                storage: TranscriptAttachmentStorage::TranscriptBlob { blob_key: k2 },
+                storage: TranscriptAttachmentStorage::ExternalHostOpaque {
+                    ref_id: "host-doc-2".into(),
+                },
             },
         ],
         steering: false,
@@ -1036,8 +1002,9 @@ fn attachment_blob_key_idor_is_rejected_and_multi_attachments_are_distinct() {
         external_content: false,
     };
     let admitted = admit_turn_items_batch(&mut header, &[legit], 1, &[], &[], &budget, 100)
-        .expect("exclusive multi-attachment item should succeed");
+        .expect("external multi-attachment item should succeed");
     admitted.items[0].validate_item().unwrap();
+    assert!(admitted.items[0].owned_blob_keys().is_empty());
 }
 
 #[test]
@@ -1180,34 +1147,24 @@ fn compaction_blocks_restricted_authorities_and_orphan_results_resolve_tool_name
 #[test]
 fn assistant_message_attachments_validate_hash_own_blobs_and_redact() {
     use bm_core::memory::{
-        compute_canonical_turn_digest_v3, synthesize_transcript_item_id,
-        transcript_attachment_blob_storage_key, TranscriptAttachmentKind, TranscriptAttachmentRef,
+        compute_canonical_turn_digest_v3, TranscriptAttachmentKind, TranscriptAttachmentRef,
         TranscriptAttachmentStorage, TranscriptBlobSlot,
     };
 
     let budget = profile_budget(ProfileId::DesktopMacosEmbeddedSdk);
     let mut header = sample_open_header("turn-asst-att", 1);
-    let asst_item_id =
-        synthesize_transcript_item_id(&header.key, &header.mounted_subject_id, "turn-asst-att", 1);
-    let blob_key = transcript_attachment_blob_storage_key(
-        &header.key,
-        &header.mounted_subject_id,
-        "turn-asst-att",
-        &asst_item_id,
-        "img-1",
-    );
     let sha_a = "a".repeat(64);
     let sha_b = "b".repeat(64);
-    let att_blob = TranscriptAttachmentRef {
-        attachment_id: "img-1".to_string(),
-        kind: TranscriptAttachmentKind::Image,
-        mime_type: "image/png".to_string(),
-        filename: Some("chart.png".to_string()),
+    let att_vid = TranscriptAttachmentRef {
+        attachment_id: "vid-1".to_string(),
+        kind: TranscriptAttachmentKind::Video,
+        mime_type: "video/mp4".to_string(),
+        filename: Some("demo.mp4".to_string()),
         byte_len: 1024,
-        sha256: sha_a.clone(),
-        caption_or_transcript_hint: Some("quarterly chart".to_string()),
-        storage: TranscriptAttachmentStorage::TranscriptBlob {
-            blob_key: blob_key.clone(),
+        sha256: sha_a,
+        caption_or_transcript_hint: Some("quarterly demo".to_string()),
+        storage: TranscriptAttachmentStorage::ExternalHostOpaque {
+            ref_id: "host-vid-1".to_string(),
         },
     };
     let att_ext = TranscriptAttachmentRef {
@@ -1216,7 +1173,7 @@ fn assistant_message_attachments_validate_hash_own_blobs_and_redact() {
         mime_type: "application/pdf".to_string(),
         filename: Some("report.pdf".to_string()),
         byte_len: 4096,
-        sha256: sha_b.clone(),
+        sha256: sha_b,
         caption_or_transcript_hint: None,
         storage: TranscriptAttachmentStorage::ExternalHostOpaque {
             ref_id: "host-art-7".to_string(),
@@ -1246,11 +1203,12 @@ fn assistant_message_attachments_validate_hash_own_blobs_and_redact() {
         .to_string()
         .contains("duplicate_attachment_id_in_item"));
 
+    let long_text = "A".repeat(budget.transcript_inline_text_max_bytes + 64);
     let admitted = admit_turn_items_batch(
         &mut header,
         &[TranscriptItemInput::AssistantMessage {
-            text: "Generated chart and report.".into(),
-            attachments: vec![att_blob.clone(), att_ext.clone()],
+            text: long_text.clone(),
+            attachments: vec![att_vid, att_ext],
             settlement: AssistantMessageSettlement::Complete,
             observed_at: 200,
             reply_to_item_id: None,
@@ -1266,11 +1224,16 @@ fn assistant_message_attachments_validate_hash_own_blobs_and_redact() {
     .unwrap();
     let mut item = admitted.items[0].clone();
     item.validate_item().unwrap();
+    let text_blob_key = admitted.blobs[0].blob_key.clone();
     assert_eq!(
-        item.blob_metadata_for_key(&blob_key),
-        Some((TranscriptBlobSlot::Attachment, 1024, sha_a.as_str()))
+        item.blob_metadata_for_key(&text_blob_key),
+        Some((
+            TranscriptBlobSlot::TextBody,
+            long_text.len() as u64,
+            admitted.blobs[0].sha256.as_str(),
+        ))
     );
-    assert_eq!(item.owned_blob_keys(), vec![blob_key.clone()]);
+    assert_eq!(item.owned_blob_keys(), vec![text_blob_key.clone()]);
 
     let digest_with_att =
         compute_canonical_turn_digest_v3(&header, std::slice::from_ref(&item)).unwrap();
@@ -1283,7 +1246,7 @@ fn assistant_message_attachments_validate_hash_own_blobs_and_redact() {
     assert_ne!(digest_with_att, digest_without_att);
 
     let erased = item.redact_raw_tombstone();
-    assert_eq!(erased, vec![blob_key]);
+    assert_eq!(erased, vec![text_blob_key]);
     if let TranscriptItemPayload::AssistantMessage(body) = &item.payload {
         assert!(body.attachments.is_empty());
     } else {

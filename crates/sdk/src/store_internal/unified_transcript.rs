@@ -96,7 +96,6 @@ pub(crate) struct ParsedTranscriptBlobKey {
     pub turn_id: String,
     pub item_id: String,
     pub slot: String,
-    pub attachment_id: Option<String>,
 }
 
 fn percent_decode_key_component(encoded: &str) -> Option<String> {
@@ -142,8 +141,7 @@ fn take_labeled_segment<'a>(cursor: &'a str, expected_label: &str) -> Option<(&'
 }
 
 /// Parses and validates a Store v32 exclusive per-item blob key produced by
-/// `bm_core::memory::transcript_blob_storage_key` (7 segments) or
-/// `bm_core::memory::transcript_attachment_blob_storage_key` (8 segments with `att`).
+/// `bm_core::memory::transcript_blob_storage_key` (7 segments).
 pub(crate) fn parse_transcript_blob_key(key: &str) -> Option<ParsedTranscriptBlobKey> {
     if key.is_empty() || key.trim() != key || key.chars().any(char::is_control) {
         return None;
@@ -163,24 +161,14 @@ pub(crate) fn parse_transcript_blob_key(key: &str) -> Option<ParsedTranscriptBlo
     let (slot_enc, tail) = take_labeled_segment(tail, "slot")?;
 
     let slot = percent_decode_key_component(slot_enc)?;
-    let attachment_id = if tail.is_empty() {
-        if !matches!(
+    if !tail.is_empty()
+        || !matches!(
             slot.as_str(),
-            "text_body" | "tool_arguments" | "tool_output" | "attachment"
-        ) {
-            return None;
-        }
-        None
-    } else if slot == "attachment" {
-        let rest = tail.strip_prefix("__")?;
-        let (att_enc, end) = take_labeled_segment(rest, "att")?;
-        if !end.is_empty() {
-            return None;
-        }
-        Some(percent_decode_key_component(att_enc)?)
-    } else {
+            "text_body" | "tool_arguments" | "tool_output"
+        )
+    {
         return None;
-    };
+    }
 
     let subject_id = percent_decode_key_component(subject_enc)?;
     let ms = percent_decode_key_component(ms_enc)?;
@@ -195,13 +183,10 @@ pub(crate) fn parse_transcript_blob_key(key: &str) -> Option<ParsedTranscriptBlo
         turn_id,
         item_id,
         slot,
-        attachment_id,
     })
 }
 
-/// Enforces the Store v32 exclusive per-item blob key format produced by
-/// `bm_core::memory::transcript_blob_storage_key` or `transcript_attachment_blob_storage_key`.
-/// Cross-item content-addressed keys are rejected at schema admission.
+/// Encodes one labeled key segment for unified transcript storage keys.
 pub(crate) fn encode_labeled(label: &str, raw: &str) -> String {
     let trimmed = raw.trim();
     let encoded = if trimmed.is_empty() {
@@ -398,8 +383,7 @@ pub(crate) fn scoped_transcript_blob_owners(
     docs: &[crate::StoreSnapshotJsonDoc],
 ) -> Result<std::collections::BTreeMap<String, (u64, String)>> {
     use bm_core::memory::{
-        PayloadRef, TextBodyRef, TranscriptAttachmentStorage, TranscriptItemPayload,
-        TranscriptLifecycleState,
+        PayloadRef, TextBodyRef, TranscriptItemPayload, TranscriptLifecycleState,
     };
     let mut owners = std::collections::BTreeMap::new();
     for doc in docs {
@@ -441,11 +425,6 @@ pub(crate) fn scoped_transcript_blob_owners(
                 {
                     insert_owner(blob_key, *byte_len, sha256)?;
                 }
-                for att in &body.attachments {
-                    if let TranscriptAttachmentStorage::TranscriptBlob { blob_key } = &att.storage {
-                        insert_owner(blob_key, att.byte_len, &att.sha256)?;
-                    }
-                }
             }
             TranscriptItemPayload::AssistantMessage(body) => {
                 if let TextBodyRef::BlobBacked {
@@ -456,11 +435,6 @@ pub(crate) fn scoped_transcript_blob_owners(
                 } = &body.text
                 {
                     insert_owner(blob_key, *byte_len, sha256)?;
-                }
-                for att in &body.attachments {
-                    if let TranscriptAttachmentStorage::TranscriptBlob { blob_key } = &att.storage {
-                        insert_owner(blob_key, att.byte_len, &att.sha256)?;
-                    }
                 }
             }
             TranscriptItemPayload::ToolCall(body) => {
@@ -813,10 +787,32 @@ mod tests {
             .unwrap(),
             StoreAddressAdmission::Active(StoreBlobDecoderKind::ConversationTranscriptBlob)
         );
-        // Reject content-addressed or malformed blob keys.
+        // Reject content-addressed, retired attachment-slot, or malformed blob keys.
         assert!(classify_store_blob_address(
             CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
             "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            Some(b"hello")
+        )
+        .is_err());
+        let retired_7seg = exclusive_blob.replace(
+            &encode_labeled("slot", "text_body"),
+            &encode_labeled("slot", "attachment"),
+        );
+        assert_ne!(retired_7seg, exclusive_blob);
+        let retired_8seg = format!("{retired_7seg}__{}", encode_labeled("att", "att-1"));
+        assert!(parse_transcript_blob_key(&retired_7seg).is_none());
+        assert!(parse_transcript_blob_key(&retired_8seg).is_none());
+        assert!(!is_valid_transcript_blob_key(&retired_7seg));
+        assert!(!is_valid_transcript_blob_key(&retired_8seg));
+        assert!(classify_store_blob_address(
+            CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+            &retired_7seg,
+            Some(b"hello")
+        )
+        .is_err());
+        assert!(classify_store_blob_address(
+            CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+            &retired_8seg,
             Some(b"hello")
         )
         .is_err());

@@ -210,7 +210,6 @@ pub enum TranscriptBlobSlot {
     TextBody,
     ToolArguments,
     ToolOutput,
-    Attachment,
 }
 
 impl TranscriptBlobSlot {
@@ -219,7 +218,6 @@ impl TranscriptBlobSlot {
             Self::TextBody => "text_body",
             Self::ToolArguments => "tool_arguments",
             Self::ToolOutput => "tool_output",
-            Self::Attachment => "attachment",
         }
     }
 }
@@ -240,28 +238,6 @@ pub fn transcript_blob_storage_key(
         encode_labeled_key_component("turn", turn_id),
         encode_labeled_key_component("item", item_id),
         encode_labeled_key_component("slot", slot.as_str())
-    )
-}
-
-/// Exclusive per-attachment blob key bound to `(space, subject, channel, conversation, turn_id, item_id, attachment_id)`.
-/// Prevents collisions across multiple attachments on the same message and enforces per-item ownership.
-pub fn transcript_attachment_blob_storage_key(
-    key: &ConversationKey,
-    mounted_subject_id: &str,
-    turn_id: &str,
-    item_id: &str,
-    attachment_id: &str,
-) -> String {
-    format!(
-        "{}__{}",
-        transcript_blob_storage_key(
-            key,
-            mounted_subject_id,
-            turn_id,
-            item_id,
-            TranscriptBlobSlot::Attachment,
-        ),
-        encode_labeled_key_component("att", attachment_id),
     )
 }
 
@@ -419,15 +395,15 @@ impl PayloadRef {
 #[serde(rename_all = "snake_case")]
 pub enum TranscriptAttachmentKind {
     Image,
-    Document,
+    Video,
     Audio,
+    Document,
     BinaryFile,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TranscriptAttachmentStorage {
-    TranscriptBlob { blob_key: String },
     PerceptionEpisode { source: PerceptionEpisodeSourceRef },
     ExternalHostOpaque { ref_id: String },
 }

@@ -215,12 +215,7 @@ pub fn admit_turn_items_batch(
                 }
                 let mut seen_attachment_ids = BTreeSet::new();
                 for att in attachments {
-                    att.validate_for_item(
-                        &header.key,
-                        &header.mounted_subject_id,
-                        &header.turn_id,
-                        &item_id,
-                    )?;
+                    att.validate_for_item(&header.key, &header.mounted_subject_id)?;
                     if !seen_attachment_ids.insert(att.attachment_id.as_str()) {
                         return Err(Error::config_code(
                             ADMISSION_STAGE,
@@ -288,12 +283,7 @@ pub fn admit_turn_items_batch(
                 }
                 let mut seen_attachment_ids = BTreeSet::new();
                 for att in attachments {
-                    att.validate_for_item(
-                        &header.key,
-                        &header.mounted_subject_id,
-                        &header.turn_id,
-                        &item_id,
-                    )?;
+                    att.validate_for_item(&header.key, &header.mounted_subject_id)?;
                     if !seen_attachment_ids.insert(att.attachment_id.as_str()) {
                         return Err(Error::config_code(
                             ADMISSION_STAGE,

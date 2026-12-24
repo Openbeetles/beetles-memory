@@ -2167,15 +2167,15 @@ pub use self::admission::{
 };
 pub use self::commitment::{CanonicalTurnCommitmentV1, CanonicalTurnMessageCommitmentV1};
 pub use self::model::{
-    synthesize_transcript_item_id, transcript_attachment_blob_storage_key,
-    transcript_blob_storage_key, AssistantItemBody, ConversationLifecycleState, ConversationMeta,
-    PayloadRef, StaleOpenTurnPolicy, SystemEventItemBody, TextBodyRef, ToolCallItemBody,
-    ToolResultItemBody, ToolResultOutcome, TranscriptAttachmentKind, TranscriptAttachmentRef,
-    TranscriptAttachmentStorage, TranscriptBlobSlot, TranscriptItemCursor, TranscriptItemPage,
-    TranscriptItemPayload, TranscriptItemRecord, TranscriptItemRef, TranscriptPerceptionItemUse,
-    TranscriptTurnHeader, TranscriptTurnView, TurnExecutionObservation, TurnPhase,
-    TurnTerminalStatus, UserItemBody, WorkMilestoneItemBody, WorkMilestonePhase,
-    MAX_CONVERSATION_TITLE_BYTES, MAX_TEXT_PREVIEW_BYTES,
+    synthesize_transcript_item_id, transcript_blob_storage_key, AssistantItemBody,
+    ConversationLifecycleState, ConversationMeta, PayloadRef, StaleOpenTurnPolicy,
+    SystemEventItemBody, TextBodyRef, ToolCallItemBody, ToolResultItemBody, ToolResultOutcome,
+    TranscriptAttachmentKind, TranscriptAttachmentRef, TranscriptAttachmentStorage,
+    TranscriptBlobSlot, TranscriptItemCursor, TranscriptItemPage, TranscriptItemPayload,
+    TranscriptItemRecord, TranscriptItemRef, TranscriptPerceptionItemUse, TranscriptTurnHeader,
+    TranscriptTurnView, TurnExecutionObservation, TurnPhase, TurnTerminalStatus, UserItemBody,
+    WorkMilestoneItemBody, WorkMilestonePhase, MAX_CONVERSATION_TITLE_BYTES,
+    MAX_TEXT_PREVIEW_BYTES,
 };
 pub use self::operations::{
     AppendTurnItemsIntent, BeginTurnIntent, CreateConversationIntent, FinishTurnIntent,

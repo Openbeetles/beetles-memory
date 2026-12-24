@@ -1,6 +1,6 @@
 use super::model::{
-    transcript_attachment_blob_storage_key, transcript_blob_storage_key, PayloadRef, TextBodyRef,
-    ToolResultOutcome, TranscriptAttachmentRef, TranscriptAttachmentStorage, TranscriptBlobSlot,
+    transcript_blob_storage_key, PayloadRef, TextBodyRef, ToolResultOutcome,
+    TranscriptAttachmentRef, TranscriptAttachmentStorage, TranscriptBlobSlot,
     TranscriptItemPayload, TranscriptItemRecord,
 };
 use super::*;
@@ -122,13 +122,7 @@ impl TranscriptItemRecord {
 }
 
 impl TranscriptAttachmentRef {
-    pub fn validate_for_item(
-        &self,
-        key: &ConversationKey,
-        mounted_subject_id: &str,
-        turn_id: &str,
-        item_id: &str,
-    ) -> Result<()> {
+    pub fn validate_for_item(&self, key: &ConversationKey, mounted_subject_id: &str) -> Result<()> {
         require_canonical_transcript_query_component(&self.attachment_id, "attachment_id")?;
         if self.mime_type.is_empty()
             || self.mime_type.len() > 128
@@ -147,21 +141,6 @@ impl TranscriptAttachmentRef {
             ));
         }
         match &self.storage {
-            TranscriptAttachmentStorage::TranscriptBlob { blob_key } => {
-                let expected = transcript_attachment_blob_storage_key(
-                    key,
-                    mounted_subject_id,
-                    turn_id,
-                    item_id,
-                    &self.attachment_id,
-                );
-                if blob_key != &expected {
-                    return Err(Error::config_code(
-                        ITEM_VALIDATION_STAGE,
-                        "attachment_blob_key_scope_mismatch",
-                    ));
-                }
-            }
             TranscriptAttachmentStorage::PerceptionEpisode { source } => {
                 source.validate_contract()?;
                 if source.memory_space_id != key.memory_space_id
@@ -279,12 +258,7 @@ impl TranscriptItemRecord {
                 }
                 let mut seen_attachment_ids = BTreeSet::new();
                 for att in &body.attachments {
-                    att.validate_for_item(
-                        &self.key,
-                        &self.mounted_subject_id,
-                        &self.turn_id,
-                        &self.item_id,
-                    )?;
+                    att.validate_for_item(&self.key, &self.mounted_subject_id)?;
                     if !seen_attachment_ids.insert(att.attachment_id.as_str()) {
                         return Err(Error::config_code(
                             ITEM_VALIDATION_STAGE,
@@ -302,12 +276,7 @@ impl TranscriptItemRecord {
                 }
                 let mut seen_attachment_ids = BTreeSet::new();
                 for att in &body.attachments {
-                    att.validate_for_item(
-                        &self.key,
-                        &self.mounted_subject_id,
-                        &self.turn_id,
-                        &self.item_id,
-                    )?;
+                    att.validate_for_item(&self.key, &self.mounted_subject_id)?;
                     if !seen_attachment_ids.insert(att.attachment_id.as_str()) {
                         return Err(Error::config_code(
                             ITEM_VALIDATION_STAGE,
@@ -402,26 +371,6 @@ impl TranscriptItemRecord {
                         return Some((TranscriptBlobSlot::TextBody, *byte_len, sha256.as_str()));
                     }
                 }
-                for att in &body.attachments {
-                    if let TranscriptAttachmentStorage::TranscriptBlob { blob_key: key } =
-                        &att.storage
-                    {
-                        let expected = transcript_attachment_blob_storage_key(
-                            &self.key,
-                            &self.mounted_subject_id,
-                            &self.turn_id,
-                            &self.item_id,
-                            &att.attachment_id,
-                        );
-                        if key == blob_key && key == &expected {
-                            return Some((
-                                TranscriptBlobSlot::Attachment,
-                                att.byte_len,
-                                att.sha256.as_str(),
-                            ));
-                        }
-                    }
-                }
                 None
             }
             TranscriptItemPayload::AssistantMessage(body) => {
@@ -441,26 +390,6 @@ impl TranscriptItemRecord {
                     );
                     if key == blob_key && key == &expected {
                         return Some((TranscriptBlobSlot::TextBody, *byte_len, sha256.as_str()));
-                    }
-                }
-                for att in &body.attachments {
-                    if let TranscriptAttachmentStorage::TranscriptBlob { blob_key: key } =
-                        &att.storage
-                    {
-                        let expected = transcript_attachment_blob_storage_key(
-                            &self.key,
-                            &self.mounted_subject_id,
-                            &self.turn_id,
-                            &self.item_id,
-                            &att.attachment_id,
-                        );
-                        if key == blob_key && key == &expected {
-                            return Some((
-                                TranscriptBlobSlot::Attachment,
-                                att.byte_len,
-                                att.sha256.as_str(),
-                            ));
-                        }
                     }
                 }
                 None
@@ -524,24 +453,10 @@ impl TranscriptItemRecord {
                 if let Some(key) = body.text.blob_key() {
                     keys.push(key.to_string());
                 }
-                for attachment in &body.attachments {
-                    if let TranscriptAttachmentStorage::TranscriptBlob { blob_key } =
-                        &attachment.storage
-                    {
-                        keys.push(blob_key.clone());
-                    }
-                }
             }
             TranscriptItemPayload::AssistantMessage(body) => {
                 if let Some(key) = body.text.blob_key() {
                     keys.push(key.to_string());
-                }
-                for attachment in &body.attachments {
-                    if let TranscriptAttachmentStorage::TranscriptBlob { blob_key } =
-                        &attachment.storage
-                    {
-                        keys.push(blob_key.clone());
-                    }
                 }
             }
             TranscriptItemPayload::ToolCall(body) => {
