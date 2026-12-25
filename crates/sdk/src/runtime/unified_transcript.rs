@@ -97,7 +97,11 @@ impl MemoryRuntime {
             Some(learning_ceiling),
         )?;
         if let Some(stale_id) = report.auto_interrupted_turn_id.as_deref() {
-            self.clear_settled_visual_turn(stale_id)?;
+            let stale_without_visual_uses = platform
+                .v32_read_turn_items_page(&self.config.subject_id, &intent.key, stale_id, None, 0)
+                .map(|page| page.header.perception_source_uses.is_empty())
+                .unwrap_or(true);
+            self.settle_unified_visual_turn(stale_id, stale_without_visual_uses)?;
         }
         self.audit(
             OP,
@@ -179,7 +183,10 @@ impl MemoryRuntime {
         if report.permits_post_turn_learning {
             self.enqueue_post_turn_learning_for_v32_turn(platform, &report.header)?;
         }
-        self.clear_settled_visual_turn(&intent.turn_id)?;
+        self.settle_unified_visual_turn(
+            &intent.turn_id,
+            report.header.perception_source_uses.is_empty(),
+        )?;
         self.audit(OP, true, "turn_settled");
         Ok(report)
     }
@@ -299,7 +306,11 @@ impl MemoryRuntime {
             .as_ref()
             .and_then(|report| report.auto_interrupted_turn_id.as_deref())
         {
-            self.clear_settled_visual_turn(stale_id)?;
+            let stale_without_visual_uses = platform
+                .v32_read_turn_items_page(&self.config.subject_id, &intent.key, stale_id, None, 0)
+                .map(|page| page.header.perception_source_uses.is_empty())
+                .unwrap_or(true);
+            self.settle_unified_visual_turn(stale_id, stale_without_visual_uses)?;
         }
         self.audit(OP, true, "turn_opened");
         Ok(exec)
@@ -420,7 +431,11 @@ impl MemoryRuntime {
         {
             self.enqueue_post_turn_learning_for_v32_turn(platform, &report.header)?;
         }
-        self.clear_settled_visual_turn(&intent.turn_id)?;
+        let settled_without_visual_uses = exec
+            .report
+            .as_ref()
+            .is_some_and(|report| report.header.perception_source_uses.is_empty());
+        self.settle_unified_visual_turn(&intent.turn_id, settled_without_visual_uses)?;
         self.audit(OP, true, "turn_settled");
         Ok(exec)
     }
@@ -504,7 +519,7 @@ impl MemoryRuntime {
             )
             .map(Some)
         };
-        let report = platform.v32_finalize_unified_turn_atomic(
+        let (report, auto_interrupted) = platform.v32_finalize_unified_turn_atomic(
             &self.config.subject_id,
             &begin,
             &follow_up_items,
@@ -522,9 +537,26 @@ impl MemoryRuntime {
         if report.permits_post_turn_learning {
             self.enqueue_post_turn_learning_for_v32_turn(platform, &report.header)?;
         }
-        self.clear_settled_visual_turn(&begin.turn_id)?;
+        if let Some((stale_id, stale_without_visual_uses)) = auto_interrupted {
+            self.settle_unified_visual_turn(&stale_id, stale_without_visual_uses)?;
+        }
+        self.settle_unified_visual_turn(
+            &begin.turn_id,
+            report.header.perception_source_uses.is_empty(),
+        )?;
         self.audit(OP, true, "turn_finalized_unified_atomic");
         Ok(report)
+    }
+
+    fn settle_unified_visual_turn(
+        &self,
+        turn_id: &str,
+        settled_without_visual_uses: bool,
+    ) -> Result<()> {
+        if self.is_visual_turn_suppressed(turn_id)? || settled_without_visual_uses {
+            let _ = self.downgrade_visual_turn_taint_to_current_turn(turn_id)?;
+        }
+        self.clear_settled_visual_turn(turn_id)
     }
 
     fn resolve_v32_turn_governance_scope(

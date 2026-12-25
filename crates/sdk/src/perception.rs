@@ -407,10 +407,10 @@ impl RuntimePerceptionState {
             }
             return Err(invalid("Beetle visual observation cannot be replaced"));
         }
-        if self
+        if !self
             .sources
             .get(&SourceIdentity::from_key(&entry.source_key))
-            .is_some_and(|epoch| epoch.revoked || epoch.revoke_epoch != entry.revoke_epoch)
+            .is_some_and(|epoch| !epoch.revoked && epoch.revoke_epoch == entry.revoke_epoch)
             || self.tainted_turns.values().flatten().any(|taint| {
                 taint.input_id == input_id
                     && (taint.revoked || taint.source_key != entry.source_key)
@@ -706,11 +706,11 @@ impl RuntimePerceptionState {
             .iter()
             .filter(|entry| {
                 entry.delivery_attested
-                    && !self
+                    && self
                         .sources
                         .get(&SourceIdentity::from_key(&entry.source_key))
                         .is_some_and(|epoch| {
-                            epoch.revoked || epoch.revoke_epoch != entry.revoke_epoch
+                            !epoch.revoked && epoch.revoke_epoch == entry.revoke_epoch
                         })
             })
             .map(|entry| entry.view.clone())

@@ -1,5 +1,11 @@
 use super::*;
-use bm_sdk::{MemoryClock, MemoryTurnBatchFinalizeItem, MemoryTurnBatchFinalizeRequest};
+use bm_core::memory::IngressKind;
+use bm_sdk::{
+    AppendTurnItemsIntent, AssistantMessageSettlement, BeginTurnIntent, CreateConversationIntent,
+    FinishTurnIntent, MemoryClock, MemoryTurnBatchFinalizeItem, MemoryTurnBatchFinalizeRequest,
+    MemoryTurnProtocol, MemoryTurnSource, StaleOpenTurnPolicy, TranscriptItemInput,
+    TurnTerminalStatus,
+};
 use std::sync::atomic::AtomicU64;
 
 struct StepClock(Arc<AtomicU64>);
@@ -458,4 +464,318 @@ fn settled_visual_turn_retains_current_visual_views_within_media_ttl_after_taint
     clock.fetch_add(105, Ordering::SeqCst);
     runtime.refresh_runtime_resource_snapshot().unwrap();
     assert!(runtime.current_visual_views().unwrap().is_empty());
+}
+
+#[test]
+fn finalize_turn_batch_suppressed_visual_downgrade_respects_budget_lease_and_rolls_back_on_error() {
+    let clock = Arc::new(AtomicU64::new(now_unix_secs()));
+    let store = empty_store_platform(support::host_test_profile());
+    let runtime = clocked_runtime(store.clone(), clock.clone());
+    let host = register_camera(&runtime);
+
+    // Part A: Suppressed DurableSemantic visual turn triggers downgrade inside finalize_turn_batch,
+    // then item 2 fails -> both Store taint downgrade and RAM cleanup must roll back atomically.
+    let turn1 = "turn-batch-suppressed-rollback";
+    let packet1 = submit_camera_turn(
+        &runtime,
+        &host,
+        turn1,
+        "cam-batch-sup-1",
+        PerceptionRetentionCeiling::DurableSemantic,
+    );
+    let req1 = turn(turn1, &["批内无回执受抑回合。"]);
+    let mut bad_req2 = turn("turn-batch-sup-bad", &["坏回合"]);
+    bad_req2.turn.turn_id = String::new();
+
+    assert!(
+        runtime
+            .finalize_turn_batch(MemoryTurnBatchFinalizeRequest {
+                items: vec![
+                    MemoryTurnBatchFinalizeItem {
+                        turn: req1.turn.clone(),
+                        learning: req1.learning.clone(),
+                    },
+                    MemoryTurnBatchFinalizeItem {
+                        turn: bad_req2.turn,
+                        learning: bad_req2.learning,
+                    },
+                ],
+                pressure: PressureLevel::Normal,
+                mode_input: RuntimeLifecycleModeInput::default(),
+            })
+            .is_err(),
+        "batch with invalid second turn must fail atomically"
+    );
+
+    // After rollback, Store taint is still DurableSemantic and RAM state is restored, so attesting
+    // delivery + manifest and running standalone finalize_turn persists the visual episode!
+    let delivered1 = receipt(&packet1, true);
+    runtime
+        .attest_visual_delivery(&host, delivered1.clone())
+        .unwrap();
+    let uses1 = runtime
+        .prepare_turn_visual_external_uses(&host, turn1, None)
+        .unwrap();
+    assert_eq!(uses1.len(), 1);
+    runtime
+        .submit_turn_external_content_manifest(
+            &host,
+            turn1,
+            TranscriptExternalContentManifestV1 {
+                completeness: ExternalContentCompletenessV1::HostAttestedComplete,
+                request_sha256: vec![delivered1.final_request_sha256],
+                uses: uses1,
+            },
+        )
+        .unwrap();
+    let mut req1_durable = req1;
+    req1_durable.turn.external_content_used = true;
+    runtime.finalize_turn(req1_durable.clone()).unwrap();
+    let key1 = ConversationKey::from_delta(runtime.memory_space_id(), &req1_durable.turn).unwrap();
+    let persisted1 = store
+        .replay_harness()
+        .conversation_transcript_store()
+        .get_turn(&key1, runtime.subject_id(), turn1)
+        .unwrap()
+        .expect("rolled-back suppressed turn must still finalize durably once attested");
+    assert_eq!(persisted1.perception_source_uses.len(), 1);
+
+    // Part B: Successful 2-item batch where item 1 is a suppressed visual turn triggers
+    // downgrade inside active RuntimeBudgetLease without authority mismatch and seals Store taint.
+    let turn2 = "turn-batch-suppressed-commit";
+    let packet2 = submit_camera_turn(
+        &runtime,
+        &host,
+        turn2,
+        "cam-batch-sup-2",
+        PerceptionRetentionCeiling::DurableSemantic,
+    );
+    let req2 = turn(turn2, &["批内受抑提交。"]);
+    let plain_req = turn("turn-batch-plain-ok", &["纯文本正常提交。"]);
+    runtime
+        .finalize_turn_batch(MemoryTurnBatchFinalizeRequest {
+            items: vec![
+                MemoryTurnBatchFinalizeItem {
+                    turn: req2.turn,
+                    learning: req2.learning,
+                },
+                MemoryTurnBatchFinalizeItem {
+                    turn: plain_req.turn,
+                    learning: plain_req.learning,
+                },
+            ],
+            pressure: PressureLevel::Normal,
+            mode_input: RuntimeLifecycleModeInput::default(),
+        })
+        .unwrap();
+
+    // Late receipt within media TTL cannot resurrect DurableSemantic after committed batch downgrade.
+    let late_pkt2 = runtime
+        .append_visual_delivery(&host, turn2, 0)
+        .unwrap()
+        .unwrap_or(packet2);
+    runtime
+        .attest_visual_delivery(&host, receipt(&late_pkt2, true))
+        .unwrap();
+    assert!(
+        runtime
+            .prepare_turn_visual_external_uses(&host, turn2, None)
+            .unwrap()
+            .is_empty(),
+        "committed batch downgrade must prevent late receipt resurrection"
+    );
+}
+
+#[test]
+fn unified_transcript_finish_and_auto_interrupt_downgrade_visual_taint_against_late_receipt() {
+    let clock = Arc::new(AtomicU64::new(now_unix_secs()));
+    let store = empty_store_platform(support::host_test_profile());
+    let runtime = clocked_runtime(store, clock.clone());
+    let host = register_camera(&runtime);
+    let key = ConversationKey::new(runtime.memory_space_id(), "llm.gateway", "chat-a").unwrap();
+    let v32_source = || MemoryTurnSource {
+        ingress: IngressKind::User,
+        channel: "llm.gateway".into(),
+        provider: Some("native".into()),
+        protocol: MemoryTurnProtocol::Native,
+        endpoint: None,
+        model_alias: None,
+        model_resolved: None,
+        request_id: Some("req-visual-u32".into()),
+        client_conversation_hint: None,
+    };
+    runtime
+        .create_conversation(CreateConversationIntent {
+            key: key.clone(),
+            title: Some("视觉统一会话".into()),
+            external_thread_id: None,
+            now_secs: 0,
+        })
+        .unwrap();
+
+    // Sub-case A: finish_turn settles a suppressed unattested visual turn -> Store taint downgraded.
+    let t1 = "u32-suppressed-finish";
+    runtime
+        .begin_turn(BeginTurnIntent {
+            key: key.clone(),
+            turn_id: t1.into(),
+            initial_items: vec![TranscriptItemInput::UserMessage {
+                text: "看看摄像头".into(),
+                attachments: Vec::new(),
+                steering: false,
+                observed_at: clock.load(Ordering::SeqCst),
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            }],
+            stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+            parent_turn_id: None,
+            supersedes_turn_id: None,
+            actor: None,
+            source: v32_source(),
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: 0,
+        })
+        .unwrap();
+    let _pkt1 = submit_camera_turn(
+        &runtime,
+        &host,
+        t1,
+        "cam-u32-finish",
+        PerceptionRetentionCeiling::DurableSemantic,
+    );
+    runtime
+        .append_turn_items(AppendTurnItemsIntent {
+            key: key.clone(),
+            turn_id: t1.into(),
+            append_op_id: "op-u32-1".into(),
+            items: vec![TranscriptItemInput::AssistantMessage {
+                text: "无回执视觉回复".into(),
+                attachments: Vec::new(),
+                settlement: AssistantMessageSettlement::Complete,
+                observed_at: clock.load(Ordering::SeqCst),
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            }],
+            perception_source_uses: Vec::new(),
+            external_content_manifest: None,
+            now_secs: 0,
+        })
+        .unwrap();
+    runtime
+        .finish_turn(
+            FinishTurnIntent {
+                key: key.clone(),
+                turn_id: t1.into(),
+                terminal_status: TurnTerminalStatus::Completed,
+                execution_observation: None,
+                learning_input: None,
+                selection_receipt_id: None,
+                now_secs: 0,
+            },
+            None,
+        )
+        .unwrap();
+    let late_pkt1 = runtime
+        .append_visual_delivery(&host, t1, 0)
+        .unwrap()
+        .expect("active visual still within media TTL");
+    runtime
+        .attest_visual_delivery(&host, receipt(&late_pkt1, true))
+        .unwrap();
+    assert!(
+        runtime
+            .prepare_turn_visual_external_uses(&host, t1, None)
+            .unwrap()
+            .is_empty(),
+        "finish_turn must downgrade unattested visual taint so late receipt cannot resurrect it"
+    );
+
+    // Sub-case B: finalize_unified_turn with AutoInterrupt settles stale open visual turn ->
+    // stale turn's Store taint must also be downgraded against late receipts.
+    let stale = "u32-stale-visual";
+    runtime
+        .begin_turn(BeginTurnIntent {
+            key: key.clone(),
+            turn_id: stale.into(),
+            initial_items: vec![TranscriptItemInput::UserMessage {
+                text: "再看一眼".into(),
+                attachments: Vec::new(),
+                steering: false,
+                observed_at: clock.load(Ordering::SeqCst),
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            }],
+            stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+            parent_turn_id: None,
+            supersedes_turn_id: None,
+            actor: None,
+            source: v32_source(),
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: 0,
+        })
+        .unwrap();
+    let _pkt_stale = submit_camera_turn(
+        &runtime,
+        &host,
+        stale,
+        "cam-u32-stale",
+        PerceptionRetentionCeiling::DurableSemantic,
+    );
+    runtime
+        .finalize_unified_turn(
+            BeginTurnIntent {
+                key: key.clone(),
+                turn_id: "u32-next-atomic".into(),
+                initial_items: vec![TranscriptItemInput::UserMessage {
+                    text: "新回合自动中断旧回合".into(),
+                    attachments: Vec::new(),
+                    steering: false,
+                    observed_at: clock.load(Ordering::SeqCst),
+                    reply_to_item_id: None,
+                    actor: None,
+                    external_content: false,
+                }],
+                stale_open_turn_policy: StaleOpenTurnPolicy::AutoInterrupt,
+                parent_turn_id: None,
+                supersedes_turn_id: None,
+                actor: None,
+                source: v32_source(),
+                mounted_relationship_id: None,
+                host_refs: Vec::new(),
+                now_secs: 0,
+            },
+            vec![TranscriptItemInput::AssistantMessage {
+                text: "好的，已开启新回合。".into(),
+                attachments: Vec::new(),
+                settlement: AssistantMessageSettlement::Complete,
+                observed_at: clock.load(Ordering::SeqCst),
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            }],
+            TurnTerminalStatus::Completed,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let late_stale_pkt = runtime
+        .append_visual_delivery(&host, stale, 0)
+        .unwrap()
+        .expect("stale active visual still within media TTL");
+    runtime
+        .attest_visual_delivery(&host, receipt(&late_stale_pkt, true))
+        .unwrap();
+    assert!(
+        runtime
+            .prepare_turn_visual_external_uses(&host, stale, None)
+            .unwrap()
+            .is_empty(),
+        "finalize_unified_turn auto-interrupt must downgrade stale visual taint against late receipt"
+    );
 }

@@ -136,8 +136,8 @@ impl<V> BoundedTurnMap<V> {
                     seq: new_seq,
                 },
             );
-            evicted.extend(self.evict_to_cap(max_entries));
         }
+        evicted.extend(self.evict_to_cap(max_entries));
         (
             self.entries.get_mut(turn_id).map(|entry| &mut entry.value),
             evicted,

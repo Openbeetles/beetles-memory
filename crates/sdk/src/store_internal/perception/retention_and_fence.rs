@@ -1177,7 +1177,8 @@ impl StorePlatform {
             )],
         };
         let admission_now = super::super::platform::current_unix_secs();
-        let budget = self.current_runtime_budget(admission_now);
+        let budget = crate::RuntimeBudgetLease::active_report(&self.runtime_budget_authority())
+            .unwrap_or_else(|| self.current_runtime_budget(admission_now));
         self.commit_governed_memory_transaction_with_runtime_budget_at(
             batch,
             &[precondition],

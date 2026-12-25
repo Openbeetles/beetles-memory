@@ -833,6 +833,8 @@ fn visual_perception_budget_tiers_clamp_blob_and_preserve_ttl() {
         ProfileId::DesktopLinuxEmbeddedSdk,
         ProfileId::DesktopWindowsEmbeddedSdk,
         ProfileId::DesktopMacosStandaloneMemory,
+        ProfileId::DesktopMacosDevFull,
+        ProfileId::DesktopWindowsDevFull,
         ProfileId::ServerLinuxMemoryGateway,
         ProfileId::ServerLinuxDevFull,
     ] {
@@ -858,6 +860,8 @@ fn visual_perception_budget_tiers_clamp_blob_and_preserve_ttl() {
     assert!(scaled.visual_perception_budget.max_runtime_media_bytes >= 1024 * 1024);
     assert!(scaled.visual_perception_budget.max_frames_per_stream >= 4);
     assert!(scaled.visual_perception_budget.max_durable_media_bytes >= 256 * 1024);
+    assert!(scaled.visual_perception_budget.max_tracked_turns >= 64);
+    assert_eq!(scaled.visual_perception_budget.turn_state_ttl_secs, 1800);
 
     // Tightening store blob_max_bytes clamps max_durable_media_bytes via recompile_store_derived_budgets.
     let mut tight_store = scaled.store_budget;

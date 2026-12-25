@@ -73,7 +73,7 @@ impl StorePlatform {
         budget: &TranscriptGovernanceBudget,
         now_secs: u64,
         admit_learning: Option<V32LearningAdmitter<'_>>,
-    ) -> Result<V32FinishTurnReport> {
+    ) -> Result<(V32FinishTurnReport, Option<(String, bool)>)> {
         begin.validate()?;
         let _guard = self.lock_transaction("v32_finalize_unified_turn_atomic")?;
         self.authorize_begin_target(subject_id, begin, source_scope.as_deref())?;
@@ -468,14 +468,23 @@ impl StorePlatform {
             None,
             intake_authority.as_ref(),
         )?;
+        let auto_interrupted = stale_settled.as_ref().map(|(stale_header, _, _)| {
+            (
+                stale_header.turn_id.clone(),
+                stale_header.perception_source_uses.is_empty(),
+            )
+        });
         let permits_post_turn_learning = header.permits_post_turn_learning();
-        Ok(V32FinishTurnReport {
-            meta: meta.for_turn_report(&header),
-            header,
-            synthetic_orphan_items: synthetic_orphans,
-            permits_post_turn_learning,
-            mutation_report,
-        })
+        Ok((
+            V32FinishTurnReport {
+                meta: meta.for_turn_report(&header),
+                header,
+                synthetic_orphan_items: synthetic_orphans,
+                permits_post_turn_learning,
+                mutation_report,
+            },
+            auto_interrupted,
+        ))
     }
 
     pub(super) fn v32_finish_turn_inner(

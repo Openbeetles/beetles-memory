@@ -340,8 +340,13 @@ impl MemoryRuntime {
                         .map_err(|error| invalid(error.to_string()))?
                 )
             );
+            let active_incarnation = self
+                .config
+                .subject_registry
+                .active_ref(self.subject_id())?
+                .incarnation;
             let folded_key = PerceptionSourceKey {
-                subject_incarnation: sorted_ephemeral[0].subject_incarnation,
+                subject_incarnation: active_incarnation,
                 host_id: "ephemeral_session_replay".into(),
                 device_id: None,
                 source_id: digest,
@@ -354,7 +359,7 @@ impl MemoryRuntime {
                 "ephemeral_session_replay",
                 0,
                 PerceptionRetentionCeiling::CurrentTurn,
-                self.config.clock.now_secs(),
+                self.config.clock.now_secs().max(1),
             )?;
         }
         let now_secs = self.config.clock.now_secs();
@@ -816,11 +821,11 @@ impl MemoryRuntime {
                         if entry.input_id != input_id || !entry.delivery_attested {
                             return None;
                         }
-                        if state
+                        if !state
                             .sources
                             .get(&SourceIdentity::from_key(&entry.source_key))
                             .is_some_and(|epoch| {
-                                epoch.revoked || epoch.revoke_epoch != entry.revoke_epoch
+                                !epoch.revoked && epoch.revoke_epoch == entry.revoke_epoch
                             })
                         {
                             return None;

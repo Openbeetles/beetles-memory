@@ -426,8 +426,9 @@ impl CatalogAccumulator {
             message_count: self.messages,
             lifecycle: self.lifecycle,
             disclosed: self.disclosed,
-            disclosed_revision: self.disclosed.active.turn_count
-                + self.disclosed.archived.turn_count,
+            disclosed_revision: (self.disclosed.active.turn_count
+                + self.disclosed.archived.turn_count)
+                .min(manifest.revision),
             first_sequence: (self.turns != 0).then_some(1),
             last_sequence: (self.turns != 0).then_some(self.turns),
             content_generation: generation,

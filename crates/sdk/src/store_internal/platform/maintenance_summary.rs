@@ -204,7 +204,14 @@ impl SessionSummaryStore for MaintenanceSummary {
         if existing_cp.as_ref().is_some_and(|existing| {
             existing.checkpoint.through_sequence == through_sequence
                 && existing.checkpoint.source_revision == catalog.content_generation
+                && existing.checkpoint.source_digest == source_digest
                 && existing.checkpoint.summary_digest == summary_digest
+                && existing.checkpoint.relationship_id == self.relationship_id
+                && existing.incarnation == incarnation
+                && existing.privacy_digest == self.privacy_digest
+                && existing.soul_id == self.soul_id
+                && existing.subject_generation == subject_generation
+                && existing.chat_id == chat
         }) {
             return Ok(());
         }

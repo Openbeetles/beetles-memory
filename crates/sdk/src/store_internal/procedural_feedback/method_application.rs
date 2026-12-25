@@ -195,12 +195,17 @@ pub(super) fn previously_erased_runtime_promotion(
                     let job: ProceduralFeedbackJobV2 = decode(value, stage)?;
                     job.validate()?;
                     if job.job_id != *job_id
-                        || job.status != ProceduralFeedbackJobStatusV1::Succeeded
                         || !matches!(
                             job.work,
                             bm_core::memory::ProceduralLearningWorkV1::Feedback { .. }
                         )
                     {
+                        return Err(Error::config(
+                            stage,
+                            "erasure proof retained job differs or has incompatible work",
+                        ));
+                    }
+                    if job.status != ProceduralFeedbackJobStatusV1::Succeeded {
                         continue;
                     }
                     let value = reads
