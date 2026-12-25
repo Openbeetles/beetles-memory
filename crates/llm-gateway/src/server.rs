@@ -46,14 +46,14 @@ pub fn serve_llm_gateway_http_accepted_stream(
 ) -> Result<()> {
     let context = match gateway.begin_request() {
         Ok(context) => context,
-        Err(error) => return write_error_response(stream, &error),
+        Err(error) => return write_error_rejection_and_close(stream, &error),
     };
     match gateway.execute_with_request_context(&context, || {
         let bindings = GatewayHttpRequestBindings::new(openai_upstream, ollama_upstream);
         serve_llm_gateway_http_stream_in_budget_lease(gateway, &context, bindings, stream)
     }) {
         Ok(()) => Ok(()),
-        Err(error) => write_error_response(stream, &error),
+        Err(error) => write_error_rejection_and_close(stream, &error),
     }
 }
 
@@ -81,12 +81,12 @@ fn serve_llm_gateway_http_stream_in_budget_lease(
     } = bindings;
     let request = match read_http_gateway_request(stream, context, config) {
         Ok(request) => request,
-        Err(error) => return write_error_response(stream, &error),
+        Err(error) => return write_error_rejection_and_close(stream, &error),
     };
     if request.path.starts_with("/v1/") {
         let request = match request.into_openai_request() {
             Ok(request) => request,
-            Err(error) => return write_error_response(stream, &error),
+            Err(error) => return write_error_rejection_and_close(stream, &error),
         };
         return match handle_openai_request_in_budget_lease(
             gateway,
@@ -96,7 +96,7 @@ fn serve_llm_gateway_http_stream_in_budget_lease(
             openai_upstream,
         ) {
             Ok(response) => write_openai_http_response(stream, response),
-            Err(error) => write_error_response(stream, &error),
+            Err(error) => write_error_rejection_and_close(stream, &error),
         };
     }
     if request.path.starts_with("/api/") {
@@ -109,10 +109,10 @@ fn serve_llm_gateway_http_stream_in_budget_lease(
             ollama_upstream,
         ) {
             Ok(response) => write_ollama_http_response(stream, response),
-            Err(error) => write_error_response(stream, &error),
+            Err(error) => write_error_rejection_and_close(stream, &error),
         };
     }
-    write_error_response(
+    write_error_rejection_and_close(
         stream,
         &GatewayError::invalid_request("unsupported LLM gateway route"),
     )
@@ -125,13 +125,13 @@ pub fn serve_openai_http_accepted_stream(
 ) -> Result<()> {
     let context = match gateway.begin_request() {
         Ok(context) => context,
-        Err(error) => return write_error_response(stream, &error),
+        Err(error) => return write_error_rejection_and_close(stream, &error),
     };
     match gateway.execute_with_request_context(&context, || {
         serve_openai_http_stream_in_budget_lease(gateway, &context, upstream, stream)
     }) {
         Ok(()) => Ok(()),
-        Err(error) => write_error_response(stream, &error),
+        Err(error) => write_error_rejection_and_close(stream, &error),
     }
 }
 
@@ -146,11 +146,11 @@ fn serve_openai_http_stream_in_budget_lease(
         .and_then(|request| request.into_openai_request())
     {
         Ok(request) => request,
-        Err(error) => return write_error_response(stream, &error),
+        Err(error) => return write_error_rejection_and_close(stream, &error),
     };
     match handle_openai_request_in_budget_lease(gateway, context, config, request, upstream) {
         Ok(response) => write_openai_http_response(stream, response),
-        Err(error) => write_error_response(stream, &error),
+        Err(error) => write_error_rejection_and_close(stream, &error),
     }
 }
 
@@ -161,13 +161,13 @@ pub fn serve_ollama_http_accepted_stream(
 ) -> Result<()> {
     let context = match gateway.begin_request() {
         Ok(context) => context,
-        Err(error) => return write_error_response(stream, &error),
+        Err(error) => return write_error_rejection_and_close(stream, &error),
     };
     match gateway.execute_with_request_context(&context, || {
         serve_ollama_http_stream_in_budget_lease(gateway, &context, upstream, stream)
     }) {
         Ok(()) => Ok(()),
-        Err(error) => write_error_response(stream, &error),
+        Err(error) => write_error_rejection_and_close(stream, &error),
     }
 }
 
@@ -180,11 +180,11 @@ fn serve_ollama_http_stream_in_budget_lease(
     let config = gateway.config();
     let request = match read_http_gateway_request(stream, context, config) {
         Ok(request) => request.into_ollama_request(),
-        Err(error) => return write_error_response(stream, &error),
+        Err(error) => return write_error_rejection_and_close(stream, &error),
     };
     match handle_ollama_request_in_budget_lease(gateway, context, config, request, upstream) {
         Ok(response) => write_ollama_http_response(stream, response),
-        Err(error) => write_error_response(stream, &error),
+        Err(error) => write_error_rejection_and_close(stream, &error),
     }
 }
 
@@ -281,12 +281,6 @@ fn read_http_gateway_request(
         },
     )
     .map_err(|error| {
-        if matches!(
-            error.kind(),
-            EntryHttpIngressErrorKind::Forbidden | EntryHttpIngressErrorKind::Unauthorized
-        ) {
-            let _ = stream.shutdown(std::net::Shutdown::Read);
-        }
         match error.kind() {
             EntryHttpIngressErrorKind::Forbidden => {
                 let message = error.required_capability().map_or_else(
@@ -493,6 +487,28 @@ fn is_json_content_type(header_value: &str) -> bool {
         .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"))
 }
 
+fn write_error_rejection_and_close(
+    stream: &mut EntryAcceptedTcpStream,
+    error: &GatewayError,
+) -> Result<()> {
+    let status_code = error_status_code(error);
+    let body = json!({
+        "error": {
+            "type": error.key().as_str(),
+            "message": error.message(),
+        }
+    })
+    .to_string();
+    // Once bytes may have been committed onto the wire, do not return Err so outer
+    // error handlers never append a second HTTP/1.1 frame onto the connection.
+    let _ = bm_entry::write_http_rejection_and_close(
+        stream,
+        bm_entry::EntryHttpResponse::json(status_code, body.as_bytes()),
+    );
+    Ok(())
+}
+
+#[cfg(test)]
 fn write_error_response(stream: &mut impl Write, error: &GatewayError) -> Result<()> {
     let status_code = error_status_code(error);
     let body = json!({

@@ -79,10 +79,10 @@ pub fn write_http_response(
         let _ = write!(head, "x-bm-runtime-budget-report-id: {report_id}\r\n");
     }
     head.push_str("connection: close\r\n\r\n");
-    stream.write_all(head.as_bytes())?;
-    if !response.body.is_empty() {
-        stream.write_all(response.body)?;
-    }
+    let mut frame = Vec::with_capacity(head.len().saturating_add(response.body.len()));
+    frame.extend_from_slice(head.as_bytes());
+    frame.extend_from_slice(response.body);
+    stream.write_all(&frame)?;
     stream.flush()
 }
 

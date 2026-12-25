@@ -102,6 +102,7 @@ impl ManagedProcessReceiptBook {
         }
     }
 
+    #[cfg(unix)]
     pub(crate) fn referenced_sha256_digests(&self) -> Vec<String> {
         let mut digests = Vec::new();
         for record in [

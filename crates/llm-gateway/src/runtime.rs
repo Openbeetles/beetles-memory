@@ -28,20 +28,25 @@ struct ConversationSlot {
 pub(crate) struct GatewayConversationLockGuard {
     locks: Arc<Mutex<HashMap<String, Arc<ConversationSlot>>>>,
     map_key: String,
-    slot: Arc<ConversationSlot>,
+    slot: Option<Arc<ConversationSlot>>,
 }
 
 fn reclaim_conversation_slot(
     locks: &Mutex<HashMap<String, Arc<ConversationSlot>>>,
     map_key: &str,
-    slot: &Arc<ConversationSlot>,
+    slot: Arc<ConversationSlot>,
 ) {
     let mut table = locks
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if table
+    let is_same = table
         .get(map_key)
-        .is_some_and(|entry| Arc::ptr_eq(entry, slot) && Arc::strong_count(entry) == 2)
+        .is_some_and(|entry| Arc::ptr_eq(entry, &slot));
+    drop(slot);
+    if is_same
+        && table
+            .get(map_key)
+            .is_some_and(|entry| Arc::strong_count(entry) == 1)
     {
         table.remove(map_key);
     }
@@ -49,18 +54,20 @@ fn reclaim_conversation_slot(
 
 impl Drop for GatewayConversationLockGuard {
     fn drop(&mut self) {
+        let Some(slot) = self.slot.take() else {
+            return;
+        };
         {
-            let mut busy = self
-                .slot
+            let mut busy = slot
                 .busy
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             *busy = false;
-            self.slot.ready.notify_one();
+            slot.ready.notify_one();
         }
         // Reclaim the slot from the lock table once no waiters hold an Arc reference,
         // preventing unbounded HashMap memory growth across unique conversations.
-        reclaim_conversation_slot(&self.locks, &self.map_key, &self.slot);
+        reclaim_conversation_slot(&self.locks, &self.map_key, slot);
     }
 }
 
@@ -150,7 +157,7 @@ impl GatewayRuntime {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 drop(busy);
-                reclaim_conversation_slot(&self.conversation_locks, &map_key, &slot);
+                reclaim_conversation_slot(&self.conversation_locks, &map_key, slot);
                 return Err(GatewayError::conversation_turn_in_progress(
                     "another turn is currently in progress for this conversation",
                 ));
@@ -169,7 +176,7 @@ impl GatewayRuntime {
         Ok(GatewayConversationLockGuard {
             locks: Arc::clone(&self.conversation_locks),
             map_key,
-            slot,
+            slot: Some(slot),
         })
     }
 

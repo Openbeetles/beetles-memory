@@ -277,16 +277,18 @@ impl ProcessManager for SystemProcessManager {
                     ))
                 })?;
                 validate_stop_target(target, &observed)?;
-                let app_pid = crate::macos_app_quit::terminate_verified_macos_official_app(
+                let app = crate::macos_app_quit::terminate_verified_macos_official_app(
                     config,
                     target.process.pid,
                 )?;
                 let deadline = Instant::now() + Duration::from_secs(10);
-                while inspect_process_at_bind(target.bind)?.is_some() {
+                while inspect_process_at_bind(target.bind)?.is_some()
+                    || crate::macos_app_quit::is_verified_app_still_running(&app)
+                {
                     if Instant::now() >= deadline {
                         return Err(OllamaTransparentError::process_action_failed(format!(
-                            "Ollama.app pid {app_pid} was asked to quit gracefully, but port {} remained occupied after 10s; close the external ollama process manually",
-                            target.bind
+                            "Ollama.app pid {} was asked to quit gracefully, but port {} or the app process remained active after 10s; close the external ollama process manually",
+                            app.app_pid, target.bind
                         )));
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -294,7 +296,7 @@ impl ProcessManager for SystemProcessManager {
                 reports.push(ProcessActionReport {
                     action: "stop_official_ollama".to_string(),
                     ok: true,
-                    pid: Some(app_pid),
+                    pid: Some(app.app_pid),
                     message: None,
                 });
             }

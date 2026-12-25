@@ -160,10 +160,25 @@ pub(crate) fn inspect_macos_official_app_authority(
     }))
 }
 
+pub(crate) fn is_verified_app_still_running(app: &VerifiedMacosOfficialApp) -> bool {
+    const SZOMB: u32 = 5;
+    let Some(info) = macos_proc_bsdinfo(app.app_pid) else {
+        return false;
+    };
+    if info.pbi_status == SZOMB {
+        return false;
+    }
+    let current_start = format!(
+        "macos:utc:{}.{:06}",
+        info.pbi_start_tvsec, info.pbi_start_tvusec
+    );
+    current_start == app.app_start_identity
+}
+
 pub(crate) fn terminate_verified_macos_official_app(
     config: &OllamaTransparentConfig,
     listener_pid: u32,
-) -> Result<u32> {
+) -> Result<VerifiedMacosOfficialApp> {
     let Some((canonical_bundle, bundle_id)) = verified_bundle_identity(&config.app_bundle_path)?
     else {
         return Err(OllamaTransparentError::process_action_failed(
@@ -187,7 +202,11 @@ pub(crate) fn terminate_verified_macos_official_app(
             app_obj.pid
         )));
     }
-    Ok(app_obj.pid)
+    Ok(VerifiedMacosOfficialApp {
+        app_pid: app_obj.pid,
+        app_start_identity: app_obj.start_identity,
+        bundle_id,
+    })
 }
 
 fn verified_bundle_identity(bundle_path: &Path) -> Result<Option<(PathBuf, String)>> {

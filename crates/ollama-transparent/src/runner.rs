@@ -453,7 +453,7 @@ fn validate_published_content(
     })
 }
 
-fn published_executable_path(
+pub(crate) fn published_executable_path(
     config: &OllamaTransparentConfig,
     kind: PublishedExecutableKind,
     identity: &ExecutableFileIdentity,
