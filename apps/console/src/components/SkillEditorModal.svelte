@@ -57,10 +57,6 @@
         <span>{t.skillsPanel.procedure}</span>
         <textarea value={form.procedure} oninput={(event) => onFieldChange("procedure", (event.currentTarget as HTMLTextAreaElement).value)} rows="8" required disabled={loading}></textarea>
       </label>
-      <label>
-        <span>{t.skillsPanel.citationsInput}</span>
-        <textarea value={form.citations} oninput={(event) => onFieldChange("citations", (event.currentTarget as HTMLTextAreaElement).value)} rows="3" disabled={loading}></textarea>
-      </label>
       {#if error}<p class="modal-error" role="alert">{error}</p>{/if}
       <div class="modal-footer">
         <button class="ghost-button" type="button" onclick={onClose} disabled={loading}>{t.actions.cancel}</button>

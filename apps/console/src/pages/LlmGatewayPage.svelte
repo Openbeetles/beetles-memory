@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Activity, Bot, Check, ChevronDown, ClipboardList, Copy, ExternalLink, LoaderCircle, Play, Power, Rocket } from "lucide-svelte";
+  import { ConsoleApiResponseError } from "../api";
   import ConfirmActionModal from "../components/ConfirmActionModal.svelte";
   import PanelHeader from "../components/PanelHeader.svelte";
   import {
@@ -123,11 +124,12 @@
           id: check.id,
           status: "blocked",
           endpoint: check.endpoint,
-          httpStatus: null,
+          httpStatus: error instanceof ConsoleApiResponseError ? error.statusCode : null,
           durationMs: 0,
           reason: error instanceof Error ? error.message : String(error),
         },
       };
+      if (!(error instanceof ConsoleApiResponseError)) onBackendDisconnected();
     } finally {
       if (runningSmokeId === check.id) runningSmokeId = null;
     }
@@ -323,7 +325,7 @@
       await onRefresh();
     } catch (error) {
       transparentError = error instanceof Error ? error.message : String(error);
-      onBackendDisconnected();
+      if (!(error instanceof ConsoleApiResponseError)) onBackendDisconnected();
     } finally {
       transparentBusy = null;
     }
@@ -352,7 +354,7 @@
       return true;
     } catch (error) {
       transparentError = error instanceof Error ? error.message : String(error);
-      onBackendDisconnected();
+      if (!(error instanceof ConsoleApiResponseError)) onBackendDisconnected();
       return false;
     } finally {
       transparentBusy = null;

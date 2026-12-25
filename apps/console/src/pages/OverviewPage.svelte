@@ -17,7 +17,7 @@
     transportStats,
     kernelRows,
     memoryContextRows,
-    skillCount = 0,
+    skillCount = null,
     enabledTransportCount = 0,
     activeDeviceCount = 0,
     backendConnected = false,
@@ -31,7 +31,7 @@
     transportStats: KVRow[];
     kernelRows: KVRow[];
     memoryContextRows: KVRow[];
-    skillCount?: number;
+    skillCount?: number | null;
     enabledTransportCount?: number;
     activeDeviceCount?: number;
     backendConnected?: boolean;

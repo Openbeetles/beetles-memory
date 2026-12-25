@@ -114,9 +114,18 @@ export const fromApiDevice = (device: ConsoleApiDevice): Device => ({
   desiredStatus: device.desiredStatus,
 });
 
-export function pagesWithCounts(t: ConsoleCopy, skillCount: number, transportsLength: number, devicesLength: number): Page[] {
+export function formatOptionalCount(value: number | null | undefined): string {
+  return value == null ? "N/A" : String(value);
+}
+
+export function pagesWithCounts(
+  t: ConsoleCopy,
+  skillCount: number | null,
+  transportsLength: number,
+  devicesLength: number,
+): Page[] {
   return t.pages.map((page) => {
-    if (page.id === "skills") return { ...page, count: String(skillCount) };
+    if (page.id === "skills") return { ...page, count: formatOptionalCount(skillCount) };
     if (page.id === "transports") return { ...page, count: String(transportsLength) };
     if (page.id === "devices") return { ...page, count: String(devicesLength) };
     return page;
@@ -135,24 +144,32 @@ export function sessionStateLabel(state: string, currentLang: Lang): string {
 
 export function profileLabel(profile: string, currentLang: Lang): string {
   const zh: Record<string, string> = {
-    "profile-esp-standalone-memory": "ESP 独立记忆设备",
-    "profile-esp-embedded-sdk": "ESP 嵌入式集成",
+    "target-esp+role-standalone-memory": "ESP 独立记忆设备",
+    "target-esp+role-embedded-sdk": "ESP 嵌入式集成",
     "target-linux-device+role-standalone-memory": "Linux 设备独立记忆",
+    "target-linux-device+role-embedded-sdk": "Linux 设备应用内集成",
     "target-desktop-macos+role-standalone-memory": "macOS 桌面独立记忆",
     "target-desktop-macos+role-embedded-sdk": "macOS 应用内集成",
+    "target-desktop-macos+role-dev-full": "macOS 开发完整版",
+    "target-desktop-linux+role-embedded-sdk": "Linux 桌面应用内集成",
     "target-desktop-windows+role-embedded-sdk": "Windows 应用内集成",
+    "target-desktop-windows+role-dev-full": "Windows 开发完整版",
     "target-server-linux+role-memory-gateway": "Linux 服务器记忆网关",
-    "target-server-linux+role-dev-full": "本机开发完整版",
+    "target-server-linux+role-dev-full": "Linux 服务器开发完整版",
   };
   const en: Record<string, string> = {
-    "profile-esp-standalone-memory": "ESP standalone memory",
-    "profile-esp-embedded-sdk": "ESP embedded SDK",
-    "target-linux-device+role-standalone-memory": "Linux device standalone",
+    "target-esp+role-standalone-memory": "ESP standalone memory",
+    "target-esp+role-embedded-sdk": "ESP embedded SDK",
+    "target-linux-device+role-standalone-memory": "Linux device standalone memory",
+    "target-linux-device+role-embedded-sdk": "Linux device embedded SDK",
     "target-desktop-macos+role-standalone-memory": "macOS desktop standalone memory",
     "target-desktop-macos+role-embedded-sdk": "macOS embedded SDK",
+    "target-desktop-macos+role-dev-full": "macOS desktop dev full",
+    "target-desktop-linux+role-embedded-sdk": "Linux desktop embedded SDK",
     "target-desktop-windows+role-embedded-sdk": "Windows embedded SDK",
+    "target-desktop-windows+role-dev-full": "Windows desktop dev full",
     "target-server-linux+role-memory-gateway": "Linux server memory gateway",
-    "target-server-linux+role-dev-full": "Local development full runtime",
+    "target-server-linux+role-dev-full": "Linux server dev full",
   };
   return (currentLang === "zh-CN" ? zh : en)[profile] ?? profile;
 }
@@ -430,17 +447,6 @@ export function filterSkills(
 
 export function skillQuality(skill: ConsoleApiSkillSummary): string {
   return skill.qualityScore === null ? "-" : `${skill.qualityScore}`;
-}
-
-export function parseCitations(value: string): string[] {
-  return value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-export function citationsText(citations: string[]): string {
-  return citations.join("\n");
 }
 
 export function deviceLabel(t: ConsoleCopy, device: Device): string {

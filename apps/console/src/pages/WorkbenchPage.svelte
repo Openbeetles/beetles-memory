@@ -28,6 +28,7 @@
   import {
     archivePolicyLabel,
     archiveScopeLabel,
+    profileLabel,
     statusLabel,
   } from "../lib/view-model";
 
@@ -37,6 +38,7 @@
     report,
     backendConnected,
     loading,
+    error = "",
     onRefresh,
   }: {
     t: ConsoleCopy;
@@ -44,6 +46,7 @@
     report: ConsoleApiWorkbenchReport | null;
     backendConnected: boolean;
     loading: boolean;
+    error?: string;
     onRefresh: () => void | Promise<void>;
   } = $props();
 
@@ -99,7 +102,8 @@
     return `${(value / 100).toFixed(1)}%`;
   }
 
-  function numberText(value: number): string {
+  function numberText(value: number | null | undefined): string {
+    if (value == null) return "N/A";
     return value.toLocaleString(lang === "zh-CN" ? "zh-CN" : "en");
   }
 
@@ -127,8 +131,7 @@
   }
 
   function profileText(value: string): string {
-    if (value === "local-desktop") return wb.localDesktop;
-    return plainToken(value);
+    return profileLabel(value, lang);
   }
 
   function baselineRows(baseline: ConsoleApiBenchmarkBaseline): KVRow[] {
@@ -181,6 +184,7 @@
       { label: wb.privateRuntime, value: boolText(projection.runtimePrivateContextAllowed) },
       { label: wb.publicDisclosure, value: boolText(projection.foregroundDisclosureAllowed) },
       { label: wb.faithfulness, value: boolText(projection.faithfulnessPassed) },
+      { label: wb.unsupportedClaimCount, value: numberText(projection.unsupportedClaimCount) },
       { label: wb.privateEcho, value: String(projection.rawPrivateViolationCount) },
       { label: wb.candidateTools, value: numberText(projection.agentToolHints) },
       { label: wb.oldToolExperience, value: numberText(projection.agentToolRejections) },
@@ -201,8 +205,10 @@
     rows.push(
       { label: wb.jsonDocs, value: numberText(archive.archiveRoot.json_doc_count) },
       { label: wb.events, value: numberText(archive.archiveRoot.event_count) },
+      { label: wb.blobs, value: numberText(archive.archiveRoot.blob_count) },
       { label: wb.jsonBytes, value: numberText(archive.archiveRoot.json_bytes) },
       { label: wb.eventBytes, value: numberText(archive.archiveRoot.event_bytes) },
+      { label: wb.blobBytes, value: numberText(archive.archiveRoot.blob_bytes) },
     );
     return rows;
   }
@@ -216,6 +222,7 @@
       { label: wb.deferred, value: `${soul.deferredPending}/${soul.deferredTotal}` },
       { label: wb.failed, value: numberText(soul.deferredFailed) },
       { label: wb.toolRegistries, value: `${numberText(soul.agentToolRegistries)} / ${numberText(soul.agentToolRegistryTools)}` },
+      { label: wb.toolReadAvailability, value: plainToken(soul.agentToolReadAvailability) },
       { label: wb.toolExperience, value: numberText(soul.agentToolExperiences) },
       { label: wb.staleToolExperience, value: numberText(soul.agentToolStaleExperiences) },
     ];
@@ -250,6 +257,10 @@
     </div>
   </section>
 
+  {#if error}
+    <p class="panel-action-error" role="alert">{error}</p>
+  {/if}
+
   {#if !report}
     <div class="skill-empty detail-empty">{loading ? wb.loading : t.labels.backendOffline}</div>
   {:else}
@@ -279,8 +290,8 @@
         status={(facetStatus.available ? facetStatus.status : "blocked") as StatusKind}
         statusLabelText={statusText(facetStatus)}
         metrics={[
-          { label: wb.exactDocs, value: numberText(report.facetInspector.exactFacetDocCount) },
-          { label: wb.expandedDocs, value: numberText(report.facetInspector.expandedFacetDocCount) },
+          { label: wb.exactDocs, value: numberText(report.facetInspector.exactFacetMatchCount) },
+          { label: wb.expandedDocs, value: numberText(report.facetInspector.expandedFacetMatchCount) },
           { label: wb.renderGrowth, value: numberText(report.facetInspector.renderGrowth) },
         ]}
         rows={facetRows()}
@@ -308,8 +319,8 @@
         ]}
         rows={projectionRows()}
       >
-        {#if report.projectionInspector.unsupportedClaims.length > 0}
-          <div class="chips">{#each report.projectionInspector.unsupportedClaims as claim}<span>{plainToken(claim)}</span>{/each}</div>
+        {#if report.projectionInspector.unsupportedClaimCount > 0}
+          <div class="chips"><span>{wb.unsupportedClaimCount}: {numberText(report.projectionInspector.unsupportedClaimCount)}</span></div>
         {:else}
           <div class="skill-empty">{wb.emptyFailures}</div>
         {/if}

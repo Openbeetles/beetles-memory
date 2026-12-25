@@ -7,7 +7,7 @@
     profileText = "—",
     scopePrimary = "",
     cards = [],
-    skillCount = 0,
+    skillCount = null,
     enabledTransportCount = 0,
     activeDeviceCount = 0,
     onlineLabel = "",
@@ -21,7 +21,7 @@
     profileText?: string;
     scopePrimary?: string;
     cards?: OverviewCard[];
-    skillCount?: number;
+    skillCount?: number | null;
     enabledTransportCount?: number;
     activeDeviceCount?: number;
     onlineLabel?: string;
@@ -225,7 +225,7 @@
       </article>
     {/each}
     <div class="lobe-peripheral-bar">
-      <div class="lobe-pill-stat"><span>{skillLabel}</span><strong>{skillCount}</strong></div>
+      <div class="lobe-pill-stat"><span>{skillLabel}</span><strong>{skillCount === null ? "N/A" : skillCount}</strong></div>
       <div class="lobe-pill-stat"><span>{transportLabel}</span><strong>{enabledTransportCount}</strong></div>
       <div class="lobe-pill-stat"><span>{deviceLabel}</span><strong>{activeDeviceCount}</strong></div>
     </div>

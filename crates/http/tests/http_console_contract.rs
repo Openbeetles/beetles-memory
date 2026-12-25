@@ -1565,3 +1565,452 @@ fn console_error_maps_capability_unavailable_to_403_or_422_never_500() {
         assert_eq!(body["reason"], reason.as_str());
     }
 }
+
+fn assert_json_shape_matches(path: &str, fixture: &Value, live: &Value, allow_null_diff: bool) {
+    match (fixture, live) {
+        (Value::Object(f_map), Value::Object(l_map)) => {
+            let mut f_keys: Vec<&str> = f_map.keys().map(String::as_str).collect();
+            let mut l_keys: Vec<&str> = l_map.keys().map(String::as_str).collect();
+            f_keys.sort_unstable();
+            l_keys.sort_unstable();
+            assert_eq!(
+                f_keys, l_keys,
+                "object key mismatch at {path}: fixture={f_keys:?}, live={l_keys:?}"
+            );
+            for key in f_keys {
+                let child_path = format!("{path}.{key}");
+                assert_json_shape_matches(&child_path, &f_map[key], &l_map[key], allow_null_diff);
+            }
+        }
+        (Value::Array(f_arr), Value::Array(l_arr)) => {
+            if let (Some(f_first), Some(l_first)) = (f_arr.first(), l_arr.first()) {
+                assert_json_shape_matches(&format!("{path}[0]"), f_first, l_first, allow_null_diff);
+            }
+        }
+        (Value::Null, _) | (_, Value::Null) if allow_null_diff => {}
+        (Value::Null, Value::Null)
+        | (Value::Bool(_), Value::Bool(_))
+        | (Value::Number(_), Value::Number(_))
+        | (Value::String(_), Value::String(_)) => {}
+        (f_val, l_val) => panic!("JSON type mismatch at {path}: fixture={f_val:?}, live={l_val:?}"),
+    }
+}
+
+#[test]
+fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
+    use bm_entry::{
+        EntryConsoleMemoryBenchmarkBaseline, EntryConsoleMemoryBenchmarkClassCoverage,
+        EntryConsoleMemoryBenchmarkPhaseJudge, EntryConsoleMemoryBenchmarkReport,
+        EntryConsoleSkillDetail, EntryConsoleSkillList, EntryConsoleSkillMutation,
+        EntryConsoleSkillSummary, EntryGovernanceModelAuthMode, EntryGovernanceModelConfigView,
+    };
+    use bm_ollama_transparent::{ExecutableFileIdentity, ObservedProcess, RollbackReport};
+    use bm_sdk::{
+        DeferredGovernanceJobStatus, DeferredGovernanceJobSummary,
+        ProceduralLearningReadAvailabilityV1, RuntimeSkillOwnerLocator,
+    };
+
+    let snapshots: Value = serde_json::from_str(include_str!(
+        "../../../apps/console/tests/fixtures/console-contract-snapshots.json"
+    ))
+    .expect("valid console contract snapshot JSON");
+
+    // 1. Exact 12 canonical ProfileId::as_str() parity (exhaustive match guards new variants at compile time).
+    let all_profiles = [
+        bm_sdk::ProfileId::EspStandaloneMemory,
+        bm_sdk::ProfileId::EspEmbeddedSdk,
+        bm_sdk::ProfileId::LinuxDeviceStandaloneMemory,
+        bm_sdk::ProfileId::LinuxDeviceEmbeddedSdk,
+        bm_sdk::ProfileId::DesktopMacosStandaloneMemory,
+        bm_sdk::ProfileId::DesktopMacosEmbeddedSdk,
+        bm_sdk::ProfileId::DesktopMacosDevFull,
+        bm_sdk::ProfileId::DesktopLinuxEmbeddedSdk,
+        bm_sdk::ProfileId::DesktopWindowsEmbeddedSdk,
+        bm_sdk::ProfileId::DesktopWindowsDevFull,
+        bm_sdk::ProfileId::ServerLinuxMemoryGateway,
+        bm_sdk::ProfileId::ServerLinuxDevFull,
+    ];
+    let live_profiles: Vec<Value> = all_profiles
+        .into_iter()
+        .map(|profile| {
+            let _exhaustive: &'static str = match profile {
+                bm_sdk::ProfileId::EspStandaloneMemory
+                | bm_sdk::ProfileId::EspEmbeddedSdk
+                | bm_sdk::ProfileId::LinuxDeviceStandaloneMemory
+                | bm_sdk::ProfileId::LinuxDeviceEmbeddedSdk
+                | bm_sdk::ProfileId::DesktopMacosStandaloneMemory
+                | bm_sdk::ProfileId::DesktopMacosEmbeddedSdk
+                | bm_sdk::ProfileId::DesktopMacosDevFull
+                | bm_sdk::ProfileId::DesktopLinuxEmbeddedSdk
+                | bm_sdk::ProfileId::DesktopWindowsEmbeddedSdk
+                | bm_sdk::ProfileId::DesktopWindowsDevFull
+                | bm_sdk::ProfileId::ServerLinuxMemoryGateway
+                | bm_sdk::ProfileId::ServerLinuxDevFull => profile.as_str(),
+            };
+            Value::String(_exhaustive.to_string())
+        })
+        .collect();
+    assert_eq!(live_profiles.len(), 12);
+    assert_eq!(snapshots["profiles"], Value::Array(live_profiles));
+
+    // 2. Flat 3-field RuntimeSkillOwnerLocator wire contract.
+    let locator = RuntimeSkillOwnerLocator::try_new(
+        RuntimeSkillOwningScope::Subject {
+            mounted_subject_id: "subject-console".to_string(),
+        },
+        "skill-deploy-checklist",
+        2,
+    )
+    .expect("locator");
+    let live_locator = serde_json::to_value(&locator).expect("serialize locator");
+    assert_json_shape_matches(
+        "runtimeSkillOwnerLocator",
+        &snapshots["runtimeSkillOwnerLocator"],
+        &live_locator,
+        false,
+    );
+    assert!(live_locator.get("owner_revision_ref").is_none());
+
+    // 3. Live runtime overview, workbench report, skill list, and governance model.
+    let rt = runtime();
+    let live_overview = serde_json::to_value(rt.console_overview().expect("overview")).unwrap();
+    assert_json_shape_matches("overview", &snapshots["overview"], &live_overview, true);
+
+    let live_job = serde_json::to_value(DeferredGovernanceJobSummary {
+        job_id: "job-1".to_string(),
+        idempotency_key: "idem-1".to_string(),
+        status: DeferredGovernanceJobStatus::Pending,
+        memory_space_id: "space-1".to_string(),
+        subject_id: "subject-1".to_string(),
+        channel: "http".to_string(),
+        chat_id: "chat-1".to_string(),
+        conversation_id: Some("conv-1".to_string()),
+        turn_id: "turn-1".to_string(),
+        candidate_ids: vec!["cand-1".to_string()],
+        reason: "v3_durable_governance_intent".to_string(),
+        retry_policy: "bounded_exponential_backoff".to_string(),
+        created_at: 1,
+        attempts: 0,
+        last_error: None,
+        last_failure_stage: None,
+        last_failure_code: None,
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "overview.deferredGovernance.recentJobs[0]",
+        &snapshots["overview"]["deferredGovernance"]["recentJobs"][0],
+        &live_job,
+        false,
+    );
+
+    let live_wb = serde_json::to_value(rt.console_workbench_report()).unwrap();
+    assert_json_shape_matches(
+        "workbenchReady",
+        &snapshots["workbenchReady"],
+        &live_wb,
+        true,
+    );
+    assert_json_shape_matches(
+        "workbenchNullCounts",
+        &snapshots["workbenchNullCounts"],
+        &live_wb,
+        true,
+    );
+
+    let live_bench = serde_json::to_value(EntryConsoleMemoryBenchmarkReport {
+        suite: "w1".to_string(),
+        total_fixtures: 1,
+        passed_fixtures: 1,
+        baseline: EntryConsoleMemoryBenchmarkBaseline {
+            accuracy_bps: 10000,
+            evidence_precision_bps: 10000,
+            projection_faithfulness_bps: 10000,
+            privacy_violation_count: 0,
+            stale_memory_false_positive_count: 0,
+            procedural_reuse_success_bps: 10000,
+            soul_regression_count: 0,
+            latency_ms: 1,
+            token_budget: 1024,
+            memory_bytes: 1024,
+        },
+        class_coverage: vec![EntryConsoleMemoryBenchmarkClassCoverage {
+            class: "recall_multisession".to_string(),
+            compact_fixtures: 1,
+            full_fixtures: 1,
+        }],
+        missing_classes: Vec::new(),
+        soul_kernel_judge: EntryConsoleMemoryBenchmarkPhaseJudge {
+            release_gate_passed: true,
+            fixture_ids: vec!["f1".to_string()],
+            blocked_reasons: Vec::new(),
+        },
+        subject_projection_judge: EntryConsoleMemoryBenchmarkPhaseJudge {
+            release_gate_passed: true,
+            fixture_ids: vec!["f2".to_string()],
+            blocked_reasons: Vec::new(),
+        },
+        agent_tool_experience_judge: EntryConsoleMemoryBenchmarkPhaseJudge {
+            release_gate_passed: true,
+            fixture_ids: vec!["f3".to_string()],
+            blocked_reasons: Vec::new(),
+        },
+        failures: Vec::new(),
+        passed: true,
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "workbenchReady.benchmarkWall.report",
+        &snapshots["workbenchReady"]["benchmarkWall"]["report"],
+        &live_bench,
+        false,
+    );
+
+    let summary = EntryConsoleSkillSummary {
+        locator: locator.clone(),
+        owner_id: "skill-deploy-checklist".to_string(),
+        title: "Deploy Checklist".to_string(),
+        topic: "release".to_string(),
+        status: "active".to_string(),
+        enabled: true,
+        quality_score: Some(92),
+        use_count: 4,
+        validated_success_count: 3,
+        mismatch_count: 0,
+        revision_pending: false,
+        updated_at: 1,
+        last_used_at: Some(2),
+    };
+    let live_skill_list_ready = serde_json::to_value(EntryConsoleSkillList {
+        read_availability: ProceduralLearningReadAvailabilityV1::Ready,
+        total: Some(1),
+        active: Some(1),
+        disabled: Some(0),
+        runtime_learned: Some(1),
+        skills: vec![summary.clone()],
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "skillListReady",
+        &snapshots["skillListReady"],
+        &live_skill_list_ready,
+        false,
+    );
+    let live_skill_list_unavail = serde_json::to_value(EntryConsoleSkillList {
+        read_availability: ProceduralLearningReadAvailabilityV1::NotMaterialized,
+        total: None,
+        active: None,
+        disabled: None,
+        runtime_learned: None,
+        skills: Vec::new(),
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "skillListUnavailable",
+        &snapshots["skillListUnavailable"],
+        &live_skill_list_unavail,
+        false,
+    );
+    let live_skill_detail = serde_json::to_value(EntryConsoleSkillDetail {
+        summary,
+        summary_text: "sum".to_string(),
+        procedure_text: "step 1".to_string(),
+        raw_content: "# doc".to_string(),
+        citations: vec!["turn:t1".to_string()],
+        source_chat_id: Some("chat-1".to_string()),
+        lineage: vec!["rev-1".to_string()],
+        strategy_diffs: vec!["diff-1".to_string()],
+        last_outcome_note: "ok".to_string(),
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "skillDetail",
+        &snapshots["skillDetail"],
+        &live_skill_detail,
+        false,
+    );
+    let prev_locator = RuntimeSkillOwnerLocator::try_new(
+        RuntimeSkillOwningScope::Subject {
+            mounted_subject_id: "subject-console".to_string(),
+        },
+        "skill-deploy-checklist",
+        1,
+    )
+    .expect("prev locator");
+    let live_skill_mutation = serde_json::to_value(EntryConsoleSkillMutation {
+        accepted: true,
+        changed: true,
+        previous_locator: prev_locator,
+        current_locator: locator,
+        owner_id: "skill-deploy-checklist".to_string(),
+        operation: "edit".to_string(),
+        reason: "console_runtime_skill_edit".to_string(),
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "skillMutation",
+        &snapshots["skillMutation"],
+        &live_skill_mutation,
+        false,
+    );
+
+    let live_gov_model = serde_json::to_value(EntryGovernanceModelConfigView {
+        configured: true,
+        readiness: "ready".to_string(),
+        persistence: "ephemeral".to_string(),
+        binding_id: Some("binding-1".to_string()),
+        enabled: true,
+        protocol: Some(EntryGovernanceModelProtocol::OpenAiCompatible),
+        endpoint: Some("http://127.0.0.1:11434/v1".to_string()),
+        model: Some("qwen2.5:7b".to_string()),
+        auth_mode: Some(EntryGovernanceModelAuthMode::LocalUnauthenticated),
+        credential_env: None,
+        credential_configured: false,
+        request_timeout_ms: Some(30_000),
+        max_input_tokens: Some(8_192),
+        max_output_tokens: Some(1_024),
+        config_revision: Some(1),
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "governanceModel",
+        &snapshots["governanceModel"],
+        &live_gov_model,
+        false,
+    );
+    let live_gov_conn = serde_json::to_value(GovernanceModelConnectionReport {
+        status: "ready".to_string(),
+        protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+        model: "qwen2.5:7b".to_string(),
+        credential_used: false,
+        response_bytes: 128,
+        duration_ms: 42,
+        reason: "ok".to_string(),
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "governanceModelConnection",
+        &snapshots["governanceModelConnection"],
+        &live_gov_conn,
+        false,
+    );
+
+    let exec_id = ExecutableFileIdentity {
+        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
+        byte_len: 1024,
+        device: 1,
+        inode: 2,
+        unix_mode: 493,
+    };
+    let live_transparent_status = serde_json::to_value(OllamaTransparentStatus {
+        state: OllamaTransparentState::Disabled,
+        public_port: PortBindingReport {
+            bind: "127.0.0.1:11434".parse().unwrap(),
+            owner: PortOwnerKind::NoListener,
+            process: Some(
+                ObservedProcess::new(
+                    1234,
+                    "ollama",
+                    "/Applications/Ollama.app/Contents/Resources/ollama",
+                )
+                .with_start_identity("macos:utc:1.000000")
+                .with_executable_identity(exec_id.clone()),
+            ),
+            detail: None,
+        },
+        upstream_port: PortBindingReport {
+            bind: "127.0.0.1:11435".parse().unwrap(),
+            owner: PortOwnerKind::NoListener,
+            process: None,
+            detail: None,
+        },
+        app: OllamaAppReport {
+            bundle_path: Path::new("/Applications/Ollama.app").to_path_buf(),
+            allow_stop_official_ollama: true,
+            open_app_after_enable: true,
+            restore_official_after_disable: true,
+            last_action: None,
+        },
+        managed_runner: ManagedRunnerReport {
+            source_path: Path::new("/Applications/Ollama.app/Contents/Resources/ollama")
+                .to_path_buf(),
+            managed_path: Path::new("/tmp/managed-ollama").to_path_buf(),
+            source_exists: true,
+            managed_exists: false,
+            installed: false,
+            source_digest: None,
+            managed_digest: None,
+            copy_digest: None,
+            execution_identity: Some(exec_id.clone()),
+            message: None,
+        },
+        gateway_front: GatewayFrontReport {
+            expected_owner: PortOwnerKind::BeetleMemoryTransparentFront,
+            bind: "127.0.0.1:11434".parse().unwrap(),
+            active: false,
+            message: None,
+        },
+        last_transition: Some(OllamaTransparentTransitionReport {
+            from_state: OllamaTransparentState::Disabled,
+            to_state: OllamaTransparentState::Disabled,
+            outcome: TransitionOutcome::Completed,
+            steps: vec![TransitionStepReport {
+                step: TransitionStep::Preflight,
+                ok: true,
+                message: None,
+            }],
+            failing_step: None,
+            rollback: Some(RollbackReport {
+                attempted: false,
+                completed: false,
+                steps: Vec::new(),
+            }),
+        }),
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "ollamaTransparentStatus",
+        &snapshots["ollamaTransparentStatus"],
+        &live_transparent_status,
+        false,
+    );
+
+    let live_transparent_preflight = serde_json::to_value(OllamaTransparentPreflightReport {
+        accepted: true,
+        resulting_state: OllamaTransparentState::Disabled,
+        public_port: PortBindingReport {
+            bind: "127.0.0.1:11434".parse().unwrap(),
+            owner: PortOwnerKind::NoListener,
+            process: None,
+            detail: None,
+        },
+        upstream_port: PortBindingReport {
+            bind: "127.0.0.1:11435".parse().unwrap(),
+            owner: PortOwnerKind::NoListener,
+            process: None,
+            detail: None,
+        },
+        managed_runner: ManagedRunnerReport {
+            source_path: Path::new("/Applications/Ollama.app/Contents/Resources/ollama")
+                .to_path_buf(),
+            managed_path: Path::new("/tmp/managed-ollama").to_path_buf(),
+            source_exists: true,
+            managed_exists: false,
+            installed: false,
+            source_digest: None,
+            managed_digest: None,
+            copy_digest: None,
+            execution_identity: None,
+            message: None,
+        },
+        gateway_executable: Some(exec_id),
+        stop_plan: None,
+        blockers: Vec::new(),
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "ollamaTransparentPreflight",
+        &snapshots["ollamaTransparentPreflight"],
+        &live_transparent_preflight,
+        false,
+    );
+}

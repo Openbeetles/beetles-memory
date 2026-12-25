@@ -6,9 +6,46 @@ type DesktopConsoleResponse = {
 };
 
 export class ConsoleApiResponseError extends Error {
-  constructor(public readonly statusCode: number, message: string) {
+  constructor(
+    public readonly statusCode: number,
+    message: string,
+    public readonly errorKey: string | null = null,
+    public readonly reason: string | null = null,
+    public readonly capability: string | null = null,
+  ) {
     super(message);
+    this.name = "ConsoleApiResponseError";
   }
+}
+
+export function buildConsoleApiError(
+  statusCode: number,
+  rawBody: string,
+  fallbackStatusText = "",
+): ConsoleApiResponseError {
+  let errorKey: string | null = null;
+  let reason: string | null = null;
+  let capability: string | null = null;
+  const trimmed = rawBody.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof parsed.error_key === "string" && parsed.error_key.trim()) {
+        errorKey = parsed.error_key.trim();
+      }
+      if (typeof parsed.reason === "string" && parsed.reason.trim()) {
+        reason = parsed.reason.trim();
+      }
+      if (typeof parsed.capability === "string" && parsed.capability.trim()) {
+        capability = parsed.capability.trim();
+      }
+    } catch {
+      // Non-JSON response body falls back to raw status text below.
+    }
+  }
+  const detail = reason ?? errorKey ?? (trimmed || fallbackStatusText.trim());
+  const message = detail ? `${statusCode} ${detail}` : String(statusCode);
+  return new ConsoleApiResponseError(statusCode, message, errorKey, reason, capability);
 }
 
 export async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -26,7 +63,8 @@ async function httpJson<T>(path: string, init: RequestInit): Promise<T> {
     headers,
   });
   if (!response.ok) {
-    throw new ConsoleApiResponseError(response.status, `${response.status} ${response.statusText}`);
+    const rawBody = await response.text().catch(() => "");
+    throw buildConsoleApiError(response.status, rawBody, response.statusText);
   }
   return await response.json() as T;
 }
@@ -42,7 +80,7 @@ async function tauriJson<T>(path: string, init: RequestInit): Promise<T> {
     },
   });
   if (response.statusCode < 200 || response.statusCode >= 300) {
-    throw new ConsoleApiResponseError(response.statusCode, `${response.statusCode} ${response.body}`);
+    throw buildConsoleApiError(response.statusCode, response.body);
   }
   return JSON.parse(response.body) as T;
 }
@@ -53,7 +91,7 @@ function requestBody(body: BodyInit | null | undefined): string {
   throw new Error("Tauri console API only accepts string JSON bodies");
 }
 
-function isTauriRuntime(): boolean {
+export function isTauriRuntime(): boolean {
   return typeof window !== "undefined"
     && ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
 }

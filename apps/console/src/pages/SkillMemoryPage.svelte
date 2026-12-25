@@ -15,8 +15,8 @@
     SkillStatusFilter,
   } from "../lib/types";
   import {
-    citationsText,
     filterSkills,
+    formatOptionalCount,
     skillQuality,
     statusLabel,
   } from "../lib/view-model";
@@ -40,7 +40,7 @@
   let selectedSkillOwnerId: string | null = $state(null);
   let selectedSkill = $state<ConsoleApiSkillDetail | null>(null);
   let skillModal: SkillModal = $state(null);
-  let skillForm: SkillForm = $state({ title: "", topic: "", summary: "", procedure: "", citations: "" });
+  let skillForm: SkillForm = $state({ title: "", topic: "", summary: "", procedure: "" });
   let skillError = $state("");
   let skillSearch = $state("");
   let skillStatusFilter: SkillStatusFilter = $state("all");
@@ -63,16 +63,19 @@
     }
   });
 
-  function resetSkillForm() {
-    skillForm = { title: "", topic: "", summary: "", procedure: "", citations: "" };
-    skillError = "";
-  }
+  const readAvailable = $derived(!skillReport || skillReport.readAvailability === "ready");
+  const readAvailabilityLabel = $derived(
+    skillReport
+      ? ((t.skillsPanel.readAvailabilityLabels as Record<string, string>)[skillReport.readAvailability] ?? skillReport.readAvailability)
+      : "",
+  );
 
-  function skillFilterCount(filter: SkillStatusFilter): number {
-    if (filter === "all") return skillReport?.total ?? skills.length;
-    if (filter === "active") return skillReport?.active ?? 0;
-    if (filter === "disabled") return skillReport?.disabled ?? 0;
-    return skills.filter((skill) => skill.status === "retired").length;
+  function skillFilterCount(filter: SkillStatusFilter): string {
+    if (!skillReport || skillReport.readAvailability !== "ready") return "N/A";
+    if (filter === "all") return formatOptionalCount(skillReport.total);
+    if (filter === "active") return formatOptionalCount(skillReport.active);
+    if (filter === "disabled") return formatOptionalCount(skillReport.disabled);
+    return String(skills.filter((skill) => skill.status === "retired").length);
   }
 
   function selectSkillFilter(filter: SkillStatusFilter) {
@@ -105,7 +108,6 @@
       topic: selectedSkill.summary.topic,
       summary: selectedSkill.summaryText,
       procedure: selectedSkill.procedureText,
-      citations: citationsText(selectedSkill.citations),
     };
     skillError = "";
     skillModal = "edit";
@@ -131,12 +133,14 @@
     if (selectingSkillOwnerId !== null) return;
     selectedSkillOwnerId = skill.ownerId;
     selectedSkill = null;
+    skillError = "";
     if (!backendConnected) return;
     selectingSkillOwnerId = skill.ownerId;
     try {
       selectedSkill = await fetchSkill(skill.locator);
     } catch (error) {
       selectedSkill = null;
+      skillError = error instanceof Error ? error.message : String(error);
       if (!(error instanceof ConsoleApiResponseError)) onBackendDisconnected();
     } finally {
       if (selectingSkillOwnerId === skill.ownerId) selectingSkillOwnerId = null;
@@ -186,6 +190,7 @@
 
   async function toggleSkillEnabled(skill: ConsoleApiSkillSummary) {
     if (!backendConnected || skillToggleBusyOwnerId !== null) return;
+    skillError = "";
     skillToggleBusyOwnerId = skill.ownerId;
     try {
       const mutation = await setSkillEnabled(skill.locator, !skill.enabled);
@@ -207,6 +212,7 @@
       skillError = t.labels.backendOffline;
       return;
     }
+    skillError = "";
     skillRetiring = true;
     try {
       await retireSkill(skill.locator);
@@ -244,9 +250,12 @@
     </div>
     <div class="skill-learned-chip" title={t.skillsPanel.runtimeLearned}>
       <span><em class="dot"></em> {t.skillsPanel.runtimeLearned}</span>
-      <strong>{skillReport?.runtimeLearned ?? 0}</strong>
+      <strong>{readAvailable ? formatOptionalCount(skillReport?.runtimeLearned) : "N/A"}</strong>
     </div>
   </div>
+  {#if skillReport && !readAvailable}
+    <p class="panel-action-error" role="status">{readAvailabilityLabel} · {t.skillsPanel.readAvailabilityNotice}</p>
+  {/if}
   <div class="skill-toolbar">
     <div class="skill-search">
       <span class="skill-search-icon-wrap"><Search size={13} /></span>

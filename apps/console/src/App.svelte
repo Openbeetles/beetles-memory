@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { ConsoleApiResponseError, isTauriRuntime } from "./api";
   import AddDeviceModal from "./components/AddDeviceModal.svelte";
   import ConfirmActionModal from "./components/ConfirmActionModal.svelte";
   import IssuedKeyModal from "./components/IssuedKeyModal.svelte";
@@ -56,7 +57,7 @@
   import TransportsPage from "./pages/TransportsPage.svelte";
   import WorkbenchPage from "./pages/WorkbenchPage.svelte";
 
-  const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const isTauri = isTauriRuntime();
   const isMacOS   = isTauri && typeof navigator !== "undefined" && navigator.userAgent.includes("Mac OS X");
   const isWindows = isTauri && typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
   type DeviceBusyAction = DeviceConfirmAction | "enable";
@@ -91,6 +92,8 @@
   let issuedKeyCopying = $state(false);
   let deviceConfirm: { action: DeviceConfirmAction; device: Device } | null = $state(null);
   let deviceActionError = $state("");
+  let workbenchError = $state("");
+  let transportActionError = $state("");
   let deviceBusy: { deviceId: string; action: DeviceBusyAction } | null = $state(null);
   let transportBusy: { id: TransportId; action: "toggle" | "save" } | null = $state(null);
 
@@ -98,7 +101,7 @@
   const systemInfo = $derived(displaySystemInfo(overviewData?.systemInfo, lang));
   const enabledTransportCount = $derived(transports.filter((transport) => transport.enabled).length);
   const activeDeviceCount = $derived(devices.filter((device) => device.desiredStatus === "allowed").length);
-  const skillCount = $derived(skillReport?.total ?? skills.length);
+  const skillCount = $derived(skillReport ? skillReport.total : null);
   const pages = $derived(pagesWithCounts(t, skillCount, transports.length, devices.length));
   const currentPage = $derived(pages.find((page) => page.id === activePage) ?? pages[0]);
   const overviewCards = $derived(createOverviewCards(t, overviewData, systemInfo, lang));
@@ -176,11 +179,15 @@
   async function refreshWorkbenchReport() {
     if (!backendConnected || workbenchLoading) return;
     workbenchLoading = true;
+    workbenchError = "";
     try {
       workbenchReport = await fetchWorkbenchReport();
-    } catch {
-      workbenchReport = null;
-      backendConnected = false;
+    } catch (error) {
+      workbenchError = error instanceof Error ? error.message : String(error);
+      if (!(error instanceof ConsoleApiResponseError)) {
+        workbenchReport = null;
+        backendConnected = false;
+      }
     } finally {
       workbenchLoading = false;
     }
@@ -263,22 +270,26 @@
       void loadConsoleData();
     } catch (error) {
       formError = error instanceof Error ? error.message : String(error);
-      backendConnected = false;
+      if (!(error instanceof ConsoleApiResponseError)) backendConnected = false;
     } finally {
       addDeviceSaving = false;
     }
   }
 
-  async function updateTransport(id: TransportId, update: Partial<Transport>) {
-    if (!backendConnected || transportBusy !== null) return;
+  async function updateTransport(id: TransportId, update: Partial<Transport>): Promise<boolean> {
+    if (!backendConnected || transportBusy !== null) return false;
     const action = Object.prototype.hasOwnProperty.call(update, "enabled") ? "toggle" : "save";
+    transportActionError = "";
     transportBusy = { id, action };
     try {
       const transport = await updateTransportConfig(id, update);
       transports = mapId(transports, id, () => transport);
       void loadConsoleData();
-    } catch {
-      backendConnected = false;
+      return true;
+    } catch (error) {
+      transportActionError = error instanceof Error ? error.message : String(error);
+      if (!(error instanceof ConsoleApiResponseError)) backendConnected = false;
+      return false;
     } finally {
       transportBusy = null;
     }
@@ -291,9 +302,9 @@
     void updateTransport(id, { enabled: !current.enabled });
   }
 
-  function saveTransportEndpoint(id: TransportId, endpoint: string) {
-    if (transportBusy !== null) return;
-    void updateTransport(id, { endpoint });
+  function saveTransportEndpoint(id: TransportId, endpoint: string): Promise<boolean> {
+    if (transportBusy !== null) return Promise.resolve(false);
+    return updateTransport(id, { endpoint });
   }
 
   async function rotateAppKey(deviceId: string) {
@@ -307,7 +318,7 @@
       void loadConsoleData();
     } catch (error) {
       deviceActionError = error instanceof Error ? error.message : String(error);
-      backendConnected = false;
+      if (!(error instanceof ConsoleApiResponseError)) backendConnected = false;
     } finally {
       deviceBusy = null;
     }
@@ -323,7 +334,7 @@
       void loadConsoleData();
     } catch (error) {
       deviceActionError = error instanceof Error ? error.message : String(error);
-      backendConnected = false;
+      if (!(error instanceof ConsoleApiResponseError)) backendConnected = false;
     } finally {
       deviceBusy = null;
     }
@@ -359,7 +370,7 @@
       })
       .catch((error) => {
         deviceActionError = error instanceof Error ? error.message : String(error);
-        backendConnected = false;
+        if (!(error instanceof ConsoleApiResponseError)) backendConnected = false;
       })
       .finally(() => {
         deviceBusy = null;
@@ -426,6 +437,7 @@
           report={workbenchReport}
           {backendConnected}
           loading={workbenchLoading}
+          error={workbenchError}
           onRefresh={refreshWorkbenchReport}
         />
       {:else if activePage === "skills"}
@@ -462,6 +474,7 @@
           {t}
           {transports}
           {backendConnected}
+          actionError={transportActionError}
           busyTransportId={transportBusy?.id ?? null}
           busyTransportAction={transportBusy?.action ?? null}
           onToggleTransport={toggleTransport}

@@ -19,6 +19,7 @@
     t,
     transports,
     backendConnected,
+    actionError = "",
     busyTransportId,
     busyTransportAction,
     onToggleTransport,
@@ -27,13 +28,21 @@
     t: ConsoleCopy;
     transports: Transport[];
     backendConnected: boolean;
+    actionError?: string;
     busyTransportId: TransportId | null;
     busyTransportAction: TransportBusyAction | null;
     onToggleTransport: (id: TransportId) => void;
-    onSaveTransportEndpoint: (id: TransportId, endpoint: string) => void;
+    onSaveTransportEndpoint: (id: TransportId, endpoint: string) => Promise<boolean>;
   } = $props();
 
   const activeCount = $derived(transports.filter((item) => item.enabled).length);
+
+  async function handleEndpointChange(id: TransportId, fallbackEndpoint: string, input: HTMLInputElement) {
+    const ok = await onSaveTransportEndpoint(id, input.value);
+    if (!ok) {
+      input.value = fallbackEndpoint;
+    }
+  }
 </script>
 
 <div class="subpage-stack">
@@ -57,6 +66,10 @@
       </div>
     </div>
   </header>
+
+  {#if actionError}
+    <p class="panel-action-error" role="alert">{actionError}</p>
+  {/if}
 
   <div class="transport-grid">
     {#each transports as transport}
@@ -96,7 +109,7 @@
             value={transport.endpoint}
             spellcheck="false"
             disabled={!backendConnected || busyTransportId !== null || !transport.enabled || transport.editable === false}
-            onchange={(event) => onSaveTransportEndpoint(transport.id, (event.currentTarget as HTMLInputElement).value)}
+            onchange={(event) => void handleEndpointChange(transport.id, transport.endpoint, event.currentTarget as HTMLInputElement)}
           />
         </label>
       </article>

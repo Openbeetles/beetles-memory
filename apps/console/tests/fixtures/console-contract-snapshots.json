@@ -1,0 +1,577 @@
+{
+  "profiles": [
+    "target-esp+role-standalone-memory",
+    "target-esp+role-embedded-sdk",
+    "target-linux-device+role-standalone-memory",
+    "target-linux-device+role-embedded-sdk",
+    "target-desktop-macos+role-standalone-memory",
+    "target-desktop-macos+role-embedded-sdk",
+    "target-desktop-macos+role-dev-full",
+    "target-desktop-linux+role-embedded-sdk",
+    "target-desktop-windows+role-embedded-sdk",
+    "target-desktop-windows+role-dev-full",
+    "target-server-linux+role-memory-gateway",
+    "target-server-linux+role-dev-full"
+  ],
+  "runtimeSkillOwnerLocator": {
+    "owning_scope": {
+      "kind": "subject",
+      "mounted_subject_id": "subject-console"
+    },
+    "owner_id": "skill-deploy-checklist",
+    "owner_revision": 2
+  },
+  "overview": {
+    "runtimeShape": {
+      "profile": "target-desktop-macos+role-standalone-memory",
+      "name": "macOS Desktop Standalone Memory",
+      "store": "in-memory",
+      "shell": "http-console"
+    },
+    "systemInfo": {
+      "name": "macOS",
+      "cpu": "Apple M3",
+      "memory": "16 GB",
+      "timeUnixSecs": 1760000000
+    },
+    "runtimeBudget": {
+      "reportId": "rtb-v2-fixture",
+      "profile": "target-desktop-macos+role-standalone-memory",
+      "deploymentTarget": "desktop-macos",
+      "deploymentRole": "standalone-memory",
+      "storeMedium": "volatile-ram",
+      "resourceSource": "host_probe",
+      "stale": false,
+      "limitedBy": [],
+      "unavailableReasons": [],
+      "storeSnapshotMaxBytes": 16777216,
+      "httpBodyMaxBytes": 1048576,
+      "wssFrameMaxBytes": 131072,
+      "projectionSourceMaxChars": 16000,
+      "projectionRenderMaxChars": 8000,
+      "maintenanceUserMaxChars": 4096,
+      "maintenanceReplyMaxChars": 8192
+    },
+    "storage": { "value": "12 KB", "desc": "In-memory", "progress": 1 },
+    "writesToday": { "value": "3", "desc": "Writes accepted", "progress": null },
+    "recall": { "value": "100%", "desc": "1 recall requests / 1 with hits", "progress": 100 },
+    "projection": { "value": "512 chars", "desc": "1 projection requests served / render budget 8000 chars", "progress": null },
+    "deferredGovernance": {
+      "total": 1,
+      "pending": 1,
+      "retrying": 0,
+      "failed": 0,
+      "terminal": 0,
+      "oldestPendingAt": 1760000000,
+      "newestPendingAt": 1760000000,
+      "recentJobs": [
+        {
+          "jobId": "job-1",
+          "idempotencyKey": "idem-1",
+          "status": "pending",
+          "memorySpaceId": "space-1",
+          "subjectId": "subject-1",
+          "channel": "http",
+          "chatId": "chat-1",
+          "conversationId": "conv-1",
+          "turnId": "turn-1",
+          "candidateIds": ["cand-1"],
+          "reason": "v3_durable_governance_intent",
+          "retryPolicy": "bounded_exponential_backoff",
+          "createdAt": 1760000000,
+          "attempts": 0,
+          "lastError": null,
+          "lastFailureStage": null,
+          "lastFailureCode": null
+        }
+      ]
+    },
+    "devices": { "value": "1 / 1", "desc": "Allowed / total", "progress": 100 },
+    "recentEvents": [
+      { "time": "00:00:00", "text": "Console runtime opened", "tone": "ready" }
+    ],
+    "capabilities": [
+      { "title": "Recall", "status": "ready", "desc": "Enabled" }
+    ],
+    "kernel": [
+      { "label": "Profile", "value": "target-desktop-macos+role-standalone-memory" }
+    ],
+    "session": [
+      { "label": "Owner", "value": "owner-default" }
+    ],
+    "memoryContext": [
+      { "label": "Owner", "value": "owner-default" }
+    ]
+  },
+  "workbenchReady": {
+    "apiMap": {
+      "surfaces": [
+        { "surfaceId": "recall_inspector", "reportApi": "/console/workbench/report", "privateRawAllowed": false }
+      ],
+      "missingReportApis": []
+    },
+    "benchmarkWall": {
+      "status": { "available": true, "status": "ready", "reason": "ok" },
+      "fixtureRoot": "fixtures",
+      "report": {
+        "suite": "w1",
+        "totalFixtures": 10,
+        "passedFixtures": 10,
+        "baseline": {
+          "accuracyBps": 9800,
+          "evidencePrecisionBps": 9900,
+          "projectionFaithfulnessBps": 10000,
+          "privacyViolationCount": 0,
+          "staleMemoryFalsePositiveCount": 0,
+          "proceduralReuseSuccessBps": 9500,
+          "soulRegressionCount": 0,
+          "latencyMs": 12,
+          "tokenBudget": 4096,
+          "memoryBytes": 1048576
+        },
+        "classCoverage": [
+          { "class": "recall_multisession", "compactFixtures": 1, "fullFixtures": 2 }
+        ],
+        "missingClasses": [],
+        "soulKernelJudge": { "releaseGatePassed": true, "fixtureIds": ["f1"], "blockedReasons": [] },
+        "subjectProjectionJudge": { "releaseGatePassed": true, "fixtureIds": ["f2"], "blockedReasons": [] },
+        "agentToolExperienceJudge": { "releaseGatePassed": true, "fixtureIds": ["f3"], "blockedReasons": [] },
+        "failures": [],
+        "passed": true
+      }
+    },
+    "recallInspector": {
+      "status": { "available": true, "status": "ready", "reason": "ok" },
+      "query": "release",
+      "proceduralDeliveryReports": 1,
+      "runtimeSkillSelected": 1,
+      "workingSelectedSurfaces": 2,
+      "graphNodes": 4,
+      "graphEdges": 3,
+      "evidenceBacklinks": 2,
+      "highConfidenceProjectionAllowed": true,
+      "graphFailures": [],
+      "graphSelectedIds": ["n1"],
+      "staleFalsePositiveCount": 0,
+      "agentToolHints": 1,
+      "toolExperienceReason": "governed_tool_experience_available",
+      "hostFallbackRequired": false
+    },
+    "facetInspector": {
+      "status": { "available": true, "status": "ready", "reason": "ok" },
+      "owner": "facet_index",
+      "used": true,
+      "reportOnly": true,
+      "fallbackFullScan": false,
+      "sourceCandidateCount": 8,
+      "matchedSourceCandidateCount": 5,
+      "exactFacetMatchCount": 4,
+      "expandedFacetMatchCount": 2,
+      "indexRevision": "rev-1",
+      "renderGrowth": 120,
+      "failures": [],
+      "directMutationAllowed": false,
+      "auditMarkdownFormat": "v1",
+      "auditMarkdownPreview": "# Facet Audit"
+    },
+    "projectionInspector": {
+      "status": { "available": true, "status": "ready", "reason": "ok" },
+      "query": "release",
+      "systemMemoryChars": 320,
+      "sourceBudgetChars": 4096,
+      "renderBudgetChars": 2048,
+      "injected": true,
+      "truncated": false,
+      "runtimePrivateContextAllowed": true,
+      "foregroundDisclosureAllowed": false,
+      "privateGateReason": "allowed",
+      "evidenceRefs": 3,
+      "budgetDecisions": 2,
+      "privacyDecisions": 1,
+      "droppedCandidates": 0,
+      "faithfulnessPassed": true,
+      "unsupportedClaimCount": 0,
+      "disclosureIntegrityPassed": true,
+      "rawPrivateViolationCount": 0,
+      "agentToolHints": 1,
+      "agentToolRejections": 0
+    },
+    "proceduralEvolution": {
+      "status": { "available": true, "status": "ready", "reason": "ok" },
+      "totalSkills": 2,
+      "activeSkills": 1,
+      "runtimeLearned": 1,
+      "disabled": 1,
+      "topSkills": [
+        {
+          "locator": {
+            "owning_scope": { "kind": "subject", "mounted_subject_id": "subject-console" },
+            "owner_id": "skill-deploy-checklist",
+            "owner_revision": 2
+          },
+          "ownerId": "skill-deploy-checklist",
+          "title": "Deploy Checklist",
+          "topic": "release",
+          "status": "active",
+          "qualityScore": 92
+        }
+      ]
+    },
+    "archiveRestore": {
+      "status": { "available": true, "status": "ready", "reason": "ok" },
+      "scope": {
+        "kind": "subject",
+        "memory_space_id": "space-1",
+        "mounted_subject_id": "subject-console"
+      },
+      "privateMaterialPolicy": "exclude_private",
+      "archiveRoot": {
+        "schema_version": 2,
+        "store_schema_id": "bm-store-v36",
+        "store_schema_version": 36,
+        "scope": {
+          "kind": "subject",
+          "memory_space_id": "space-1",
+          "mounted_subject_id": "subject-console"
+        },
+        "private_material_policy": "exclude_private",
+        "json_doc_count": 12,
+        "event_count": 4,
+        "blob_count": 2,
+        "json_bytes": 2048,
+        "event_bytes": 512,
+        "blob_bytes": 1024,
+        "closure_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    },
+    "soulHealth": {
+      "status": { "available": true, "status": "ready", "reason": "ok" },
+      "profile": "target-desktop-macos+role-standalone-memory",
+      "hygieneSummary": "healthy",
+      "runtimeSkillRecords": 2,
+      "deferredTotal": 1,
+      "deferredPending": 1,
+      "deferredFailed": 0,
+      "safeActions": [],
+      "agentToolRegistries": 1,
+      "agentToolRegistryTools": 3,
+      "agentToolReadAvailability": "ready",
+      "agentToolExperiences": 5,
+      "agentToolStaleExperiences": 1
+    }
+  },
+  "workbenchNullCounts": {
+    "apiMap": { "surfaces": [], "missingReportApis": [] },
+    "benchmarkWall": {
+      "status": { "available": false, "status": "limited", "reason": "inspection_unavailable" },
+      "fixtureRoot": "",
+      "report": null
+    },
+    "recallInspector": {
+      "status": { "available": true, "status": "ready", "reason": "ok" },
+      "query": "release",
+      "proceduralDeliveryReports": 0,
+      "runtimeSkillSelected": 0,
+      "workingSelectedSurfaces": 0,
+      "graphNodes": 0,
+      "graphEdges": 0,
+      "evidenceBacklinks": 0,
+      "highConfidenceProjectionAllowed": false,
+      "graphFailures": [],
+      "graphSelectedIds": [],
+      "staleFalsePositiveCount": 0,
+      "agentToolHints": 0,
+      "toolExperienceReason": "no_governed_tool_experience",
+      "hostFallbackRequired": true
+    },
+    "facetInspector": {
+      "status": { "available": true, "status": "ready", "reason": "ok" },
+      "owner": "facet_index",
+      "used": false,
+      "reportOnly": true,
+      "fallbackFullScan": true,
+      "sourceCandidateCount": 0,
+      "matchedSourceCandidateCount": 0,
+      "exactFacetMatchCount": 0,
+      "expandedFacetMatchCount": 0,
+      "indexRevision": null,
+      "renderGrowth": 0,
+      "failures": [],
+      "directMutationAllowed": false,
+      "auditMarkdownFormat": "v1",
+      "auditMarkdownPreview": ""
+    },
+    "projectionInspector": {
+      "status": { "available": true, "status": "ready", "reason": "ok" },
+      "query": "release",
+      "systemMemoryChars": 0,
+      "sourceBudgetChars": 4096,
+      "renderBudgetChars": 2048,
+      "injected": false,
+      "truncated": false,
+      "runtimePrivateContextAllowed": false,
+      "foregroundDisclosureAllowed": false,
+      "privateGateReason": "blocked",
+      "evidenceRefs": 0,
+      "budgetDecisions": 0,
+      "privacyDecisions": 0,
+      "droppedCandidates": 0,
+      "faithfulnessPassed": false,
+      "unsupportedClaimCount": 2,
+      "disclosureIntegrityPassed": true,
+      "rawPrivateViolationCount": 0,
+      "agentToolHints": 0,
+      "agentToolRejections": 0
+    },
+    "proceduralEvolution": {
+      "status": { "available": false, "status": "limited", "reason": "not_materialized" },
+      "totalSkills": null,
+      "activeSkills": null,
+      "runtimeLearned": null,
+      "disabled": null,
+      "topSkills": []
+    },
+    "archiveRestore": {
+      "status": { "available": false, "status": "limited", "reason": "inspection_unavailable" },
+      "scope": {
+        "kind": "subject",
+        "memory_space_id": "space-1",
+        "mounted_subject_id": "subject-console"
+      },
+      "privateMaterialPolicy": "exclude_private",
+      "archiveRoot": null
+    },
+    "soulHealth": {
+      "status": { "available": true, "status": "ready", "reason": "ok" },
+      "profile": "target-esp+role-standalone-memory",
+      "hygieneSummary": "healthy",
+      "runtimeSkillRecords": 0,
+      "deferredTotal": 0,
+      "deferredPending": 0,
+      "deferredFailed": 0,
+      "safeActions": [],
+      "agentToolRegistries": 0,
+      "agentToolRegistryTools": 0,
+      "agentToolReadAvailability": "not_materialized",
+      "agentToolExperiences": null,
+      "agentToolStaleExperiences": null
+    }
+  },
+  "skillListReady": {
+    "readAvailability": "ready",
+    "total": 1,
+    "active": 1,
+    "disabled": 0,
+    "runtimeLearned": 1,
+    "skills": [
+      {
+        "locator": {
+          "owning_scope": { "kind": "subject", "mounted_subject_id": "subject-console" },
+          "owner_id": "skill-deploy-checklist",
+          "owner_revision": 2
+        },
+        "ownerId": "skill-deploy-checklist",
+        "title": "Deploy Checklist",
+        "topic": "release",
+        "status": "active",
+        "enabled": true,
+        "qualityScore": 92,
+        "useCount": 4,
+        "validatedSuccessCount": 3,
+        "mismatchCount": 0,
+        "revisionPending": false,
+        "updatedAt": 1760000000,
+        "lastUsedAt": 1760000100
+      }
+    ]
+  },
+  "skillListUnavailable": {
+    "readAvailability": "not_materialized",
+    "total": null,
+    "active": null,
+    "disabled": null,
+    "runtimeLearned": null,
+    "skills": []
+  },
+  "skillDetail": {
+    "summary": {
+      "locator": {
+        "owning_scope": { "kind": "subject", "mounted_subject_id": "subject-console" },
+        "owner_id": "skill-deploy-checklist",
+        "owner_revision": 2
+      },
+      "ownerId": "skill-deploy-checklist",
+      "title": "Deploy Checklist",
+      "topic": "release",
+      "status": "active",
+      "enabled": true,
+      "qualityScore": 92,
+      "useCount": 4,
+      "validatedSuccessCount": 3,
+      "mismatchCount": 0,
+      "revisionPending": false,
+      "updatedAt": 1760000000,
+      "lastUsedAt": 1760000100
+    },
+    "summaryText": "Verify build and tests before release.",
+    "procedureText": "1. Run cargo test\n2. Run vite build",
+    "rawContent": "# Deploy Checklist",
+    "citations": ["turn:t1"],
+    "sourceChatId": "chat-1",
+    "lineage": ["rev-1", "rev-2"],
+    "strategyDiffs": ["added build step"],
+    "lastOutcomeNote": "verified"
+  },
+  "skillMutation": {
+    "accepted": true,
+    "changed": true,
+    "previousLocator": {
+      "owning_scope": { "kind": "subject", "mounted_subject_id": "subject-console" },
+      "owner_id": "skill-deploy-checklist",
+      "owner_revision": 1
+    },
+    "currentLocator": {
+      "owning_scope": { "kind": "subject", "mounted_subject_id": "subject-console" },
+      "owner_id": "skill-deploy-checklist",
+      "owner_revision": 2
+    },
+    "ownerId": "skill-deploy-checklist",
+    "operation": "edit",
+    "reason": "console_runtime_skill_edit"
+  },
+  "governanceModel": {
+    "configured": true,
+    "readiness": "ready",
+    "persistence": "ephemeral",
+    "bindingId": "binding-1",
+    "enabled": true,
+    "protocol": "open_ai_compatible",
+    "endpoint": "http://127.0.0.1:11434/v1",
+    "model": "qwen2.5:7b",
+    "authMode": { "kind": "local_unauthenticated" },
+    "credentialEnv": null,
+    "credentialConfigured": false,
+    "requestTimeoutMs": 30000,
+    "maxInputTokens": 8192,
+    "maxOutputTokens": 1024,
+    "configRevision": 1
+  },
+  "governanceModelConnection": {
+    "status": "ready",
+    "protocol": "open_ai_compatible",
+    "model": "qwen2.5:7b",
+    "credentialUsed": false,
+    "responseBytes": 128,
+    "durationMs": 42,
+    "reason": "ok"
+  },
+  "ollamaTransparentStatus": {
+    "state": "Disabled",
+    "publicPort": {
+      "bind": "127.0.0.1:11434",
+      "owner": "NoListener",
+      "process": {
+        "pid": 1234,
+        "command": "ollama",
+        "executable": "/Applications/Ollama.app/Contents/Resources/ollama",
+        "startIdentity": "macos:utc:1760000000.000000",
+        "executableIdentity": {
+          "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "byteLen": 1024,
+          "device": 1,
+          "inode": 2,
+          "unixMode": 493
+        }
+      },
+      "detail": null
+    },
+    "upstreamPort": {
+      "bind": "127.0.0.1:11435",
+      "owner": "NoListener",
+      "process": null,
+      "detail": null
+    },
+    "app": {
+      "bundlePath": "/Applications/Ollama.app",
+      "allowStopOfficialOllama": true,
+      "openAppAfterEnable": true,
+      "restoreOfficialAfterDisable": true,
+      "lastAction": null
+    },
+    "managedRunner": {
+      "sourcePath": "/Applications/Ollama.app/Contents/Resources/ollama",
+      "managedPath": "/tmp/managed-ollama",
+      "sourceExists": true,
+      "managedExists": false,
+      "installed": false,
+      "sourceDigest": null,
+      "managedDigest": null,
+      "copyDigest": null,
+      "executionIdentity": {
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "byteLen": 1024,
+        "device": 1,
+        "inode": 2,
+        "unixMode": 493
+      },
+      "message": null
+    },
+    "gatewayFront": {
+      "expectedOwner": "BeetleMemoryTransparentFront",
+      "bind": "127.0.0.1:11434",
+      "active": false,
+      "message": null
+    },
+    "lastTransition": {
+      "fromState": "Disabled",
+      "toState": "Disabled",
+      "outcome": "Completed",
+      "steps": [
+        { "step": "Preflight", "ok": true, "message": null }
+      ],
+      "failingStep": null,
+      "rollback": {
+        "attempted": false,
+        "completed": false,
+        "steps": []
+      }
+    }
+  },
+  "ollamaTransparentPreflight": {
+    "accepted": true,
+    "resultingState": "Disabled",
+    "publicPort": {
+      "bind": "127.0.0.1:11434",
+      "owner": "NoListener",
+      "process": null,
+      "detail": null
+    },
+    "upstreamPort": {
+      "bind": "127.0.0.1:11435",
+      "owner": "NoListener",
+      "process": null,
+      "detail": null
+    },
+    "managedRunner": {
+      "sourcePath": "/Applications/Ollama.app/Contents/Resources/ollama",
+      "managedPath": "/tmp/managed-ollama",
+      "sourceExists": true,
+      "managedExists": false,
+      "installed": false,
+      "sourceDigest": null,
+      "managedDigest": null,
+      "copyDigest": null,
+      "executionIdentity": null,
+      "message": null
+    },
+    "gatewayExecutable": {
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "byteLen": 2048,
+      "device": 1,
+      "inode": 3,
+      "unixMode": 493
+    },
+    "stopPlan": null,
+    "blockers": []
+  }
+}

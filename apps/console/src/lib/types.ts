@@ -132,7 +132,7 @@ export type GovernanceModelConfigInput = {
   maxOutputTokens: number;
 };
 export type ConsoleApiGovernanceModelConnectionReport = {
-  status: "ready";
+  status: string;
   protocol: GovernanceModelProtocol;
   model: string;
   credentialUsed: boolean;
@@ -167,10 +167,19 @@ export type ConsoleApiPortOwnerKind =
   | "BeetleMemoryTransparentFront"
   | "ManagedOllamaRunner"
   | "Unknown";
+export type ConsoleApiExecutableFileIdentity = {
+  sha256: string;
+  byteLen: number;
+  device: number;
+  inode: number;
+  unixMode: number;
+};
 export type ConsoleApiObservedProcess = {
   pid: number;
   command: string;
   executable: string;
+  startIdentity: string | null;
+  executableIdentity: ConsoleApiExecutableFileIdentity | null;
 };
 export type ConsoleApiPortBindingReport = {
   bind: string;
@@ -187,6 +196,7 @@ export type ConsoleApiManagedRunnerReport = {
   sourceDigest: string | null;
   managedDigest: string | null;
   copyDigest: string | null;
+  executionIdentity: ConsoleApiExecutableFileIdentity | null;
   message: string | null;
 };
 export type ConsoleApiGatewayFrontReport = {
@@ -231,6 +241,7 @@ export type ConsoleApiOllamaPreflight = {
   publicPort: ConsoleApiPortBindingReport;
   upstreamPort: ConsoleApiPortBindingReport;
   managedRunner: ConsoleApiManagedRunnerReport;
+  gatewayExecutable: ConsoleApiExecutableFileIdentity | null;
   stopPlan: unknown | null;
   blockers: ConsoleApiPreflightBlocker[];
 };
@@ -337,6 +348,42 @@ export type ConsoleApiWorkbenchRecallInspector = {
   toolExperienceReason: string;
   hostFallbackRequired: boolean;
 };
+export type ProceduralLearningReadAvailability =
+  | "ready"
+  | "reconciling"
+  | "blocked"
+  | "subject_unavailable"
+  | "profile_unavailable"
+  | "not_materialized";
+export type ConsoleApiDeferredGovernanceJobSummary = {
+  jobId: string;
+  idempotencyKey: string;
+  status: "pending" | "retrying" | "failed" | "terminal";
+  memorySpaceId: string;
+  subjectId: string;
+  channel: string;
+  chatId: string;
+  conversationId: string | null;
+  turnId: string;
+  candidateIds: string[];
+  reason: string;
+  retryPolicy: string;
+  createdAt: number;
+  attempts: number;
+  lastError: string | null;
+  lastFailureStage: string | null;
+  lastFailureCode: string | null;
+};
+export type ConsoleApiDeferredGovernanceQueueReport = {
+  total: number;
+  pending: number;
+  retrying: number;
+  failed: number;
+  terminal: number;
+  oldestPendingAt: number | null;
+  newestPendingAt: number | null;
+  recentJobs: ConsoleApiDeferredGovernanceJobSummary[];
+};
 export type ConsoleApiWorkbenchProjectionInspector = {
   status: ConsoleApiWorkbenchStatus;
   query: string;
@@ -353,7 +400,7 @@ export type ConsoleApiWorkbenchProjectionInspector = {
   privacyDecisions: number;
   droppedCandidates: number;
   faithfulnessPassed: boolean;
-  unsupportedClaims: string[];
+  unsupportedClaimCount: number;
   disclosureIntegrityPassed: boolean;
   rawPrivateViolationCount: number;
   agentToolHints: number;
@@ -369,10 +416,10 @@ export type ConsoleApiWorkbenchSkillRef = {
 };
 export type ConsoleApiWorkbenchProceduralEvolution = {
   status: ConsoleApiWorkbenchStatus;
-  totalSkills: number;
-  activeSkills: number;
-  runtimeLearned: number;
-  disabled: number;
+  totalSkills: number | null;
+  activeSkills: number | null;
+  runtimeLearned: number | null;
+  disabled: number | null;
   topSkills: ConsoleApiWorkbenchSkillRef[];
 };
 export type ConsoleApiMemoryArchiveScope =
@@ -396,8 +443,10 @@ export type ConsoleApiGovernedScopeArchiveRoot = {
   private_material_policy: ConsoleApiMemorySpacePrivateMaterialPolicy;
   json_doc_count: number;
   event_count: number;
+  blob_count: number;
   json_bytes: number;
   event_bytes: number;
+  blob_bytes: number;
   closure_sha256: string;
 };
 export type ConsoleApiWorkbenchArchiveRestore = {
@@ -417,8 +466,9 @@ export type ConsoleApiWorkbenchSoulHealth = {
   safeActions: string[];
   agentToolRegistries: number;
   agentToolRegistryTools: number;
-  agentToolExperiences: number;
-  agentToolStaleExperiences: number;
+  agentToolReadAvailability: ProceduralLearningReadAvailability;
+  agentToolExperiences: number | null;
+  agentToolStaleExperiences: number | null;
 };
 export type ConsoleApiWorkbenchFacetInspector = {
   status: ConsoleApiWorkbenchStatus;
@@ -428,8 +478,8 @@ export type ConsoleApiWorkbenchFacetInspector = {
   fallbackFullScan: boolean;
   sourceCandidateCount: number;
   matchedSourceCandidateCount: number;
-  exactFacetDocCount: number;
-  expandedFacetDocCount: number;
+  exactFacetMatchCount: number;
+  expandedFacetMatchCount: number;
   indexRevision: string | null;
   renderGrowth: number;
   failures: string[];
@@ -480,10 +530,11 @@ export type ConsoleApiSkillSummary = {
   lastUsedAt: number | null;
 };
 export type ConsoleApiSkillList = {
-  total: number;
-  active: number;
-  disabled: number;
-  runtimeLearned: number;
+  readAvailability: ProceduralLearningReadAvailability;
+  total: number | null;
+  active: number | null;
+  disabled: number | null;
+  runtimeLearned: number | null;
   skills: ConsoleApiSkillSummary[];
 };
 export type ConsoleApiSkillDetail = {
@@ -510,20 +561,14 @@ export type ConsoleApiRuntimeSkillOwnerLocator = {
   owning_scope:
     | { kind: "subject"; mounted_subject_id: string }
     | { kind: "shared_program" };
-  owner_revision_ref: {
-    owner_ref: {
-      owner_plane: "runtime_skill";
-      owner_id: string;
-    };
-    owner_revision: number;
-  };
+  owner_id: string;
+  owner_revision: number;
 };
 export type SkillForm = {
   title: string;
   topic: string;
   summary: string;
   procedure: string;
-  citations: string;
 };
 export type ConsoleApiOverview = {
   runtimeShape: ConsoleApiRuntimeShape;
@@ -533,6 +578,7 @@ export type ConsoleApiOverview = {
   writesToday: ConsoleApiMetric;
   recall: ConsoleApiMetric;
   projection: ConsoleApiMetric;
+  deferredGovernance: ConsoleApiDeferredGovernanceQueueReport;
   devices: ConsoleApiMetric;
   recentEvents: TimelineEvent[];
   capabilities: CapRow[];
@@ -544,6 +590,9 @@ export type ConsoleApiOverview = {
 export type ConsoleApiRuntimeBudget = {
   reportId: string;
   profile: string;
+  deploymentTarget: string;
+  deploymentRole: string;
+  storeMedium: string;
   resourceSource: string;
   stale: boolean;
   limitedBy: string[];

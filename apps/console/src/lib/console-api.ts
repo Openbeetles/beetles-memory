@@ -162,17 +162,23 @@ export async function updateTransportConfig(id: TransportId, update: Partial<Tra
 }
 
 export async function rotateDeviceKey(deviceId: string): Promise<{ device: ConsoleApiDevice; appKeyOnce: string }> {
-  return await apiJson<{ device: ConsoleApiDevice; appKeyOnce: string }>(`/console/devices/${deviceId}/rotate-key`, {
-    method: "POST",
-    body: "{}",
-  });
+  return await apiJson<{ device: ConsoleApiDevice; appKeyOnce: string }>(
+    `/console/devices/${encodeURIComponent(deviceId)}/rotate-key`,
+    {
+      method: "POST",
+      body: "{}",
+    },
+  );
 }
 
 export async function updateDeviceStatus(deviceId: string, status: StatusKind): Promise<Device> {
-  const response = await apiJson<{ device: ConsoleApiDevice }>(`/console/devices/${deviceId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ status }),
-  });
+  const response = await apiJson<{ device: ConsoleApiDevice }>(
+    `/console/devices/${encodeURIComponent(deviceId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    },
+  );
   return fromApiDevice(response.device);
 }
 
