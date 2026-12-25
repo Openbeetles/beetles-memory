@@ -958,6 +958,122 @@ mod tests {
     }
 
     #[test]
+    fn stream_deserializer_rejects_unknown_fields_on_previously_missed_production_types() {
+        use crate::bus::IngressKind;
+        use crate::memory::authorization::Audience;
+        use crate::memory::{
+            BeginTurnIntent, ConversationKey, FinishTurnIntent, MemoryMutationBusinessResult,
+            MemoryTurnProtocol, MemoryTurnSource, StaleOpenTurnPolicy, SubjectRegistry,
+            TranscriptTurnHeader, TurnDeliveryLedger, TurnTerminalStatus,
+        };
+
+        let inject_extra = |mut value: serde_json::Value| -> String {
+            value
+                .as_object_mut()
+                .expect("json object")
+                .insert("__unexpected_extra_field".to_string(), serde_json::json!(1));
+            serde_json::to_string(&value).expect("stringify")
+        };
+
+        // 1. SubjectRegistry (previously missed struct)
+        let registry = SubjectRegistry::empty("space-1");
+        let raw = inject_extra(json::to_value(&registry).expect("serialize registry"));
+        let err = json::from_str::<SubjectRegistry>(&raw).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        // 2. BeginTurnIntent (previously missed struct)
+        let key = ConversationKey::new("space-1", "sdk.direct", "conv-1").expect("key");
+        let begin = BeginTurnIntent {
+            key: key.clone(),
+            turn_id: "turn-1".to_string(),
+            parent_turn_id: None,
+            supersedes_turn_id: None,
+            stale_open_turn_policy: StaleOpenTurnPolicy::default(),
+            initial_items: Vec::new(),
+            source: MemoryTurnSource {
+                ingress: IngressKind::User,
+                channel: "sdk.direct".to_string(),
+                provider: None,
+                protocol: MemoryTurnProtocol::Native,
+                endpoint: None,
+                model_alias: None,
+                model_resolved: None,
+                request_id: None,
+                client_conversation_hint: None,
+            },
+            actor: None,
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: 100,
+        };
+        let raw = inject_extra(json::to_value(&begin).expect("serialize begin"));
+        let err = json::from_str::<BeginTurnIntent>(&raw).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        // 3. FinishTurnIntent (previously missed struct)
+        let finish = FinishTurnIntent {
+            key: key.clone(),
+            turn_id: "turn-1".to_string(),
+            terminal_status: TurnTerminalStatus::Completed,
+            execution_observation: None,
+            learning_input: None,
+            selection_receipt_id: None,
+            now_secs: 101,
+        };
+        let raw = inject_extra(json::to_value(&finish).expect("serialize finish"));
+        let err = json::from_str::<FinishTurnIntent>(&raw).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+
+        // 4. TranscriptTurnHeader (previously missed struct)
+        let header_err = json::from_str::<TranscriptTurnHeader>(
+            r#"{"__unexpected_extra_field":1,"turn_id":"t-1"}"#,
+        )
+        .unwrap_err();
+        assert!(
+            header_err.to_string().contains("unknown field"),
+            "{header_err}"
+        );
+
+        // 5. Externally-tagged struct-variant enums (previously missed)
+        let audience = Audience::Space {
+            publication_id: "pub-1".to_string(),
+        };
+        let mut audience_val = json::to_value(&audience).expect("serialize audience");
+        audience_val["space"]
+            .as_object_mut()
+            .expect("space variant object")
+            .insert("__unexpected_extra_field".to_string(), serde_json::json!(1));
+        let audience_err =
+            json::from_str::<Audience>(&serde_json::to_string(&audience_val).unwrap()).unwrap_err();
+        assert!(
+            audience_err.to_string().contains("unknown field"),
+            "{audience_err}"
+        );
+
+        let biz = MemoryMutationBusinessResult::VisualWithdrawal {
+            owner_effect_digest: "a".repeat(64),
+            deleted: true,
+            redacted_turns: 1,
+        };
+        let mut biz_val = json::to_value(&biz).expect("serialize business result");
+        biz_val["VisualWithdrawal"]
+            .as_object_mut()
+            .expect("VisualWithdrawal variant object")
+            .insert("__unexpected_extra_field".to_string(), serde_json::json!(1));
+        let biz_err = json::from_str::<MemoryMutationBusinessResult>(
+            &serde_json::to_string(&biz_val).unwrap(),
+        )
+        .unwrap_err();
+        assert!(biz_err.to_string().contains("unknown field"), "{biz_err}");
+
+        // 6. Non-deny struct (TurnDeliveryLedger) still accepts unknown fields
+        let ledger: TurnDeliveryLedger =
+            json::from_str(r#"{"edit_phase_header_updates_sent":2,"__unexpected_extra_field":1}"#)
+                .expect("non-deny TurnDeliveryLedger ignores unknown fields");
+        assert_eq!(ledger.edit_phase_header_updates_sent, 2);
+    }
+
+    #[test]
     fn streaming_sha256_digest_matches_canonical_tuple_json_bytes() {
         use sha2::{Digest, Sha256};
         let sample = Sample {

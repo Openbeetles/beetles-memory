@@ -35,20 +35,11 @@ fn release_offset_frame(base: u32) {
 }
 
 #[inline(never)]
-fn record_field_offset(
-    base: u32,
-    idx: usize,
-    val_pos: u32,
-    turn_ledger_alias: bool,
-) -> serde_json::Result<()> {
+fn record_field_offset(base: u32, idx: usize, val_pos: u32) -> serde_json::Result<()> {
     OFFSET_POOL.with(|pool| {
         let mut vec = pool.borrow_mut();
         let slots = &mut vec[base as usize..];
-        if turn_ledger_alias && (idx == 3 || idx == 4) {
-            if slots[3] != ABSENT_OFFSET || slots[4] != ABSENT_OFFSET {
-                return Err(de_err("duplicate field"));
-            }
-        } else if slots[idx] != ABSENT_OFFSET {
+        if slots[idx] != ABSENT_OFFSET {
             return Err(de_err("duplicate field"));
         }
         slots[idx] = val_pos;
@@ -81,6 +72,10 @@ pub(super) fn find_variant_u64(variants: &'static [&'static str], target: &str) 
 
 #[inline(never)]
 fn is_deny_unknown(name: &'static str) -> bool {
+    #[cfg(test)]
+    if name == "StrictEnvelope" {
+        return true;
+    }
     let mut h = 0x811c_9dc5_u32;
     for &b in name.as_bytes() {
         h ^= b as u32;
@@ -94,7 +89,6 @@ pub(super) struct StreamStructSeqAccess<'de> {
     base: u32,
     len: u16,
     index: u16,
-    turn_ledger_alias: bool,
 }
 
 impl Drop for StreamStructSeqAccess<'_> {
@@ -115,14 +109,12 @@ pub(super) fn scan_struct_object<'de>(
         cursor.expect_byte(b'{')?;
     }
     let src = cursor.src;
-    let turn_ledger_alias = name == "TurnDeliveryLedger";
     let base = push_offset_frame(fields.len());
     let access = StreamStructSeqAccess {
         src,
         base,
         len: fields.len() as u16,
         index: 0,
-        turn_ledger_alias,
     };
     let deny_unknown = is_deny_unknown(name);
     let mut first = true;
@@ -142,7 +134,7 @@ pub(super) fn scan_struct_object<'de>(
         let val_pos = u32::try_from(cursor.pos).map_err(|_| de_err("JSON input exceeds 4 GiB"))?;
         cursor.skip_value()?;
         if let Some(idx) = find_str_index(fields, key.as_ref()) {
-            record_field_offset(base, idx, val_pos, turn_ledger_alias)?;
+            record_field_offset(base, idx, val_pos)?;
         } else if deny_unknown {
             return Err(de_err("unknown field"));
         }
@@ -158,18 +150,8 @@ fn step_struct_field_cursor<'de>(
     if idx >= access.len as usize {
         return None;
     }
-    let offset = if idx == 3 && access.turn_ledger_alias {
-        access.index = 5;
-        let primary = read_field_offset(access.base, 3);
-        if primary != ABSENT_OFFSET {
-            primary
-        } else {
-            read_field_offset(access.base, 4)
-        }
-    } else {
-        access.index = (idx + 1) as u16;
-        read_field_offset(access.base, idx)
-    };
+    access.index = (idx + 1) as u16;
+    let offset = read_field_offset(access.base, idx);
     if offset != ABSENT_OFFSET {
         Some((
             JsonCursor {
@@ -224,5 +206,18 @@ impl<'de> de::Deserializer<'de> for CompactIdxDeserializer {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
         bytes byte_buf option unit unit_struct newtype_struct seq tuple
         tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StreamStructSeqAccess;
+
+    #[test]
+    fn stream_struct_seq_access_has_no_alias_padding_bloat() {
+        assert_eq!(
+            std::mem::size_of::<StreamStructSeqAccess<'_>>(),
+            std::mem::size_of::<&[u8]>() + 8
+        );
     }
 }

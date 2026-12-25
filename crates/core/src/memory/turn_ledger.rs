@@ -602,7 +602,6 @@ pub struct TurnDeliveryLedger {
     #[serde(default)]
     pub append_only_first_tool_milestone_sent: u8,
     #[serde(default)]
-    #[serde(alias = "progress_updates_sent")]
     pub edit_phase_header_updates_sent: u8,
     #[serde(default)]
     pub partial_updates_sent: u8,
@@ -1405,13 +1404,13 @@ mod tests {
     }
 
     #[test]
-    fn turn_delivery_ledger_deserializes_legacy_progress_alias_into_edit_phase_headers() {
+    fn turn_delivery_ledger_round_trips_edit_phase_header_updates_sent() {
         let ledger: TurnDeliveryLedger =
             crate::compact_runtime::json::from_value(serde_json::json!({
-                "progress_updates_sent": 3,
+                "edit_phase_header_updates_sent": 3,
                 "append_only_ack_sent": 1,
             }))
-            .expect("legacy delivery ledger");
+            .expect("current delivery ledger");
 
         assert_eq!(ledger.edit_phase_header_updates_sent, 3);
         assert_eq!(ledger.append_only_ack_sent, 1);
@@ -1423,5 +1422,14 @@ mod tests {
             Some(&serde_json::Value::from(3))
         );
         assert!(serialized.get("progress_updates_sent").is_none());
+
+        let legacy: TurnDeliveryLedger =
+            crate::compact_runtime::json::from_value(serde_json::json!({
+                "progress_updates_sent": 3,
+                "append_only_ack_sent": 1,
+            }))
+            .expect("unknown legacy key is ignored on non-strict TurnDeliveryLedger");
+        assert_eq!(legacy.edit_phase_header_updates_sent, 0);
+        assert_eq!(legacy.append_only_ack_sent, 1);
     }
 }

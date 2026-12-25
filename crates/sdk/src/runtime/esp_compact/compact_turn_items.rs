@@ -654,4 +654,26 @@ mod tests {
             compact_to_transcript_item(&decoded_compact, &key, "subject-1", "turn-1", 1, &actor);
         assert_eq!(round_tripped, record);
     }
+
+    #[test]
+    fn compact_turn_types_reject_unknown_fields() {
+        let meta_err = bm_core::compact_runtime::json::from_str::<CompactTurnItemMetaV1>(
+            r#"{"exit_code":0,"created_at":100,"ordinal":2,"__unexpected_extra_field":1}"#,
+        )
+        .unwrap_err();
+        assert!(meta_err.to_string().contains("unknown field"), "{meta_err}");
+
+        let item_err = bm_core::compact_runtime::json::from_str::<CompactTurnItemV1>(
+            r#"{"__unexpected_extra_field":1,"i":"item-1"}"#,
+        )
+        .unwrap_err();
+        assert!(item_err.to_string().contains("unknown field"), "{item_err}");
+
+        let body_err = bm_core::compact_runtime::json::from_str::<
+            super::super::compact_turn_doc::CompactTurnBodyV1,
+        >(r#"{"__unexpected_extra_field":1,"input_messages":[]}"#)
+        .err()
+        .expect("CompactTurnBodyV1 must reject unknown field");
+        assert!(body_err.to_string().contains("unknown field"), "{body_err}");
+    }
 }
