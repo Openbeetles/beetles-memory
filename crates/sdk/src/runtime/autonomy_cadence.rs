@@ -80,7 +80,12 @@ impl MemoryRuntime {
         let (strategy, continuity): (Option<AutonomyStrategy>, Option<SelfContinuity>) =
             match &read.outcome {
                 SubjectSoulReadOutcomeV1::Verified { view }
-                    if view.state == SubjectSoulLifecycleStateV1::Active =>
+                    if view.state == SubjectSoulLifecycleStateV1::Active
+                        && view.source_read_availability.permits_content()
+                        && !read
+                            .manifest
+                            .as_ref()
+                            .is_some_and(|manifest| manifest.source_review.requires_review()) =>
                 {
                     let verified_stores = VerifiedSubjectSoulProjectionStores::from_verified_read(
                         &target_subject_id,
@@ -184,19 +189,35 @@ impl MemoryRuntime {
 
         let subject_soul_base =
             self.read_subject_soul_autonomous_planning_base("idle_self_runtime.subject_soul")?;
-        let is_active = matches!(
-            &subject_soul_base.verified.outcome,
-            SubjectSoulReadOutcomeV1::Verified { view }
-                if view.state == SubjectSoulLifecycleStateV1::Active
-        );
-        if !is_active {
+        let SubjectSoulReadOutcomeV1::Verified { view } = &subject_soul_base.verified.outcome
+        else {
+            return Ok(self.idle_report(
+                AutonomyIdleDisposition::SkippedDisabled,
+                None,
+                "subject_soul_not_active",
+            ));
+        };
+        if view.state != SubjectSoulLifecycleStateV1::Active {
             return Ok(self.idle_report(
                 AutonomyIdleDisposition::SkippedDisabled,
                 None,
                 "subject_soul_not_active",
             ));
         }
-        let mut verified_stores = VerifiedSubjectSoulProjectionStores::from_verified_read(
+        if !view.source_read_availability.permits_content()
+            || subject_soul_base
+                .verified
+                .manifest
+                .as_ref()
+                .is_some_and(|manifest| manifest.source_review.requires_review())
+        {
+            return Ok(self.idle_report(
+                AutonomyIdleDisposition::SkippedDisabled,
+                None,
+                "soul_source_review_pending",
+            ));
+        }
+        let verified_stores = VerifiedSubjectSoulProjectionStores::from_verified_read(
             &subject_soul_base.owner.subject_id,
             &subject_soul_base.owner,
             &subject_soul_base.verified,
@@ -294,18 +315,6 @@ impl MemoryRuntime {
             ));
         }
 
-        let review_basis = subject_soul_base
-            .verified
-            .manifest
-            .as_ref()
-            .and_then(|manifest| manifest.source_review.pending_basis());
-        if review_basis.is_some() {
-            verified_stores.core = None;
-            verified_stores.ledger = None;
-            verified_stores
-                .documents
-                .retain(|(namespace, _), _| namespace == "soul_turn_persona_evidence");
-        }
         let persona_context = verified_stores.persona.clone();
         let proven_session = persona_context.session(&self.config.scope.chat_id);
         let verified_relationship_store = VerifiedSubjectSoulRelationshipRuntimeStore {
@@ -412,7 +421,7 @@ impl MemoryRuntime {
             persona_context,
             plan,
             attention,
-            review_basis.as_ref(),
+            None,
             &self.config.scope.channel,
             now_secs,
             "idle_self_runtime",
@@ -503,9 +512,19 @@ impl MemoryRuntime {
                 _ => {}
             }
         }
+        let effective_interval_secs = committed_strategy
+            .map_or(strategy.idle_interval_secs, |s| s.idle_interval_secs)
+            .max(1);
         let next_eligible =
             compile_autonomy_cadence_readout(committed_strategy, committed_continuity, None)
-                .next_eligible_idle_at;
+                .next_eligible_idle_at
+                .map(|at| {
+                    if at <= now_secs {
+                        now_secs.saturating_add(effective_interval_secs)
+                    } else {
+                        at
+                    }
+                });
         self.record_idle_disposition(AutonomyIdleDisposition::Executed);
         Ok(MemoryIdleSelfRuntimeReport {
             disposition: AutonomyIdleDisposition::Executed,

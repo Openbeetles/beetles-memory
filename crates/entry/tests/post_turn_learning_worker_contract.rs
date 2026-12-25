@@ -1750,3 +1750,173 @@ fn subject_wide_learning_service_recovers_cross_channel_credential_and_permissio
         .shutdown(Instant::now() + Duration::from_secs(2))
         .expect("shutdown service");
 }
+
+#[test]
+fn dropping_last_service_handle_during_slow_http_releases_sqlite_lease_for_immediate_reclaim() {
+    use bm_entry::{
+        GovernanceBindingSource, GovernanceCredentialRequest, GovernanceCredentialResolver,
+        GovernanceProviderBinding, MemoryLearningService, MemoryLearningWorkerLimits,
+        ResolvedGovernanceCredential,
+    };
+    use bm_sdk::{
+        MemoryGovernanceJobStatusRequest, MemoryIdentity, MemoryRuntime, MemoryScope,
+        MemoryStoreHandle,
+    };
+
+    struct FixedBinding(GovernanceProviderBinding);
+    impl GovernanceBindingSource for FixedBinding {
+        fn current_binding(&self) -> bm_sdk::Result<Option<GovernanceProviderBinding>> {
+            Ok(Some(self.0.clone()))
+        }
+
+        fn with_current_binding(
+            &self,
+            operation: &mut dyn FnMut(Option<GovernanceProviderBinding>) -> bm_sdk::Result<()>,
+        ) -> bm_sdk::Result<()> {
+            operation(Some(self.0.clone()))
+        }
+    }
+
+    struct UnusedCred;
+    impl GovernanceCredentialResolver for UnusedCred {
+        fn resolve(
+            &self,
+            _: &GovernanceCredentialRequest,
+        ) -> bm_sdk::Result<ResolvedGovernanceCredential> {
+            Err(bm_sdk::Error::config("unused", "no credential needed"))
+        }
+    }
+
+    let root = temp_store("drop-lease-release");
+    let sqlite_path = root.join("store.sqlite");
+    std::fs::create_dir_all(&root).expect("temp dir");
+    let store = MemoryStoreHandle::open(
+        StoreBackendConfig::sqlite(sqlite_path, support::host_production_profile())
+            .expect("sqlite config"),
+    )
+    .expect("sqlite store");
+    let rt1 = Arc::new(
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("drop-lease-agent", "owner-default").unwrap())
+            .scope(MemoryScope::new("cli", "chat-drop-lease").unwrap())
+            .store(store.clone())
+            .build()
+            .unwrap(),
+    );
+    let governor = pl3_governor(&rt1, store.clone());
+    let (gate_tx, gate_rx) = mpsc::channel();
+    let server =
+        FakeOpenAiServer::start_with_options(0, Duration::ZERO, false, false, false, Some(gate_rx));
+    let binding = GovernanceProviderBinding {
+        source_owner_id: "owner-default".into(),
+        source_config_id: "drop-lease-cfg".into(),
+        source_revision: 1,
+        protocol: EntryGovernanceModelProtocol::OpenAiCompatible,
+        endpoint: server.endpoint(),
+        model_id: "synthetic-drop-lease".into(),
+        credential_reference: None,
+        request_timeout_ms: 10_000,
+        max_input_tokens: 4_096,
+        max_output_tokens: 1_024,
+        provider_permission_generation: 1,
+    };
+
+    let (service1, _att1) = MemoryLearningService::builder(rt1.clone())
+        .control_authorities(governor.learning_service_control_authorities().unwrap())
+        .binding_source(Arc::new(FixedBinding(binding.clone())))
+        .credential_resolver(Arc::new(UnusedCred))
+        .worker_limits(MemoryLearningWorkerLimits {
+            lease_duration_secs: 120,
+            ..MemoryLearningWorkerLimits::default()
+        })
+        .start()
+        .expect("start slow service");
+
+    let mut req = finalize_request("conv-drop-lease", "turn-drop-lease");
+    req.turn.subject = rt1.subject_id().to_string();
+    req.turn.conversation.channel = "cli".into();
+    req.turn.conversation.chat_id = "chat-drop-lease".into();
+    req.turn.source.channel = "cli".into();
+    let job_id = rt1
+        .finalize_turn(req)
+        .expect("finalize turn")
+        .memory_consolidation
+        .job_id
+        .expect("job id");
+
+    let wait_start = Instant::now();
+    while server.calls.load(Ordering::SeqCst) == 0 {
+        assert!(
+            wait_start.elapsed() < Duration::from_secs(5),
+            "slow model call did not start"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    // Drop the last service handle while HTTP is blocked on the gate (without calling shutdown()).
+    let drop_started = Instant::now();
+    drop(service1);
+    assert!(
+        drop_started.elapsed() < Duration::from_secs(2),
+        "Drop must bound wait (~500ms) instead of hanging on slow HTTP"
+    );
+
+    let after_drop = rt1
+        .governance_job_status(MemoryGovernanceJobStatusRequest {
+            job_id: job_id.clone(),
+        })
+        .expect("status right after drop")
+        .job;
+    assert_eq!(
+        after_drop.status,
+        PostTurnGovernanceJobStatusV2::Pending,
+        "Drop timeout must release the 120s SQLite lease back to Pending"
+    );
+    assert!(after_drop.lease_owner.is_none());
+    assert_eq!(after_drop.attempt_count, 0);
+
+    // Unblock the fake server so it can serve the replacement service; the old detached
+    // worker will hit the stop fence and fail CAS without touching the released job.
+    let _ = gate_tx.send(());
+
+    // A fresh service with the same configured provider binding must reclaim and finish
+    // immediately without waiting 120s for lease expiry.
+    let rt2 = Arc::new(
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("drop-lease-agent", "owner-default").unwrap())
+            .scope(MemoryScope::new("cli", "chat-drop-lease").unwrap())
+            .store(store.clone())
+            .build()
+            .unwrap(),
+    );
+    let governor2 = pl3_governor(&rt2, store);
+    let (service2, _att2) = MemoryLearningService::builder(rt2.clone())
+        .control_authorities(governor2.learning_service_control_authorities().unwrap())
+        .binding_source(Arc::new(FixedBinding(binding)))
+        .credential_resolver(Arc::new(UnusedCred))
+        .start()
+        .expect("start replacement service");
+
+    let reclaim_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = rt2
+            .governance_job_status(MemoryGovernanceJobStatusRequest {
+                job_id: job_id.clone(),
+            })
+            .expect("reclaimed status")
+            .job
+            .status;
+        if status == PostTurnGovernanceJobStatusV2::Succeeded {
+            break;
+        }
+        assert!(
+            Instant::now() < reclaim_deadline,
+            "replacement service did not reclaim released lease promptly; status={status:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    service2
+        .shutdown(Instant::now() + Duration::from_secs(2))
+        .expect("shutdown replacement service");
+    let _ = std::fs::remove_dir_all(&root);
+}

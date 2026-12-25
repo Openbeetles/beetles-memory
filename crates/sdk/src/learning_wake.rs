@@ -2,28 +2,46 @@ use std::sync::{Arc, Mutex, Weak};
 
 use crate::{MemoryLearningAttachmentIdentity, MemoryLearningWakeSink};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LearningWakeScopeMode {
+    ExactScope,
+    SubjectWide,
+}
+
+struct LearningWakeSubscriber {
+    identity: MemoryLearningAttachmentIdentity,
+    mode: LearningWakeScopeMode,
+    sink: Weak<dyn MemoryLearningWakeSink>,
+}
+
 #[derive(Default)]
 pub(crate) struct LearningWakeRegistry {
-    subscribers: Mutex<
-        Vec<(
-            MemoryLearningAttachmentIdentity,
-            Weak<dyn MemoryLearningWakeSink>,
-        )>,
-    >,
+    subscribers: Mutex<Vec<LearningWakeSubscriber>>,
 }
 
 impl LearningWakeRegistry {
     pub(crate) fn register(
         &self,
         identity: MemoryLearningAttachmentIdentity,
+        mode: LearningWakeScopeMode,
         sink: Arc<dyn MemoryLearningWakeSink>,
     ) {
+        let weak = Arc::downgrade(&sink);
         let mut subscribers = self
             .subscribers
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        subscribers.retain(|(_, sink)| sink.strong_count() > 0);
-        subscribers.push((identity, Arc::downgrade(&sink)));
+        subscribers.retain(|registered| registered.sink.strong_count() > 0);
+        if subscribers.iter().any(|existing| {
+            existing.identity == identity && existing.mode == mode && existing.sink.ptr_eq(&weak)
+        }) {
+            return;
+        }
+        subscribers.push(LearningWakeSubscriber {
+            identity,
+            mode,
+            sink: weak,
+        });
     }
 
     pub(crate) fn notify(
@@ -35,7 +53,7 @@ impl LearningWakeRegistry {
                 .subscribers
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            subscribers.retain(|(_, sink)| sink.strong_count() > 0);
+            subscribers.retain(|registered| registered.sink.strong_count() > 0);
             if subscribers.is_empty() {
                 return;
             }
@@ -44,8 +62,13 @@ impl LearningWakeRegistry {
             };
             subscribers
                 .iter()
-                .filter(|(subscriber, _)| subscriber.shares_subject_with(&producer))
-                .filter_map(|(_, sink)| sink.upgrade())
+                .filter(|registered| match registered.mode {
+                    LearningWakeScopeMode::ExactScope => registered.identity == producer,
+                    LearningWakeScopeMode::SubjectWide => {
+                        registered.identity.shares_subject_with(&producer)
+                    }
+                })
+                .filter_map(|registered| registered.sink.upgrade())
                 .collect::<Vec<_>>()
         };
         for sink in live {

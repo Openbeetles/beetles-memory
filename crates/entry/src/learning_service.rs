@@ -1,14 +1,14 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use bm_sdk::{
     AuthorizedGovernanceEnvelope, GovernanceEgressAuthority, GovernanceExecutionOperation,
-    GovernanceExecutionPort, GovernanceExecutionPortFailure, ImmutableGovernanceExecutionBinding,
-    MemoryGovernanceBindingInstallRequest, MemoryLearningAttachmentIdentity,
-    MemoryLearningCycleOutcome, MemoryLearningCycleRequest, MemoryLearningEngine,
-    MemoryLearningWake, MemoryLearningWakeSink, MemoryRuntime,
+    GovernanceExecutionPort, GovernanceExecutionPortFailure, GovernanceLeaseHandle,
+    ImmutableGovernanceExecutionBinding, MemoryGovernanceBindingInstallRequest,
+    MemoryLearningAttachmentIdentity, MemoryLearningCycleOutcome, MemoryLearningCycleRequest,
+    MemoryLearningEngine, MemoryLearningWake, MemoryLearningWakeSink, MemoryRuntime,
     PostTurnGovernanceProviderProtocolV1,
 };
 use sha2::{Digest, Sha256};
@@ -501,6 +501,8 @@ struct ServiceInner {
     done_signal: Condvar,
     done_lock: Mutex<()>,
     handle: Mutex<Option<JoinHandle<()>>>,
+    active_lease: Arc<Mutex<Option<GovernanceLeaseHandle>>>,
+    worker_thread_id: OnceLock<ThreadId>,
     worker_sequence: AtomicU64,
     service_handles: AtomicU64,
     report: Mutex<MemoryLearningServiceReport>,
@@ -653,6 +655,8 @@ impl MemoryLearningServiceBuilder {
             done_signal: Condvar::new(),
             done_lock: Mutex::new(()),
             handle: Mutex::new(None),
+            active_lease: Arc::new(Mutex::new(None)),
+            worker_thread_id: OnceLock::new(),
             worker_sequence: AtomicU64::new(1),
             service_handles: AtomicU64::new(1),
             report: Mutex::new(MemoryLearningServiceReport {
@@ -673,6 +677,7 @@ impl MemoryLearningServiceBuilder {
             .name("beetle-memory-learning".to_string())
             .spawn(move || service_loop(thread_inner))
             .map_err(|error| bm_sdk::Error::io("memory_learning_service_start", error))?;
+        let _ = inner.worker_thread_id.set(handle.thread().id());
         *lock_recover(&inner.handle) = Some(handle);
         let service = MemoryLearningService {
             inner: Arc::clone(&inner),
@@ -812,6 +817,9 @@ impl MemoryLearningService {
         let credential_ref_safe_id = credential_reference_safe_id(credential_reference);
         let attachments = lock_recover(&self.inner.attachments).clone();
         for attachment in attachments {
+            if !attachment.active.load(Ordering::Acquire) {
+                continue;
+            }
             let req = bm_sdk::MemoryGovernanceCredentialChangedRequest {
                 authority: attachment.control_authorities.credential_recovery(),
                 credential_ref_safe_id: credential_ref_safe_id.clone(),
@@ -851,7 +859,6 @@ impl MemoryLearningService {
                 "canonical source identity, revision, and operation id are required",
             ));
         }
-        let attachments = lock_recover(&self.inner.attachments);
         let current = self
             .inner
             .binding_source
@@ -870,25 +877,30 @@ impl MemoryLearningService {
             ));
         }
         current.validate()?;
-        for attachment in attachments.iter() {
+        let attachments = lock_recover(&self.inner.attachments).clone();
+        for attachment in attachments {
+            if !attachment.active.load(Ordering::Acquire) {
+                continue;
+            }
             attachment
                 .engine
                 .runtime()
                 .install_governance_binding(current.install_request())?;
         }
         lock_recover(&self.inner.report).binding_ready = true;
-        drop(attachments);
         self.wake();
         Ok(())
     }
 
     pub fn provider_config_disabled(&self) {
-        let attachments = lock_recover(&self.inner.attachments);
-        for attachment in attachments.iter() {
+        let attachments = lock_recover(&self.inner.attachments).clone();
+        for attachment in attachments {
+            if !attachment.active.load(Ordering::Acquire) {
+                continue;
+            }
             attachment.engine.runtime().clear_governance_binding();
         }
         lock_recover(&self.inner.report).binding_ready = false;
-        drop(attachments);
         self.wake();
     }
 
@@ -911,7 +923,6 @@ impl MemoryLearningService {
                 "canonical source identity, revision, advanced generation, and operation id are required",
             ));
         }
-        let attachments = lock_recover(&self.inner.attachments);
         let current = self
             .inner
             .binding_source
@@ -931,7 +942,11 @@ impl MemoryLearningService {
             ));
         }
         current.validate()?;
-        for attachment in attachments.iter() {
+        let attachments = lock_recover(&self.inner.attachments).clone();
+        for attachment in attachments {
+            if !attachment.active.load(Ordering::Acquire) {
+                continue;
+            }
             let binding = attachment
                 .engine
                 .runtime()
@@ -959,7 +974,6 @@ impl MemoryLearningService {
             }
         }
         lock_recover(&self.inner.report).binding_ready = true;
-        drop(attachments);
         self.wake();
         Ok(())
     }
@@ -1024,6 +1038,8 @@ impl MemoryLearningService {
     }
 }
 
+const DROP_SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
+
 impl Drop for MemoryLearningService {
     fn drop(&mut self) {
         if self.inner.service_handles.fetch_sub(1, Ordering::AcqRel) == 1 {
@@ -1032,6 +1048,37 @@ impl Drop for MemoryLearningService {
                 self.inner.stop.store(true, Ordering::Release);
             }
             self.inner.wake.notify();
+            if self.inner.worker_thread_id.get() == Some(&std::thread::current().id()) {
+                return;
+            }
+            let deadline = Instant::now() + DROP_SHUTDOWN_WAIT;
+            let mut guard = lock_recover(&self.inner.done_lock);
+            while !self.inner.done.load(Ordering::Acquire) {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let (next, timeout) = wait_timeout_recover(
+                    self.inner
+                        .done_signal
+                        .wait_timeout(guard, deadline.saturating_duration_since(now)),
+                );
+                guard = next;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+            drop(guard);
+            if self.inner.done.load(Ordering::Acquire) {
+                if let Some(handle) = lock_recover(&self.inner.handle).take() {
+                    let _ = handle.join();
+                }
+            } else {
+                let lease = lock_recover(&self.inner.active_lease).clone();
+                if let Some(lease) = lease {
+                    let _ = lease.release_for_shutdown();
+                }
+            }
         }
     }
 }

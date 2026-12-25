@@ -37,9 +37,20 @@ impl WakeState {
     }
 }
 
+struct AttachmentScheduleState {
+    next: Option<Instant>,
+    consecutive_zero_progress_immediate: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CycleScheduleDirective {
+    wake: MemoryLearningWake,
+    zero_progress_idle: bool,
+}
+
 /// Only the worker sets a deadline. A producer clears it even if discovery is in flight.
 pub(super) struct AttachmentSchedule {
-    next: Mutex<Option<Instant>>,
+    state: Mutex<AttachmentScheduleState>,
     wake: Arc<WakeState>,
 }
 
@@ -50,7 +61,10 @@ impl AttachmentSchedule {
         subject_wide: bool,
     ) -> bm_sdk::Result<Arc<Self>> {
         let schedule = Arc::new(Self {
-            next: Mutex::new(None),
+            state: Mutex::new(AttachmentScheduleState {
+                next: None,
+                consecutive_zero_progress_immediate: 0,
+            }),
             wake: Arc::clone(wake),
         });
         if subject_wide {
@@ -62,34 +76,56 @@ impl AttachmentSchedule {
     }
 
     pub(super) fn invalidate(&self) {
-        *lock_recover(&self.next) = None;
+        let mut state = lock_recover(&self.state);
+        state.next = None;
+        state.consecutive_zero_progress_immediate = 0;
     }
 
-    fn run_if_due(&self, fallback: Duration, run: impl FnOnce() -> MemoryLearningWake) -> Instant {
+    fn run_if_due(
+        &self,
+        fallback: Duration,
+        run: impl FnOnce() -> CycleScheduleDirective,
+    ) -> Instant {
         let started = Instant::now();
         {
-            let mut next = lock_recover(&self.next);
-            if let Some(deadline) = *next {
+            let mut state = lock_recover(&self.state);
+            if let Some(deadline) = state.next {
                 if deadline > started {
                     return deadline;
                 }
             }
-            *next = Some(started);
+            state.next = Some(started);
         }
         let directive = run();
         let now = Instant::now();
-        let delay = match directive {
-            MemoryLearningWake::Immediately => Duration::ZERO,
-            MemoryLearningWake::After(duration) => duration.min(fallback),
-            MemoryLearningWake::OnNotification => fallback,
-        };
-        let mut next = lock_recover(&self.next);
+        let mut state = lock_recover(&self.state);
         // A notification received during the cycle still owns the next wake.
-        if next.is_none() {
+        if state.next.is_none() {
+            state.consecutive_zero_progress_immediate = 0;
             return now;
         }
+        let delay = match directive.wake {
+            MemoryLearningWake::Immediately if directive.zero_progress_idle => {
+                let shift = state.consecutive_zero_progress_immediate.min(16);
+                state.consecutive_zero_progress_immediate =
+                    state.consecutive_zero_progress_immediate.saturating_add(1);
+                Duration::from_secs(1u64 << shift).min(fallback)
+            }
+            MemoryLearningWake::Immediately => {
+                state.consecutive_zero_progress_immediate = 0;
+                Duration::ZERO
+            }
+            MemoryLearningWake::After(duration) => {
+                state.consecutive_zero_progress_immediate = 0;
+                duration.min(fallback)
+            }
+            MemoryLearningWake::OnNotification => {
+                state.consecutive_zero_progress_immediate = 0;
+                fallback
+            }
+        };
         let deadline = now + delay;
-        *next = Some(deadline);
+        state.next = Some(deadline);
         deadline
     }
 }
@@ -129,8 +165,9 @@ pub(super) fn service_loop(inner: Arc<ServiceInner>) {
 
 fn service_loop_with(
     inner: Arc<ServiceInner>,
-    mut cycle_fn: impl FnMut(&Arc<ServiceInner>, &AttachedRuntime) -> MemoryLearningWake,
+    mut cycle_fn: impl FnMut(&Arc<ServiceInner>, &AttachedRuntime) -> CycleScheduleDirective,
 ) {
+    let _ = inner.worker_thread_id.set(std::thread::current().id());
     let fallback = Duration::from_millis(inner.limits.reconciliation_interval_ms);
     let mut guard = WorkerDoneGuard {
         inner: &inner,
@@ -169,9 +206,12 @@ fn service_loop_with(
 fn run_attachment_cycle(
     inner: &Arc<ServiceInner>,
     attachment: &AttachedRuntime,
-) -> MemoryLearningWake {
+) -> CycleScheduleDirective {
     if !attachment.active.load(Ordering::Acquire) {
-        return MemoryLearningWake::OnNotification;
+        return CycleScheduleDirective {
+            wake: MemoryLearningWake::OnNotification,
+            zero_progress_idle: false,
+        };
     }
     let sequence = inner.worker_sequence.fetch_add(1, Ordering::AcqRel);
     let mut port = OfficialLearningExecutionPort {
@@ -180,6 +220,7 @@ fn run_attachment_cycle(
         http_client_factory: inner.http_client_factory.clone(),
         stop: Arc::clone(&inner.stop),
         attachment_active: Arc::clone(&attachment.active),
+        active_lease: Arc::clone(&inner.active_lease),
     };
     let review = inner.review_for(attachment);
     if let Some(gate) = review {
@@ -226,6 +267,11 @@ fn run_attachment_cycle(
             Err(error) => outcome = Err(error),
         }
     }
+    let zero_progress_idle = matches!(
+        outcome.as_deref(),
+        Ok(MemoryLearningCycleOutcome::Idle { reason })
+            if reason != "subject_governance_scan_pending"
+    ) && idle_reason.as_deref() != Some("idle_tick_executed");
     let mut service_report = lock_recover(&inner.report);
     service_report.cycles = service_report.cycles.saturating_add(1);
     let mut attachment_report = lock_recover(&attachment.report);
@@ -355,7 +401,10 @@ fn run_attachment_cycle(
             attachment_report.reason = service_report.reason.clone();
         }
     }
-    next_wake
+    CycleScheduleDirective {
+        wake: next_wake,
+        zero_progress_idle,
+    }
 }
 
 #[cfg(test)]
@@ -365,21 +414,73 @@ mod tests {
     #[test]
     fn a_notification_during_discovery_preempts_the_returned_deadline() {
         let schedule = AttachmentSchedule {
-            next: Mutex::new(None),
+            state: Mutex::new(AttachmentScheduleState {
+                next: None,
+                consecutive_zero_progress_immediate: 0,
+            }),
             wake: Arc::new(WakeState::new()),
         };
         let fallback = Duration::from_secs(60);
         let next = schedule.run_if_due(fallback, || {
             schedule.wake();
-            MemoryLearningWake::After(Duration::from_secs(15))
+            CycleScheduleDirective {
+                wake: MemoryLearningWake::After(Duration::from_secs(15)),
+                zero_progress_idle: false,
+            }
         });
         assert!(next <= Instant::now());
-        let next = schedule.run_if_due(fallback, || MemoryLearningWake::OnNotification);
+        let next = schedule.run_if_due(fallback, || CycleScheduleDirective {
+            wake: MemoryLearningWake::OnNotification,
+            zero_progress_idle: false,
+        });
         assert!(next > Instant::now());
         assert_eq!(
             schedule.run_if_due(fallback, || panic!("idle queue was scanned")),
             next
         );
+    }
+
+    #[test]
+    fn zero_progress_idle_immediate_backs_off_without_throttling_subject_scan_or_progress() {
+        let schedule = AttachmentSchedule {
+            state: Mutex::new(AttachmentScheduleState {
+                next: None,
+                consecutive_zero_progress_immediate: 0,
+            }),
+            wake: Arc::new(WakeState::new()),
+        };
+        let fallback = Duration::from_secs(10);
+
+        let before = Instant::now();
+        let d1 = schedule.run_if_due(fallback, || CycleScheduleDirective {
+            wake: MemoryLearningWake::Immediately,
+            zero_progress_idle: true,
+        });
+        assert!(d1.saturating_duration_since(before) >= Duration::from_millis(900));
+
+        // Force due without clearing backoff counter (simulating timer expiry).
+        lock_recover(&schedule.state).next = Some(Instant::now() - Duration::from_millis(1));
+        let before2 = Instant::now();
+        let d2 = schedule.run_if_due(fallback, || CycleScheduleDirective {
+            wake: MemoryLearningWake::Immediately,
+            zero_progress_idle: true,
+        });
+        assert!(d2.saturating_duration_since(before2) >= Duration::from_millis(1_900));
+
+        // Explicit wake/invalidate clears backoff immediately.
+        schedule.invalidate();
+        assert_eq!(
+            lock_recover(&schedule.state).consecutive_zero_progress_immediate,
+            0
+        );
+
+        // Multi-scope pagination (zero_progress_idle: false) must remain immediate.
+        let before3 = Instant::now();
+        let d3 = schedule.run_if_due(fallback, || CycleScheduleDirective {
+            wake: MemoryLearningWake::Immediately,
+            zero_progress_idle: false,
+        });
+        assert!(d3.saturating_duration_since(before3) < Duration::from_millis(50));
     }
 
     #[test]
@@ -486,6 +587,8 @@ mod tests {
             done_signal: Condvar::new(),
             done_lock: Mutex::new(()),
             handle: Mutex::new(None),
+            active_lease: Arc::new(Mutex::new(None)),
+            worker_thread_id: OnceLock::new(),
             worker_sequence: AtomicU64::new(1),
             service_handles: AtomicU64::new(1),
             report: Mutex::new(MemoryLearningServiceReport {

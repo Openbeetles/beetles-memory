@@ -143,7 +143,7 @@ impl MemoryRuntime {
         self.config
             .store
             .learning_wake_registry()
-            .notify(|| self.governance_attachment_identity());
+            .notify(|| self.learning_wake_identity());
         let live = {
             let mut sinks = self
                 .learning_wake_sinks
@@ -162,20 +162,34 @@ impl MemoryRuntime {
     }
 
     pub fn register_learning_wake_sink(&self, sink: Arc<dyn MemoryLearningWakeSink>) {
-        self.learning_wake_sinks
+        if let Ok(identity) = self.learning_wake_identity() {
+            self.config.store.learning_wake_registry().register(
+                identity,
+                crate::learning_wake::LearningWakeScopeMode::ExactScope,
+                sink,
+            );
+            return;
+        }
+        let weak = Arc::downgrade(&sink);
+        let mut sinks = self
+            .learning_wake_sinks
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(Arc::downgrade(&sink));
+            .unwrap_or_else(|e| e.into_inner());
+        sinks.retain(|registered| registered.strong_count() > 0);
+        if !sinks.iter().any(|registered| registered.ptr_eq(&weak)) {
+            sinks.push(weak);
+        }
     }
 
     pub fn register_subject_learning_wake_sink(
         &self,
         sink: Arc<dyn MemoryLearningWakeSink>,
     ) -> Result<()> {
-        self.config
-            .store
-            .learning_wake_registry()
-            .register(self.governance_attachment_identity()?, sink);
+        self.config.store.learning_wake_registry().register(
+            self.governance_attachment_identity()?,
+            crate::learning_wake::LearningWakeScopeMode::SubjectWide,
+            sink,
+        );
         Ok(())
     }
 
@@ -254,10 +268,7 @@ impl MemoryRuntime {
         self.config.clock.now_secs().max(1)
     }
 
-    pub(crate) fn governance_attachment_identity(
-        &self,
-    ) -> Result<MemoryLearningAttachmentIdentity> {
-        self.ensure_subject_authority()?;
+    pub(crate) fn learning_wake_identity(&self) -> Result<MemoryLearningAttachmentIdentity> {
         let reg_digest = format!("sha256:{}", self.config.store.bound_authority_digest()?);
         Ok(MemoryLearningAttachmentIdentity::new(
             self.config.store.store_authority_digest().to_owned(),
@@ -267,6 +278,13 @@ impl MemoryRuntime {
             self.config.scope.channel.clone(),
             self.config.scope.chat_id.clone(),
         ))
+    }
+
+    pub(crate) fn governance_attachment_identity(
+        &self,
+    ) -> Result<MemoryLearningAttachmentIdentity> {
+        self.ensure_subject_authority()?;
+        self.learning_wake_identity()
     }
 
     pub fn learning_service_status_authority(
@@ -625,6 +643,43 @@ impl MemoryRuntime {
         let job = *self.yield_claimed_governance_job_boxed(request)?;
         self.notify_wake_sinks();
         Ok(MemoryGovernanceClaimedJobYieldReport { job })
+    }
+
+    #[inline(never)]
+    pub(crate) fn release_claimed_governance_job_for_shutdown(
+        &self,
+        job_id: &str,
+        lease_owner: &str,
+        lease_epoch: u64,
+    ) -> Result<bool> {
+        let _guard = self.config.store.transcript_guard()?;
+        let Some(mut job) = self.config.store.get_json_boxed::<PostTurnGovernanceJob>(
+            NS_GOV_JOB,
+            &self.governance_job_key(job_id),
+        )?
+        else {
+            return Ok(false);
+        };
+        let now = self.governance_now_secs();
+        if job.status != PostTurnGovernanceJobStatusV2::Leased
+            || job.lease_owner.as_deref() != Some(lease_owner)
+            || job.lease_epoch != lease_epoch
+            || job.lease_until.is_none_or(|until| until <= now)
+        {
+            return Ok(false);
+        }
+        job.status = PostTurnGovernanceJobStatusV2::Pending;
+        job.attempt_count = job.attempt_count.saturating_sub(1);
+        job.lease_owner = None;
+        job.lease_until = None;
+        job.attempt_authority = None;
+        job.next_attempt_at = Some(now);
+        job.state_revision = job.state_revision.saturating_add(1);
+        job.updated_at = now.max(job.updated_at);
+        self.save_gov_job(&job)?;
+        drop(_guard);
+        self.notify_wake_sinks();
+        Ok(true)
     }
 
     #[inline(never)]

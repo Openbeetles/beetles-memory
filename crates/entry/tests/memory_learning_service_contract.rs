@@ -1063,3 +1063,201 @@ fn dropping_the_last_service_handle_stops_the_worker_with_live_attachment_handle
         "last service handle drop must immediately fence new work"
     );
 }
+
+#[test]
+fn default_non_subject_wide_wakes_on_reopened_same_scope_runtime_without_double_wake() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingWakeSink(AtomicUsize);
+    impl bm_sdk::MemoryLearningWakeSink for CountingWakeSink {
+        fn wake(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let profile = support::host_production_profile();
+    let store = MemoryStoreHandle::open(
+        StoreBackendConfig::in_memory(profile).expect("in-memory Store config"),
+    )
+    .expect("Store");
+    let registry = two_agent_registry();
+    let rt_attached = runtime_for_subject(store.clone(), registry.clone(), "agent-a");
+    let rt_reopened_same_scope = runtime_for_subject(store.clone(), registry.clone(), "agent-a");
+    let rt_other_chat = Arc::new(
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("agent-a", "owner-shared").expect("identity"))
+            .scope(MemoryScope::new("desktop.embedded", "other-chat").expect("other chat scope"))
+            .store(store.clone())
+            .subject_registry(registry.clone())
+            .subject_id(default_agent_subject_id("agent-a"))
+            .build()
+            .expect("other chat runtime"),
+    );
+    let governor = runtime_for_subject_and_actor(
+        store,
+        registry,
+        "agent-a",
+        &bm_sdk::system_governor_subject_id("owner-shared"),
+    );
+    let controls = governor
+        .learning_service_control_authorities()
+        .expect("governor controls");
+
+    let counter = Arc::new(CountingWakeSink(AtomicUsize::new(0)));
+    rt_attached.register_learning_wake_sink(counter.clone());
+    // Re-registering the same sink must deduplicate and never double-wake.
+    rt_attached.register_learning_wake_sink(counter.clone());
+
+    let (service, _attachment) = MemoryLearningService::builder(Arc::clone(&rt_attached))
+        .control_authorities(controls)
+        .binding_source(Arc::new(NoBindingSource))
+        .credential_resolver(Arc::new(UnusedCredentialResolver))
+        .worker_limits(bm_entry::MemoryLearningWorkerLimits {
+            reconciliation_interval_ms: 60_000,
+            ..bm_entry::MemoryLearningWorkerLimits::default()
+        })
+        .start()
+        .expect("default !subject_wide service");
+
+    // Different chat on the same subject must not wake ExactScope sink.
+    let mut other_req = finalize_request();
+    other_req.turn.subject = default_agent_subject_id("agent-a");
+    other_req.turn.turn_id = "turn-other".to_string();
+    other_req.turn.conversation.chat_id = "other-chat".to_string();
+    other_req.turn.conversation.conversation_id = Some("conv-other".to_string());
+    rt_other_chat
+        .finalize_turn(other_req)
+        .expect("other chat finalize");
+    assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+
+    // Same scope on a newly opened MemoryRuntime handle must wake in milliseconds, exactly once.
+    let mut same_scope_req = finalize_request();
+    same_scope_req.turn.subject = default_agent_subject_id("agent-a");
+    same_scope_req.turn.turn_id = "turn-reopen".to_string();
+    same_scope_req.turn.conversation.conversation_id = Some("conv-reopen".to_string());
+    let started = Instant::now();
+    let finalized = rt_reopened_same_scope
+        .finalize_turn(same_scope_req)
+        .expect("reopened runtime finalize");
+    let job_id = finalized.memory_consolidation.job_id.expect("job id");
+    assert_eq!(
+        counter.0.load(Ordering::SeqCst),
+        1,
+        "same-scope submission via separate MemoryRuntime must wake ExactScope exactly once"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let status = rt_attached
+            .governance_job_status(bm_sdk::MemoryGovernanceJobStatusRequest {
+                job_id: job_id.clone(),
+            })
+            .expect("job status")
+            .job
+            .status;
+        if status == PostTurnGovernanceJobStatusV2::BlockedConfiguration {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "default !subject_wide service did not wake promptly from reopened runtime; status={status:?}"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "wake should not fall back to 60s reconciliation interval"
+    );
+
+    service
+        .shutdown(Instant::now() + Duration::from_secs(2))
+        .expect("bounded shutdown");
+}
+
+#[cfg(feature = "nonproduction-replay-harness")]
+#[test]
+fn provider_config_and_permission_callbacks_do_not_hold_attachments_lock() {
+    let profile = support::host_production_profile();
+    let store = MemoryStoreHandle::open(
+        StoreBackendConfig::in_memory(profile).expect("in-memory Store config"),
+    )
+    .expect("Store");
+    let registry = two_agent_registry();
+    let runtime_a = runtime_for_subject(store.clone(), registry.clone(), "agent-a");
+    let runtime_b = runtime_for_subject(store.clone(), registry.clone(), "agent-b");
+    let governor_a = runtime_for_subject_and_actor(
+        store.clone(),
+        registry.clone(),
+        "agent-a",
+        &bm_sdk::system_governor_subject_id("owner-shared"),
+    );
+    let governor_b = runtime_for_subject_and_actor(
+        store,
+        registry,
+        "agent-b",
+        &bm_sdk::system_governor_subject_id("owner-shared"),
+    );
+    let controls_a = governor_a
+        .learning_service_control_authorities()
+        .expect("controls a");
+    let controls_b = governor_b
+        .learning_service_control_authorities()
+        .expect("controls b");
+    let status_authority = governor_a
+        .learning_service_status_authority()
+        .expect("status authority");
+    let source = Arc::new(BlockingBindingSource::new());
+
+    let (service, attachment_a) = MemoryLearningService::builder(runtime_a)
+        .control_authorities(controls_a)
+        .binding_source(source.clone())
+        .credential_resolver(Arc::new(UnusedCredentialResolver))
+        .worker_limits(bm_entry::MemoryLearningWorkerLimits {
+            max_attachments: 2,
+            ..bm_entry::MemoryLearningWorkerLimits::default()
+        })
+        .start()
+        .expect("service start");
+
+    source.block_next_install(2);
+    let cfg_service = service.clone();
+    let cfg_thread = std::thread::spawn(move || {
+        cfg_service.provider_config_changed("primary-provider", 2, "op-cfg-lockfree")
+    });
+    source.wait_until_install_is_blocked();
+
+    // While provider_config_changed is blocked in current_binding(), attachments lock must be free.
+    let probe_started = Instant::now();
+    service.wake();
+    let _ = service
+        .status(MemoryLearningServiceStatusRequest {
+            authority: status_authority.clone(),
+        })
+        .expect("status while config callback blocked");
+    let attachment_b = service
+        .attach_runtime(runtime_b, controls_b)
+        .expect("attach while config callback blocked");
+    attachment_a.detach().expect("detach while blocked");
+    assert!(
+        probe_started.elapsed() < Duration::from_secs(1),
+        "wake/attach/detach must not block behind provider_config_changed"
+    );
+
+    source.release_install();
+    cfg_thread
+        .join()
+        .expect("cfg thread")
+        .expect("provider_config_changed completes cleanly");
+
+    service.provider_config_disabled();
+    let report = service
+        .status(MemoryLearningServiceStatusRequest {
+            authority: status_authority,
+        })
+        .expect("status after disable");
+    assert!(!report.binding_ready);
+    drop(attachment_b);
+    service
+        .shutdown(Instant::now() + Duration::from_secs(2))
+        .expect("bounded shutdown");
+}

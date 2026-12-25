@@ -440,6 +440,24 @@ impl AuthorizedGovernanceEnvelope {
     }
 }
 
+#[derive(Clone)]
+pub struct GovernanceLeaseHandle {
+    runtime: Arc<MemoryRuntime>,
+    job_id: String,
+    lease_owner: String,
+    lease_epoch: u64,
+}
+
+impl GovernanceLeaseHandle {
+    pub fn release_for_shutdown(&self) -> Result<bool> {
+        self.runtime.release_claimed_governance_job_for_shutdown(
+            &self.job_id,
+            &self.lease_owner,
+            self.lease_epoch,
+        )
+    }
+}
+
 pub struct GovernanceEgressAuthority {
     runtime: Arc<MemoryRuntime>,
     job_id: String,
@@ -448,6 +466,15 @@ pub struct GovernanceEgressAuthority {
 }
 
 impl GovernanceEgressAuthority {
+    pub fn lease_handle(&self) -> GovernanceLeaseHandle {
+        GovernanceLeaseHandle {
+            runtime: Arc::clone(&self.runtime),
+            job_id: self.job_id.clone(),
+            lease_owner: self.lease_owner.clone(),
+            lease_epoch: self.lease_epoch,
+        }
+    }
+
     pub fn revalidate_before_egress(&self) -> Result<()> {
         self.runtime.ensure_subject_authority()?;
         self.runtime.revalidate_governance_egress_authority(

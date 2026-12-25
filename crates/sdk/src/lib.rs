@@ -527,7 +527,7 @@ pub use capability_snapshot::{
 pub use learning::{
     AuthorizedGovernanceEnvelope, CooperativeYieldReason, GovernanceCommitAuthority,
     GovernanceEgressAuthority, GovernanceExecutionOperation, GovernanceExecutionPort,
-    GovernanceExecutionPortFailure, ImmutableGovernanceExecutionBinding,
+    GovernanceExecutionPortFailure, GovernanceLeaseHandle, ImmutableGovernanceExecutionBinding,
     MemoryLearningAttachmentIdentity, MemoryLearningAttachmentStatusAuthority,
     MemoryLearningCycleOutcome, MemoryLearningCycleReport, MemoryLearningCycleRequest,
     MemoryLearningEngine, MemoryLearningServiceControlAuthorities,

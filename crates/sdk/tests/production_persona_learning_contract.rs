@@ -829,6 +829,50 @@ fn source_review_recovery_proof(config: StoreBackendConfig, persistent: bool) {
         .unwrap();
     assert!(matches!(held, SubjectSoulReadOutcomeV1::Verified { view }
         if !view.source_read_availability.permits_content() && view.runtime_private_core.is_none()));
+    struct ZeroLlmHttp;
+    impl LlmHttpClient for ZeroLlmHttp {
+        fn do_post(
+            &mut self,
+            _: &str,
+            _: &[(&str, &str)],
+            _: &[u8],
+        ) -> Result<(u16, ResponseBody)> {
+            panic!("SourceReviewPending idle tick must not issue HTTP calls");
+        }
+    }
+    struct ZeroLlmClient;
+    impl LlmClient for ZeroLlmClient {
+        fn chat(
+            &self,
+            _: &mut dyn LlmHttpClient,
+            _: &str,
+            _: &[Message],
+            _: Option<&[ToolSpec]>,
+            _: ToolChoicePolicy,
+        ) -> Result<LlmResponse> {
+            panic!("SourceReviewPending idle tick must not invoke LLM");
+        }
+    }
+    let pending_cadence = runtime.read_autonomy_cadence().unwrap();
+    assert_eq!(
+        pending_cadence.availability,
+        AutonomyCadenceAvailability::StrategyNotInitialized
+    );
+    assert!(!pending_cadence.idle_enabled);
+    assert_eq!(pending_cadence.next_eligible_idle_at, None);
+    let pending_idle = runtime
+        .run_idle_self_runtime_tick(
+            &mut ZeroLlmHttp,
+            &ZeroLlmClient,
+            MemoryIdleSelfRuntimeRequest::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        pending_idle.disposition,
+        AutonomyIdleDisposition::SkippedDisabled
+    );
+    assert_eq!(pending_idle.next_eligible_idle_at, None);
+    assert_eq!(pending_idle.reason, "soul_source_review_pending");
     let pending = runtime
         .project(MemoryProjectionRequest {
             binding: ProceduralProjectionBindingV1::Turn {

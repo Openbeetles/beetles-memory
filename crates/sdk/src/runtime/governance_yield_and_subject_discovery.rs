@@ -2,7 +2,10 @@ use super::*;
 
 use bm_core::memory::RelationshipScope;
 
-use crate::store_internal::post_turn_governance::yield_claimed_governance_job as store_yield_claimed_job;
+use crate::store_internal::post_turn_governance::{
+    release_claimed_governance_job_for_shutdown as store_release_claimed_job_for_shutdown,
+    yield_claimed_governance_job as store_yield_claimed_job,
+};
 use crate::{MemoryGovernanceClaimedJobYieldReport, MemoryGovernanceClaimedJobYieldRequest};
 
 impl MemoryRuntime {
@@ -93,6 +96,37 @@ impl MemoryRuntime {
             self.config.clock.now_secs(),
         )?;
         Ok(Box::new(job))
+    }
+
+    pub(crate) fn release_claimed_governance_job_for_shutdown(
+        &self,
+        job_id: &str,
+        lease_owner: &str,
+        lease_epoch: u64,
+    ) -> Result<bool> {
+        self.ensure_visible("maintain", self.capabilities.maintenance)?;
+        let Some(store_platform) = self.config.store_platform.as_ref() else {
+            return Ok(false);
+        };
+        let Some(before) = read_governance_job(store_platform, job_id.trim())? else {
+            return Ok(false);
+        };
+        self.validate_governance_job_runtime_scope(&before)?;
+        let now_secs = self.governance_now_secs().max(1);
+        let released = store_release_claimed_job_for_shutdown(
+            store_platform,
+            self.memory_write_transaction_scope()
+                .with_conversation(before.identity.conversation_id.clone()),
+            &self.runtime_budget(),
+            &before.job_id,
+            lease_owner,
+            lease_epoch,
+            now_secs,
+        )?;
+        if released {
+            self.notify_learning_wake_sinks();
+        }
+        Ok(released)
     }
 
     pub(crate) fn discover_semantic_governance_job(

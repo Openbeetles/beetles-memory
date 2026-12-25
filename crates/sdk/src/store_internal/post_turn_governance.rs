@@ -1812,7 +1812,9 @@ use self::reconcile_and_audit::replace_scope_index_ref;
 #[allow(unused_imports)]
 pub(crate) use self::reconcile_and_audit::{append_terminal_ref, outside_recent_terminal_window};
 #[cfg(not(feature = "target-esp"))]
-pub(crate) use self::yield_and_discovery::yield_claimed_governance_job;
+pub(crate) use self::yield_and_discovery::{
+    release_claimed_governance_job_for_shutdown, yield_claimed_governance_job,
+};
 
 #[cfg(all(test, feature = "nonproduction-replay-harness"))]
 #[path = "post_turn_governance/method_source_tests.rs"]

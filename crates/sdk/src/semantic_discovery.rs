@@ -291,11 +291,32 @@ mod tests {
                 "chat".to_owned(),
             )
         };
-        registry.register(identity("agent-a", "cli"), scan.clone());
+        registry.register(
+            identity("agent-a", "cli"),
+            crate::learning_wake::LearningWakeScopeMode::SubjectWide,
+            scan.clone(),
+        );
         registry.notify(|| Ok(identity("agent-b", "web")));
         assert_eq!(scan.generation(), 0);
         registry.notify(|| Ok(identity("agent-a", "web")));
         assert_eq!(scan.generation(), 1);
+
+        let exact = std::sync::Arc::new(SubjectGovernanceScanState::default());
+        registry.register(
+            identity("agent-a", "cli"),
+            crate::learning_wake::LearningWakeScopeMode::ExactScope,
+            exact.clone(),
+        );
+        // Duplicate exact registration must deduplicate and not double-wake.
+        registry.register(
+            identity("agent-a", "cli"),
+            crate::learning_wake::LearningWakeScopeMode::ExactScope,
+            exact.clone(),
+        );
+        registry.notify(|| Ok(identity("agent-a", "web")));
+        assert_eq!(exact.generation(), 0);
+        registry.notify(|| Ok(identity("agent-a", "cli")));
+        assert_eq!(exact.generation(), 1);
     }
 
     fn job(turn_id: &str, now: u64) -> PostTurnGovernanceJob {

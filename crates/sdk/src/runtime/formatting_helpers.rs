@@ -420,16 +420,13 @@ impl MemoryRuntime {
         self.config.clock.now_secs()
     }
 
-    pub(crate) fn governance_attachment_identity(
-        &self,
-    ) -> Result<crate::MemoryLearningAttachmentIdentity> {
+    pub(crate) fn learning_wake_identity(&self) -> Result<crate::MemoryLearningAttachmentIdentity> {
         let store = self.config.store_platform.as_ref().ok_or_else(|| {
             Error::config(
                 "memory_learning_attachment",
                 "StorePlatform authority is unavailable",
             )
         })?;
-        self.ensure_subject_authority()?;
         Ok(crate::MemoryLearningAttachmentIdentity::new(
             store.learning_store_authority_digest(),
             format!(
@@ -441,6 +438,14 @@ impl MemoryRuntime {
             self.config.scope.channel.clone(),
             self.config.scope.chat_id.clone(),
         ))
+    }
+
+    pub(crate) fn governance_attachment_identity(
+        &self,
+    ) -> Result<crate::MemoryLearningAttachmentIdentity> {
+        let identity = self.learning_wake_identity()?;
+        self.ensure_subject_authority()?;
+        Ok(identity)
     }
 
     pub fn learning_service_status_authority(

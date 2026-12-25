@@ -55,6 +55,17 @@ pub(super) struct OfficialLearningExecutionPort {
     pub(super) http_client_factory: Option<Arc<dyn crate::GovernanceLlmHttpClientFactory>>,
     pub(super) stop: Arc<AtomicBool>,
     pub(super) attachment_active: Arc<AtomicBool>,
+    pub(super) active_lease: Arc<Mutex<Option<bm_sdk::GovernanceLeaseHandle>>>,
+}
+
+struct ActiveLeaseGuard<'a> {
+    slot: &'a Mutex<Option<bm_sdk::GovernanceLeaseHandle>>,
+}
+
+impl Drop for ActiveLeaseGuard<'_> {
+    fn drop(&mut self) {
+        *lock_recover(self.slot) = None;
+    }
 }
 
 impl GovernanceExecutionPort for OfficialLearningExecutionPort {
@@ -69,6 +80,10 @@ impl GovernanceExecutionPort for OfficialLearningExecutionPort {
         egress: &GovernanceEgressAuthority,
         operation: &mut dyn GovernanceExecutionOperation,
     ) -> std::result::Result<(), GovernanceExecutionPortFailure> {
+        *lock_recover(&self.active_lease) = Some(egress.lease_handle());
+        let _active_lease_guard = ActiveLeaseGuard {
+            slot: &self.active_lease,
+        };
         let Some(http_client_factory) = &self.http_client_factory else {
             let _ = (binding, egress, operation);
             return Err(GovernanceExecutionPortFailure::CapabilityUnavailable);
@@ -421,11 +436,7 @@ pub(super) fn run_idle_autonomy_tick_if_due(
     )?;
     let next_wake = report.next_eligible_idle_at.map(|next_at| {
         let delay = next_at.saturating_sub(runtime.config().clock.now_secs());
-        if delay == 0 {
-            MemoryLearningWake::Immediately
-        } else {
-            MemoryLearningWake::After(Duration::from_secs(delay))
-        }
+        MemoryLearningWake::After(Duration::from_secs(delay.max(1)))
     });
     Ok(Some((next_wake, report.reason)))
 }

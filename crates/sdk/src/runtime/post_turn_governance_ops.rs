@@ -641,19 +641,32 @@ impl MemoryRuntime {
     }
 
     pub fn register_learning_wake_sink(&self, sink: Arc<dyn crate::MemoryLearningWakeSink>) {
+        if let Some(store) = &self.config.store_platform {
+            if let Ok(identity) = self.learning_wake_identity() {
+                store.learning_wake_registry.register(
+                    identity,
+                    crate::learning_wake::LearningWakeScopeMode::ExactScope,
+                    sink,
+                );
+                return;
+            }
+        }
+        let weak = Arc::downgrade(&sink);
         let mut sinks = self
             .learning_wake_sinks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sinks.retain(|registered| registered.strong_count() > 0);
-        sinks.push(Arc::downgrade(&sink));
+        if !sinks.iter().any(|registered| registered.ptr_eq(&weak)) {
+            sinks.push(weak);
+        }
     }
 
     pub(super) fn notify_learning_wake_sinks(&self) {
         if let Some(store) = &self.config.store_platform {
             store
                 .learning_wake_registry
-                .notify(|| self.governance_attachment_identity());
+                .notify(|| self.learning_wake_identity());
         }
         let live = {
             let mut sinks = self
@@ -679,9 +692,11 @@ impl MemoryRuntime {
                 "StorePlatform authority is unavailable",
             )
         })?;
-        store
-            .learning_wake_registry
-            .register(self.governance_attachment_identity()?, sink);
+        store.learning_wake_registry.register(
+            self.governance_attachment_identity()?,
+            crate::learning_wake::LearningWakeScopeMode::SubjectWide,
+            sink,
+        );
         Ok(())
     }
 

@@ -507,6 +507,7 @@ mod http_client_tests {
             http_client_factory: Some(factory.clone()),
             stop,
             attachment_active,
+            active_lease: Arc::new(std::sync::Mutex::new(None)),
         };
         assert!(port.execution_available());
 
