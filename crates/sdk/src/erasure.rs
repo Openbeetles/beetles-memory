@@ -157,28 +157,29 @@ mod compact {
     use super::*;
     use crate::{MemoryRuntime, MemoryStoreHandle};
     use bm_core::skills::RuntimeSkillOwnerLocator;
-    fn unsupported<T>() -> Result<T> {
-        Err(bm_core::Error::config_code(
+    fn unsupported<T>(runtime: &MemoryRuntime) -> Result<T> {
+        Err(runtime.reject_unsupported_on_esp(
             "subject_erasure",
-            "unsupported_plane_on_esp",
+            "subject_erasure",
+            "subject_erasure",
         ))
     }
     impl MemoryStoreHandle {
         pub fn inspect_retired_subject_residue(
             &self,
-            _: &MemoryRuntime,
+            runtime: &MemoryRuntime,
             _: &mut dyn RetirementAuthority,
             _: RetiredSubjectResidueInspectRequest,
         ) -> Result<RetiredSubjectResidueReport> {
-            unsupported()
+            unsupported(runtime)
         }
         pub fn erase_retired_subject_residue(
             &self,
-            _: &MemoryRuntime,
+            runtime: &MemoryRuntime,
             _: &mut dyn RetirementAuthority,
             _: RetiredSubjectResidueEraseRequest,
         ) -> Result<SubjectErasureReport> {
-            unsupported()
+            unsupported(runtime)
         }
     }
     impl MemoryRuntime {
@@ -187,13 +188,13 @@ mod compact {
             _: &RuntimeSkillOwnerLocator,
             _: &str,
         ) -> Result<SubjectErasureReport> {
-            unsupported()
+            unsupported(self)
         }
         pub fn continuity_capsule_set_digest(&self) -> Result<String> {
-            unsupported()
+            unsupported(self)
         }
         pub fn erase_continuity_capsules(&self, _: &str, _: &str) -> Result<SubjectErasureReport> {
-            unsupported()
+            unsupported(self)
         }
     }
 }

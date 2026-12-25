@@ -130,7 +130,18 @@ fn public_checkpoint_300_routes_only_the_301st_turn_and_masks_durable_receipts_a
         .err()
         .expect("historical projection is unavailable on ESP");
         assert_eq!(historical.stage(), "governed_historical_recall");
-        assert!(historical.to_string().contains("unsupported_plane_on_esp"));
+        assert_eq!(
+            historical.class(),
+            Some(bm_core::ErrorClass::CapabilityUnavailable)
+        );
+        assert!(matches!(
+            historical,
+            Error::CapabilityUnavailable {
+                stage: "governed_historical_recall",
+                reason: bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
+                ..
+            }
+        ));
     }
     rt.finalize_turn(turn(&rt, "long", 301)).unwrap();
     assert_eq!(project(&rt, 8), ["input 301", "output 301"]);

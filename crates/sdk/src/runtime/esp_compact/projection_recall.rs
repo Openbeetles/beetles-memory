@@ -212,19 +212,26 @@ impl MemoryRuntime {
         hits
     }
 
-    pub(super) fn load_visible_ltm_entries(
+    fn load_visible_ltm_entries_with_stats(
         &self,
         query: &str,
         limit: usize,
-    ) -> Result<Vec<LongTermMemoryEntry>> {
+    ) -> Result<(Vec<LongTermMemoryEntry>, u32, u32)> {
         let prefix = self.ltm_prefix();
         let rows = self
             .config
             .store
             .list_json_prefix_boxed::<LongTermMemoryEntry>(NS_LTM, &prefix, 256)?;
         let query_lower = query.trim().to_ascii_lowercase();
+        let mut scanned = 0u32;
+        let mut private_raw = 0u32;
         let mut scored = Vec::new();
         for (key, entry) in rows {
+            scanned = scanned.saturating_add(1);
+            if !entry.privacy.projection_content_allowed() {
+                private_raw = private_raw.saturating_add(1);
+                continue;
+            }
             if !self.visible_fact(&key, &entry)? {
                 continue;
             }
@@ -237,7 +244,19 @@ impl MemoryRuntime {
                 .then_with(|| a.1.id.cmp(&b.1.id))
         });
         scored.truncate(limit.max(1));
-        Ok(scored.into_iter().map(|(_, e)| *e).collect())
+        Ok((
+            scored.into_iter().map(|(_, e)| *e).collect(),
+            scanned,
+            private_raw,
+        ))
+    }
+
+    pub(super) fn load_visible_ltm_entries(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<LongTermMemoryEntry>> {
+        Ok(self.load_visible_ltm_entries_with_stats(query, limit)?.0)
     }
 
     #[inline(never)]
@@ -367,9 +386,12 @@ impl MemoryRuntime {
             "capability_catalog:sha256:{}",
             domain_separated_sha256("esp_cap_catalog_v1", &[&cat_json])
         );
+        let disclosure_flags = self.config.privacy_policy.disclosure_flags();
         let priv_ref = RecallPrivateAdmissionCommitmentRef::derive(&[
+            &disclosure_flags,
             self.config.memory_space_id.as_bytes(),
             self.config.subject_id.as_bytes(),
+            self.config.scoped_runtime.actor_subject_id.as_bytes(),
         ]);
         let ceilings = GovernedRecallBudgetSafeCeilingsV1 {
             max_validity_joins: budget.governed_state_budget.max_validity_joins.max(1) as u64,
@@ -390,7 +412,6 @@ impl MemoryRuntime {
             effective_selected_candidates: budget
                 .recall_delivery_budget
                 .max_selected_candidates
-                .max(selected_entries.len())
                 .max(1) as u64,
         };
         let authority = RecallOperationAuthoritySafeViewV1::new(
@@ -489,25 +510,33 @@ impl MemoryRuntime {
     #[inline(never)]
     fn recall_boxed(&self, request: MemoryRecallRequest) -> Result<Box<MemoryRecallReport>> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
-        self.ensure_visible("recall", self.capabilities.recall)?;
         if matches!(
             request.temporal_operation,
             MemoryRecallTemporalOperation::HistoricalAsOf { .. }
         ) {
-            return Err(Error::config_code(
+            return Err(self.reject_unsupported_on_esp(
                 "governed_historical_recall",
-                "unsupported_plane_on_esp",
+                "historical_as_of_recall",
+                "recall.historical_as_of",
             ));
         }
         if !request.structured_query_facets.is_empty() {
-            return Err(Error::config_code(
+            return Err(self.reject_unsupported_on_esp(
                 "memory_facet_query",
-                "unsupported_plane_on_esp",
+                "memory_facet_query",
+                "recall.facet_query",
             ));
         }
+        self.ensure_visible("recall", self.capabilities.recall)?;
         let _guard = self.config.store.transcript_guard()?;
-        let limit = request.limit.clamp(1, 16);
-        let mut entries = self.load_visible_ltm_entries(&request.query, limit.max(6))?;
+        let recall_budget = self.shared_runtime_budget();
+        let max_sel = recall_budget
+            .recall_delivery_budget
+            .max_selected_candidates
+            .max(1);
+        let limit = request.limit.clamp(1, max_sel);
+        let (mut entries, scanned_ltm, private_raw_ltm) =
+            self.load_visible_ltm_entries_with_stats(&request.query, limit.max(max_sel.min(6)))?;
         let working =
             self.working_from_selected(&request.query, &entries[..entries.len().min(6)])?;
         entries.truncate(limit);
@@ -518,8 +547,7 @@ impl MemoryRuntime {
             )?,
         );
         let (delivery_report, source_candidate_ids) =
-            Self::recall_delivery(&entries, request.limit);
-        let recall_budget = self.shared_runtime_budget();
+            Self::recall_delivery(&entries, request.limit, &recall_budget);
         let now_secs = self.config.clock.now_secs().max(1);
         let rskill_eval =
             self.evaluate_esp_runtime_skills(&request.query, &recall_budget, now_secs)?;
@@ -550,6 +578,9 @@ impl MemoryRuntime {
             false,
             "recall_completed",
         );
+        let privacy_passed = entries
+            .iter()
+            .all(|entry| entry.privacy.projection_content_allowed());
         Ok(Box::new(MemoryRecallReport {
             shared_facts: Vec::new(),
             query: request.query,
@@ -575,10 +606,10 @@ impl MemoryRuntime {
             compact_graph: CompactMemoryGraph::default(),
             delivery_report,
             privacy_report: MemoryEvalRecallPrivacyReport {
-                passed: true,
-                checked_long_term_owner_count: entries.len() as u32,
+                passed: privacy_passed,
+                checked_long_term_owner_count: scanned_ltm,
                 checked_evidence_document_owner_count: 0,
-                private_raw_candidate_count: 0,
+                private_raw_candidate_count: private_raw_ltm,
                 redacted_candidate_ids: Vec::new(),
                 failures: Vec::new(),
             },
@@ -593,18 +624,26 @@ impl MemoryRuntime {
     fn recall_delivery(
         entries: &[LongTermMemoryEntry],
         requested_limit: usize,
+        budget: &bm_core::budget::RuntimeBudgetReport,
     ) -> (MemoryRecallDeliveryReport, Vec<String>) {
+        let render_budget_chars = budget
+            .recall_delivery_budget
+            .max_capsule_chars
+            .min(budget.projection_render_budget.system_block_max_chars)
+            .max(1);
+        let max_capsules = budget.recall_delivery_budget.max_rendered_capsules.max(1);
         let mut capsules = Vec::new();
         let mut selection_decisions = Vec::new();
         let mut render_decisions = Vec::new();
         let mut source_candidate_ids = Vec::new();
+        let mut delivery_drop_reasons = Vec::new();
         let mut rendered_chars = 0usize;
         for entry in entries {
             let cid = format!("ltm:{}", entry.id);
             let owner_ref =
                 GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, entry.id.clone());
             let text = format!("I remember: {}: {}", entry.topic, entry.content);
-            rendered_chars += text.chars().count();
+            let chars = text.chars().count();
             source_candidate_ids.push(cid.clone());
             selection_decisions.push(MemoryRecallSelectionDecision {
                 owner_ref: Some(owner_ref.clone()),
@@ -615,6 +654,29 @@ impl MemoryRuntime {
                 selected: true,
                 drop_reason: None,
             });
+            if capsules.len() >= max_capsules
+                || rendered_chars.saturating_add(chars) > render_budget_chars
+            {
+                let (drop_reason, label) = if capsules.len() >= max_capsules {
+                    (
+                        crate::ops::MemoryRecallRenderDropReason::CapsuleBudgetExhausted,
+                        "capsule_budget_exhausted",
+                    )
+                } else {
+                    (
+                        crate::ops::MemoryRecallRenderDropReason::RenderBudgetExhausted,
+                        "render_budget_exhausted",
+                    )
+                };
+                render_decisions.push(MemoryRecallRenderDecision {
+                    candidate_id: cid,
+                    rendered: false,
+                    drop_reason: Some(drop_reason),
+                });
+                delivery_drop_reasons.push(label.to_owned());
+                continue;
+            }
+            rendered_chars += chars;
             render_decisions.push(MemoryRecallRenderDecision {
                 candidate_id: cid.clone(),
                 rendered: true,
@@ -623,7 +685,7 @@ impl MemoryRuntime {
             capsules.push(MemoryRenderedEvidenceCapsule {
                 owner_ref,
                 candidate_id: cid,
-                content: text.clone(),
+                content: text,
                 evidence_ref_views: Vec::new(),
                 visible_evidence_refs: entry.supporting_citations.clone(),
                 canonical_evidence_groups: vec![format!("ltm:{}", entry.id)],
@@ -636,9 +698,9 @@ impl MemoryRuntime {
                 valid_from: Some(entry.observed_at),
                 valid_until: None,
                 facet_summary: entry.topic.clone(),
-                redaction_state: "raw_available".to_owned(),
+                redaction_state: entry.privacy.label().to_owned(),
                 shared_fact_surface_allowed: entry.privacy.shared_fact_surface_allowed(),
-                rendered_chars: text.chars().count(),
+                rendered_chars: chars,
             });
         }
         let delivery_report = MemoryRecallDeliveryReport {
@@ -647,8 +709,8 @@ impl MemoryRuntime {
             selection_strategy: "compact_lexical_recency_v1".to_owned(),
             render_strategy: "first_person_capsule_v1".to_owned(),
             requested_limit,
-            profile_selected_ceiling: 16,
-            loss_ledger_entry_ceiling: 16,
+            profile_selected_ceiling: budget.recall_delivery_budget.max_selected_candidates,
+            loss_ledger_entry_ceiling: budget.recall_delivery_budget.max_loss_ledger_entries,
             governed_candidate_count: entries.len(),
             redacted_candidate_count: 0,
             selected_candidate_ids: source_candidate_ids.clone(),
@@ -656,11 +718,11 @@ impl MemoryRuntime {
             covered_evidence_family_groups: Vec::new(),
             rendered_capsules: capsules,
             render_decisions,
-            render_budget_chars: 2048,
+            render_budget_chars,
             rendered_chars,
             render_growth: 0,
             integrity_failures: Vec::new(),
-            delivery_drop_reasons: Vec::new(),
+            delivery_drop_reasons,
         };
         (delivery_report, source_candidate_ids)
     }
@@ -720,9 +782,10 @@ impl MemoryRuntime {
 
     pub fn eval_recall(&self, _request: MemoryEvalRecallRequest) -> Result<MemoryEvalRecallReport> {
         self.ensure_visible("eval_recall", self.capabilities.validation.benchmark_gate)?;
-        Err(Error::config_code(
+        Err(Error::capability_unavailable(
             "eval_recall",
-            "unsupported_plane_on_esp",
+            "eval_recall",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 
@@ -736,10 +799,10 @@ impl MemoryRuntime {
         options: crate::MemoryProjectionOptions<'_>,
     ) -> Result<MemoryProjectionOutput> {
         if !options.external_grounded_snippets.is_empty() {
-            self.ensure_visible("project", self.capabilities.projection)?;
-            return Err(Error::config_code(
+            return Err(self.reject_unsupported_on_esp(
                 "external_grounded_snippets",
-                "unsupported_plane_on_esp",
+                "external_grounded_snippets",
+                "project.external_grounded_snippets",
             ));
         }
         let _ = options.perception_host;
@@ -760,10 +823,10 @@ impl MemoryRuntime {
         options: crate::MemoryProjectionOptions<'_>,
     ) -> Result<MemoryProjectionOutput> {
         if !options.external_grounded_snippets.is_empty() {
-            self.ensure_visible("project", self.capabilities.projection)?;
-            return Err(Error::config_code(
+            return Err(self.reject_unsupported_on_esp(
                 "external_grounded_snippets",
-                "unsupported_plane_on_esp",
+                "external_grounded_snippets",
+                "project.external_grounded_snippets",
             ));
         }
         let _ = options.perception_host;
@@ -803,10 +866,10 @@ impl MemoryRuntime {
         options: crate::MemoryProjectionOptions<'_>,
     ) -> Result<MemoryProjectionReport> {
         if !options.external_grounded_snippets.is_empty() {
-            self.ensure_visible("project", self.capabilities.projection)?;
-            return Err(Error::config_code(
+            return Err(self.reject_unsupported_on_esp(
                 "external_grounded_snippets",
-                "unsupported_plane_on_esp",
+                "external_grounded_snippets",
+                "project.external_grounded_snippets",
             ));
         }
         let _ = options.perception_host;
@@ -839,17 +902,18 @@ impl MemoryRuntime {
         brief_spec: Option<(usize, usize, bool)>,
     ) -> Result<Box<MemoryProjectionOutput>> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
-        self.ensure_visible("project", self.capabilities.projection)?;
-        let _guard = self.config.store.transcript_guard()?;
         if matches!(
             request.temporal_operation,
             MemoryRecallTemporalOperation::HistoricalAsOf { .. }
         ) {
-            return Err(Error::config_code(
+            return Err(self.reject_unsupported_on_esp(
                 "governed_historical_recall",
-                "unsupported_plane_on_esp",
+                "historical_as_of_recall",
+                "project.historical_as_of",
             ));
         }
+        self.ensure_visible("project", self.capabilities.projection)?;
+        let _guard = self.config.store.transcript_guard()?;
         let key = self.projection_conversation_key()?;
         let (after, summary) = self.projected_summary(&key)?;
         let recent_messages = if brief_spec.is_some() || request.recent_messages_limit == 0 {
@@ -889,22 +953,31 @@ impl MemoryRuntime {
         budget: &bm_core::budget::RuntimeBudgetReport,
         rskill_eval: Box<EspRuntimeSkillEvaluation>,
     ) -> Result<Box<MemoryProjectionOutput>> {
-        let factual_cap = brief_spec.map_or(6, |(_, facts, _)| facts);
-        let entries = if factual_cap == 0 {
-            Vec::new()
+        let admission = self.lifecycle.admit(
+            RuntimeLifecycleOperation::Project,
+            RuntimeLifecycleTrigger::SdkCall,
+            request.mode_input,
+        );
+        let max_sel = budget.recall_delivery_budget.max_selected_candidates.max(1);
+        let factual_cap = brief_spec.map_or(6, |(_, facts, _)| facts).min(max_sel);
+        let (entries, _, private_raw_ltm) = if factual_cap == 0 {
+            (Vec::new(), 0, 0)
         } else {
-            self.load_visible_ltm_entries(&request.user_query, factual_cap)?
+            self.load_visible_ltm_entries_with_stats(&request.user_query, factual_cap)?
         };
-        let max_len = request.system_max_len.clamp(128, 8192);
+        let max_len = budget.projection_render_chars_for_request(request.system_max_len, None);
         let mut system_block = String::with_capacity(max_len.min(1536));
         let mut safe_ui_block = String::new();
+        let mut withheld_sources = 0usize;
         if soul_selector.is_some() {
-            self.append_soul_blocks(soul_selector, max_len, &mut system_block)?;
+            withheld_sources +=
+                self.append_soul_blocks(soul_selector, max_len, &mut system_block)?;
         }
-        self.append_continuity_blocks(
+        withheld_sources += self.append_continuity_blocks(
             max_len,
             brief_spec.map(|(pulses, _, _)| pulses),
             summary,
+            admission.private_depth_allowed,
             &mut system_block,
             &mut safe_ui_block,
         )?;
@@ -912,7 +985,14 @@ impl MemoryRuntime {
             request,
             soul_selector.is_some(),
             brief_spec,
-            (max_len, system_block, safe_ui_block),
+            (
+                max_len,
+                system_block,
+                safe_ui_block,
+                withheld_sources,
+                private_raw_ltm as usize,
+                admission.private_depth_allowed,
+            ),
             entries,
             recent_messages,
             rskill_eval,
@@ -932,12 +1012,19 @@ impl MemoryRuntime {
         request: &MemoryProjectionRequest,
         include_soul: bool,
         brief_spec: Option<(usize, usize, bool)>,
-        text: (usize, String, String),
+        text: (usize, String, String, usize, usize, bool),
         mut entries: Vec<LongTermMemoryEntry>,
         recent_messages: Vec<SessionMessage>,
         rskill_eval: Box<EspRuntimeSkillEvaluation>,
     ) -> Result<Box<PreparedEspProjection>> {
-        let (max_len, mut system_block, mut safe_ui_block) = text;
+        let (
+            max_len,
+            mut system_block,
+            mut safe_ui_block,
+            mut withheld_source_count,
+            private_raw_ltm,
+            private_depth_allowed,
+        ) = text;
         let include_proc = self.procedural_subject_active()
             && brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
         let applicability = self.procedural_applicability_for_conversation(
@@ -955,6 +1042,12 @@ impl MemoryRuntime {
             &evaluated_rskills,
             (&mut system_block, &mut safe_ui_block),
         );
+        withheld_source_count += entries
+            .iter()
+            .filter(|entry| !entry.privacy.shared_fact_surface_allowed())
+            .count()
+            + selected.standard.len()
+            + selected.runtime.len();
         let skill_hint_count = selected.standard.len();
         let projection_id = format!(
             "proj-{}",
@@ -996,6 +1089,10 @@ impl MemoryRuntime {
             procedural_delivery: selected.delivery,
             procedural_summary,
             selection_receipt,
+            delivery_digest,
+            withheld_source_count,
+            private_raw_ltm,
+            private_depth_allowed,
         }))
     }
 
@@ -1072,8 +1169,13 @@ impl MemoryRuntime {
             procedural_delivery,
             procedural_summary,
             selection_receipt,
+            delivery_digest,
+            withheld_source_count,
+            private_raw_ltm,
+            private_depth_allowed,
         } = *prep;
         let entry_count = entries.len();
+        let privacy_suppressed = procedural_summary.privacy_suppression_count as usize;
         let (governed_public_report, governed_operator_report) = self
             .build_governed_reports_boxed(
                 budget,
@@ -1090,28 +1192,53 @@ impl MemoryRuntime {
             false,
             "projection_completed",
         );
+        let private_policy_allowed = self.config.privacy_policy.private_plane_projection_allowed;
+        let runtime_private_context_allowed = private_policy_allowed && private_depth_allowed;
+        let private_gate_reason = if runtime_private_context_allowed {
+            "runtime_private_context_allowed_foreground_disclosure_requires_protocol"
+        } else if !private_policy_allowed {
+            "privacy_policy_denied"
+        } else {
+            "lifecycle_private_depth_denied"
+        };
+        let markers = &bm_core::memory::FORBIDDEN_PROJECTION_PRIVATE_MARKERS;
+        let raw_private_violation_count = [&system_block, &safe_ui_block]
+            .into_iter()
+            .flat_map(|s| {
+                markers.iter().filter(|m| {
+                    s.as_bytes()
+                        .windows(m.len())
+                        .any(|w| w.eq_ignore_ascii_case(m.as_bytes()))
+                })
+            })
+            .count();
+        let delivery_digest_verified = selection_receipt
+            .as_ref()
+            .is_none_or(|receipt| receipt.delivery_digest == delivery_digest);
         let ui_chars = safe_ui_block.chars().count();
         let audit = MemoryProjectionSafeAuditReport {
             projection_id: projection_id.clone(),
-            source_budget_chars: max_len,
+            source_budget_chars: budget.projection_source_budget.context_assembly_max_chars,
             render_budget_chars: max_len,
             injected: !system_block.is_empty(),
             truncated,
-            runtime_private_context_allowed: true,
+            runtime_private_context_allowed,
             foreground_disclosure_allowed: false,
-            private_gate_reason: "standard_private_boundary".to_owned(),
+            private_gate_reason: private_gate_reason.to_owned(),
             evidence_ref_count: entry_count,
-            budget_decision_count: 1,
-            privacy_decision_count: 1,
+            budget_decision_count: 2usize.saturating_add(usize::from(truncated)),
+            privacy_decision_count: 1usize
+                .saturating_add(private_raw_ltm)
+                .saturating_add(privacy_suppressed),
             dropped_candidate_count: dropped,
             faithfulness_passed: true,
             unsupported_claim_count: 0,
-            disclosure_integrity_passed: true,
-            raw_private_violation_count: 0,
+            disclosure_integrity_passed: raw_private_violation_count == 0,
+            raw_private_violation_count: raw_private_violation_count as u32,
             graph_used: false,
             graph_maintenance_required: false,
             graph_read_path_mutation_delta: 0,
-            delivery_digest_verified: true,
+            delivery_digest_verified,
             delivery_digest_candidate_count: entry_count.saturating_add(
                 procedural_delivery
                     .iter()
@@ -1123,12 +1250,13 @@ impl MemoryRuntime {
             agent_tool_cold_start_selection_used: false,
             agent_tool_rejection_count: 0,
         };
+        let redacted = safe_ui_block != system_block || withheld_source_count > 0;
         let gateway_audit = MemoryProjectionGatewayAuditView {
             projection_id,
             provider_projection_chars: system_block.chars().count(),
             block: safe_ui_block.clone(),
-            redacted: true,
-            redacted_source_count: 1,
+            redacted,
+            redacted_source_count: withheld_source_count,
         };
         let recall_delivery = MemoryRecallDeliverySafeView {
             selected_count: entry_count + dropped_entries,
@@ -1174,12 +1302,14 @@ impl MemoryRuntime {
         soul_selector: Option<&SubjectSoulReadSelectorV1>,
         max_len: usize,
         system_block: &mut String,
-    ) -> Result<()> {
+    ) -> Result<usize> {
+        let mut withheld = 0usize;
         if let Some(soul_block) =
             self.render_active_soul_constitutional_section(soul_selector, max_len / 2)?
         {
             system_block.push_str(&soul_block);
             system_block.push('\n');
+            withheld += 1;
         }
         let inward = self.load_soul_inward()?;
         if let Some(sm) = &inward.self_model {
@@ -1189,6 +1319,7 @@ impl MemoryRuntime {
                     "I understand myself this way: {}.",
                     sm.self_narrative.trim().trim_end_matches(&['.', '。'][..])
                 );
+                withheld += 1;
             }
         }
         if let Some(sc) = &inward.self_continuity {
@@ -1200,6 +1331,7 @@ impl MemoryRuntime {
                         .trim()
                         .trim_end_matches(&['.', '。'][..])
                 );
+                withheld += 1;
             }
         }
         let rel = self.load_soul_rel()?;
@@ -1210,9 +1342,10 @@ impl MemoryRuntime {
                     "My way of speaking follows {}.",
                     ov.tone.trim().trim_end_matches(&['.', '。'][..])
                 );
+                withheld += 1;
             }
         }
-        Ok(())
+        Ok(withheld)
     }
 
     #[inline(never)]
@@ -1221,17 +1354,23 @@ impl MemoryRuntime {
         max_len: usize,
         brief_pulses: Option<usize>,
         summary: Option<&str>,
+        private_depth_allowed: bool,
         system_block: &mut String,
         safe_ui_block: &mut String,
-    ) -> Result<()> {
+    ) -> Result<usize> {
+        let mut withheld = 0usize;
         let (include_same_conv, pulse_cap) = match brief_pulses {
             Some(cap) => (true, cap),
             None => (false, 4),
         };
-        if let Some(swc_prose) =
-            self.load_filtered_working_continuity_prose(include_same_conv, pulse_cap, max_len / 3)?
-        {
+        if let Some(swc_prose) = self.load_filtered_working_continuity_prose(
+            include_same_conv,
+            pulse_cap,
+            max_len / 3,
+            private_depth_allowed,
+        )? {
             let _ = writeln!(system_block, "{swc_prose}");
+            withheld += 1;
         }
         const LABEL: &str = "Ongoing conversation context: ";
         let room = max_len.saturating_sub(system_block.chars().count() + LABEL.len() + 1);
@@ -1240,7 +1379,7 @@ impl MemoryRuntime {
             let _ = writeln!(system_block, "{LABEL}{admitted}");
             let _ = writeln!(safe_ui_block, "{LABEL}{admitted}");
         }
-        Ok(())
+        Ok(withheld)
     }
 }
 
@@ -1258,6 +1397,10 @@ struct PreparedEspProjection {
     procedural_delivery: Vec<ProceduralMemoryDeliveryView>,
     procedural_summary: EspGovernedProceduralSummary,
     selection_receipt: Option<MemoryTurnProjectionReceiptV2>,
+    delivery_digest: String,
+    withheld_source_count: usize,
+    private_raw_ltm: usize,
+    private_depth_allowed: bool,
 }
 
 fn truncate_esp_block_at_line_boundary(block: &mut String, max_chars: usize) -> bool {

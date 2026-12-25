@@ -39,6 +39,10 @@ pub(super) fn feedback_error(key: crate::ProceduralLearningErrorKeyV1) -> Error 
     procedural_error(crate::ProceduralLearningSdkOperation::FinalizeTurn, key)
 }
 
+pub(super) fn read_experience_error(key: crate::ProceduralLearningErrorKeyV1) -> Error {
+    procedural_error(crate::ProceduralLearningSdkOperation::ReadExperience, key)
+}
+
 fn procedural_error(
     operation: crate::ProceduralLearningSdkOperation,
     key: crate::ProceduralLearningErrorKeyV1,
@@ -321,6 +325,23 @@ impl MemoryRuntime {
         tool_id: &str,
         schema: &str,
     ) -> Result<()> {
+        self.validate_production_tool_for_operation(
+            crate::ProceduralLearningSdkOperation::FinalizeTurn,
+            conversation_id,
+            registry,
+            tool_id,
+            schema,
+        )
+    }
+
+    pub(super) fn validate_production_tool_for_operation(
+        &self,
+        operation: crate::ProceduralLearningSdkOperation,
+        conversation_id: &str,
+        registry: &bm_core::skills::AgentToolRegistryRef,
+        tool_id: &str,
+        schema: &str,
+    ) -> Result<()> {
         if !self
             .procedural_applicability_for_conversation(conversation_id)?
             .permits_registry_scope(&registry.scope)
@@ -333,7 +354,8 @@ impl MemoryRuntime {
                     })
             })
         {
-            return Err(feedback_error(
+            return Err(procedural_error(
+                operation,
                 crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
             ));
         }

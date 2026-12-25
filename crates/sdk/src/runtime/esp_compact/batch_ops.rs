@@ -158,8 +158,10 @@ impl MemoryRuntime {
         include_same_conversation: bool,
         max_pulses: usize,
         max_chars: usize,
+        private_depth_allowed: bool,
     ) -> Result<Option<String>> {
-        let runtime_private_allowed = self.config.privacy_policy.prompt_projection_allowed;
+        let runtime_private_allowed =
+            self.config.privacy_policy.prompt_projection_allowed && private_depth_allowed;
         if !runtime_private_allowed || max_pulses == 0 {
             return Ok(None);
         }

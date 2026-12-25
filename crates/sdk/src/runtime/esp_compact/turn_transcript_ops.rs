@@ -684,15 +684,6 @@ impl MemoryRuntime {
         )?))
     }
 
-    pub fn finalize_turn_with_inline_governance(
-        &self,
-        _http: &mut dyn bm_core::llm::LlmHttpClient,
-        _llm: Option<&(dyn bm_core::llm::LlmClient + Send + Sync)>,
-        request: MemoryTurnFinalizeRequest,
-    ) -> Result<MemoryTurnFinalizeReport> {
-        self.finalize_turn(request)
-    }
-
     pub fn replay_transcript(
         &self,
         request: MemoryTranscriptReplayRequest,
@@ -918,12 +909,15 @@ impl MemoryRuntime {
             changed,
             "transcript_attrs_recorded",
         );
+        let profile_budget_applied = rejected
+            .iter()
+            .any(|item| item.reason == "transcript_attr_profile_limit");
         Ok(MemoryTranscriptAttrWriteReport {
             key,
             accepted_attrs: accepted,
             rejected_attrs: rejected,
             redactions_preview: Vec::new(),
-            profile_budget_applied: false,
+            profile_budget_applied,
             audit_event_id: None,
             dry_run: request.dry_run,
             lifecycle_report,
@@ -1131,7 +1125,7 @@ impl MemoryRuntime {
                 .agent_tool_experience_read,
         )?;
         Err(proc_err(
-            ProceduralLearningSdkOperation::FinalizeTurn,
+            ProceduralLearningSdkOperation::ReadExperience,
             ProceduralLearningErrorKeyV1::CapabilityUnavailable,
         ))
     }

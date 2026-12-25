@@ -368,6 +368,19 @@ impl MemoryRuntime {
                 .is_some_and(|s| s.lifecycle_state == SubjectLifecycleState::Active)
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn reject_unsupported_on_esp(
+        &self,
+        stage: &'static str,
+        capability: &'static str,
+        audit_op: &'static str,
+    ) -> Error {
+        let reason = bm_core::CapabilityUnavailableReason::ForbiddenByProfile;
+        self.record_audit(audit_op, false, reason.as_str());
+        Error::capability_unavailable(stage, capability, reason)
+    }
+
     pub(crate) fn procedural_applicability_for_conversation(
         &self,
         conversation_id: &str,

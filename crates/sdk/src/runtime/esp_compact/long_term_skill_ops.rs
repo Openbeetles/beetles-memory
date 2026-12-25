@@ -323,8 +323,53 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
+    fn reject_unsupported_write_request_on_esp(&self, request: &MemoryWriteRequest) -> Result<()> {
+        match request {
+            MemoryWriteRequest::GovernedEvidenceDocuments { .. } => Err(self
+                .reject_unsupported_on_esp(
+                    "evidence_document_write",
+                    "evidence_document_write",
+                    "evidence_document.write",
+                )),
+            MemoryWriteRequest::LongTermExtraction { extraction }
+                if extraction
+                    .upserts
+                    .iter()
+                    .any(|draft| !draft.governed_evidence_refs.is_empty()) =>
+            {
+                Err(self.reject_unsupported_on_esp(
+                    "long_term_governed_evidence",
+                    "long_term_governed_evidence",
+                    "write.long_term_governed_evidence",
+                ))
+            }
+            MemoryWriteRequest::Candidates { candidates }
+                if candidates.iter().any(|cand| {
+                    cand.semantic_judgment
+                        .as_ref()
+                        .is_none_or(|j| j.decision == MemoryCandidateSemanticDecision::Accept)
+                        && matches!(
+                            cand.governed_target().unwrap_or(&cand.target),
+                            MemoryCandidateTarget::LongTermMemory { .. }
+                        )
+                        && matches!(cand.content, MemoryCandidateContent::Text { .. })
+                        && !cand.governed_evidence_refs.is_empty()
+                }) =>
+            {
+                Err(self.reject_unsupported_on_esp(
+                    "long_term_governed_evidence",
+                    "long_term_governed_evidence",
+                    "write.long_term_governed_evidence",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    #[inline(never)]
     pub fn write(&self, request: MemoryWriteRequest) -> Result<MemoryWriteReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
+        self.reject_unsupported_write_request_on_esp(&request)?;
         self.ensure_visible("write", self.capabilities.write)?;
         validate_public_memory_write_authority(&request)?;
         let mut request = request;
@@ -344,6 +389,7 @@ impl MemoryRuntime {
         request: MemoryWriteRequest,
     ) -> Result<MemoryMutationExecution<MemoryWriteReport>> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
+        self.reject_unsupported_write_request_on_esp(&request)?;
         self.ensure_visible("write_operation", self.capabilities.write)?;
         validate_public_memory_write_authority(&request)?;
         let mut request = request;
@@ -390,9 +436,10 @@ impl MemoryRuntime {
         let mut delete_topics = Vec::new();
         match request {
             MemoryWriteRequest::GovernedEvidenceDocuments { .. } => {
-                return Err(Error::config_code(
+                return Err(Error::capability_unavailable(
                     "evidence_document_write",
-                    "unsupported_plane_on_esp",
+                    "evidence_document_write",
+                    bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
                 ));
             }
             MemoryWriteRequest::LongTermExtraction { extraction } => {
@@ -473,9 +520,10 @@ impl MemoryRuntime {
             .iter()
             .any(|draft| !draft.governed_evidence_refs.is_empty())
         {
-            return Err(Error::config_code(
+            return Err(Error::capability_unavailable(
                 "long_term_governed_evidence",
-                "unsupported_plane_on_esp",
+                "long_term_governed_evidence",
+                bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
             ));
         }
         let mut records = Vec::new();
@@ -1243,10 +1291,10 @@ impl MemoryRuntime {
         &self,
         _request: MemoryEvidenceDocumentReadRequest,
     ) -> Result<MemoryEvidenceDocumentReadReport> {
-        self.ensure_visible("evidence_document.inspect", self.capabilities.recall)?;
-        Err(Error::config_code(
+        Err(self.reject_unsupported_on_esp(
             "evidence_document_inspect",
-            "unsupported_plane_on_esp",
+            "evidence_document.inspect",
+            "evidence_document.inspect",
         ))
     }
 
@@ -1254,10 +1302,10 @@ impl MemoryRuntime {
         &self,
         _request: crate::MemoryEvidenceDocumentListRequest,
     ) -> Result<crate::MemoryEvidenceDocumentListReport> {
-        self.ensure_visible("evidence_document.list", self.capabilities.recall)?;
-        Err(Error::config_code(
+        Err(self.reject_unsupported_on_esp(
             "evidence_document_list",
-            "unsupported_plane_on_esp",
+            "evidence_document.list",
+            "evidence_document.list",
         ))
     }
 
@@ -1265,10 +1313,10 @@ impl MemoryRuntime {
         &self,
         _request: crate::MemoryLogicalEvidenceDocumentReplaceRequest,
     ) -> Result<crate::MemoryLogicalEvidenceDocumentReplaceReport> {
-        self.ensure_visible("write", self.capabilities.write)?;
-        Err(Error::config_code(
+        Err(self.reject_unsupported_on_esp(
             "evidence_document_replace_logical",
-            "unsupported_plane_on_esp",
+            "evidence_document.replace_logical",
+            "evidence_document.replace_logical",
         ))
     }
 
@@ -1276,13 +1324,10 @@ impl MemoryRuntime {
         &self,
         _request: crate::MemoryEvidenceDependentReconcileRequest,
     ) -> Result<crate::MemoryEvidenceDependentReconcileReport> {
-        self.ensure_visible(
-            "maintain.evidence_dependents",
-            self.capabilities.maintenance,
-        )?;
-        Err(Error::config_code(
+        Err(self.reject_unsupported_on_esp(
             "evidence_dependent_reconcile",
-            "unsupported_plane_on_esp",
+            "maintain.evidence_dependents",
+            "maintain.evidence_dependents",
         ))
     }
 
@@ -1291,9 +1336,10 @@ impl MemoryRuntime {
         _request: crate::MemoryGraphListRequest,
     ) -> Result<crate::MemoryGraphListReport> {
         self.ensure_visible("memory_graph.list", self.capabilities.memory_graph_inspect)?;
-        Err(Error::config_code(
+        Err(Error::capability_unavailable(
             "memory_graph.list",
-            "unsupported_plane_on_esp",
+            "memory_graph.list",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 
@@ -1301,10 +1347,10 @@ impl MemoryRuntime {
         &self,
         _request: TemporalMemoryGraphWriteRequest,
     ) -> Result<TemporalMemoryGraphMutationReport> {
-        self.ensure_visible("write.memory_graph", self.capabilities.write)?;
-        Err(Error::config_code(
+        Err(self.reject_unsupported_on_esp(
             "temporal_memory_graph_write",
-            "unsupported_plane_on_esp",
+            "write.memory_graph",
+            "write.memory_graph",
         ))
     }
 
@@ -1312,10 +1358,10 @@ impl MemoryRuntime {
         &self,
         _request: MemoryGraphIntegrityMaintenanceRequest,
     ) -> Result<MemoryGraphIntegrityMaintenanceReport> {
-        self.ensure_visible("maintain.memory_graph", self.capabilities.maintenance)?;
-        Err(Error::config_code(
+        Err(self.reject_unsupported_on_esp(
             "maintain_memory_graph",
-            "unsupported_plane_on_esp",
+            "maintain.memory_graph",
+            "maintain.memory_graph",
         ))
     }
 }

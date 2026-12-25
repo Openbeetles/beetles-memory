@@ -837,7 +837,18 @@ fn esp_compact_rejects_non_empty_external_grounded_snippets_and_forwards_empty()
         Err(err) => err,
     };
     assert_eq!(err.stage(), "external_grounded_snippets");
-    assert!(err.to_string().contains("unsupported_plane_on_esp"));
+    assert_eq!(
+        err.class(),
+        Some(bm_core::ErrorClass::CapabilityUnavailable)
+    );
+    assert!(matches!(
+        err,
+        Error::CapabilityUnavailable {
+            stage: "external_grounded_snippets",
+            reason: bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
+            ..
+        }
+    ));
 
     let brief_req = MemoryBriefProjectionRequest {
         binding: ProceduralProjectionBindingV1::Preview,
@@ -860,8 +871,21 @@ fn esp_compact_rejects_non_empty_external_grounded_snippets_and_forwards_empty()
         Err(err) => err,
     };
     assert_eq!(brief_err.stage(), "external_grounded_snippets");
-    assert!(brief_err.to_string().contains("unsupported_plane_on_esp"));
+    assert_eq!(
+        brief_err.class(),
+        Some(bm_core::ErrorClass::CapabilityUnavailable)
+    );
+    assert!(matches!(
+        brief_err,
+        Error::CapabilityUnavailable {
+            stage: "external_grounded_snippets",
+            reason: bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
+            ..
+        }
+    ));
 }
 
+#[path = "esp_paged_store_contract/observability_and_gates.rs"]
+mod observability_and_gates;
 #[path = "esp_paged_store_contract/publication.rs"]
 mod publication;

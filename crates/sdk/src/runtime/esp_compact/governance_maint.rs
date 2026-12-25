@@ -1058,8 +1058,10 @@ impl MemoryRuntime {
 
     fn cancel_esp_gov_job_if_active(&self, job_id: &str) -> Result<()> {
         let _guard = self.config.store.transcript_guard()?;
-        let Ok(mut job) = self.governance_job_status_boxed(job_id) else {
-            return Ok(());
+        let mut job = match self.governance_job_status_boxed(job_id) {
+            Ok(job) => job,
+            Err(err) if err.class() == Some(bm_core::ErrorClass::NotFound) => return Ok(()),
+            Err(err) => return Err(err),
         };
         if matches!(
             job.status,
@@ -1470,9 +1472,14 @@ impl MemoryRuntime {
             / 4;
         let _ = self.config.store.trim_ordinary_events(max_keep.max(16))?;
         let checkpointed = self.config.store.checkpoint_wal_if_needed(false)?;
+        let after_count = self
+            .projection_conversation_key()
+            .and_then(|key| self.read_head(&key))
+            .map(|head| head.effective_settled_last() as usize)
+            .unwrap_or(0);
 
         let outcome = PostReplyMemoryMaintenanceOutcome {
-            after_count: 1,
+            after_count,
             summary_result: Ok(if summary_updated {
                 SessionSummaryRefreshOutcome::Updated {
                     used_fallback: false,
@@ -1571,14 +1578,26 @@ impl MemoryRuntime {
         deferred_governance: Box<DeferredGovernanceQueueReport>,
         agent_tool_registry: Box<bm_core::skills::AgentToolRegistryReport>,
     ) -> Result<MemoryInspectionReport> {
+        let ltm_count = self
+            .config
+            .store
+            .count_namespace(NS_LTM, &self.ltm_prefix())?;
+        let rskill_count = self.visible_runtime_skill_count()?;
+        let hygiene = self.build_hygiene_for_inspect(&deferred_governance, ltm_count, rskill_count);
+        let operator_action_report = self.build_operator_action_for_inspect(
+            mode_input,
+            &deferred_governance,
+            ltm_count,
+            rskill_count,
+        )?;
         Ok(MemoryInspectionReport {
             working: *working,
-            hygiene: self.build_hygiene_for_inspect()?,
+            hygiene,
             deferred_governance: *deferred_governance,
             agent_skill_directory: self.build_agent_skill_dir_report(),
             agent_tool_registry: *agent_tool_registry,
             capabilities: self.clone_capabilities_for_inspect(),
-            operator_action_report: self.build_operator_action_for_inspect(mode_input),
+            operator_action_report,
             lifecycle_report: self.build_inspect_lifecycle_report(mode_input),
         })
     }
@@ -1594,19 +1613,123 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn build_hygiene_for_inspect(&self) -> Result<MemoryHygieneInspection> {
-        let rskill_count = self.visible_runtime_skill_count()?;
-        Ok(MemoryHygieneInspection {
+    fn build_hygiene_for_inspect(
+        &self,
+        deferred: &DeferredGovernanceQueueReport,
+        ltm_count: usize,
+        rskill_count: usize,
+    ) -> MemoryHygieneInspection {
+        let open_report = self.config.store.open_report();
+        let mount_label = match open_report.mount_mode {
+            crate::StoreMountMode::ReadWrite => "read_write",
+            crate::StoreMountMode::ReadOnlyCapacity => "read_only_capacity",
+        };
+        let mut repair_candidates = open_report.repair.findings.clone();
+        if open_report.mount_mode == crate::StoreMountMode::ReadOnlyCapacity {
+            repair_candidates.push("store_read_only_capacity".to_owned());
+        }
+        if deferred.failed > 0 {
+            repair_candidates.push("deferred_governance_failed".to_owned());
+        }
+        let mut summary = format!(
+            "cadence=esp_lightweight | mount={mount_label} | runtime_skills={rskill_count} | long_term={ltm_count} | pending_jobs={} | retrying_jobs={} | failed_jobs={}",
+            deferred.pending, deferred.retrying, deferred.failed
+        );
+        if !repair_candidates.is_empty() {
+            summary.push_str(&format!(
+                " | report_only_repair={}",
+                repair_candidates.len()
+            ));
+        }
+        MemoryHygieneInspection {
             profile: self.config.profile.as_str().to_owned(),
             cadence: "esp_lightweight".to_owned(),
             current_chat_id: self.config.scope.chat_id.clone(),
             daily_aggregate_candidates: Vec::new(),
             factual_reconcile_candidates: Vec::new(),
             factual_compaction_candidates: Vec::new(),
-            report_only_repair_candidates: Vec::new(),
+            report_only_repair_candidates: repair_candidates,
             runtime_skill_records: rskill_count,
-            summary: format!("compact_esp_healthy runtime_skills={rskill_count}"),
-        })
+            summary,
+        }
+    }
+
+    #[inline(never)]
+    fn build_esp_operator_surface_boxed(
+        &self,
+        deferred: &DeferredGovernanceQueueReport,
+        ltm_count: usize,
+        rskill_count: usize,
+    ) -> Result<Box<MemoryOperatorSurfaceSummary>> {
+        let mut surface = Box::<MemoryOperatorSurfaceSummary>::default();
+        let kind = MemorySystemKind::EspCompact.as_str().to_owned();
+        let snap_supported = self.capabilities.export.visible || self.capabilities.import.visible;
+        surface.program_memory_view.memory_system_kind = kind.clone();
+        surface.program_memory_view.runtime_skill_count = rskill_count;
+        surface.program_memory_view.long_term_count = ltm_count;
+        surface.program_memory_view.continuity_snapshot_supported = snap_supported;
+        surface.inspect.subject_id = self.config.scoped_runtime.mounted_subject_id.clone();
+        surface.inspect.memory_system_kind = kind;
+        surface.inspect.runtime_skill_count = rskill_count;
+        surface.inspect.long_term_count = ltm_count;
+        surface.inspect.continuity_snapshot_supported = snap_supported;
+
+        let mut core_ts = 0u64;
+        if let Ok(owner) = self.mounted_soul_owner(crate::SubjectSoulSdkOperation::Read) {
+            if let Some(st) = self.load_soul_const(&owner)? {
+                surface.soul_governance_view.board_revision = st.revision.unwrap_or(0);
+                surface.diff.board_revision = st.revision.unwrap_or(0);
+                core_ts = st.updated_at;
+            }
+        }
+        let inward = self.load_soul_inward()?;
+        let sm_ts = inward.self_model.as_ref().map_or(0, |m| m.updated_at);
+        let sc_ts = inward.self_continuity.as_ref().map_or(0, |c| c.updated_at);
+        drop(inward);
+        let rel = self.load_soul_rel()?;
+        let ov_ts = rel.outer_voice.as_ref().map_or(0, |v| v.updated_at);
+        drop(rel);
+
+        surface.soul_governance_view.self_authored_core_updated_at = core_ts;
+        surface.soul_governance_view.self_model_updated_at = sm_ts;
+        surface.soul_governance_view.self_continuity_updated_at = sc_ts;
+        surface.diff.self_authored_core_updated_at = core_ts;
+        surface.diff.self_model_updated_at = sm_ts;
+        surface.diff.self_continuity_updated_at = sc_ts;
+        surface.diff.relationship_outer_voice_updated_at = ov_ts;
+        surface.inspect.subject_shell_grounded = core_ts > 0 || sm_ts > 0 || sc_ts > 0;
+
+        let open_report = self.config.store.open_report();
+        surface.repair.continuity_snapshot_supported = snap_supported;
+        if open_report.mount_mode == crate::StoreMountMode::ReadOnlyCapacity {
+            surface
+                .repair
+                .reasons
+                .push("store_read_only_capacity".to_owned());
+            surface
+                .diff
+                .outstanding
+                .push("store_read_only_capacity".to_owned());
+        }
+        for finding in &open_report.repair.findings {
+            surface.repair.reasons.push(finding.clone());
+            surface.diff.outstanding.push(finding.clone());
+        }
+        if deferred.failed > 0 {
+            surface
+                .repair
+                .reasons
+                .push(format!("deferred_governance_failed:{}", deferred.failed));
+            surface
+                .diff
+                .outstanding
+                .push("deferred_governance_failed".to_owned());
+        }
+        if !surface.repair.reasons.is_empty() {
+            surface.repair.repair_needed = true;
+            surface.repair.primary_action = "inspect_store_and_governance_queue".to_owned();
+        }
+        Ok(surface)
     }
 
     #[inline(never)]
@@ -1628,18 +1751,21 @@ impl MemoryRuntime {
     fn build_operator_action_for_inspect(
         &self,
         mode_input: RuntimeLifecycleModeInput,
-    ) -> RuntimeOperatorActionReport {
-        let surface = MemoryOperatorSurfaceSummary::default();
+        deferred: &DeferredGovernanceQueueReport,
+        ltm_count: usize,
+        rskill_count: usize,
+    ) -> Result<RuntimeOperatorActionReport> {
+        let surface = self.build_esp_operator_surface_boxed(deferred, ltm_count, rskill_count)?;
         let diagnosis = build_runtime_lifecycle_diagnosis(&surface);
         let safe_actions_available = diagnosis.safe_actions_available.clone();
-        RuntimeOperatorActionReport {
+        Ok(RuntimeOperatorActionReport {
             action: RuntimeOperatorAction::InspectMemoryStatus,
             accepted: true,
             lifecycle: self.build_inspect_lifecycle_report(mode_input),
-            surface,
+            surface: *surface,
             diagnosis,
             safe_actions_available,
-        }
+        })
     }
 
     pub fn replay(&self, _request: MemoryReplayRequest) -> Result<MemoryReplayReport> {
@@ -1688,11 +1814,55 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
+    fn build_esp_soul_kernel_status_boxed(&self) -> Result<Box<SoulKernelStatus>> {
+        let mut status = Box::<SoulKernelStatus>::default();
+        status.subject_id = self.config.scoped_runtime.mounted_subject_id.clone();
+        status.key_memory_readable = true;
+        status.key_memory_count = self
+            .config
+            .store
+            .count_namespace(NS_LTM, &self.ltm_prefix())?;
+        if let Ok(owner) = self.mounted_soul_owner(crate::SubjectSoulSdkOperation::Read) {
+            if let Some(st) = self.load_soul_const(&owner)? {
+                status.self_authored_core.readable = true;
+                status.self_authored_core.present = st.revision.is_some();
+                status.self_authored_core.updated_at = (st.updated_at > 0).then_some(st.updated_at);
+            }
+        }
+        let inward = self.load_soul_inward()?;
+        status.self_model.readable = true;
+        status.self_model.present = inward.self_model.is_some();
+        status.self_model.updated_at = inward.self_model.as_ref().map(|m| m.updated_at);
+        status.self_continuity.readable = true;
+        status.self_continuity.present = inward.self_continuity.is_some();
+        status.self_continuity.updated_at = inward.self_continuity.as_ref().map(|c| c.updated_at);
+        drop(inward);
+        status.minimum_viable = status.self_authored_core.present
+            || status.self_model.present
+            || status.key_memory_count > 0;
+        status.safe_mode_minimum_readable = true;
+        let open_report = self.config.store.open_report();
+        if open_report.mount_mode == crate::StoreMountMode::ReadOnlyCapacity {
+            status.degraded = true;
+            status
+                .degradation_reasons
+                .push("store_read_only_capacity".to_owned());
+        }
+        if !open_report.repair.findings.is_empty() {
+            status.degraded = true;
+            status
+                .degradation_reasons
+                .extend(open_report.repair.findings.iter().cloned());
+        }
+        Ok(status)
+    }
+
+    #[inline(never)]
     pub fn recover(&self, request: MemoryRecoverRequest) -> Result<MemoryRecoverReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("recover", self.capabilities.lifecycle.recover)?;
         let open_repair = &self.config.store.open_report().repair;
-        let status = SoulKernelStatus::default();
+        let status = *self.build_esp_soul_kernel_status_boxed()?;
         let report = SoulKernelRecoveryReport {
             action: if open_repair.repaired {
                 SoulKernelRecoveryAction::RestoredFromRuntimeBundle
@@ -1743,5 +1913,77 @@ impl MemoryRuntime {
             "runtime_closed",
         );
         Ok(MemoryCloseReport { lifecycle_report })
+    }
+}
+
+#[cfg(test)]
+mod governance_maint_cancel_tests {
+    use super::*;
+    use crate::{
+        MemoryIdentity, MemoryScope, MemoryStoreHandle, PressureLevel, ProfileId,
+        RuntimeResourceObservation, RuntimeResourceProbe, RuntimeResourceUnavailableReason,
+        StoreBackendConfig,
+    };
+
+    struct CancelProbe;
+    impl RuntimeResourceProbe for CancelProbe {
+        fn probe(&self, now: u64) -> Result<RuntimeResourceObservation> {
+            let mut o = RuntimeResourceObservation::unavailable(
+                now,
+                RuntimeResourceUnavailableReason::ProbeNotConfigured,
+            );
+            o.unavailable_reason = None;
+            o.pressure = PressureLevel::Normal;
+            o.ttl_ms = 120_000;
+            o.internal_heap_free_bytes = Some(224 * 1024);
+            o.internal_heap_minimum_free_bytes = Some(160 * 1024);
+            o.internal_heap_largest_block_bytes = Some(128 * 1024);
+            o.storage_total_bytes = Some(16 * 1024 * 1024);
+            o.storage_available_bytes = Some(12 * 1024 * 1024);
+            Ok(o)
+        }
+    }
+
+    #[test]
+    fn cancel_esp_gov_job_if_active_ignores_not_found_and_propagates_corruption() {
+        let profile = if cfg!(feature = "profile-esp-embedded-sdk") {
+            ProfileId::EspEmbeddedSdk
+        } else {
+            ProfileId::EspStandaloneMemory
+        };
+        let store = MemoryStoreHandle::open_with_firmware_resource_probe(
+            StoreBackendConfig::embedded(profile).unwrap(),
+            Arc::new(CancelProbe),
+        )
+        .unwrap();
+        let rt = MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("agent-c", "owner-c").unwrap())
+            .subject_id("subject-c")
+            .scope(MemoryScope::new("test", "c").unwrap())
+            .store(store)
+            .build()
+            .unwrap();
+
+        // Missing job -> NotFound is ignored cleanly.
+        rt.cancel_esp_gov_job_if_active("missing-job-id").unwrap();
+
+        // Corrupted JSON payload under NS_GOV_JOB must propagate Err, never be swallowed!
+        let bad_key = rt.governance_job_key("corrupt-job-id");
+        rt.config
+            .store
+            .commit_records(
+                "inject-corrupt-gov-job",
+                vec![super::super::store::CompactMutation::PutJson {
+                    namespace: NS_GOV_JOB.to_owned(),
+                    key: bad_key,
+                    raw_json: b"{corrupt-not-json".to_vec(),
+                }],
+                Vec::new(),
+            )
+            .unwrap();
+        let err = rt
+            .cancel_esp_gov_job_if_active("corrupt-job-id")
+            .unwrap_err();
+        assert_ne!(err.class(), Some(bm_core::ErrorClass::NotFound));
     }
 }

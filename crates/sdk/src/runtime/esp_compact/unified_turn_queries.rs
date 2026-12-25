@@ -507,16 +507,10 @@ impl MemoryRuntime {
     #[inline(never)]
     pub fn read_transcript_blob(
         &self,
-        query: &ReadTranscriptBlobQuery,
+        _query: &ReadTranscriptBlobQuery,
     ) -> Result<TranscriptBlobContent> {
         const OP: &str = "query.transcript.blob";
-        self.ensure_visible(OP, self.capabilities.transcript_replay)?;
-        self.enforce_esp_space(OP, &query.key.memory_space_id)?;
-        Err(Error::capability_unavailable(
-            "read_transcript_blob",
-            OP,
-            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
-        ))
+        Err(self.reject_unsupported_on_esp("read_transcript_blob", OP, OP))
     }
 
     #[inline(never)]

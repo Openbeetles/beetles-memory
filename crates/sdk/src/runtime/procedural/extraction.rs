@@ -34,11 +34,13 @@ impl MemoryRuntime {
             || request.max_candidates > 8
             || !request.tool.validate_contract()
         {
-            return Err(feedback_error(
+            return Err(read_experience_error(
                 crate::ProceduralLearningErrorKeyV1::EvidenceConflict,
             ));
         }
-        self.validate_production_tool(
+        self.validate_production_tool_for_operation(
+            crate::ProceduralLearningSdkOperation::ReadExperience,
+            self.config.scope.conversation_id_or_chat_id(),
             &request.tool.registry_ref,
             &request.tool.tool_id,
             &request.tool.schema_fingerprint,
@@ -50,10 +52,9 @@ impl MemoryRuntime {
             });
         }
         let budget = self.runtime_budget();
-        let store =
-            self.config.store_platform.as_ref().ok_or_else(|| {
-                feedback_error(crate::ProceduralLearningErrorKeyV1::StoreUnavailable)
-            })?;
+        let store = self.config.store_platform.as_ref().ok_or_else(|| {
+            read_experience_error(crate::ProceduralLearningErrorKeyV1::StoreUnavailable)
+        })?;
         let scope = AgentToolExperienceOwningScopeV1::Subject {
             mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
         };
@@ -74,7 +75,7 @@ impl MemoryRuntime {
             let closure = view
                 .agent_tool_experience_scope(&self.config.memory_space_id, &scope)
                 .ok_or_else(|| {
-                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
+                    read_experience_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
                 })?;
             let mut report = crate::MemoryMethodTrialReport {
                 read_availability: closure.read_availability(),
@@ -513,4 +514,90 @@ fn read_exact<T: serde::de::DeserializeOwned>(
                 .map_err(|error| Error::config("method_extraction", error.to_string()))
         })
         .transpose()
+}
+
+#[cfg(all(test, not(feature = "target-esp")))]
+mod discover_method_trials_tests {
+    use super::*;
+    use crate::{
+        MemoryCapabilityPolicy, MemoryIdentity, MemoryMethodTrialRequest, MemoryPrivacyPolicy,
+        MemoryRuntime, MemoryScope, NoopMemoryAuditSink, ProceduralLearningErrorKeyV1,
+        ProceduralLearningSdkError, ProceduralLearningSdkOperation,
+    };
+    use bm_core::memory::ProceduralProducerToolV1;
+    use bm_core::skills::AgentToolRegistryRef;
+    use std::sync::Arc;
+
+    fn test_runtime() -> MemoryRuntime {
+        #[cfg(target_os = "macos")]
+        let profile = bm_core::feature_gate::ProfileId::DesktopMacosEmbeddedSdk;
+        #[cfg(target_os = "linux")]
+        let profile = bm_core::feature_gate::ProfileId::DesktopLinuxEmbeddedSdk;
+        #[cfg(target_os = "windows")]
+        let profile = bm_core::feature_gate::ProfileId::DesktopWindowsEmbeddedSdk;
+        let platform = crate::store_internal::StorePlatform::open(
+            crate::StoreBackendConfig::in_memory(profile).unwrap(),
+        )
+        .unwrap();
+        MemoryRuntime::builder()
+            .identity(MemoryIdentity::new("agent-mt", "owner-mt").unwrap())
+            .subject_id("subject-mt")
+            .scope(MemoryScope::new("sdk.test", "chat-mt").unwrap())
+            .store(crate::MemoryStoreHandle::from_platform(platform))
+            .capability_policy(MemoryCapabilityPolicy::strict_profile())
+            .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+            .audit_sink(Arc::new(NoopMemoryAuditSink))
+            .build()
+            .unwrap()
+    }
+
+    fn extract_sdk_err(err: Error) -> ProceduralLearningSdkError {
+        match err {
+            Error::Other { source, .. } => *source
+                .downcast::<ProceduralLearningSdkError>()
+                .expect("expected ProceduralLearningSdkError"),
+            other => panic!("unexpected error variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn discover_method_trials_errors_report_read_experience_operation() {
+        let rt = test_runtime();
+        let tool = ProceduralProducerToolV1 {
+            registry_ref: AgentToolRegistryRef::new("reg-mt", "fp-mt"),
+            tool_id: "tool.unregistered".into(),
+            schema_fingerprint: "schema-mt".into(),
+        };
+
+        // 1. Invalid max_candidates == 0 reports ReadExperience.
+        let err_zero = extract_sdk_err(
+            rt.discover_method_trials(MemoryMethodTrialRequest {
+                tool: tool.clone(),
+                max_candidates: 0,
+            })
+            .unwrap_err(),
+        );
+        assert_eq!(
+            err_zero.operation,
+            ProceduralLearningSdkOperation::ReadExperience
+        );
+        assert_eq!(err_zero.key, ProceduralLearningErrorKeyV1::EvidenceConflict);
+
+        // 2. Unregistered tool inside validate_production_tool_for_operation also reports ReadExperience.
+        let err_unreg = extract_sdk_err(
+            rt.discover_method_trials(MemoryMethodTrialRequest {
+                tool,
+                max_candidates: 2,
+            })
+            .unwrap_err(),
+        );
+        assert_eq!(
+            err_unreg.operation,
+            ProceduralLearningSdkOperation::ReadExperience
+        );
+        assert_eq!(
+            err_unreg.key,
+            ProceduralLearningErrorKeyV1::EvidenceConflict
+        );
+    }
 }
