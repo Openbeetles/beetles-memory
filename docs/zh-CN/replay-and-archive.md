@@ -101,7 +101,7 @@ Conversation discovery 与 navigation 统一使用四个 host-neutral SDK surfac
 
 CTQ1 continuation value 统一为 Store-owned opaque `TranscriptQueryCursor`。宿主不得解码、铸造、签名或注入 cursor secret authority。Runtime validation 绑定 operation、exact MemorySpace、mounted subject、filters、view、query digest、方向/anchor、Store incarnation 与 owner/index generation；每一页都重新校验 current capability、lifecycle、privacy 和 disclosure。篡改、跨主体/conversation/query 复用、过期、Store replacement 或 stale owner/index generation 均 fail closed。现有 forward replay/export cursor 保持当前 bounded surface，但不能代替 conversation catalog 或 timeline。
 
-`HostUi` 只是 host-presentable redacted disclosure view，不是聊天面板、history manager、分页方向、index owner 或 authorization capability。Catalog/timeline 受 `transcript_replay` 控制；indexed search/activity 分别受 `transcript_search` 与 `transcript_activity` 控制。Platform capability snapshot 以 `beetle-memory.platform.capability.v5` 暴露它们。
+`HostUi` 只是 host-presentable redacted disclosure view，不是聊天面板、history manager、分页方向、index owner 或 authorization capability。Catalog/timeline 受 `transcript_replay` 控制；indexed search/activity 分别受 `transcript_search` 与 `transcript_activity` 控制。Platform capability snapshot 以 `beetle-memory.platform.capability.v8` 暴露它们。
 
 日期导航由宿主按用户 IANA timezone 把本地日期转换成 UTC `[start_inclusive, end_exclusive)`。Memory 只接受 canonical range，不猜测或持久化宿主时区。DST 本地日可能为 23 或 25 小时，宿主不能固定增加 86400 秒。Search/activity hydrate canonical turn 后重新执行请求 view；masked/raw-deleted material 的可见结果必须 exact-zero，也不能 fallback legacy archive search 或宿主自建 index。
 

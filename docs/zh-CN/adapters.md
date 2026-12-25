@@ -55,7 +55,7 @@ let entry = EntryRuntime::open(EntryRuntimeConfig {
 | CLI | `bm-cli` | 本地 memory commands 和 platform capability snapshots。 |
 | HTTP | `bm-http` | Request decoding、runtime shell 和 standard-library listener backend。 |
 | WebSocket | `bm-wss` | Command frames、subscriptions、budgets 和 WebSocket backend。 |
-| MCP | `bm-mcp` | Stdio JSON-RPC tool-call bridge。 |
+| MCP | `bm-mcp` | Stdio 与 Streamable HTTP JSON-RPC tool-call bridge。 |
 | A2A | `bm-a2a` | 面向 peer memory messages 的 HTTP bridge。 |
 
 Transport helpers 会对声明的 memory operations 使用共享 JSON adapter decoder。`AdapterCommand` 是共享语义合同，每个 transport crate 的 route/frame/tool/message catalog 是该 crate 当前可执行的协议表面。

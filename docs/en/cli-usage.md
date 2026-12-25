@@ -150,7 +150,7 @@ The CLI intentionally has no create/import command for Runtime Skill memory.
 Initial owners come from the governed post-turn learning worker; the following
 commands only inspect or mutate an owner that already exists.
 
-Run `skill-list` with the same owning scope (`--runtime-skill-subject <subject-id>` or `--runtime-skill-shared-program`) first and read `ownerId` plus `locator.owner_revision_ref.owner_revision`. Every later mutation must continue from the previous response's `currentLocator`; the CLI does not translate a name into an owner.
+Run `skill-list` with the same owning scope (`--runtime-skill-subject <subject-id>` or `--runtime-skill-shared-program`) first and read `ownerId` plus `locator.owner_revision`. Every later mutation must continue from the previous response's `currentLocator`; the CLI does not translate a name into an owner.
 
 ```bash
 bm \

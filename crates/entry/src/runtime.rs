@@ -1385,7 +1385,7 @@ impl EntryRuntime {
         &self,
         id: &str,
         update: EntryConsoleTransportUpdate,
-    ) -> Option<EntryConsoleTransport> {
+    ) -> Result<EntryConsoleTransport> {
         self.console.update_transport(id, update)
     }
 

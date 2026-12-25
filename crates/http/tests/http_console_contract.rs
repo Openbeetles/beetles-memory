@@ -2268,3 +2268,190 @@ fn console_http_decodes_percent_encoded_device_ids_on_patch_and_rotate_key() {
         .as_str()
         .is_some_and(|key| !key.is_empty()));
 }
+
+#[test]
+fn agent_tool_registry_routes_percent_decode_and_distinguish_404_from_405() {
+    use bm_sdk::{AgentToolDescriptor, AgentToolRegistrySnapshot};
+
+    let runtime = runtime();
+    for (decoded_id, encoded_segment) in [
+        ("codex:default", "codex%3Adefault"),
+        ("host+tools", "host%2Btools"),
+        ("工具:本地", "%E5%B7%A5%E5%85%B7%3A%E6%9C%AC%E5%9C%B0"),
+    ] {
+        let tool = AgentToolDescriptor::compact("pdf.extract", "Extract PDF", "schema-pdf-v1");
+        let snapshot =
+            AgentToolRegistrySnapshot::compact(decoded_id, "host", vec![tool], 1_800_000_000);
+        let path = format!("/agent-tool-registries/{encoded_segment}");
+
+        let put = handle_http_in_process_request(
+            &runtime,
+            HttpRuntimeRequest::put_json(&path, serde_json::to_string(&snapshot).unwrap()),
+        )
+        .expect("put percent-encoded registry");
+        assert_eq!(put.status_code, 200, "{}", put.body);
+
+        let get = handle_http_in_process_request(&runtime, HttpRuntimeRequest::get(&path))
+            .expect("get percent-encoded registry");
+        assert_eq!(get.status_code, 200, "{}", get.body);
+        let get_body: Value = serde_json::from_str(&get.body).expect("get json");
+        assert_eq!(get_body["registry"]["registry_id"], decoded_id);
+
+        let delete = handle_http_in_process_request(&runtime, HttpRuntimeRequest::delete(&path))
+            .expect("delete percent-encoded registry");
+        assert_eq!(delete.status_code, 200, "{}", delete.body);
+        let del_body: Value = serde_json::from_str(&delete.body).expect("delete json");
+        assert_eq!(del_body["deleted"], decoded_id);
+    }
+
+    let post_collection = handle_http_in_process_request(
+        &runtime,
+        HttpRuntimeRequest::post_json("/agent-tool-registries", "{}"),
+    )
+    .expect("post collection 405");
+    assert_eq!(post_collection.status_code, 405, "{}", post_collection.body);
+
+    let patch_item = handle_http_in_process_request(
+        &runtime,
+        HttpRuntimeRequest::patch_json("/agent-tool-registries/codex%3Adefault", "{}"),
+    )
+    .expect("patch item 405");
+    assert_eq!(patch_item.status_code, 405, "{}", patch_item.body);
+
+    for bad_path in ["/agent-tool-registries/", "/agent-tool-registries/a/b"] {
+        let resp = handle_http_in_process_request(&runtime, HttpRuntimeRequest::get(bad_path))
+            .expect("invalid subpath 404");
+        assert_eq!(resp.status_code, 404, "{bad_path} -> {}", resp.body);
+        let body: Value = serde_json::from_str(&resp.body).expect("404 json");
+        assert_eq!(body["error_key"], "NotFound");
+    }
+}
+
+#[test]
+fn console_error_maps_ollama_transparent_and_transport_errors_without_leaking_internals() {
+    use bm_sdk::Error;
+
+    let cases = [
+        (
+            "ollama transparent controller is not configured",
+            422,
+            "UnsupportedOperation",
+            "ollama_transparent_controller_unavailable",
+        ),
+        (
+            "invalid_config: /Users/secret/path invalid",
+            422,
+            "InvalidInput",
+            "invalid_config",
+        ),
+        (
+            "preflight_rejected: /Users/secret/ollama pid 99",
+            422,
+            "PreflightRejected",
+            "preflight_rejected",
+        ),
+        (
+            "unsupported: /Users/secret/platform",
+            422,
+            "UnsupportedOperation",
+            "unsupported",
+        ),
+        (
+            "transition_lease_failed: /Users/secret/lock busy",
+            409,
+            "TransitionLeaseFailed",
+            "transition_lease_failed",
+        ),
+        (
+            "port_inspection_failed: lsof /Users/secret stderr",
+            500,
+            "PortInspectionFailed",
+            "port_inspection_failed",
+        ),
+        (
+            "runner_install_failed: /Users/secret/bin copy failed",
+            500,
+            "RunnerInstallFailed",
+            "runner_install_failed",
+        ),
+        (
+            "process_action_failed: managed_upstream /Users/secret stderr",
+            502,
+            "ProcessActionFailed",
+            "process_action_failed:managed_upstream_api",
+        ),
+        (
+            "process_action_failed: public_front /Users/secret stderr",
+            502,
+            "ProcessActionFailed",
+            "process_action_failed:public_front_api",
+        ),
+        (
+            "process_action_failed: launchctl /Users/secret stderr",
+            502,
+            "ProcessActionFailed",
+            "process_action_failed",
+        ),
+    ];
+
+    for (raw_msg, expected_status, expected_key, expected_reason) in cases {
+        let resp = bm_http::console_error_to_http_response(Error::config(
+            "console_ollama_transparent",
+            raw_msg,
+        ));
+        assert_eq!(
+            resp.status_code, expected_status,
+            "{raw_msg} -> {}",
+            resp.body
+        );
+        let body: Value = serde_json::from_str(&resp.body).expect("json");
+        assert_eq!(body["error_key"], expected_key);
+        assert_eq!(body["reason"], expected_reason);
+        assert!(!resp.body.contains("/Users/"), "leaked path: {}", resp.body);
+        assert!(
+            !resp.body.contains("secret"),
+            "leaked secret: {}",
+            resp.body
+        );
+        assert!(
+            !resp.body.contains("stderr"),
+            "leaked stderr: {}",
+            resp.body
+        );
+    }
+
+    let readonly_resp = bm_http::console_error_to_http_response(Error::config(
+        "console_transport_readonly",
+        "console transport is not editable",
+    ));
+    assert_eq!(readonly_resp.status_code, 422, "{}", readonly_resp.body);
+    let readonly_body: Value = serde_json::from_str(&readonly_resp.body).expect("json");
+    assert_eq!(readonly_body["error_key"], "UnsupportedOperation");
+
+    let runtime = runtime();
+    let unknown_field_err = handle_http_in_process_request(
+        &runtime,
+        HttpRuntimeRequest::patch_json(
+            "/console/transports/llm-gateway",
+            r#"{"enabled":true,"extraField":123}"#,
+        ),
+    )
+    .expect_err("unknown field on transport patch must reject as console_json");
+    let unknown_field_resp = bm_http::console_error_to_http_response(unknown_field_err);
+    assert_eq!(
+        unknown_field_resp.status_code, 400,
+        "{}",
+        unknown_field_resp.body
+    );
+    let unknown_body: Value = serde_json::from_str(&unknown_field_resp.body).expect("json");
+    assert_eq!(unknown_body["error_key"], "invalid_json");
+
+    let empty_patch = handle_http_in_process_request(
+        &runtime,
+        HttpRuntimeRequest::patch_json("/console/transports/llm-gateway", "{}"),
+    )
+    .expect("empty transport patch response");
+    assert_eq!(empty_patch.status_code, 400, "{}", empty_patch.body);
+    let empty_body: Value = serde_json::from_str(&empty_patch.body).expect("json");
+    assert_eq!(empty_body["error_key"], "InvalidInput");
+}

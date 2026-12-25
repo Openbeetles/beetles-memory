@@ -1156,7 +1156,9 @@ fn esp_guard_c_older_query_matching_skills_are_not_starved_by_newer_unrelated_sk
         "older matching skill must not be starved on no-PSRAM ESP32: {:?}",
         np_rec.procedural_delivery_reports
     );
-    let np_proj = rt_np.project(proj_req("thermostat", "t-np-starve")).unwrap();
+    let np_proj = rt_np
+        .project(proj_req("thermostat", "t-np-starve"))
+        .unwrap();
     assert!(np_proj
         .provider_payload()
         .system_memory_block()
@@ -1219,7 +1221,9 @@ fn esp_guard_c_older_query_matching_skills_are_not_starved_by_newer_unrelated_sk
         "oldest matching skill among 6 active skills must not be starved on PSRAM ESP32: {:?}",
         ps_rec.procedural_delivery_reports
     );
-    let ps_proj = rt_ps.project(proj_req("thermostat", "t-ps-starve")).unwrap();
+    let ps_proj = rt_ps
+        .project(proj_req("thermostat", "t-ps-starve"))
+        .unwrap();
     assert!(ps_proj
         .provider_payload()
         .system_memory_block()

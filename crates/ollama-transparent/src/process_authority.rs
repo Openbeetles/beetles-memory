@@ -616,8 +616,7 @@ impl LaunchdJobAuthority {
             ManagedProcessKind::ManagedUpstream => PublishedExecutableKind::ManagedUpstream,
             ManagedProcessKind::TransparentFront => PublishedExecutableKind::TransparentFront,
         };
-        let expected_path =
-            published_executable_path(config, published_kind, executable_identity)?;
+        let expected_path = published_executable_path(config, published_kind, executable_identity)?;
         if executable_path != &expected_path {
             return Err(process_error(
                 "persisted launchd authority executable path is non-canonical",
@@ -698,7 +697,10 @@ impl LaunchdJobAuthority {
             .output()
             .map_err(|error| process_error(format!("launchctl bootout failed: {error}")))?;
         if !output.status.success()
-            && matches!(launchd_job_state(service_target)?, LaunchdJobState::Loaded { .. })
+            && matches!(
+                launchd_job_state(service_target)?,
+                LaunchdJobState::Loaded { .. }
+            )
         {
             return Err(process_error(format!(
                 "launchctl bootout rejected pending {service_target}: {}",
@@ -852,7 +854,10 @@ fn launchd_job_state(service_target: &str) -> Result<LaunchdJobState> {
 #[cfg(target_os = "macos")]
 fn wait_until_launchd_stopped(service_target: &str) -> Result<bool> {
     for _ in 0..500 {
-        if matches!(launchd_job_state(service_target)?, LaunchdJobState::NotLoaded) {
+        if matches!(
+            launchd_job_state(service_target)?,
+            LaunchdJobState::NotLoaded
+        ) {
             return Ok(true);
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -1153,12 +1158,9 @@ fn main() {
             root.join("memory.sqlite"),
         )
         .expect("authority");
-        let config = OllamaTransparentConfig::new(
-            root.join("data"),
-            root.join("bm-llm-gateway"),
-            authority,
-        )
-        .expect("config");
+        let config =
+            OllamaTransparentConfig::new(root.join("data"), root.join("bm-llm-gateway"), authority)
+                .expect("config");
         let sha = "0123456789abcdef".repeat(4);
         let identity = ExecutableFileIdentity {
             sha256: format!("sha256:{sha}"),
@@ -1167,9 +1169,12 @@ fn main() {
             inode: 2,
             unix_mode: 0o500,
         };
-        let executable_path =
-            published_executable_path(&config, PublishedExecutableKind::TransparentFront, &identity)
-                .expect("canonical path");
+        let executable_path = published_executable_path(
+            &config,
+            PublishedExecutableKind::TransparentFront,
+            &identity,
+        )
+        .expect("canonical path");
         assert!(!executable_path.exists());
         let label = format!(
             "com.beetlememory.ollama-transparent.front.{}.nonexistent-{}",

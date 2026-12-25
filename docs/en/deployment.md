@@ -182,7 +182,7 @@ npm --prefix apps/console run dev
 | --- | --- | --- |
 | `/console/overview` | `GET` | System info, runtime shape, observable metrics, capability summary, kernel summary, and current memory context. |
 | `/console/llm-gateway` | `GET` | LLM Gateway protocol endpoints, rule export commands, and smoke checks. |
-| `/console/llm-gateway/smoke-checks/{id}/run` | `POST` | Run a backend-whitelisted LLM Gateway smoke check and return bounded output plus exit status. |
+| `/console/llm-gateway/smoke-checks/{id}/run` | `POST` | Run a backend-whitelisted LLM Gateway HTTP probe and return `status`, `httpStatus`, `durationMs`, and bounded `reason`. |
 | `/console/transports` | `GET` | List transport drafts. |
 | `/console/transports/{id}` | `PATCH` | Edit a draft endpoint or switch. |
 | `/console/devices` | `GET` | List device drafts and key fingerprints. |
@@ -226,7 +226,7 @@ Example recall frame:
 ```json
 {
   "kind": "command.recall",
-  "payload": "{\"query\":\"gateway\",\"limit\":2}"
+  "payload": "{\"query\":\"gateway\",\"limit\":2,\"temporal_operation\":{\"kind\":\"current\"}}"
 }
 ```
 

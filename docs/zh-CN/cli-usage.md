@@ -149,7 +149,7 @@ Attr JSON 必须指向已存在的 transcript turn/message。不要把 raw promp
 CLI 有意不提供 Runtime Skill memory 的 create/import 命令。初始 owner 只能由受治理的
 post-turn learning worker 创建；以下命令只查看或修改已经存在的 owner。
 
-先用同一 owning scope（`--runtime-skill-subject <subject-id>` 或 `--runtime-skill-shared-program`）执行 `skill-list`，从结果读取 `ownerId` 和 `locator.owner_revision_ref.owner_revision`。后续每次 mutation 都必须继续使用上一次返回的 `currentLocator`；CLI 不接受名称到 owner 的兼容翻译。
+先用同一 owning scope（`--runtime-skill-subject <subject-id>` 或 `--runtime-skill-shared-program`）执行 `skill-list`，从结果读取 `ownerId` 和 `locator.owner_revision`。后续每次 mutation 都必须继续使用上一次返回的 `currentLocator`，CLI 不接受名称到 owner 的兼容翻译。
 
 ```bash
 bm \

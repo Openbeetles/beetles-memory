@@ -181,7 +181,10 @@ impl StorePlatform {
         learning_ceiling: Option<bm_core::memory::authorization::LearningControls>,
         identity: &MemoryMutationOperationIdentity,
         intent_digest: &str,
-    ) -> Result<(V32DurableMutationExecution<V32BeginTurnReport>, Option<bool>)> {
+    ) -> Result<(
+        V32DurableMutationExecution<V32BeginTurnReport>,
+        Option<bool>,
+    )> {
         let (report, receipt, replayed, stale_without_visual_uses) = self.v32_begin_turn_inner(
             subject_id,
             intent,

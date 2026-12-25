@@ -84,7 +84,7 @@ Standard-library HTTP helper 会读取这些 headers：
 | `x-idempotency-key` | Adapter V2 durable `Write`、`LongTermMutate` 与 `LongTermPolicy` 必填的稳定、非敏感调用方材料；transport 派生内部 key，响应不会回显原值。 |
 | `authorization: Bearer ...` | 按已配置的 typed principal、owner、tenant 与 operation capabilities 验证。 |
 
-loopback 信任只来自已接受 socket 的真实 peer address。转发的 identity、subject 与 `x-loopback` headers 均是不可信输入，不能授予认证或 capability。非 loopback listener 必须配置 `BM_HTTP_BEARER_TOKEN`、全局唯一的 `BM_HTTP_BEARER_OWNER_ID` 与 `BM_HTTP_BEARER_CAPABILITIES`；`owner_id` 是唯一租户命名空间。缺少 verifier 或非零 read/write timeout 时启动必须 fail closed。
+loopback 信任只来自已接受 socket 的真实 peer address。转发的 identity、subject 与 `x-loopback` headers 均是不可信输入，不能授予认证或 capability。非 loopback listener 必须配置 `BM_HTTP_BEARER_TOKEN`、`BM_HTTP_BEARER_PRINCIPAL_ID`、全局唯一的 `BM_HTTP_BEARER_OWNER_ID` 与 `BM_HTTP_BEARER_CAPABILITIES`，其中 `owner_id` 是唯一租户命名空间。缺少 verifier 或非零 read/write timeout 时启动必须 fail closed。
 
 HTTP adapter 在 ingress 固定一份 fresh runtime budget report，并让 header 解析、body admission、dispatch 与 response rendering 共用该身份。超过预算的 declared body 会在分配前被拒绝；响应通过 `HttpRuntimeResponse.budget_report_id` 和 `x-bm-runtime-budget-report-id` 返回同一身份。
 
@@ -182,7 +182,7 @@ npm --prefix apps/console run dev
 | --- | --- | --- |
 | `/console/overview` | `GET` | 系统信息、运行形态、观测指标、能力摘要、内核摘要和当前记忆上下文。 |
 | `/console/llm-gateway` | `GET` | LLM Gateway 协议端点、规则导出命令和 smoke checks。 |
-| `/console/llm-gateway/smoke-checks/{id}/run` | `POST` | 运行后端白名单中的 LLM Gateway smoke check，返回受限输出和退出状态。 |
+| `/console/llm-gateway/smoke-checks/{id}/run` | `POST` | 运行后端白名单中的 LLM Gateway HTTP 探针，返回 `status`、`httpStatus`、`durationMs` 和受限 `reason`。 |
 | `/console/transports` | `GET` | 列出通信草稿。 |
 | `/console/transports/{id}` | `PATCH` | 修改草稿的开关或地址。 |
 | `/console/devices` | `GET` | 列出设备草稿及密钥指纹。 |
@@ -226,7 +226,7 @@ Command frames 使用共享 JSON adapter decoder。Subscription frames 只更新
 ```json
 {
   "kind": "command.recall",
-  "payload": "{\"query\":\"gateway\",\"limit\":2}"
+  "payload": "{\"query\":\"gateway\",\"limit\":2,\"temporal_operation\":{\"kind\":\"current\"}}"
 }
 ```
 

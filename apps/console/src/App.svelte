@@ -159,6 +159,7 @@
     consoleLoading = true;
     try {
       const snapshot = await loadConsoleSnapshot();
+      if (consoleLoadSeq !== loadId) return;
       consoleCapabilities = snapshot.capabilities;
       overviewData = snapshot.overview;
       llmGateway = snapshot.llmGateway;
@@ -174,6 +175,7 @@
       workbenchError = "";
       backendConnected = true;
     } catch {
+      if (consoleLoadSeq !== loadId) return;
       overviewData = null;
       consoleCapabilities = null;
       llmGateway = null;
@@ -434,6 +436,7 @@
       {#if activePage === "overview"}
         <OverviewPage
           {t}
+          {lang}
           {theme}
           {overviewCards}
           {overviewData}

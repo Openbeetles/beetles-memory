@@ -5,10 +5,12 @@
   import PanelHeader from "../components/PanelHeader.svelte";
   import StorageMeter from "../components/StorageMeter.svelte";
   import type { ConsoleCopy } from "../lib/i18n";
-  import type { ConsoleApiOverview, KVRow, OverviewCard, Theme, TimelineEvent } from "../lib/types";
+  import { profileLabel } from "../lib/view-model";
+  import type { ConsoleApiOverview, KVRow, Lang, OverviewCard, Theme, TimelineEvent } from "../lib/types";
 
   let {
     t,
+    lang = "zh-CN",
     theme = "liquid",
     overviewCards,
     overviewData,
@@ -23,6 +25,7 @@
     backendConnected = false,
   }: {
     t: ConsoleCopy;
+    lang?: Lang;
     theme?: Theme;
     overviewCards: OverviewCard[];
     overviewData: ConsoleApiOverview | null;
@@ -49,7 +52,11 @@
   <CortexNeuralMap
     skin={theme}
     {backendConnected}
-    profileText={overviewData?.runtimeShape?.profile ?? t.labels.profile}
+    profileText={
+      overviewData?.runtimeShape?.profile
+        ? profileLabel(overviewData.runtimeShape.profile, lang)
+        : t.labels.profile
+    }
     {scopePrimary}
     cards={metricCards}
     {skillCount}

@@ -1,7 +1,8 @@
 use bm_entry::{
     EntryAuthConfig, EntryConsoleDeviceCreate, EntryConsoleDeviceUpdate,
-    EntryConsoleTransportUpdate, EntryIdempotencyConfig, EntryIdentity, EntryRuntime,
-    EntryRuntimeConfig, EntryScope, EntryTransportConfig,
+    EntryConsoleRuntimeSkillEdit, EntryConsoleSkillSetEnabled, EntryConsoleTransportUpdate,
+    EntryIdempotencyConfig, EntryIdentity, EntryRuntime, EntryRuntimeConfig, EntryScope,
+    EntryTransportConfig,
 };
 use bm_sdk::{
     LongTermMemoryKind, MemoryCandidateContent, MemoryCandidateSemanticDecision,
@@ -330,7 +331,7 @@ fn console_llm_gateway_surface_reports_protocols_rules_and_smoke_checks() {
                         endpoint: Some(bad_endpoint.to_string()),
                     },
                 )
-                .is_none(),
+                .is_err(),
             "malformed or shell-unsafe endpoint must be rejected: {bad_endpoint}"
         );
     }
@@ -419,4 +420,67 @@ fn console_update_device_validates_atomically_without_partial_mutation_or_fake_e
             .len(),
         before_events
     );
+}
+
+#[test]
+fn console_transport_validation_and_write_dtos_reject_empty_and_unknown_fields() {
+    let runtime = EntryRuntime::open(config()).expect("runtime");
+    let before_events = runtime
+        .console_overview()
+        .expect("overview")
+        .recent_events
+        .len();
+
+    let missing = runtime
+        .console_update_transport(
+            "missing-transport",
+            EntryConsoleTransportUpdate {
+                enabled: Some(true),
+                endpoint: None,
+            },
+        )
+        .expect_err("unknown transport must return NotFound");
+    assert_eq!(missing.class(), Some(bm_sdk::ErrorClass::NotFound));
+    assert_eq!(missing.stage(), "console_transport");
+
+    let empty = runtime
+        .console_update_transport(
+            "http",
+            EntryConsoleTransportUpdate {
+                enabled: None,
+                endpoint: None,
+            },
+        )
+        .expect_err("empty transport update must fail closed");
+    assert_eq!(empty.class(), Some(bm_sdk::ErrorClass::InvalidInput));
+    assert_eq!(empty.stage(), "console_transport");
+    assert_eq!(
+        runtime
+            .console_overview()
+            .expect("overview")
+            .recent_events
+            .len(),
+        before_events
+    );
+
+    assert!(serde_json::from_str::<EntryConsoleTransportUpdate>(
+        r#"{"enabled":true,"unexpected":1}"#,
+    )
+    .is_err());
+    assert!(
+        serde_json::from_str::<EntryConsoleDeviceCreate>(r#"{"label":"Node","unexpected":1}"#,)
+            .is_err()
+    );
+    assert!(
+        serde_json::from_str::<EntryConsoleDeviceUpdate>(r#"{"label":"Node","unexpected":1}"#,)
+            .is_err()
+    );
+    assert!(serde_json::from_str::<EntryConsoleSkillSetEnabled>(
+        r#"{"locator":{"owning_scope":{"kind":"shared_program"},"owner_id":"s1","owner_revision":1},"enabled":true,"unexpected":1}"#,
+    )
+    .is_err());
+    assert!(serde_json::from_str::<EntryConsoleRuntimeSkillEdit>(
+        r#"{"locator":{"owning_scope":{"kind":"shared_program"},"owner_id":"s1","owner_revision":1},"title":"T","topic":"t","summary":"s","procedure":"p","unexpected":1}"#,
+    )
+    .is_err());
 }

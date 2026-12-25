@@ -576,7 +576,7 @@ pub struct EntryConsoleSkillDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EntryConsoleRuntimeSkillEdit {
     pub locator: RuntimeSkillOwnerLocator,
     pub title: String,
@@ -588,7 +588,7 @@ pub struct EntryConsoleRuntimeSkillEdit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EntryConsoleSkillSetEnabled {
     pub locator: RuntimeSkillOwnerLocator,
     pub enabled: bool,
@@ -607,21 +607,21 @@ pub struct EntryConsoleSkillMutation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EntryConsoleTransportUpdate {
     pub enabled: Option<bool>,
     pub endpoint: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EntryConsoleDeviceCreate {
     pub device_id: Option<String>,
     pub label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EntryConsoleDeviceUpdate {
     pub label: Option<String>,
     pub status: Option<String>,
@@ -910,17 +910,44 @@ impl EntryConsoleState {
         &self,
         id: &str,
         update: EntryConsoleTransportUpdate,
-    ) -> Option<EntryConsoleTransport> {
+    ) -> bm_sdk::Result<EntryConsoleTransport> {
         let mut inner = lock_recover(&self.inner);
         let updated = {
-            let transport = inner.transports.iter_mut().find(|item| item.id == id)?;
-            if transport.editable {
-                if let Some(endpoint) = update.endpoint {
-                    transport.endpoint = validate_console_transport_endpoint(id, &endpoint)?;
-                }
-                if let Some(enabled) = update.enabled {
-                    transport.enabled = enabled;
-                }
+            let transport = inner
+                .transports
+                .iter_mut()
+                .find(|item| item.id == id)
+                .ok_or_else(|| {
+                    bm_sdk::Error::not_found("console_transport", "console transport not found")
+                })?;
+            if !transport.editable {
+                return Err(bm_sdk::Error::config(
+                    "console_transport_readonly",
+                    "console transport is not editable",
+                ));
+            }
+            if update.enabled.is_none() && update.endpoint.is_none() {
+                return Err(bm_sdk::Error::invalid_input(
+                    "console_transport",
+                    "at least one of enabled or endpoint is required",
+                ));
+            }
+            let validated_endpoint = match update.endpoint {
+                Some(endpoint) => Some(
+                    validate_console_transport_endpoint(id, &endpoint).ok_or_else(|| {
+                        bm_sdk::Error::invalid_input(
+                            "console_transport",
+                            "invalid console transport endpoint",
+                        )
+                    })?,
+                ),
+                None => None,
+            };
+            if let Some(endpoint) = validated_endpoint {
+                transport.endpoint = endpoint;
+            }
+            if let Some(enabled) = update.enabled {
+                transport.enabled = enabled;
             }
             transport.clone()
         };
@@ -929,7 +956,7 @@ impl EntryConsoleState {
             format!("Transport draft {} updated", updated.id),
             "limited",
         );
-        Some(updated)
+        Ok(updated)
     }
 
     pub fn devices(&self) -> Vec<EntryConsoleDevice> {

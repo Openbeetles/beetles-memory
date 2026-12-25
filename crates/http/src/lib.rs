@@ -607,9 +607,7 @@ fn handle_http_in_process_request_with_budget_lease(
     }
     let (route_path, _) = split_query_path(&request.path);
     if route_path == "/agent-tool-registries" || route_path.starts_with("/agent-tool-registries/") {
-        let route = find_agent_tool_registry_route(request.method, route_path)
-            .ok_or_else(|| bm_sdk::Error::config("http_runtime", "unknown route"))?;
-        let required = if route.method == HttpMethod::Get {
+        let required = if request.method == HttpMethod::Get {
             EntryOperationCapability::ConsoleRead
         } else {
             EntryOperationCapability::ConsoleWrite
@@ -937,10 +935,7 @@ fn http_head_required_capability(
         });
     }
     if route_path == "/agent-tool-registries" || route_path.starts_with("/agent-tool-registries/") {
-        let route = find_agent_tool_registry_route(method, route_path).ok_or_else(|| {
-            bm_entry::EntryHttpIngressError::invalid_request("unknown HTTP route")
-        })?;
-        return Ok(if route.method == HttpMethod::Get {
+        return Ok(if method == HttpMethod::Get {
             EntryOperationCapability::ConsoleRead
         } else {
             EntryOperationCapability::ConsoleWrite
@@ -997,9 +992,10 @@ fn handle_agent_tool_registry_request(
                 }),
             ))
         }
-        (HttpMethod::Get, path) if path.starts_with("/agent-tool-registries/") => {
-            let registry_id = trim_suffix_path(path, "/agent-tool-registries/");
-            match runtime.agent_tool_registry(registry_id) {
+        (HttpMethod::Get, path) if route_pattern_matches("/agent-tool-registries/{id}", path) => {
+            let registry_id =
+                percent_decode_path_segment(trim_suffix_path(path, "/agent-tool-registries/"));
+            match runtime.agent_tool_registry(&registry_id) {
                 Some(registry) => Ok(json_response(
                     200,
                     json!({
@@ -1011,8 +1007,9 @@ fn handle_agent_tool_registry_request(
                 None => Ok(not_found("agent tool registry not found")),
             }
         }
-        (HttpMethod::Put, path) if path.starts_with("/agent-tool-registries/") => {
-            let registry_id = trim_suffix_path(path, "/agent-tool-registries/");
+        (HttpMethod::Put, path) if route_pattern_matches("/agent-tool-registries/{id}", path) => {
+            let registry_id =
+                percent_decode_path_segment(trim_suffix_path(path, "/agent-tool-registries/"));
             let registry: AgentToolRegistrySnapshot = parse_console_json(&request.body)?;
             if registry.registry_id != registry_id {
                 return Ok(json_response(
@@ -1033,9 +1030,12 @@ fn handle_agent_tool_registry_request(
                 }),
             ))
         }
-        (HttpMethod::Delete, path) if path.starts_with("/agent-tool-registries/") => {
-            let registry_id = trim_suffix_path(path, "/agent-tool-registries/");
-            match runtime.delete_agent_tool_registry(registry_id)? {
+        (HttpMethod::Delete, path)
+            if route_pattern_matches("/agent-tool-registries/{id}", path) =>
+        {
+            let registry_id =
+                percent_decode_path_segment(trim_suffix_path(path, "/agent-tool-registries/"));
+            match runtime.delete_agent_tool_registry(&registry_id)? {
                 Some(report) => Ok(json_response(
                     200,
                     json!({
@@ -1047,14 +1047,19 @@ fn handle_agent_tool_registry_request(
                 None => Ok(not_found("agent tool registry not found")),
             }
         }
-        _ => Ok(json_response(
-            405,
-            json!({
-                "status": "rejected",
-                "error_key": "UnsupportedOperation",
-                "reason": "agent tool registry method is not allowed for route",
-            }),
-        )),
+        _ if route_path == "/agent-tool-registries"
+            || route_pattern_matches("/agent-tool-registries/{id}", &route_path) =>
+        {
+            Ok(json_response(
+                405,
+                json!({
+                    "status": "rejected",
+                    "error_key": "UnsupportedOperation",
+                    "reason": "agent tool registry method is not allowed for route",
+                }),
+            ))
+        }
+        _ => Ok(not_found("agent tool registry route not found")),
     }
 }
 
@@ -1324,29 +1329,15 @@ fn handle_console_request(
         (HttpMethod::Patch, path) if path.starts_with("/console/transports/") => {
             let id = percent_decode_path_segment(trim_suffix_path(path, "/console/transports/"));
             let payload: EntryConsoleTransportUpdate = parse_console_json(&request.body)?;
-            if !runtime
-                .console_transports()
-                .iter()
-                .any(|item| item.id == id)
-            {
-                return Ok(not_found("console transport not found"));
-            }
             match runtime.console_update_transport(&id, payload) {
-                Some(transport) => Ok(json_response(
+                Ok(transport) => Ok(json_response(
                     200,
                     json!({
                         "status": "accepted",
                         "transport": transport,
                     }),
                 )),
-                None => Ok(json_response(
-                    400,
-                    json!({
-                        "status": "rejected",
-                        "error_key": "InvalidInput",
-                        "reason": "invalid console transport endpoint",
-                    }),
-                )),
+                Err(error) => console_typed_error_response(error),
             }
         }
         (HttpMethod::Patch, path) if path.starts_with("/console/devices/") => {
@@ -1470,17 +1461,6 @@ fn map_transparent_error(error: bm_ollama_transparent::OllamaTransparentError) -
 }
 
 #[cfg(feature = "server-std")]
-fn find_agent_tool_registry_route(
-    method: HttpMethod,
-    path: &str,
-) -> Option<AgentToolRegistryRouteSpec> {
-    agent_tool_registry_route_specs()
-        .iter()
-        .find(|route| route.method == method && route_pattern_matches(route.path, path))
-        .copied()
-}
-
-#[cfg(feature = "server-std")]
 fn route_pattern_matches(pattern: &str, path: &str) -> bool {
     if pattern == path {
         return true;
@@ -1594,6 +1574,33 @@ pub fn console_error_to_http_response(error: bm_sdk::Error) -> HttpRuntimeRespon
                 "reason": "invalid JSON request body",
             }),
         ),
+        Some(bm_sdk::ErrorClass::InvalidInput) if error.stage() == "console_transport" => {
+            let msg = error.to_string();
+            let reason = if msg.contains("at least one of enabled or endpoint is required") {
+                "at least one of enabled or endpoint is required"
+            } else {
+                "invalid console transport endpoint"
+            };
+            json_response(
+                400,
+                json!({
+                    "status": "rejected",
+                    "error_key": "InvalidInput",
+                    "reason": reason,
+                }),
+            )
+        }
+        Some(bm_sdk::ErrorClass::NotFound) if error.stage() == "console_transport" => {
+            not_found("console transport not found")
+        }
+        _ if error.stage() == "console_transport_readonly" => json_response(
+            422,
+            json!({
+                "status": "rejected",
+                "error_key": "UnsupportedOperation",
+                "reason": "console transport is not editable",
+            }),
+        ),
         Some(bm_sdk::ErrorClass::InvalidInput) if error.stage() == "console_device" => {
             json_response(
                 422,
@@ -1635,6 +1642,48 @@ pub fn console_error_to_http_response(error: bm_sdk::Error) -> HttpRuntimeRespon
                 "error_key": "RuntimeRejected",
             }),
         ),
+        _ if error.stage() == "console_ollama_transparent" => {
+            let msg = error.to_string();
+            let (status_code, error_key, reason) =
+                if msg.contains("ollama transparent controller is not configured") {
+                    (
+                        422,
+                        "UnsupportedOperation",
+                        "ollama_transparent_controller_unavailable",
+                    )
+                } else if msg.contains("invalid_config:") {
+                    (422, "InvalidInput", "invalid_config")
+                } else if msg.contains("preflight_rejected:") {
+                    (422, "PreflightRejected", "preflight_rejected")
+                } else if msg.contains("unsupported:") {
+                    (422, "UnsupportedOperation", "unsupported")
+                } else if msg.contains("transition_lease_failed:") {
+                    (409, "TransitionLeaseFailed", "transition_lease_failed")
+                } else if msg.contains("port_inspection_failed:") {
+                    (500, "PortInspectionFailed", "port_inspection_failed")
+                } else if msg.contains("runner_install_failed:") {
+                    (500, "RunnerInstallFailed", "runner_install_failed")
+                } else if msg.contains("process_action_failed:") {
+                    let sub_reason = if msg.contains("managed_upstream") {
+                        "process_action_failed:managed_upstream_api"
+                    } else if msg.contains("public_front") {
+                        "process_action_failed:public_front_api"
+                    } else {
+                        "process_action_failed"
+                    };
+                    (502, "ProcessActionFailed", sub_reason)
+                } else {
+                    (500, "RuntimeRejected", "ollama_transparent_failed")
+                };
+            json_response(
+                status_code,
+                json!({
+                    "status": "rejected",
+                    "error_key": error_key,
+                    "reason": reason,
+                }),
+            )
+        }
         _ if error.stage() == "agent_tool_registry" => {
             let msg = error.to_string();
             if msg.contains("agent_tool_registry_forbidden_by_profile") {

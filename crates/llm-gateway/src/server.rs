@@ -280,32 +280,30 @@ fn read_http_gateway_request(
             Ok(authorization)
         },
     )
-    .map_err(|error| {
-        match error.kind() {
-            EntryHttpIngressErrorKind::Forbidden => {
-                let message = error.required_capability().map_or_else(
-                    || error.to_string(),
-                    |capability| {
-                        format!(
-                            "gateway principal lacks required capability: {}",
-                            capability.as_str()
-                        )
-                    },
-                );
-                GatewayError::forbidden(message)
-            }
-            EntryHttpIngressErrorKind::Unauthorized => GatewayError::unauthorized(format!(
-                "gateway auth rejected request: {}",
-                error.message()
-            )),
-            _ if error.message() == "invalid HTTP method" => {
-                GatewayError::invalid_request("unsupported HTTP method")
-            }
-            _ if error.message() == "missing HTTP request target" => {
-                GatewayError::invalid_request("missing HTTP path")
-            }
-            _ => GatewayError::invalid_request(error.to_string()),
+    .map_err(|error| match error.kind() {
+        EntryHttpIngressErrorKind::Forbidden => {
+            let message = error.required_capability().map_or_else(
+                || error.to_string(),
+                |capability| {
+                    format!(
+                        "gateway principal lacks required capability: {}",
+                        capability.as_str()
+                    )
+                },
+            );
+            GatewayError::forbidden(message)
         }
+        EntryHttpIngressErrorKind::Unauthorized => GatewayError::unauthorized(format!(
+            "gateway auth rejected request: {}",
+            error.message()
+        )),
+        _ if error.message() == "invalid HTTP method" => {
+            GatewayError::invalid_request("unsupported HTTP method")
+        }
+        _ if error.message() == "missing HTTP request target" => {
+            GatewayError::invalid_request("missing HTTP path")
+        }
+        _ => GatewayError::invalid_request(error.to_string()),
     })?;
     let (head, body_bytes, auth) = ingress.into_parts();
     let method = match head.method() {

@@ -389,3 +389,43 @@ test("deletion manifest: StatusBar.svelte and dead citation helpers are physical
   assert.equal("parseCitations" in viewModel, false);
   assert.equal("citationsText" in viewModel, false);
 });
+
+test("OverviewPage SSR localizes profile label in zh-CN and en instead of raw profile id", async () => {
+  const [{ copy }, { default: OverviewPage }] = await Promise.all([
+    importBundled("src/lib/i18n.ts"),
+    importBundled("src/pages/OverviewPage.svelte"),
+  ]);
+
+  const baseProps = {
+    theme: "liquid",
+    overviewCards: [],
+    overviewData: {
+      runtimeShape: {
+        profile: "target-desktop-macos+role-standalone-memory",
+        deploymentMode: "standalone",
+        storeKind: "sqlite",
+      },
+    },
+    systemInfoSpecs: { cpu: "8C", memory: "16G", date: "2026-01-01", time: "12:00:00" },
+    recentEvents: [],
+    transportStats: [],
+    kernelRows: [],
+    memoryContextRows: [],
+    skillCount: 1,
+    enabledTransportCount: 1,
+    activeDeviceCount: 1,
+    backendConnected: true,
+  };
+
+  const zhOut = renderSvelte(OverviewPage, {
+    props: { ...baseProps, t: copy["zh-CN"], lang: "zh-CN" },
+  });
+  assert.match(zhOut.body, /macOS 桌面独立记忆/);
+  assert.doesNotMatch(zhOut.body, /target-desktop-macos\+role-standalone-memory/);
+
+  const enOut = renderSvelte(OverviewPage, {
+    props: { ...baseProps, t: copy["en"], lang: "en" },
+  });
+  assert.match(enOut.body, /macOS desktop standalone memory/);
+  assert.doesNotMatch(enOut.body, /target-desktop-macos\+role-standalone-memory/);
+});

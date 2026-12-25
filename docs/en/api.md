@@ -235,7 +235,7 @@ SDK-facing transcript operations:
 
 `MemoryTranscriptReplayRequest` and `MemoryTranscriptExportRequest` take `limit` plus optional `cursor`; their reports return `next_cursor` and `has_more`. SDK callers should page through transcript replay/export through `MemoryRuntime` instead of reaching into the core/store trait. Runtime profile budgets may clamp page size, visible host refs per turn, visible attrs per turn/message, redaction items, lifecycle derived refs, and repair issues, but they do not relax redaction, lifecycle, or privacy policy. Lifecycle and repair reports set `profile_budget_applied=true` when those report lists are clipped.
 
-CTQ1 query surfaces use the Store-owned `TranscriptQueryCursor`. Treat it as opaque: do not decode, mint, sign, persist claims, or inject host cursor authority. Cursor validation binds the operation, exact MemorySpace, mounted subject, filters, view, query digest, direction/anchor, Store incarnation, and owner/index generation. Every page re-runs capability, subject, lifecycle, privacy, and disclosure checks. Catalog and timeline remain governed by `transcript_replay`; indexed search and activity additionally require their own `transcript_search` and `transcript_activity` capability switches. Platform capability snapshots expose these switches in `beetle-memory.platform.capability.v5`.
+CTQ1 query surfaces use the Store-owned `TranscriptQueryCursor`. Treat it as opaque: do not decode, mint, sign, persist claims, or inject host cursor authority. Cursor validation binds the operation, exact MemorySpace, mounted subject, filters, view, query digest, direction/anchor, Store incarnation, and owner/index generation. Every page re-runs capability, subject, lifecycle, privacy, and disclosure checks. Catalog and timeline remain governed by `transcript_replay`; indexed search and activity additionally require their own `transcript_search` and `transcript_activity` capability switches. Platform capability snapshots expose these switches in `beetle-memory.platform.capability.v8`.
 
 `HostUi` is only the host-presentable redacted disclosure view. It is not a chat-window API, pagination direction, product name, transcript index owner, or authorization token. Catalog, timeline, search, and activity return only candidates that remain visible after Runtime hydration and redaction for the requested view. Search hits contain a governed Unicode-safe excerpt and durable `TranscriptAnchor`; pass that anchor to `TranscriptTimelineAnchor::Around` instead of asking the host UI to scan or re-match transcript text.
 
@@ -415,7 +415,7 @@ The Console API is only for standalone deployments that serve the Beetle Memory 
 
 `bm-entry` owns console state. `bm-http` only routes `/console/*` requests into entry console operations. The Console API does not write memory planes, does not define another memory semantic path, and does not replace `/memory/*`.
 
-`/console/overview` metrics come from real runtime state in the same process: system info reads the active OS, CPU, memory, and system time; storage usage reads the active store path usage and the currently available capacity on that path's system disk; write, recall, and projection metrics are recorded from `/memory/*` operation results. The console frontend must not hard-code observable metrics except as a local fallback when the backend is unreachable.
+`/console/overview` metrics come from real runtime state in the same process: system info reads the active OS, CPU, memory, and system time; storage usage reads the active store path usage and the host system's total storage capacity; write, recall, and projection metrics are recorded from `/memory/*` operation results. The console frontend must not hard-code observable metrics except as a local fallback when the backend is unreachable.
 
 | Route | Method | Purpose |
 | --- | --- | --- |
@@ -426,7 +426,7 @@ The Console API is only for standalone deployments that serve the Beetle Memory 
 | `/console/skills/enabled` | `PATCH` | Enable or disable a runtime Skill by typed owner locator. |
 | `/console/skills/retire` | `POST` | Append a retired revision by typed owner locator. |
 | `/console/llm-gateway` | `GET` | Return the LLM Gateway operator surface: OpenAI/Ollama/MCP endpoints, rule export commands, and smoke checks. |
-| `/console/llm-gateway/smoke-checks/{id}/run` | `POST` | Run a backend-whitelisted LLM Gateway smoke check and return exit code, duration, and bounded stdout/stderr. |
+| `/console/llm-gateway/smoke-checks/{id}/run` | `POST` | Run a backend-whitelisted LLM Gateway HTTP probe and return `status`, `httpStatus`, `durationMs`, and bounded `reason`. |
 | `/console/transports` | `GET` | List transport drafts. |
 | `/console/transports/{id}` | `PATCH` | Edit a draft endpoint or switch. |
 | `/console/devices` | `GET` | List device drafts and key fingerprints. |
