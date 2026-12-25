@@ -17,16 +17,7 @@ impl StorePlatform {
         &self,
         op: &V32DurableOp<'_>,
     ) -> Result<Option<MemoryMutationReceipt>> {
-        let key = op.identity.storage_key();
-        let Some(raw) = self
-            .engine
-            .get_json_value(MEMORY_MUTATION_RECEIPT_NAMESPACE, &key)?
-        else {
-            return Ok(None);
-        };
-        let receipt: MemoryMutationReceipt = decode_json_value(raw)?;
-        receipt.classify_replay(op.identity, op.intent_digest)?;
-        Ok(Some(receipt))
+        self.load_committed_mutation_operation_parts(op.identity, Some(op.intent_digest))
     }
 
     #[allow(clippy::too_many_arguments)]

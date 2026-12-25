@@ -116,25 +116,15 @@ pub(crate) fn governance_recovery_operation_was_committed(
         actor_subject_id,
         operation_kind,
     )?;
-    let mut docs = platform
-        .read_json_docs_by_keys(MEMORY_MUTATION_RECEIPT_NAMESPACE, &[identity.storage_key()])?;
-    let Some(doc) = docs.pop() else {
-        return Ok(false);
-    };
-    let receipt = bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(doc.value)
-        .map_err(|error| {
-            Error::config("post_turn_governance_recovery_operation", error.to_string())
-        })?;
-    receipt.classify_replay(
-        &identity,
-        &governance_recovery_intent_digest(
-            &job.job_id,
-            operation_kind,
-            recovery_authority_key,
-            new_generation,
-        )?,
+    let intent_digest = governance_recovery_intent_digest(
+        &job.job_id,
+        operation_kind,
+        recovery_authority_key,
+        new_generation,
     )?;
-    Ok(true)
+    Ok(platform
+        .load_committed_mutation_operation_parts(&identity, Some(&intent_digest))?
+        .is_some())
 }
 
 pub(crate) fn reconcile_governance_intents(

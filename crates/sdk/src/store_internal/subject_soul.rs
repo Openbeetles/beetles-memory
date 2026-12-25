@@ -54,11 +54,16 @@ use super::{
     StoreSnapshot,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SubjectSoulStoreMutationAuthority(());
 
 impl SubjectSoulStoreMutationAuthority {
     fn issue() -> Self {
+        Self(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn issue_for_test() -> Self {
         Self(())
     }
 }

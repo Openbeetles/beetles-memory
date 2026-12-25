@@ -340,7 +340,7 @@ pub(crate) struct StoreMutationOperationPlan {
     actor_subject_id: String,
     committed_at_unix_secs: u64,
     transaction_id: String,
-    subject_soul_authorized: bool,
+    subject_soul_authority: Option<SubjectSoulStoreMutationAuthority>,
     long_term_control_authority: Option<crate::runtime::LongTermControlAuthorization>,
     procedural_mutation_authority:
         Option<super::procedural_feedback::ProceduralMutationAuthorization>,
@@ -408,7 +408,7 @@ impl StoreMutationOperationPlan {
             actor_subject_id,
             committed_at_unix_secs,
             transaction_id,
-            subject_soul_authorized: false,
+            subject_soul_authority: None,
             business_result: None,
             long_term_control_authority: None,
             procedural_mutation_authority: None,
@@ -436,9 +436,9 @@ impl StoreMutationOperationPlan {
 
     pub(crate) fn authorize_subject_soul(
         mut self,
-        _authority: SubjectSoulStoreMutationAuthority,
+        authority: SubjectSoulStoreMutationAuthority,
     ) -> Self {
-        self.subject_soul_authorized = true;
+        self.subject_soul_authority = Some(authority);
         self
     }
 
@@ -471,15 +471,19 @@ impl StoreMutationOperationPlan {
     pub(super) fn bind_subject_soul_transaction(
         mut self,
         transaction_id: impl Into<String>,
-        _authority: SubjectSoulStoreMutationAuthority,
+        authority: SubjectSoulStoreMutationAuthority,
     ) -> Self {
         self.transaction_id = transaction_id.into();
-        self.subject_soul_authorized = true;
+        self.subject_soul_authority = Some(authority);
         self
     }
 
     fn subject_soul_authorized(&self) -> bool {
-        self.subject_soul_authorized
+        self.subject_soul_authority.is_some()
+    }
+
+    fn subject_soul_authority(&self) -> Option<&SubjectSoulStoreMutationAuthority> {
+        self.subject_soul_authority.as_ref()
     }
 }
 

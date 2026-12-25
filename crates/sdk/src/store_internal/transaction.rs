@@ -505,6 +505,7 @@ pub struct StoreTransactionRequest {
     pub governed_batch: Option<Box<StoreMutationBatch>>,
     authority_write: Option<super::platform::subject_authority::AuthorityWrite>,
     graph_repair_authority: Option<GraphRepairAuthority>,
+    subject_soul_authority: Option<super::subject_soul::SubjectSoulStoreMutationAuthority>,
     long_term_control_authority: Option<crate::runtime::LongTermControlAuthorization>,
     procedural_authority_initialization: bool,
     procedural_mutation_authority:
@@ -533,6 +534,7 @@ impl StoreTransactionRequest {
             governed_batch,
             authority_write: None,
             graph_repair_authority: None,
+            subject_soul_authority: None,
             long_term_control_authority: None,
             procedural_authority_initialization: false,
             procedural_mutation_authority: None,
@@ -563,6 +565,14 @@ impl StoreTransactionRequest {
         authority: crate::runtime::LongTermControlAuthorization,
     ) -> Self {
         self.long_term_control_authority = Some(authority);
+        self
+    }
+
+    pub(crate) fn authorize_subject_soul(
+        mut self,
+        authority: super::subject_soul::SubjectSoulStoreMutationAuthority,
+    ) -> Self {
+        self.subject_soul_authority = Some(authority);
         self
     }
 
@@ -1698,6 +1708,179 @@ pub(crate) fn apply_transaction(
         request.procedural_intake_authority.as_ref(),
     )?;
     procedural_tx_gate::validate_procedural_application_ledgers(request, current, &next)?;
+
+    // Protected Soul and Relationship Source namespaces require typed governed
+    // authority and exact declaration matching raw requested mutations (so even
+    // a raw DeleteJsonIfPresent on an absent key cannot bypass the gate).
+    let is_protected_soul_namespace = |namespace: &str| {
+        super::schema::is_subject_soul_protected_json_namespace(namespace)
+            || super::schema::is_relationship_source_protected_json_namespace(namespace)
+    };
+    let requested_soul = request
+        .mutations
+        .iter()
+        .filter_map(|mutation| {
+            let (namespace, key, value) = match mutation {
+                StoreEngineMutation::PutJson {
+                    namespace,
+                    key,
+                    value,
+                } => (namespace, key, Some(value)),
+                StoreEngineMutation::DeleteJson { namespace, key }
+                | StoreEngineMutation::DeleteJsonIfPresent { namespace, key, .. } => {
+                    (namespace, key, None)
+                }
+                _ => return None,
+            };
+            is_protected_soul_namespace(namespace).then_some(((namespace, key), value))
+        })
+        .collect_btree_map();
+    let declared_soul = request
+        .governed_batch
+        .iter()
+        .flat_map(|batch| &batch.mutations)
+        .filter_map(|mutation| {
+            let (namespace, key, value) = match mutation {
+                StoreMutation::PutJson {
+                    namespace,
+                    key,
+                    value,
+                    ..
+                } => (namespace, key, Some(value)),
+                StoreMutation::DeleteJson { namespace, key, .. } => (namespace, key, None),
+                _ => return None,
+            };
+            is_protected_soul_namespace(namespace).then_some(((namespace, key), value))
+        })
+        .collect_btree_map();
+    let effective_soul_subset_ok = effective_mutations.iter().all(|mutation| {
+        let (namespace, key, value) = match mutation {
+            StoreEngineMutation::PutJson {
+                namespace,
+                key,
+                value,
+            } => (namespace, key, Some(value)),
+            StoreEngineMutation::DeleteJson { namespace, key }
+            | StoreEngineMutation::DeleteJsonIfPresent { namespace, key, .. } => {
+                (namespace, key, None)
+            }
+            _ => return true,
+        };
+        !is_protected_soul_namespace(namespace)
+            || requested_soul.get(&(namespace, key)) == Some(&value)
+    });
+    if (!requested_soul.is_empty() || !declared_soul.is_empty())
+        && (request.subject_soul_authority.is_none()
+            || requested_soul != declared_soul
+            || !effective_soul_subset_ok
+            || request
+                .governed_batch
+                .as_ref()
+                .is_none_or(|batch| batch.transaction_id != request.transaction_id))
+    {
+        return Err(Error::config_code(
+            "memory_write_transaction_subject_soul_authority_missing",
+            "subject soul and relationship owners require typed governed transaction authority",
+        ));
+    }
+
+    // Engine-level MOR pair invariant: receipts and authoritative audits are
+    // append-only, cannot be deleted or overwritten, and must be written as
+    // exact validated pairs (supports multi-pair v32 transcript transactions).
+    {
+        use bm_core::memory::{
+            MemoryMutationAuditRecord, MemoryMutationReceipt, MEMORY_MUTATION_AUDIT_NAMESPACE,
+            MEMORY_MUTATION_RECEIPT_NAMESPACE,
+        };
+        let mut receipt_puts = BTreeMap::<&str, &Value>::new();
+        let mut audit_puts = BTreeMap::<&str, &Value>::new();
+        for mutation in &request.mutations {
+            match mutation {
+                StoreEngineMutation::DeleteJson { namespace, .. }
+                | StoreEngineMutation::DeleteJsonIfPresent { namespace, .. }
+                    if matches!(
+                        namespace.as_str(),
+                        MEMORY_MUTATION_RECEIPT_NAMESPACE | MEMORY_MUTATION_AUDIT_NAMESPACE
+                    ) =>
+                {
+                    return Err(Error::config_code(
+                        "memory_mutation_operation_pair_invalid",
+                        "mutation operation receipt and audit records cannot be deleted",
+                    ));
+                }
+                StoreEngineMutation::PutJson {
+                    namespace,
+                    key,
+                    value,
+                } if namespace == MEMORY_MUTATION_RECEIPT_NAMESPACE => {
+                    if receipt_puts.insert(key.as_str(), value).is_some() {
+                        return Err(Error::config_code(
+                            "memory_mutation_operation_pair_invalid",
+                            "duplicate mutation receipt key in one transaction",
+                        ));
+                    }
+                }
+                StoreEngineMutation::PutJson {
+                    namespace,
+                    key,
+                    value,
+                } if namespace == MEMORY_MUTATION_AUDIT_NAMESPACE => {
+                    if audit_puts.insert(key.as_str(), value).is_some() {
+                        return Err(Error::config_code(
+                            "memory_mutation_operation_pair_invalid",
+                            "duplicate mutation audit key in one transaction",
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !receipt_puts.is_empty() || !audit_puts.is_empty() {
+            if receipt_puts.len() != audit_puts.len() || !receipt_puts.keys().eq(audit_puts.keys())
+            {
+                return Err(Error::config_code(
+                    "memory_mutation_operation_pair_invalid",
+                    "mutation receipt and audit must be written as exact matching pairs",
+                ));
+            }
+            for (key, receipt_value) in receipt_puts {
+                let audit_value = audit_puts[key];
+                if current.json.contains_key(&(
+                    MEMORY_MUTATION_RECEIPT_NAMESPACE.to_string(),
+                    key.to_string(),
+                )) || current
+                    .json
+                    .contains_key(&(MEMORY_MUTATION_AUDIT_NAMESPACE.to_string(), key.to_string()))
+                {
+                    return Err(Error::config_code(
+                        "memory_mutation_operation_pair_invalid",
+                        "mutation receipt and audit records are append-only and cannot be overwritten",
+                    ));
+                }
+                let receipt: MemoryMutationReceipt = bm_core::compact_runtime::json::from_value(
+                    receipt_value.clone(),
+                )
+                .map_err(|error| {
+                    Error::config("memory_mutation_operation_pair_invalid", error.to_string())
+                })?;
+                let audit: MemoryMutationAuditRecord = bm_core::compact_runtime::json::from_value(
+                    audit_value.clone(),
+                )
+                .map_err(|error| {
+                    Error::config("memory_mutation_operation_pair_invalid", error.to_string())
+                })?;
+                if receipt.identity.storage_key() != key {
+                    return Err(Error::config_code(
+                        "memory_mutation_operation_pair_invalid",
+                        "mutation receipt key does not match operation identity",
+                    ));
+                }
+                receipt.validate_pair_with_audit(&audit).map_err(|error| {
+                    Error::config("memory_mutation_operation_pair_invalid", error.to_string())
+                })?;
+            }
+        }
+    }
 
     // A protected method post-image needs the exact declared operations, not
     // merely a nonempty metadata wrapper. Backend primitives cannot bypass the

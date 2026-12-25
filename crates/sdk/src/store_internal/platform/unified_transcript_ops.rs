@@ -805,12 +805,10 @@ impl StorePlatform {
         };
         let receipt_key = op_identity.storage_key();
         let intent_digest = format!("sha256:{body_hash}");
-        if let Some(raw_receipt) = self
-            .engine
-            .get_json_value(MEMORY_MUTATION_RECEIPT_NAMESPACE, &receipt_key)?
+        if self
+            .load_committed_mutation_operation_parts(&op_identity, Some(&intent_digest))?
+            .is_some()
         {
-            let receipt: MemoryMutationReceipt = decode_json_value(raw_receipt)?;
-            receipt.classify_replay(&op_identity, &intent_digest)?;
             if header.redaction_state != bm_core::memory::TranscriptRedactionState::RawAvailable {
                 return Err(Error::not_found(STAGE, "turn not found"));
             }

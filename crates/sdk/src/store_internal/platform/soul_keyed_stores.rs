@@ -1667,6 +1667,30 @@ macro_rules! impl_keyed_json_store {
     };
 }
 
+macro_rules! impl_sealed_soul_json_store {
+    ($trait_name:path, $value_ty:path, $namespace:literal) => {
+        impl $trait_name for StorePlatform {
+            fn get(&self, _key: &str) -> Result<Option<$value_ty>> {
+                Ok(None)
+            }
+
+            fn set(&self, _key: &str, _value: &$value_ty) -> Result<()> {
+                Err(Error::config_code(
+                    $namespace,
+                    "verified_soul_view_required",
+                ))
+            }
+
+            fn clear(&self, _key: &str) -> Result<()> {
+                Err(Error::config_code(
+                    $namespace,
+                    "verified_soul_view_required",
+                ))
+            }
+        }
+    };
+}
+
 impl_keyed_json_store!(ExecutionStateStore, ExecutionState, "execution_state");
 
 impl_keyed_json_store!(
@@ -1675,35 +1699,49 @@ impl_keyed_json_store!(
     "long_term_extraction_state"
 );
 
-impl_keyed_json_store!(SelfModelStore, SelfModel, "self_model");
+impl_sealed_soul_json_store!(SelfModelStore, SelfModel, "self_model");
 
-impl_keyed_json_store!(
+impl_sealed_soul_json_store!(
     SelfAuthoredCoreStore,
     SelfAuthoredCore,
     "self_authored_core"
 );
 
-impl_keyed_json_store!(
+impl_sealed_soul_json_store!(
     CoreRevisionLedgerStore,
     CoreRevisionLedger,
     "core_revision_ledger"
 );
 
-impl_keyed_json_store!(SelfContinuityStore, SelfContinuity, "self_continuity");
+impl_sealed_soul_json_store!(SelfContinuityStore, SelfContinuity, "self_continuity");
 
-impl_keyed_json_store!(
-    RelationshipConstitutionStore,
-    RelationshipConstitution,
-    "relationship_constitution"
-);
+impl RelationshipConstitutionStore for StorePlatform {
+    fn get(&self, _key: &str) -> Result<Option<RelationshipConstitution>> {
+        Ok(None)
+    }
 
-impl_keyed_json_store!(
+    fn set(&self, _key: &str, _value: &RelationshipConstitution) -> Result<()> {
+        Err(Error::config(
+            "relationship_constitution",
+            "legacy relationship_constitution namespace retired; use relationship_source_constitutions",
+        ))
+    }
+
+    fn clear(&self, _key: &str) -> Result<()> {
+        Err(Error::config(
+            "relationship_constitution",
+            "legacy relationship_constitution namespace retired; use relationship_source_constitutions",
+        ))
+    }
+}
+
+impl_sealed_soul_json_store!(
     RelationshipPortfolioStore,
     RelationshipPortfolio,
     "relationship_portfolio"
 );
 
-impl_keyed_json_store!(
+impl_sealed_soul_json_store!(
     RelationshipTopologyStore,
     RelationshipTopology,
     "relationship_topology"
@@ -1711,25 +1749,25 @@ impl_keyed_json_store!(
 
 impl_keyed_json_store!(WorldSenseStore, WorldSense, "world_sense");
 
-impl_keyed_json_store!(OuterVoiceStore, OuterVoice, "outer_voice");
+impl_sealed_soul_json_store!(OuterVoiceStore, OuterVoice, "outer_voice");
 
-impl_keyed_json_store!(AutonomyStrategyStore, AutonomyStrategy, "autonomy_strategy");
+impl_sealed_soul_json_store!(AutonomyStrategyStore, AutonomyStrategy, "autonomy_strategy");
 
-impl_keyed_json_store!(InnerLifeStore, InnerLife, "inner_life");
+impl_sealed_soul_json_store!(InnerLifeStore, InnerLife, "inner_life");
 
-impl_keyed_json_store!(FeltSignificanceStore, FeltSignificance, "felt_significance");
+impl_sealed_soul_json_store!(FeltSignificanceStore, FeltSignificance, "felt_significance");
 
-impl_keyed_json_store!(
+impl_sealed_soul_json_store!(
     TemperamentContinuityStore,
     TemperamentContinuity,
     "temperament_continuity"
 );
 
-impl_keyed_json_store!(InnerConflictStore, InnerConflict, "inner_conflict");
+impl_sealed_soul_json_store!(InnerConflictStore, InnerConflict, "inner_conflict");
 
-impl_keyed_json_store!(MentalPrivacyStore, MentalPrivacyState, "mental_privacy");
+impl_sealed_soul_json_store!(MentalPrivacyStore, MentalPrivacyState, "mental_privacy");
 
-impl_keyed_json_store!(PrivateDocStore, PrivateDocWorkspace, "private_doc");
+impl_sealed_soul_json_store!(PrivateDocStore, PrivateDocWorkspace, "private_doc");
 
 impl MemoryStore for StorePlatform {
     fn get_memory(&self) -> Result<String> {

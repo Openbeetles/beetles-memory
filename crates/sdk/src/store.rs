@@ -73,17 +73,6 @@ impl ReplayStoreHarness<'_> {
     pub(crate) fn new(platform: &StorePlatform) -> ReplayStoreHarness<'_> {
         ReplayStoreHarness { platform }
     }
-
-    pub fn seed_private_doc_workspace(
-        &self,
-        mounted_subject_id: &str,
-        workspace: &bm_core::memory::PrivateDocWorkspace,
-    ) -> Result<()> {
-        use bm_core::platform::Platform as _;
-        self.platform
-            .private_doc_store()
-            .set(mounted_subject_id, workspace)
-    }
 }
 
 pub(crate) mod sharing;

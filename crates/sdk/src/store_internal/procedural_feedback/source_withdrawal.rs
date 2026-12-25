@@ -1202,19 +1202,14 @@ pub(crate) fn complete_procedural_feedback_job(
             input.rejected_count,
             input.changed_count,
         )?;
-        let mut generic_docs = platform.read_json_docs_by_keys(
-            bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE,
-            &[identity.storage_key()],
-        )?;
-        let generic_receipt = generic_docs.pop().ok_or_else(|| {
-            Error::conflict(
-                "procedural_feedback_complete",
-                "response-loss replay does not match the committed actor identity",
-            )
-        })?;
-        let generic_receipt: MemoryMutationReceipt =
-            decode(generic_receipt.value, "procedural_feedback_complete")?;
-        generic_receipt.classify_replay(&identity, &replay_plan_digest)?;
+        let generic_receipt = platform
+            .load_committed_mutation_operation_parts(&identity, Some(&replay_plan_digest))?
+            .ok_or_else(|| {
+                Error::conflict(
+                    "procedural_feedback_complete",
+                    "response-loss replay does not match the committed actor identity",
+                )
+            })?;
         if receipt.operation_id != input.operation_id
             || receipt.mutation_receipt_key != identity.storage_key()
             || receipt.transaction_id != generic_receipt.transaction_id

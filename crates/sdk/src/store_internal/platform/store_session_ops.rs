@@ -814,7 +814,7 @@ impl StorePlatform {
         self.load_committed_mutation_operation_parts(&authority.operation, None)
     }
 
-    pub(super) fn load_committed_mutation_operation_parts(
+    pub(crate) fn load_committed_mutation_operation_parts(
         &self,
         identity: &MemoryMutationOperationIdentity,
         intent_digest: Option<&str>,
@@ -1326,8 +1326,9 @@ impl StorePlatform {
             && mutation_operation.is_none_or(|plan|plan.identity().operation_kind()!=MemoryMutationOperationKind::ConversationCompaction) {
             return Err(Error::config_code(super::compaction::STAGE,"checkpoint_requires_governed_operation"));
         }
-        let subject_soul_authorized = evidence_withdrawal.is_some()
-            || mutation_operation.is_some_and(StoreMutationOperationPlan::subject_soul_authorized);
+        let subject_soul_authority = evidence_withdrawal
+            .or_else(|| mutation_operation.and_then(|op| op.subject_soul_authority().cloned()));
+        let subject_soul_authorized = subject_soul_authority.is_some();
         validate_protected_json_mutation_preconditions(
             &batch,
             &preconditions,
@@ -1428,6 +1429,9 @@ impl StorePlatform {
         }
         if let Some(authority) = graph_repair_authority {
             request = request.authorize_graph_repair(authority);
+        }
+        if let Some(authority) = subject_soul_authority {
+            request = request.authorize_subject_soul(authority);
         }
         let admission = self.store_transaction_admission_for_report(runtime_budget)?;
         let engine_report = self

@@ -1462,3 +1462,319 @@ fn store_mutation_rejects_mismatched_plane_or_record_key() {
         .unwrap_err();
     assert!(err2.to_string().contains("mutation_event_address_mismatch"));
 }
+
+#[cfg(feature = "nonproduction-replay-harness")]
+#[test]
+fn store_platform_seals_15_soul_stores_and_preserves_world_sense() {
+    use bm_core::platform::Platform as _;
+
+    let config =
+        StoreBackendConfig::in_memory(ProfileId::native_dev_full().expect("profile")).unwrap();
+    let platform = StorePlatform::open_in_memory(config).unwrap();
+
+    // Active WorldSenseStore remains usable.
+    let ws = bm_core::memory::WorldSense::default();
+    platform.world_sense_store().set("s1", &ws).unwrap();
+    assert!(platform.world_sense_store().get("s1").unwrap().is_some());
+    platform.world_sense_store().clear("s1").unwrap();
+    assert!(platform.world_sense_store().get("s1").unwrap().is_none());
+
+    // Retired relationship_constitution store fails closed on writes and returns Ok(None) on get.
+    assert!(platform
+        .relationship_constitution_store()
+        .get("s1")
+        .unwrap()
+        .is_none());
+    let rc_err = platform
+        .relationship_constitution_store()
+        .clear("s1")
+        .unwrap_err();
+    assert!(rc_err.to_string().contains("retired"));
+
+    // All 14 sealed Soul stores return Ok(None) on get and verified_soul_view_required on set/clear.
+    assert!(platform.self_model_store().get("s1").unwrap().is_none());
+    assert!(platform
+        .self_model_store()
+        .set("s1", &bm_core::memory::SelfModel::default())
+        .unwrap_err()
+        .to_string()
+        .contains("verified_soul_view_required"));
+    assert!(platform
+        .self_model_store()
+        .clear("s1")
+        .unwrap_err()
+        .to_string()
+        .contains("verified_soul_view_required"));
+    assert!(platform.private_doc_store().get("s1").unwrap().is_none());
+    assert!(platform
+        .private_doc_store()
+        .clear("s1")
+        .unwrap_err()
+        .to_string()
+        .contains("verified_soul_view_required"));
+    for clear_res in [
+        platform.self_authored_core_store().clear("s1"),
+        platform.core_revision_ledger_store().clear("s1"),
+        platform.self_continuity_store().clear("s1"),
+        platform.relationship_portfolio_store().clear("s1"),
+        platform.relationship_topology_store().clear("s1"),
+        platform.outer_voice_store().clear("s1"),
+        platform.autonomy_strategy_store().clear("s1"),
+        platform.inner_life_store().clear("s1"),
+        platform.felt_significance_store().clear("s1"),
+        platform.temperament_continuity_store().clear("s1"),
+        platform.inner_conflict_store().clear("s1"),
+        platform.mental_privacy_store().clear("s1"),
+    ] {
+        assert!(clear_res
+            .unwrap_err()
+            .to_string()
+            .contains("verified_soul_view_required"));
+    }
+}
+
+#[cfg(feature = "nonproduction-replay-harness")]
+#[test]
+fn engine_protected_soul_guard_rejects_raw_delete_and_forged_governed_batch() {
+    let config =
+        StoreBackendConfig::in_memory(ProfileId::native_dev_full().expect("profile")).unwrap();
+    let platform = StorePlatform::open_in_memory(config).unwrap();
+    let admission = platform.current_store_transaction_admission().unwrap();
+    let scope = StoreEventScope::system("soul_guard_test");
+
+    // 1. Raw DeleteJsonIfPresent on an absent Soul key must still fail closed.
+    let template = StoreEngineMutation::conditional_delete_event_template(
+        "evt-cond-del-soul",
+        MemoryStoreEventKind::MemoryDelete,
+        scope.clone(),
+        1,
+    )
+    .with_plane("self_model")
+    .with_record_key("absent-soul-key");
+    let del_if_present = StoreTransactionRequest::new(
+        "tx-raw-del-if-present",
+        Vec::new(),
+        vec![StoreEngineMutation::delete_json_if_present(
+            "self_model",
+            "absent-soul-key",
+            template,
+        )],
+        None,
+    );
+    let err = platform
+        .engine
+        .commit_transaction_admitted(&del_if_present, &admission)
+        .unwrap_err();
+    assert_eq!(
+        err.stage(),
+        "memory_write_transaction_subject_soul_authority_missing"
+    );
+
+    // 2. Forged governed_batch without SubjectSoulStoreMutationAuthority must fail closed.
+    let forged_batch = StoreMutationBatch {
+        transaction_id: "tx-forged-soul-batch".into(),
+        operation: "subject_soul.forged".into(),
+        scope,
+        mutations: vec![StoreMutation::delete_json(
+            "self_model",
+            "absent-soul-key",
+            MemoryStoreEventKind::MemoryDelete,
+        )],
+    };
+    let forged_req = StoreTransactionRequest::new(
+        "tx-forged-soul-batch",
+        Vec::new(),
+        vec![StoreEngineMutation::DeleteJson {
+            namespace: "self_model".into(),
+            key: "absent-soul-key".into(),
+        }],
+        Some(Box::new(forged_batch)),
+    );
+    let err = platform
+        .engine
+        .commit_transaction_admitted(&forged_req, &admission)
+        .unwrap_err();
+    assert_eq!(
+        err.stage(),
+        "memory_write_transaction_subject_soul_authority_missing"
+    );
+}
+
+#[cfg(feature = "nonproduction-replay-harness")]
+#[test]
+fn engine_mor_pair_invariant_and_tampered_v32_audit_fail_closed() {
+    use bm_core::memory::{
+        MemoryMutationAuditRecord, MemoryMutationEffect, MemoryMutationOperationIdentity,
+        MemoryMutationOperationKind, MemoryMutationReceipt, MEMORY_MUTATION_AUDIT_NAMESPACE,
+        MEMORY_MUTATION_RECEIPT_NAMESPACE,
+    };
+
+    let config =
+        StoreBackendConfig::in_memory(ProfileId::native_dev_full().expect("profile")).unwrap();
+    let platform = StorePlatform::open_in_memory(config).unwrap();
+    let admission = platform.current_store_transaction_admission().unwrap();
+
+    let id = MemoryMutationOperationIdentity::new(
+        "op-w0-2c-mor-1",
+        "space-mor",
+        "subject-mor",
+        "actor-mor",
+        MemoryMutationOperationKind::FinishTurn,
+    )
+    .unwrap();
+    let key = id.storage_key();
+    let intent = format!("sha256:{}", "a".repeat(64));
+    let effect_digest = format!("sha256:{}", "b".repeat(64));
+    let tx_digest = format!("sha256:{}", "d".repeat(64));
+    let receipt = MemoryMutationReceipt::new(
+        id.clone(),
+        &intent,
+        &effect_digest,
+        &tx_digest,
+        MemoryMutationEffect::Changed,
+        1,
+        10,
+    )
+    .unwrap();
+    let audit = MemoryMutationAuditRecord::new(
+        id.clone(),
+        &intent,
+        &effect_digest,
+        &tx_digest,
+        MemoryMutationEffect::Changed,
+        1,
+        "actor-mor",
+        10,
+    )
+    .unwrap();
+    let bad_audit = MemoryMutationAuditRecord::new(
+        id.clone(),
+        &intent,
+        format!("sha256:{}", "c".repeat(64)),
+        &tx_digest,
+        MemoryMutationEffect::Changed,
+        1,
+        "actor-mor",
+        10,
+    )
+    .unwrap();
+
+    let receipt_val = serde_json::to_value(&receipt).unwrap();
+    let audit_val = serde_json::to_value(&audit).unwrap();
+    let bad_audit_val = serde_json::to_value(&bad_audit).unwrap();
+
+    // 1. Half-pair (receipt without audit) rejected.
+    let half_req = StoreTransactionRequest::new(
+        "tx-mor-half",
+        Vec::new(),
+        vec![StoreEngineMutation::PutJson {
+            namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
+            key: key.clone(),
+            value: receipt_val.clone(),
+        }],
+        None,
+    );
+    assert_eq!(
+        platform
+            .engine
+            .commit_transaction_admitted(&half_req, &admission)
+            .unwrap_err()
+            .stage(),
+        "memory_mutation_operation_pair_invalid"
+    );
+
+    // 2. Mismatched receipt/audit rejected.
+    let mismatch_req = StoreTransactionRequest::new(
+        "tx-mor-mismatch",
+        Vec::new(),
+        vec![
+            StoreEngineMutation::PutJson {
+                namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
+                key: key.clone(),
+                value: receipt_val.clone(),
+            },
+            StoreEngineMutation::PutJson {
+                namespace: MEMORY_MUTATION_AUDIT_NAMESPACE.into(),
+                key: key.clone(),
+                value: bad_audit_val.clone(),
+            },
+        ],
+        None,
+    );
+    assert_eq!(
+        platform
+            .engine
+            .commit_transaction_admitted(&mismatch_req, &admission)
+            .unwrap_err()
+            .stage(),
+        "memory_mutation_operation_pair_invalid"
+    );
+
+    // 3. Valid pair commits (even with governed_batch: None, as in v32 transcript ops).
+    let valid_req = StoreTransactionRequest::new(
+        "tx-mor-valid",
+        Vec::new(),
+        vec![
+            StoreEngineMutation::PutJson {
+                namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
+                key: key.clone(),
+                value: receipt_val.clone(),
+            },
+            StoreEngineMutation::PutJson {
+                namespace: MEMORY_MUTATION_AUDIT_NAMESPACE.into(),
+                key: key.clone(),
+                value: audit_val,
+            },
+        ],
+        None,
+    );
+    platform
+        .engine
+        .commit_transaction_admitted(&valid_req, &admission)
+        .unwrap();
+
+    // 4. Overwrite of committed MOR pair rejected.
+    assert_eq!(
+        platform
+            .engine
+            .commit_transaction_admitted(&valid_req, &admission)
+            .unwrap_err()
+            .stage(),
+        "memory_mutation_operation_pair_invalid"
+    );
+
+    // 5. Deletion of committed MOR record rejected.
+    let del_req = StoreTransactionRequest::new(
+        "tx-mor-del",
+        Vec::new(),
+        vec![StoreEngineMutation::DeleteJson {
+            namespace: MEMORY_MUTATION_AUDIT_NAMESPACE.into(),
+            key: key.clone(),
+        }],
+        None,
+    );
+    assert_eq!(
+        platform
+            .engine
+            .commit_transaction_admitted(&del_req, &admission)
+            .unwrap_err()
+            .stage(),
+        "memory_mutation_operation_pair_invalid"
+    );
+
+    // 6. Tampering v32 audit causes unified MOR pair reader to fail closed.
+    platform
+        .tamper_json_document_for_nonproduction_harness(
+            MEMORY_MUTATION_AUDIT_NAMESPACE,
+            &key,
+            bad_audit_val,
+        )
+        .unwrap();
+    let replay_err = platform
+        .load_committed_mutation_operation_parts(&id, Some(&intent))
+        .unwrap_err();
+    assert_eq!(
+        replay_err.stage(),
+        "memory_write_transaction_repair_required"
+    );
+}

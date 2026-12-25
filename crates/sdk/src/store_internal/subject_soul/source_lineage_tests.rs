@@ -165,8 +165,19 @@ mod source_lineage_owner_tests {
                 key: manifest_address.1.clone(),
                 value: manifest_value.clone(),
             }],
-            None,
-        );
+            Some(Box::new(StoreMutationBatch {
+                transaction_id: "source-hold:unchanged".into(),
+                operation: "subject_soul.test_unchanged".into(),
+                scope: crate::store_internal::StoreEventScope::system("subject_soul.test"),
+                mutations: vec![StoreMutation::put_json(
+                    manifest_address.0.clone(),
+                    manifest_address.1.clone(),
+                    manifest_value.clone(),
+                    crate::store_internal::MemoryStoreEventKind::MemoryControl,
+                )],
+            })),
+        )
+        .authorize_subject_soul(SubjectSoulStoreMutationAuthority::issue());
         assert!(apply_transaction(&admission, &unchanged, &context(&unchanged)).is_ok());
 
         let mut manifest: SubjectSoulScopeManifestV1 =

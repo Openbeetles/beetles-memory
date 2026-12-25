@@ -208,6 +208,9 @@ fn transaction_post_image_checks_the_exact_version_even_after_runtime_validation
         let root =
             subject_soul_scope_key(&owner.memory_space_id, &owner.subject_id, &owner.soul_id)
                 .unwrap();
+        let layer_val = to_value(&layer).unwrap();
+        let manifest_val = to_value(&manifest).unwrap();
+        let head_val = to_value(&head).unwrap();
         let request = StoreTransactionRequest::new(
             "synthetic:late-soul-write",
             vec![],
@@ -215,20 +218,48 @@ fn transaction_post_image_checks_the_exact_version_even_after_runtime_validation
                 StoreEngineMutation::PutJson {
                     namespace: layer.namespace.clone(),
                     key: layer.physical_key.clone(),
-                    value: to_value(&layer).unwrap(),
+                    value: layer_val.clone(),
                 },
                 StoreEngineMutation::PutJson {
                     namespace: SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE.into(),
                     key: root.clone(),
-                    value: to_value(&manifest).unwrap(),
+                    value: manifest_val.clone(),
                 },
                 StoreEngineMutation::PutJson {
                     namespace: SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE.into(),
-                    key: root,
-                    value: to_value(&head).unwrap(),
+                    key: root.clone(),
+                    value: head_val.clone(),
                 },
             ],
-            None,
+            Some(Box::new(crate::store_internal::StoreMutationBatch {
+                transaction_id: "synthetic:late-soul-write".into(),
+                operation: "subject_soul.test_late_write".into(),
+                scope: crate::store_internal::StoreEventScope::system("subject_soul.test"),
+                mutations: vec![
+                    crate::store_internal::StoreMutation::put_json(
+                        layer.namespace.clone(),
+                        layer.physical_key.clone(),
+                        layer_val,
+                        crate::store_internal::MemoryStoreEventKind::MemoryControl,
+                    ),
+                    crate::store_internal::StoreMutation::put_json(
+                        SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
+                        root.clone(),
+                        manifest_val,
+                        crate::store_internal::MemoryStoreEventKind::MemoryControl,
+                    ),
+                    crate::store_internal::StoreMutation::put_json(
+                        SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
+                        root,
+                        head_val,
+                        crate::store_internal::MemoryStoreEventKind::MemoryControl,
+                    ),
+                ],
+            })),
+        )
+        .authorize_subject_soul(
+            crate::store_internal::subject_soul::SubjectSoulStoreMutationAuthority::issue_for_test(
+            ),
         );
         let platform = rt.config().store_platform.as_ref().unwrap();
         let admission = platform
