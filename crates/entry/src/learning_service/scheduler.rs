@@ -106,10 +106,14 @@ impl AttachmentSchedule {
         }
         let delay = match directive.wake {
             MemoryLearningWake::Immediately if directive.zero_progress_idle => {
-                let shift = state.consecutive_zero_progress_immediate.min(16);
-                state.consecutive_zero_progress_immediate =
-                    state.consecutive_zero_progress_immediate.saturating_add(1);
-                Duration::from_secs(1u64 << shift).min(fallback)
+                let count = state.consecutive_zero_progress_immediate;
+                state.consecutive_zero_progress_immediate = count.saturating_add(1);
+                if count == 0 {
+                    Duration::ZERO
+                } else {
+                    let shift = (count - 1).min(16);
+                    Duration::from_secs(1u64 << shift).min(fallback)
+                }
             }
             MemoryLearningWake::Immediately => {
                 state.consecutive_zero_progress_immediate = 0;
@@ -271,6 +275,7 @@ fn run_attachment_cycle(
         outcome.as_deref(),
         Ok(MemoryLearningCycleOutcome::Idle { reason })
             if reason != "subject_governance_scan_pending"
+                && reason != "governance_source_authority_revoked"
     ) && idle_reason.as_deref() != Some("idle_tick_executed");
     let mut service_report = lock_recover(&inner.report);
     service_report.cycles = service_report.cycles.saturating_add(1);
@@ -451,6 +456,16 @@ mod tests {
         };
         let fallback = Duration::from_secs(10);
 
+        // 1st zero-progress immediate retries right away (preserves more_due draining on transient claim loss).
+        let before0 = Instant::now();
+        let d0 = schedule.run_if_due(fallback, || CycleScheduleDirective {
+            wake: MemoryLearningWake::Immediately,
+            zero_progress_idle: true,
+        });
+        assert!(d0.saturating_duration_since(before0) < Duration::from_millis(50));
+
+        // 2nd consecutive zero-progress immediate engages 1s exponential backoff.
+        lock_recover(&schedule.state).next = Some(Instant::now() - Duration::from_millis(1));
         let before = Instant::now();
         let d1 = schedule.run_if_due(fallback, || CycleScheduleDirective {
             wake: MemoryLearningWake::Immediately,
@@ -458,7 +473,7 @@ mod tests {
         });
         assert!(d1.saturating_duration_since(before) >= Duration::from_millis(900));
 
-        // Force due without clearing backoff counter (simulating timer expiry).
+        // 3rd consecutive zero-progress immediate doubles backoff to 2s.
         lock_recover(&schedule.state).next = Some(Instant::now() - Duration::from_millis(1));
         let before2 = Instant::now();
         let d2 = schedule.run_if_due(fallback, || CycleScheduleDirective {
@@ -576,6 +591,7 @@ mod tests {
             review: None,
             authority: registration.identity.clone(),
             attachments: Mutex::new(vec![registration]),
+            config_update_lock: Mutex::new(()),
             binding_source: Arc::new(EmptyBindingSource),
             credential_resolver: Arc::new(EnvironmentGovernanceCredentialResolver),
             http_client_factory: None,

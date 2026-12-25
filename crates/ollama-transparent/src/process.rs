@@ -367,12 +367,13 @@ impl ProcessManager for SystemProcessManager {
             Ok(process) => process,
             Err(error) => {
                 if let Some(authority) = planned.as_ref() {
-                    SpawnedProcess::abort_planned_launch(authority);
-                    let _ = self.persist_pending_launch(
-                        config,
-                        ManagedProcessKind::ManagedUpstream,
-                        None,
-                    );
+                    if SpawnedProcess::abort_planned_launch(authority) {
+                        let _ = self.persist_pending_launch(
+                            config,
+                            ManagedProcessKind::ManagedUpstream,
+                            None,
+                        );
+                    }
                 }
                 return Err(error);
             }
@@ -385,12 +386,13 @@ impl ProcessManager for SystemProcessManager {
             Ok(tracked) => tracked,
             Err(error) => {
                 if let Some(authority) = planned.as_ref() {
-                    SpawnedProcess::abort_planned_launch(authority);
-                    let _ = self.persist_pending_launch(
-                        config,
-                        ManagedProcessKind::ManagedUpstream,
-                        None,
-                    );
+                    if SpawnedProcess::abort_planned_launch(authority) {
+                        let _ = self.persist_pending_launch(
+                            config,
+                            ManagedProcessKind::ManagedUpstream,
+                            None,
+                        );
+                    }
                 }
                 return Err(error);
             }
@@ -405,8 +407,10 @@ impl ProcessManager for SystemProcessManager {
             ),
         ) {
             let _ = tracked.process.terminate();
-            tracked.process.wait_after_terminate();
-            let _ = self.persist_pending_launch(config, ManagedProcessKind::ManagedUpstream, None);
+            if tracked.process.wait_after_terminate() {
+                let _ =
+                    self.persist_pending_launch(config, ManagedProcessKind::ManagedUpstream, None);
+            }
             return Err(error);
         }
         crate::lock_recover(&self.children).managed_upstream = Some(tracked);
@@ -476,12 +480,13 @@ impl ProcessManager for SystemProcessManager {
             Ok(process) => process,
             Err(error) => {
                 if let Some(authority) = planned.as_ref() {
-                    SpawnedProcess::abort_planned_launch(authority);
-                    let _ = self.persist_pending_launch(
-                        config,
-                        ManagedProcessKind::TransparentFront,
-                        None,
-                    );
+                    if SpawnedProcess::abort_planned_launch(authority) {
+                        let _ = self.persist_pending_launch(
+                            config,
+                            ManagedProcessKind::TransparentFront,
+                            None,
+                        );
+                    }
                 }
                 return Err(error);
             }
@@ -494,12 +499,13 @@ impl ProcessManager for SystemProcessManager {
             Ok(tracked) => tracked,
             Err(error) => {
                 if let Some(authority) = planned.as_ref() {
-                    SpawnedProcess::abort_planned_launch(authority);
-                    let _ = self.persist_pending_launch(
-                        config,
-                        ManagedProcessKind::TransparentFront,
-                        None,
-                    );
+                    if SpawnedProcess::abort_planned_launch(authority) {
+                        let _ = self.persist_pending_launch(
+                            config,
+                            ManagedProcessKind::TransparentFront,
+                            None,
+                        );
+                    }
                 }
                 return Err(error);
             }
@@ -514,8 +520,10 @@ impl ProcessManager for SystemProcessManager {
             ),
         ) {
             let _ = tracked.process.terminate();
-            tracked.process.wait_after_terminate();
-            let _ = self.persist_pending_launch(config, ManagedProcessKind::TransparentFront, None);
+            if tracked.process.wait_after_terminate() {
+                let _ =
+                    self.persist_pending_launch(config, ManagedProcessKind::TransparentFront, None);
+            }
             return Err(error);
         }
         crate::lock_recover(&self.children).transparent_front = Some(tracked);

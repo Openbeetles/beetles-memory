@@ -188,18 +188,19 @@ impl SpawnedProcess {
         }
     }
 
-    pub(crate) fn abort_planned_launch(authority: &PersistedProcessAuthority) {
+    pub(crate) fn abort_planned_launch(authority: &PersistedProcessAuthority) -> bool {
         #[cfg(target_os = "macos")]
         {
             let PersistedProcessAuthority::LaunchdJob { service_target, .. } = authority;
             let _ = Command::new("launchctl")
                 .args(["bootout", service_target])
                 .output();
-            wait_until_launchd_stopped(service_target);
+            wait_until_launchd_stopped(service_target).unwrap_or(false)
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = authority;
+            true
         }
     }
 
@@ -245,12 +246,10 @@ impl SpawnedProcess {
         }
     }
 
-    pub(crate) fn wait_after_terminate(&mut self) {
+    pub(crate) fn wait_after_terminate(&mut self) -> bool {
         match &mut self.owner {
             #[cfg(not(target_os = "macos"))]
-            SpawnOwner::Direct { child, .. } => {
-                let _ = child.wait();
-            }
+            SpawnOwner::Direct { child, .. } => child.wait().is_ok(),
             #[cfg(target_os = "macos")]
             SpawnOwner::Launchd(authority) => authority.wait_until_stopped(),
         }
@@ -680,7 +679,11 @@ impl LaunchdJobAuthority {
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
-        wait_until_launchd_stopped(service_target);
+        if !wait_until_launchd_stopped(service_target)? {
+            return Err(process_error(format!(
+                "pending launchd job {service_target} remained active after bootout timeout"
+            )));
+        }
         Ok(())
     }
 
@@ -774,23 +777,20 @@ impl LaunchdJobAuthority {
         Ok(())
     }
 
-    fn wait_until_stopped(&self) {
-        wait_until_launchd_stopped(&self.service_target);
+    fn wait_until_stopped(&self) -> bool {
+        wait_until_launchd_stopped(&self.service_target).unwrap_or(false)
     }
 }
 
 #[cfg(target_os = "macos")]
-fn wait_until_launchd_stopped(service_target: &str) {
-    for _ in 0..100 {
-        if launchd_job_snapshot(service_target)
-            .ok()
-            .flatten()
-            .is_none()
-        {
-            return;
+fn wait_until_launchd_stopped(service_target: &str) -> Result<bool> {
+    for _ in 0..500 {
+        if launchd_job_snapshot(service_target)?.is_none() {
+            return Ok(true);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    Ok(launchd_job_snapshot(service_target)?.is_none())
 }
 
 #[cfg(target_os = "macos")]

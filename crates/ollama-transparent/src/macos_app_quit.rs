@@ -195,7 +195,9 @@ fn verified_bundle_identity(bundle_path: &Path) -> Result<Option<(PathBuf, Strin
         return Ok(None);
     }
     // Reject symlinked or non-directory bundle paths before consulting CoreFoundation.
-    secure_open_directory(bundle_path, false)?;
+    let Ok(_dir) = secure_open_directory(bundle_path, false) else {
+        return Ok(None);
+    };
     let canonical = std::fs::canonicalize(bundle_path).map_err(|error| {
         OllamaTransparentError::process_action_failed(format!(
             "failed to canonicalize Ollama.app bundle path: {error}"

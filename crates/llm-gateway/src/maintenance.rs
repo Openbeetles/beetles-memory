@@ -530,20 +530,24 @@ impl OpenAiReplyAccumulator {
                         self.response_id = Some(id.to_string());
                     }
                 }
-                // The terminal response repeats deltas. Use it only for snapshot-only streams.
+                // The terminal response repeats deltas. Use it only for snapshot-only streams,
+                // probing into a bounded temporary accumulator so already-streamed tool calls
+                // (at arbitrary output_index values) are never overwritten.
                 if self.reply.text.is_empty() || self.tool_calls.is_empty() {
                     let saved_reply_empty = self.reply.text.is_empty();
                     let saved_tools_empty = self.tool_calls.is_empty();
+                    let mut probe = Self::new_with_limits(
+                        self.reply.max_bytes,
+                        self.max_tool_calls,
+                        self.tool_payload_max_bytes,
+                        self.protocol,
+                    );
+                    probe.reply = BoundedText::new(self.reply.max_chars, self.reply.max_bytes);
+                    probe.observe_responses_json(response);
                     if saved_reply_empty {
-                        self.observe_responses_json(response);
-                    } else if saved_tools_empty {
-                        let mut probe = Self::new_with_limits(
-                            4096,
-                            self.max_tool_calls,
-                            self.tool_payload_max_bytes,
-                            self.protocol,
-                        );
-                        probe.observe_responses_json(response);
+                        self.reply = probe.reply;
+                    }
+                    if saved_tools_empty {
                         self.tool_calls = probe.tool_calls;
                     }
                 }
@@ -958,5 +962,28 @@ mod tests {
             snapshot.delivery_status,
             MemoryTurnDeliveryStatus::Delivered
         );
+    }
+
+    #[test]
+    fn responses_completed_with_empty_reply_preserves_streamed_tool_calls_at_offset_indices() {
+        let mut accumulator = OpenAiReplyAccumulator::new_with_limits(
+            4096,
+            8,
+            4096,
+            MemoryTurnProtocol::OpenAiResponses,
+        );
+        accumulator.observe_sse_chunk(
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"lookup\",\"arguments\":\"{\\\"k\\\":1}\"}}\n\n",
+        );
+        accumulator.observe_sse_chunk(
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":3,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_2\",\"name\":\"fetch\",\"arguments\":\"{\\\"k\\\":2}\"}}\n\n",
+        );
+        accumulator.observe_sse_chunk(
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\"},{\"type\":\"web_search_call\"},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"lookup\",\"arguments\":\"{\\\"k\\\":1}\"},{\"type\":\"function_call\",\"call_id\":\"call_2\",\"name\":\"fetch\",\"arguments\":\"{\\\"k\\\":2}\"}]}}\n\n",
+        );
+        let (step, _) = accumulator.take_step_output();
+        assert_eq!(step.tool_calls.len(), 2);
+        assert_eq!(step.tool_calls[0].call_id, "call_1");
+        assert_eq!(step.tool_calls[1].call_id, "call_2");
     }
 }

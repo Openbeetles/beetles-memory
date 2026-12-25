@@ -490,6 +490,7 @@ struct ServiceInner {
     // Store authority survives eviction of the last runtime.
     authority: MemoryLearningAttachmentIdentity,
     attachments: Mutex<Vec<Arc<AttachedRuntime>>>,
+    config_update_lock: Mutex<()>,
     binding_source: Arc<dyn GovernanceBindingSource>,
     credential_resolver: Arc<dyn GovernanceCredentialResolver>,
     http_client_factory: Option<Arc<dyn crate::GovernanceLlmHttpClientFactory>>,
@@ -644,6 +645,7 @@ impl MemoryLearningServiceBuilder {
             review,
             authority: registration.identity.clone(),
             attachments: Mutex::new(vec![Arc::clone(&registration)]),
+            config_update_lock: Mutex::new(()),
             binding_source,
             credential_resolver,
             http_client_factory,
@@ -859,6 +861,7 @@ impl MemoryLearningService {
                 "canonical source identity, revision, and operation id are required",
             ));
         }
+        let _config_guard = lock_recover(&self.inner.config_update_lock);
         let current = self
             .inner
             .binding_source
@@ -893,6 +896,7 @@ impl MemoryLearningService {
     }
 
     pub fn provider_config_disabled(&self) {
+        let _config_guard = lock_recover(&self.inner.config_update_lock);
         let attachments = lock_recover(&self.inner.attachments).clone();
         for attachment in attachments {
             if !attachment.active.load(Ordering::Acquire) {
@@ -923,6 +927,7 @@ impl MemoryLearningService {
                 "canonical source identity, revision, advanced generation, and operation id are required",
             ));
         }
+        let _config_guard = lock_recover(&self.inner.config_update_lock);
         let current = self
             .inner
             .binding_source
