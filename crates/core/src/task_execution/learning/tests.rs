@@ -516,14 +516,7 @@ fn task_learning_inspection_surfaces_route_counts_and_scored_hits() {
         "Need the release fix path",
     );
 
-    let expected_backend = if cfg!(feature = "sqlite-index")
-        && std::env::var_os("BEETLE_MEMORY_STATE_DIR").is_some()
-    {
-        "task_learning_sqlite_fts_hybrid"
-    } else {
-        "task_learning_heuristic"
-    };
-    assert_eq!(inspection.backend, expected_backend);
+    assert_eq!(inspection.backend, "task_learning_heuristic");
     assert_eq!(inspection.route_counts.runtime_skill, 1);
     assert_eq!(inspection.route_counts.canonical_factual, 1);
     assert_eq!(inspection.route_counts.archived_evidence, 1);
@@ -540,6 +533,22 @@ fn task_learning_inspection_surfaces_route_counts_and_scored_hits() {
         .scored_hits
         .iter()
         .any(|hit| hit.topic == "release_root_cause" && hit.score_breakdown.governance_score >= 5));
+
+    // Content-only / review-summary-only corpus hits must still be recalled without FTS5 sidecar.
+    let corpus_only = inspect_task_learning(
+        &store,
+        "chat_channel",
+        "chat-1",
+        "artifact mismatches rollout",
+    );
+    assert_eq!(corpus_only.backend, "task_learning_heuristic");
+    assert!(
+        corpus_only
+            .scored_hits
+            .iter()
+            .any(|hit| hit.topic == "release_blocker" && hit.score_breakdown.lexical_score > 0),
+        "content-only match must remain recallable in heuristic mode"
+    );
 }
 
 #[test]

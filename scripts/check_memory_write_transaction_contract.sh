@@ -53,7 +53,7 @@ cargo test -p bm-core --test post_turn_learning_contract
 cargo test -p bm-core --test conversation_transcript_contract
 # SQLite is the existing indexed RuntimeSkill delivery transport. Keep the
 # InMemory receipt contracts in the same real integration-test target.
-cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store,sqlite-index --test procedural_selection_receipt_contract
+cargo test -p bm-sdk --features nonproduction-replay-harness,sqlite-store --test procedural_selection_receipt_contract
 
 candidate_body="$(
   awk '

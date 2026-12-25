@@ -12,6 +12,7 @@ struct MaintenanceSummary {
     privacy_digest: String,
     soul_id: Option<String>,
     relationship_id: Option<String>,
+    budget: RuntimeBudgetReport,
     source: Vec<StoreJsonPrecondition>,
 }
 
@@ -24,6 +25,7 @@ impl StorePlatform {
         privacy_digest: String,
         soul_id: Option<String>,
         relationship_id: Option<String>,
+        budget: RuntimeBudgetReport,
     ) -> Result<Arc<dyn SessionSummaryStore>> {
         let address = catalog_head_key(key, subject);
         let mut source = Vec::new();
@@ -50,6 +52,7 @@ impl StorePlatform {
             privacy_digest,
             soul_id,
             relationship_id,
+            budget,
             source,
         }))
     }
@@ -128,18 +131,17 @@ impl SessionSummaryStore for MaintenanceSummary {
             .engine
             .get_json_value(super::compaction::CHECKPOINT, &cp_key)?;
         // Enforce monotonic contiguous prefix folding: never overwrite a newer checkpoint backwards.
-        let prev_through_item_seq = if let Some(raw_prev) = prev_cp.as_ref() {
-            if let Ok(existing) = bm_core::compact_runtime::json::from_value::<
-                super::compaction::StoredCheckpoint,
-            >(raw_prev.clone())
-            {
-                if existing.checkpoint.through_sequence > through_sequence {
-                    return Ok(());
-                }
-                existing.checkpoint.through_item_seq
-            } else {
-                0
+        let existing_cp = prev_cp.as_ref().and_then(|raw_prev| {
+            bm_core::compact_runtime::json::from_value::<super::compaction::StoredCheckpoint>(
+                raw_prev.clone(),
+            )
+            .ok()
+        });
+        let prev_through_item_seq = if let Some(existing) = existing_cp.as_ref() {
+            if existing.checkpoint.through_sequence > through_sequence {
+                return Ok(());
             }
+            existing.checkpoint.through_item_seq
         } else {
             0
         };
@@ -176,12 +178,36 @@ impl SessionSummaryStore for MaintenanceSummary {
             bm_core::memory::SESSION_SUMMARY_MAX_LEN,
         )
         .into_owned();
-        let source_digest = catalog
-            .head_digest
-            .strip_prefix("sha256:")
-            .filter(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{:x}", Sha256::digest(catalog.head_digest.as_bytes())));
+        let mut verify = bm_core::memory::ConversationCompactionFold::new(None);
+        verify.limit_summary_chars(0);
+        let mut latest_source_at = 0u64;
+        self.store.visit_compaction_turns(
+            &self.key,
+            &self.subject,
+            1,
+            through_sequence,
+            &self.budget,
+            |turn| {
+                latest_source_at = latest_source_at.max(turn.created_at).max(turn.updated_at);
+                verify.observe(&turn, false, &mut None)
+            },
+        )?;
+        let checked = verify.finish(
+            self.key.clone(),
+            self.subject.clone(),
+            self.relationship_id.clone(),
+            catalog.content_generation,
+            now_secs,
+        )?;
+        let source_digest = checked.source_digest;
+        let summary_digest = format!("{:x}", Sha256::digest(bounded_summary.as_bytes()));
+        if existing_cp.as_ref().is_some_and(|existing| {
+            existing.checkpoint.through_sequence == through_sequence
+                && existing.checkpoint.source_revision == catalog.content_generation
+                && existing.checkpoint.summary_digest == summary_digest
+        }) {
+            return Ok(());
+        }
         let stored = super::compaction::StoredCheckpoint {
             checkpoint: TranscriptCompactionCheckpoint {
                 key: self.key.clone(),
@@ -191,7 +217,7 @@ impl SessionSummaryStore for MaintenanceSummary {
                 through_item_seq,
                 source_revision: catalog.content_generation,
                 source_digest,
-                summary_digest: format!("{:x}", Sha256::digest(bounded_summary.as_bytes())),
+                summary_digest,
                 summary: bounded_summary,
                 created_at: now_secs,
                 used_model: true,
@@ -201,13 +227,52 @@ impl SessionSummaryStore for MaintenanceSummary {
             soul_id: self.soul_id.clone(),
             subject_generation,
             chat_id: chat.to_owned(),
-            latest_source_at: now_secs,
+            latest_source_at,
             visual_sources: Vec::new(),
         };
+        let op_hash = format!(
+            "{:x}",
+            Sha256::digest(
+                format!(
+                    "maintenance-compaction:{cp_key}:{}:{}:{}:{now_secs}",
+                    stored.checkpoint.through_sequence,
+                    stored.checkpoint.source_revision,
+                    stored.checkpoint.summary_digest
+                )
+                .as_bytes()
+            )
+        );
+        let identity = MemoryMutationOperationIdentity::new(
+            format!("maint-compact-{}", &op_hash[..32]),
+            &self.key.memory_space_id,
+            &self.subject,
+            &self.subject,
+            MemoryMutationOperationKind::ConversationCompaction,
+        )?;
+        let intent_digest = format!(
+            "sha256:{:x}",
+            Sha256::digest(
+                format!(
+                    "maintenance-compaction:{cp_key}:{}:{}:{}",
+                    stored.checkpoint.through_sequence,
+                    stored.checkpoint.source_digest,
+                    stored.checkpoint.summary_digest
+                )
+                .as_bytes()
+            )
+        );
+        let operation_plan = StoreMutationOperationPlan::new(
+            identity,
+            intent_digest,
+            MemoryMutationEffect::Changed,
+            1,
+            &self.subject,
+            now_secs,
+        )?;
         let value = bm_core::compact_runtime::json::to_value(&stored)
             .map_err(|error| Error::config(super::compaction::STAGE, error.to_string()))?;
         let batch = StoreMutationBatch {
-            transaction_id: format!("maintenance-compaction:{cp_key}:{now_secs}"),
+            transaction_id: operation_plan.transaction_id().to_string(),
             operation: "conversation_compaction.maintenance".to_string(),
             scope: self.store.recall_scope(),
             mutations: vec![StoreMutation::PutJson {
@@ -224,8 +289,8 @@ impl SessionSummaryStore for MaintenanceSummary {
             StoreCommitPreconditions::new(&preconditions, &[]),
             None,
             None,
-            None,
-            None,
+            Some(now_secs),
+            Some(&operation_plan),
         )?;
         Ok(())
     }

@@ -560,7 +560,6 @@ mod index_writes;
 #[path = "sqlite_canonical_turn_scale_contract/query_cost.rs"]
 mod query_cost;
 
-#[cfg(feature = "sqlite-index")]
 #[path = "sqlite_canonical_turn_scale_contract/legacy_archive.rs"]
 mod legacy_archive;
 

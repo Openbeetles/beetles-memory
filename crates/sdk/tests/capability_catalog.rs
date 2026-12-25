@@ -280,7 +280,6 @@ fn esp_standalone_and_embedded_sdk_have_distinct_visible_catalogs() {
     assert!(!standalone.lifecycle.maintain_full.visible);
     assert!(standalone.lifecycle.maintain_lightweight.visible);
     assert!(standalone.lifecycle.operator_diagnosis.visible);
-    assert!(!standalone.sqlite_index_recall.archive.visible);
     assert!(!standalone.communication_adapter.visible);
     assert!(standalone.adapter.cli.profile_allowed);
     assert!(!standalone.adapter.cli.visible);
@@ -311,7 +310,6 @@ fn esp_standalone_and_embedded_sdk_have_distinct_visible_catalogs() {
     assert!(!embedded.import.visible);
     assert!(embedded.transcript_replay.visible);
     assert!(!embedded.replay.visible);
-    assert!(!embedded.sqlite_index_recall.archive.visible);
     assert!(!embedded.communication_adapter.visible);
     assert!(!embedded.adapter.cli.profile_allowed);
     assert!(!embedded.adapter.wss.profile_allowed);

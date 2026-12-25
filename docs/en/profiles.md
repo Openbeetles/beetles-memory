@@ -34,7 +34,6 @@ cargo run --locked -p bm-cli --bin bm --no-default-features \
 
 - Select at most one `target-*` feature per build.
 - Select at most one `role-*` feature per build.
-- ESP profiles must not enable `sqlite-index`.
 - ESP profiles may use `embedded_persistent` or `in-memory` store backends.
 - SQLite requires a non-ESP profile.
 - Linux device, desktop, and server profiles can use sqlite when the matching profile/store features are enabled.

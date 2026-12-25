@@ -353,6 +353,16 @@ fn governed_archive_does_not_create_or_consume_the_external_file_index() {
         }
     }
     assert!(!side.exists());
+    for retired in [
+        "memory/continuity_capsule_index.sqlite3",
+        "memory/task_learning_index.sqlite3",
+        "memory/runtime_skill_index.sqlite3",
+    ] {
+        assert!(
+            !root.join(retired).exists(),
+            "retired plaintext sidecar must never be created: {retired}"
+        );
+    }
 }
 
 #[test]

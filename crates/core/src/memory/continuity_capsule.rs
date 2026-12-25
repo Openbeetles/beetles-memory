@@ -10,7 +10,6 @@ use crate::task_execution::{
 };
 use crate::util::truncate_content_to_max;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::{
@@ -18,8 +17,6 @@ use super::{
     SessionMessage,
 };
 
-#[cfg(feature = "sqlite-index")]
-mod index;
 mod planning;
 #[cfg(test)]
 pub(crate) use planning::apply_continuity_capsule_drafts;
@@ -50,12 +47,6 @@ pub(crate) struct PostReplyContinuityInput<'a> {
     pub artifacts: &'a [TaskArtifactRecord],
     pub learning_records: &'a [TaskLearningRecord],
     pub summary_text: Option<&'a str>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct ContinuityCapsuleIndexHint {
-    semantic_bonus: u32,
-    reasons: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -580,19 +571,11 @@ pub fn inspect_continuity_capsule_recall(
     let normalized_scope_id = input.scope_id.trim();
     let normalized_query = normalize_match_text(input.query);
     let terms = collect_terms(&normalized_query);
-    let all_capsules = input
+    let mut scoped = input
         .store
         .list(MAX_CONTINUITY_CAPSULES)
         .unwrap_or_default();
-    let (index_hints, backend) = continuity_capsule_index_hints(
-        &all_capsules,
-        input.scope_kind,
-        normalized_scope_id,
-        &normalized_query,
-        &terms,
-        input.preferred_chat_id,
-    );
-    let mut scoped = all_capsules;
+    let backend = "continuity_capsule_heuristic";
     scoped.retain(|capsule| {
         capsule.scope_kind == input.scope_kind && capsule.scope_id == normalized_scope_id
     });
@@ -600,13 +583,11 @@ pub fn inspect_continuity_capsule_recall(
     let mut scored = scoped
         .into_iter()
         .filter_map(|capsule| {
-            let index_hint = index_hints.get(capsule.capsule_id.as_str());
             score_continuity_capsule(
                 &capsule,
                 input.preferred_chat_id,
                 &normalized_query,
                 &terms,
-                index_hint,
                 input.now_secs,
             )
             .map(|(score, reasons)| (score, reasons, capsule))
@@ -696,52 +677,6 @@ pub fn inspect_continuity_capsule_recall(
     (report, selected)
 }
 
-fn continuity_capsule_index_hints(
-    capsules: &[ContinuityCapsule],
-    scope_kind: ContinuityCapsuleScopeKind,
-    scope_id: &str,
-    normalized_query: &str,
-    terms: &[String],
-    preferred_chat_id: Option<&str>,
-) -> (HashMap<String, ContinuityCapsuleIndexHint>, &'static str) {
-    #[cfg(feature = "sqlite-index")]
-    {
-        if capsules.is_empty()
-            || scope_id.is_empty()
-            || normalized_query.is_empty()
-            || terms.is_empty()
-        {
-            return (HashMap::new(), "continuity_capsule_heuristic");
-        }
-        match index::continuity_capsule_index_hints_sqlite(
-            capsules,
-            scope_kind,
-            scope_id,
-            normalized_query,
-            terms,
-            preferred_chat_id,
-        ) {
-            Ok(hints) => (hints, "continuity_capsule_sqlite_fts_hybrid"),
-            Err(error) => {
-                log::debug!("[continuity_capsule] sqlite recall fallback: {}", error);
-                (HashMap::new(), "continuity_capsule_heuristic")
-            }
-        }
-    }
-    #[cfg(not(feature = "sqlite-index"))]
-    {
-        let _ = (
-            capsules,
-            scope_kind,
-            scope_id,
-            normalized_query,
-            terms,
-            preferred_chat_id,
-        );
-        (HashMap::new(), "continuity_capsule_heuristic")
-    }
-}
-
 fn build_continuity_capsule_candidate(
     capsule: ContinuityCapsule,
     selected: bool,
@@ -817,7 +752,6 @@ fn score_continuity_capsule(
     preferred_chat_id: Option<&str>,
     normalized_query: &str,
     terms: &[String],
-    index_hint: Option<&ContinuityCapsuleIndexHint>,
     now_secs: u64,
 ) -> Option<(u32, Vec<String>)> {
     let corpus = normalize_match_text(&format!(
@@ -877,13 +811,6 @@ fn score_continuity_capsule(
     if overlap > 0 {
         score = score.saturating_add(overlap.saturating_mul(4));
         reasons.push(format!("term_overlap={overlap}"));
-    }
-    if let Some(hint) = index_hint {
-        if hint.semantic_bonus > 0 {
-            score = score.saturating_add(hint.semantic_bonus);
-            reasons.push(format!("semantic_overlap={}", hint.semantic_bonus));
-        }
-        reasons.extend(hint.reasons.iter().cloned());
     }
     Some((score, normalize_reason_fragments(reasons)))
 }

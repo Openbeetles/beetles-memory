@@ -6,7 +6,7 @@ use crate::{
     MemoryCapabilityCatalog, MemoryOperationVisibility, ProfileId, RuntimeSkillRecallTransport,
 };
 
-pub const PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA: &str = "beetle-memory.platform.capability.v7";
+pub const PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA: &str = "beetle-memory.platform.capability.v8";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PlatformCapabilitySnapshot {
@@ -20,7 +20,6 @@ pub struct PlatformCapabilitySnapshot {
     pub validation: PlatformValidationSnapshot,
     pub adapter: PlatformAdapterSnapshot,
     pub entry: PlatformEntryRuntimeSnapshot,
-    pub indexed_recall: PlatformIndexedRecallSnapshot,
     pub governed_state: PlatformGovernedStateSnapshot,
     pub procedural_learning: PlatformProceduralLearningSnapshot,
 }
@@ -38,8 +37,6 @@ pub struct PlatformCompiledFeatureSnapshot {
     pub role_memory_gateway: bool,
     pub role_dev_full: bool,
     pub replay_harness_compiled: bool,
-    pub sqlite_index_compiled: bool,
-    pub rusqlite_dependency_compiled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -118,14 +115,6 @@ pub struct PlatformAdapterTransportSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PlatformIndexedRecallSnapshot {
-    pub archive: bool,
-    pub continuity_capsule: bool,
-    pub runtime_skill: bool,
-    pub task_learning: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PlatformGovernedOperationSnapshot {
     pub profile_allowed: bool,
     pub compiled: bool,
@@ -195,8 +184,6 @@ pub fn platform_capability_snapshot(
             role_memory_gateway: catalog.compiled.role_memory_gateway,
             role_dev_full: catalog.compiled.role_dev_full,
             replay_harness_compiled: catalog.compiled.replay_harness_compiled,
-            sqlite_index_compiled: catalog.compiled.sqlite_index_compiled,
-            rusqlite_dependency_compiled: catalog.compiled.rusqlite_dependency_compiled,
         },
         memory: PlatformMemoryOperationSnapshot {
             write: catalog.write.visible,
@@ -254,12 +241,6 @@ pub fn platform_capability_snapshot(
             mcp_server: adapter_snapshot(catalog.entry.mcp_server),
             a2a_bridge: adapter_snapshot(catalog.entry.a2a_bridge),
             llm_gateway_server: adapter_snapshot(catalog.entry.llm_gateway_server),
-        },
-        indexed_recall: PlatformIndexedRecallSnapshot {
-            archive: catalog.sqlite_index_recall.archive.visible,
-            continuity_capsule: catalog.sqlite_index_recall.continuity_capsule.visible,
-            runtime_skill: catalog.sqlite_index_recall.runtime_skill.visible,
-            task_learning: catalog.sqlite_index_recall.task_learning.visible,
         },
         governed_state: PlatformGovernedStateSnapshot {
             dynamic_state_recall: governed_operation_snapshot(

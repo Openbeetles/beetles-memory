@@ -129,7 +129,6 @@ fn esp_profiles_keep_sqlite_index_out_and_declare_compact_typed_recall_participa
         .iter()
         .find(|entry| entry.profile == ProfileId::EspStandaloneMemory)
         .expect("esp standalone profile catalog entry");
-    assert!(!standalone.sqlite_index_allowed);
     assert!(standalone.lexical_archive_recall);
     assert!(standalone.compact_runtime_skill_recall_allowed);
     assert!(standalone.dynamic_state_recall_allowed);
@@ -138,10 +137,7 @@ fn esp_profiles_keep_sqlite_index_out_and_declare_compact_typed_recall_participa
     assert!(standalone.environment_premise_evaluation_allowed);
     assert!(!standalone.update_lineage_inspection_allowed);
     assert!(standalone.heuristic_task_learning_recall);
-    assert!(!standalone.indexed_archive_recall_allowed);
-    assert!(!standalone.indexed_continuity_capsule_recall_allowed);
     assert!(!standalone.indexed_runtime_skill_recall_allowed);
-    assert!(!standalone.indexed_task_learning_recall_allowed);
     assert!(standalone.communication_adapter_allowed);
     assert!(!standalone.llm_gateway_server_allowed);
     assert!(standalone.adapter.cli.allowed);
@@ -153,7 +149,6 @@ fn esp_profiles_keep_sqlite_index_out_and_declare_compact_typed_recall_participa
         .iter()
         .find(|entry| entry.profile == ProfileId::EspEmbeddedSdk)
         .expect("esp embedded sdk profile catalog entry");
-    assert!(!embedded.sqlite_index_allowed);
     assert!(embedded.lexical_archive_recall);
     assert!(embedded.compact_runtime_skill_recall_allowed);
     assert!(embedded.dynamic_state_recall_allowed);
@@ -162,10 +157,7 @@ fn esp_profiles_keep_sqlite_index_out_and_declare_compact_typed_recall_participa
     assert!(embedded.environment_premise_evaluation_allowed);
     assert!(!embedded.update_lineage_inspection_allowed);
     assert!(embedded.heuristic_task_learning_recall);
-    assert!(!embedded.indexed_archive_recall_allowed);
-    assert!(!embedded.indexed_continuity_capsule_recall_allowed);
     assert!(!embedded.indexed_runtime_skill_recall_allowed);
-    assert!(!embedded.indexed_task_learning_recall_allowed);
     assert!(!embedded.communication_adapter_allowed);
     assert!(!embedded.llm_gateway_server_allowed);
     assert!(!embedded.adapter.cli.allowed);
@@ -180,7 +172,6 @@ fn server_gateway_profile_can_opt_into_sqlite_index_without_making_it_os_default
         .find(|entry| entry.profile == ProfileId::ServerLinuxMemoryGateway)
         .expect("server linux memory gateway profile catalog entry");
 
-    assert!(server_gateway.sqlite_index_allowed);
     assert!(server_gateway.lexical_archive_recall);
     assert!(!server_gateway.compact_runtime_skill_recall_allowed);
     assert!(server_gateway.dynamic_state_recall_allowed);
@@ -189,10 +180,7 @@ fn server_gateway_profile_can_opt_into_sqlite_index_without_making_it_os_default
     assert!(server_gateway.environment_premise_evaluation_allowed);
     assert!(server_gateway.update_lineage_inspection_allowed);
     assert!(server_gateway.heuristic_task_learning_recall);
-    assert!(server_gateway.indexed_archive_recall_allowed);
-    assert!(server_gateway.indexed_continuity_capsule_recall_allowed);
     assert!(server_gateway.indexed_runtime_skill_recall_allowed);
-    assert!(server_gateway.indexed_task_learning_recall_allowed);
     assert!(server_gateway.communication_adapter_allowed);
     assert!(server_gateway.llm_gateway_server_allowed);
     assert!(server_gateway.adapter.http.server_allowed);

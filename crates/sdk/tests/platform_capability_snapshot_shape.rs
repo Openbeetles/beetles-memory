@@ -33,14 +33,15 @@ fn snapshot_shape_is_stable_and_reviewable() {
     let snapshot = platform_capability_snapshot(&catalog);
     let value = serde_json::to_value(&snapshot).expect("snapshot json");
 
-    assert_eq!(value["schema"], "beetle-memory.platform.capability.v7");
+    assert_eq!(value["schema"], "beetle-memory.platform.capability.v8");
     assert_eq!(value["profile"], "profile-esp-standalone-memory");
     assert_eq!(value["target"], "target-esp");
     assert_eq!(value["role"], "role-standalone-memory");
-    assert_eq!(
-        value["compiled"]["sqlite_index_compiled"],
-        bm_core::feature_gate::sqlite_index_compiled()
-    );
+    assert!(value["compiled"].get("sqlite_index_compiled").is_none());
+    assert!(value["compiled"]
+        .get("rusqlite_dependency_compiled")
+        .is_none());
+    assert!(value.get("indexed_recall").is_none());
     assert_eq!(value["memory"]["write"], true);
     assert!(value["compiled"].get("target_desktop_linux").is_some());
     assert!(value["memory"].get("transcript_export").is_some());

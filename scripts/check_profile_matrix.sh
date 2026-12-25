@@ -71,19 +71,17 @@ cargo check --locked -p bm-core --no-default-features --features profile-esp-sta
 cargo test --locked -p bm-core --test profile_capability_catalog --no-default-features --features profile-esp-standalone-memory
 cargo test --locked -p bm-core --test dependency_feature_contract --no-default-features --features profile-esp-standalone-memory
 assert_tree_excludes "profile-esp-standalone-memory" "rusqlite"
-assert_feature_set_rejected "profile-esp-standalone-memory,sqlite-index" "target-esp builds must not enable sqlite-index"
 
 cargo check --locked -p bm-core --no-default-features --features profile-esp-embedded-sdk
 cargo test --locked -p bm-core --test profile_capability_catalog --no-default-features --features profile-esp-embedded-sdk
 cargo test --locked -p bm-core --test dependency_feature_contract --no-default-features --features profile-esp-embedded-sdk
 assert_tree_excludes "profile-esp-embedded-sdk" "rusqlite"
-assert_feature_set_rejected "profile-esp-embedded-sdk,sqlite-index" "target-esp builds must not enable sqlite-index"
 assert_feature_set_rejected "target-esp,target-server-linux,role-embedded-sdk" "requires at most one target"
 assert_feature_set_rejected "target-server-linux,role-embedded-sdk,role-memory-gateway" "requires at most one role"
 
-cargo check --locked -p bm-core --no-default-features --features target-server-linux,role-memory-gateway,sqlite-index
-cargo test --locked -p bm-core --test profile_capability_catalog --no-default-features --features target-server-linux,role-memory-gateway,sqlite-index
-cargo test --locked -p bm-core --test dependency_feature_contract --no-default-features --features target-server-linux,role-memory-gateway,sqlite-index
-assert_tree_includes "target-server-linux,role-memory-gateway,sqlite-index" "rusqlite"
+cargo check --locked -p bm-core --no-default-features --features target-server-linux,role-memory-gateway
+cargo test --locked -p bm-core --test profile_capability_catalog --no-default-features --features target-server-linux,role-memory-gateway
+cargo test --locked -p bm-core --test dependency_feature_contract --no-default-features --features target-server-linux,role-memory-gateway
+assert_tree_excludes "target-server-linux,role-memory-gateway" "rusqlite"
 assert_store_tree_excludes "embedded-store" "rusqlite"
 assert_store_tree_includes "sqlite-store" "rusqlite"

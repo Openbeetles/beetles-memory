@@ -12,11 +12,7 @@ use crate::util::{
     collect_retrieval_terms, looks_like_raw_payload_text, normalize_retrieval_text,
     procedural_text_signal_count, trigram_overlap_score, truncate_content_to_max,
 };
-#[cfg(feature = "sqlite-index")]
-use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(feature = "sqlite-index")]
-use std::path::PathBuf;
 
 const RUNTIME_SKILL_MARKER: &str = "<!-- beetle:runtime-skill -->";
 const MAX_RUNTIME_SKILL_HITS: usize = 4;
@@ -28,27 +24,17 @@ const MAX_RUNTIME_SKILL_GENOME_NODES: usize = 8;
 const MAX_RUNTIME_SKILL_STRATEGY_DIFFS: usize = 8;
 const MAX_RUNTIME_SKILL_DOCTRINE_RECORDS: usize = 6;
 const MAX_RUNTIME_SKILL_GENOME_RECORDS: usize = 6;
-#[cfg(feature = "sqlite-index")]
-const RUNTIME_SKILL_INDEX_VERSION: u32 = 1;
-#[cfg(feature = "sqlite-index")]
-const RUNTIME_SKILL_INDEX_CANDIDATE_LIMIT: usize = 24;
-#[cfg(feature = "sqlite-index")]
-const REL_PATH_RUNTIME_SKILL_INDEX: &str = "memory/runtime_skill_index.sqlite3";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum RuntimeSkillRecallBackend {
     #[default]
     Heuristic,
-    #[cfg(feature = "sqlite-index")]
-    SqliteFtsHybrid,
 }
 
 impl RuntimeSkillRecallBackend {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Heuristic => "runtime_skill_hybrid",
-            #[cfg(feature = "sqlite-index")]
-            Self::SqliteFtsHybrid => "runtime_skill_sqlite_fts_hybrid",
         }
     }
 }
@@ -57,20 +43,6 @@ impl RuntimeSkillRecallBackend {
 pub(crate) struct RuntimeSkillRecallResult {
     pub hits: Vec<RuntimeSkillHit>,
     pub backend: RuntimeSkillRecallBackend,
-}
-
-#[cfg(feature = "sqlite-index")]
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-struct RuntimeSkillIndexSignature {
-    record_count: usize,
-    latest_updated_at: u64,
-    digest: u64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct RuntimeSkillIndexHint {
-    semantic_bonus: u32,
-    reasons: Vec<String>,
 }
 
 const MAX_RUNTIME_SKILL_OPERATOR_RECORDS: usize = 6;
@@ -587,17 +559,14 @@ pub(crate) fn retrieve_runtime_skill_hits_with_backend(
     }
     let terms = collect_runtime_skill_terms(&normalized_query);
     let records = list_runtime_skill_records(storage);
-    let (index_hints, backend) =
-        runtime_skill_index_hints(&records, &normalized_query, &terms, preferred_chat_id);
+    let backend = RuntimeSkillRecallBackend::Heuristic;
     let mut hits = records
         .into_iter()
         .filter_map(|record| {
-            let index_hint = index_hints.get(record.name.as_str());
             score_runtime_skill_record(
                 record,
                 &normalized_query,
                 &terms,
-                index_hint,
                 preferred_chat_id,
                 now_secs,
             )
@@ -1182,356 +1151,6 @@ pub fn list_runtime_skill_records(storage: &dyn SkillStorage) -> Vec<RuntimeSkil
         out.push(record);
     }
     out
-}
-
-fn runtime_skill_index_hints(
-    records: &[RuntimeSkillRecord],
-    normalized_query: &str,
-    terms: &[String],
-    preferred_chat_id: Option<&str>,
-) -> (
-    std::collections::HashMap<String, RuntimeSkillIndexHint>,
-    RuntimeSkillRecallBackend,
-) {
-    #[cfg(feature = "sqlite-index")]
-    {
-        if records.is_empty() || normalized_query.is_empty() || terms.is_empty() {
-            return (
-                std::collections::HashMap::new(),
-                RuntimeSkillRecallBackend::Heuristic,
-            );
-        }
-        match runtime_skill_index_hints_sqlite(records, normalized_query, terms, preferred_chat_id)
-        {
-            Ok(hints) => (hints, RuntimeSkillRecallBackend::SqliteFtsHybrid),
-            Err(error) => {
-                log::debug!("[runtime_skill] sqlite recall fallback: {}", error);
-                (
-                    std::collections::HashMap::new(),
-                    RuntimeSkillRecallBackend::Heuristic,
-                )
-            }
-        }
-    }
-    #[cfg(not(feature = "sqlite-index"))]
-    {
-        let _ = (records, normalized_query, terms, preferred_chat_id);
-        (
-            std::collections::HashMap::new(),
-            RuntimeSkillRecallBackend::Heuristic,
-        )
-    }
-}
-
-#[cfg(feature = "sqlite-index")]
-fn runtime_skill_index_hints_sqlite(
-    records: &[RuntimeSkillRecord],
-    normalized_query: &str,
-    terms: &[String],
-    preferred_chat_id: Option<&str>,
-) -> crate::error::Result<std::collections::HashMap<String, RuntimeSkillIndexHint>> {
-    let signature = build_runtime_skill_index_signature(records);
-    let Some(path) = runtime_skill_index_path(&signature)? else {
-        return Err(crate::error::Error::config(
-            "runtime_skill_index",
-            "sqlite index state dir is not configured",
-        ));
-    };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| crate::error::Error::io("runtime_skill_index", e))?;
-    }
-    let mut conn = Connection::open(path)
-        .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    ensure_runtime_skill_sqlite_schema(&conn)?;
-    if runtime_skill_sqlite_needs_rebuild(&conn, &signature)? {
-        runtime_skill_sqlite_rebuild(&mut conn, records, &signature)?;
-    }
-    query_runtime_skill_hints_sqlite(&conn, normalized_query, terms, preferred_chat_id)
-}
-
-#[cfg(feature = "sqlite-index")]
-fn build_runtime_skill_index_signature(
-    records: &[RuntimeSkillRecord],
-) -> RuntimeSkillIndexSignature {
-    let mut hasher = DeterministicSha256::with_domain("runtime_skill_index_v1");
-    hasher.write_usize(records.len());
-    let mut latest_updated_at = 0u64;
-    for record in records {
-        hasher.write_str(&record.name);
-        hasher.write_str(&record.title);
-        hasher.write_str(&record.topic);
-        hasher.write_str(&record.summary);
-        hasher.write_str(&record.procedure);
-        hasher.write_str_slice(&record.citations);
-        hasher.write_opt_str(record.source_chat_id.as_deref());
-        hasher.write_str(record.origin.label());
-        hasher.write_u64(record.observed_at);
-        hasher.write_u64(record.updated_at);
-        hasher.write_opt_u64(record.last_used_at);
-        hasher.write_u32(record.use_count);
-        hasher.write_u8(record.quality_score);
-        hasher.write_str(record.status.label());
-        hasher.write_str_slice(&record.supersedes);
-        hasher.write_str_slice(&record.component_topics);
-        latest_updated_at = latest_updated_at.max(record.updated_at.max(record.observed_at));
-    }
-    RuntimeSkillIndexSignature {
-        record_count: records.len(),
-        latest_updated_at,
-        digest: hasher.finish_u64(),
-    }
-}
-
-#[cfg(feature = "sqlite-index")]
-fn runtime_skill_index_path(
-    _signature: &RuntimeSkillIndexSignature,
-) -> crate::error::Result<Option<PathBuf>> {
-    Ok(crate::platform::sqlite_index_state_dir()?
-        .map(|root| root.join(REL_PATH_RUNTIME_SKILL_INDEX)))
-}
-
-#[cfg(feature = "sqlite-index")]
-fn ensure_runtime_skill_sqlite_schema(conn: &Connection) -> crate::error::Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS runtime_skill_meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS runtime_skill_documents (
-            name TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            topic TEXT NOT NULL,
-            summary TEXT NOT NULL,
-            procedure TEXT NOT NULL,
-            citations TEXT NOT NULL,
-            component_topics TEXT NOT NULL,
-            source_chat_id TEXT,
-            observed_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            last_used_at INTEGER,
-            use_count INTEGER NOT NULL,
-            quality_score INTEGER NOT NULL,
-            status TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_runtime_skill_documents_chat
-            ON runtime_skill_documents(source_chat_id);
-        CREATE INDEX IF NOT EXISTS idx_runtime_skill_documents_updated
-            ON runtime_skill_documents(updated_at);
-        CREATE VIRTUAL TABLE IF NOT EXISTS runtime_skill_documents_fts USING fts5(
-            name UNINDEXED,
-            title,
-            topic,
-            summary,
-            procedure,
-            citations,
-            component_topics,
-            tokenize='unicode61 remove_diacritics 2'
-        );",
-    )
-    .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))
-}
-
-#[cfg(feature = "sqlite-index")]
-fn runtime_skill_sqlite_needs_rebuild(
-    conn: &Connection,
-    signature: &RuntimeSkillIndexSignature,
-) -> crate::error::Result<bool> {
-    let version = conn
-        .query_row(
-            "SELECT value FROM runtime_skill_meta WHERE key = 'version'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    if version.as_deref() != Some(&RUNTIME_SKILL_INDEX_VERSION.to_string()) {
-        return Ok(true);
-    }
-    let stored_signature = conn
-        .query_row(
-            "SELECT value FROM runtime_skill_meta WHERE key = 'signature'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    let Some(stored_signature) = stored_signature else {
-        return Ok(true);
-    };
-    let parsed =
-        crate::compact_runtime::json::from_str::<RuntimeSkillIndexSignature>(&stored_signature)
-            .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    Ok(parsed != *signature)
-}
-
-#[cfg(feature = "sqlite-index")]
-fn runtime_skill_sqlite_rebuild(
-    conn: &mut Connection,
-    records: &[RuntimeSkillRecord],
-    signature: &RuntimeSkillIndexSignature,
-) -> crate::error::Result<()> {
-    let tx = conn
-        .transaction()
-        .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    tx.execute("DELETE FROM runtime_skill_documents_fts", [])
-        .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    tx.execute("DELETE FROM runtime_skill_documents", [])
-        .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    for record in records {
-        let citations = record.citations.join("\n");
-        let component_topics = record.component_topics.join("\n");
-        tx.execute(
-            "INSERT INTO runtime_skill_documents (
-                name, title, topic, summary, procedure, citations, component_topics,
-                source_chat_id, observed_at, updated_at, last_used_at, use_count,
-                quality_score, status
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-            params![
-                record.name,
-                record.title,
-                record.topic,
-                record.summary,
-                record.procedure,
-                citations,
-                component_topics,
-                record.source_chat_id,
-                record.observed_at as i64,
-                record.updated_at as i64,
-                record.last_used_at.map(|value| value as i64),
-                record.use_count as i64,
-                record.quality_score as i64,
-                record.status.label(),
-            ],
-        )
-        .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-        let rowid = tx.last_insert_rowid();
-        tx.execute(
-            "INSERT INTO runtime_skill_documents_fts(
-                rowid, name, title, topic, summary, procedure, citations, component_topics
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                rowid,
-                record.name,
-                record.title,
-                record.topic,
-                record.summary,
-                record.procedure,
-                record.citations.join(" "),
-                record.component_topics.join(" "),
-            ],
-        )
-        .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    }
-    tx.execute(
-        "INSERT INTO runtime_skill_meta(key, value) VALUES('version', ?1)
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![RUNTIME_SKILL_INDEX_VERSION.to_string()],
-    )
-    .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    tx.execute(
-        "INSERT INTO runtime_skill_meta(key, value) VALUES('signature', ?1)
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![crate::compact_runtime::json::to_string(signature)
-            .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?],
-    )
-    .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    tx.commit()
-        .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))
-}
-
-#[cfg(feature = "sqlite-index")]
-fn query_runtime_skill_hints_sqlite(
-    conn: &Connection,
-    normalized_query: &str,
-    terms: &[String],
-    preferred_chat_id: Option<&str>,
-) -> crate::error::Result<std::collections::HashMap<String, RuntimeSkillIndexHint>> {
-    let Some(match_expr) = runtime_skill_match_expression(normalized_query, terms) else {
-        return Ok(std::collections::HashMap::new());
-    };
-    let mut stmt = conn
-        .prepare(
-            "SELECT d.name, d.source_chat_id, bm25(
-                    runtime_skill_documents_fts, 5.0, 6.0, 2.5, 1.2, 1.0, 2.0
-             ) AS rank
-             FROM runtime_skill_documents_fts
-             JOIN runtime_skill_documents d ON d.rowid = runtime_skill_documents_fts.rowid
-             WHERE runtime_skill_documents_fts MATCH ?1
-             ORDER BY CASE
-                    WHEN ?2 IS NOT NULL AND d.source_chat_id = ?2 THEN 0
-                    ELSE 1
-                 END ASC,
-                 rank ASC,
-                 d.updated_at DESC
-             LIMIT ?3",
-        )
-        .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    let rows = stmt
-        .query_map(
-            params![
-                match_expr,
-                preferred_chat_id
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty()),
-                RUNTIME_SKILL_INDEX_CANDIDATE_LIMIT as i64,
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, f64>(2)?,
-                ))
-            },
-        )
-        .map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-    let mut hints = std::collections::HashMap::new();
-    for (idx, row) in rows.enumerate() {
-        let (name, source_chat_id, _rank) =
-            row.map_err(|e| crate::error::Error::config("runtime_skill_index", e.to_string()))?;
-        let semantic_bonus = match idx {
-            0 => 18,
-            1 => 14,
-            2 => 11,
-            3 => 9,
-            4..=7 => 7,
-            _ => 5,
-        };
-        let same_chat = preferred_chat_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            == source_chat_id.as_deref();
-        let mut reasons = vec!["indexed recall hit".to_string()];
-        if same_chat {
-            reasons.push("indexed same-chat prior".to_string());
-        }
-        hints.insert(
-            name,
-            RuntimeSkillIndexHint {
-                semantic_bonus: semantic_bonus + u32::from(same_chat) * 2,
-                reasons,
-            },
-        );
-    }
-    Ok(hints)
-}
-
-#[cfg(feature = "sqlite-index")]
-fn runtime_skill_match_expression(normalized_query: &str, terms: &[String]) -> Option<String> {
-    let mut parts = Vec::new();
-    if normalized_query.contains(' ') {
-        parts.push(format!("\"{}\"", normalized_query.replace('"', "\"\"")));
-    }
-    for term in terms {
-        let escaped = term.replace('"', "\"\"");
-        if escaped.trim().is_empty() {
-            continue;
-        }
-        parts.push(format!("\"{}\"", escaped));
-    }
-    parts.compact_sort();
-    parts.dedup();
-    (!parts.is_empty()).then(|| parts.join(" OR "))
 }
 
 fn parse_runtime_skill_json_section<T>(

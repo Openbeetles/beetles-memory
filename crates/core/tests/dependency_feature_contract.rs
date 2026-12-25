@@ -3,17 +3,6 @@ use bm_core::feature_gate::{
 };
 
 #[test]
-fn sqlite_index_dependency_is_controlled_by_explicit_feature() {
-    let report = compiled_feature_report();
-
-    assert_eq!(report.sqlite_index_compiled, cfg!(feature = "sqlite-index"));
-    assert_eq!(
-        report.rusqlite_dependency_compiled,
-        cfg!(feature = "sqlite-index")
-    );
-}
-
-#[test]
 fn compiled_feature_report_names_target_role_and_profile_features() {
     let report = compiled_feature_report();
 
@@ -156,10 +145,6 @@ fn profile_catalog_declares_esp_sqlite_absence_independent_of_host_os() {
             .iter()
             .find(|entry| entry.profile == profile)
             .expect("esp profile catalog entry");
-        assert!(!entry.sqlite_index_allowed);
-        assert!(!entry.indexed_archive_recall_allowed);
-        assert!(!entry.indexed_continuity_capsule_recall_allowed);
         assert!(!entry.indexed_runtime_skill_recall_allowed);
-        assert!(!entry.indexed_task_learning_recall_allowed);
     }
 }

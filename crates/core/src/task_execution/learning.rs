@@ -2,8 +2,6 @@
 //! 任务学习治理层：把任务产物分流到 canonical / runtime skill / archive / workspace。
 #![allow(clippy::too_many_arguments)]
 
-#[cfg(feature = "sqlite-index")]
-use crate::compact_runtime::digest::DeterministicSha256;
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
@@ -21,13 +19,9 @@ use crate::reasoning::{
 };
 use crate::skills::is_runtime_skill_name;
 use crate::util::{epoch_to_ymdhms, truncate_content_to_max};
-#[cfg(feature = "sqlite-index")]
-use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-#[cfg(feature = "sqlite-index")]
-use std::path::PathBuf;
 
 use super::{
     current_or_next_step, summarize_task_artifact_content, TaskArtifactRecord, TaskArtifactStore,
@@ -42,12 +36,6 @@ pub const REL_DIR_TASK_LEARNING: &str = "memory/task_learning";
 const MAX_TASK_LEARNING_RECORDS_PER_CHAT: usize = 64;
 const MAX_TASK_LEARNING_HITS: usize = 6;
 const MIN_TASK_RECALL_BLOCK_LEN: usize = 180;
-#[cfg(feature = "sqlite-index")]
-const REL_PATH_TASK_LEARNING_INDEX: &str = "memory/task_learning_index.sqlite3";
-#[cfg(feature = "sqlite-index")]
-const TASK_LEARNING_INDEX_VERSION: u32 = 1;
-#[cfg(feature = "sqlite-index")]
-const TASK_LEARNING_INDEX_CANDIDATE_LIMIT: usize = 16;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -201,16 +189,12 @@ pub struct TaskLearningHit {
 #[serde(rename_all = "snake_case")]
 pub enum TaskLearningRecallBackend {
     Heuristic,
-    #[cfg(feature = "sqlite-index")]
-    SqliteFtsHybrid,
 }
 
 impl TaskLearningRecallBackend {
     pub fn label(self) -> &'static str {
         match self {
             Self::Heuristic => "task_learning_heuristic",
-            #[cfg(feature = "sqlite-index")]
-            Self::SqliteFtsHybrid => "task_learning_sqlite_fts_hybrid",
         }
     }
 }
@@ -235,14 +219,6 @@ pub struct TaskLearningScoreBreakdown {
     pub total_score: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reason_fragments: Vec<String>,
-}
-
-#[cfg(feature = "sqlite-index")]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct TaskLearningIndexSignature {
-    record_count: usize,
-    latest_observed_at: u64,
-    digest: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -842,19 +818,16 @@ pub(crate) fn retrieve_task_learning_hits_with_backend(
     let records = store
         .list_for_chat(channel, chat_id, MAX_TASK_LEARNING_RECORDS_PER_CHAT)
         .unwrap_or_default();
-    let (index_hints, backend) =
-        task_learning_index_hints(&records, &normalized_query, &terms, active_run_id);
+    let backend = TaskLearningRecallBackend::Heuristic;
     let mut hits = records
         .into_iter()
         .filter(|record| record.permits_usage_feedback(channel, chat_id))
         .filter_map(|record| {
-            let index_hint = index_hints.get(record.learning_id.as_str());
             score_task_learning_record(
                 record,
                 active_run_id,
                 &normalized_query,
                 &terms,
-                index_hint,
                 crate::util::current_unix_secs(),
             )
         })
@@ -867,352 +840,6 @@ pub(crate) fn retrieve_task_learning_hits_with_backend(
     });
     hits.truncate(limit.min(MAX_TASK_LEARNING_HITS));
     (hits, backend)
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct TaskLearningIndexHint {
-    semantic_bonus: u32,
-    reasons: Vec<String>,
-}
-
-fn task_learning_index_hints(
-    records: &[TaskLearningRecord],
-    normalized_query: &str,
-    terms: &[String],
-    active_run_id: Option<&str>,
-) -> (
-    HashMap<String, TaskLearningIndexHint>,
-    TaskLearningRecallBackend,
-) {
-    #[cfg(feature = "sqlite-index")]
-    {
-        if records.is_empty() || normalized_query.is_empty() || terms.is_empty() {
-            return (HashMap::new(), TaskLearningRecallBackend::Heuristic);
-        }
-        match task_learning_index_hints_sqlite(records, normalized_query, terms, active_run_id) {
-            Ok(hints) => (hints, TaskLearningRecallBackend::SqliteFtsHybrid),
-            Err(error) => {
-                log::debug!("[task_learning] sqlite recall fallback: {}", error);
-                (HashMap::new(), TaskLearningRecallBackend::Heuristic)
-            }
-        }
-    }
-    #[cfg(not(feature = "sqlite-index"))]
-    {
-        let _ = (records, normalized_query, terms, active_run_id);
-        (HashMap::new(), TaskLearningRecallBackend::Heuristic)
-    }
-}
-
-#[cfg(feature = "sqlite-index")]
-fn task_learning_index_hints_sqlite(
-    records: &[TaskLearningRecord],
-    normalized_query: &str,
-    terms: &[String],
-    active_run_id: Option<&str>,
-) -> Result<HashMap<String, TaskLearningIndexHint>> {
-    let signature = build_task_learning_index_signature(records);
-    let Some(path) = task_learning_index_path(&signature)? else {
-        return Err(Error::config(
-            "task_learning_index",
-            "sqlite index state dir is not configured",
-        ));
-    };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Error::io("task_learning_index", e))?;
-    }
-    let mut conn =
-        Connection::open(path).map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    ensure_task_learning_sqlite_schema(&conn)?;
-    if task_learning_sqlite_needs_rebuild(&conn, &signature)? {
-        task_learning_sqlite_rebuild(&mut conn, records, &signature)?;
-    }
-    query_task_learning_hints_sqlite(&conn, normalized_query, terms, active_run_id)
-}
-
-#[cfg(feature = "sqlite-index")]
-fn build_task_learning_index_signature(
-    records: &[TaskLearningRecord],
-) -> TaskLearningIndexSignature {
-    let mut hasher = DeterministicSha256::with_domain("task_learning_index_v1");
-    hasher.write_usize(records.len());
-    let mut latest_observed_at = 0u64;
-    for record in records {
-        hasher.write_str(&record.learning_id);
-        hasher.write_str(&record.source_channel);
-        hasher.write_str(&record.source_chat_id);
-        hasher.write_str(&record.run_id);
-        hasher.write_str(&record.step_id);
-        hasher.write_str(record.kind.label());
-        hasher.write_str(record.route.label());
-        hasher.write_str(&record.topic);
-        hasher.write_str(&record.summary);
-        hasher.write_str(&record.content);
-        hasher.write_opt_str(record.memory_kind.as_ref().map(LongTermMemoryKind::label));
-        hasher.write_str(&record.review_summary);
-        hasher.write_str_slice(&record.source_artifact_ids);
-        hasher.write_str(&record.provenance);
-        hasher.write_str(&record.archive_note_name);
-        hasher.write_str(&record.route_detail);
-        hasher.write_u64(record.observed_at);
-        latest_observed_at = latest_observed_at.max(record.observed_at);
-    }
-    TaskLearningIndexSignature {
-        record_count: records.len(),
-        latest_observed_at,
-        digest: hasher.finish_u64(),
-    }
-}
-
-#[cfg(feature = "sqlite-index")]
-fn task_learning_index_path(_signature: &TaskLearningIndexSignature) -> Result<Option<PathBuf>> {
-    Ok(crate::platform::sqlite_index_state_dir()?
-        .map(|root| root.join(REL_PATH_TASK_LEARNING_INDEX)))
-}
-
-#[cfg(feature = "sqlite-index")]
-fn ensure_task_learning_sqlite_schema(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS task_learning_meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS task_learning_documents (
-            learning_id TEXT PRIMARY KEY,
-            run_id TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            route TEXT NOT NULL,
-            topic TEXT NOT NULL,
-            summary TEXT NOT NULL,
-            content TEXT NOT NULL,
-            review_summary TEXT NOT NULL,
-            provenance TEXT NOT NULL,
-            route_detail TEXT NOT NULL,
-            archive_note_name TEXT NOT NULL,
-            observed_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_task_learning_documents_run
-            ON task_learning_documents(run_id);
-        CREATE INDEX IF NOT EXISTS idx_task_learning_documents_observed
-            ON task_learning_documents(observed_at);
-        CREATE VIRTUAL TABLE IF NOT EXISTS task_learning_documents_fts USING fts5(
-            learning_id UNINDEXED,
-            topic,
-            summary,
-            content,
-            review_summary,
-            provenance,
-            route_detail,
-            archive_note_name,
-            tokenize='unicode61 remove_diacritics 2'
-        );",
-    )
-    .map_err(|e| Error::config("task_learning_index", e.to_string()))
-}
-
-#[cfg(feature = "sqlite-index")]
-fn task_learning_sqlite_needs_rebuild(
-    conn: &Connection,
-    signature: &TaskLearningIndexSignature,
-) -> Result<bool> {
-    let version = conn
-        .query_row(
-            "SELECT value FROM task_learning_meta WHERE key = 'version'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    if version.as_deref() != Some(&TASK_LEARNING_INDEX_VERSION.to_string()) {
-        return Ok(true);
-    }
-    let stored_signature = conn
-        .query_row(
-            "SELECT value FROM task_learning_meta WHERE key = 'signature'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    let Some(stored_signature) = stored_signature else {
-        return Ok(true);
-    };
-    let parsed =
-        crate::compact_runtime::json::from_str::<TaskLearningIndexSignature>(&stored_signature)
-            .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    Ok(parsed != *signature)
-}
-
-#[cfg(feature = "sqlite-index")]
-fn task_learning_sqlite_rebuild(
-    conn: &mut Connection,
-    records: &[TaskLearningRecord],
-    signature: &TaskLearningIndexSignature,
-) -> Result<()> {
-    let tx = conn
-        .transaction()
-        .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    tx.execute("DELETE FROM task_learning_documents_fts", [])
-        .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    tx.execute("DELETE FROM task_learning_documents", [])
-        .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    for record in records {
-        tx.execute(
-            "INSERT INTO task_learning_documents (
-                learning_id, run_id, kind, route, topic, summary, content, review_summary,
-                provenance, route_detail, archive_note_name, observed_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                record.learning_id,
-                record.run_id,
-                record.kind.label(),
-                record.route.label(),
-                record.topic,
-                record.summary,
-                record.content,
-                record.review_summary,
-                record.provenance,
-                record.route_detail,
-                record.archive_note_name,
-                record.observed_at as i64,
-            ],
-        )
-        .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-        let rowid = tx.last_insert_rowid();
-        tx.execute(
-            "INSERT INTO task_learning_documents_fts(
-                rowid, learning_id, topic, summary, content, review_summary, provenance,
-                route_detail, archive_note_name
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                rowid,
-                record.learning_id,
-                record.topic,
-                record.summary,
-                record.content,
-                record.review_summary,
-                record.provenance,
-                record.route_detail,
-                record.archive_note_name,
-            ],
-        )
-        .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    }
-    tx.execute(
-        "INSERT INTO task_learning_meta(key, value) VALUES('version', ?1)
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![TASK_LEARNING_INDEX_VERSION.to_string()],
-    )
-    .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    tx.execute(
-        "INSERT INTO task_learning_meta(key, value) VALUES('signature', ?1)
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![crate::compact_runtime::json::to_string(signature)
-            .map_err(|e| Error::config("task_learning_index", e.to_string()))?],
-    )
-    .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    tx.commit()
-        .map_err(|e| Error::config("task_learning_index", e.to_string()))
-}
-
-#[cfg(feature = "sqlite-index")]
-fn query_task_learning_hints_sqlite(
-    conn: &Connection,
-    normalized_query: &str,
-    terms: &[String],
-    active_run_id: Option<&str>,
-) -> Result<HashMap<String, TaskLearningIndexHint>> {
-    let Some(match_expr) = task_learning_match_expression(normalized_query, terms) else {
-        return Ok(HashMap::new());
-    };
-    let mut stmt = conn
-        .prepare(
-            "SELECT d.learning_id, d.run_id, d.route, bm25(
-                    task_learning_documents_fts, 6.0, 3.0, 2.5, 1.8, 1.5, 1.2, 1.0
-             ) AS rank
-             FROM task_learning_documents_fts
-             JOIN task_learning_documents d ON d.rowid = task_learning_documents_fts.rowid
-             WHERE task_learning_documents_fts MATCH ?1
-             ORDER BY CASE
-                    WHEN ?2 IS NOT NULL AND d.run_id = ?2 THEN 0
-                    ELSE 1
-                 END ASC,
-                 CASE
-                    WHEN d.route = 'runtime_skill' THEN 0
-                    WHEN d.route = 'canonical_factual' THEN 1
-                    ELSE 2
-                 END ASC,
-                 rank ASC,
-                 d.observed_at DESC
-             LIMIT ?3",
-        )
-        .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    let rows = stmt
-        .query_map(
-            params![
-                match_expr,
-                active_run_id
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty()),
-                TASK_LEARNING_INDEX_CANDIDATE_LIMIT as i64,
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, f64>(3)?,
-                ))
-            },
-        )
-        .map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-    let mut hints = HashMap::new();
-    for (idx, row) in rows.enumerate() {
-        let (learning_id, run_id, _route, _rank) =
-            row.map_err(|e| Error::config("task_learning_index", e.to_string()))?;
-        let semantic_bonus = match idx {
-            0 => 18,
-            1 => 15,
-            2 => 12,
-            3 => 9,
-            4..=7 => 6,
-            _ => 3,
-        };
-        let same_run = active_run_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .is_some_and(|value| value == run_id);
-        let mut reasons = vec!["indexed task-learning hit".to_string()];
-        if same_run {
-            reasons.push("indexed same-run prior".to_string());
-        }
-        hints.insert(
-            learning_id,
-            TaskLearningIndexHint {
-                semantic_bonus: semantic_bonus + u32::from(same_run) * 3,
-                reasons,
-            },
-        );
-    }
-    Ok(hints)
-}
-
-#[cfg(feature = "sqlite-index")]
-fn task_learning_match_expression(normalized_query: &str, terms: &[String]) -> Option<String> {
-    let mut parts = Vec::new();
-    if normalized_query.contains(' ') {
-        parts.push(format!("\"{}\"", normalized_query.replace('"', "\"\"")));
-    }
-    for term in terms {
-        let escaped = term.replace('"', "\"\"");
-        if escaped.trim().is_empty() {
-            continue;
-        }
-        parts.push(format!("\"{}\"", escaped));
-    }
-    parts.compact_sort();
-    parts.dedup();
-    (!parts.is_empty()).then(|| parts.join(" OR "))
 }
 
 pub fn build_task_recall_bundle(
@@ -1896,7 +1523,6 @@ fn score_task_learning_record(
     active_run_id: Option<&str>,
     normalized_query: &str,
     terms: &[String],
-    index_hint: Option<&TaskLearningIndexHint>,
     now_secs: u64,
 ) -> Option<TaskLearningHit> {
     if record.summary.trim().is_empty() && record.content.trim().is_empty() {
@@ -1911,7 +1537,7 @@ fn score_task_learning_record(
     let normalized_provenance = normalize_match_text(&record.provenance);
     let mut lexical_score = 0u32;
     let mut exact_match_score = 0u32;
-    let semantic_score = index_hint.map(|hint| hint.semantic_bonus).unwrap_or(0);
+    let semantic_score = 0u32;
     let mut scope_affinity_score = 0u32;
     let governance_score = match record.route {
         TaskLearningRoute::RuntimeSkill => 6,
@@ -1960,7 +1586,7 @@ fn score_task_learning_record(
                 lexical_score = lexical_score.saturating_add(2);
             }
         }
-        if overlap == 0 && exact_match_score == 0 && semantic_score == 0 {
+        if lexical_score == 0 && exact_match_score == 0 {
             return None;
         }
         if overlap > 0 {
@@ -1969,9 +1595,6 @@ fn score_task_learning_record(
     } else {
         lexical_score = lexical_score.saturating_add(1);
         reasons.push("recent task learning".to_string());
-    }
-    if let Some(hint) = index_hint {
-        reasons.extend(hint.reasons.iter().cloned());
     }
     let recency_score = task_learning_recency_score(record.observed_at, now_secs);
     if recency_score > 0 {

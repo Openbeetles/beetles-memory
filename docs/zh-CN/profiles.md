@@ -34,7 +34,6 @@ cargo run --locked -p bm-cli --bin bm --no-default-features \
 
 - 每次构建最多选择一个 `target-*` feature。
 - 每次构建最多选择一个 `role-*` feature。
-- ESP profile 不能启用 `sqlite-index`。
 - ESP profile 可以使用 `embedded_persistent` 或 `in-memory` store backend。
 - SQLite 需要非 ESP profile。
 - Linux device、desktop 和 server profile 在启用对应 profile/store feature 后可以使用 sqlite。

@@ -1,5 +1,5 @@
 {
-  "schema": "beetle-memory.platform.capability.v7",
+  "schema": "beetle-memory.platform.capability.v8",
   "profile": "profile-esp-embedded-sdk",
   "target": "target-esp",
   "role": "role-embedded-sdk",
@@ -14,9 +14,7 @@
     "role_embedded_sdk": true,
     "role_memory_gateway": false,
     "role_dev_full": false,
-    "replay_harness_compiled": false,
-    "sqlite_index_compiled": false,
-    "rusqlite_dependency_compiled": false
+    "replay_harness_compiled": false
   },
   "memory": {
     "write": true,
@@ -134,12 +132,6 @@
       "server_allowed": false,
       "private_data_allowed": false
     }
-  },
-  "indexed_recall": {
-    "archive": false,
-    "continuity_capsule": false,
-    "runtime_skill": false,
-    "task_learning": false
   },
   "governed_state": {
     "dynamic_state_recall": {

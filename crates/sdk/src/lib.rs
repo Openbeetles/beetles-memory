@@ -512,18 +512,17 @@ pub use bm_core::{CapabilityUnavailableReason, Error, ErrorClass, Result};
 pub use capability::{
     resolve_memory_capabilities, AdapterTransportVisibility, GovernedStateMemoryCapability,
     MemoryAdapterCapabilityCatalog, MemoryAdapterCapabilityPolicy, MemoryCapabilityCatalog,
-    MemoryCapabilityPolicy, MemoryEntryRuntimeCapabilityCatalog, MemoryIndexedRecallVisibility,
-    MemoryOperationVisibility, MemoryPrivacyPolicy, MemoryRuntimeLifecycleCapability,
-    MemoryValidationCapability, ProceduralLearningCapability, RuntimeSkillRecallTransport,
+    MemoryCapabilityPolicy, MemoryEntryRuntimeCapabilityCatalog, MemoryOperationVisibility,
+    MemoryPrivacyPolicy, MemoryRuntimeLifecycleCapability, MemoryValidationCapability,
+    ProceduralLearningCapability, RuntimeSkillRecallTransport,
 };
 pub use capability_snapshot::{
     platform_capability_snapshot, platform_capability_snapshot_file_name,
     platform_profile_feature_id, PlatformAdapterSnapshot, PlatformAdapterTransportSnapshot,
     PlatformCapabilitySnapshot, PlatformCompiledFeatureSnapshot, PlatformEntryRuntimeSnapshot,
-    PlatformGovernedOperationSnapshot, PlatformGovernedStateSnapshot,
-    PlatformIndexedRecallSnapshot, PlatformLifecycleSnapshot, PlatformMemoryOperationSnapshot,
-    PlatformProceduralLearningSnapshot, PlatformValidationSnapshot,
-    PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA,
+    PlatformGovernedOperationSnapshot, PlatformGovernedStateSnapshot, PlatformLifecycleSnapshot,
+    PlatformMemoryOperationSnapshot, PlatformProceduralLearningSnapshot,
+    PlatformValidationSnapshot, PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA,
 };
 pub use learning::{
     AuthorizedGovernanceEnvelope, CooperativeYieldReason, GovernanceCommitAuthority,

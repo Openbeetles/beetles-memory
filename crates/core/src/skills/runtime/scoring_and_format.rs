@@ -366,7 +366,6 @@ pub(super) fn score_runtime_skill_record(
     record: RuntimeSkillRecord,
     normalized_query: &str,
     terms: &[String],
-    index_hint: Option<&RuntimeSkillIndexHint>,
     preferred_chat_id: Option<&str>,
     now_secs: u64,
 ) -> Option<RuntimeSkillHit> {
@@ -374,7 +373,6 @@ pub(super) fn score_runtime_skill_record(
         &record,
         normalized_query,
         terms,
-        index_hint,
         preferred_chat_id,
         now_secs,
     )?;
@@ -390,7 +388,6 @@ pub(super) fn score_runtime_skill_record_breakdown(
     record: &RuntimeSkillRecord,
     normalized_query: &str,
     terms: &[String],
-    index_hint: Option<&RuntimeSkillIndexHint>,
     preferred_chat_id: Option<&str>,
     now_secs: u64,
 ) -> Option<RuntimeSkillRecallScoreBreakdown> {
@@ -445,13 +442,8 @@ pub(super) fn score_runtime_skill_record_breakdown(
         reasons.push("term overlap".to_string());
     }
     let semantic_score = trigram_overlap_score(normalized_query, &haystack, 18);
-    let indexed_semantic_bonus = index_hint.map(|hint| hint.semantic_bonus).unwrap_or(0);
-    let semantic_score = semantic_score.saturating_add(indexed_semantic_bonus);
     if semantic_score > 0 {
         reasons.push("semantic overlap".to_string());
-    }
-    if let Some(hint) = index_hint {
-        reasons.extend(hint.reasons.iter().cloned());
     }
     let scope_affinity_score = preferred_chat_id
         .filter(|chat_id| record.source_chat_id.as_deref() == Some(*chat_id))

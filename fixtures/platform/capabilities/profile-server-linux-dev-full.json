@@ -1,5 +1,5 @@
 {
-  "schema": "beetle-memory.platform.capability.v7",
+  "schema": "beetle-memory.platform.capability.v8",
   "profile": "profile-server-linux-dev-full",
   "target": "target-server-linux",
   "role": "role-dev-full",
@@ -14,9 +14,7 @@
     "role_embedded_sdk": false,
     "role_memory_gateway": false,
     "role_dev_full": true,
-    "replay_harness_compiled": true,
-    "sqlite_index_compiled": true,
-    "rusqlite_dependency_compiled": true
+    "replay_harness_compiled": true
   },
   "memory": {
     "write": true,
@@ -134,12 +132,6 @@
       "server_allowed": true,
       "private_data_allowed": false
     }
-  },
-  "indexed_recall": {
-    "archive": true,
-    "continuity_capsule": true,
-    "runtime_skill": true,
-    "task_learning": true
   },
   "governed_state": {
     "dynamic_state_recall": {

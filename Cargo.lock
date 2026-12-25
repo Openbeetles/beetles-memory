@@ -203,7 +203,6 @@ version = "0.16.0"
 dependencies = [
  "indexmap 2.14.0",
  "log",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2",

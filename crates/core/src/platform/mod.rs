@@ -11,7 +11,6 @@ use crate::memory::{
 };
 use crate::task::TaskStore;
 use crate::task_execution::{TaskArtifactStore, TaskLearningStore, TaskRunStore};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 mod memory_operator_surface;
@@ -121,43 +120,6 @@ pub trait Platform: Send + Sync {
     fn task_run_store(&self) -> Arc<dyn TaskRunStore>;
     fn task_artifact_store(&self) -> Arc<dyn TaskArtifactStore>;
     fn task_learning_store(&self) -> Arc<dyn TaskLearningStore>;
-}
-
-pub fn state_mount_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("BEETLE_MEMORY_STATE_DIR") {
-        return PathBuf::from(path);
-    }
-    #[cfg(test)]
-    {
-        let thread_id = format!("{:?}", std::thread::current().id())
-            .chars()
-            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-            .collect::<String>();
-        std::env::temp_dir().join(format!(
-            "beetle-memory-core-test-{}-{}",
-            std::process::id(),
-            thread_id
-        ))
-    }
-    #[cfg(not(test))]
-    {
-        PathBuf::from(".")
-    }
-}
-
-#[cfg(feature = "sqlite-index")]
-pub fn sqlite_index_state_dir() -> crate::error::Result<Option<PathBuf>> {
-    let Some(path) = std::env::var_os("BEETLE_MEMORY_STATE_DIR") else {
-        return Ok(None);
-    };
-    let path = PathBuf::from(path);
-    if !path.is_absolute() {
-        return Err(crate::error::Error::config(
-            "sqlite_index_state_dir",
-            "BEETLE_MEMORY_STATE_DIR must be an absolute path when sqlite-index is enabled",
-        ));
-    }
-    Ok(Some(path))
 }
 
 pub mod task_wdt {

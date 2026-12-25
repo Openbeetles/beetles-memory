@@ -158,14 +158,6 @@ pub(crate) const fn capability_unavailable_reason(
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryIndexedRecallVisibility {
-    pub archive: MemoryOperationVisibility,
-    pub continuity_capsule: MemoryOperationVisibility,
-    pub runtime_skill: MemoryOperationVisibility,
-    pub task_learning: MemoryOperationVisibility,
-}
-
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -227,17 +219,6 @@ impl ProceduralLearningCapability {
             selection_receipt: MemoryOperationVisibility::hidden(),
             finalize_feedback: MemoryOperationVisibility::hidden(),
             worker: MemoryOperationVisibility::hidden(),
-        }
-    }
-}
-
-impl MemoryIndexedRecallVisibility {
-    pub const fn hidden() -> Self {
-        Self {
-            archive: MemoryOperationVisibility::hidden(),
-            continuity_capsule: MemoryOperationVisibility::hidden(),
-            runtime_skill: MemoryOperationVisibility::hidden(),
-            task_learning: MemoryOperationVisibility::hidden(),
         }
     }
 }
@@ -398,7 +379,6 @@ pub struct MemoryCapabilityCatalog {
     pub communication_adapter: MemoryOperationVisibility,
     pub adapter: MemoryAdapterCapabilityCatalog,
     pub entry: MemoryEntryRuntimeCapabilityCatalog,
-    pub sqlite_index_recall: MemoryIndexedRecallVisibility,
     pub governed_state: GovernedStateMemoryCapability,
     pub procedural_learning: ProceduralLearningCapability,
     pub lifecycle: MemoryRuntimeLifecycleCapability,
@@ -435,7 +415,6 @@ impl MemoryCapabilityCatalog {
             communication_adapter: MemoryOperationVisibility::hidden(),
             adapter: MemoryAdapterCapabilityCatalog::hidden(),
             entry: MemoryEntryRuntimeCapabilityCatalog::hidden(),
-            sqlite_index_recall: MemoryIndexedRecallVisibility::hidden(),
             governed_state: GovernedStateMemoryCapability::hidden(),
             procedural_learning: ProceduralLearningCapability::hidden(),
             lifecycle: MemoryRuntimeLifecycleCapability::hidden(),
@@ -452,11 +431,6 @@ impl MemoryCapabilityCatalog {
         runtime_skill_recall_transport: RuntimeSkillRecallTransport,
     ) -> Self {
         let profile_kind = profile_kind(entry.profile);
-        let indexed_runtime_skill = indexed_visible(
-            entry.indexed_runtime_skill_recall_allowed,
-            compiled,
-            policy.recall_enabled,
-        );
         Self {
             profile: entry.profile,
             target: entry.target,
@@ -880,24 +854,6 @@ impl MemoryCapabilityCatalog {
                     true,
                 ),
             },
-            sqlite_index_recall: MemoryIndexedRecallVisibility {
-                archive: indexed_visible(
-                    entry.indexed_archive_recall_allowed,
-                    compiled,
-                    policy.recall_enabled,
-                ),
-                continuity_capsule: indexed_visible(
-                    entry.indexed_continuity_capsule_recall_allowed,
-                    compiled,
-                    policy.recall_enabled,
-                ),
-                runtime_skill: indexed_runtime_skill,
-                task_learning: indexed_visible(
-                    entry.indexed_task_learning_recall_allowed,
-                    compiled,
-                    policy.recall_enabled,
-                ),
-            },
         }
     }
 }
@@ -963,20 +919,6 @@ fn visible(
             && permission_allowed
             && privacy_allowed,
     }
-}
-
-fn indexed_visible(
-    profile_allowed: bool,
-    compiled: CompiledFeatureReport,
-    config_enabled: bool,
-) -> MemoryOperationVisibility {
-    visible(
-        profile_allowed,
-        compiled.sqlite_index_compiled,
-        config_enabled,
-        true,
-        true,
-    )
 }
 
 fn adapter_visible(

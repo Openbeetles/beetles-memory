@@ -327,6 +327,7 @@ impl MemoryRuntime {
             self.current_privacy_digest(),
             self.compaction_soul_id().map(ToOwned::to_owned),
             relationship_id,
+            self.runtime_budget(),
         )?;
         let session_store = self.transcript_backed_session_since(
             transcript,
