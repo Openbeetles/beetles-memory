@@ -107,13 +107,17 @@ pub(crate) fn plan_governed_owner_facet_index_changes(
                 plane: MEMORY_FACET_INDEX_NAMESPACE.to_string(),
                 record_key: key,
             }),
-            None => mutations.push(StoreMutation::DeleteJson {
-                namespace: MEMORY_FACET_INDEX_NAMESPACE.to_string(),
-                key: key.clone(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: MEMORY_FACET_INDEX_NAMESPACE.to_string(),
-                record_key: key,
-            }),
+            None => {
+                if previous_raw_by_key.contains_key(&key) {
+                    mutations.push(StoreMutation::DeleteJson {
+                        namespace: MEMORY_FACET_INDEX_NAMESPACE.to_string(),
+                        key: key.clone(),
+                        event_kind: MemoryStoreEventKind::MemoryDelete,
+                        plane: MEMORY_FACET_INDEX_NAMESPACE.to_string(),
+                        record_key: key,
+                    });
+                }
+            }
         }
     }
     let subject_id = facet_scope_id.trim();

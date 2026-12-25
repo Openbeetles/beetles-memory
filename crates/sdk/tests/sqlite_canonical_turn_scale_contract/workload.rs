@@ -405,7 +405,7 @@ fn compare_public_workload_events(
             "SELECT event_id, event_json FROM bm_scoped_events
         WHERE space=?1 AND owner_kind='subject' AND owner=?2 AND subject=?2 AND sequence<=?3
         AND json_extract(event_json,'$.plane') IN ('archive_recall_addresses',
-          'long_term_extraction_state','recall_owner_scope_bindings') ORDER BY sequence",
+          'long_term_extraction_state') ORDER BY sequence",
         )
         .unwrap();
     let mut copies = target

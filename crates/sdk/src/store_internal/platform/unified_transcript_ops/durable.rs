@@ -168,6 +168,7 @@ impl StorePlatform {
             identity,
             intent_digest,
         )
+        .map(|(exec, _)| exec)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -180,8 +181,8 @@ impl StorePlatform {
         learning_ceiling: Option<bm_core::memory::authorization::LearningControls>,
         identity: &MemoryMutationOperationIdentity,
         intent_digest: &str,
-    ) -> Result<V32DurableMutationExecution<V32BeginTurnReport>> {
-        let (report, receipt, replayed) = self.v32_begin_turn_inner(
+    ) -> Result<(V32DurableMutationExecution<V32BeginTurnReport>, Option<bool>)> {
+        let (report, receipt, replayed, stale_without_visual_uses) = self.v32_begin_turn_inner(
             subject_id,
             intent,
             budget,
@@ -192,11 +193,14 @@ impl StorePlatform {
                 intent_digest,
             }),
         )?;
-        Ok(V32DurableMutationExecution {
-            report,
-            receipt: receipt.expect("durable receipt"),
-            replayed,
-        })
+        Ok((
+            V32DurableMutationExecution {
+                report,
+                receipt: receipt.expect("durable receipt"),
+                replayed,
+            },
+            stale_without_visual_uses,
+        ))
     }
 
     pub fn v32_append_turn_items_durable(

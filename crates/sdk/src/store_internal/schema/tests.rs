@@ -795,6 +795,18 @@ fn single_registry_has_111_json_6_blob_unique_entries_and_fixes_six_privacy_leak
         );
     }
 
+    // 3b. Recall owner scope bindings keep public document closure but redact event history from public archives.
+    let rosb = lookup_json_namespace_contract(RECALL_OWNER_SCOPE_BINDING_NAMESPACE)
+        .expect("recall_owner_scope_bindings");
+    assert_eq!(
+        rosb.archive_document_policy,
+        StoreArchiveDocumentPolicy::PublicClosure
+    );
+    assert_eq!(
+        rosb.event_disclosure_policy,
+        ArchiveEventDisclosurePolicy::PrivateArchiveOnly
+    );
+
     // 4. All 20 SubjectGlobalSoul tables must be covered (no 6 missing tables).
     let global_soul_count = STORE_JSON_NAMESPACE_REGISTRY
         .iter()

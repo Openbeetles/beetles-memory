@@ -167,17 +167,17 @@ fn sqlite_file_identity_from_metadata(
     metadata: &std::fs::Metadata,
     #[cfg(windows)] windows: WindowsSqliteFileIdentity,
 ) -> Result<SqliteFileIdentity> {
+    if !metadata.is_file() {
+        return Err(Error::config(
+            "sqlite_store_open_preflight",
+            "SQLite main database path must be a regular file",
+        ));
+    }
     #[cfg(unix)]
     if metadata.nlink() != 1 {
         return Err(Error::config_code(
             "sqlite_store_open_preflight",
             "multiply_linked_database",
-        ));
-    }
-    if !metadata.is_file() {
-        return Err(Error::config(
-            "sqlite_store_open_preflight",
-            "SQLite main database path must be a regular file",
         ));
     }
     Ok(SqliteFileIdentity {

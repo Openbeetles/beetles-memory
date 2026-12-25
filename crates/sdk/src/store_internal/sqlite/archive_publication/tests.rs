@@ -363,6 +363,15 @@ fn sqlite_streaming_exclude_private_archive_blocks_six_privacy_leak_classes() {
             false,
             true,
         ),
+        (
+            mk(
+                "evt-rosb",
+                crate::store_internal::schema::RECALL_OWNER_SCOPE_BINDING_NAMESPACE,
+            ),
+            false,
+            false,
+            true,
+        ),
         (mk("evt-unknown", "unregistered_plane"), true, false, false),
         (mk("evt-lifecycle", "runtime_lifecycle"), false, true, true),
         (

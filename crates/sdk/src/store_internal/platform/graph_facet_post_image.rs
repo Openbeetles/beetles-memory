@@ -1224,8 +1224,8 @@ pub(super) fn append_thick_transaction_dependency_reads(
                         reads.insert((
                             MEMORY_FACET_INDEX_NAMESPACE.to_string(),
                             scoped_memory_facet_owner_storage_key(
-                                &batch.scope.memory_space_id,
-                                &batch.scope.subject_id,
+                                &manifest.memory_space_id,
+                                &manifest.subject_id,
                                 &owner.owner_ref,
                             )
                             .map_err(|error| {

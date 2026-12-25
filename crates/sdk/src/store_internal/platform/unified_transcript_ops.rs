@@ -224,6 +224,7 @@ impl StorePlatform {
         budget: &TranscriptGovernanceBudget,
     ) -> Result<V32BeginTurnReport> {
         self.v32_begin_turn_with_scope(subject_id, intent, budget, None, None)
+            .map(|(report, _)| report)
     }
 
     pub fn v32_begin_turn_with_scope(
@@ -233,8 +234,8 @@ impl StorePlatform {
         budget: &TranscriptGovernanceBudget,
         source_scope: Option<Box<bm_core::memory::PrivateFactScope>>,
         learning_ceiling: Option<LearningControls>,
-    ) -> Result<V32BeginTurnReport> {
-        let (report, _, _) = self.v32_begin_turn_inner(
+    ) -> Result<(V32BeginTurnReport, Option<bool>)> {
+        let (report, _, _, stale_without_visual_uses) = self.v32_begin_turn_inner(
             subject_id,
             intent,
             budget,
@@ -242,7 +243,10 @@ impl StorePlatform {
             learning_ceiling,
             None,
         )?;
-        Ok(report.expect("non-replayed begin_turn"))
+        Ok((
+            report.expect("non-replayed begin_turn"),
+            stale_without_visual_uses,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -258,13 +262,14 @@ impl StorePlatform {
         Option<V32BeginTurnReport>,
         Option<MemoryMutationReceipt>,
         bool,
+        Option<bool>,
     )> {
         intent.validate()?;
         let _guard = self.lock_transaction("v32_begin_turn")?;
         self.authorize_begin_target(subject_id, intent, source_scope.as_deref())?;
         if let Some(op) = &durable {
             if let Some(receipt) = self.check_v32_durable_receipt(op)? {
-                return Ok((None, Some(receipt), true));
+                return Ok((None, Some(receipt), true, None));
             }
         }
         let meta_key = ConversationMeta::storage_key_for(&intent.key, subject_id);
@@ -387,6 +392,7 @@ impl StorePlatform {
                     }),
                     receipt,
                     false,
+                    None,
                 ));
             }
             return Err(Error::conflict(
@@ -414,6 +420,7 @@ impl StorePlatform {
 
         let mut mutations = Vec::new();
         let mut auto_interrupted_turn_id = None;
+        let mut auto_interrupted_without_visual_uses = None;
         let mut auto_interrupted_governed: Option<(
             Vec<StoreMutation>,
             Vec<RecallIndexMutationPlan>,
@@ -498,6 +505,8 @@ impl StorePlatform {
                         meta.last_settled_turn_seq.max(stale_header.turn_seq);
                     meta.last_item_seq = meta.last_item_seq.max(stale_header.last_item_seq);
                     meta.active_turn_id = None;
+                    auto_interrupted_without_visual_uses =
+                        Some(stale_header.perception_source_uses.is_empty());
                     auto_interrupted_turn_id = Some(stale_turn_id);
                 }
             }
@@ -688,6 +697,7 @@ impl StorePlatform {
                 }),
                 receipt,
                 false,
+                auto_interrupted_without_visual_uses,
             ));
         }
         for blob in &admitted.blobs {
@@ -741,6 +751,7 @@ impl StorePlatform {
             }),
             receipt,
             false,
+            auto_interrupted_without_visual_uses,
         ))
     }
 

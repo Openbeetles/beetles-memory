@@ -778,4 +778,70 @@ fn unified_transcript_finish_and_auto_interrupt_downgrade_visual_taint_against_l
             .is_empty(),
         "finalize_unified_turn auto-interrupt must downgrade stale visual taint against late receipt"
     );
+
+    // Sub-case C: settling a colliding turn_id on a DIFFERENT conversation must not touch
+    // chat-a's persisted visual taint or live RAM visual state.
+    let live_turn = "u32-cross-conv-shared-id";
+    let pkt_live = submit_camera_turn(
+        &runtime,
+        &host,
+        live_turn,
+        "cam-cross-conv",
+        PerceptionRetentionCeiling::DurableSemantic,
+    );
+    let other_key = ConversationKey::new(
+        runtime.memory_space_id().to_string(),
+        "llm.gateway",
+        "chat-other",
+    )
+    .unwrap();
+    runtime
+        .finalize_unified_turn(
+            BeginTurnIntent {
+                key: other_key,
+                turn_id: live_turn.into(),
+                initial_items: vec![TranscriptItemInput::UserMessage {
+                    text: "另一个会话的纯文本回合".into(),
+                    attachments: Vec::new(),
+                    steering: false,
+                    observed_at: clock.load(Ordering::SeqCst),
+                    reply_to_item_id: None,
+                    actor: None,
+                    external_content: false,
+                }],
+                stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+                parent_turn_id: None,
+                supersedes_turn_id: None,
+                actor: None,
+                source: v32_source(),
+                mounted_relationship_id: None,
+                host_refs: Vec::new(),
+                now_secs: 0,
+            },
+            vec![TranscriptItemInput::AssistantMessage {
+                text: "已收到".into(),
+                attachments: Vec::new(),
+                settlement: AssistantMessageSettlement::Complete,
+                observed_at: clock.load(Ordering::SeqCst),
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            }],
+            TurnTerminalStatus::Completed,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    runtime
+        .attest_visual_delivery(&host, receipt(&pkt_live, true))
+        .unwrap();
+    let uses = runtime
+        .prepare_turn_visual_external_uses(&host, live_turn, None)
+        .unwrap();
+    assert_eq!(
+        uses.len(),
+        1,
+        "settling colliding turn_id on another conversation must preserve chat-a's live visual taint and packet"
+    );
 }

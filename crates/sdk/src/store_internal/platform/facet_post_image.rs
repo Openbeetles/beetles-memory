@@ -246,6 +246,9 @@ pub(in super::super) fn facet_post_image(
             before,
             after,
         )?;
+        if image.before.is_none() && image.after.is_none() && !facet_owner_keys.contains(&key) {
+            continue;
+        }
         if let Some(doc) = image.after.as_ref().or(image.before.as_ref()) {
             owner_refs.insert(doc.owner_ref.clone());
         }

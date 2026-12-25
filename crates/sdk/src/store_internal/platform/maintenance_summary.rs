@@ -295,7 +295,7 @@ impl SessionSummaryStore for MaintenanceSummary {
             batch,
             StoreCommitPreconditions::new(&preconditions, &[]),
             None,
-            None,
+            Some(&self.budget),
             Some(now_secs),
             Some(&operation_plan),
         )?;

@@ -77,10 +77,10 @@ impl<'a> BatchPerception<'a> {
 
 impl Drop for BatchPerception<'_> {
     fn drop(&mut self) {
-        let mut working = self
-            .working
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let (mut working, was_poisoned) = match self.working.lock() {
+            Ok(guard) => (guard, false),
+            Err(poisoned) => (poisoned.into_inner(), true),
+        };
         if let Some(undo) = self.undo.take() {
             working.ephemeral_turns = undo.ephemeral;
             let batch_turn_ids: HashSet<String> =
@@ -146,5 +146,9 @@ impl Drop for BatchPerception<'_> {
             }
         }
         *self.mounted = std::mem::take(&mut *working);
+        drop(working);
+        if was_poisoned && !std::thread::panicking() {
+            panic!("perception batch working mutex poisoned");
+        }
     }
 }

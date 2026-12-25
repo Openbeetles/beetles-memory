@@ -638,7 +638,7 @@ pub(crate) const STORE_JSON_NAMESPACE_REGISTRY: &[StoreJsonNamespaceContract] = 
         RECALL_OWNER_SCOPE_BINDING_NAMESPACE,
         JDec::RecallOwnerScopeBinding,
         Dom::RuntimeAndContinuity,
-        EvPol::PublicAlways,
+        EvPol::PrivateArchiveOnly,
         true,
     ),
     local_protected_ns(

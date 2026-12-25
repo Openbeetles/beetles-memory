@@ -122,7 +122,8 @@ fn procedural_learning_profile_matrix_is_explicit_and_keeps_esp_recall_only() {
 }
 
 #[test]
-fn esp_profiles_keep_sqlite_index_out_and_declare_compact_typed_recall_participation() {
+fn esp_profiles_keep_indexed_runtime_skill_recall_out_and_declare_compact_typed_recall_participation(
+) {
     let catalog = profile_capability_catalog();
 
     let standalone = catalog
@@ -165,7 +166,7 @@ fn esp_profiles_keep_sqlite_index_out_and_declare_compact_typed_recall_participa
 }
 
 #[test]
-fn server_gateway_profile_can_opt_into_sqlite_index_without_making_it_os_default() {
+fn server_gateway_profile_can_opt_into_indexed_runtime_skill_recall_without_making_it_os_default() {
     let catalog = profile_capability_catalog();
     let server_gateway = catalog
         .iter()
