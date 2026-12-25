@@ -1191,6 +1191,9 @@ impl ProceduralSubjectValidityRootV1 {
             .iter()
             .map(ProceduralProducerScopeV1::scope_index_key)
             .collect::<Result<Vec<_>>>()?;
+        let expected_retained = (self.validity_epoch.saturating_sub(1))
+            .min(super::MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS as u64);
+        let first_retained = self.first_retained_epoch();
         if self.schema_version != 1
             || self.physical_key != self.scope.root_key()?
             || self.revision == 0
@@ -1198,12 +1201,10 @@ impl ProceduralSubjectValidityRootV1 {
             || self.validity_epoch > self.revision
             || !state_valid
             || self.retained_work.len() > super::MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS
-            || self.retained_work.len() as u64 != self.validity_epoch - 1
-            || self
-                .retained_work
-                .iter()
-                .enumerate()
-                .any(|(index, work)| !work.validates_for(&self.physical_key, index as u64 + 2))
+            || self.retained_work.len() as u64 != expected_retained
+            || self.retained_work.iter().enumerate().any(|(index, work)| {
+                !work.validates_for(&self.physical_key, first_retained + index as u64)
+            })
             || match &self.state {
                 ProceduralSubjectValidityStateV1::Ready { completion: None } => {
                     !self.retained_work.is_empty()
@@ -1228,6 +1229,29 @@ impl ProceduralSubjectValidityRootV1 {
             return Err(invalid());
         }
         Ok(())
+    }
+
+    pub fn first_retained_epoch(&self) -> u64 {
+        let retained = (self.validity_epoch.saturating_sub(1))
+            .min(super::MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS as u64);
+        if retained == 0 {
+            self.validity_epoch.saturating_add(1)
+        } else {
+            self.validity_epoch - retained + 1
+        }
+    }
+
+    pub fn is_rotated_reconciliation_epoch(&self, target_epoch: u64) -> bool {
+        target_epoch >= 2 && target_epoch < self.first_retained_epoch()
+    }
+
+    pub fn completion_job_id(&self) -> Option<&str> {
+        match &self.state {
+            ProceduralSubjectValidityStateV1::Ready {
+                completion: Some(completion),
+            } => Some(completion.work.job_id.as_str()),
+            _ => None,
+        }
     }
 
     pub fn permits_learning_reads(&self, max_scopes: usize) -> Result<bool> {
@@ -1267,6 +1291,11 @@ impl ProceduralSubjectValidityRootV1 {
         let mut after = self.clone();
         after.validity_epoch = work.target_epoch;
         let reference = work.reference()?;
+        if after.retained_work.len() >= super::MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS {
+            let excess =
+                after.retained_work.len() + 1 - super::MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS;
+            after.retained_work.drain(..excess);
+        }
         after.retained_work.push(reference.clone());
         after.state = ProceduralSubjectValidityStateV1::Reconciling { work: reference };
         after.advance(max_scopes)

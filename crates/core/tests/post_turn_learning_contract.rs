@@ -2436,6 +2436,7 @@ fn application_ledger_binds_exact_job_evidence_and_owner_revision() {
         vec![],
         vec![],
         1,
+        None,
         101,
     )
     .expect("application ledger");
@@ -2480,9 +2481,17 @@ fn pfi2_application_ledger_cannot_reseal_a_foreign_job() {
     .unwrap();
     let job =
         ProceduralFeedbackJobV2::pending(identity, 1, digest('1'), digest('2'), 1, 5, 100).unwrap();
-    let mut ledger =
-        ProceduralFeedbackApplicationLedgerV3::build(&job, vec![], vec![], vec![], vec![], 1, 100)
-            .unwrap();
+    let mut ledger = ProceduralFeedbackApplicationLedgerV3::build(
+        &job,
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        1,
+        None,
+        100,
+    )
+    .unwrap();
     assert!(ledger.validate().is_ok());
     ledger.identity.turn_id = "foreign-turn".into();
     ledger.application_digest = ledger.canonical_digest().unwrap();
@@ -2561,6 +2570,7 @@ fn pfi2_ledger_retains_failed_execution_and_rejects_foreign_or_duplicate_contrib
         vec![],
         vec![],
         1,
+        None,
         100,
     )
     .unwrap();
@@ -2580,6 +2590,7 @@ fn pfi2_ledger_retains_failed_execution_and_rejects_foreign_or_duplicate_contrib
         vec![],
         vec![],
         1,
+        None,
         100
     )
     .is_err());
@@ -2594,6 +2605,7 @@ fn pfi2_ledger_retains_failed_execution_and_rejects_foreign_or_duplicate_contrib
         vec![],
         vec![],
         1,
+        None,
         100
     )
     .is_err());

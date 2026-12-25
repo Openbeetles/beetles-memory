@@ -1025,11 +1025,6 @@ pub(super) fn plan_subject_reconciliation(
     use bm_core::memory::{ProceduralLearningWorkV1, ProceduralReconciliationWorkV1};
     let stage = "procedural_reconciliation_intent";
     before.validate(MAX_PROCEDURAL_SUBJECT_SCOPES)?;
-    if before.retained_work.len() >= MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS {
-        return Err(super::store_budget_error(
-            "procedural reconciliation proof retention is exhausted",
-        ));
-    }
     let work = ProceduralReconciliationWorkV1 {
         scope: before.scope.clone(),
         target_epoch: checked_increment(before.validity_epoch, stage, "validity epoch overflow")?,
@@ -1286,14 +1281,22 @@ pub(crate) fn procedural_dependency_node(
         }
         PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE => {
             let ledger: ProceduralFeedbackApplicationLedgerV3 = decode(value.clone(), stage)?;
-            subject_scope = Some(ProceduralSubjectScopeV1 {
+            let ledger_subject = ProceduralSubjectScopeV1 {
                 memory_space_id: ledger.identity.memory_space_id.clone(),
                 mounted_subject_id: ledger.identity.mounted_subject_id.clone(),
-            });
+            };
+            addresses.push((
+                PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE.into(),
+                ledger_subject.root_key()?,
+            ));
+            subject_scope = Some(ledger_subject);
             let scope = AgentToolExperienceOwningScopeV1::Subject {
                 mounted_subject_id: ledger.identity.mounted_subject_id.clone(),
             };
             addresses.push((PROCEDURAL_FEEDBACK_JOB_NAMESPACE.into(), ledger.job_id));
+            if let Some(reconcile_job_id) = ledger.validity_reconciliation_job_id {
+                addresses.push((PROCEDURAL_FEEDBACK_JOB_NAMESPACE.into(), reconcile_job_id));
+            }
             for applied in ledger.applied_owner_bindings {
                 match applied {
                     ProceduralAppliedOwnerBindingV1::AgentToolExperience {
@@ -1352,13 +1355,28 @@ pub(crate) fn procedural_dependency_node(
                 )?,
             ));
             // Active heads must resolve their history. Terminal heads must
-            // resolve the same addresses as absent before the post-image passes.
+            // resolve the same addresses as absent before the post-image passes,
+            // and expose their immutable source job locators for O(1) erasure checks.
             addresses.extend(head.retained_revisions.into_iter().map(|revision| {
                 (
                     AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.into(),
                     revision.material_key,
                 )
             }));
+            for source_ref in head.tombstone_source_jobs {
+                match source_ref {
+                    bm_core::skills::AgentToolExperienceSourceJobRefV1::Semantic { job_id } => {
+                        addresses.push((POST_TURN_GOVERNANCE_JOB_NAMESPACE.into(), job_id));
+                    }
+                    bm_core::skills::AgentToolExperienceSourceJobRefV1::Procedural { job_id } => {
+                        addresses.push((PROCEDURAL_FEEDBACK_JOB_NAMESPACE.into(), job_id.clone()));
+                        addresses.push((
+                            PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE.into(),
+                            job_id,
+                        ));
+                    }
+                }
+            }
         }
         AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
             let material: AgentToolExperienceRevisionMaterialV4 = decode(value.clone(), stage)?;
@@ -1704,8 +1722,6 @@ pub(crate) use self::source_withdrawal::claim_procedural_feedback_job;
 pub(crate) use self::source_withdrawal::complete_procedural_feedback_job;
 #[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::plan_transcript_learning_lifecycle;
-#[allow(unused_imports)]
-use self::source_withdrawal::previously_erased_semantic_method;
 #[allow(unused_imports)]
 pub(crate) use self::source_withdrawal::read_job;
 #[allow(unused_imports)]

@@ -1819,6 +1819,7 @@ pub struct ProceduralFeedbackApplicationLedgerV3 {
     pub identity: ProceduralFeedbackIdentityV1,
     pub learning_evidence_digest: String,
     pub validity_epoch: u64,
+    pub validity_reconciliation_job_id: Option<String>,
     pub applied_owner_bindings: Vec<ProceduralAppliedOwnerBindingV1>,
     pub execution_contributions: Vec<ToolExecutionContributionV1>,
     pub runtime_skill_contributions: Vec<RuntimeSkillUsageContributionV1>,
@@ -1835,6 +1836,7 @@ impl ProceduralFeedbackApplicationLedgerV3 {
         mut runtime_skill_contributions: Vec<RuntimeSkillUsageContributionV1>,
         mut method_task_contributions: Vec<MethodTaskContributionV1>,
         validity_epoch: u64,
+        validity_reconciliation_job_id: Option<String>,
         completed_at: u64,
     ) -> Result<Self> {
         applied_owner_bindings.compact_sort_by(|left, right| {
@@ -1859,6 +1861,7 @@ impl ProceduralFeedbackApplicationLedgerV3 {
             identity: job.feedback_source()?.identity.clone(),
             learning_evidence_digest: job.feedback_source()?.learning_evidence_digest.clone(),
             validity_epoch,
+            validity_reconciliation_job_id,
             applied_owner_bindings,
             execution_contributions,
             runtime_skill_contributions,
@@ -1878,6 +1881,7 @@ impl ProceduralFeedbackApplicationLedgerV3 {
             &self.identity,
             &self.learning_evidence_digest,
             self.validity_epoch,
+            &self.validity_reconciliation_job_id,
             &self.applied_owner_bindings,
             &self.execution_contributions,
             &self.runtime_skill_contributions,
@@ -1892,8 +1896,17 @@ impl ProceduralFeedbackApplicationLedgerV3 {
     }
 
     pub fn validate(&self) -> Result<()> {
+        let reconciliation_id_valid =
+            match (self.validity_epoch, &self.validity_reconciliation_job_id) {
+                (1, None) => true,
+                (epoch, Some(id)) if epoch > 1 => {
+                    id.starts_with("procedural_feedback_job:sha256:") && id != &self.job_id
+                }
+                _ => false,
+            };
         if self.schema_version != PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_SCHEMA_VERSION
             || self.validity_epoch == 0
+            || !reconciliation_id_valid
             || !self
                 .identity
                 .job_id(&self.learning_evidence_digest)

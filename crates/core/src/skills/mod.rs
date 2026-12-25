@@ -75,8 +75,9 @@ pub use agent_tool_experience_contract::{
     AgentToolExperienceOwningScopeV1, AgentToolExperienceReadProjectionV1,
     AgentToolExperienceReadPurposeV1, AgentToolExperienceRetainedRevisionDigestV3,
     AgentToolExperienceRevisionMaterialV4, AgentToolExperienceScopeManifestV1,
-    AgentToolMethodSourceRefV2, AgentToolProducerDeclarationRefV1,
-    AGENT_TOOL_EXPERIENCE_HEAD_SCHEMA_VERSION, AGENT_TOOL_EXPERIENCE_MATERIAL_SCHEMA_VERSION,
+    AgentToolExperienceSourceJobRefV1, AgentToolMethodSourceRefV2,
+    AgentToolProducerDeclarationRefV1, AGENT_TOOL_EXPERIENCE_HEAD_SCHEMA_VERSION,
+    AGENT_TOOL_EXPERIENCE_MATERIAL_SCHEMA_VERSION,
     AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_SCHEMA_VERSION,
 };
 pub use capability_atoms::{

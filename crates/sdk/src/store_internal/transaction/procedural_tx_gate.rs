@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bm_core::memory::{
     ConversationKey, ProceduralFeedbackApplicationLedgerV3, ProceduralFeedbackJobV2,
-    ProceduralFeedbackScopeIndexV2, ProceduralLearningWorkV1,
+    ProceduralFeedbackScopeIndexV2, ProceduralLearningWorkV1, ProceduralSubjectScopeV1,
+    POST_TURN_GOVERNANCE_JOB_NAMESPACE,
 };
 use bm_core::skills::{
     agent_tool_experience_head_key, agent_tool_experience_material_key,
     AgentToolExperienceHeadStateV3, AgentToolExperienceOwnerHeadV3,
-    AgentToolExperienceOwningScopeV1, AgentToolExperienceScopeManifestV1,
+    AgentToolExperienceOwningScopeV1, AgentToolExperienceRevisionMaterialV4,
+    AgentToolExperienceScopeManifestV1, AgentToolExperienceSourceJobRefV1,
 };
 use bm_core::{Error, Result};
 use serde_json::Value;
@@ -170,6 +172,7 @@ pub(super) fn validate_procedural_application_ledgers(
             })?;
         if !root.permits_learning_reads(bm_core::memory::MAX_PROCEDURAL_SUBJECT_SCOPES)?
             || ledger.validity_epoch != root.validity_epoch
+            || ledger.validity_reconciliation_job_id.as_deref() != root.completion_job_id()
             || next.json.get(&root_address) != Some(root_value)
             || !request.preconditions.iter().any(|condition| {
                 matches!(condition, StoreJsonPrecondition::Exact { namespace, key, value }
@@ -273,6 +276,105 @@ pub(super) fn scoped_procedural_dependency_addresses(
                         addresses
                             .insert((AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.into(), expected));
                     }
+                } else if head.state == AgentToolExperienceHeadStateV3::Tombstoned {
+                    for source_ref in head.tombstone_source_jobs {
+                        match source_ref {
+                            AgentToolExperienceSourceJobRefV1::Semantic { job_id } => {
+                                if namespaces.contains(POST_TURN_GOVERNANCE_JOB_NAMESPACE) {
+                                    addresses.insert((
+                                        POST_TURN_GOVERNANCE_JOB_NAMESPACE.into(),
+                                        job_id,
+                                    ));
+                                }
+                            }
+                            AgentToolExperienceSourceJobRefV1::Procedural { job_id } => {
+                                if namespaces.contains(PROCEDURAL_FEEDBACK_JOB_NAMESPACE) {
+                                    addresses.insert((
+                                        PROCEDURAL_FEEDBACK_JOB_NAMESPACE.into(),
+                                        job_id.clone(),
+                                    ));
+                                }
+                                if namespaces
+                                    .contains(PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE)
+                                {
+                                    addresses.insert((
+                                        PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE.into(),
+                                        job_id,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => {
+                if !json_document_matches_scoped_projection(namespace, key, value, scope) {
+                    return Err(invalid());
+                }
+                let material: AgentToolExperienceRevisionMaterialV4 =
+                    bm_core::compact_runtime::json::from_value(value.clone())
+                        .map_err(|_| invalid())?;
+                if namespaces.contains(AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE) {
+                    addresses.insert((
+                        AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE.into(),
+                        agent_tool_experience_head_key(
+                            &scope.memory_space_id,
+                            &owning_scope,
+                            &material.owner_ref,
+                        )?,
+                    ));
+                }
+                for source_ref in material.body.source_job_refs() {
+                    match source_ref {
+                        AgentToolExperienceSourceJobRefV1::Semantic { job_id } => {
+                            if namespaces.contains(POST_TURN_GOVERNANCE_JOB_NAMESPACE) {
+                                addresses
+                                    .insert((POST_TURN_GOVERNANCE_JOB_NAMESPACE.into(), job_id));
+                            }
+                        }
+                        AgentToolExperienceSourceJobRefV1::Procedural { job_id } => {
+                            if namespaces.contains(PROCEDURAL_FEEDBACK_JOB_NAMESPACE) {
+                                addresses.insert((
+                                    PROCEDURAL_FEEDBACK_JOB_NAMESPACE.into(),
+                                    job_id.clone(),
+                                ));
+                            }
+                            if namespaces.contains(PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE)
+                            {
+                                addresses.insert((
+                                    PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE.into(),
+                                    job_id,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE => {
+                if !json_document_matches_scoped_projection(namespace, key, value, scope) {
+                    return Err(invalid());
+                }
+                let ledger: ProceduralFeedbackApplicationLedgerV3 =
+                    bm_core::compact_runtime::json::from_value(value.clone())
+                        .map_err(|_| invalid())?;
+                if namespaces.contains(PROCEDURAL_FEEDBACK_JOB_NAMESPACE) {
+                    addresses.insert((PROCEDURAL_FEEDBACK_JOB_NAMESPACE.into(), ledger.job_id));
+                    if let Some(reconcile_job_id) = ledger.validity_reconciliation_job_id {
+                        addresses
+                            .insert((PROCEDURAL_FEEDBACK_JOB_NAMESPACE.into(), reconcile_job_id));
+                    }
+                }
+                if namespaces.contains(super::super::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE)
+                {
+                    let root_key = ProceduralSubjectScopeV1 {
+                        memory_space_id: ledger.identity.memory_space_id,
+                        mounted_subject_id: ledger.identity.mounted_subject_id,
+                    }
+                    .root_key()?;
+                    addresses.insert((
+                        super::super::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE.into(),
+                        root_key,
+                    ));
                 }
             }
             PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE => {

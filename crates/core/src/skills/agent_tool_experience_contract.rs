@@ -426,6 +426,47 @@ impl AgentToolExperienceBodyV1 {
         }
     }
 
+    pub fn source_job_refs(&self) -> Vec<AgentToolExperienceSourceJobRefV1> {
+        let mut refs = Vec::new();
+        match self {
+            Self::Execution { contributions, .. } => {
+                for contribution in contributions {
+                    refs.push(AgentToolExperienceSourceJobRefV1::Procedural {
+                        job_id: contribution.source_job_id.clone(),
+                    });
+                }
+            }
+            Self::Method {
+                sources,
+                usage_contributions,
+                ..
+            } => {
+                for source in sources {
+                    match source {
+                        AgentToolMethodSourceRefV2::ProducerDeclaration {
+                            source_job_id, ..
+                        } => refs.push(AgentToolExperienceSourceJobRefV1::Procedural {
+                            job_id: source_job_id.clone(),
+                        }),
+                        AgentToolMethodSourceRefV2::GovernanceExtraction { source } => {
+                            refs.push(AgentToolExperienceSourceJobRefV1::Semantic {
+                                job_id: source.source_job_id.clone(),
+                            });
+                        }
+                    }
+                }
+                for usage in usage_contributions {
+                    refs.push(AgentToolExperienceSourceJobRefV1::Procedural {
+                        job_id: usage.source_job_id.clone(),
+                    });
+                }
+            }
+        }
+        refs.compact_sort();
+        refs.dedup();
+        refs
+    }
+
     pub fn validate_contract(&self) -> bool {
         match self {
             Self::Execution {
@@ -891,6 +932,21 @@ pub enum AgentToolExperienceHeadStateV3 {
     Tombstoned,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentToolExperienceSourceJobRefV1 {
+    Semantic { job_id: String },
+    Procedural { job_id: String },
+}
+
+impl AgentToolExperienceSourceJobRefV1 {
+    pub fn validate_contract(&self) -> bool {
+        match self {
+            Self::Semantic { job_id } | Self::Procedural { job_id } => bounded_identifier(job_id),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentToolExperienceOwnerHeadV3 {
@@ -902,21 +958,62 @@ pub struct AgentToolExperienceOwnerHeadV3 {
     pub current_revision: u64,
     pub retained_revisions: Vec<AgentToolExperienceRetainedRevisionDigestV3>,
     pub state: AgentToolExperienceHeadStateV3,
+    pub tombstone_source_jobs: Vec<AgentToolExperienceSourceJobRefV1>,
     pub content_digest: String,
 }
 
 impl AgentToolExperienceOwnerHeadV3 {
-    /// Retains only historical commitment digests; materials must be removed atomically.
-    pub fn tombstone(&self) -> Result<Self> {
+    /// Retains historical commitment digests and all source job locators from the
+    /// exact deleted revision materials so downstream erasure proofs resolve in O(1).
+    pub fn tombstone_from_materials(
+        &self,
+        materials: &[AgentToolExperienceRevisionMaterialV4],
+    ) -> Result<Self> {
         if !self.validate_contract().accepted {
             return Err(Error::config(
                 "agent_tool_experience_tombstone",
                 "invalid owner head",
             ));
         }
+        if self.state == AgentToolExperienceHeadStateV3::Tombstoned {
+            return Err(Error::config(
+                "agent_tool_experience_tombstone",
+                "owner head is already tombstoned",
+            ));
+        }
+        if materials.len() != self.retained_revisions.len() {
+            return Err(Error::config(
+                "agent_tool_experience_tombstone",
+                "tombstone requires exact retained revision materials",
+            ));
+        }
+        let mut sorted_materials = materials.iter().collect::<Vec<_>>();
+        sorted_materials.compact_sort_by_key(|m| m.owner_revision);
+        let mut source_jobs = Vec::new();
+        for (retained, material) in self.retained_revisions.iter().zip(sorted_materials.iter()) {
+            if AgentToolExperienceRetainedRevisionDigestV3::from_material(material)? != *retained
+                || material.memory_space_id != self.memory_space_id
+                || material.owning_scope != self.owning_scope
+            {
+                return Err(Error::config(
+                    "agent_tool_experience_tombstone",
+                    "tombstone material differs from historical owner commitment",
+                ));
+            }
+            source_jobs.extend(material.body.source_job_refs());
+        }
+        source_jobs.compact_sort();
+        source_jobs.dedup();
         let mut head = self.clone();
         head.state = AgentToolExperienceHeadStateV3::Tombstoned;
+        head.tombstone_source_jobs = source_jobs;
         head.content_digest = head.canonical_content_digest()?;
+        if !head.validate_contract().accepted {
+            return Err(Error::config(
+                "agent_tool_experience_tombstone",
+                "tombstone head failed contract validation",
+            ));
+        }
         Ok(head)
     }
 
@@ -959,6 +1056,7 @@ impl AgentToolExperienceOwnerHeadV3 {
             current_revision,
             retained_revisions,
             state: AgentToolExperienceHeadStateV3::Active,
+            tombstone_source_jobs: Vec::new(),
             content_digest: String::new(),
         };
         head.content_digest = head.canonical_content_digest()?;
@@ -975,6 +1073,21 @@ impl AgentToolExperienceOwnerHeadV3 {
     }
 
     pub fn validate_contract(&self) -> AgentToolExperienceContractValidation {
+        let jobs_valid = match self.state {
+            AgentToolExperienceHeadStateV3::Active => self.tombstone_source_jobs.is_empty(),
+            AgentToolExperienceHeadStateV3::Tombstoned => {
+                self.tombstone_source_jobs
+                    .iter()
+                    .all(AgentToolExperienceSourceJobRefV1::validate_contract)
+                    && self
+                        .tombstone_source_jobs
+                        .windows(2)
+                        .all(|pair| pair[0] < pair[1])
+            }
+        };
+        if !jobs_valid {
+            return validation(vec![AgentToolExperienceContractFailure::HeadInvalid]);
+        }
         let rebuilt = Self::build(
             &self.memory_space_id,
             self.owning_scope.clone(),
@@ -984,6 +1097,7 @@ impl AgentToolExperienceOwnerHeadV3 {
         );
         if rebuilt.is_ok_and(|mut value| {
             value.state = self.state;
+            value.tombstone_source_jobs = self.tombstone_source_jobs.clone();
             value.content_digest = value.canonical_content_digest().unwrap_or_default();
             value == *self
         }) {
@@ -1616,9 +1730,13 @@ mod lifecycle_tests {
             8
         )
         .is_err());
-        let terminal = head.tombstone().expect("terminal");
+        let terminal = head
+            .tombstone_from_materials(std::slice::from_ref(&material))
+            .expect("terminal");
         assert_eq!(terminal.retained_revisions, head.retained_revisions);
-        assert_eq!(terminal.tombstone().expect("idempotent"), terminal);
+        assert!(terminal
+            .tombstone_from_materials(std::slice::from_ref(&material))
+            .is_err());
         let terminal_manifest = AgentToolExperienceScopeManifestV1::build(
             2,
             &head.memory_space_id,

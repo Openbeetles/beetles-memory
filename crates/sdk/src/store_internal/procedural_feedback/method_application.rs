@@ -107,128 +107,182 @@ pub(super) fn previously_erased_runtime_promotion(
         if head.state != AgentToolExperienceHeadStateV3::Tombstoned {
             return Ok(false);
         }
-        let subject_scope = ProceduralSubjectScopeV1 {
-            memory_space_id: scope.memory_space_id.clone(),
-            mounted_subject_id: scope.subject_id.clone(),
-        };
-        let Some(value) = reads.before(
-            PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE,
-            &subject_scope.root_key()?,
-        )?
-        else {
-            return Ok(false);
-        };
-        let root: ProceduralSubjectValidityRootV1 = decode(value, stage)?;
-        root.validate(MAX_PROCEDURAL_SUBJECT_SCOPES)?;
-        if root.scope != subject_scope {
-            return Err(Error::config(stage, "erasure proof root crosses subject"));
-        }
-        // Follow the existing bounded subject discovery owner, never a global
-        // namespace scan or an arbitrary caller-provided ledger address.
-        for producer_scope in &root.producer_scopes {
-            if previously_erased_semantic_method(&mut reads, producer_scope, &head)? {
-                return Ok(true);
-            }
-            let index_key = producer_scope.scope_index_key()?;
-            let value = reads
-                .before(PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE, &index_key)?
-                .ok_or_else(|| {
-                    Error::config(stage, "erasure proof producer scope index is missing")
-                })?;
-            let index: ProceduralFeedbackScopeIndexV2 = decode(value, stage)?;
-            index.validate()?;
-            if index.scope_index_key != index_key
-                || index.memory_space_id != scope.memory_space_id
-                || index.mounted_subject_id != scope.subject_id
-                || index.channel_id != producer_scope.channel_id
-                || index.chat_id != producer_scope.chat_id
-            {
-                return Err(Error::config(stage, "erasure proof scope index differs"));
-            }
-            for reference in &index.recent_terminal_jobs {
-                let value = reads
-                    .before(PROCEDURAL_FEEDBACK_JOB_NAMESPACE, &reference.job_id)?
-                    .ok_or_else(|| Error::config(stage, "erasure proof retained job is missing"))?;
-                let job: ProceduralFeedbackJobV2 = decode(value, stage)?;
-                job.validate()?;
-                if ProceduralFeedbackJobRefV2::from_job(&job) != *reference {
-                    return Err(Error::config(stage, "erasure proof retained job differs"));
-                }
-                if job.status != ProceduralFeedbackJobStatusV1::Succeeded
-                    || !matches!(
-                        job.work,
-                        bm_core::memory::ProceduralLearningWorkV1::Feedback { .. }
-                    )
-                {
-                    continue;
-                }
-                let value = reads
-                    .before(
-                        PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
-                        &job.job_id,
-                    )?
-                    .ok_or_else(|| Error::config(stage, "erasure proof application is missing"))?;
-                let ledger: ProceduralFeedbackApplicationLedgerV3 = decode(value, stage)?;
-                ledger.validate()?;
-                if ledger.identity.producer_scope() != *producer_scope {
-                    return Err(Error::config(
-                        stage,
-                        "erasure proof application crosses scope",
-                    ));
-                }
-                if !ledger.applied_owner_bindings.iter().any(|applied| matches!(applied,
-                    ProceduralAppliedOwnerBindingV1::AgentToolExperience { owner_revision, content_digest }
-                    if owner_revision.owner_ref == head.owner_ref && head.retained_revisions.iter().any(|retained|
-                        retained.owner_revision == owner_revision.owner_revision && &retained.content_digest == content_digest))) { continue; }
-                let receipt_key = job
-                    .receipt
-                    .as_ref()
-                    .ok_or_else(|| Error::config(stage, "erasure proof receipt is missing"))?
-                    .mutation_receipt_key();
-                let receipt: MemoryMutationReceipt = decode(
-                    reads
+        // Resolve O(1) directly from immutable source job locators persisted on the
+        // tombstoned head rather than scanning bounded 256-item recent terminal windows.
+        for source_ref in &head.tombstone_source_jobs {
+            match source_ref {
+                bm_core::skills::AgentToolExperienceSourceJobRefV1::Semantic { job_id } => {
+                    let value = reads
+                        .before(POST_TURN_GOVERNANCE_JOB_NAMESPACE, job_id)?
+                        .ok_or_else(|| {
+                            Error::config(stage, "semantic erasure source job is missing")
+                        })?;
+                    let job: PostTurnGovernanceJob = decode(value, stage)?;
+                    job.validate()?;
+                    if job.job_id != *job_id
+                        || job.identity.memory_space_id != scope.memory_space_id
+                        || job.identity.mounted_subject_id != scope.subject_id
+                    {
+                        return Err(Error::config(
+                            stage,
+                            "semantic erasure source job differs or crosses scope",
+                        ));
+                    }
+                    if job.status != bm_core::memory::PostTurnGovernanceJobStatusV2::Succeeded {
+                        continue;
+                    }
+                    let Some(receipt) = &job.receipt else {
+                        continue;
+                    };
+                    let bm_core::memory::PostTurnGovernanceMethodApplicationV1::Applied {
+                        owner_bindings,
+                        ..
+                    } = &receipt.method_application
+                    else {
+                        continue;
+                    };
+                    if !owner_bindings.iter().any(|binding| matches!(binding,
+                        ProceduralAppliedOwnerBindingV1::AgentToolExperience { owner_revision, content_digest }
+                        if owner_revision.owner_ref == head.owner_ref && head.retained_revisions.iter().any(|retained|
+                            retained.owner_revision == owner_revision.owner_revision && &retained.content_digest == content_digest)))
+                    {
+                        continue;
+                    }
+                    super::super::post_turn_governance::verify_semantic_method_application(
+                        &job,
+                        |namespace, key| {
+                            Ok(reads
+                                .before(namespace, key)?
+                                .unwrap_or(serde_json::Value::Null))
+                        },
+                    )?;
+                    let source = TranscriptLearningSource::semantic(&job)?;
+                    let value = reads
                         .before(
-                            bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE,
-                            receipt_key,
+                            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                            &source.storage_key(),
                         )?
-                        .ok_or_else(|| Error::config(stage, "erasure proof mutation is missing"))?,
-                    stage,
-                )?;
-                let audit: MemoryMutationAuditRecord = decode(
-                    reads
-                        .before(
-                            bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE,
-                            receipt_key,
-                        )?
-                        .ok_or_else(|| Error::config(stage, "erasure proof audit is missing"))?,
-                    stage,
-                )?;
-                validate_feedback_application_completion(&job, &ledger, &receipt, &audit)?;
-                let fence = TranscriptLearningSource::procedural(&job)?;
-                let value = reads
-                    .before(
-                        crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
-                        &fence.storage_key(),
-                    )?
-                    .ok_or_else(|| Error::config(stage, "erasure proof source is missing"))?;
-                let turn: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
-                turn.validate_header()?;
-                if !turn.turn_phase.is_settled()
-                    || turn.key != fence.key
-                    || turn.mounted_subject_id != scope.subject_id
-                    || turn.turn_id != ledger.identity.turn_id
-                    || turn.turn_seq != job.feedback_source()?.transcript_sequence
-                {
-                    return Err(Error::config(
-                        stage,
-                        "erasure proof source identity differs",
-                    ));
+                        .ok_or_else(|| {
+                            Error::config(stage, "semantic erasure source is missing")
+                        })?;
+                    let turn: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
+                    turn.validate_header()?;
+                    if !turn.turn_phase.is_settled()
+                        || turn.key != source.key
+                        || turn.mounted_subject_id != source.subject_id
+                        || turn.turn_id != source.turn_id
+                        || turn.turn_seq != source.sequence
+                    {
+                        return Err(Error::config(
+                            stage,
+                            "semantic erasure source identity differs",
+                        ));
+                    }
+                    if turn.lifecycle_state == bm_core::memory::TranscriptLifecycleState::RawDeleted
+                        && turn.redaction_state
+                            == bm_core::memory::TranscriptRedactionState::RawDeleted
+                        && turn.learning_evidence.is_none()
+                    {
+                        return Ok(true);
+                    }
                 }
-                if turn.lifecycle_state == bm_core::memory::TranscriptLifecycleState::RawDeleted
-                    && turn.redaction_state == bm_core::memory::TranscriptRedactionState::RawDeleted
-                    && turn.learning_evidence.is_none()
-                {
-                    return Ok(true);
+                bm_core::skills::AgentToolExperienceSourceJobRefV1::Procedural { job_id } => {
+                    let value = reads
+                        .before(PROCEDURAL_FEEDBACK_JOB_NAMESPACE, job_id)?
+                        .ok_or_else(|| {
+                            Error::config(stage, "erasure proof retained job is missing")
+                        })?;
+                    let job: ProceduralFeedbackJobV2 = decode(value, stage)?;
+                    job.validate()?;
+                    if job.job_id != *job_id
+                        || job.status != ProceduralFeedbackJobStatusV1::Succeeded
+                        || !matches!(
+                            job.work,
+                            bm_core::memory::ProceduralLearningWorkV1::Feedback { .. }
+                        )
+                    {
+                        continue;
+                    }
+                    let value = reads
+                        .before(
+                            PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
+                            &job.job_id,
+                        )?
+                        .ok_or_else(|| {
+                            Error::config(stage, "erasure proof application is missing")
+                        })?;
+                    let ledger: ProceduralFeedbackApplicationLedgerV3 = decode(value, stage)?;
+                    ledger.validate()?;
+                    if ledger.identity.memory_space_id != scope.memory_space_id
+                        || ledger.identity.mounted_subject_id != scope.subject_id
+                    {
+                        return Err(Error::config(
+                            stage,
+                            "erasure proof application crosses scope",
+                        ));
+                    }
+                    if !ledger.applied_owner_bindings.iter().any(|applied| matches!(applied,
+                        ProceduralAppliedOwnerBindingV1::AgentToolExperience { owner_revision, content_digest }
+                        if owner_revision.owner_ref == head.owner_ref && head.retained_revisions.iter().any(|retained|
+                            retained.owner_revision == owner_revision.owner_revision && &retained.content_digest == content_digest)))
+                    {
+                        continue;
+                    }
+                    let receipt_key = job
+                        .receipt
+                        .as_ref()
+                        .ok_or_else(|| Error::config(stage, "erasure proof receipt is missing"))?
+                        .mutation_receipt_key();
+                    let receipt: MemoryMutationReceipt = decode(
+                        reads
+                            .before(
+                                bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE,
+                                receipt_key,
+                            )?
+                            .ok_or_else(|| {
+                                Error::config(stage, "erasure proof mutation is missing")
+                            })?,
+                        stage,
+                    )?;
+                    let audit: MemoryMutationAuditRecord = decode(
+                        reads
+                            .before(
+                                bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE,
+                                receipt_key,
+                            )?
+                            .ok_or_else(|| {
+                                Error::config(stage, "erasure proof audit is missing")
+                            })?,
+                        stage,
+                    )?;
+                    validate_feedback_application_completion(&job, &ledger, &receipt, &audit)?;
+                    let fence = TranscriptLearningSource::procedural(&job)?;
+                    let value = reads
+                        .before(
+                            crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+                            &fence.storage_key(),
+                        )?
+                        .ok_or_else(|| Error::config(stage, "erasure proof source is missing"))?;
+                    let turn: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
+                    turn.validate_header()?;
+                    if !turn.turn_phase.is_settled()
+                        || turn.key != fence.key
+                        || turn.mounted_subject_id != scope.subject_id
+                        || turn.turn_id != ledger.identity.turn_id
+                        || turn.turn_seq != job.feedback_source()?.transcript_sequence
+                    {
+                        return Err(Error::config(
+                            stage,
+                            "erasure proof source identity differs",
+                        ));
+                    }
+                    if turn.lifecycle_state == bm_core::memory::TranscriptLifecycleState::RawDeleted
+                        && turn.redaction_state
+                            == bm_core::memory::TranscriptRedactionState::RawDeleted
+                        && turn.learning_evidence.is_none()
+                    {
+                        return Ok(true);
+                    }
                 }
             }
         }
@@ -885,6 +939,7 @@ pub(crate) fn method_application_preconditions(
         evidence.runtime_skill_contributions_for_job(job, source.created_at)?,
         tasks,
         root.validity_epoch,
+        root.completion_job_id().map(str::to_owned),
         completed_at,
     )?;
     validate_new_applied_post_images(&ledger, mutations)?;
@@ -1067,13 +1122,14 @@ pub(super) fn method_predecessor_withdrawn_task_refs(
     if root.scope != scope {
         return Err(Error::conflict(stage, "withdrawal root crosses subject"));
     }
-    let reference = root
-        .retained_work
-        .iter()
-        .find(|work| work.target_epoch == application.validity_epoch)
-        .ok_or_else(|| Error::conflict(stage, "application epoch has no retained work"))?;
+    let Some(reconcile_job_id) = application.validity_reconciliation_job_id.as_deref() else {
+        return Err(Error::conflict(
+            stage,
+            "application epoch has no reconciliation job id",
+        ));
+    };
     let job: ProceduralFeedbackJobV2 = decode(
-        read(PROCEDURAL_FEEDBACK_JOB_NAMESPACE, &reference.job_id)?,
+        read(PROCEDURAL_FEEDBACK_JOB_NAMESPACE, reconcile_job_id)?,
         stage,
     )?;
     let ProceduralLearningWorkV1::Reconcile { source } = &job.work else {
@@ -1082,7 +1138,18 @@ pub(super) fn method_predecessor_withdrawn_task_refs(
             "application epoch is not reconciliation",
         ));
     };
-    if source.scope != scope || source.reference()? != *reference {
+    let reference = source.reference()?;
+    if source.scope != scope
+        || source.target_epoch != application.validity_epoch
+        || source.target_epoch > root.validity_epoch
+        || job.discovery_root_key != root.physical_key
+        || job.job_id != reconcile_job_id
+        || (source.target_epoch >= root.first_retained_epoch()
+            && !root
+                .retained_work
+                .iter()
+                .any(|w| w.target_epoch == source.target_epoch && *w == reference))
+    {
         return Err(Error::conflict(
             stage,
             "withdrawal work differs from retained epoch",

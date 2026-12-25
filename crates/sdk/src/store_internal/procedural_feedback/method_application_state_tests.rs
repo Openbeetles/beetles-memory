@@ -77,6 +77,7 @@ fn method_application_rejects_active_without_task_evidence() {
         vec![],
         vec![],
         1,
+        None,
         101,
     )
     .unwrap();
@@ -159,6 +160,7 @@ fn ordinary_method_feedback_cannot_drop_retained_task_references() {
         vec![],
         vec![],
         1,
+        None,
         101,
     )
     .unwrap();
@@ -324,6 +326,7 @@ fn conservative_withdrawn_read_proof_cannot_authorize_task_evidence_erasure() {
         vec![],
         vec![],
         2,
+        Some(completed.job_id.clone()),
         104,
     )
     .unwrap();
@@ -340,7 +343,7 @@ fn conservative_withdrawn_read_proof_cannot_authorize_task_evidence_erasure() {
                 PROCEDURAL_FEEDBACK_JOB_NAMESPACE.to_owned(),
                 completed.job_id.clone(),
             ),
-            bm_core::compact_runtime::json::to_value(completed).unwrap(),
+            bm_core::compact_runtime::json::to_value(&completed).unwrap(),
         ),
         (
             (
@@ -389,6 +392,7 @@ fn conservative_withdrawn_read_proof_cannot_authorize_task_evidence_erasure() {
         vec![],
         vec![],
         3,
+        Some(completed.job_id.clone()),
         104,
     )
     .unwrap();
@@ -408,6 +412,7 @@ fn conservative_withdrawn_read_proof_cannot_authorize_task_evidence_erasure() {
         vec![],
         vec![],
         2,
+        Some(completed.job_id.clone()),
         102,
     )
     .unwrap();

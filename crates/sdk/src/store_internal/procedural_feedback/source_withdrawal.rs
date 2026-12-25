@@ -427,18 +427,8 @@ pub(crate) fn plan_transcript_learning_lifecycle(
         if head.state == AgentToolExperienceHeadStateV3::Tombstoned {
             continue;
         }
-        let tombstone = head.tombstone()?;
-        plan.preconditions.push(exact(
-            AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
-            &head.physical_key,
-            &head,
-            stage,
-        )?);
-        plan.mutations.push(put_json(
-            AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
-            &head.physical_key,
-            encode(&tombstone, stage)?,
-        ));
+        let mut typed_materials = Vec::with_capacity(head.retained_revisions.len());
+        let mut material_deletes = Vec::with_capacity(head.retained_revisions.len());
         for retained in &head.retained_revisions {
             let material = platform
                 .read_json_docs_by_keys(
@@ -460,6 +450,22 @@ pub(crate) fn plan_transcript_learning_lifecycle(
                     "retained material differs from historical owner commitment",
                 ));
             }
+            typed_materials.push(typed_material);
+            material_deletes.push(material);
+        }
+        let tombstone = head.tombstone_from_materials(&typed_materials)?;
+        plan.preconditions.push(exact(
+            AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
+            &head.physical_key,
+            &head,
+            stage,
+        )?);
+        plan.mutations.push(put_json(
+            AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
+            &head.physical_key,
+            encode(&tombstone, stage)?,
+        ));
+        for material in material_deletes {
             plan.preconditions.push(StoreJsonPrecondition::Exact {
                 namespace: material.namespace.clone(),
                 key: material.key.clone(),
@@ -712,13 +718,10 @@ pub(crate) fn ensure_post_turn_learning_intents(
                 now_secs,
             )?,
         };
-        if after_index.active_jobs.len() >= MAX_PROCEDURAL_FEEDBACK_ACTIVE_JOBS
-            || after_index.recent_terminal_jobs.len()
-                >= MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS
-        {
+        if after_index.active_jobs.len() >= MAX_PROCEDURAL_FEEDBACK_ACTIVE_JOBS {
             return Err(Error::config(
                 "post_turn_learning_intents",
-                "procedural job scope capacity or terminal retention is exhausted",
+                "procedural job scope active capacity is exhausted",
             ));
         }
         after_index
@@ -1386,6 +1389,7 @@ pub(crate) fn complete_procedural_feedback_job(
         evidence.runtime_skill_contributions_for_job(&before_job, source.created_at)?,
         method_contributions,
         validity.validity_epoch,
+        validity.completion_job_id().map(str::to_owned),
         input.completed_at,
     )?;
     validate_new_applied_post_images(&ledger, &input.experience_mutations)?;
@@ -1629,109 +1633,4 @@ pub(crate) fn read_scope_index(
     docs.pop()
         .map(|doc| decode(doc.value, "procedural_feedback_scope_index_read"))
         .transpose()
-}
-
-/// An immutable historical binding can outlive a deliberately erased current
-/// promotion. Absence alone is never proof: bind the exact canonical creation
-/// method, its retained tombstone, and a real already-RawDeleted application.
-/// Resolve semantic-only creation through the existing bounded scope index.
-/// Its immutable application proof is the same owner used by live reads; only
-/// the final source lifecycle predicate differs, and grants no raw access.
-pub(super) fn previously_erased_semantic_method(
-    reads: &mut source_dependents::ReadPlan<'_>,
-    scope: &bm_core::memory::ProceduralProducerScopeV1,
-    head: &AgentToolExperienceOwnerHeadV3,
-) -> Result<bool> {
-    let stage = "procedural_runtime_skill_source_withdrawal";
-    let identity = bm_core::memory::PostTurnGovernanceIdentityV2::new(
-        &scope.memory_space_id,
-        &scope.mounted_subject_id,
-        &scope.channel_id,
-        &scope.chat_id,
-        "canonical",
-        "canonical",
-    )?;
-    let index_key = identity.scope_id();
-    let Some(value) = reads.before(POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE, &index_key)? else {
-        return Ok(false);
-    };
-    let index: PostTurnGovernanceScopeIndexV4 = decode(value, stage)?;
-    index.validate()?;
-    if index.scope_index_key != index_key
-        || index.memory_space_id != scope.memory_space_id
-        || index.mounted_subject_id != scope.mounted_subject_id
-        || index.channel_id != scope.channel_id
-        || index.chat_id != scope.chat_id
-    {
-        return Err(Error::config(
-            stage,
-            "semantic erasure proof index crosses scope",
-        ));
-    }
-    for reference in &index.recent_terminal_jobs {
-        let value = reads
-            .before(POST_TURN_GOVERNANCE_JOB_NAMESPACE, &reference.job_key)?
-            .ok_or_else(|| Error::config(stage, "semantic erasure retained job is missing"))?;
-        let job: PostTurnGovernanceJob = decode(value, stage)?;
-        job.validate()?;
-        if PostTurnGovernanceJobRefV2::from_job(&job) != *reference
-            || job.identity.scope_id() != index_key
-        {
-            return Err(Error::config(
-                stage,
-                "semantic erasure retained job differs",
-            ));
-        }
-        if job.status != bm_core::memory::PostTurnGovernanceJobStatusV2::Succeeded {
-            continue;
-        }
-        let Some(receipt) = &job.receipt else {
-            continue;
-        };
-        let bm_core::memory::PostTurnGovernanceMethodApplicationV1::Applied {
-            owner_bindings, ..
-        } = &receipt.method_application
-        else {
-            continue;
-        };
-        if !owner_bindings.iter().any(|binding| matches!(binding,
-            ProceduralAppliedOwnerBindingV1::AgentToolExperience { owner_revision, content_digest }
-            if owner_revision.owner_ref == head.owner_ref && head.retained_revisions.iter().any(|retained|
-                retained.owner_revision == owner_revision.owner_revision && &retained.content_digest == content_digest))) { continue; }
-        super::super::post_turn_governance::verify_semantic_method_application(
-            &job,
-            |namespace, key| {
-                Ok(reads
-                    .before(namespace, key)?
-                    .unwrap_or(serde_json::Value::Null))
-            },
-        )?;
-        let source = TranscriptLearningSource::semantic(&job)?;
-        let value = reads
-            .before(
-                crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
-                &source.storage_key(),
-            )?
-            .ok_or_else(|| Error::config(stage, "semantic erasure source is missing"))?;
-        let turn: bm_core::memory::TranscriptTurnHeader = decode(value, stage)?;
-        turn.validate_header()?;
-        if !turn.turn_phase.is_settled()
-            || turn.key != source.key
-            || turn.mounted_subject_id != source.subject_id
-            || turn.turn_id != source.turn_id
-            || turn.turn_seq != source.sequence
-        {
-            return Err(Error::config(
-                stage,
-                "semantic erasure source identity differs",
-            ));
-        }
-        if turn.lifecycle_state == bm_core::memory::TranscriptLifecycleState::RawDeleted
-            && turn.redaction_state == bm_core::memory::TranscriptRedactionState::RawDeleted
-            && turn.learning_evidence.is_none()
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }

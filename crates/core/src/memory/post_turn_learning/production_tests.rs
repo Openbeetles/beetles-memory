@@ -578,9 +578,17 @@ fn application_ledger_requires_explicit_task_evidence_even_when_empty() {
         100,
     )
     .unwrap();
-    let ledger =
-        ProceduralFeedbackApplicationLedgerV3::build(&job, vec![], vec![], vec![], vec![], 1, 104)
-            .unwrap();
+    let ledger = ProceduralFeedbackApplicationLedgerV3::build(
+        &job,
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        1,
+        None,
+        104,
+    )
+    .unwrap();
     let mut wire = serde_json::to_value(&ledger).unwrap();
     assert_eq!(
         wire.get("method_task_contributions"),
@@ -614,6 +622,7 @@ fn application_ledger_retains_task_witness_and_rejects_detached_execution() {
         vec![],
         vec![task.clone()],
         1,
+        None,
         104,
     )
     .unwrap();

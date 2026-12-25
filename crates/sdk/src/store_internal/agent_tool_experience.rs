@@ -536,7 +536,55 @@ pub(crate) fn validate_agent_tool_experience_transition_preconditions(
                     ));
                 }
                 if after.state == AgentToolExperienceHeadStateV3::Tombstoned {
-                    if after != before.tombstone()? {
+                    let mut materials = Vec::with_capacity(before.retained_revisions.len());
+                    for retained in &before.retained_revisions {
+                        let mat_val = preconditions
+                            .iter()
+                            .find_map(|condition| match condition {
+                                StoreJsonPrecondition::Exact {
+                                    namespace,
+                                    key,
+                                    value,
+                                } if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
+                                    && key == &retained.material_key =>
+                                {
+                                    Some(value)
+                                }
+                                _ => None,
+                            })
+                            .ok_or_else(|| {
+                                Error::config(
+                                    stage,
+                                    "tombstone transition requires exact retained material preconditions",
+                                )
+                            })?;
+                        let deleted_in_batch = batch.mutations.iter().any(|mutation| {
+                            matches!(
+                                mutation,
+                                StoreMutation::DeleteJson { namespace, key, .. }
+                                    if namespace == AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
+                                        && key == &retained.material_key
+                            )
+                        });
+                        if !deleted_in_batch {
+                            return Err(Error::config(
+                                stage,
+                                "tombstone transition must atomically delete every retained material",
+                            ));
+                        }
+                        let material: AgentToolExperienceRevisionMaterialV4 =
+                            decode(mat_val, stage)?;
+                        if bm_core::skills::AgentToolExperienceRetainedRevisionDigestV3::from_material(&material)?
+                            != *retained
+                        {
+                            return Err(Error::config(
+                                stage,
+                                "tombstone material differs from historical owner commitment",
+                            ));
+                        }
+                        materials.push(material);
+                    }
+                    if after != before.tombstone_from_materials(&materials)? {
                         return Err(Error::config(
                             stage,
                             "terminal head must retain exact historical commitments",
@@ -1019,7 +1067,9 @@ mod lifecycle_tests {
             ],
         )
         .expect("head");
-        let terminal = active.tombstone().expect("terminal");
+        let terminal = active
+            .tombstone_from_materials(std::slice::from_ref(&material))
+            .expect("terminal");
         let manifest = AgentToolExperienceScopeManifestV1::build(
             2,
             &terminal.memory_space_id,
@@ -1092,9 +1142,31 @@ mod lifecycle_tests {
             key: head.physical_key.clone(),
             value: bm_core::compact_runtime::json::to_value(head).expect("head value"),
         };
+        let tombstone_batch = StoreMutationBatch {
+            transaction_id: "lifecycle".to_string(),
+            operation: "lifecycle".to_string(),
+            scope: scope(),
+            mutations: vec![
+                put_json(
+                    AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
+                    &terminal.physical_key,
+                    bm_core::compact_runtime::json::to_value(&terminal).expect("head value"),
+                ),
+                StoreMutation::delete_json(
+                    AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
+                    material.physical_key.clone(),
+                    MemoryStoreEventKind::MemoryDelete,
+                ),
+            ],
+        };
+        let material_precondition = StoreJsonPrecondition::Exact {
+            namespace: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_string(),
+            key: material.physical_key.clone(),
+            value: bm_core::compact_runtime::json::to_value(&material).expect("material value"),
+        };
         validate_agent_tool_experience_transition_preconditions(
-            &batch_for(&terminal),
-            &[before_for(&active)],
+            &tombstone_batch,
+            &[before_for(&active), material_precondition],
         )
         .expect("terminal positive");
         assert!(validate_agent_tool_experience_transition_preconditions(

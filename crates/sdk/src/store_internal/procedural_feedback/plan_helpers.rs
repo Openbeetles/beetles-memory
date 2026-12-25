@@ -298,11 +298,46 @@ pub(crate) fn validate_subject_learning_graph(
             "procedural producer contains an orphan head or material",
         ));
     }
-    if referenced.len() != jobs.len() {
-        return Err(Error::config(
-            stage,
-            "procedural feedback store contains an orphan job",
-        ));
+    let mut rotated_reconcile_epochs = BTreeSet::<(String, u64)>::new();
+    for job in jobs.values() {
+        if referenced.contains(&job.job_id) {
+            continue;
+        }
+        match &job.work {
+            bm_core::memory::ProceduralLearningWorkV1::Feedback { source } => {
+                let index = indexes.get(&job.discovery_root_key).ok_or_else(|| {
+                    Error::config(stage, "procedural feedback store contains an orphan job")
+                })?;
+                if !job.status.is_terminal()
+                    || source.identity.memory_space_id != index.memory_space_id
+                    || source.identity.mounted_subject_id != index.mounted_subject_id
+                    || source.identity.channel_id != index.channel_id
+                    || source.identity.chat_id != index.chat_id
+                    || !outside_recent_procedural_terminal_window(job, index)
+                {
+                    return Err(Error::config(
+                        stage,
+                        "procedural feedback store contains an orphan job",
+                    ));
+                }
+            }
+            bm_core::memory::ProceduralLearningWorkV1::Reconcile { source } => {
+                let root = subject_roots.get(&job.discovery_root_key).ok_or_else(|| {
+                    Error::config(stage, "procedural feedback store contains an orphan job")
+                })?;
+                if !job.status.is_terminal()
+                    || source.scope != root.scope
+                    || !root.is_rotated_reconciliation_epoch(source.target_epoch)
+                    || !rotated_reconcile_epochs
+                        .insert((root.physical_key.clone(), source.target_epoch))
+                {
+                    return Err(Error::config(
+                        stage,
+                        "procedural feedback store contains an orphan job",
+                    ));
+                }
+            }
+        }
     }
     for job in jobs.values() {
         verify_reconciliation_checkpoint(job, &mut read)?;
@@ -418,6 +453,36 @@ pub(crate) fn validate_subject_learning_graph(
                 )
             })?;
         validate_feedback_application_completion(job, ledger, mutation_receipt, mutation_audit)?;
+        if let Some(reconcile_job_id) = &ledger.validity_reconciliation_job_id {
+            let expected_scope = ProceduralSubjectScopeV1 {
+                memory_space_id: ledger.identity.memory_space_id.clone(),
+                mounted_subject_id: ledger.identity.mounted_subject_id.clone(),
+            };
+            let reconcile_job = jobs.get(reconcile_job_id).ok_or_else(|| {
+                Error::config(
+                    stage,
+                    "procedural feedback ledger references a missing reconciliation job",
+                )
+            })?;
+            let bm_core::memory::ProceduralLearningWorkV1::Reconcile { source } =
+                &reconcile_job.work
+            else {
+                return Err(Error::config(
+                    stage,
+                    "procedural feedback ledger reconciliation job has incompatible work",
+                ));
+            };
+            if reconcile_job.status != ProceduralFeedbackJobStatusV1::Succeeded
+                || source.scope != expected_scope
+                || source.target_epoch != ledger.validity_epoch
+                || reconcile_job.discovery_root_key != expected_scope.root_key()?
+            {
+                return Err(Error::config(
+                    stage,
+                    "procedural feedback ledger reconciliation proof diverged",
+                ));
+            }
+        }
         for applied_binding in &ledger.applied_owner_bindings {
             let ProceduralAppliedOwnerBindingV1::AgentToolExperience {
                 owner_revision: applied,
@@ -841,6 +906,21 @@ pub(super) fn updated_active_index(
     Ok(after)
 }
 
+pub(super) fn outside_recent_procedural_terminal_window(
+    job: &ProceduralFeedbackJobV2,
+    index: &ProceduralFeedbackScopeIndexV2,
+) -> bool {
+    if !job.status.is_terminal()
+        || index.recent_terminal_jobs.len() != MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS
+    {
+        return false;
+    }
+    let Some(oldest) = index.recent_terminal_jobs.first() else {
+        return false;
+    };
+    (job.created_at, job.job_id.as_str()) < (oldest.created_at, oldest.job_id.as_str())
+}
+
 pub(super) fn moved_to_terminal_index(
     before: &ProceduralFeedbackScopeIndexV2,
     before_job: &ProceduralFeedbackJobV2,
@@ -848,12 +928,6 @@ pub(super) fn moved_to_terminal_index(
     now_secs: u64,
     stage: &'static str,
 ) -> Result<ProceduralFeedbackScopeIndexV2> {
-    if before.recent_terminal_jobs.len() >= MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS {
-        return Err(Error::config(
-            stage,
-            "procedural terminal receipt retention is exhausted",
-        ));
-    }
     let mut after = before.clone();
     let reference = after
         .active_jobs
@@ -869,10 +943,25 @@ pub(super) fn moved_to_terminal_index(
     after
         .active_jobs
         .retain(|reference| reference.job_id != before_job.job_id);
+    if after
+        .recent_terminal_jobs
+        .iter()
+        .any(|reference| reference.job_id == after_job.job_id)
+    {
+        return Err(Error::conflict(
+            stage,
+            "scope index already contains the terminal procedural job ref",
+        ));
+    }
     after
         .recent_terminal_jobs
         .push(ProceduralFeedbackJobRefV2::from_job(after_job));
     sort_job_refs(&mut after.recent_terminal_jobs);
+    if after.recent_terminal_jobs.len() > MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS {
+        let excess =
+            after.recent_terminal_jobs.len() - MAX_PROCEDURAL_FEEDBACK_RECENT_TERMINAL_JOBS;
+        after.recent_terminal_jobs.drain(..excess);
+    }
     after.index_revision =
         checked_increment(after.index_revision, stage, "scope index revision overflow")?;
     after.updated_at = now_secs;
@@ -1509,6 +1598,7 @@ mod tests {
             vec![],
             vec![],
             1,
+            None,
             101,
         )
         .unwrap();
@@ -1530,6 +1620,7 @@ mod tests {
             vec![],
             vec![],
             1,
+            None,
             101,
         )
         .unwrap();

@@ -171,9 +171,15 @@ fn read_page_replay(
     let ProceduralLearningWorkV1::Reconcile { source } = &before.work else {
         return Err(Error::config(stage, "committed page has incompatible work"));
     };
+    let reference = source.reference()?;
+    let recognized_work = root.retained_work.contains(&reference)
+        || (root.is_rotated_reconciliation_epoch(source.target_epoch)
+            && job.status.is_terminal()
+            && source.scope == root.scope
+            && job.discovery_root_key == root.physical_key);
     if job.work != before.work
         || job.state_revision <= before.state_revision
-        || !root.retained_work.contains(&source.reference()?)
+        || !recognized_work
         || receipt.effect != MemoryMutationEffect::Changed
     {
         return Err(Error::config(
@@ -587,7 +593,13 @@ pub(crate) fn resume_reconciliation_capacity(
             return Err(Error::config(stage, "resume receipt cannot refer to feedback"));
         };
         let root = required_subject_root(platform, &job.discovery_root_key, stage)?;
-        if job.state_revision <= request.expected_state_revision || !root.retained_work.contains(&source.reference()?) {
+        let reference = source.reference()?;
+        let recognized_work = root.retained_work.contains(&reference)
+            || (root.is_rotated_reconciliation_epoch(source.target_epoch)
+                && job.status.is_terminal()
+                && source.scope == root.scope
+                && job.discovery_root_key == root.physical_key);
+        if job.state_revision <= request.expected_state_revision || !recognized_work {
             return Err(Error::config(stage, "resume receipt differs from durable progress"));
         }
         Ok(crate::MemoryProceduralReconciliationResumeReport { job, receipt, replayed: true })
