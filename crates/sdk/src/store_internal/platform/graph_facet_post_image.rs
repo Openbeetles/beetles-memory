@@ -1019,18 +1019,53 @@ pub(super) fn validate_governed_owner_facet_closure(
                 owner_refs.insert(head.owner_ref);
             }
             StoreMutation::PutJson {
-                namespace,
-                record_key,
-                ..
-            }
-            | StoreMutation::DeleteJson {
-                namespace,
-                record_key,
-                ..
+                namespace, value, ..
             } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
+                let owner = bm_core::compact_runtime::json::from_value::<GovernedEvidenceDocument>(
+                    value.clone(),
+                )
+                .map_err(|error| {
+                    Error::config(
+                        "memory_write_transaction_owner_facet_closure_invalid",
+                        format!("invalid evidence document: {error}"),
+                    )
+                })?;
                 owner_refs.insert(GovernedMemoryOwnerRef::new(
                     GovernedMemoryOwnerPlane::EvidenceDocument,
-                    record_key.clone(),
+                    owner.document_id,
+                ));
+            }
+            StoreMutation::DeleteJson { namespace, key, .. }
+                if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
+            {
+                let value = preconditions
+                    .iter()
+                    .find_map(|precondition| match precondition {
+                        StoreJsonPrecondition::Exact {
+                            namespace: expected_namespace,
+                            key: expected_key,
+                            value,
+                        } if expected_namespace == namespace && expected_key == key => Some(value),
+                        _ => None,
+                    })
+                    .ok_or_else(|| {
+                        Error::config(
+                            "memory_write_transaction_owner_facet_closure_invalid",
+                            "evidence document delete requires an exact typed precondition",
+                        )
+                    })?;
+                let owner = bm_core::compact_runtime::json::from_value::<GovernedEvidenceDocument>(
+                    value.clone(),
+                )
+                .map_err(|error| {
+                    Error::config(
+                        "memory_write_transaction_owner_facet_closure_invalid",
+                        format!("invalid prior evidence document: {error}"),
+                    )
+                })?;
+                owner_refs.insert(GovernedMemoryOwnerRef::new(
+                    GovernedMemoryOwnerPlane::EvidenceDocument,
+                    owner.document_id,
                 ));
             }
             _ => {}

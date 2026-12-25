@@ -186,8 +186,10 @@ impl MemoryRuntime {
                 .governed_state_budget
                 .max_retained_long_term_revisions_per_owner,
         )?;
-        let facet =
-            self.plan_long_term_facet_index_mutations_for_store_mutations(&plan.mutations)?;
+        let facet = self.plan_long_term_facet_index_mutations_for_store_mutations(
+            &plan.mutations,
+            &plan.preconditions,
+        )?;
         plan.merge(facet)?;
         merge_json_preconditions(&mut plan.preconditions, source_preconditions)?;
         merge_json_preconditions(&mut plan.preconditions, vec![policy_precondition])?;

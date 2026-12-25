@@ -355,19 +355,7 @@ fn governed_snapshot_owner_revisions(
 ) -> Result<BTreeMap<bm_core::memory::GovernedMemoryOwnerRef, u64>> {
     let mut revisions = BTreeMap::new();
     for doc in &snapshot.json_docs {
-        let owner = if doc.namespace == "long_term" {
-            let owner = bm_core::compact_runtime::json::from_value::<
-                bm_core::memory::LongTermMemoryEntry,
-            >(doc.value.clone())
-            .map_err(|error| Error::config("memory_space_export", error.to_string()))?;
-            Some((
-                bm_core::memory::GovernedMemoryOwnerRef::new(
-                    bm_core::memory::GovernedMemoryOwnerPlane::LongTerm,
-                    owner.id,
-                ),
-                owner.owner_revision,
-            ))
-        } else if doc.namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE {
+        let owner = if doc.namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE {
             let owner = bm_core::compact_runtime::json::from_value::<
                 bm_core::memory::GovernedEvidenceDocument,
             >(doc.value.clone())

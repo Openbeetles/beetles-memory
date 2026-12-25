@@ -199,7 +199,7 @@ pub enum MemoryMutationOperationKind {
 }
 
 impl MemoryMutationOperationKind {
-    fn canonical_key(self) -> String {
+    pub fn canonical_key(self) -> String {
         match self {
             Self::RetiredSubjectResidueErase => "retired_subject_residue_erase".to_string(),
             Self::RuntimeSkillErase => "runtime_skill_erase".to_string(),
@@ -233,6 +233,84 @@ impl MemoryMutationOperationKind {
                 "governance_provider_permission_recovery".to_string()
             }
         }
+    }
+
+    pub fn from_canonical_key(key: &str) -> Option<Self> {
+        if let Some(op_label) = key.strip_prefix("long_term_control:") {
+            if op_label.is_empty() || op_label != op_label.trim() {
+                return None;
+            }
+            return LongTermControlOperation::from_label(op_label)
+                .map(|operation| Self::LongTermControl { operation });
+        }
+        match key {
+            "retired_subject_residue_erase" => Some(Self::RetiredSubjectResidueErase),
+            "runtime_skill_erase" => Some(Self::RuntimeSkillErase),
+            "continuity_capsule_erase" => Some(Self::ContinuityCapsuleErase),
+            "visual_memory_withdrawal" => Some(Self::VisualMemoryWithdrawal),
+            "write" => Some(Self::Write),
+            "conversation_compaction" => Some(Self::ConversationCompaction),
+            "create_conversation" => Some(Self::CreateConversation),
+            "update_conversation_meta" => Some(Self::UpdateConversationMeta),
+            "begin_turn" => Some(Self::BeginTurn),
+            "append_turn_items" => Some(Self::AppendTurnItems),
+            "finish_turn" => Some(Self::FinishTurn),
+            "record_work_milestone" => Some(Self::RecordWorkMilestone),
+            "soul_evidence" => Some(Self::SoulEvidence),
+            "soul_provision" => Some(Self::SoulProvision),
+            "soul_revision" => Some(Self::SoulRevision),
+            "soul_archive" => Some(Self::SoulArchive),
+            "soul_restore" => Some(Self::SoulRestore),
+            "soul_reset" => Some(Self::SoulReset),
+            "soul_reseed" => Some(Self::SoulReseed),
+            "soul_delete" => Some(Self::SoulDelete),
+            "relationship_control" => Some(Self::RelationshipControl),
+            "procedural_learning" => Some(Self::ProceduralLearning),
+            "procedural_lifecycle" => Some(Self::ProceduralLifecycle),
+            "procedural_producer_control" => Some(Self::ProceduralProducerControl),
+            "governance_credential_recovery" => Some(Self::GovernanceCredentialRecovery),
+            "governance_provider_permission_recovery" => {
+                Some(Self::GovernanceProviderPermissionRecovery)
+            }
+            _ => None,
+        }
+    }
+
+    pub const fn is_protected_owner(self) -> bool {
+        matches!(
+            self,
+            Self::ContinuityCapsuleErase
+                | Self::RuntimeSkillErase
+                | Self::RetiredSubjectResidueErase
+                | Self::VisualMemoryWithdrawal
+                | Self::ConversationCompaction
+                | Self::SoulEvidence
+                | Self::SoulProvision
+                | Self::SoulRevision
+                | Self::SoulArchive
+                | Self::SoulRestore
+                | Self::SoulReset
+                | Self::SoulReseed
+                | Self::SoulDelete
+                | Self::RelationshipControl
+                | Self::ProceduralLearning
+                | Self::ProceduralLifecycle
+                | Self::ProceduralProducerControl
+                | Self::GovernanceCredentialRecovery
+                | Self::GovernanceProviderPermissionRecovery
+        )
+    }
+
+    pub const fn is_private_archive_only(self) -> bool {
+        matches!(
+            self,
+            Self::CreateConversation
+                | Self::UpdateConversationMeta
+                | Self::BeginTurn
+                | Self::AppendTurnItems
+                | Self::FinishTurn
+                | Self::RecordWorkMilestone
+        )
     }
 }
 
@@ -628,4 +706,93 @@ fn domain_separated_sha256(domain: &str, fields: &[&[u8]]) -> String {
         hasher.update(field);
     }
     format!("sha256:{:x}", hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutation_operation_kind_canonical_key_roundtrips_and_classifies_all_27_variants() {
+        let all_variants = [
+            MemoryMutationOperationKind::RetiredSubjectResidueErase,
+            MemoryMutationOperationKind::RuntimeSkillErase,
+            MemoryMutationOperationKind::ContinuityCapsuleErase,
+            MemoryMutationOperationKind::VisualMemoryWithdrawal,
+            MemoryMutationOperationKind::Write,
+            MemoryMutationOperationKind::ConversationCompaction,
+            MemoryMutationOperationKind::CreateConversation,
+            MemoryMutationOperationKind::UpdateConversationMeta,
+            MemoryMutationOperationKind::BeginTurn,
+            MemoryMutationOperationKind::AppendTurnItems,
+            MemoryMutationOperationKind::FinishTurn,
+            MemoryMutationOperationKind::RecordWorkMilestone,
+            MemoryMutationOperationKind::LongTermControl {
+                operation: LongTermControlOperation::Correct,
+            },
+            MemoryMutationOperationKind::SoulEvidence,
+            MemoryMutationOperationKind::SoulProvision,
+            MemoryMutationOperationKind::SoulRevision,
+            MemoryMutationOperationKind::SoulArchive,
+            MemoryMutationOperationKind::SoulRestore,
+            MemoryMutationOperationKind::SoulReset,
+            MemoryMutationOperationKind::SoulReseed,
+            MemoryMutationOperationKind::SoulDelete,
+            MemoryMutationOperationKind::RelationshipControl,
+            MemoryMutationOperationKind::ProceduralLearning,
+            MemoryMutationOperationKind::ProceduralLifecycle,
+            MemoryMutationOperationKind::ProceduralProducerControl,
+            MemoryMutationOperationKind::GovernanceCredentialRecovery,
+            MemoryMutationOperationKind::GovernanceProviderPermissionRecovery,
+        ];
+        assert_eq!(all_variants.len(), 27);
+        let mut protected_count = 0usize;
+        let mut private_archive_count = 0usize;
+        for kind in all_variants {
+            let key = kind.canonical_key();
+            assert_eq!(
+                MemoryMutationOperationKind::from_canonical_key(&key),
+                Some(kind)
+            );
+            if kind.is_protected_owner() {
+                protected_count += 1;
+                assert!(!kind.is_private_archive_only());
+            }
+            if kind.is_private_archive_only() {
+                private_archive_count += 1;
+            }
+        }
+        assert_eq!(protected_count, 19);
+        assert_eq!(private_archive_count, 6);
+        for op in [
+            LongTermControlOperation::Refresh,
+            LongTermControlOperation::Correct,
+            LongTermControlOperation::Supersede,
+            LongTermControlOperation::Invalidate,
+            LongTermControlOperation::Delete,
+            LongTermControlOperation::ForgetByQuery,
+            LongTermControlOperation::MarkStale,
+            LongTermControlOperation::ChangeScope,
+            LongTermControlOperation::ChangePrivacy,
+            LongTermControlOperation::PolicySuppress,
+            LongTermControlOperation::PolicyPause,
+            LongTermControlOperation::PolicyResume,
+            LongTermControlOperation::PolicyRemoveSuppression,
+        ] {
+            let kind = MemoryMutationOperationKind::LongTermControl { operation: op };
+            assert_eq!(
+                MemoryMutationOperationKind::from_canonical_key(&kind.canonical_key()),
+                Some(kind)
+            );
+        }
+        assert_eq!(MemoryMutationOperationKind::from_canonical_key(""), None);
+        assert_eq!(
+            MemoryMutationOperationKind::from_canonical_key("long_term_control: refresh"),
+            None
+        );
+        assert_eq!(
+            MemoryMutationOperationKind::from_canonical_key("unknown_kind"),
+            None
+        );
+    }
 }

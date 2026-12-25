@@ -212,21 +212,13 @@ pub(crate) fn validate_snapshot_topology(
                 Some(
                     matches_scope(namespace, value, memory_space_id, mounted_subject_id).map(
                         |matches| {
-                            matches.then(|| StoreMutation::PutJson {
-                                namespace: namespace.clone(),
-                                key: key.clone(),
-                                value: value.clone(),
-                                event_kind: MemoryStoreEventKind::MemoryMaintenance,
-                                plane: namespace.clone(),
-                                record_key: if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE {
-                                    value
-                                        .get("document_id")
-                                        .and_then(serde_json::Value::as_str)
-                                        .unwrap_or(key)
-                                        .to_string()
-                                } else {
-                                    key.clone()
-                                },
+                            matches.then(|| {
+                                StoreMutation::put_json(
+                                    namespace.clone(),
+                                    key.clone(),
+                                    value.clone(),
+                                    MemoryStoreEventKind::MemoryMaintenance,
+                                )
                             })
                         },
                     ),

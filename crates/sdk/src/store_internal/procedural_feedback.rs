@@ -8,8 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod source_dependents;
 
-pub(crate) const EVENT_PLANE: &str = "procedural_feedback";
-
 use bm_core::memory::{
     GovernedMemoryOwnerPlane, MemoryMutationAuditRecord, MemoryMutationEffect,
     MemoryMutationOperationIdentity, MemoryMutationOperationKind, MemoryMutationReceipt,

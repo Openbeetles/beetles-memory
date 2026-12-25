@@ -968,6 +968,15 @@ impl StorePlatform {
                     plane,
                     record_key,
                 } => {
+                    if plane != namespace || record_key != key {
+                        return Err(memory_write_transaction_preflight_error_for_authority(
+                            Error::config_code(
+                                "memory_write_transaction_preflight_failed",
+                                "mutation_event_address_mismatch",
+                            ),
+                            subject_soul_authorized,
+                        ));
+                    }
                     ensure_batch_json_address(namespace, key)?;
                     enforce_logical_key_budget(
                         operation_capacity,
@@ -993,7 +1002,7 @@ impl StorePlatform {
                     if !transcript_query_namespace_is_derived(namespace) {
                         let event_scope =
                             graph_effect_event_scope(&batch.scope, namespace, key, &graph_scopes);
-                        let event = self.build_batch_event_in_scope(
+                        let mut event = self.build_batch_event_in_scope(
                             StoreBatchEventContext {
                                 batch,
                                 event_scope,
@@ -1009,6 +1018,25 @@ impl StorePlatform {
                                 )
                             })?,
                         );
+                        if let Some(op_kind) = match namespace.as_str() {
+                            MEMORY_MUTATION_RECEIPT_NAMESPACE => {
+                                bm_core::compact_runtime::json::from_value::<
+                                    bm_core::memory::MemoryMutationReceipt,
+                                >(value.clone())
+                                .ok()
+                                .map(|receipt| receipt.identity.operation_kind().canonical_key())
+                            }
+                            MEMORY_MUTATION_AUDIT_NAMESPACE => {
+                                bm_core::compact_runtime::json::from_value::<
+                                    bm_core::memory::MemoryMutationAuditRecord,
+                                >(value.clone())
+                                .ok()
+                                .map(|audit| audit.identity.operation_kind().canonical_key())
+                            }
+                            _ => None,
+                        } {
+                            event = event.with_payload("mutation_operation_kind", op_kind);
+                        }
                         enforce_event_key_budget(
                             operation_capacity,
                             &event,
@@ -1032,6 +1060,15 @@ impl StorePlatform {
                     plane,
                     record_key,
                 } => {
+                    if plane != namespace || record_key != key {
+                        return Err(memory_write_transaction_preflight_error_for_authority(
+                            Error::config_code(
+                                "memory_write_transaction_preflight_failed",
+                                "mutation_event_address_mismatch",
+                            ),
+                            subject_soul_authorized,
+                        ));
+                    }
                     ensure_batch_json_address(namespace, key)?;
                     enforce_logical_key_budget(
                         operation_capacity,
@@ -1070,6 +1107,15 @@ impl StorePlatform {
                     plane,
                     record_key,
                 } => {
+                    if plane != namespace || record_key != key {
+                        return Err(memory_write_transaction_preflight_error_for_authority(
+                            Error::config_code(
+                                "memory_write_transaction_preflight_failed",
+                                "mutation_event_address_mismatch",
+                            ),
+                            subject_soul_authorized,
+                        ));
+                    }
                     ensure_batch_blob_address(namespace, key, Some(value))?;
                     enforce_logical_key_budget(
                         operation_capacity,
@@ -1118,6 +1164,15 @@ impl StorePlatform {
                     plane,
                     record_key,
                 } => {
+                    if plane != namespace || record_key != key {
+                        return Err(memory_write_transaction_preflight_error_for_authority(
+                            Error::config_code(
+                                "memory_write_transaction_preflight_failed",
+                                "mutation_event_address_mismatch",
+                            ),
+                            subject_soul_authorized,
+                        ));
+                    }
                     ensure_batch_blob_address(
                         namespace,
                         key,

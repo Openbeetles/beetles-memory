@@ -139,7 +139,11 @@ impl SubjectArchiveDisclosure {
         event: &MemoryStoreEvent,
         policy: crate::MemorySpacePrivateMaterialPolicy,
     ) -> Result<bool> {
-        if crate::store_internal::event_is_protected_owner(event) {
+        if !crate::archive_projection_host::archive_event_is_disclosed(
+            event,
+            policy,
+            self.removed_governed,
+        ) {
             return Ok(false);
         }
         if policy.includes_private() {

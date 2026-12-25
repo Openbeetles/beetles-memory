@@ -129,7 +129,7 @@ fn put_graph_json(namespace: &str, key: &str) -> StoreMutation {
             "evidence_refs": ["turn:1"]
         }),
         event_kind: MemoryStoreEventKind::MemoryWrite,
-        plane: "memory_graph".to_string(),
+        plane: namespace.to_string(),
         record_key: key.to_string(),
     }
 }
@@ -725,7 +725,7 @@ fn evidence_facet_cascade(
         value: serde_json::to_value(after).expect("serialize evidence owner"),
         event_kind: MemoryStoreEventKind::MemoryWrite,
         plane: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-        record_key: after.document_id.clone(),
+        record_key: after.physical_key.clone(),
     }];
     if let Some(before_source_ref) = before_source_ref.as_ref() {
         if before_source_ref.physical_key != after_source_ref.physical_key {
@@ -734,7 +734,7 @@ fn evidence_facet_cascade(
                 key: before_source_ref.physical_key.clone(),
                 event_kind: MemoryStoreEventKind::MemoryDelete,
                 plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                record_key: after.document_id.clone(),
+                record_key: before_source_ref.physical_key.clone(),
             });
         }
     }
@@ -745,7 +745,7 @@ fn evidence_facet_cascade(
             value: serde_json::to_value(&after_source_ref).expect("serialize evidence source ref"),
             event_kind: MemoryStoreEventKind::MemoryWrite,
             plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-            record_key: after.document_id.clone(),
+            record_key: after_source_ref.physical_key.clone(),
         },
         StoreMutation::PutJson {
             namespace: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
@@ -1645,10 +1645,10 @@ fn typed_graph_transaction_rejects_a_same_scope_noop_document_delete_atomically(
     let key = scoped_memory_graph_storage_key("system", "system", "node:unrelated-noop");
     mutations.push(StoreMutation::DeleteJson {
         namespace: MEMORY_GRAPH_NODE_NAMESPACE.to_string(),
-        key,
+        key: key.clone(),
         event_kind: MemoryStoreEventKind::MemoryDelete,
         plane: MEMORY_GRAPH_NODE_NAMESPACE.to_string(),
-        record_key: "owner:unrelated-noop".to_string(),
+        record_key: key,
     });
 
     let config = StoreBackendConfig::in_memory(
@@ -1736,10 +1736,10 @@ fn typed_graph_transaction_rejects_deleting_a_preexisting_orphan_as_an_extra_eff
     let mut replacement_mutations = seed_mutations;
     replacement_mutations.push(StoreMutation::DeleteJson {
         namespace: MEMORY_GRAPH_NODE_NAMESPACE.to_string(),
-        key: orphan_key,
+        key: orphan_key.clone(),
         event_kind: MemoryStoreEventKind::MemoryDelete,
         plane: MEMORY_GRAPH_NODE_NAMESPACE.to_string(),
-        record_key: "owner:orphan-delete".to_string(),
+        record_key: orphan_key,
     });
     let replacement_batch = StoreMutationBatch {
         transaction_id: "txn-replacement-with-orphan-delete".to_string(),
@@ -2240,7 +2240,7 @@ fn governed_transaction_rejects_evidence_owner_mutation_without_facet_cascade() 
                 value: serde_json::to_value(&owner).expect("serialize evidence owner"),
                 event_kind: MemoryStoreEventKind::MemoryWrite,
                 plane: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-                record_key: owner.document_id.clone(),
+                record_key: owner.physical_key.clone(),
             },
             StoreMutation::PutJson {
                 namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
@@ -2248,7 +2248,7 @@ fn governed_transaction_rejects_evidence_owner_mutation_without_facet_cascade() 
                 value: serde_json::to_value(&source_ref).expect("serialize evidence source ref"),
                 event_kind: MemoryStoreEventKind::MemoryWrite,
                 plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                record_key: owner.document_id.clone(),
+                record_key: source_ref.physical_key.clone(),
             },
             StoreMutation::PutJson {
                 namespace: GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE.to_string(),
@@ -3053,6 +3053,7 @@ fn governed_transaction_rejects_evidence_owner_revision_without_graph_cascade() 
 fn long_term_control_namespaces_require_read_set_preconditions() {
     let mut budget = transaction_budget(16);
     budget.logical_key_max_bytes = 256;
+    budget.event_record_key_max_bytes = 256;
     let config = StoreBackendConfig::in_memory(
         ProfileId::native_dev_full().expect("native dev-full profile"),
     )
@@ -3139,11 +3140,11 @@ fn long_term_control_namespaces_require_read_set_preconditions() {
             .expect("canonical control key");
         let mutation = StoreMutation::PutJson {
             namespace: namespace.to_string(),
-            key,
+            key: key.clone(),
             value,
             event_kind: MemoryStoreEventKind::MemoryWrite,
             plane: namespace.to_string(),
-            record_key: logical_key,
+            record_key: key,
         };
         let error = platform
             .commit_governed_memory_transaction(mutation_batch(
@@ -3222,7 +3223,7 @@ fn invalid_terminal_visibility_tombstones_fail_preflight_without_partial_state()
                 value,
                 event_kind: MemoryStoreEventKind::MemoryWrite,
                 plane: LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE.to_string(),
-                record_key: "owner-invalid-preflight".to_string(),
+                record_key: key.clone(),
             }],
         };
         let error = platform
@@ -3277,7 +3278,7 @@ fn governed_transaction_rejects_control_mutation_without_audit_closure() {
             value: serde_json::to_value(revision).expect("revision value"),
             event_kind: MemoryStoreEventKind::MemoryWrite,
             plane: LONG_TERM_CONTROL_REVISION_NAMESPACE.to_string(),
-            record_key: revision_id.to_string(),
+            record_key: key.clone(),
         }],
     };
 
@@ -3338,7 +3339,7 @@ fn governed_transaction_rejects_mismatched_control_audit_binding() {
         "system",
         1,
     );
-    let mut batch = StoreMutationBatch {
+    let batch = StoreMutationBatch {
         transaction_id: "txn-control-mismatched-audit".to_string(),
         operation: "test.control_audit_binding".to_string(),
         scope: StoreEventScope::system("test.control_audit_binding"),
@@ -3355,12 +3356,6 @@ fn governed_transaction_rejects_mismatched_control_audit_binding() {
             ),
         ],
     };
-    if let StoreMutation::PutJson { record_key, .. } = &mut batch.mutations[0] {
-        *record_key = revision_id.to_string();
-    }
-    if let StoreMutation::PutJson { record_key, .. } = &mut batch.mutations[1] {
-        *record_key = audit_id.to_string();
-    }
     let preconditions = absent_json_preconditions(&batch);
 
     let error = platform

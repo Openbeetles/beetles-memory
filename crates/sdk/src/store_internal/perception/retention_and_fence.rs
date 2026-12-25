@@ -98,15 +98,13 @@ impl StorePlatform {
                     key: key.clone(),
                 },
             });
-            count_mutations.push(StoreMutation::PutJson {
-                namespace: PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(),
-                key: key.clone(),
-                value: bm_core::compact_runtime::json::to_value(next)
+            count_mutations.push(StoreMutation::put_json(
+                PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE,
+                key,
+                bm_core::compact_runtime::json::to_value(next)
                     .map_err(|error| invalid(error.to_string()))?,
-                event_kind: MemoryStoreEventKind::MemoryControl,
-                plane: "perception_episode_count".into(),
-                record_key: key,
-            });
+                MemoryStoreEventKind::MemoryControl,
+            ));
         }
         Ok((count_mutations, preconditions))
     }
@@ -270,15 +268,13 @@ impl StorePlatform {
                     key: key.clone(),
                 },
             });
-            mutations.push(StoreMutation::PutJson {
-                namespace: PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE.into(),
-                key: key.clone(),
-                value: bm_core::compact_runtime::json::to_value(ban)
+            mutations.push(StoreMutation::put_json(
+                PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE,
+                key,
+                bm_core::compact_runtime::json::to_value(ban)
                     .map_err(|error| invalid(error.to_string()))?,
-                event_kind: MemoryStoreEventKind::MemoryControl,
-                plane: "perception_source_retention_ban".into(),
-                record_key: key,
-            });
+                MemoryStoreEventKind::MemoryControl,
+            ));
         }
         Ok((mutations, preconditions))
     }
@@ -329,15 +325,13 @@ impl StorePlatform {
         next.updated_at_unix_secs = now_secs.max(old.updated_at_unix_secs);
         next.validate_contract()?;
         Ok((
-            vec![StoreMutation::PutJson {
-                namespace: PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE.into(),
-                key: key.clone(),
-                value: bm_core::compact_runtime::json::to_value(next)
+            vec![StoreMutation::put_json(
+                PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE,
+                key.clone(),
+                bm_core::compact_runtime::json::to_value(next)
                     .map_err(|error| invalid(error.to_string()))?,
-                event_kind: MemoryStoreEventKind::MemoryControl,
-                plane: "perception_source_authorization".into(),
-                record_key: key.clone(),
-            }],
+                MemoryStoreEventKind::MemoryControl,
+            )],
             vec![StoreJsonPrecondition::Exact {
                 namespace: PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE.into(),
                 key,
@@ -487,15 +481,13 @@ impl StorePlatform {
             transaction_id,
             operation: "perception_source_authorize".into(),
             scope: event_scope,
-            mutations: vec![StoreMutation::PutJson {
-                namespace: PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE.into(),
-                key: key.clone(),
-                value: bm_core::compact_runtime::json::to_value(next)
+            mutations: vec![StoreMutation::put_json(
+                PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE,
+                key,
+                bm_core::compact_runtime::json::to_value(next)
                     .map_err(|error| invalid(error.to_string()))?,
-                event_kind: MemoryStoreEventKind::MemoryControl,
-                plane: "perception_source_authorization".into(),
-                record_key: key,
-            }],
+                MemoryStoreEventKind::MemoryControl,
+            )],
         };
         let budget = self.current_runtime_budget(now_secs);
         self.commit_governed_memory_transaction_with_runtime_budget_at(
@@ -654,15 +646,13 @@ impl StorePlatform {
                     key: key.clone(),
                 },
             });
-            mutations.push(StoreMutation::PutJson {
-                namespace: PERCEPTION_SOURCE_FENCE_NAMESPACE.into(),
-                key: key.clone(),
-                value: bm_core::compact_runtime::json::to_value(candidate)
+            mutations.push(StoreMutation::put_json(
+                PERCEPTION_SOURCE_FENCE_NAMESPACE,
+                key,
+                bm_core::compact_runtime::json::to_value(candidate)
                     .map_err(|error| invalid(error.to_string()))?,
-                event_kind: MemoryStoreEventKind::MemoryControl,
-                plane: "perception_source_fence".into(),
-                record_key: key,
-            });
+                MemoryStoreEventKind::MemoryControl,
+            ));
         }
         Ok((mutations, preconditions))
     }
@@ -1085,14 +1075,12 @@ impl StorePlatform {
             transaction_id,
             operation: "perception_turn_taint".into(),
             scope: event_scope,
-            mutations: vec![StoreMutation::PutJson {
-                namespace: PERCEPTION_TURN_TAINT_NAMESPACE.into(),
-                key: key.clone(),
+            mutations: vec![StoreMutation::put_json(
+                PERCEPTION_TURN_TAINT_NAMESPACE,
+                key,
                 value,
-                event_kind: MemoryStoreEventKind::MemoryControl,
-                plane: "perception_turn_taint".into(),
-                record_key: key,
-            }],
+                MemoryStoreEventKind::MemoryControl,
+            )],
         };
         let budget = self.current_runtime_budget(now_secs);
         self.commit_governed_memory_transaction_with_runtime_budget_at(
@@ -1133,32 +1121,26 @@ impl StorePlatform {
         let dependents = PerceptionSourceDependentsRootV1::new(source_ref.clone(), media_edges)?;
         let historical = historical_authorization_for_new_episode(self, &episode)?;
         let mut mutations = vec![
-            StoreMutation::PutJson {
-                namespace: PERCEPTION_EPISODE_NAMESPACE.into(),
-                key: key.clone(),
+            StoreMutation::put_json(
+                PERCEPTION_EPISODE_NAMESPACE,
+                key.clone(),
                 value,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: "perception_evidence".into(),
-                record_key: episode.episode_id.clone(),
-            },
-            StoreMutation::PutJson {
-                namespace: PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(),
-                key: key.clone(),
-                value: bm_core::compact_runtime::json::to_value(&dependents)
+                MemoryStoreEventKind::MemoryWrite,
+            ),
+            StoreMutation::put_json(
+                PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
+                key.clone(),
+                bm_core::compact_runtime::json::to_value(&dependents)
                     .map_err(|error| invalid(error.to_string()))?,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: "perception_evidence".into(),
-                record_key: episode.episode_id.clone(),
-            },
-            StoreMutation::PutJson {
-                namespace: PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE.into(),
-                key: key.clone(),
-                value: bm_core::compact_runtime::json::to_value(historical)
+                MemoryStoreEventKind::MemoryWrite,
+            ),
+            StoreMutation::put_json(
+                PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE,
+                key.clone(),
+                bm_core::compact_runtime::json::to_value(historical)
                     .map_err(|error| invalid(error.to_string()))?,
-                event_kind: MemoryStoreEventKind::MemoryWrite,
-                plane: "perception_evidence".into(),
-                record_key: episode.episode_id.clone(),
-            },
+                MemoryStoreEventKind::MemoryWrite,
+            ),
         ];
         let mut blob_preconditions = Vec::new();
         match (&episode.media, media_bytes) {
@@ -1168,14 +1150,12 @@ impl StorePlatform {
                 {
                     return Err(invalid("persisted media differs from owner digest"));
                 }
-                mutations.push(StoreMutation::PutBlob {
-                    namespace: PERCEPTION_MEDIA_NAMESPACE.into(),
-                    key: media.key.clone(),
-                    value: bytes,
-                    event_kind: MemoryStoreEventKind::MemoryWrite,
-                    plane: "perception_evidence".into(),
-                    record_key: episode.episode_id.clone(),
-                });
+                mutations.push(StoreMutation::put_blob(
+                    PERCEPTION_MEDIA_NAMESPACE,
+                    media.key.clone(),
+                    bytes,
+                    MemoryStoreEventKind::MemoryWrite,
+                ));
                 blob_preconditions.push(StoreBlobPrecondition::Absent {
                     namespace: PERCEPTION_MEDIA_NAMESPACE.into(),
                     key: media.key.clone(),
@@ -1306,46 +1286,36 @@ impl StorePlatform {
         };
         tombstone.validate_contract()?;
         let mut mutations = vec![
-            StoreMutation::DeleteJson {
-                namespace: PERCEPTION_EPISODE_NAMESPACE.into(),
-                key: key.clone(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: "perception_evidence".into(),
-                record_key: episode.episode_id.clone(),
-            },
-            StoreMutation::PutJson {
-                namespace: PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE.into(),
-                key: key.clone(),
-                value: bm_core::compact_runtime::json::to_value(&tombstone)
+            StoreMutation::delete_json(
+                PERCEPTION_EPISODE_NAMESPACE,
+                key.clone(),
+                MemoryStoreEventKind::MemoryDelete,
+            ),
+            StoreMutation::put_json(
+                PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
+                key.clone(),
+                bm_core::compact_runtime::json::to_value(&tombstone)
                     .map_err(|error| invalid(error.to_string()))?,
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: "perception_evidence".into(),
-                record_key: episode.episode_id.clone(),
-            },
-            StoreMutation::DeleteJson {
-                namespace: PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(),
-                key: key.clone(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: "perception_evidence".into(),
-                record_key: episode.episode_id.clone(),
-            },
-            StoreMutation::DeleteJson {
-                namespace: PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE.into(),
-                key: key.clone(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: "perception_evidence".into(),
-                record_key: episode.episode_id.clone(),
-            },
+                MemoryStoreEventKind::MemoryDelete,
+            ),
+            StoreMutation::delete_json(
+                PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
+                key.clone(),
+                MemoryStoreEventKind::MemoryDelete,
+            ),
+            StoreMutation::delete_json(
+                PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE,
+                key.clone(),
+                MemoryStoreEventKind::MemoryDelete,
+            ),
         ];
         let mut blob_preconditions = Vec::new();
         if let Some(media) = &episode.media {
-            mutations.push(StoreMutation::DeleteBlob {
-                namespace: PERCEPTION_MEDIA_NAMESPACE.into(),
-                key: media.key.clone(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: "perception_evidence".into(),
-                record_key: episode.episode_id.clone(),
-            });
+            mutations.push(StoreMutation::delete_blob(
+                PERCEPTION_MEDIA_NAMESPACE,
+                media.key.clone(),
+                MemoryStoreEventKind::MemoryDelete,
+            ));
             blob_preconditions.push(StoreBlobPrecondition::ExactDigest {
                 namespace: PERCEPTION_MEDIA_NAMESPACE.into(),
                 key: media.key.clone(),

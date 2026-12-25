@@ -367,7 +367,7 @@ fn runtime_lists_details_and_deletes_accepted_long_term_memory_with_audit() {
             ]
             .contains(&event.plane.as_str())
         })
-        .all(|event| !event.record_key.starts_with("scope:")));
+        .all(|event| event.record_key.starts_with("scope:")));
 }
 
 #[test]

@@ -400,11 +400,14 @@ fn compare_public_workload_events(
     // canonical workload. Compare every original ID and its JSON in source order.
     let source = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let target = Connection::open_with_flags(restored, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let mut originals = source.prepare("SELECT event_id, event_json FROM bm_scoped_events
+    let mut originals = source
+        .prepare(
+            "SELECT event_id, event_json FROM bm_scoped_events
         WHERE space=?1 AND owner_kind='subject' AND owner=?2 AND subject=?2 AND sequence<=?3
-        AND json_extract(event_json,'$.plane') IN ('archive_recall_addresses','conversation_recall_manifests',
-          'conversation_transcript_pages','long_term_extraction_state','post_turn_governance',
-          'recall_owner_scope_bindings','subject_working_continuity') ORDER BY sequence").unwrap();
+        AND json_extract(event_json,'$.plane') IN ('archive_recall_addresses',
+          'long_term_extraction_state','recall_owner_scope_bindings') ORDER BY sequence",
+        )
+        .unwrap();
     let mut copies = target
         .prepare(
             "SELECT event_id, event_json FROM bm_scoped_events

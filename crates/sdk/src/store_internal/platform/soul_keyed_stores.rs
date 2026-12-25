@@ -843,17 +843,19 @@ pub(super) fn validate_control_audit_closure(
     let mut audited_policy_ids = BTreeSet::new();
 
     for mutation in &batch.mutations {
-        let (namespace, record_key) = match mutation {
+        let (namespace, key, record_key) = match mutation {
             StoreMutation::PutJson {
                 namespace,
+                key,
                 record_key,
                 ..
             }
             | StoreMutation::DeleteJson {
                 namespace,
+                key,
                 record_key,
                 ..
-            } => (namespace.as_str(), record_key.as_str()),
+            } => (namespace.as_str(), key.as_str(), record_key.as_str()),
             _ => continue,
         };
         match namespace {
@@ -867,10 +869,15 @@ pub(super) fn validate_control_audit_closure(
                         format!("invalid control revision: {error}"),
                     )
                 })?;
-                if revision.revision_id != record_key {
+                let expected_key = scoped_long_term_control_storage_key(
+                    &batch.scope.memory_space_id,
+                    LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                    &revision.revision_id,
+                )?;
+                if key != expected_key || record_key != key {
                     return Err(Error::config(
                         "memory_write_transaction_control_audit_binding_invalid",
-                        "control revision record_key does not match revision_id",
+                        "control revision storage key does not match revision_id",
                     ));
                 }
                 required_record_ids
@@ -887,10 +894,15 @@ pub(super) fn validate_control_audit_closure(
                             format!("invalid control tombstone: {error}"),
                         )
                     })?;
-                if tombstone.record_id != record_key {
+                let expected_key = scoped_long_term_control_storage_key(
+                    &batch.scope.memory_space_id,
+                    LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                    &tombstone.record_id,
+                )?;
+                if key != expected_key || record_key != key {
                     return Err(Error::config(
                         "memory_write_transaction_control_audit_binding_invalid",
-                        "control tombstone record_key does not match record_id",
+                        "control tombstone storage key does not match record_id",
                     ));
                 }
                 required_record_ids.insert(tombstone.record_id);
@@ -905,10 +917,15 @@ pub(super) fn validate_control_audit_closure(
                         format!("invalid governance policy: {error}"),
                     )
                 })?;
-                if policy.policy_id != record_key {
+                let expected_key = scoped_long_term_control_storage_key(
+                    &batch.scope.memory_space_id,
+                    LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+                    &policy.policy_id,
+                )?;
+                if key != expected_key || record_key != key {
                     return Err(Error::config(
                         "memory_write_transaction_control_audit_binding_invalid",
-                        "governance policy record_key does not match policy_id",
+                        "governance policy storage key does not match policy_id",
                     ));
                 }
                 required_policy_ids.insert(policy.policy_id);
@@ -929,10 +946,15 @@ pub(super) fn validate_control_audit_closure(
                         format!("invalid control audit event: {error}"),
                     )
                 })?;
-                if audit.event_id != record_key {
+                let expected_key = scoped_long_term_control_storage_key(
+                    &batch.scope.memory_space_id,
+                    LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+                    &audit.event_id,
+                )?;
+                if key != expected_key || record_key != key {
                     return Err(Error::config(
                         "memory_write_transaction_control_audit_binding_invalid",
-                        "control audit record_key does not match event_id",
+                        "control audit storage key does not match event_id",
                     ));
                 }
                 for effect in audit.effects {
@@ -1259,49 +1281,21 @@ pub(super) fn memory_write_transaction_commit_error(
 }
 
 pub(crate) fn snapshot_namespace_requires_private_export(namespace: &str) -> bool {
-    matches!(
-        namespace,
-        "self_model"
-            | "self_authored_core"
-            | "core_revision_ledger"
-            | "self_continuity"
-            | "relationship_constitution"
-            | "relationship_portfolio"
-            | "relationship_topology"
-            | "outer_voice"
-            | "inner_life"
-            | "felt_significance"
-            | "temperament_continuity"
-            | "inner_conflict"
-            | "mental_privacy"
-            | "private_doc"
-            | "conversation_transcript_attr"
-            | "conversation_transcript_derived_ref"
-            | crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE
-            | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
-            | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
-            | crate::store_internal::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE
-            | crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE
-            | crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_HEAD_NAMESPACE
-            | crate::store_internal::transcript_query::TRANSCRIPT_CATALOG_STATE_NAMESPACE
-            | crate::store_internal::message_index::NAMESPACE
-            | crate::store_internal::transcript_query::TRANSCRIPT_QUERY_KEYRING_NAMESPACE
-            | super::super::procedural_selection::NAMESPACE
-            | super::super::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE
-            | GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
-            | GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE
-            | GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
-            | crate::store_internal::perception::PERCEPTION_EPISODE_NAMESPACE
-            | crate::store_internal::perception::PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE
-            | crate::store_internal::perception::PERCEPTION_MEDIA_NAMESPACE
-            | crate::store_internal::perception::PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE
-            | crate::store_internal::perception::PERCEPTION_TURN_TAINT_NAMESPACE
-            | crate::store_internal::perception::PERCEPTION_SOURCE_FENCE_NAMESPACE
-            | crate::store_internal::perception::PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE
-            | crate::store_internal::perception::PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE
-            | crate::store_internal::perception::PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE
-            | crate::store_internal::perception::PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE
-            | "private_garden"
+    use crate::store_internal::schema::{
+        lookup_blob_namespace_contract, lookup_json_namespace_contract,
+        ArchiveEventDisclosurePolicy,
+    };
+    let policy = lookup_json_namespace_contract(namespace)
+        .map(|c| c.event_disclosure_policy)
+        .or_else(|| lookup_blob_namespace_contract(namespace).map(|c| c.event_disclosure_policy));
+    !matches!(
+        policy,
+        Some(
+            ArchiveEventDisclosurePolicy::PublicAlways
+                | ArchiveEventDisclosurePolicy::PublicUnlessRemovedByAddress
+                | ArchiveEventDisclosurePolicy::PublicUnlessGovernedOwnerRemoved
+                | ArchiveEventDisclosurePolicy::ByMutationOperationKind
+        )
     )
 }
 

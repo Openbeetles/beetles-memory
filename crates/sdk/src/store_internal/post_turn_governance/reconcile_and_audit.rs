@@ -184,13 +184,11 @@ pub(crate) fn ensure_binding_snapshot(
             &pruned_key,
             Some(&before_snapshot),
         )?);
-        mutations.push(StoreMutation::DeleteJson {
-            namespace: POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_NAMESPACE.to_string(),
-            key: pruned_key.clone(),
-            event_kind: MemoryStoreEventKind::MemoryMaintenance,
-            plane: "post_turn_governance".to_string(),
-            record_key: pruned_key,
-        });
+        mutations.push(StoreMutation::delete_json(
+            POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_NAMESPACE,
+            pruned_key,
+            MemoryStoreEventKind::MemoryMaintenance,
+        ));
     }
     mutations.push(put_json(
         POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_NAMESPACE,
@@ -782,12 +780,10 @@ pub(super) fn json_precondition<T: serde::Serialize>(
 }
 
 pub(super) fn put_json(namespace: &str, key: &str, value: serde_json::Value) -> StoreMutation {
-    StoreMutation::PutJson {
-        namespace: namespace.to_string(),
-        key: key.to_string(),
+    StoreMutation::put_json(
+        namespace,
+        key,
         value,
-        event_kind: MemoryStoreEventKind::MemoryMaintenance,
-        plane: "post_turn_governance".to_string(),
-        record_key: key.to_string(),
-    }
+        MemoryStoreEventKind::MemoryMaintenance,
+    )
 }

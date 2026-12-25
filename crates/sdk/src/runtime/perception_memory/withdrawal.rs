@@ -304,6 +304,7 @@ impl MemoryRuntime {
             }
             let facets = self.plan_long_term_facet_index_mutations_for_store_mutations(
                 &long_term_plan.mutations,
+                &long_term_plan.preconditions,
             )?;
             long_term_plan.merge(facets)?;
             // The final batch deletes every source root. Intermediate root puts

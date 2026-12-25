@@ -374,13 +374,11 @@ pub(super) fn plan_runtime_skill_source_withdrawal(
                 &owner,
                 stage,
             )?);
-            plan.mutations.push(StoreMutation::DeleteJson {
-                namespace: RUNTIME_SKILL_RECORD_NAMESPACE.into(),
-                key: owner.physical_key.clone(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: "runtime_skill".into(),
-                record_key: owner.physical_key.clone(),
-            });
+            plan.mutations.push(StoreMutation::delete_json(
+                RUNTIME_SKILL_RECORD_NAMESPACE,
+                owner.physical_key.clone(),
+                MemoryStoreEventKind::MemoryDelete,
+            ));
             erased.insert(owner.owner_ref.clone());
             changed = true;
             continue;
@@ -415,13 +413,11 @@ pub(super) fn plan_runtime_skill_source_withdrawal(
             stage,
         )?);
         if bindings.is_empty() {
-            plan.mutations.push(StoreMutation::DeleteJson {
-                namespace: RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE.into(),
-                key: key.clone(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: "runtime_skill".into(),
-                record_key: key,
-            });
+            plan.mutations.push(StoreMutation::delete_json(
+                RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
+                key,
+                MemoryStoreEventKind::MemoryDelete,
+            ));
         } else {
             let after = RuntimeSkillScopeManifest::build(
                 checked_increment(before.revision, stage, "manifest revision exhausted")?,

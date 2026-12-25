@@ -1166,21 +1166,33 @@ impl MemoryRuntime {
                         })?;
                     affected_owner_refs.insert(head.owner_ref);
                 }
-                StoreMutation::DeleteJson {
-                    namespace,
-                    record_key,
-                    ..
-                } if namespace == crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE => {
-                    if record_key.trim().is_empty() {
-                        return Err(Error::config(
-                            "memory_graph_owner_cascade_integrity_failed",
-                            "long-term head delete is missing its logical owner id",
-                        ));
-                    }
-                    affected_owner_refs.insert(GovernedMemoryOwnerRef::new(
-                        GovernedMemoryOwnerPlane::LongTerm,
-                        record_key.clone(),
-                    ));
+                StoreMutation::DeleteJson { namespace, key, .. }
+                    if namespace == crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
+                {
+                    let value = preconditions
+                        .iter()
+                        .find_map(|precondition| match precondition {
+                            StoreJsonPrecondition::Exact {
+                                namespace: expected_ns,
+                                key: expected_key,
+                                value,
+                            } if expected_ns == namespace && expected_key == key => Some(value),
+                            _ => None,
+                        })
+                        .ok_or_else(|| {
+                            Error::config(
+                                "memory_graph_owner_cascade_integrity_failed",
+                                "long-term head delete requires an exact typed precondition",
+                            )
+                        })?;
+                    let head = serde_json::from_value::<LongTermMemoryHeadManifest>(value.clone())
+                        .map_err(|error| {
+                            Error::config(
+                                "memory_graph_owner_cascade_integrity_failed",
+                                error.to_string(),
+                            )
+                        })?;
+                    affected_owner_refs.insert(head.owner_ref);
                 }
                 StoreMutation::PutJson {
                     namespace, value, ..
@@ -1199,20 +1211,37 @@ impl MemoryRuntime {
                         document.document_id,
                     ));
                 }
-                StoreMutation::DeleteJson {
-                    namespace,
-                    record_key,
-                    ..
-                } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
-                    if record_key.trim().is_empty() {
-                        return Err(Error::config(
+                StoreMutation::DeleteJson { namespace, key, .. }
+                    if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
+                {
+                    let value = preconditions
+                        .iter()
+                        .find_map(|precondition| match precondition {
+                            StoreJsonPrecondition::Exact {
+                                namespace: expected_ns,
+                                key: expected_key,
+                                value,
+                            } if expected_ns == namespace && expected_key == key => Some(value),
+                            _ => None,
+                        })
+                        .ok_or_else(|| {
+                            Error::config(
+                                "memory_graph_owner_cascade_integrity_failed",
+                                "evidence document delete requires an exact typed precondition",
+                            )
+                        })?;
+                    let document = serde_json::from_value::<GovernedEvidenceDocument>(
+                        value.clone(),
+                    )
+                    .map_err(|error| {
+                        Error::config(
                             "memory_graph_owner_cascade_integrity_failed",
-                            "evidence document delete is missing its logical owner id",
-                        ));
-                    }
+                            error.to_string(),
+                        )
+                    })?;
                     affected_owner_refs.insert(GovernedMemoryOwnerRef::new(
                         GovernedMemoryOwnerPlane::EvidenceDocument,
-                        record_key.clone(),
+                        document.document_id,
                     ));
                 }
                 _ => {}
@@ -1617,6 +1646,7 @@ impl MemoryRuntime {
                 let facet_index_mutations = self
                     .plan_long_term_facet_index_mutations_for_store_mutations(
                         &long_term_plan.mutations,
+                        &long_term_plan.preconditions,
                     )?;
                 mutations.extend(long_term_plan.mutations);
                 merge_json_preconditions(&mut preconditions, long_term_plan.preconditions)?;
@@ -1708,8 +1738,10 @@ impl MemoryRuntime {
                 .governed_state_budget
                 .max_retained_long_term_revisions_per_owner,
         )?;
-        let facet_plan =
-            self.plan_long_term_facet_index_mutations_for_store_mutations(&owner_plan.mutations)?;
+        let facet_plan = self.plan_long_term_facet_index_mutations_for_store_mutations(
+            &owner_plan.mutations,
+            &owner_plan.preconditions,
+        )?;
         let mut mutation_plan = owner_plan;
         mutation_plan.merge(facet_plan)?;
         let MemoryStoreMutationPlan {

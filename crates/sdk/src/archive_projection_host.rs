@@ -43,24 +43,56 @@ pub(crate) fn archive_event_is_disclosed(
     policy: MemorySpacePrivateMaterialPolicy,
     removed_governed_owners: bool,
 ) -> bool {
-    !store_internal::event_is_protected_owner(event)
-        && (policy.includes_private()
-            || public_event_address_is_disclosed(
-                &event.plane,
-                &event.record_key,
-                removed_governed_owners,
-            ))
+    use store_internal::schema::ArchiveEventDisclosurePolicy;
+    let classification = store_internal::classify_event_disclosure(event);
+    match classification {
+        ArchiveEventDisclosurePolicy::ProtectedLocalOnly
+        | ArchiveEventDisclosurePolicy::ByMutationOperationKind => false,
+        ArchiveEventDisclosurePolicy::PrivateArchiveOnly => policy.includes_private(),
+        ArchiveEventDisclosurePolicy::PublicUnlessGovernedOwnerRemoved => {
+            policy.includes_private()
+                || (!removed_governed_owners && !is_private_snapshot_key(&event.record_key))
+        }
+        ArchiveEventDisclosurePolicy::PublicUnlessRemovedByAddress
+        | ArchiveEventDisclosurePolicy::PublicAlways => {
+            policy.includes_private() || !is_private_snapshot_key(&event.record_key)
+        }
+    }
 }
 
+#[cfg(feature = "sqlite-store")]
 pub(crate) fn public_event_address_is_disclosed(
     plane: &str,
     key: &str,
     removed_governed_owners: bool,
 ) -> bool {
-    !is_private_snapshot_namespace(plane)
-        && !is_private_snapshot_key(key)
-        && !(removed_governed_owners
-            && (is_governed_owner_or_derived_namespace(plane) || is_memory_graph_namespace(plane)))
+    use store_internal::schema::{
+        lookup_blob_namespace_contract, lookup_json_namespace_contract,
+        ArchiveEventDisclosurePolicy,
+    };
+    if is_private_snapshot_key(key) {
+        return false;
+    }
+    if plane.is_empty() || plane == "runtime_lifecycle" {
+        return true;
+    }
+    let policy = if let Some(contract) = lookup_json_namespace_contract(plane) {
+        contract.event_disclosure_policy
+    } else if let Some(contract) = lookup_blob_namespace_contract(plane) {
+        contract.event_disclosure_policy
+    } else {
+        return false;
+    };
+    match policy {
+        ArchiveEventDisclosurePolicy::ProtectedLocalOnly
+        | ArchiveEventDisclosurePolicy::PrivateArchiveOnly => false,
+        ArchiveEventDisclosurePolicy::ByMutationOperationKind
+        | ArchiveEventDisclosurePolicy::PublicUnlessGovernedOwnerRemoved => {
+            !removed_governed_owners
+        }
+        ArchiveEventDisclosurePolicy::PublicUnlessRemovedByAddress
+        | ArchiveEventDisclosurePolicy::PublicAlways => true,
+    }
 }
 
 pub(super) fn project_shared_program_snapshot(
@@ -624,14 +656,6 @@ pub(super) fn redact_private_snapshot_entries(
     snapshot
         .json_docs
         .retain(|doc| !snapshot_doc_requires_private_export(doc));
-    snapshot.json_docs.retain(|doc| {
-        !matches!(
-            doc.namespace.as_str(),
-            store_internal::recall_index::CONVERSATION_RECALL_MANIFEST_NAMESPACE
-                | store_internal::recall_index::CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE
-                | store_internal::recall_index::CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE
-        )
-    });
     snapshot
         .blobs
         .retain(|blob| !is_private_snapshot_namespace(&blob.namespace));
@@ -1338,30 +1362,7 @@ pub(super) fn rebuild_projected_evidence_source_claim_closure(
 }
 
 pub(super) fn is_memory_graph_namespace(namespace: &str) -> bool {
-    matches!(
-        namespace,
-        bm_core::memory::MEMORY_GRAPH_MANIFEST_NAMESPACE
-            | bm_core::memory::MEMORY_GRAPH_REVISION_NAMESPACE
-            | bm_core::memory::MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE
-            | bm_core::memory::MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE
-            | bm_core::memory::MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE
-            | bm_core::memory::MEMORY_GRAPH_INDEX_NAMESPACE
-            | bm_core::memory::MEMORY_GRAPH_NODE_NAMESPACE
-            | bm_core::memory::MEMORY_GRAPH_EDGE_NAMESPACE
-            | bm_core::memory::MEMORY_GRAPH_BACKLINK_NAMESPACE
-    )
-}
-
-pub(super) fn is_governed_owner_or_derived_namespace(namespace: &str) -> bool {
-    matches!(
-        namespace,
-        "long_term"
-            | GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
-            | GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE
-            | GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
-            | bm_core::memory::MEMORY_FACET_INDEX_NAMESPACE
-            | bm_core::memory::MEMORY_FACET_POSTING_NAMESPACE
-    )
+    store_internal::schema::is_memory_graph_json_namespace(namespace)
 }
 
 pub(super) fn count_private_snapshot_entries(snapshot: &StoreSnapshot) -> usize {
@@ -1379,53 +1380,82 @@ pub(super) fn count_private_snapshot_entries(snapshot: &StoreSnapshot) -> usize 
             .events
             .iter()
             .filter(|event| {
-                is_private_snapshot_namespace(&event.plane)
-                    || is_private_snapshot_key(event.record_key.as_str())
+                !archive_event_is_disclosed(
+                    event,
+                    MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+                    false,
+                )
             })
             .count()
 }
 
 pub(super) fn snapshot_doc_requires_private_export(doc: &StoreSnapshotJsonDoc) -> bool {
+    use store_internal::schema::{lookup_json_namespace_contract, StoreArchiveDocumentPolicy};
+    if let Some(thick) = thick_snapshot_doc_requires_private_export(doc) {
+        return thick;
+    }
     match doc.namespace.as_str() {
-        ns if thick_snapshot_doc_requires_private_export(doc).is_some() => {
-            let _ = ns;
-            thick_snapshot_doc_requires_private_export(doc).unwrap_or(true)
-        }
         store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value::<
+            return bm_core::compact_runtime::json::from_value::<
                 bm_core::memory::LongTermMemoryVersionMaterial,
             >(doc.value.clone())
             .map(|owner| !owner.privacy_class.projection_content_allowed())
-            .unwrap_or(true)
+            .unwrap_or(true);
         }
         store_internal::schema::RUNTIME_SKILL_RECORD_NAMESPACE => {
-            bm_core::compact_runtime::json::from_value::<bm_core::skills::RuntimeSkillOwnerRecord>(
-                doc.value.clone(),
-            )
+            return bm_core::compact_runtime::json::from_value::<
+                bm_core::skills::RuntimeSkillOwnerRecord,
+            >(doc.value.clone())
             .map(|owner| !owner.privacy_class.projection_content_allowed())
-            .unwrap_or(true)
+            .unwrap_or(true);
         }
-        GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE
-        | GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE
-        | store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE
-        | store_internal::schema::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE
-        | store_internal::schema::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE
-        | bm_core::memory::MEMORY_FACET_POSTING_NAMESPACE
-        | bm_core::memory::MEMORY_GRAPH_MANIFEST_NAMESPACE
-        | bm_core::memory::MEMORY_GRAPH_REVISION_NAMESPACE
-        | bm_core::memory::MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE
-        | bm_core::memory::MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE
-        | bm_core::memory::MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE
-        | bm_core::memory::MEMORY_GRAPH_INDEX_NAMESPACE
-        | bm_core::memory::MEMORY_GRAPH_NODE_NAMESPACE
-        | bm_core::memory::MEMORY_GRAPH_EDGE_NAMESPACE
-        | bm_core::memory::MEMORY_GRAPH_BACKLINK_NAMESPACE => false,
-        store_internal::unified_transcript::CONVERSATION_META_NAMESPACE
-        | store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE
-        | store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE
-        | store_internal::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE => true,
-        _ => snapshot_json_requires_private_export(&doc.namespace, &doc.value),
+        store_internal::schema::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE => return false,
+        _ => {}
     }
+    match lookup_json_namespace_contract(&doc.namespace).map(|c| c.archive_document_policy) {
+        Some(StoreArchiveDocumentPolicy::PublicClosure) => {
+            snapshot_json_value_marks_private(&doc.value)
+        }
+        Some(StoreArchiveDocumentPolicy::ByMutationOperationKind) => {
+            let kind = match doc.namespace.as_str() {
+                bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE => {
+                    bm_core::compact_runtime::json::from_value::<
+                        bm_core::memory::MemoryMutationReceipt,
+                    >(doc.value.clone())
+                    .ok()
+                    .map(|r| r.identity.operation_kind())
+                }
+                bm_core::memory::MEMORY_MUTATION_AUDIT_NAMESPACE => {
+                    bm_core::compact_runtime::json::from_value::<
+                        bm_core::memory::MemoryMutationAuditRecord,
+                    >(doc.value.clone())
+                    .ok()
+                    .map(|a| a.identity.operation_kind())
+                }
+                _ => None,
+            };
+            kind.is_none_or(|k| k.is_protected_owner() || k.is_private_archive_only())
+        }
+        Some(
+            StoreArchiveDocumentPolicy::LocalProtected
+            | StoreArchiveDocumentPolicy::LocalProtectedScopedRead
+            | StoreArchiveDocumentPolicy::PrivateArchiveOnly
+            | StoreArchiveDocumentPolicy::PerDocumentPrivacyClass,
+        ) => true,
+        None => snapshot_json_requires_private_export(&doc.namespace, &doc.value),
+    }
+}
+
+fn snapshot_json_value_marks_private(value: &serde_json::Value) -> bool {
+    value
+        .get("privacy")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|privacy| {
+            matches!(
+                privacy,
+                "private_garden" | "soul_private" | "operator_diagnostic"
+            )
+        })
 }
 
 pub(super) fn is_private_snapshot_namespace(namespace: &str) -> bool {

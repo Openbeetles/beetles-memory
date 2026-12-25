@@ -1657,13 +1657,11 @@ fn plan_evidence_document_upsert_mutation(
                     namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
                     key: new_source_ref.physical_key.clone(),
                 });
-                planned.owner_mutations.push(StoreMutation::DeleteJson {
-                    namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                    key: old_source_ref_key,
-                    event_kind: MemoryStoreEventKind::MemoryDelete,
-                    plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                    record_key: owner_ref.owner_id.clone(),
-                });
+                planned.owner_mutations.push(StoreMutation::delete_json(
+                    GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
+                    old_source_ref_key,
+                    MemoryStoreEventKind::MemoryDelete,
+                ));
             }
             record_upserted_evidence_document(
                 planned,
@@ -1740,20 +1738,16 @@ fn plan_evidence_document_delete_mutation(
                 key: old_source_ref_key.clone(),
                 value: observed_source_ref,
             });
-            planned.owner_mutations.push(StoreMutation::DeleteJson {
-                namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-                key: physical_key.to_string(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-                record_key: document_id,
-            });
-            planned.owner_mutations.push(StoreMutation::DeleteJson {
-                namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                key: old_source_ref_key,
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-                record_key: owner_ref.owner_id.clone(),
-            });
+            planned.owner_mutations.push(StoreMutation::delete_json(
+                GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+                physical_key,
+                MemoryStoreEventKind::MemoryDelete,
+            ));
+            planned.owner_mutations.push(StoreMutation::delete_json(
+                GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
+                old_source_ref_key,
+                MemoryStoreEventKind::MemoryDelete,
+            ));
             planned.next_bindings.remove(physical_key);
             planned.facet_changes.insert(owner_ref.clone(), None);
             planned.owner_changes.insert(owner_ref, None);

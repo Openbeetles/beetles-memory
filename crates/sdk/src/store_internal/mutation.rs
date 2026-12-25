@@ -140,6 +140,76 @@ pub enum StoreMutation {
     },
 }
 
+impl StoreMutation {
+    pub fn put_json(
+        namespace: impl Into<String>,
+        key: impl Into<String>,
+        value: Value,
+        event_kind: MemoryStoreEventKind,
+    ) -> Self {
+        let namespace = namespace.into();
+        let key = key.into();
+        Self::PutJson {
+            plane: namespace.clone(),
+            record_key: key.clone(),
+            namespace,
+            key,
+            value,
+            event_kind,
+        }
+    }
+
+    pub fn delete_json(
+        namespace: impl Into<String>,
+        key: impl Into<String>,
+        event_kind: MemoryStoreEventKind,
+    ) -> Self {
+        let namespace = namespace.into();
+        let key = key.into();
+        Self::DeleteJson {
+            plane: namespace.clone(),
+            record_key: key.clone(),
+            namespace,
+            key,
+            event_kind,
+        }
+    }
+
+    pub fn put_blob(
+        namespace: impl Into<String>,
+        key: impl Into<String>,
+        value: Vec<u8>,
+        event_kind: MemoryStoreEventKind,
+    ) -> Self {
+        let namespace = namespace.into();
+        let key = key.into();
+        Self::PutBlob {
+            plane: namespace.clone(),
+            record_key: key.clone(),
+            namespace,
+            key,
+            value,
+            event_kind,
+        }
+    }
+
+    pub fn delete_blob(
+        namespace: impl Into<String>,
+        key: impl Into<String>,
+        event_kind: MemoryStoreEventKind,
+    ) -> Self {
+        let namespace = namespace.into();
+        let key = key.into();
+        Self::DeleteBlob {
+            plane: namespace.clone(),
+            record_key: key.clone(),
+            namespace,
+            key,
+            event_kind,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StoreMutationBudgetReport {
     pub admission_report_id: String,

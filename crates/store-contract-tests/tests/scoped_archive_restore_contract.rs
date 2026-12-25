@@ -318,7 +318,7 @@ fn scoped_non_soul_event_ids(
                 .is_some_and(|event| {
                     !is_subject_soul_event(event)
                         && !is_runtime_event(event)
-                        && event.plane != "procedural_feedback"
+                        && event.plane != "procedural_source_dependents"
                         && event.plane != "procedural_selection_authorities_private"
                         && !matches!(
                             event.plane.as_str(),
@@ -526,12 +526,12 @@ fn assert_backend_scoped_archive_restore(backend: &str, root: &Path, scenario: A
         source_snapshot
             .events
             .iter()
-            .any(|event| event.plane == "procedural_feedback"),
+            .any(|event| event.plane == "procedural_source_dependents"),
         "source mutation really emitted protected dependency audit events"
     );
     for archive in [&subject_archive, &shared_archive] {
         assert!(
-            !archive.contains_event_plane("procedural_feedback"),
+            !archive.contains_event_plane("procedural_source_dependents"),
             "{backend}: source-derived learning audit must not enter a public archive"
         );
         for namespace in ["runtime_skill_records", "runtime_skill_scope_manifests"] {
@@ -549,7 +549,7 @@ fn assert_backend_scoped_archive_restore(backend: &str, root: &Path, scenario: A
     .unwrap()
     .archive;
     assert!(
-        !private_archive.contains_event_plane("procedural_feedback"),
+        !private_archive.contains_event_plane("procedural_source_dependents"),
         "private-content disclosure does not export procedural authority or its internal audit"
     );
     assert!(subject_archive.contains_json_namespace("governed_evidence_documents"));
@@ -582,7 +582,7 @@ fn assert_backend_scoped_archive_restore(backend: &str, root: &Path, scenario: A
         snapshot
             .events
             .iter()
-            .filter(|event| event.plane == "procedural_feedback")
+            .filter(|event| event.plane == "procedural_source_dependents")
             .map(|event| (event.event_id.clone(), event.clone()))
             .collect::<BTreeMap<_, _>>()
     };
@@ -649,7 +649,7 @@ fn assert_backend_scoped_archive_restore(backend: &str, root: &Path, scenario: A
         );
     }
     assert!(!export_scope(&target, archive_scope_subject(SUBJECT_A))
-        .contains_event_plane("procedural_feedback"));
+        .contains_event_plane("procedural_source_dependents"));
     assert_eq!(
         runtime_skill_docs(&after_subject, &subject_scope(SUBJECT_A)),
         runtime_skill_docs(&target_before, &subject_scope(SUBJECT_A)),

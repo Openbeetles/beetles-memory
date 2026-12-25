@@ -2024,12 +2024,18 @@ fn finalize_feedback_success_commits_turn_and_durable_job() {
     assert!(report.transcript_commit.is_some());
     assert!(report.procedural_learning.job_id.is_some());
     let events = platform.replay_harness().read_events().expect("events");
-    for job_id in [
-        report.procedural_learning.job_id.as_deref().unwrap(),
-        report.memory_consolidation.job_id.as_deref().unwrap(),
+    for (plane, job_id) in [
+        (
+            "procedural_feedback_jobs",
+            report.procedural_learning.job_id.as_deref().unwrap(),
+        ),
+        (
+            "post_turn_governance_jobs",
+            report.memory_consolidation.job_id.as_deref().unwrap(),
+        ),
     ] {
         assert!(events.iter().any(|event| event.record_key == job_id
-            && event.plane == "procedural_feedback"
+            && event.plane == plane
             && event.payload.get("operation").map(String::as_str)
                 == Some("post_turn.learning.enqueue")));
     }
@@ -3040,7 +3046,8 @@ fn explicit_privacy_transition_updates_owner_facet_and_postings_atomically() {
             "long_term_version_scope_manifests",
             "memory_facet_indexes",
             "memory_facet_postings",
-            "memory_graph",
+            "memory_graph_manifests",
+            "memory_graph_revisions",
             "long_term_control_revision",
             "long_term_control_audit",
         ],

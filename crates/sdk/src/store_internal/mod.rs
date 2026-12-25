@@ -35,7 +35,9 @@ mod engine;
 ))]
 pub(crate) use engine::StoreScopedVisualMediaProjection;
 #[cfg(not(feature = "target-esp"))]
-pub(crate) use engine::{event_is_protected_owner, json_document_is_protected_owner};
+pub(crate) use engine::{
+    classify_event_disclosure, event_is_protected_owner, json_document_is_protected_owner,
+};
 #[cfg(not(feature = "target-esp"))]
 pub(crate) use perception::scoped_visual_media_owners;
 #[cfg(all(not(feature = "target-esp"), not(target_os = "espidf")))]

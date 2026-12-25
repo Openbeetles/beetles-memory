@@ -461,8 +461,10 @@ impl MemoryRuntime {
                 _ => false,
             })
             .count();
-        let facet_plan = self
-            .plan_long_term_facet_index_mutations_for_store_mutations(&mutation_plan.mutations)?;
+        let facet_plan = self.plan_long_term_facet_index_mutations_for_store_mutations(
+            &mutation_plan.mutations,
+            &mutation_plan.preconditions,
+        )?;
         mutation_plan.merge(facet_plan)?;
         let (lifecycle_report, transaction) = if mutation_plan.mutations.is_empty() {
             (

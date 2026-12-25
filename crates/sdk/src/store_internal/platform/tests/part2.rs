@@ -1408,3 +1408,57 @@ fn trust_boundary_requires_old_root_removal_and_unique_new_root() {
     )
     .is_err());
 }
+
+#[cfg(feature = "nonproduction-replay-harness")]
+#[test]
+fn store_mutation_rejects_mismatched_plane_or_record_key() {
+    let config =
+        StoreBackendConfig::in_memory(ProfileId::native_dev_full().expect("profile")).unwrap();
+    let platform = StorePlatform::open_in_memory(config).unwrap();
+    let scope = StoreEventScope::system("test_address_invariant");
+    let bad_plane = StoreMutationBatch {
+        transaction_id: "tx-bad-plane".into(),
+        operation: "test.bad_plane".into(),
+        scope: scope.clone(),
+        mutations: vec![StoreMutation::PutJson {
+            namespace: "world_sense".into(),
+            key: "k1".into(),
+            value: serde_json::json!({}),
+            event_kind: MemoryStoreEventKind::MemoryWrite,
+            plane: "wrong_plane".into(),
+            record_key: "k1".into(),
+        }],
+    };
+    let err1 = platform
+        .commit_governed_memory_transaction_with_runtime_budget_at(
+            bad_plane,
+            &[],
+            &platform.current_runtime_budget(10),
+            10,
+        )
+        .unwrap_err();
+    assert!(err1.to_string().contains("mutation_event_address_mismatch"));
+
+    let bad_key = StoreMutationBatch {
+        transaction_id: "tx-bad-key".into(),
+        operation: "test.bad_key".into(),
+        scope,
+        mutations: vec![StoreMutation::PutJson {
+            namespace: "world_sense".into(),
+            key: "k1".into(),
+            value: serde_json::json!({}),
+            event_kind: MemoryStoreEventKind::MemoryWrite,
+            plane: "world_sense".into(),
+            record_key: "wrong_key".into(),
+        }],
+    };
+    let err2 = platform
+        .commit_governed_memory_transaction_with_runtime_budget_at(
+            bad_key,
+            &[],
+            &platform.current_runtime_budget(10),
+            10,
+        )
+        .unwrap_err();
+    assert!(err2.to_string().contains("mutation_event_address_mismatch"));
+}

@@ -1029,52 +1029,6 @@ pub(super) fn validate_protected_json_mutation_preconditions(
     preconditions: &[StoreJsonPrecondition],
     operation_authorized: bool,
 ) -> Result<()> {
-    const PROTECTED_NAMESPACES: &[&str] = &[
-        super::compaction::CHECKPOINT,
-        super::compaction::GOVERNANCE,
-        crate::store_internal::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE,
-        crate::store_internal::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE,
-        crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
-        crate::store_internal::schema::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
-        crate::store_internal::schema::LONG_TERM_VERSION_SCOPE_MANIFEST_NAMESPACE,
-        crate::store_internal::schema::RUNTIME_SKILL_RECORD_NAMESPACE,
-        crate::store_internal::schema::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE,
-        crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
-        crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE,
-        crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE,
-        GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
-        GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
-        GOVERNED_EVIDENCE_SOURCE_CLAIM_MANIFEST_NAMESPACE,
-        MEMORY_FACET_INDEX_NAMESPACE,
-        MEMORY_FACET_POSTING_NAMESPACE,
-        LONG_TERM_CONTROL_REVISION_NAMESPACE,
-        LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-        LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
-        LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-        CONTROL_PLANE_SCOPE_MANIFEST_NAMESPACE,
-        "memory_graph_manifests",
-        CONVERSATION_RECALL_MANIFEST_NAMESPACE,
-        ARCHIVE_RECALL_ADDRESS_NAMESPACE,
-        CONTINUITY_CAPSULE_SCOPE_INDEX_NAMESPACE,
-        ACTIVE_TASK_RUN_BY_CHAT_INDEX_NAMESPACE,
-        TASK_LEARNING_BY_CHAT_INDEX_NAMESPACE,
-        RECALL_OWNER_SCOPE_BINDING_NAMESPACE,
-        bm_core::memory::POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_NAMESPACE,
-        bm_core::memory::POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_NAMESPACE,
-        POST_TURN_GOVERNANCE_JOB_NAMESPACE,
-        POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
-        MEMORY_MUTATION_RECEIPT_NAMESPACE,
-        MEMORY_MUTATION_AUDIT_NAMESPACE,
-        crate::store_internal::schema::SUBJECT_SOUL_LIFECYCLE_HEAD_NAMESPACE,
-        crate::store_internal::schema::SUBJECT_SOUL_REVISION_MATERIAL_NAMESPACE,
-        crate::store_internal::schema::SUBJECT_SOUL_SCOPE_MANIFEST_NAMESPACE,
-        crate::store_internal::schema::SUBJECT_SOUL_GENERATION_TOMBSTONE_NAMESPACE,
-        crate::store_internal::schema::RELATIONSHIP_SOURCE_CONSTITUTION_NAMESPACE,
-        crate::store_internal::schema::RELATIONSHIP_SOURCE_SCOPE_MANIFEST_NAMESPACE,
-        crate::store_internal::schema::RELATIONSHIP_SOURCE_OPERATION_RESULT_NAMESPACE,
-        crate::store_internal::schema::SUBJECT_SOUL_RELATIONSHIP_PROJECTION_NAMESPACE,
-        crate::store_internal::schema::SUBJECT_SOUL_OPERATION_RESULT_NAMESPACE,
-    ];
     let mut by_address = BTreeMap::<(&str, &str), &StoreJsonPrecondition>::new();
     for precondition in preconditions {
         let Some(address) = precondition.exact_address() else {
@@ -1098,7 +1052,7 @@ pub(super) fn validate_protected_json_mutation_preconditions(
             | StoreMutation::DeleteJson { namespace, key, .. } => (namespace, key),
             _ => continue,
         };
-        if PROTECTED_NAMESPACES.contains(&namespace.as_str())
+        if crate::store_internal::schema::requires_read_set_precondition(namespace)
             && !by_address.contains_key(&(namespace.as_str(), key.as_str()))
         {
             return Err(Error::config(
@@ -1408,17 +1362,12 @@ fn private_fact_link_in_batch(
             .map_err(|error| Error::config("conversation_recall_manifest", error.to_string()))?;
     for mutation in &batch.mutations {
         let StoreMutation::PutJson {
-            namespace,
-            value,
-            record_key,
-            ..
+            namespace, value, ..
         } = mutation
         else {
             continue;
         };
-        if namespace != crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE
-            || record_key != id
-        {
+        if namespace != crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE {
             continue;
         }
         let material: LongTermMemoryVersionMaterial =

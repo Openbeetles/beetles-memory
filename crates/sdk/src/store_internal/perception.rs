@@ -1637,14 +1637,12 @@ pub(crate) fn plan_perception_episode_intake(
                     owner_revision: None,
                     content_digest: media.sha256.clone(),
                 });
-                mutations.push(StoreMutation::PutBlob {
-                    namespace: PERCEPTION_MEDIA_NAMESPACE.into(),
-                    key: media.key.clone(),
-                    value: bytes.clone(),
-                    event_kind: MemoryStoreEventKind::MemoryWrite,
-                    plane: "perception_evidence".into(),
-                    record_key: episode.episode_id.clone(),
-                });
+                mutations.push(StoreMutation::put_blob(
+                    PERCEPTION_MEDIA_NAMESPACE,
+                    media.key.clone(),
+                    bytes.clone(),
+                    MemoryStoreEventKind::MemoryWrite,
+                ));
                 blob_preconditions.push(StoreBlobPrecondition::Absent {
                     namespace: PERCEPTION_MEDIA_NAMESPACE.into(),
                     key: media.key.clone(),
@@ -1655,33 +1653,27 @@ pub(crate) fn plan_perception_episode_intake(
         }
         let root = PerceptionSourceDependentsRootV1::new(source_ref, edges)?;
         let historical = historical_authorization_for_new_episode(platform, episode)?;
-        mutations.push(StoreMutation::PutJson {
-            namespace: PERCEPTION_EPISODE_NAMESPACE.into(),
-            key: key.clone(),
-            value: bm_core::compact_runtime::json::to_value(episode)
+        mutations.push(StoreMutation::put_json(
+            PERCEPTION_EPISODE_NAMESPACE,
+            key.clone(),
+            bm_core::compact_runtime::json::to_value(episode)
                 .map_err(|error| invalid(error.to_string()))?,
-            event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: "perception_evidence".into(),
-            record_key: episode.episode_id.clone(),
-        });
-        mutations.push(StoreMutation::PutJson {
-            namespace: PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(),
-            key: key.clone(),
-            value: bm_core::compact_runtime::json::to_value(root)
+            MemoryStoreEventKind::MemoryWrite,
+        ));
+        mutations.push(StoreMutation::put_json(
+            PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
+            key.clone(),
+            bm_core::compact_runtime::json::to_value(root)
                 .map_err(|error| invalid(error.to_string()))?,
-            event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: "perception_evidence".into(),
-            record_key: episode.episode_id.clone(),
-        });
-        mutations.push(StoreMutation::PutJson {
-            namespace: PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE.into(),
-            key: key.clone(),
-            value: bm_core::compact_runtime::json::to_value(historical)
+            MemoryStoreEventKind::MemoryWrite,
+        ));
+        mutations.push(StoreMutation::put_json(
+            PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE,
+            key.clone(),
+            bm_core::compact_runtime::json::to_value(historical)
                 .map_err(|error| invalid(error.to_string()))?,
-            event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: "perception_evidence".into(),
-            record_key: episode.episode_id.clone(),
-        });
+            MemoryStoreEventKind::MemoryWrite,
+        ));
         for namespace in [
             PERCEPTION_EPISODE_NAMESPACE,
             PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,

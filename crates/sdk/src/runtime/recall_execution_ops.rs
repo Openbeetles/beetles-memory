@@ -86,8 +86,10 @@ impl MemoryRuntime {
                     .governed_state_budget
                     .max_retained_long_term_revisions_per_owner,
             )?;
-            let facet_plan = self
-                .plan_long_term_facet_index_mutations_for_store_mutations(&owner_plan.mutations)?;
+            let facet_plan = self.plan_long_term_facet_index_mutations_for_store_mutations(
+                &owner_plan.mutations,
+                &owner_plan.preconditions,
+            )?;
             mutations.extend(owner_plan.mutations);
             merge_json_preconditions(&mut preconditions, owner_plan.preconditions)?;
             mutations.extend(facet_plan.mutations);
@@ -900,6 +902,7 @@ impl MemoryRuntime {
     pub(super) fn plan_long_term_facet_index_mutations_for_store_mutations(
         &self,
         long_term_mutations: &[StoreMutation],
+        preconditions: &[StoreJsonPrecondition],
     ) -> Result<MemoryStoreMutationPlan> {
         let mut changes = BTreeMap::new();
         for mutation in long_term_mutations {
@@ -957,20 +960,30 @@ impl MemoryRuntime {
                         changes.insert(head.owner_ref, None);
                     }
                 }
-                StoreMutation::DeleteJson {
-                    namespace,
-                    record_key,
-                    ..
-                } if namespace == crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE
-                    && !record_key.trim().is_empty() =>
+                StoreMutation::DeleteJson { namespace, key, .. }
+                    if namespace == crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE =>
                 {
-                    changes.insert(
-                        GovernedMemoryOwnerRef::new(
-                            GovernedMemoryOwnerPlane::LongTerm,
-                            record_key.trim(),
-                        ),
-                        None,
-                    );
+                    let value = preconditions
+                        .iter()
+                        .find_map(|precondition| match precondition {
+                            StoreJsonPrecondition::Exact {
+                                namespace: expected_ns,
+                                key: expected_key,
+                                value,
+                            } if expected_ns == namespace && expected_key == key => Some(value),
+                            _ => None,
+                        })
+                        .ok_or_else(|| {
+                            Error::config(
+                                "memory_facet_index_plan",
+                                "long-term head delete requires an exact typed precondition",
+                            )
+                        })?;
+                    let head = serde_json::from_value::<LongTermMemoryHeadManifest>(value.clone())
+                        .map_err(|error| {
+                            Error::config("memory_facet_index_plan", error.to_string())
+                        })?;
+                    changes.insert(head.owner_ref, None);
                 }
                 _ => {}
             }

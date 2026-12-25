@@ -842,6 +842,7 @@ fn pfi2_governed_method_source_cannot_register_as_a_usage_witness() {
             store = support::open_memory_store(config.clone()).unwrap();
         }
         let after = store.export_replay_snapshot().unwrap();
+        drop(store);
         assert!(
             after.json_docs == before.json_docs && after.blobs == before.blobs,
             "reopen preserves exact persistent documents and blobs"

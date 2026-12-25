@@ -627,6 +627,7 @@ impl MemoryRuntime {
             let facet_index_mutations = self
                 .plan_long_term_facet_index_mutations_for_store_mutations(
                     &long_term_plan.mutations,
+                    &long_term_plan.preconditions,
                 )?;
             report.affected_facet_docs =
                 self.long_term_control_affected_facet_docs(&facet_index_mutations.mutations)?;

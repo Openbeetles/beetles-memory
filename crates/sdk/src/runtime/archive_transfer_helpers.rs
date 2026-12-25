@@ -1100,30 +1100,26 @@ pub(super) struct TemporalMemoryGraphPlannedMutations {
 pub(super) fn evidence_document_put_mutation(
     document: &GovernedEvidenceDocument,
 ) -> Result<StoreMutation> {
-    Ok(StoreMutation::PutJson {
-        namespace: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-        key: document.physical_key.clone(),
-        value: serde_json::to_value(document)
+    Ok(StoreMutation::put_json(
+        GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE,
+        document.physical_key.clone(),
+        serde_json::to_value(document)
             .map_err(|error| Error::config("evidence_document_write", error.to_string()))?,
-        event_kind: MemoryStoreEventKind::MemoryWrite,
-        plane: GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE.to_string(),
-        record_key: document.document_id.clone(),
-    })
+        MemoryStoreEventKind::MemoryWrite,
+    ))
 }
 
 pub(super) fn evidence_source_ref_put_mutation(
     document: &GovernedEvidenceDocument,
 ) -> Result<StoreMutation> {
     let source_ref = governed_evidence_source_ref_from_document(document)?;
-    Ok(StoreMutation::PutJson {
-        namespace: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-        key: source_ref.physical_key.clone(),
-        value: serde_json::to_value(&source_ref)
+    Ok(StoreMutation::put_json(
+        GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE,
+        source_ref.physical_key.clone(),
+        serde_json::to_value(&source_ref)
             .map_err(|error| Error::config("evidence_source_ref_write", error.to_string()))?,
-        event_kind: MemoryStoreEventKind::MemoryWrite,
-        plane: GOVERNED_EVIDENCE_SOURCE_REF_NAMESPACE.to_string(),
-        record_key: source_ref.owner_ref.owner_id,
-    })
+        MemoryStoreEventKind::MemoryWrite,
+    ))
 }
 
 pub(super) fn temporal_memory_graph_plan_mutations(
@@ -1269,50 +1265,31 @@ pub(super) fn temporal_memory_graph_plan_mutations(
     })
 }
 
-pub(super) const MEMORY_GRAPH_NODE_NAMESPACE: &str = "memory_graph_nodes";
-
-pub(super) const MEMORY_GRAPH_EDGE_NAMESPACE: &str = "memory_graph_edges";
-
-pub(super) const MEMORY_GRAPH_BACKLINK_NAMESPACE: &str = "memory_graph_backlinks";
-
-pub(super) const MEMORY_GRAPH_INDEX_NAMESPACE: &str = "memory_graph_indexes";
-
-pub(super) const MEMORY_GRAPH_REVISION_NAMESPACE: &str = "memory_graph_revisions";
-
-pub(super) const MEMORY_GRAPH_MANIFEST_NAMESPACE: &str = "memory_graph_manifests";
-
-pub(super) const MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE: &str = "memory_graph_node_memberships";
-
-pub(super) const MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE: &str = "memory_graph_edge_memberships";
-
-pub(super) const MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE: &str =
-    "memory_graph_backlink_memberships";
+pub(super) use bm_core::memory::{
+    MEMORY_GRAPH_BACKLINK_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_BACKLINK_NAMESPACE,
+    MEMORY_GRAPH_EDGE_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_EDGE_NAMESPACE,
+    MEMORY_GRAPH_INDEX_NAMESPACE, MEMORY_GRAPH_MANIFEST_NAMESPACE,
+    MEMORY_GRAPH_NODE_MEMBERSHIP_NAMESPACE, MEMORY_GRAPH_NODE_NAMESPACE,
+    MEMORY_GRAPH_REVISION_NAMESPACE,
+};
 
 pub(super) fn graph_put_json<T: serde::Serialize>(
     namespace: &str,
     key: &str,
     value: &T,
-    record_key: &str,
+    _record_key: &str,
 ) -> Result<StoreMutation> {
-    Ok(StoreMutation::PutJson {
-        namespace: namespace.to_string(),
-        key: key.to_string(),
-        value: serde_json::to_value(value)
+    Ok(StoreMutation::put_json(
+        namespace,
+        key,
+        serde_json::to_value(value)
             .map_err(|error| Error::config("memory_graph_serialize", error.to_string()))?,
-        event_kind: MemoryStoreEventKind::MemoryWrite,
-        plane: "memory_graph".to_string(),
-        record_key: record_key.to_string(),
-    })
+        MemoryStoreEventKind::MemoryWrite,
+    ))
 }
 
-pub(super) fn graph_delete_json(namespace: &str, key: &str, record_key: &str) -> StoreMutation {
-    StoreMutation::DeleteJson {
-        namespace: namespace.to_string(),
-        key: key.to_string(),
-        event_kind: MemoryStoreEventKind::MemoryDelete,
-        plane: "memory_graph".to_string(),
-        record_key: record_key.to_string(),
-    }
+pub(super) fn graph_delete_json(namespace: &str, key: &str, _record_key: &str) -> StoreMutation {
+    StoreMutation::delete_json(namespace, key, MemoryStoreEventKind::MemoryDelete)
 }
 
 pub(super) fn memory_graph_manifest_precondition(

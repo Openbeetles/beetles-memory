@@ -749,7 +749,7 @@ pub(super) fn validate_evidence_effect_address_closure(
             document.document_id.clone(),
         );
         if plane != GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE
-            || record_key != &document.document_id
+            || record_key != &document.physical_key
             || mutation_key != &document.physical_key
             || !owner_ids.insert(document.document_id.clone())
         {

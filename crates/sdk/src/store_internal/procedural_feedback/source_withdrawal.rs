@@ -465,13 +465,11 @@ pub(crate) fn plan_transcript_learning_lifecycle(
                 key: material.key.clone(),
                 value: material.value,
             });
-            plan.mutations.push(StoreMutation::DeleteJson {
-                namespace: material.namespace,
-                key: material.key.clone(),
-                event_kind: MemoryStoreEventKind::MemoryDelete,
-                plane: "agent_tool_experience".to_string(),
-                record_key: material.key,
-            });
+            plan.mutations.push(StoreMutation::delete_json(
+                material.namespace,
+                material.key,
+                MemoryStoreEventKind::MemoryDelete,
+            ));
         }
         *binding = AgentToolExperienceHeadBindingV1::from_head(&tombstone)?;
         changed = true;

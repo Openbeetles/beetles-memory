@@ -286,101 +286,93 @@ pub struct StoreScopedProjectionReplaceRequest {
     pub source_closure: Option<Box<super::platform::scoped_projection_source::ScopedSourceClosure>>,
 }
 
-fn operation_kind_is_protected_owner(operation_kind: MemoryMutationOperationKind) -> bool {
-    matches!(
-        operation_kind,
-        MemoryMutationOperationKind::ContinuityCapsuleErase
-            | MemoryMutationOperationKind::RuntimeSkillErase
-            | MemoryMutationOperationKind::RetiredSubjectResidueErase
-            | MemoryMutationOperationKind::VisualMemoryWithdrawal
-            | MemoryMutationOperationKind::ConversationCompaction
-            | MemoryMutationOperationKind::SoulEvidence
-            | MemoryMutationOperationKind::SoulProvision
-            | MemoryMutationOperationKind::SoulRevision
-            | MemoryMutationOperationKind::SoulArchive
-            | MemoryMutationOperationKind::SoulRestore
-            | MemoryMutationOperationKind::SoulReset
-            | MemoryMutationOperationKind::SoulReseed
-            | MemoryMutationOperationKind::SoulDelete
-            | MemoryMutationOperationKind::RelationshipControl
-            | MemoryMutationOperationKind::ProceduralLearning
-            | MemoryMutationOperationKind::ProceduralLifecycle
-            | MemoryMutationOperationKind::ProceduralProducerControl
-    )
+pub(crate) fn json_document_is_protected_owner(namespace: &str, value: &Value) -> Result<bool> {
+    use crate::store_internal::schema::{
+        lookup_json_namespace_contract, StoreArchiveDocumentPolicy,
+    };
+    let Some(contract) = lookup_json_namespace_contract(namespace) else {
+        return Ok(false);
+    };
+    match contract.archive_document_policy {
+        StoreArchiveDocumentPolicy::LocalProtected
+        | StoreArchiveDocumentPolicy::LocalProtectedScopedRead => Ok(true),
+        StoreArchiveDocumentPolicy::ByMutationOperationKind => {
+            let operation_kind = match namespace {
+                MEMORY_MUTATION_RECEIPT_NAMESPACE => {
+                    let receipt =
+                        bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(
+                            value.clone(),
+                        )
+                        .map_err(|error| {
+                            Error::config("store_scoped_projection", error.to_string())
+                        })?;
+                    receipt.validate_contract()?;
+                    receipt.identity.operation_kind()
+                }
+                MEMORY_MUTATION_AUDIT_NAMESPACE => {
+                    let audit = bm_core::compact_runtime::json::from_value::<
+                        MemoryMutationAuditRecord,
+                    >(value.clone())
+                    .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
+                    audit.validate_contract()?;
+                    audit.identity.operation_kind()
+                }
+                _ => return Ok(true),
+            };
+            Ok(operation_kind.is_protected_owner())
+        }
+        StoreArchiveDocumentPolicy::PrivateArchiveOnly
+        | StoreArchiveDocumentPolicy::PerDocumentPrivacyClass
+        | StoreArchiveDocumentPolicy::PublicClosure => Ok(false),
+    }
 }
 
-pub(crate) fn json_document_is_protected_owner(namespace: &str, value: &Value) -> Result<bool> {
-    if matches!(
-        namespace,
-        super::compaction::CHECKPOINT
-            | super::compaction::GOVERNANCE
-            | super::platform::subject_authority::NAMESPACE
-    ) || namespace == super::procedural_selection::NAMESPACE
-        || crate::store_internal::schema::is_runtime_skill_protected_json_namespace(namespace)
-        || crate::store_internal::schema::is_subject_soul_protected_json_namespace(namespace)
-        || crate::store_internal::schema::is_relationship_source_protected_json_namespace(namespace)
-        || matches!(
-            namespace,
-            crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE
-                | crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_HEAD_NAMESPACE
-                | crate::store_internal::schema::AGENT_TOOL_EXPERIENCE_SCOPE_MANIFEST_NAMESPACE
-                | crate::store_internal::schema::PROCEDURAL_FEEDBACK_JOB_NAMESPACE
-                | crate::store_internal::schema::PROCEDURAL_PRODUCER_BINDING_NAMESPACE
-                | crate::store_internal::schema::PROCEDURAL_PRODUCER_HEAD_NAMESPACE
-                | crate::store_internal::schema::PROCEDURAL_SUBJECT_VALIDITY_NAMESPACE
-                | crate::store_internal::schema::PROCEDURAL_SUBJECT_INITIALIZATION_NAMESPACE
-                | crate::store_internal::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE
-                | crate::store_internal::schema::PROCEDURAL_FEEDBACK_SCOPE_INDEX_NAMESPACE
-                | crate::store_internal::schema::PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE
-        )
-    {
-        return Ok(true);
-    }
-    let operation_kind = match namespace {
-        MEMORY_MUTATION_RECEIPT_NAMESPACE => {
-            let receipt =
-                bm_core::compact_runtime::json::from_value::<MemoryMutationReceipt>(value.clone())
-                    .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
-            receipt.validate_contract()?;
-            Some(receipt.identity.operation_kind())
-        }
-        MEMORY_MUTATION_AUDIT_NAMESPACE => {
-            let audit = bm_core::compact_runtime::json::from_value::<MemoryMutationAuditRecord>(
-                value.clone(),
-            )
-            .map_err(|error| Error::config("store_scoped_projection", error.to_string()))?;
-            audit.validate_contract()?;
-            Some(audit.identity.operation_kind())
-        }
-        _ => None,
+/// Explicit 3-branch event disclosure classifier backed by the single 111+6 registry.
+///
+/// 1. `""` or `"runtime_lifecycle"` -> non-protected system/lifecycle event (`PublicAlways`).
+/// 2. Known JSON/Blob namespace -> registry `ArchiveEventDisclosurePolicy` (with MOR planes
+///    resolved via typed `payload["mutation_operation_kind"]`, fail-closed on missing/invalid).
+/// 3. Any unknown non-empty plane -> fail-closed `ProtectedLocalOnly`.
+pub(crate) fn classify_event_disclosure(
+    event: &MemoryStoreEvent,
+) -> crate::store_internal::schema::ArchiveEventDisclosurePolicy {
+    use crate::store_internal::schema::{
+        lookup_blob_namespace_contract, lookup_json_namespace_contract,
+        ArchiveEventDisclosurePolicy,
     };
-    Ok(operation_kind.is_some_and(operation_kind_is_protected_owner))
+    let plane = event.plane.as_str();
+    if plane.is_empty() || plane == "runtime_lifecycle" {
+        return ArchiveEventDisclosurePolicy::PublicAlways;
+    }
+    let policy = if let Some(contract) = lookup_json_namespace_contract(plane) {
+        contract.event_disclosure_policy
+    } else if let Some(contract) = lookup_blob_namespace_contract(plane) {
+        contract.event_disclosure_policy
+    } else {
+        return ArchiveEventDisclosurePolicy::ProtectedLocalOnly;
+    };
+    if policy == ArchiveEventDisclosurePolicy::ByMutationOperationKind {
+        let Some(kind) = event
+            .payload
+            .get("mutation_operation_kind")
+            .and_then(|raw| MemoryMutationOperationKind::from_canonical_key(raw))
+        else {
+            return ArchiveEventDisclosurePolicy::ProtectedLocalOnly;
+        };
+        return if kind.is_protected_owner() {
+            ArchiveEventDisclosurePolicy::ProtectedLocalOnly
+        } else if kind.is_private_archive_only() {
+            ArchiveEventDisclosurePolicy::PrivateArchiveOnly
+        } else {
+            ArchiveEventDisclosurePolicy::PublicUnlessGovernedOwnerRemoved
+        };
+    }
+    policy
 }
 
 pub(crate) fn event_is_protected_owner(event: &MemoryStoreEvent) -> bool {
-    matches!(
-        event.plane.as_str(),
-        super::compaction::CHECKPOINT | super::compaction::GOVERNANCE
-    ) || event.plane == super::procedural_feedback::EVENT_PLANE
-        || event.plane == super::procedural_selection::NAMESPACE
-        || crate::store_internal::schema::is_runtime_skill_protected_json_namespace(&event.plane)
-        || event
-            .payload
-            .get("operation")
-            .is_some_and(|operation| operation.starts_with("procedural_selection."))
-        || crate::store_internal::schema::is_subject_soul_protected_json_namespace(&event.plane)
-        || crate::store_internal::schema::is_relationship_source_protected_json_namespace(
-            &event.plane,
-        )
-        || event.payload.get("operation").is_some_and(|operation| {
-            operation.starts_with("subject_soul.")
-                || operation.starts_with("relationship_source.")
-                || operation.starts_with("agent_tool_experience.")
-                || operation.starts_with("runtime_skill.")
-                || operation.starts_with("post_turn.procedural.")
-                || operation == "conversation.transcript.compact"
-                || operation == "conversation.transcript.lifecycle"
-        })
+    classify_event_disclosure(event)
+        == crate::store_internal::schema::ArchiveEventDisclosurePolicy::ProtectedLocalOnly
 }
 
 pub(crate) fn json_document_is_preserved_by_scoped_projection(
@@ -388,25 +380,28 @@ pub(crate) fn json_document_is_preserved_by_scoped_projection(
     value: &Value,
     request: &StoreScopedProjectionReplaceRequest,
 ) -> Result<bool> {
-    // A local turn's visual taint is durable replay authority. Replacing a
-    // memory projection may add imported taint, but cannot erase local taint.
-    if namespace == super::perception::PERCEPTION_TURN_TAINT_NAMESPACE {
-        return Ok(true);
+    use crate::store_internal::schema::{
+        lookup_json_namespace_contract, ScopedReplacePreservePolicy,
+    };
+    let preserve = lookup_json_namespace_contract(namespace)
+        .map_or(ScopedReplacePreservePolicy::FollowProtected, |c| {
+            c.scoped_replace_preserve
+        });
+    match preserve {
+        ScopedReplacePreservePolicy::AlwaysPreserveLocal => Ok(true),
+        ScopedReplacePreservePolicy::PreserveWhenOmitted
+            if !request
+                .json_docs
+                .iter()
+                .any(|doc| doc.namespace == namespace) =>
+        {
+            Ok(true)
+        }
+        ScopedReplacePreservePolicy::PreserveWhenOmitted
+        | ScopedReplacePreservePolicy::FollowProtected => Ok(request
+            .preserve_protected_owner_state
+            && json_document_is_protected_owner(namespace, value)?),
     }
-    // A public-only subject archive carries no transcript query replacement.
-    // Its omission must not delete the MemorySpace-wide cursor authority used
-    // by retained conversations in other subjects. Full transcript restores
-    // still replace this authority with the freshly planned incarnation.
-    if namespace == super::transcript_query::TRANSCRIPT_QUERY_KEYRING_NAMESPACE
-        && !request
-            .json_docs
-            .iter()
-            .any(|doc| doc.namespace == namespace)
-    {
-        return Ok(true);
-    }
-    Ok(request.preserve_protected_owner_state
-        && json_document_is_protected_owner(namespace, value)?)
 }
 
 pub(crate) fn event_is_replaced_by_scoped_projection(
@@ -829,5 +824,126 @@ mod tests {
             StoreCapacityBudget::full(),
         )
         .is_err());
+    }
+
+    #[test]
+    fn three_branch_event_disclosure_and_typed_mor_classifier_fail_closed() {
+        use crate::store_internal::schema::ArchiveEventDisclosurePolicy;
+        use crate::MemorySpacePrivateMaterialPolicy;
+
+        let mk = |plane: &str| {
+            MemoryStoreEvent::new(
+                "evt-1",
+                MemoryStoreEventKind::MemoryWrite,
+                StoreEventScope::system("test"),
+                1,
+            )
+            .with_plane(plane)
+            .with_record_key("k")
+        };
+
+        // Branch 1: empty and runtime_lifecycle are allowed system lifecycle events.
+        assert_eq!(
+            classify_event_disclosure(&mk("")),
+            ArchiveEventDisclosurePolicy::PublicAlways
+        );
+        assert_eq!(
+            classify_event_disclosure(&mk("runtime_lifecycle")),
+            ArchiveEventDisclosurePolicy::PublicAlways
+        );
+
+        // Branch 3: any unknown non-empty plane fails closed as ProtectedLocalOnly.
+        let unknown = mk("synthetic_unknown_plane");
+        assert_eq!(
+            classify_event_disclosure(&unknown),
+            ArchiveEventDisclosurePolicy::ProtectedLocalOnly
+        );
+        assert!(event_is_protected_owner(&unknown));
+        assert!(!crate::archive_projection_host::archive_event_is_disclosed(
+            &unknown,
+            MemorySpacePrivateMaterialPolicy::IncludePrivate,
+            false,
+        ));
+
+        // Branch 2: 6 privacy leak classes are blocked in ExcludePrivate (and protected ones in IncludePrivate).
+        for protected_plane in [
+            bm_core::memory::POST_TURN_GOVERNANCE_JOB_NAMESPACE,
+            bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE,
+            super::super::perception::PERCEPTION_SOURCE_FENCE_NAMESPACE,
+            super::super::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE,
+        ] {
+            let ev = mk(protected_plane);
+            assert!(event_is_protected_owner(&ev), "{protected_plane}");
+            assert!(
+                !crate::archive_projection_host::archive_event_is_disclosed(
+                    &ev,
+                    MemorySpacePrivateMaterialPolicy::IncludePrivate,
+                    false,
+                ),
+                "{protected_plane}"
+            );
+        }
+        for private_plane in [
+            super::super::recall_index::CONVERSATION_RECALL_MANIFEST_NAMESPACE,
+            super::super::recall_index::CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE,
+            super::super::recall_index::CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE,
+        ] {
+            let ev = mk(private_plane);
+            assert!(!event_is_protected_owner(&ev), "{private_plane}");
+            assert!(
+                !crate::archive_projection_host::archive_event_is_disclosed(
+                    &ev,
+                    MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+                    false,
+                ),
+                "{private_plane}"
+            );
+            assert!(
+                crate::archive_projection_host::archive_event_is_disclosed(
+                    &ev,
+                    MemorySpacePrivateMaterialPolicy::IncludePrivate,
+                    false,
+                ),
+                "{private_plane}"
+            );
+        }
+
+        // Typed MOR events: missing/invalid/protected fail closed; v32 transcript is PrivateArchiveOnly; Write is public unless governed removed.
+        let mor_missing = mk(MEMORY_MUTATION_RECEIPT_NAMESPACE);
+        assert!(event_is_protected_owner(&mor_missing));
+        let mor_invalid =
+            mk(MEMORY_MUTATION_AUDIT_NAMESPACE).with_payload("mutation_operation_kind", "bogus");
+        assert!(event_is_protected_owner(&mor_invalid));
+        let mor_cred = mk(MEMORY_MUTATION_RECEIPT_NAMESPACE).with_payload(
+            "mutation_operation_kind",
+            MemoryMutationOperationKind::GovernanceCredentialRecovery.canonical_key(),
+        );
+        assert!(event_is_protected_owner(&mor_cred));
+        let mor_v32 = mk(MEMORY_MUTATION_RECEIPT_NAMESPACE).with_payload(
+            "mutation_operation_kind",
+            MemoryMutationOperationKind::FinishTurn.canonical_key(),
+        );
+        assert_eq!(
+            classify_event_disclosure(&mor_v32),
+            ArchiveEventDisclosurePolicy::PrivateArchiveOnly
+        );
+        let mor_write = mk(MEMORY_MUTATION_RECEIPT_NAMESPACE).with_payload(
+            "mutation_operation_kind",
+            MemoryMutationOperationKind::Write.canonical_key(),
+        );
+        assert_eq!(
+            classify_event_disclosure(&mor_write),
+            ArchiveEventDisclosurePolicy::PublicUnlessGovernedOwnerRemoved
+        );
+        assert!(crate::archive_projection_host::archive_event_is_disclosed(
+            &mor_write,
+            MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+            false,
+        ));
+        assert!(!crate::archive_projection_host::archive_event_is_disclosed(
+            &mor_write,
+            MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+            true,
+        ));
     }
 }

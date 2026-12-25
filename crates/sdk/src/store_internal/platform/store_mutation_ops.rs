@@ -33,19 +33,13 @@ impl StorePlatform {
         batch: &mut StoreMutationBatch,
         preconditions: &mut Vec<StoreJsonPrecondition>,
     ) -> Result<()> {
-        const CONTROL_NAMESPACES: &[&str] = &[
-            LONG_TERM_CONTROL_REVISION_NAMESPACE,
-            LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
-            LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
-            LONG_TERM_CONTROL_AUDIT_NAMESPACE,
-        ];
         let control_mutations = batch
             .mutations
             .iter()
             .filter(|mutation| match mutation {
                 StoreMutation::PutJson { namespace, .. }
                 | StoreMutation::DeleteJson { namespace, .. } => {
-                    CONTROL_NAMESPACES.contains(&namespace.as_str())
+                    crate::store_internal::schema::is_long_term_control_json_namespace(namespace)
                 }
                 _ => false,
             })

@@ -1218,14 +1218,7 @@ pub(super) fn exact<T: Serialize>(
 }
 
 pub(super) fn put_json(namespace: &str, key: &str, value: serde_json::Value) -> StoreMutation {
-    StoreMutation::PutJson {
-        namespace: namespace.to_string(),
-        key: key.to_string(),
-        value,
-        event_kind: MemoryStoreEventKind::MemoryWrite,
-        plane: EVENT_PLANE.to_string(),
-        record_key: key.to_string(),
-    }
+    StoreMutation::put_json(namespace, key, value, MemoryStoreEventKind::MemoryWrite)
 }
 
 pub(super) fn encode<T: Serialize>(value: &T, stage: &'static str) -> Result<serde_json::Value> {

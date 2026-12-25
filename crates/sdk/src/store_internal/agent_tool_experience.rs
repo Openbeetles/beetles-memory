@@ -934,14 +934,7 @@ fn exact_or_absent<T: Serialize>(
 }
 
 fn put_json(namespace: &str, key: &str, value: serde_json::Value) -> StoreMutation {
-    StoreMutation::PutJson {
-        namespace: namespace.to_string(),
-        key: key.to_string(),
-        value,
-        event_kind: MemoryStoreEventKind::MemoryWrite,
-        plane: "agent_tool_experience".to_string(),
-        record_key: key.to_string(),
-    }
+    StoreMutation::put_json(namespace, key, value, MemoryStoreEventKind::MemoryWrite)
 }
 
 #[cfg(test)]
@@ -993,13 +986,11 @@ mod lifecycle_tests {
                 transaction_id: "lifecycle".to_string(),
                 operation: "lifecycle".to_string(),
                 scope: scope(),
-                mutations: vec![StoreMutation::DeleteJson {
-                    namespace: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_string(),
-                    key: source.physical_key.clone(),
-                    event_kind: MemoryStoreEventKind::MemoryDelete,
-                    plane: "agent_tool_experience".to_string(),
-                    record_key: source.physical_key.clone(),
-                }],
+                mutations: vec![StoreMutation::delete_json(
+                    AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE,
+                    source.physical_key.clone(),
+                    MemoryStoreEventKind::MemoryDelete,
+                )],
             };
             let before = StoreJsonPrecondition::Exact {
                 namespace: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_string(),

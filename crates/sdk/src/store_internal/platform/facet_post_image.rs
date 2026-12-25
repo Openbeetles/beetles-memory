@@ -191,10 +191,7 @@ pub(in super::super) fn facet_post_image(
                 }
             }
             StoreMutation::PutJson {
-                namespace,
-                value,
-                record_key,
-                ..
+                namespace, value, ..
             } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
                 let owner = bm_core::compact_runtime::json::from_value::<GovernedEvidenceDocument>(
                     value.clone(),
@@ -209,20 +206,21 @@ pub(in super::super) fn facet_post_image(
                     GovernedMemoryOwnerPlane::EvidenceDocument,
                     owner.document_id,
                 ));
-                owner_refs.insert(GovernedMemoryOwnerRef::new(
-                    GovernedMemoryOwnerPlane::EvidenceDocument,
-                    record_key.clone(),
-                ));
             }
-            StoreMutation::DeleteJson {
-                namespace,
-                record_key,
-                ..
-            } if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
-                owner_refs.insert(GovernedMemoryOwnerRef::new(
-                    GovernedMemoryOwnerPlane::EvidenceDocument,
-                    record_key.clone(),
-                ));
+            StoreMutation::DeleteJson { namespace, key, .. }
+                if namespace == GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE =>
+            {
+                if let Some(value) = before.json.get(&(namespace.clone(), key.clone())) {
+                    if let Ok(owner) = bm_core::compact_runtime::json::from_value::<
+                        GovernedEvidenceDocument,
+                    >(value.clone())
+                    {
+                        owner_refs.insert(GovernedMemoryOwnerRef::new(
+                            GovernedMemoryOwnerPlane::EvidenceDocument,
+                            owner.document_id,
+                        ));
+                    }
+                }
             }
             _ => {}
         }

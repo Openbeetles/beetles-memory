@@ -705,3 +705,100 @@ fn unrecognized_transcript_namespace_is_rejected() {
     .expect_err("legacy conversation_transcript must be rejected in the current Store");
     assert_eq!(err.stage(), "test_v33_legacy_rejection");
 }
+
+#[test]
+fn single_registry_has_111_json_6_blob_unique_entries_and_fixes_six_privacy_leaks() {
+    use std::collections::BTreeSet;
+
+    assert_eq!(STORE_JSON_NAMESPACE_REGISTRY.len(), 111);
+    assert_eq!(STORE_BLOB_NAMESPACE_REGISTRY.len(), 6);
+
+    let json_names: BTreeSet<&str> = STORE_JSON_NAMESPACE_REGISTRY
+        .iter()
+        .map(|c| c.namespace)
+        .collect();
+    assert_eq!(
+        json_names.len(),
+        111,
+        "duplicate JSON namespace in registry"
+    );
+
+    let blob_names: BTreeSet<&str> = STORE_BLOB_NAMESPACE_REGISTRY
+        .iter()
+        .map(|c| c.namespace)
+        .collect();
+    assert_eq!(blob_names.len(), 6, "duplicate Blob namespace in registry");
+
+    let domains: std::collections::HashSet<StoreNamespaceOwnerDomain> =
+        STORE_JSON_NAMESPACE_REGISTRY
+            .iter()
+            .map(|c| c.owner_domain)
+            .collect();
+    assert_eq!(
+        domains.len(),
+        22,
+        "all 22 owner domains must be represented"
+    );
+
+    // 1. PostTurnGovernance 4 tables & SubjectWorkingContinuity must be LocalProtected/ProtectedLocalOnly.
+    for ns in [
+        POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_NAMESPACE,
+        POST_TURN_GOVERNANCE_BINDING_REVISION_INDEX_NAMESPACE,
+        POST_TURN_GOVERNANCE_JOB_NAMESPACE,
+        POST_TURN_GOVERNANCE_SCOPE_INDEX_NAMESPACE,
+        bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE,
+    ] {
+        let c = lookup_json_namespace_contract(ns).expect(ns);
+        assert_eq!(
+            c.archive_document_policy,
+            StoreArchiveDocumentPolicy::LocalProtected
+        );
+        assert_eq!(
+            c.event_disclosure_policy,
+            ArchiveEventDisclosurePolicy::ProtectedLocalOnly
+        );
+    }
+
+    // 2. Local perception policy/tombstone 4 tables & gateway_response_turn_map must be ProtectedLocalOnly.
+    for ns in [
+        PERCEPTION_EPISODE_TOMBSTONE_NAMESPACE,
+        PERCEPTION_SOURCE_FENCE_NAMESPACE,
+        PERCEPTION_SOURCE_AUTHORIZATION_NAMESPACE,
+        PERCEPTION_SOURCE_RETENTION_BAN_NAMESPACE,
+        crate::store_internal::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE,
+    ] {
+        let c = lookup_json_namespace_contract(ns).expect(ns);
+        assert_eq!(
+            c.archive_document_policy,
+            StoreArchiveDocumentPolicy::LocalProtected
+        );
+        assert_eq!(
+            c.event_disclosure_policy,
+            ArchiveEventDisclosurePolicy::ProtectedLocalOnly
+        );
+    }
+
+    // 3. Three conversation recall/transcript index tables must be PrivateArchiveOnly.
+    for ns in [
+        CONVERSATION_RECALL_MANIFEST_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_PAGE_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_AUX_MANIFEST_NAMESPACE,
+    ] {
+        let c = lookup_json_namespace_contract(ns).expect(ns);
+        assert_eq!(
+            c.archive_document_policy,
+            StoreArchiveDocumentPolicy::PrivateArchiveOnly
+        );
+        assert_eq!(
+            c.event_disclosure_policy,
+            ArchiveEventDisclosurePolicy::PrivateArchiveOnly
+        );
+    }
+
+    // 4. All 20 SubjectGlobalSoul tables must be covered (no 6 missing tables).
+    let global_soul_count = STORE_JSON_NAMESPACE_REGISTRY
+        .iter()
+        .filter(|c| c.owner_domain == StoreNamespaceOwnerDomain::SubjectGlobalSoul)
+        .count();
+    assert_eq!(global_soul_count, 20);
+}

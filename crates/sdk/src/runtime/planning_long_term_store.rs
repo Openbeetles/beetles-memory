@@ -1329,21 +1329,17 @@ fn plan_long_term_terminal_intent(
             &material_key,
             Some(material_value),
         ));
-        plan.mutations.push(StoreMutation::DeleteJson {
-            namespace: crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
-            key: material_key,
-            event_kind: MemoryStoreEventKind::MemoryDelete,
-            plane: crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE.to_string(),
-            record_key: before.id.clone(),
-        });
+        plan.mutations.push(StoreMutation::delete_json(
+            crate::store_internal::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
+            material_key,
+            MemoryStoreEventKind::MemoryDelete,
+        ));
     }
-    plan.mutations.push(StoreMutation::DeleteJson {
-        namespace: crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
-        key: head_key,
-        event_kind: MemoryStoreEventKind::MemoryDelete,
-        plane: crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE.to_string(),
-        record_key: before.id.clone(),
-    });
+    plan.mutations.push(StoreMutation::delete_json(
+        crate::store_internal::LONG_TERM_HEAD_MANIFEST_NAMESPACE,
+        head_key,
+        MemoryStoreEventKind::MemoryDelete,
+    ));
     closure.heads.remove(head_index);
     closure
         .materials

@@ -50,7 +50,7 @@ fn staged_events_remain_invisible_across_connections_until_complete_publication(
     engine
         .append_event(
             event("subject-A", "retained-evidence".into())
-                .with_plane(crate::store_internal::procedural_feedback::EVENT_PLANE),
+                .with_plane(crate::store_internal::schema::PROCEDURAL_SOURCE_DEPENDENTS_NAMESPACE),
         )
         .unwrap();
     let initial_count = store_root::usage(&engine.connection.lock().unwrap())
@@ -252,4 +252,174 @@ fn document_versions_publish_all_indexes_and_counts_together() {
     db.execute("UPDATE bm_kv SET value_json='4' WHERE key='same'", [])
         .unwrap();
     assert_eq!(read(), "34");
+}
+
+#[test]
+fn sqlite_streaming_exclude_private_archive_blocks_six_privacy_leak_classes() {
+    use crate::store_internal::sqlite::archive_documents::SubjectArchiveDisclosure;
+    use crate::MemorySpacePrivateMaterialPolicy::{ExcludePrivate, IncludePrivate};
+    use bm_core::memory::MemoryMutationOperationKind;
+
+    let path = std::env::temp_dir().join(format!(
+        "bm-archive-privacy-six-{}-{}.sqlite",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let cfg =
+        StoreBackendConfig::sqlite(&path, crate::ProfileId::native_dev_full().unwrap()).unwrap();
+    let platform = crate::StorePlatform::open(cfg).unwrap();
+    let engine = platform.sqlite_archive_source().unwrap();
+    let scope = StoreEventScope::system("privacy-test")
+        .with_memory_space("privacy-space")
+        .with_subject("subject-A");
+    let mk = |id: &str, plane: &str| {
+        MemoryStoreEvent::new(id, MemoryStoreEventKind::MemoryWrite, scope.clone(), 1)
+            .with_plane(plane)
+            .with_record_key("k")
+    };
+
+    let cases: Vec<(MemoryStoreEvent, bool, bool, bool)> = vec![
+        // (event, expected_protected_sql_flag, disclosed_exclude_private, disclosed_include_private)
+        (
+            mk(
+                "evt-ptg",
+                bm_core::memory::POST_TURN_GOVERNANCE_JOB_NAMESPACE,
+            ),
+            true,
+            false,
+            false,
+        ),
+        (
+            mk(
+                "evt-swc",
+                bm_core::memory::SUBJECT_WORKING_CONTINUITY_NAMESPACE,
+            ),
+            true,
+            false,
+            false,
+        ),
+        (
+            mk(
+                "evt-fence",
+                crate::store_internal::perception::PERCEPTION_SOURCE_FENCE_NAMESPACE,
+            ),
+            true,
+            false,
+            false,
+        ),
+        (
+            mk(
+                "evt-gw",
+                crate::store_internal::unified_transcript::GATEWAY_RESPONSE_TURN_MAP_NAMESPACE,
+            ),
+            true,
+            false,
+            false,
+        ),
+        (
+            mk(
+                "evt-soul-root",
+                bm_core::memory::SOUL_CONSTITUTIONAL_ROOT_NAMESPACE,
+            ),
+            true,
+            false,
+            false,
+        ),
+        (
+            mk(
+                "evt-recall-manifest",
+                crate::store_internal::recall_index::CONVERSATION_RECALL_MANIFEST_NAMESPACE,
+            ),
+            false,
+            false,
+            true,
+        ),
+        (
+            mk(
+                "evt-mor-cred",
+                bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE,
+            )
+            .with_payload(
+                "mutation_operation_kind",
+                MemoryMutationOperationKind::GovernanceCredentialRecovery.canonical_key(),
+            ),
+            true,
+            false,
+            false,
+        ),
+        (
+            mk(
+                "evt-mor-v32",
+                bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE,
+            )
+            .with_payload(
+                "mutation_operation_kind",
+                MemoryMutationOperationKind::FinishTurn.canonical_key(),
+            ),
+            false,
+            false,
+            true,
+        ),
+        (mk("evt-unknown", "unregistered_plane"), true, false, false),
+        (mk("evt-lifecycle", "runtime_lifecycle"), false, true, true),
+        (
+            mk(
+                "evt-mor-write",
+                bm_core::memory::MEMORY_MUTATION_RECEIPT_NAMESPACE,
+            )
+            .with_payload(
+                "mutation_operation_kind",
+                MemoryMutationOperationKind::Write.canonical_key(),
+            ),
+            false,
+            true,
+            true,
+        ),
+    ];
+
+    for (ev, _, _, _) in &cases {
+        engine.append_event(ev.clone()).unwrap();
+    }
+
+    let disclosure = SubjectArchiveDisclosure::default();
+    let db = engine.connection.lock().unwrap();
+    for (ev, expect_protected, expect_public, expect_private) in &cases {
+        let sql_protected: i64 = db
+            .query_row(
+                "SELECT protected FROM bm_event_log WHERE event_id=?1",
+                [ev.event_id.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sql_protected != 0, *expect_protected, "{}", ev.event_id);
+        assert_eq!(
+            crate::archive_projection_host::archive_event_is_disclosed(ev, ExcludePrivate, false),
+            *expect_public,
+            "in-memory ExcludePrivate {}",
+            ev.event_id
+        );
+        assert_eq!(
+            crate::archive_projection_host::archive_event_is_disclosed(ev, IncludePrivate, false),
+            *expect_private,
+            "in-memory IncludePrivate {}",
+            ev.event_id
+        );
+        assert_eq!(
+            disclosure.permits(ev, ExcludePrivate).unwrap(),
+            *expect_public,
+            "sqlite ExcludePrivate {}",
+            ev.event_id
+        );
+        assert_eq!(
+            disclosure.permits(ev, IncludePrivate).unwrap(),
+            *expect_private,
+            "sqlite IncludePrivate {}",
+            ev.event_id
+        );
+    }
+    drop(db);
+    let _ = std::fs::remove_file(&path);
 }

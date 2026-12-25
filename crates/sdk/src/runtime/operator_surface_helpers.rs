@@ -367,13 +367,11 @@ pub(super) fn plan_control_writes(
                     LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
                     &policy_id,
                 )?;
-                let mutation = StoreMutation::DeleteJson {
-                    namespace: LONG_TERM_GOVERNANCE_POLICY_NAMESPACE.to_string(),
+                let mutation = StoreMutation::delete_json(
+                    LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
                     key,
-                    event_kind: MemoryStoreEventKind::MemoryPolicy,
-                    plane: LONG_TERM_GOVERNANCE_POLICY_NAMESPACE.to_string(),
-                    record_key: policy_id.clone(),
-                };
+                    MemoryStoreEventKind::MemoryPolicy,
+                );
                 (
                     LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
                     policy_id,
@@ -429,19 +427,17 @@ pub(super) fn private_garden_doc_record(doc: &PrivateGardenDoc) -> PrivateGarden
 pub(super) fn planned_json_put<T: serde::Serialize>(
     namespace: &str,
     key: String,
-    record_key: String,
+    _record_key: String,
     value: &T,
     event_kind: MemoryStoreEventKind,
 ) -> Result<StoreMutation> {
-    Ok(StoreMutation::PutJson {
-        namespace: namespace.to_string(),
-        key: key.clone(),
-        value: serde_json::to_value(value)
+    Ok(StoreMutation::put_json(
+        namespace,
+        key,
+        serde_json::to_value(value)
             .map_err(|error| Error::config("long_term_control_plan", error.to_string()))?,
         event_kind,
-        plane: namespace.to_string(),
-        record_key,
-    })
+    ))
 }
 
 pub(super) fn long_term_extraction_state_mutation(

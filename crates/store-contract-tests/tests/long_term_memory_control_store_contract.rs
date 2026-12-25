@@ -375,17 +375,36 @@ fn scoped_control_events_expose_logical_ids_not_physical_storage_keys() {
     let expected_record_keys = fixture
         .audits
         .iter()
-        .map(|audit| audit.event_id.clone())
+        .map(|audit| {
+            bm_core::memory::scoped_long_term_control_storage_key(
+                MEMORY_SPACE_ID,
+                LONG_TERM_CONTROL_AUDIT_NAMESPACE,
+                &audit.event_id,
+            )
+            .expect("audit key")
+        })
         .chain([
-            fixture.tombstone.record_id.clone(),
-            fixture.policy.policy_id.clone(),
+            bm_core::memory::scoped_long_term_control_storage_key(
+                MEMORY_SPACE_ID,
+                LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE,
+                &fixture.tombstone.record_id,
+            )
+            .expect("tombstone key"),
+            bm_core::memory::scoped_long_term_control_storage_key(
+                MEMORY_SPACE_ID,
+                LONG_TERM_GOVERNANCE_POLICY_NAMESPACE,
+                &fixture.policy.policy_id,
+            )
+            .expect("policy key"),
         ])
-        .chain(
-            fixture
-                .revisions
-                .iter()
-                .map(|revision| revision.revision_id.clone()),
-        )
+        .chain(fixture.revisions.iter().map(|revision| {
+            bm_core::memory::scoped_long_term_control_storage_key(
+                MEMORY_SPACE_ID,
+                LONG_TERM_CONTROL_REVISION_NAMESPACE,
+                &revision.revision_id,
+            )
+            .expect("revision key")
+        }))
         .collect::<BTreeSet<_>>();
     assert_eq!(record_keys, expected_record_keys);
 }
