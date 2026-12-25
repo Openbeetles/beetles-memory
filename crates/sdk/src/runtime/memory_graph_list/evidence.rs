@@ -2,15 +2,28 @@
 //! cannot by themselves prove membership in the current owning scope.
 use super::*;
 
+#[derive(Clone)]
+pub(super) struct EvidenceDisplaySummary {
+    pub(super) logical_document_id: Option<String>,
+    pub(super) collection_id: Option<String>,
+    pub(super) updated_at: u64,
+    pub(super) projection_content_allowed: bool,
+}
+
 #[derive(Default)]
 pub(super) struct EvidenceClaims {
     manifests: BTreeMap<String, GovernedEvidenceSourceClaimManifest>,
     expired: BTreeSet<String>,
+    summaries: BTreeMap<String, EvidenceDisplaySummary>,
 }
 
 impl EvidenceClaims {
     pub(super) fn current(&self, owner: &str) -> bool {
         !self.expired.contains(owner)
+    }
+
+    pub(super) fn summary(&self, owner: &str) -> Option<&EvidenceDisplaySummary> {
+        self.summaries.get(owner)
     }
 
     pub(super) fn materialize(
@@ -86,6 +99,16 @@ impl EvidenceClaims {
         }
         if !document.is_valid_at(now) {
             self.expired.insert(id.into());
+        } else {
+            self.summaries.insert(
+                id.into(),
+                EvidenceDisplaySummary {
+                    logical_document_id: document.logical_document_id,
+                    collection_id: document.collection_id,
+                    updated_at: document.updated_at,
+                    projection_content_allowed: document.privacy.projection_content_allowed(),
+                },
+            );
         }
         Ok(true)
     }

@@ -218,7 +218,10 @@ impl ProceduralLearningSdkError {
             Error::Config {
                 stage: "procedural_feedback_registry_unavailable",
                 ..
-            } => (Key::CapabilityUnavailable, Disposition::RegistryRejected),
+            }
+            | Error::CapabilityUnavailable { .. } => {
+                (Key::CapabilityUnavailable, Disposition::RegistryRejected)
+            }
             Error::Config {
                 stage: "store_transaction_busy",
                 ..

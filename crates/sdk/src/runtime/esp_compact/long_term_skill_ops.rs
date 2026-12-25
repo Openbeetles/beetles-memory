@@ -1201,9 +1201,10 @@ impl MemoryRuntime {
             "list_memory_governance_policies",
             self.capabilities.long_term_control_policy,
         )?;
-        Err(Error::config_code(
+        Err(Error::capability_unavailable(
             "long_term_policy",
-            "forbidden_by_profile",
+            "list_memory_governance_policies",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 
@@ -1215,9 +1216,10 @@ impl MemoryRuntime {
             "get_memory_governance_policy",
             self.capabilities.long_term_control_policy,
         )?;
-        Err(Error::config_code(
+        Err(Error::capability_unavailable(
             "long_term_policy",
-            "forbidden_by_profile",
+            "get_memory_governance_policy",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 
@@ -1230,9 +1232,10 @@ impl MemoryRuntime {
             "mutate_memory_governance_policy",
             self.capabilities.long_term_control_policy,
         )?;
-        Err(Error::config_code(
+        Err(Error::capability_unavailable(
             "long_term_policy",
-            "forbidden_by_profile",
+            "mutate_memory_governance_policy",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 

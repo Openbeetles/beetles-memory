@@ -95,9 +95,10 @@ impl MemoryRuntime {
             "query.transcript.activity",
             self.capabilities().transcript_activity,
         )?;
-        Err(crate::Error::config_code(
+        Err(crate::Error::capability_unavailable(
             "transcript_activity",
-            "forbidden_by_profile",
+            "query.transcript.activity",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 }

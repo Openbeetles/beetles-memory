@@ -564,15 +564,15 @@ fn unsupported_profile_rejects_visual_withdrawal_before_any_episode_lookup() {
     let store =
         open_test_memory_store(crate::StoreBackendConfig::in_memory(test_host_profile()).unwrap())
             .unwrap();
-    let mut runtime = MemoryRuntime::builder()
+    let mut policy = crate::MemoryCapabilityPolicy::strict_profile();
+    policy.visual_perception_enabled = false;
+    let runtime = MemoryRuntime::builder()
         .identity(MemoryIdentity::new("agent-main", "owner-default").unwrap())
         .scope(MemoryScope::new("local", "chat-a").unwrap())
+        .capability_policy(policy)
         .store(store)
         .build()
         .unwrap();
-    // Only override the platform for this admission probe, leaving write
-    // capabilities enabled so the visual profile is the deciding condition.
-    runtime.config.profile = ProfileId::ServerLinuxDevFull;
     let source = PerceptionEpisodeSourceRef {
         memory_space_id: runtime.memory_space_id().into(),
         subject_id: runtime.subject_id().into(),
@@ -592,8 +592,20 @@ fn unsupported_profile_rejects_visual_withdrawal_before_any_episode_lookup() {
     let err = runtime
         .forget_visual_memory(&requester, source, "unauthorized")
         .unwrap_err();
+    assert_eq!(
+        err.class(),
+        Some(bm_core::ErrorClass::CapabilityUnavailable),
+        "{err}"
+    );
     assert!(
-        err.to_string().contains("visual perception is unavailable"),
+        matches!(
+            err,
+            Error::CapabilityUnavailable {
+                stage: "perception_runtime",
+                capability: "visual_perception",
+                reason: bm_core::CapabilityUnavailableReason::DisabledByPolicy,
+            }
+        ),
         "{err}"
     );
 }

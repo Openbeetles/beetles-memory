@@ -1569,6 +1569,29 @@ fn not_found(reason: &str) -> HttpRuntimeResponse {
 
 #[cfg(feature = "server-std")]
 pub fn console_error_to_http_response(error: bm_sdk::Error) -> HttpRuntimeResponse {
+    if let bm_sdk::Error::CapabilityUnavailable {
+        capability, reason, ..
+    } = &error
+    {
+        let (status_code, error_key) = match reason {
+            bm_sdk::CapabilityUnavailableReason::ForbiddenByPrivacyPolicy
+            | bm_sdk::CapabilityUnavailableReason::PermissionDenied => (403, "Forbidden"),
+            bm_sdk::CapabilityUnavailableReason::ForbiddenByProfile
+            | bm_sdk::CapabilityUnavailableReason::UncompiledFeature
+            | bm_sdk::CapabilityUnavailableReason::DisabledByPolicy => {
+                (422, "UnsupportedOperation")
+            }
+        };
+        return json_response(
+            status_code,
+            json!({
+                "status": "rejected",
+                "error_key": error_key,
+                "capability": capability,
+                "reason": reason.as_str(),
+            }),
+        );
+    }
     match error.class() {
         Some(bm_sdk::ErrorClass::InvalidInput) if error.stage() == "entry_governance_model" => {
             json_response(

@@ -2247,3 +2247,43 @@ fn v32_durable_turn_ops_enforce_receipts_and_multi_view_transport_policy() {
         .expect_err("mcp transport must reject host_ui view");
     assert_eq!(err.stage(), "transcript_view_policy");
 }
+
+#[test]
+fn adapter_dispatch_maps_capability_unavailable_to_structured_rejection() {
+    let store = MemoryStoreHandle::open_in_memory(
+        StoreBackendConfig::in_memory(host_test_profile()).expect("config"),
+    )
+    .expect("store");
+    let mut policy = MemoryCapabilityPolicy::strict_profile();
+    policy.communication_adapter_enabled = true;
+    policy.transcript_search_enabled = false;
+    let runtime = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-main", "owner-default").expect("identity"))
+        .scope(MemoryScope::new("local", "chat-1").expect("scope"))
+        .store(store)
+        .clock(Arc::new(FixedClock))
+        .capability_policy(policy)
+        .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+        .audit_sink(Arc::new(NoopMemoryAuditSink))
+        .build()
+        .expect("build runtime");
+
+    let search_cmd = decode_json_adapter_command(
+        AdapterOperation::SearchTranscripts,
+        r#"{"query_text":"needle","sort":"relevance_then_observed_at","lifecycle":"active_only","limit":4,"view":"host_ui"}"#,
+    )
+    .expect("decode search command");
+    let mut env = envelope(&runtime, AdapterOperation::SearchTranscripts, search_cmd);
+    env.transport = TransportKind::Http;
+    let resp = dispatch_adapter_command(&runtime, env)
+        .expect("capability unavailable must become AdapterResponse::Rejected");
+    match resp {
+        AdapterResponse::Rejected {
+            error_key, reason, ..
+        } => {
+            assert_eq!(error_key, AdapterErrorKey::UnsupportedOperation);
+            assert!(reason.contains("disabled_by_policy"), "{reason}");
+        }
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+}

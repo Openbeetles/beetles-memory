@@ -30,27 +30,15 @@ use crate::store_internal::perception::{
     PerceptionTurnTaintInput, PerceptionTurnTaintV1, PERCEPTION_EPISODE_SCHEMA_VERSION,
 };
 
-use crate::{CanonicalTurnDelta, Error, MemoryRuntime, ProfileId, Result, StoreEventScope};
-
-const MAX_RUNTIME_MEDIA_BYTES: usize = 32 * 1024 * 1024;
+use crate::{CanonicalTurnDelta, Error, MemoryRuntime, Result, StoreEventScope};
 
 const MAX_ACTIVE_INPUTS: usize = 128;
 
 const MAX_TAINTED_TURNS: usize = 4096;
 
-const MEDIA_TTL_SECS: u64 = 5 * 60;
-
-const MAX_FINAL_REQUEST_BYTES: usize = 64 * 1024 * 1024;
-
 const MAX_PROVIDER_RESPONSE_BYTES: usize = 64 * 1024;
 
 const MAX_PREPARED_PACKETS: usize = 128;
-
-const MAX_EPHEMERAL_MESSAGES: usize = 32;
-
-const MAX_EPHEMERAL_TEXT_BYTES: usize = 64 * 1024;
-
-const EPHEMERAL_TTL_SECS: u64 = 30 * 60;
 
 #[path = "perception/types.rs"]
 mod types;
@@ -182,6 +170,7 @@ pub(crate) struct RuntimePerceptionState {
         HashMap<String, (PerceptionHostHandle, TranscriptExternalContentManifestV1)>,
     next_revision: u64,
     media_bytes: usize,
+    pub(super) budget: bm_core::VisualPerceptionRuntimeBudget,
 }
 
 impl RuntimePerceptionState {
@@ -404,7 +393,7 @@ impl RuntimePerceptionState {
                     .media_evidence_allowed_for_source(entry.source_kind)
                 || observation.uncertainty != VisualObservationUncertainty::Low
                 || entry.parts.len() != 1
-                || entry.parts[0].bytes().len() > 8 * 1024 * 1024)
+                || entry.parts[0].bytes().len() > self.budget.max_durable_media_bytes)
         {
             return Err(invalid(
                 "Beetle observation cannot retain this visual media",
@@ -572,7 +561,8 @@ impl RuntimePerceptionState {
             media: None,
         };
         let media_bytes = if active.retain_media {
-            if input.media_parts.len() != 1 || input.media_parts[0].bytes().len() > 8 * 1024 * 1024
+            if input.media_parts.len() != 1
+                || input.media_parts[0].bytes().len() > self.budget.max_durable_media_bytes
             {
                 return Err(invalid("independent visual media shape is not admissible"));
             }
@@ -853,8 +843,13 @@ impl RuntimePerceptionState {
                 bytes: Arc::from(part.bytes),
             })
             .collect();
+        if parts.len() > self.budget.max_frames_per_stream {
+            return Err(invalid(
+                "visual input exceeds Runtime stream frame capacity",
+            ));
+        }
         let media_bytes = parts.iter().map(|part| part.bytes.len()).sum::<usize>();
-        if media_bytes > MAX_RUNTIME_MEDIA_BYTES {
+        if media_bytes > self.budget.max_runtime_media_bytes {
             return Err(invalid("visual input exceeds Runtime media capacity"));
         }
         if let Some(turn_id) = &input.scope.turn_id {
@@ -865,7 +860,7 @@ impl RuntimePerceptionState {
             }
         }
         let mut evicted_input_ids = Vec::new();
-        while self.media_bytes.saturating_add(media_bytes) > MAX_RUNTIME_MEDIA_BYTES
+        while self.media_bytes.saturating_add(media_bytes) > self.budget.max_runtime_media_bytes
             || self.active.len() >= MAX_ACTIVE_INPUTS
         {
             let Some(old) = self.active.pop_front() else {
@@ -1042,7 +1037,7 @@ impl RuntimePerceptionState {
             || prepared.packet.parts.len() != receipt.ordered_parts.len()
             || !valid_sha256(&receipt.final_request_sha256)
             || receipt.final_request_body.is_empty()
-            || receipt.final_request_body.len() > MAX_FINAL_REQUEST_BYTES
+            || receipt.final_request_body.len() > self.budget.max_final_request_bytes
             || receipt.final_request_sha256
                 != format!("sha256:{:x}", Sha256::digest(&receipt.final_request_body))
         {
@@ -1064,14 +1059,14 @@ impl RuntimePerceptionState {
                 || expected.source_key.host_id != handle.host_id
                 || expected.source_key.device_id != handle.device_id
                 || sent.sent_bytes.is_empty()
-                || sent.sent_bytes.len() > MAX_RUNTIME_MEDIA_BYTES
+                || sent.sent_bytes.len() > self.budget.max_runtime_media_bytes
             {
                 return Err(invalid("visual sent part differs from the prepared source"));
             }
             total_sent_media_bytes = total_sent_media_bytes
                 .checked_add(sent.sent_bytes.len())
                 .ok_or_else(|| invalid("visual receipt media size overflow"))?;
-            if total_sent_media_bytes > MAX_RUNTIME_MEDIA_BYTES {
+            if total_sent_media_bytes > self.budget.max_runtime_media_bytes {
                 return Err(invalid("visual receipt media exceeds the runtime limit"));
             }
             let position = (sent.message_index, sent.content_index);
@@ -1330,7 +1325,9 @@ impl RuntimePerceptionState {
                     .ok_or_else(|| {
                         invalid("durable visual media expired before canonical intake")
                     })?;
-                if active.parts.len() != 1 || active.parts[0].bytes().len() > 8 * 1024 * 1024 {
+                if active.parts.len() != 1
+                    || active.parts[0].bytes().len() > self.budget.max_durable_media_bytes
+                {
                     return Err(invalid("durable visual media shape is not admissible"));
                 }
                 let part = &active.parts[0];
@@ -1633,12 +1630,15 @@ impl RuntimePerceptionState {
     }
 
     fn prune_expired(&mut self, now_secs: u64) {
-        self.ephemeral_turns
-            .retain(|turn| now_secs.saturating_sub(turn.admitted_at_secs) < EPHEMERAL_TTL_SECS);
+        self.ephemeral_turns.retain(|turn| {
+            now_secs.saturating_sub(turn.admitted_at_secs) < self.budget.ephemeral_ttl_secs
+        });
         let expired: Vec<String> = self
             .active
             .iter()
-            .filter(|entry| now_secs.saturating_sub(entry.admitted_at_secs) >= MEDIA_TTL_SECS)
+            .filter(|entry| {
+                now_secs.saturating_sub(entry.admitted_at_secs) >= self.budget.media_ttl_secs
+            })
             .map(|entry| entry.input_id.clone())
             .collect();
         if expired.is_empty() {
@@ -1714,7 +1714,9 @@ impl RuntimePerceptionState {
             .iter()
             .map(|message| message.content.len())
             .sum::<usize>();
-        if text_bytes > MAX_EPHEMERAL_TEXT_BYTES || messages.len() > MAX_EPHEMERAL_MESSAGES {
+        if text_bytes > self.budget.max_ephemeral_text_bytes
+            || messages.len() > self.budget.max_ephemeral_messages
+        {
             return Err(invalid("ephemeral turn exceeds the in-memory text limit"));
         }
         if self
@@ -1730,14 +1732,14 @@ impl RuntimePerceptionState {
             .map(|turn| turn.messages.len())
             .sum::<usize>()
             .saturating_add(messages.len())
-            > MAX_EPHEMERAL_MESSAGES
+            > self.budget.max_ephemeral_messages
             || self
                 .ephemeral_turns
                 .iter()
                 .map(|turn| turn.text_bytes)
                 .sum::<usize>()
                 .saturating_add(text_bytes)
-                > MAX_EPHEMERAL_TEXT_BYTES
+                > self.budget.max_ephemeral_text_bytes
         {
             self.ephemeral_turns.pop_front();
         }
@@ -1827,3 +1829,168 @@ use self::manifest_and_episode_ops::packet_digest;
 use self::manifest_and_episode_ops::valid_id;
 #[allow(unused_imports)]
 use self::manifest_and_episode_ops::valid_sha256;
+
+#[cfg(test)]
+mod budget_enforcement_tests {
+    use super::*;
+    use bm_core::memory::{
+        PerceptionModality, PerceptionSource, VisualFrame, VisualFrameStream, VisualImage,
+        VisualMediaUnit,
+    };
+
+    fn tiny_png(len: usize) -> Vec<u8> {
+        let mut bytes: Vec<u8> = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082"
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        bytes.resize(len.max(bytes.len()), 0xAB);
+        bytes
+    }
+
+    #[test]
+    fn linux_device_embedded_budget_enforces_16_frame_and_8_mib_runtime_caps() {
+        let mut state = RuntimePerceptionState::default();
+        state.budget = bm_core::VisualPerceptionRuntimeBudget {
+            max_runtime_media_bytes: 8 * 1024 * 1024,
+            max_frames_per_stream: 16,
+            max_durable_media_bytes: 2 * 1024 * 1024,
+            max_final_request_bytes: 16 * 1024 * 1024,
+            max_ephemeral_messages: 16,
+            max_ephemeral_text_bytes: 32 * 1024,
+            media_ttl_secs: 300,
+            ephemeral_ttl_secs: 1800,
+        };
+        let handle = state
+            .register_host("host-linux".into(), Some("cam-0".into()))
+            .unwrap();
+        state
+            .set_tool_registry(
+                &handle,
+                VisualToolRegistrySnapshot::new(
+                    PerceptionCapabilitySnapshot {
+                        host_id: "host-linux".into(),
+                        device_id: "cam-0".into(),
+                        sensor_id: "camera".into(),
+                        tool_id: "cam-tool".into(),
+                        tool_registry_revision: 1,
+                        authorization_generation: 1,
+                        state: PerceptionCapabilityState::Available,
+                        unavailable_reason: None,
+                        visual_forms: vec![VisualCaptureForm::FrameStream],
+                    },
+                    PerceptionRetentionCeiling::CurrentTurn,
+                    true,
+                ),
+            )
+            .unwrap();
+
+        let make_stream = |input_id: &str, source_id: &str, count: usize, frame_bytes: usize| {
+            let key = PerceptionSourceKey {
+                subject_incarnation: 1,
+                host_id: "host-linux".into(),
+                device_id: Some("cam-0".into()),
+                source_id: source_id.into(),
+                source_generation: 1,
+            };
+            let img = VisualImage {
+                media: VisualMediaUnit::new("image/png", tiny_png(frame_bytes)).unwrap(),
+                width: 1,
+                height: 1,
+                derivation: None,
+            };
+            let env = PerceptionInputEnvelope {
+                input_id: input_id.into(),
+                modality: PerceptionModality::Visual,
+                source: PerceptionSource {
+                    key: key.clone(),
+                    kind: PerceptionSourceKind::HostVisualObservation,
+                    source_ref: PerceptionSourceRef::Sensor {
+                        sensor_id: "camera".into(),
+                    },
+                },
+                scope: PerceptionScope {
+                    memory_space_id: "space:owner-default".into(),
+                    subject_id: "subject-default".into(),
+                    relationship_id: None,
+                    session_id: "chat-1".into(),
+                    turn_id: Some("turn-1".into()),
+                    step_id: None,
+                },
+                time: PerceptionTime {
+                    observed_at_unix_ms: Some(1_000),
+                    presented_at_unix_ms: 1_000,
+                },
+                revoke_epoch: 0,
+                payload: VisualInput::FrameStream(VisualFrameStream {
+                    stream_id: format!("stream-{source_id}"),
+                    stopped: false,
+                    frames: (0..count)
+                        .map(|idx| VisualFrame {
+                            sequence: (idx + 1) as u64,
+                            observed_at_unix_ms: 1_000 + idx as u64,
+                            image: img.clone(),
+                        })
+                        .collect(),
+                }),
+            };
+            (key, env)
+        };
+
+        let (key_frames, env_frames) = make_stream("in-17-frames", "s-frames", 17, 67);
+        state
+            .authorize_source(
+                &handle,
+                VisualSourceAuthorization {
+                    source_key: key_frames,
+                    source_kind: PerceptionSourceKind::HostVisualObservation,
+                    revoke_epoch: 0,
+                    authorization_generation: 1,
+                    retention_ceiling: PerceptionRetentionCeiling::CurrentTurn,
+                    user_consent_attested: true,
+                    user_attachment: None,
+                    audio_free_video_sha256: None,
+                },
+            )
+            .unwrap();
+        let err = state
+            .submit_visual(
+                &handle,
+                env_frames,
+                PerceptionRetentionCeiling::CurrentTurn,
+                VisualTurnPosition::BeforeFirstAssistant,
+                None,
+                100,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("stream frame capacity"), "{err}");
+
+        let (key_bytes, env_bytes) = make_stream("in-over-8m", "s-bytes", 2, 4 * 1024 * 1024 + 1);
+        state
+            .authorize_source(
+                &handle,
+                VisualSourceAuthorization {
+                    source_key: key_bytes,
+                    source_kind: PerceptionSourceKind::HostVisualObservation,
+                    revoke_epoch: 0,
+                    authorization_generation: 1,
+                    retention_ceiling: PerceptionRetentionCeiling::CurrentTurn,
+                    user_consent_attested: true,
+                    user_attachment: None,
+                    audio_free_video_sha256: None,
+                },
+            )
+            .unwrap();
+        let err = state
+            .submit_visual(
+                &handle,
+                env_bytes,
+                PerceptionRetentionCeiling::CurrentTurn,
+                VisualTurnPosition::BeforeFirstAssistant,
+                None,
+                100,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("Runtime media capacity"), "{err}");
+    }
+}

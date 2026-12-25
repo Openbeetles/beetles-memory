@@ -1644,7 +1644,11 @@ impl MemoryRuntime {
 
     pub fn replay(&self, _request: MemoryReplayRequest) -> Result<MemoryReplayReport> {
         self.ensure_visible("replay", self.capabilities.replay)?;
-        Err(Error::config_code("replay", "forbidden_by_profile"))
+        Err(Error::capability_unavailable(
+            "replay",
+            "replay",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
+        ))
     }
 
     pub fn export_memory_space(
@@ -1652,9 +1656,10 @@ impl MemoryRuntime {
         _request: MemorySpaceExportRequest,
     ) -> Result<MemorySpaceExportReport> {
         self.ensure_visible("export_memory_space", self.capabilities.export)?;
-        Err(Error::config_code(
+        Err(Error::capability_unavailable(
             "export_memory_space",
-            "forbidden_by_profile",
+            "export_memory_space",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 
@@ -1663,9 +1668,10 @@ impl MemoryRuntime {
         _request: MemorySpaceExportRequest,
     ) -> Result<MemorySpaceExportReport> {
         self.ensure_visible("export_memory_space", self.capabilities.export)?;
-        Err(Error::config_code(
+        Err(Error::capability_unavailable(
             "export_memory_space",
-            "forbidden_by_profile",
+            "export_memory_space",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 
@@ -1674,9 +1680,10 @@ impl MemoryRuntime {
         _request: MemorySpaceImportRequest,
     ) -> Result<MemorySpaceImportReport> {
         self.ensure_visible("import_memory_space", self.capabilities.import)?;
-        Err(Error::config_code(
+        Err(Error::capability_unavailable(
             "import_memory_space",
-            "forbidden_by_profile",
+            "import_memory_space",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 

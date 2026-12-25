@@ -1,5 +1,5 @@
 {
-  "schema": "beetle-memory.platform.capability.v6",
+  "schema": "beetle-memory.platform.capability.v7",
   "profile": "profile-desktop-macos-embedded-sdk",
   "target": "target-desktop-macos",
   "role": "role-embedded-sdk",
@@ -37,7 +37,8 @@
     "long_term_control_inspect": true,
     "long_term_control_mutation": true,
     "long_term_control_policy": true,
-    "long_term_control_bulk_forget": true
+    "long_term_control_bulk_forget": true,
+    "visual_perception": true
   },
   "lifecycle": {
     "recover": true,

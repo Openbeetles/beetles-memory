@@ -1323,9 +1323,12 @@ impl MemoryRuntime {
     pub(super) fn perception_state(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, RuntimePerceptionState>> {
-        self.perception
-            .lock()
-            .map_err(|_| Error::config("perception_runtime", "perception state lock is poisoned"))
+        let budget = self.runtime_budget().visual_perception_budget;
+        let mut guard = self.perception.lock().map_err(|_| {
+            Error::config("perception_runtime", "perception state lock is poisoned")
+        })?;
+        guard.budget = budget;
+        Ok(guard)
     }
 
     pub(super) fn prepare_visual_delivery_with_taint(
@@ -1437,19 +1440,18 @@ impl MemoryRuntime {
         if self.visual_sdk_profile_supported() {
             self.ensure_subject_authority()
         } else {
-            Err(invalid(
-                "visual perception is unavailable for this SDK profile",
+            Err(Error::capability_unavailable(
+                "perception_runtime",
+                "visual_perception",
+                crate::capability::capability_unavailable_reason(
+                    self.capabilities.visual_perception,
+                ),
             ))
         }
     }
 
     pub(crate) fn visual_sdk_profile_supported(&self) -> bool {
-        matches!(
-            self.config.profile,
-            ProfileId::DesktopMacosStandaloneMemory
-                | ProfileId::DesktopMacosEmbeddedSdk
-                | ProfileId::DesktopMacosDevFull
-        )
+        self.capabilities.visual_perception.visible
     }
 }
 

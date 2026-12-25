@@ -1071,10 +1071,12 @@ impl MemoryRuntime {
         if visibility.visible {
             return Ok(());
         }
+        let reason = crate::capability::capability_unavailable_reason(visibility);
         self.audit(operation, false, "operation_not_visible_for_profile");
-        Err(Error::config(
+        Err(Error::capability_unavailable(
             "memory_runtime_operation",
-            format!("{operation} is not visible for current profile"),
+            operation,
+            reason,
         ))
     }
 

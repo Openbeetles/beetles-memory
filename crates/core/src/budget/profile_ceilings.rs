@@ -87,6 +87,54 @@ pub(super) fn scale_optional_usize(ceiling: usize, scale: u32) -> usize {
     }
 }
 
+pub(super) fn clamp_visual_perception_budget(
+    mut budget: VisualPerceptionRuntimeBudget,
+    store_budget: StoreRuntimeBudget,
+) -> VisualPerceptionRuntimeBudget {
+    if budget.max_runtime_media_bytes == 0 {
+        return VisualPerceptionRuntimeBudget::disabled();
+    }
+    budget.max_durable_media_bytes = budget
+        .max_durable_media_bytes
+        .min(store_budget.blob_max_bytes);
+    budget
+}
+
+pub(super) fn compile_visual_perception_budget(
+    ceiling: VisualPerceptionRuntimeBudget,
+    source_scale: u32,
+    store_budget: StoreRuntimeBudget,
+) -> VisualPerceptionRuntimeBudget {
+    if ceiling.max_runtime_media_bytes == 0 {
+        return VisualPerceptionRuntimeBudget::disabled();
+    }
+    clamp_visual_perception_budget(
+        VisualPerceptionRuntimeBudget {
+            max_runtime_media_bytes: scale_usize(ceiling.max_runtime_media_bytes, source_scale)
+                .max(1024 * 1024)
+                .min(ceiling.max_runtime_media_bytes),
+            max_frames_per_stream: scale_usize(ceiling.max_frames_per_stream, source_scale)
+                .max(4)
+                .min(ceiling.max_frames_per_stream),
+            max_durable_media_bytes: scale_usize(ceiling.max_durable_media_bytes, source_scale)
+                .max(256 * 1024)
+                .min(ceiling.max_durable_media_bytes),
+            max_final_request_bytes: scale_usize(ceiling.max_final_request_bytes, source_scale)
+                .max(2 * 1024 * 1024)
+                .min(ceiling.max_final_request_bytes),
+            max_ephemeral_messages: scale_usize(ceiling.max_ephemeral_messages, source_scale)
+                .max(4)
+                .min(ceiling.max_ephemeral_messages),
+            max_ephemeral_text_bytes: scale_usize(ceiling.max_ephemeral_text_bytes, source_scale)
+                .max(4 * 1024)
+                .min(ceiling.max_ephemeral_text_bytes),
+            media_ttl_secs: ceiling.media_ttl_secs,
+            ephemeral_ttl_secs: ceiling.ephemeral_ttl_secs,
+        },
+        store_budget,
+    )
+}
+
 pub(super) fn compile_transcript_governance_budget(
     ceiling: TranscriptGovernanceBudget,
     source_scale: u32,
@@ -442,6 +490,7 @@ pub(super) struct ProfileBudgetCeiling {
     pub(super) runtime_job_budget: RuntimeJobBudget,
     pub(super) llm_gateway_budget: LlmGatewayBudget,
     pub(super) transcript_governance_budget: TranscriptGovernanceBudget,
+    pub(super) visual_perception_budget: VisualPerceptionRuntimeBudget,
     pub(super) p0_min_records: usize,
     pub(super) p0_min_recall_items: usize,
     pub(super) p0_min_events: usize,
@@ -454,6 +503,42 @@ pub(super) struct ProfileBudgetCeiling {
     pub(super) p0_min_maintenance_chars: usize,
     pub(super) p0_min_maintenance_bytes: usize,
 }
+
+const DESKTOP_AND_SERVER_VISUAL_BUDGET: VisualPerceptionRuntimeBudget =
+    VisualPerceptionRuntimeBudget {
+        max_runtime_media_bytes: 32 * 1024 * 1024,
+        max_frames_per_stream: 64,
+        max_durable_media_bytes: 8 * 1024 * 1024,
+        max_final_request_bytes: 64 * 1024 * 1024,
+        max_ephemeral_messages: 32,
+        max_ephemeral_text_bytes: 64 * 1024,
+        media_ttl_secs: 300,
+        ephemeral_ttl_secs: 1800,
+    };
+
+const LINUX_DEVICE_EMBEDDED_VISUAL_BUDGET: VisualPerceptionRuntimeBudget =
+    VisualPerceptionRuntimeBudget {
+        max_runtime_media_bytes: 8 * 1024 * 1024,
+        max_frames_per_stream: 16,
+        max_durable_media_bytes: 2 * 1024 * 1024,
+        max_final_request_bytes: 16 * 1024 * 1024,
+        max_ephemeral_messages: 16,
+        max_ephemeral_text_bytes: 32 * 1024,
+        media_ttl_secs: 300,
+        ephemeral_ttl_secs: 1800,
+    };
+
+const LINUX_DEVICE_STANDALONE_VISUAL_BUDGET: VisualPerceptionRuntimeBudget =
+    VisualPerceptionRuntimeBudget {
+        max_runtime_media_bytes: 16 * 1024 * 1024,
+        max_frames_per_stream: 32,
+        max_durable_media_bytes: 4 * 1024 * 1024,
+        max_final_request_bytes: 32 * 1024 * 1024,
+        max_ephemeral_messages: 24,
+        max_ephemeral_text_bytes: 48 * 1024,
+        media_ttl_secs: 300,
+        ephemeral_ttl_secs: 1800,
+    };
 
 pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetCeiling {
     match profile {
@@ -486,6 +571,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             tool_payload_inline_max_bytes: 512,
             tool_payload_blob_max_bytes: 0,
             max_items_per_append_batch: 4,
+            visual_perception_budget: VisualPerceptionRuntimeBudget::disabled(),
         }),
         ProfileId::EspStandaloneMemory => profile_budget(ProfileBudgetSpec {
             store_working_set: StoreWorkingSetBudget::new(MB, 1024, 512),
@@ -516,6 +602,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             tool_payload_inline_max_bytes: 512,
             tool_payload_blob_max_bytes: 0,
             max_items_per_append_batch: 8,
+            visual_perception_budget: VisualPerceptionRuntimeBudget::disabled(),
         }),
         ProfileId::LinuxDeviceEmbeddedSdk => profile_budget(ProfileBudgetSpec {
             store_working_set: StoreWorkingSetBudget::new(8 * MB, 2048, 1024),
@@ -546,6 +633,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             tool_payload_inline_max_bytes: 2 * 1024,
             tool_payload_blob_max_bytes: 64 * 1024,
             max_items_per_append_batch: 16,
+            visual_perception_budget: LINUX_DEVICE_EMBEDDED_VISUAL_BUDGET,
         }),
         ProfileId::LinuxDeviceStandaloneMemory => profile_budget(ProfileBudgetSpec {
             store_working_set: StoreWorkingSetBudget::new(16 * MB, 4096, 2048),
@@ -576,6 +664,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             tool_payload_inline_max_bytes: 4 * 1024,
             tool_payload_blob_max_bytes: 128 * 1024,
             max_items_per_append_batch: 32,
+            visual_perception_budget: LINUX_DEVICE_STANDALONE_VISUAL_BUDGET,
         }),
         ProfileId::DesktopMacosEmbeddedSdk
         | ProfileId::DesktopLinuxEmbeddedSdk
@@ -608,6 +697,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             tool_payload_inline_max_bytes: 4 * 1024,
             tool_payload_blob_max_bytes: 256 * 1024,
             max_items_per_append_batch: 32,
+            visual_perception_budget: DESKTOP_AND_SERVER_VISUAL_BUDGET,
         }),
         ProfileId::DesktopMacosStandaloneMemory => profile_budget(ProfileBudgetSpec {
             store_working_set: StoreWorkingSetBudget::new(64 * MB, 8192, 8192),
@@ -638,6 +728,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             tool_payload_inline_max_bytes: 8 * 1024,
             tool_payload_blob_max_bytes: 512 * 1024,
             max_items_per_append_batch: 64,
+            visual_perception_budget: DESKTOP_AND_SERVER_VISUAL_BUDGET,
         }),
         ProfileId::ServerLinuxMemoryGateway => profile_budget(ProfileBudgetSpec {
             store_working_set: StoreWorkingSetBudget::new(96 * MB, 16_384, 8192),
@@ -668,6 +759,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             tool_payload_inline_max_bytes: 8 * 1024,
             tool_payload_blob_max_bytes: 1024 * 1024,
             max_items_per_append_batch: 64,
+            visual_perception_budget: DESKTOP_AND_SERVER_VISUAL_BUDGET,
         }),
         ProfileId::DesktopMacosDevFull
         | ProfileId::DesktopWindowsDevFull
@@ -700,6 +792,7 @@ pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetC
             tool_payload_inline_max_bytes: 16 * 1024,
             tool_payload_blob_max_bytes: 2 * 1024 * 1024,
             max_items_per_append_batch: 128,
+            visual_perception_budget: DESKTOP_AND_SERVER_VISUAL_BUDGET,
         }),
     }
 }
@@ -735,6 +828,7 @@ pub(super) struct ProfileBudgetSpec {
     pub(super) tool_payload_inline_max_bytes: usize,
     pub(super) tool_payload_blob_max_bytes: usize,
     pub(super) max_items_per_append_batch: usize,
+    pub(super) visual_perception_budget: VisualPerceptionRuntimeBudget,
 }
 
 pub(super) const fn profile_budget(spec: ProfileBudgetSpec) -> ProfileBudgetCeiling {
@@ -875,6 +969,7 @@ pub(super) const fn profile_budget(spec: ProfileBudgetSpec) -> ProfileBudgetCeil
             tool_payload_blob_max_bytes: spec.tool_payload_blob_max_bytes,
             max_items_per_append_batch: spec.max_items_per_append_batch,
         },
+        visual_perception_budget: spec.visual_perception_budget,
         p0_min_records: 64,
         p0_min_recall_items: 4,
         p0_min_events: 64,

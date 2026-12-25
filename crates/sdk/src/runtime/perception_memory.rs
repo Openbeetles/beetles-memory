@@ -59,6 +59,8 @@ impl MemoryRuntime {
         client: &mut dyn BeetleVisualInferenceClient,
     ) -> Result<VisualMemoryObservationDecision> {
         self.ensure_visible("visual_memory.infer", self.capabilities.write)?;
+        self.ensure_visual_sdk_profile()?;
+        let budget = self.runtime_budget().visual_perception_budget;
         let host_reply_delivered = self.has_verified_host_delivery(input_id)?;
         let input = self.visual_inference_input(input_id)?;
         if !input.retention.permits_durable_semantic() {
@@ -93,7 +95,7 @@ impl MemoryRuntime {
         if response.recipient_id != input.recipient_id
             || response.request_commitment != commitment
             || response.sent_request_body.is_empty()
-            || response.sent_request_body.len() > 64 * 1024 * 1024
+            || response.sent_request_body.len() > budget.max_final_request_bytes
             || response.ordered_sent_parts.len() != input.media_parts.len()
             || response.response_body.is_empty()
             || response.response_body.len() > 64 * 1024
@@ -119,7 +121,7 @@ impl MemoryRuntime {
                 || sent.step_id != expected.step_id
                 || sent.parent_sha256 != expected.sha256
                 || sent.sent_bytes.is_empty()
-                || sent.sent_bytes.len() > 32 * 1024 * 1024
+                || sent.sent_bytes.len() > budget.max_runtime_media_bytes
                 || (sent.sent_bytes.as_slice() != expected.bytes()
                     && sent.transform_steps.is_empty())
                 || (sent.wire_role == crate::ProviderVisualWireRole::User
@@ -141,7 +143,7 @@ impl MemoryRuntime {
             }
             previous_position = Some(position);
             sent_bytes_total = sent_bytes_total.saturating_add(sent.sent_bytes.len());
-            if sent_bytes_total > 64 * 1024 * 1024 {
+            if sent_bytes_total > budget.max_final_request_bytes {
                 return Err(invalid(
                     "independent visual inference media exceeds request budget",
                 ));
@@ -257,7 +259,7 @@ impl MemoryRuntime {
                 .media_evidence_allowed_for_source(input.source_kind)
             && observation.uncertainty == VisualObservationUncertainty::Low
             && input.media_parts.len() == 1
-            && input.media_parts[0].bytes().len() <= 8 * 1024 * 1024;
+            && input.media_parts[0].bytes().len() <= budget.max_durable_media_bytes;
         self.record_beetle_visual_observation(
             input_id,
             &response.response_body,

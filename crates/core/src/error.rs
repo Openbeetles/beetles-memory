@@ -8,6 +8,34 @@ pub enum ErrorClass {
     InvalidInput,
     NotFound,
     Conflict,
+    CapabilityUnavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapabilityUnavailableReason {
+    ForbiddenByProfile,
+    UncompiledFeature,
+    DisabledByPolicy,
+    ForbiddenByPrivacyPolicy,
+    PermissionDenied,
+}
+
+impl CapabilityUnavailableReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ForbiddenByProfile => "forbidden_by_profile",
+            Self::UncompiledFeature => "uncompiled_feature",
+            Self::DisabledByPolicy => "disabled_by_policy",
+            Self::ForbiddenByPrivacyPolicy => "forbidden_by_privacy_policy",
+            Self::PermissionDenied => "permission_denied",
+        }
+    }
+}
+
+impl std::fmt::Display for CapabilityUnavailableReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// 项目统一错误类型。各层通过 `?` 与 `.map_err()` 收敛；stage 为编译期字面量，避免错误路径堆分配。
@@ -58,6 +86,13 @@ pub enum Error {
     Conflict {
         message: String,
         stage: &'static str,
+    },
+
+    #[error("capability unavailable: {capability} ({reason}) (stage: {stage})")]
+    CapabilityUnavailable {
+        stage: &'static str,
+        capability: &'static str,
+        reason: CapabilityUnavailableReason,
     },
 
     #[error("IO: {source} (stage: {stage})")]
@@ -211,6 +246,20 @@ impl Error {
 
     #[cold]
     #[inline(never)]
+    pub const fn capability_unavailable(
+        stage: &'static str,
+        capability: &'static str,
+        reason: CapabilityUnavailableReason,
+    ) -> Self {
+        Error::CapabilityUnavailable {
+            stage,
+            capability,
+            reason,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
     pub fn io(stage: &'static str, source: std::io::Error) -> Self {
         Error::Io { source, stage }
     }
@@ -237,6 +286,7 @@ impl Error {
             Error::InvalidInput { stage, .. } => stage,
             Error::NotFound { stage, .. } => stage,
             Error::Conflict { stage, .. } => stage,
+            Error::CapabilityUnavailable { stage, .. } => stage,
             Error::Io { stage, .. } => stage,
             Error::Esp { stage, .. } => stage,
             Error::Http { stage, .. } => stage,
@@ -249,6 +299,7 @@ impl Error {
             Error::InvalidInput { .. } => Some(ErrorClass::InvalidInput),
             Error::NotFound { .. } => Some(ErrorClass::NotFound),
             Error::Conflict { .. } => Some(ErrorClass::Conflict),
+            Error::CapabilityUnavailable { .. } => Some(ErrorClass::CapabilityUnavailable),
             _ => self.nested_memory_error().and_then(Error::class),
         }
     }
@@ -320,6 +371,13 @@ impl Error {
             Error::InvalidInput { message, .. } => Error::InvalidInput { message, stage },
             Error::NotFound { message, .. } => Error::NotFound { message, stage },
             Error::Conflict { message, .. } => Error::Conflict { message, stage },
+            Error::CapabilityUnavailable {
+                capability, reason, ..
+            } => Error::CapabilityUnavailable {
+                stage,
+                capability,
+                reason,
+            },
             Error::Io { source, .. } => Error::Io { source, stage },
             Error::Esp { code, .. } => Error::Esp { code, stage },
             Error::Http { status_code, .. } => Error::Http { status_code, stage },
@@ -340,10 +398,24 @@ mod tests {
         let invalid = Error::invalid_input("owner_locator", "invalid");
         let missing = Error::not_found("owner_locator", "missing");
         let stale = Error::conflict("owner_locator", "stale");
+        let unavailable = Error::capability_unavailable(
+            "perception_runtime",
+            "visual_perception",
+            super::CapabilityUnavailableReason::ForbiddenByProfile,
+        );
 
         assert_eq!(invalid.class(), Some(ErrorClass::InvalidInput));
         assert_eq!(missing.class(), Some(ErrorClass::NotFound));
         assert_eq!(stale.class(), Some(ErrorClass::Conflict));
+        assert_eq!(unavailable.class(), Some(ErrorClass::CapabilityUnavailable));
+        assert_eq!(unavailable.stage(), "perception_runtime");
+        assert_eq!(
+            unavailable.to_string(),
+            "capability unavailable: visual_perception (forbidden_by_profile) (stage: perception_runtime)"
+        );
+        let restaged = unavailable.with_stage("visual_memory_management");
+        assert_eq!(restaged.stage(), "visual_memory_management");
+        assert_eq!(restaged.class(), Some(ErrorClass::CapabilityUnavailable));
         assert_eq!(stale.http_status_code(), None);
     }
 

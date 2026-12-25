@@ -39,6 +39,35 @@ fn accepts<T: PartialEq>(filter: &[T], value: &T) -> bool {
     filter.is_empty() || filter.contains(value)
 }
 
+const MAX_GRAPH_DISPLAY_LABEL_CHARS: usize = 128;
+const MAX_GRAPH_CANONICAL_ENTITY_CHARS: usize = 64;
+const MAX_GRAPH_CANONICAL_ENTITIES_PER_NODE: usize = 8;
+const MAX_GRAPH_ENTITY_FILTER_CHARS: usize = 128;
+
+fn sanitize_public_graph_display_label(raw: &str, max_chars: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let lowered = trimmed.to_lowercase();
+    if lowered.contains('/')
+        || lowered.contains('\\')
+        || lowered.contains(":path:")
+        || bm_core::memory::FORBIDDEN_PROJECTION_PRIVATE_MARKERS
+            .iter()
+            .any(|marker| lowered.contains(marker))
+    {
+        return None;
+    }
+    let capped: String = trimmed.chars().take(max_chars).collect();
+    let final_str = capped.trim();
+    if final_str.is_empty() {
+        None
+    } else {
+        Some(final_str.to_string())
+    }
+}
+
 impl<'a> GraphPage<'a> {
     pub(super) fn new(
         runtime: &MemoryRuntime,
@@ -53,6 +82,18 @@ impl<'a> GraphPage<'a> {
         f.edge_kinds.dedup();
         f.owner_planes.sort();
         f.owner_planes.dedup();
+        if let Some(raw_filter) = f.entity_filter.take() {
+            let trimmed = raw_filter.trim();
+            if !trimmed.is_empty() {
+                if trimmed.chars().count() > MAX_GRAPH_ENTITY_FILTER_CHARS {
+                    return Err(Error::invalid_input(
+                        STAGE,
+                        "entity_filter exceeds maximum length",
+                    ));
+                }
+                f.entity_filter = Some(trimmed.to_lowercase());
+            }
+        }
         let config = &runtime.config;
         let mount = &config.scoped_runtime;
         let binding = key.graph_tag(
@@ -148,7 +189,7 @@ impl<'a> GraphPage<'a> {
     pub(super) fn project(
         &self,
         graph: &LoadedMemoryGraphClosure,
-        eligible: BTreeMap<String, GovernedMemoryOwnerPlane>,
+        eligible: BTreeMap<String, EligibleNodeDisplay>,
         availability: Availability,
         budget: &Budget<'_>,
     ) -> Result<MemoryGraphListReport> {
@@ -187,14 +228,86 @@ impl<'a> GraphPage<'a> {
         let mut nodes = BTreeMap::new();
         let mut ids = BTreeMap::new();
         for node in &graph.nodes {
-            let Some(plane) = eligible.get(&node.node_id) else {
+            let Some(display) = eligible.get(&node.node_id) else {
                 continue;
             };
+            let plane = &display.owner_plane;
             if !accepts(&filter.node_kinds, &node.kind)
                 || !accepts(&filter.owner_planes, plane)
                 || hidden_nodes.contains(&node.node_id)
             {
                 continue;
+            }
+            let evidence_refs = refs(&node.evidence_refs, &hidden_sources);
+            let supporting_citation_count = u32::try_from(evidence_refs.len()).unwrap_or(u32::MAX);
+            let (display_label, canonical_entities, updated_at) = match &display.source {
+                EligibleNodeSource::LongTerm {
+                    topic,
+                    canonical_entities,
+                    updated_at,
+                } => {
+                    let label =
+                        sanitize_public_graph_display_label(topic, MAX_GRAPH_DISPLAY_LABEL_CHARS);
+                    let mut entities = Vec::new();
+                    for entity in canonical_entities {
+                        if entity
+                            .evidence_refs
+                            .iter()
+                            .all(|ev| hidden_sources.contains(&ev.source_ref))
+                        {
+                            continue;
+                        }
+                        if let Some(clean) = entity.display_label.as_deref().and_then(|value| {
+                            sanitize_public_graph_display_label(
+                                value,
+                                MAX_GRAPH_CANONICAL_ENTITY_CHARS,
+                            )
+                        }) {
+                            if !entities.contains(&clean) {
+                                entities.push(clean);
+                                if entities.len() >= MAX_GRAPH_CANONICAL_ENTITIES_PER_NODE {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    (label, entities, Some(*updated_at))
+                }
+                EligibleNodeSource::EvidenceDocument(summary) => {
+                    let label = if summary.projection_content_allowed {
+                        summary
+                            .logical_document_id
+                            .as_deref()
+                            .and_then(|value| {
+                                sanitize_public_graph_display_label(
+                                    value,
+                                    MAX_GRAPH_DISPLAY_LABEL_CHARS,
+                                )
+                            })
+                            .or_else(|| {
+                                summary.collection_id.as_deref().and_then(|value| {
+                                    sanitize_public_graph_display_label(
+                                        value,
+                                        MAX_GRAPH_DISPLAY_LABEL_CHARS,
+                                    )
+                                })
+                            })
+                    } else {
+                        None
+                    };
+                    (label, Vec::new(), Some(summary.updated_at))
+                }
+            };
+            if let Some(needle) = filter.entity_filter.as_deref() {
+                let matched = display_label
+                    .as_deref()
+                    .is_some_and(|label| label.to_lowercase().contains(needle))
+                    || canonical_entities
+                        .iter()
+                        .any(|entity| entity.to_lowercase().contains(needle));
+                if !matched {
+                    continue;
+                }
             }
             let id = self.id(b"node", &node.node_id)?;
             ids.insert(&node.node_id, id.clone());
@@ -204,7 +317,11 @@ impl<'a> GraphPage<'a> {
                     node_id: id,
                     kind: node.kind,
                     owner_plane: *plane,
-                    evidence_refs: refs(&node.evidence_refs, &hidden_sources),
+                    evidence_refs,
+                    display_label,
+                    canonical_entities,
+                    supporting_citation_count,
+                    updated_at,
                 },
             );
         }

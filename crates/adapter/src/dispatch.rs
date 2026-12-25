@@ -120,9 +120,34 @@ pub fn dispatch_adapter_command_with_services(
             reason: reason.to_string(),
         });
     }
-    runtime.execute_with_runtime_budget_lease(lease, || {
+    let request_id = envelope.request_id.clone();
+    let audit_id = envelope.audit_id.clone();
+    match runtime.execute_with_runtime_budget_lease(lease, || {
         dispatch_adapter_command_with_services_in_lease(runtime, envelope, services)
-    })
+    }) {
+        Err(bm_sdk::Error::CapabilityUnavailable {
+            capability, reason, ..
+        }) => {
+            let error_key = match reason {
+                bm_sdk::CapabilityUnavailableReason::ForbiddenByPrivacyPolicy
+                | bm_sdk::CapabilityUnavailableReason::PermissionDenied => {
+                    AdapterErrorKey::Forbidden
+                }
+                bm_sdk::CapabilityUnavailableReason::ForbiddenByProfile
+                | bm_sdk::CapabilityUnavailableReason::UncompiledFeature
+                | bm_sdk::CapabilityUnavailableReason::DisabledByPolicy => {
+                    AdapterErrorKey::UnsupportedOperation
+                }
+            };
+            Ok(AdapterResponse::Rejected {
+                request_id,
+                audit_id,
+                error_key,
+                reason: format!("capability unavailable: {capability} ({reason})"),
+            })
+        }
+        other => other,
+    }
 }
 
 fn dispatch_adapter_command_with_services_in_lease(

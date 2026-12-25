@@ -29,6 +29,7 @@ pub struct MemoryCapabilityPolicy {
     pub long_term_control_mutation_enabled: bool,
     pub long_term_control_policy_enabled: bool,
     pub long_term_control_bulk_forget_enabled: bool,
+    pub visual_perception_enabled: bool,
     pub adapter: MemoryAdapterCapabilityPolicy,
 }
 
@@ -57,6 +58,7 @@ impl MemoryCapabilityPolicy {
             long_term_control_mutation_enabled: true,
             long_term_control_policy_enabled: true,
             long_term_control_bulk_forget_enabled: true,
+            visual_perception_enabled: true,
             adapter: MemoryAdapterCapabilityPolicy::all_enabled(),
         }
     }
@@ -137,6 +139,22 @@ impl MemoryOperationVisibility {
             privacy_allowed: false,
             visible: false,
         }
+    }
+}
+
+pub(crate) const fn capability_unavailable_reason(
+    visibility: MemoryOperationVisibility,
+) -> bm_core::CapabilityUnavailableReason {
+    if !visibility.profile_allowed {
+        bm_core::CapabilityUnavailableReason::ForbiddenByProfile
+    } else if !visibility.compiled {
+        bm_core::CapabilityUnavailableReason::UncompiledFeature
+    } else if !visibility.config_enabled {
+        bm_core::CapabilityUnavailableReason::DisabledByPolicy
+    } else if !visibility.privacy_allowed {
+        bm_core::CapabilityUnavailableReason::ForbiddenByPrivacyPolicy
+    } else {
+        bm_core::CapabilityUnavailableReason::PermissionDenied
     }
 }
 
@@ -376,6 +394,7 @@ pub struct MemoryCapabilityCatalog {
     pub long_term_control_mutation: MemoryOperationVisibility,
     pub long_term_control_policy: MemoryOperationVisibility,
     pub long_term_control_bulk_forget: MemoryOperationVisibility,
+    pub visual_perception: MemoryOperationVisibility,
     pub communication_adapter: MemoryOperationVisibility,
     pub adapter: MemoryAdapterCapabilityCatalog,
     pub entry: MemoryEntryRuntimeCapabilityCatalog,
@@ -412,6 +431,7 @@ impl MemoryCapabilityCatalog {
             long_term_control_mutation: MemoryOperationVisibility::hidden(),
             long_term_control_policy: MemoryOperationVisibility::hidden(),
             long_term_control_bulk_forget: MemoryOperationVisibility::hidden(),
+            visual_perception: MemoryOperationVisibility::hidden(),
             communication_adapter: MemoryOperationVisibility::hidden(),
             adapter: MemoryAdapterCapabilityCatalog::hidden(),
             entry: MemoryEntryRuntimeCapabilityCatalog::hidden(),
@@ -570,6 +590,16 @@ impl MemoryCapabilityCatalog {
                 profile_kind.long_term_control_bulk_forget_allowed,
                 true,
                 policy.long_term_control_bulk_forget_enabled,
+                true,
+                true,
+            ),
+            // Privacy axis stays true so disabling prompt_projection_allowed never blocks
+            // operator/owner visual memory listing, forgetting, or source forbidding;
+            // prompt projection itself remains gated independently by capabilities.projection.
+            visual_perception: visible(
+                profile_kind.visual_perception_allowed,
+                !compiled.target_esp,
+                policy.visual_perception_enabled,
                 true,
                 true,
             ),
@@ -1032,6 +1062,7 @@ struct ProfileOperationDefaults {
     long_term_control_mutation_allowed: bool,
     long_term_control_policy_allowed: bool,
     long_term_control_bulk_forget_allowed: bool,
+    visual_perception_allowed: bool,
     compact_replay_fixture_allowed: bool,
     memory_harness_allowed: bool,
     full_replay_suite_allowed: bool,
@@ -1061,6 +1092,7 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
             long_term_control_mutation_allowed: true,
             long_term_control_policy_allowed: false,
             long_term_control_bulk_forget_allowed: false,
+            visual_perception_allowed: false,
             compact_replay_fixture_allowed: true,
             memory_harness_allowed: true,
             full_replay_suite_allowed: false,
@@ -1091,6 +1123,7 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
                     profile,
                     ProfileId::DesktopMacosStandaloneMemory
                 ),
+                visual_perception_allowed: true,
                 compact_replay_fixture_allowed: true,
                 memory_harness_allowed: true,
                 full_replay_suite_allowed: true,
@@ -1118,6 +1151,7 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
             long_term_control_mutation_allowed: true,
             long_term_control_policy_allowed: false,
             long_term_control_bulk_forget_allowed: false,
+            visual_perception_allowed: false,
             compact_replay_fixture_allowed: false,
             memory_harness_allowed: false,
             full_replay_suite_allowed: false,
@@ -1150,6 +1184,7 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
                 profile,
                 ProfileId::LinuxDeviceEmbeddedSdk
             ),
+            visual_perception_allowed: true,
             compact_replay_fixture_allowed: false,
             memory_harness_allowed: false,
             full_replay_suite_allowed: false,
@@ -1176,6 +1211,7 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
             long_term_control_mutation_allowed: true,
             long_term_control_policy_allowed: true,
             long_term_control_bulk_forget_allowed: true,
+            visual_perception_allowed: true,
             compact_replay_fixture_allowed: true,
             memory_harness_allowed: true,
             full_replay_suite_allowed: true,
@@ -1204,6 +1240,7 @@ fn profile_kind(profile: ProfileId) -> ProfileOperationDefaults {
             long_term_control_mutation_allowed: true,
             long_term_control_policy_allowed: true,
             long_term_control_bulk_forget_allowed: true,
+            visual_perception_allowed: true,
             compact_replay_fixture_allowed: true,
             memory_harness_allowed: true,
             full_replay_suite_allowed: true,

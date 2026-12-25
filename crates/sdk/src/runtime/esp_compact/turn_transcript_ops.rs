@@ -789,9 +789,10 @@ impl MemoryRuntime {
         _request: MemoryTranscriptSearchRequest,
     ) -> Result<MemoryTranscriptSearchReport> {
         self.ensure_visible("search_transcripts", self.capabilities.transcript_search)?;
-        Err(Error::config_code(
+        Err(Error::capability_unavailable(
             "transcript_search",
-            "forbidden_by_profile",
+            "search_transcripts",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 
@@ -803,9 +804,10 @@ impl MemoryRuntime {
             "query_transcript_activity",
             self.capabilities.transcript_activity,
         )?;
-        Err(Error::config_code(
+        Err(Error::capability_unavailable(
             "transcript_activity",
-            "forbidden_by_profile",
+            "query_transcript_activity",
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 

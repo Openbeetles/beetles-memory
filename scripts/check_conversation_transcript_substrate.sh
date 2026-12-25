@@ -91,7 +91,7 @@ require_fixed "TranscriptUtcRange" dev-docs/specs/transcript/conversation-transc
 # Historical substrate/release documents may retain their original v4/v11/v12
 # evidence. Current implementation truth must come from its exact code owner,
 # never an OR-match against one of those historical documents.
-require_fixed "beetle-memory.platform.capability.v6" crates/sdk/src/capability_snapshot.rs
+require_fixed "beetle-memory.platform.capability.v7" crates/sdk/src/capability_snapshot.rs
 require_fixed "transcript_search" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/capability.rs crates/sdk/src/capability_snapshot.rs
 require_fixed "transcript_activity" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md docs/en/api.md docs/zh-CN/api.md crates/sdk/src/capability.rs crates/sdk/src/capability_snapshot.rs
 require_fixed "beetle_memory_store_schema_v11" dev-docs/specs/transcript/conversation-transcript-substrate-plan.md

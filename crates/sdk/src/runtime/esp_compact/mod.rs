@@ -347,19 +347,13 @@ impl MemoryRuntime {
             self.record_audit(operation, true, "allowed");
             return Ok(());
         }
-        let reason = if !visibility.profile_allowed {
-            "forbidden_by_profile"
-        } else if !visibility.compiled {
-            "uncompiled_feature"
-        } else if !visibility.config_enabled {
-            "disabled_by_policy"
-        } else if !visibility.privacy_allowed {
-            "forbidden_by_privacy_policy"
-        } else {
-            "permission_denied"
-        };
-        self.record_audit(operation, false, reason);
-        Err(Error::config_code("memory_capability_gate", reason))
+        let reason = crate::capability::capability_unavailable_reason(visibility);
+        self.record_audit(operation, false, reason.as_str());
+        Err(Error::capability_unavailable(
+            "memory_capability_gate",
+            operation,
+            reason,
+        ))
     }
 
     pub(crate) fn procedural_subject_active(&self) -> bool {

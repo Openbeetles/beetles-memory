@@ -304,6 +304,34 @@ impl TranscriptGovernanceBudget {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualPerceptionRuntimeBudget {
+    pub max_runtime_media_bytes: usize,
+    pub max_frames_per_stream: usize,
+    pub max_durable_media_bytes: usize,
+    pub max_final_request_bytes: usize,
+    pub max_ephemeral_messages: usize,
+    pub max_ephemeral_text_bytes: usize,
+    pub media_ttl_secs: u64,
+    pub ephemeral_ttl_secs: u64,
+}
+
+impl VisualPerceptionRuntimeBudget {
+    pub const fn disabled() -> Self {
+        Self {
+            max_runtime_media_bytes: 0,
+            max_frames_per_stream: 0,
+            max_durable_media_bytes: 0,
+            max_final_request_bytes: 0,
+            max_ephemeral_messages: 0,
+            max_ephemeral_text_bytes: 0,
+            media_ttl_secs: 0,
+            ephemeral_ttl_secs: 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 // runtime-budget-public-surface: authority-only-report
@@ -337,6 +365,7 @@ pub struct RuntimeBudgetReport {
     pub runtime_job_budget: RuntimeJobBudget,
     pub llm_gateway_budget: LlmGatewayBudget,
     pub transcript_governance_budget: TranscriptGovernanceBudget,
+    pub visual_perception_budget: VisualPerceptionRuntimeBudget,
     pub limited_by: Vec<String>,
     pub unavailable_reasons: Vec<String>,
 }
@@ -1363,6 +1392,11 @@ fn compile_runtime_budget_inner_boxed(input: Box<RuntimeBudgetInput>) -> Box<Run
         store_budget,
         adapter_budget,
     );
+    let visual_perception_budget = profile_ceilings::compile_visual_perception_budget(
+        ceiling.visual_perception_budget,
+        source_scale,
+        store_budget,
+    );
     let store_working_set = ceiling.store_working_set.scaled(source_scale);
     let evidence_document_budget = compile_evidence_document_budget(
         memory_core_budget,
@@ -1406,6 +1440,7 @@ fn compile_runtime_budget_inner_boxed(input: Box<RuntimeBudgetInput>) -> Box<Run
         runtime_job_budget,
         llm_gateway_budget,
         transcript_governance_budget,
+        visual_perception_budget,
         limited_by,
         unavailable_reasons,
     });
@@ -1793,6 +1828,10 @@ fn recompile_store_derived_budgets(report: &mut RuntimeBudgetReport) {
         report.transcript_governance_budget,
         report.store_budget,
         report.adapter_budget,
+    );
+    report.visual_perception_budget = profile_ceilings::clamp_visual_perception_budget(
+        report.visual_perception_budget,
+        report.store_budget,
     );
 }
 

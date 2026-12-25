@@ -803,7 +803,7 @@ fn console_workbench_report_route_exposes_runtime_report_summaries() {
         assert_eq!(archive["status"]["available"], false);
         assert_eq!(
             archive["status"]["reason"],
-            "config: export.memory_space is not visible for current profile (stage: memory_runtime_operation)"
+            "capability unavailable: export.memory_space (forbidden_by_profile) (stage: memory_runtime_operation)"
         );
         assert!(archive["archiveRoot"].is_null());
     }
@@ -1526,4 +1526,42 @@ fn console_transport_patch_distinguishes_invalid_endpoint_from_unknown_transport
         "{}",
         unknown_transport.body
     );
+}
+
+#[test]
+fn console_error_maps_capability_unavailable_to_403_or_422_never_500() {
+    use bm_sdk::{CapabilityUnavailableReason, Error};
+
+    for reason in [
+        CapabilityUnavailableReason::ForbiddenByProfile,
+        CapabilityUnavailableReason::UncompiledFeature,
+        CapabilityUnavailableReason::DisabledByPolicy,
+    ] {
+        let resp = bm_http::console_error_to_http_response(Error::capability_unavailable(
+            "perception_runtime",
+            "visual_perception",
+            reason,
+        ));
+        assert_eq!(resp.status_code, 422, "{:?} -> {}", reason, resp.body);
+        let body: Value = serde_json::from_str(&resp.body).expect("json");
+        assert_eq!(body["error_key"], "UnsupportedOperation");
+        assert_eq!(body["capability"], "visual_perception");
+        assert_eq!(body["reason"], reason.as_str());
+    }
+
+    for reason in [
+        CapabilityUnavailableReason::ForbiddenByPrivacyPolicy,
+        CapabilityUnavailableReason::PermissionDenied,
+    ] {
+        let resp = bm_http::console_error_to_http_response(Error::capability_unavailable(
+            "memory_runtime_operation",
+            "export.memory_space",
+            reason,
+        ));
+        assert_eq!(resp.status_code, 403, "{:?} -> {}", reason, resp.body);
+        let body: Value = serde_json::from_str(&resp.body).expect("json");
+        assert_eq!(body["error_key"], "Forbidden");
+        assert_eq!(body["capability"], "export.memory_space");
+        assert_eq!(body["reason"], reason.as_str());
+    }
 }

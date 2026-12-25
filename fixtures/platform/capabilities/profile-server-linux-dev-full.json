@@ -1,5 +1,5 @@
 {
-  "schema": "beetle-memory.platform.capability.v6",
+  "schema": "beetle-memory.platform.capability.v7",
   "profile": "profile-server-linux-dev-full",
   "target": "target-server-linux",
   "role": "role-dev-full",
@@ -37,7 +37,8 @@
     "long_term_control_inspect": true,
     "long_term_control_mutation": true,
     "long_term_control_policy": true,
-    "long_term_control_bulk_forget": true
+    "long_term_control_bulk_forget": true,
+    "visual_perception": true
   },
   "lifecycle": {
     "recover": true,

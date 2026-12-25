@@ -6,7 +6,7 @@ use crate::{
     MemoryCapabilityCatalog, MemoryOperationVisibility, ProfileId, RuntimeSkillRecallTransport,
 };
 
-pub const PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA: &str = "beetle-memory.platform.capability.v6";
+pub const PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA: &str = "beetle-memory.platform.capability.v7";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PlatformCapabilitySnapshot {
@@ -63,6 +63,7 @@ pub struct PlatformMemoryOperationSnapshot {
     pub long_term_control_mutation: bool,
     pub long_term_control_policy: bool,
     pub long_term_control_bulk_forget: bool,
+    pub visual_perception: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -217,6 +218,7 @@ pub fn platform_capability_snapshot(
             long_term_control_mutation: catalog.long_term_control_mutation.visible,
             long_term_control_policy: catalog.long_term_control_policy.visible,
             long_term_control_bulk_forget: catalog.long_term_control_bulk_forget.visible,
+            visual_perception: catalog.visual_perception.visible,
         },
         lifecycle: PlatformLifecycleSnapshot {
             recover: catalog.lifecycle.recover.visible,

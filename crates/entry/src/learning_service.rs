@@ -468,9 +468,10 @@ pub enum MemoryLearningUnavailable {
 impl MemoryLearningUnavailable {
     pub(crate) fn error(self) -> bm_sdk::Error {
         match self {
-            Self::ProfileDisabled => bm_sdk::Error::config(
+            Self::ProfileDisabled => bm_sdk::Error::capability_unavailable(
                 "memory_learning_attachment",
-                "memory learning is not visible for current profile",
+                "memory_learning",
+                bm_sdk::CapabilityUnavailableReason::ForbiddenByProfile,
             ),
             Self::Stopped => {
                 bm_sdk::Error::conflict("memory_learning_service", "service is stopping")

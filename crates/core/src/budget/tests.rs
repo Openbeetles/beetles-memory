@@ -769,3 +769,88 @@ fn unified_transcript_governance_budget_matrix_holds_for_all_12_profiles() {
         );
     }
 }
+
+#[test]
+fn visual_perception_budget_tiers_clamp_blob_and_preserve_ttl() {
+    for esp in [ProfileId::EspEmbeddedSdk, ProfileId::EspStandaloneMemory] {
+        let report = compile_runtime_budget(full_resource_compiler_fixture(esp));
+        assert_eq!(
+            report.visual_perception_budget,
+            VisualPerceptionRuntimeBudget::disabled(),
+            "{esp:?}"
+        );
+    }
+
+    let linux_embedded = compile_runtime_budget(full_resource_compiler_fixture(
+        ProfileId::LinuxDeviceEmbeddedSdk,
+    ));
+    let v = linux_embedded.visual_perception_budget;
+    assert_eq!(v.max_runtime_media_bytes, 8 * 1024 * 1024);
+    assert_eq!(v.max_frames_per_stream, 16);
+    assert_eq!(v.max_durable_media_bytes, 2 * 1024 * 1024);
+    assert_eq!(v.max_final_request_bytes, 16 * 1024 * 1024);
+    assert_eq!(v.max_ephemeral_messages, 16);
+    assert_eq!(v.max_ephemeral_text_bytes, 32 * 1024);
+    assert_eq!(v.media_ttl_secs, 300);
+    assert_eq!(v.ephemeral_ttl_secs, 1800);
+
+    let linux_standalone = compile_runtime_budget(full_resource_compiler_fixture(
+        ProfileId::LinuxDeviceStandaloneMemory,
+    ));
+    assert_eq!(
+        linux_standalone
+            .visual_perception_budget
+            .max_runtime_media_bytes,
+        16 * 1024 * 1024
+    );
+    assert_eq!(
+        linux_standalone
+            .visual_perception_budget
+            .max_frames_per_stream,
+        32
+    );
+    assert_eq!(
+        linux_standalone
+            .visual_perception_budget
+            .max_durable_media_bytes,
+        4 * 1024 * 1024
+    );
+
+    for high in [
+        ProfileId::DesktopMacosEmbeddedSdk,
+        ProfileId::DesktopLinuxEmbeddedSdk,
+        ProfileId::DesktopWindowsEmbeddedSdk,
+        ProfileId::DesktopMacosStandaloneMemory,
+        ProfileId::ServerLinuxMemoryGateway,
+        ProfileId::ServerLinuxDevFull,
+    ] {
+        let report = compile_runtime_budget(full_resource_compiler_fixture(high));
+        assert_eq!(
+            report.visual_perception_budget.max_runtime_media_bytes,
+            32 * 1024 * 1024,
+            "{high:?}"
+        );
+        assert_eq!(report.visual_perception_budget.max_frames_per_stream, 64);
+        assert_eq!(
+            report.visual_perception_budget.max_durable_media_bytes,
+            8 * 1024 * 1024
+        );
+    }
+
+    // Fallback/pressure scaling preserves TTL and respects capacity floors.
+    let mut scaled = compile_runtime_budget(compiler_fixture(ProfileId::LinuxDeviceEmbeddedSdk));
+    assert_eq!(scaled.visual_perception_budget.media_ttl_secs, 300);
+    assert_eq!(scaled.visual_perception_budget.ephemeral_ttl_secs, 1800);
+    assert!(scaled.visual_perception_budget.max_runtime_media_bytes >= 1024 * 1024);
+    assert!(scaled.visual_perception_budget.max_frames_per_stream >= 4);
+    assert!(scaled.visual_perception_budget.max_durable_media_bytes >= 256 * 1024);
+
+    // Tightening store blob_max_bytes clamps max_durable_media_bytes via recompile_store_derived_budgets.
+    let mut tight_store = scaled.store_budget;
+    tight_store.blob_max_bytes = 512 * 1024;
+    apply_store_budget_ceiling_in_place(&mut scaled, tight_store, "test_tight_blob");
+    assert_eq!(
+        scaled.visual_perception_budget.max_durable_media_bytes,
+        512 * 1024
+    );
+}

@@ -7,7 +7,11 @@ use bm_core::memory::PerceptionEpisodeSourceRef;
 use bm_core::{Error, Result};
 
 fn unsupported() -> Error {
-    Error::config_code("visual_memory_management", "unsupported_plane_on_esp")
+    Error::capability_unavailable(
+        "visual_memory_management",
+        "visual_perception",
+        bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
+    )
 }
 
 impl MemoryRuntime {

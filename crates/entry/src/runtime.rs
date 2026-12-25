@@ -826,9 +826,10 @@ impl EntryRuntime {
         self.learning_service_status_authority
             .clone()
             .ok_or_else(|| {
-                Error::config(
+                Error::capability_unavailable(
                     "memory_learning_service",
-                    "memory learning is not visible for current profile",
+                    "memory_learning",
+                    bm_sdk::CapabilityUnavailableReason::ForbiddenByProfile,
                 )
             })
     }
@@ -1809,9 +1810,10 @@ impl EntryRuntime {
 
     fn learning_service(&self) -> Result<&crate::MemoryLearningService> {
         self.learning_service.as_ref().ok_or_else(|| {
-            Error::config(
+            Error::capability_unavailable(
                 "memory_learning_service",
-                "memory learning is not visible for current profile",
+                "memory_learning",
+                bm_sdk::CapabilityUnavailableReason::ForbiddenByProfile,
             )
         })
     }

@@ -1386,7 +1386,7 @@ fn classify_execution_error(error: &Error) -> ClassifiedGovernanceFailure {
             stage: S::ResponseBodyRead,
             code: R::ResponseBudgetExceeded,
         },
-        Error::Config { .. } => ClassifiedGovernanceFailure {
+        Error::Config { .. } | Error::CapabilityUnavailable { .. } => ClassifiedGovernanceFailure {
             class: C::SchemaViolation,
             stage: S::ExecutionContract,
             code: R::ConfigurationInvalid,

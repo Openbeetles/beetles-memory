@@ -259,7 +259,8 @@ pub use bm_core::budget::{
     MutationOperationReceiptRetentionPolicy, ProjectionRenderBudget, ProjectionSourceBudget,
     ProviderModelContextLimit, RecallDeliveryRuntimeBudget, RuntimeBudgetReadmissionRequired,
     RuntimeBudgetReport, RuntimeJobBudget, RuntimeRetentionQuotaReport, StoreRuntimeBudget,
-    StoreWorkingSetBudget, TranscriptGovernanceBudget, VolatileMemoryHeadroom,
+    StoreWorkingSetBudget, TranscriptGovernanceBudget, VisualPerceptionRuntimeBudget,
+    VolatileMemoryHeadroom,
 };
 pub use bm_core::feature_gate::{ProfileId, RoleFeature, TargetFeature};
 pub use bm_core::llm::{
@@ -507,7 +508,7 @@ pub use bm_core::skills::{
 pub use bm_core::task::{TaskItem, TaskPriority, TaskQuery, TaskStatus};
 pub use bm_core::task_execution::{TaskArtifactRecord, TaskRunRecord};
 pub use bm_core::IdleMemoryForgeAdjudicationState;
-pub use bm_core::{Error, ErrorClass, Result};
+pub use bm_core::{CapabilityUnavailableReason, Error, ErrorClass, Result};
 pub use capability::{
     resolve_memory_capabilities, AdapterTransportVisibility, GovernedStateMemoryCapability,
     MemoryAdapterCapabilityCatalog, MemoryAdapterCapabilityPolicy, MemoryCapabilityCatalog,

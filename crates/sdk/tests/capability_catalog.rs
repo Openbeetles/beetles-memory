@@ -709,3 +709,55 @@ fn governed_extensions_follow_policy_and_compact_boundaries() {
     .unwrap();
     assert!(!restricted.subject_erasure.visible && !restricted.memory_graph_inspect.visible);
 }
+
+#[test]
+fn visual_perception_capability_covers_non_esp_and_survives_projection_disable() {
+    let policy = MemoryCapabilityPolicy::strict_profile();
+    let privacy = MemoryPrivacyPolicy::standard_private_boundary();
+
+    for esp in [ProfileId::EspEmbeddedSdk, ProfileId::EspStandaloneMemory] {
+        let catalog = resolve_memory_capabilities(esp, &policy, &privacy).unwrap();
+        assert!(!catalog.visual_perception.profile_allowed);
+        assert!(!catalog.visual_perception.visible);
+    }
+
+    for non_esp in [
+        ProfileId::LinuxDeviceEmbeddedSdk,
+        ProfileId::LinuxDeviceStandaloneMemory,
+        ProfileId::DesktopMacosEmbeddedSdk,
+        ProfileId::DesktopMacosStandaloneMemory,
+        ProfileId::DesktopMacosDevFull,
+        ProfileId::DesktopLinuxEmbeddedSdk,
+        ProfileId::DesktopWindowsEmbeddedSdk,
+        ProfileId::DesktopWindowsDevFull,
+        ProfileId::ServerLinuxMemoryGateway,
+        ProfileId::ServerLinuxDevFull,
+    ] {
+        let catalog = resolve_memory_capabilities(non_esp, &policy, &privacy).unwrap();
+        assert!(catalog.visual_perception.profile_allowed, "{non_esp:?}");
+        if !catalog.compiled.target_esp {
+            assert!(catalog.visual_perception.visible, "{non_esp:?}");
+        }
+    }
+
+    let mut disabled = policy.clone();
+    disabled.visual_perception_enabled = false;
+    let hidden =
+        resolve_memory_capabilities(ProfileId::LinuxDeviceEmbeddedSdk, &disabled, &privacy)
+            .unwrap();
+    assert!(hidden.visual_perception.profile_allowed);
+    assert!(!hidden.visual_perception.config_enabled);
+    assert!(!hidden.visual_perception.visible);
+
+    let no_projection = MemoryPrivacyPolicy {
+        prompt_projection_allowed: false,
+        ..privacy
+    };
+    let still_manageable =
+        resolve_memory_capabilities(ProfileId::LinuxDeviceEmbeddedSdk, &policy, &no_projection)
+            .unwrap();
+    assert!(!still_manageable.projection.visible);
+    if !still_manageable.compiled.target_esp {
+        assert!(still_manageable.visual_perception.visible);
+    }
+}

@@ -512,9 +512,10 @@ impl MemoryRuntime {
         const OP: &str = "query.transcript.blob";
         self.ensure_visible(OP, self.capabilities.transcript_replay)?;
         self.enforce_esp_space(OP, &query.key.memory_space_id)?;
-        Err(Error::config_code(
+        Err(Error::capability_unavailable(
             "read_transcript_blob",
-            "forbidden_by_profile",
+            OP,
+            bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
         ))
     }
 

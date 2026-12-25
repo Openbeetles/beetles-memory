@@ -20,7 +20,11 @@ pub(crate) use types::{
 pub(crate) struct RuntimePerceptionState;
 
 fn unsupported() -> Error {
-    Error::config_code("perception_visual_sdk", "unsupported_plane_on_esp")
+    Error::capability_unavailable(
+        "perception_runtime",
+        "visual_perception",
+        bm_core::CapabilityUnavailableReason::ForbiddenByProfile,
+    )
 }
 
 impl MemoryRuntime {

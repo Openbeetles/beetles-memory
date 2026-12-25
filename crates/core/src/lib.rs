@@ -33,8 +33,9 @@ pub mod util;
 pub use budget::{
     EmbeddedWriteHeadroom, EvidenceDocumentRuntimeBudget, FilesystemHeadroom,
     GovernedStateRuntimeBudget, RuntimeBudgetAuthority, RuntimeBudgetReadmissionRequired,
-    RuntimeBudgetReport, StoreWorkingSetBudget, VolatileMemoryHeadroom,
+    RuntimeBudgetReport, StoreWorkingSetBudget, VisualPerceptionRuntimeBudget,
+    VolatileMemoryHeadroom,
 };
-pub use error::{Error, ErrorClass, Result};
+pub use error::{CapabilityUnavailableReason, Error, ErrorClass, Result};
 pub use platform::Platform;
 pub use reasoning::{load_idle_memory_forge_operator_summary, IdleMemoryForgeAdjudicationState};

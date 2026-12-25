@@ -16,6 +16,20 @@ mod evidence;
 mod page;
 use page::GraphPage;
 
+enum EligibleNodeSource {
+    LongTerm {
+        topic: String,
+        canonical_entities: Vec<bm_core::memory::CanonicalEntityRef>,
+        updated_at: u64,
+    },
+    EvidenceDocument(evidence::EvidenceDisplaySummary),
+}
+
+struct EligibleNodeDisplay {
+    owner_plane: GovernedMemoryOwnerPlane,
+    source: EligibleNodeSource,
+}
+
 const STAGE: &str = "memory_graph.list";
 fn budget_exceeded() -> Error {
     Error::config_code(STAGE, "graph_read_budget_exceeded")
@@ -30,6 +44,7 @@ fn safe_read_error(error: Error) -> Error {
     let stage = error.stage();
     match error {
         Error::Config { stage: STAGE, .. } | Error::Conflict { stage: STAGE, .. } => error,
+        Error::CapabilityUnavailable { .. } => error,
         Error::Config {
             stage: "store_budget_exceeded",
             ..
@@ -329,12 +344,12 @@ impl MemoryRuntime {
                         crate::MemoryRecallTemporalOperation::Current,
                     )?
                     .into_iter()
-                    .map(|entry| (entry.id, entry.owner_revision))
+                    .map(|entry| (entry.id.clone(), entry))
                     .collect::<BTreeMap<_, _>>();
                 let mut eligible = BTreeMap::new();
                 for binding in bindings.into_iter().filter(|binding| binding.visible) {
                     let owner = &binding.owner_ref;
-                    match owner.owner_plane {
+                    let source = match owner.owner_plane {
                         GovernedMemoryOwnerPlane::LongTerm => {
                             let key = scoped_long_term_control_storage_key(
                                 space,
@@ -344,19 +359,38 @@ impl MemoryRuntime {
                             if view
                                 .json_value(LONG_TERM_CONTROL_TOMBSTONE_NAMESPACE, &key)
                                 .is_some()
-                                || visible.get(&owner.owner_id) != Some(&binding.owner_revision)
                             {
                                 continue;
+                            }
+                            let Some(entry) = visible.get(&owner.owner_id) else {
+                                continue;
+                            };
+                            if entry.owner_revision != binding.owner_revision {
+                                continue;
+                            }
+                            EligibleNodeSource::LongTerm {
+                                topic: entry.topic.clone(),
+                                canonical_entities: entry.canonical_entities.clone(),
+                                updated_at: entry.updated_at,
                             }
                         }
                         GovernedMemoryOwnerPlane::EvidenceDocument
                             if evidence.current(&owner.owner_id) =>
                         {
-                            ()
+                            let Some(summary) = evidence.summary(&owner.owner_id) else {
+                                continue;
+                            };
+                            EligibleNodeSource::EvidenceDocument(summary.clone())
                         }
                         _ => continue,
-                    }
-                    eligible.insert(binding.node_id, owner.owner_plane);
+                    };
+                    eligible.insert(
+                        binding.node_id,
+                        EligibleNodeDisplay {
+                            owner_plane: owner.owner_plane,
+                            source,
+                        },
+                    );
                 }
                 budget.checkpoint()?;
                 let answer = page.project(&graph, eligible, availability, &budget)?;

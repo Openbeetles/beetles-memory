@@ -17,6 +17,8 @@ pub struct MemoryGraphListFilter {
     pub edge_kinds: Vec<MemoryGraphEdgeKind>,
     pub owner_planes: Vec<GovernedMemoryOwnerPlane>,
     pub active_edges_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_filter: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +50,14 @@ pub struct MemoryGraphPageNode {
     pub kind: MemoryGraphNodeKind,
     pub owner_plane: GovernedMemoryOwnerPlane,
     pub evidence_refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub canonical_entities: Vec<String>,
+    #[serde(default)]
+    pub supporting_citation_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

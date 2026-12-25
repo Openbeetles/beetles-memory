@@ -3409,9 +3409,15 @@ fn compact_profiles_fail_closed_for_indexed_query_without_hiding_catalog() {
             view: TranscriptReplayView::HostUi,
         })
         .unwrap_err();
-    assert!(search_error
-        .to_string()
-        .contains("query.transcript.search is not visible"));
+    assert_eq!(
+        search_error.class(),
+        Some(bm_core::ErrorClass::CapabilityUnavailable),
+        "{search_error}"
+    );
+    assert!(
+        search_error.to_string().contains("query.transcript.search"),
+        "{search_error}"
+    );
 
     let activity_error = runtime
         .query_transcript_activity(MemoryTranscriptActivityRequest {
@@ -3425,9 +3431,17 @@ fn compact_profiles_fail_closed_for_indexed_query_without_hiding_catalog() {
             view: TranscriptReplayView::HostUi,
         })
         .unwrap_err();
-    assert!(activity_error
-        .to_string()
-        .contains("query.transcript.activity is not visible"));
+    assert_eq!(
+        activity_error.class(),
+        Some(bm_core::ErrorClass::CapabilityUnavailable),
+        "{activity_error}"
+    );
+    assert!(
+        activity_error
+            .to_string()
+            .contains("query.transcript.activity"),
+        "{activity_error}"
+    );
 }
 
 fn admit_soul_turn(
