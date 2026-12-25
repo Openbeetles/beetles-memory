@@ -99,10 +99,13 @@ impl MemoryRuntime {
         ]
     }
 
-    pub(super) fn visible_runtime_skill_count(&self) -> Result<usize> {
-        self.skill_scopes().iter().try_fold(0, |count, scope| {
-            Ok(count + self.scope_records(scope)?.len())
-        })
+    pub(super) fn visible_runtime_skill_count(&self) -> Result<(usize, u64)> {
+        self.skill_scopes()
+            .iter()
+            .try_fold((0usize, 0u64), |(count, excess), scope| {
+                let (rows, scope_excess) = self.scope_records(scope)?;
+                Ok((count + rows.len(), excess.saturating_add(scope_excess)))
+            })
     }
 
     fn skill_visible(record: &RuntimeSkillOwnerRecord) -> bool {
@@ -141,20 +144,20 @@ impl MemoryRuntime {
     fn scope_records(
         &self,
         scope: &RuntimeSkillOwningScope,
-    ) -> Result<Vec<RuntimeSkillOwnerRecord>> {
+    ) -> Result<(Vec<RuntimeSkillOwnerRecord>, u64)> {
         let limit = self
             .shared_runtime_budget()
             .governed_state_budget
             .max_retained_runtime_skill_owners_per_scope
             .max(1);
-        let (rows, _) = self.scope_records_raw_bounded(scope, limit)?;
+        let (rows, excess) = self.scope_records_raw_bounded(scope, limit)?;
         let mut visible = Vec::new();
         for record in rows {
             if Self::skill_visible(&record) {
                 visible.push(*record);
             }
         }
-        Ok(visible)
+        Ok((visible, excess))
     }
 
     pub fn list_runtime_skills(
@@ -178,7 +181,7 @@ impl MemoryRuntime {
                 mounted_subject_id.clone_from(&self.config.subject_id);
             }
         }
-        let mut records = self.scope_records(&scope)?;
+        let (mut records, excess) = self.scope_records(&scope)?;
         records.compact_sort_by(|a, b| {
             b.lifecycle
                 .updated_at
@@ -216,6 +219,16 @@ impl MemoryRuntime {
                     &record,
                 ));
             }
+        }
+        if excess > 0 {
+            return Ok(RuntimeSkillListReport {
+                read_availability: ProceduralLearningReadAvailabilityV1::Blocked,
+                total: None,
+                active: None,
+                disabled: None,
+                runtime_skills: None,
+                skills,
+            });
         }
         Ok(RuntimeSkillListReport {
             read_availability: ProceduralLearningReadAvailabilityV1::Ready,
@@ -319,7 +332,15 @@ impl MemoryRuntime {
                 },
                 request.observed_at,
             )?;
-            if next.owner_revision > 4 {
+            let max_lineage = self
+                .shared_runtime_budget()
+                .governed_state_budget
+                .max_runtime_skill_lineage_depth
+                .max(1);
+            if usize::try_from(next.owner_revision)
+                .ok()
+                .is_none_or(|depth| depth > max_lineage)
+            {
                 return Err(Error::config_code(
                     "runtime_skill",
                     "lineage_depth_exceeded",
@@ -341,7 +362,16 @@ impl MemoryRuntime {
                 },
                 request.observed_at,
             )?;
-            if request.enabled && next.owner_revision > 4 {
+            let max_lineage = self
+                .shared_runtime_budget()
+                .governed_state_budget
+                .max_runtime_skill_lineage_depth
+                .max(1);
+            if request.enabled
+                && usize::try_from(next.owner_revision)
+                    .ok()
+                    .is_none_or(|depth| depth > max_lineage)
+            {
                 return Err(Error::config_code(
                     "runtime_skill",
                     "lineage_depth_exceeded",

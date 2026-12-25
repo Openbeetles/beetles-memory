@@ -236,24 +236,36 @@ impl MemoryRuntime {
             }
         }
 
-        // Guard C: prioritize active+enabled skills before deterministic truncation to
-        // `max_procedural_candidates`, so disabled/retired tombstones never starve live skills.
-        let is_active_enabled = |rec: &RuntimeSkillOwnerRecord| {
-            rec.lifecycle.availability == RuntimeSkillAvailability::Enabled
-                && rec.lifecycle.state == RuntimeSkillLifecycleState::Active
-        };
-        eligible.compact_sort_by(|a, b| {
-            is_active_enabled(b)
-                .cmp(&is_active_enabled(a))
+        // Guard C: precompute 1-byte priority rank once per record before sorting and
+        // truncating to `max_procedural_candidates`, so active query-matching skills are
+        // never starved by newer unrelated skills or disabled/retired tombstones.
+        let mut ranked: Vec<(u8, Box<RuntimeSkillOwnerRecord>)> = eligible
+            .into_iter()
+            .map(|rec| {
+                let active = rec.lifecycle.availability == RuntimeSkillAvailability::Enabled
+                    && rec.lifecycle.state == RuntimeSkillLifecycleState::Active;
+                let query_matched = rec.matches_query(&query);
+                let applicability_matched =
+                    applicability.satisfies(&rec.intrinsic_contract.applicability);
+                let rank = ((active as u8) << 2)
+                    | ((query_matched as u8) << 1)
+                    | (applicability_matched as u8);
+                (rank, rec)
+            })
+            .collect();
+        ranked.compact_sort_by(|(ra, a), (rb, b)| {
+            rb.cmp(ra)
                 .then_with(|| b.lifecycle.updated_at.cmp(&a.lifecycle.updated_at))
                 .then_with(|| a.owner_ref.owner_id.cmp(&b.owner_ref.owner_id))
         });
-        if eligible.len() > max_candidates {
-            let overflow = (eligible.len() - max_candidates) as u64;
+        if ranked.len() > max_candidates {
+            let overflow = (ranked.len() - max_candidates) as u64;
             summary.budget_suppression_count =
                 summary.budget_suppression_count.saturating_add(overflow);
-            eligible.truncate(max_candidates);
+            ranked.truncate(max_candidates);
         }
+        let eligible: Vec<Box<RuntimeSkillOwnerRecord>> =
+            ranked.into_iter().map(|(_, rec)| rec).collect();
 
         let mut subject_recs = Vec::new();
         let mut shared_recs = Vec::new();

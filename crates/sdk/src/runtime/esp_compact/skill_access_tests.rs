@@ -939,7 +939,31 @@ fn esp_budget_lineage_no_psram_privacy_empty_query_and_deep_source_never_brick()
         .unwrap()
         .current_locator;
     assert_eq!(retired.owner_revision(), 3);
-    // Content edits past static depth 4 are rejected.
+    // Content edits past dynamic lineage depth (1 on no-PSRAM ESP32) are rejected immediately.
+    let loc_rev1_edit = seed_custom(
+        &rt_np,
+        rt_np.skill_scopes()[0].clone(),
+        "v",
+        "cap1",
+        "body1",
+        1,
+        240,
+        MemoryPrivacyClass::SharedWithSubject,
+        RuntimeSkillApplicability::Global,
+        vec![],
+    );
+    assert!(rt_np
+        .edit_runtime_skill(RuntimeSkillEditRequest {
+            locator: loc_rev1_edit,
+            title: "cap2".into(),
+            topic: "cap1".into(),
+            summary: "s".into(),
+            procedure: "p".into(),
+            edit_reason: "over dynamic no-psram lineage cap".into(),
+            observed_at: 245,
+        })
+        .is_err());
+    // Content edits past depth 4 are also rejected.
     let loc_rev4 = seed_custom(
         &rt_np,
         rt_np.skill_scopes()[0].clone(),
@@ -1039,7 +1063,7 @@ fn esp_guard_c_active_skills_never_starved_by_newer_retired_or_disabled_tombston
         rec.procedural_delivery_reports
     );
 
-    // Re-enabling past static depth 4 is rejected, while disabling/retiring stays unblocked.
+    // Re-enabling past dynamic lineage depth (4 on PSRAM ESP32) is rejected, while disabling/retiring stays unblocked.
     let loc_rev3 = seed_custom(
         &rt,
         scope,
@@ -1076,4 +1100,128 @@ fn esp_guard_c_active_skills_never_starved_by_newer_retired_or_disabled_tombston
         .unwrap()
         .current_locator;
     assert_eq!(retired_rev5.owner_revision(), 5);
+}
+
+#[test]
+fn esp_guard_c_older_query_matching_skills_are_not_starved_by_newer_unrelated_skills() {
+    // 1. No-PSRAM ESP32 (`max_procedural_candidates == 1`): older matching skill must still win.
+    let store_np = open_esp_store(false);
+    let rt_np = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent", "owner").unwrap())
+        .subject_id("s1")
+        .scope(MemoryScope::new("test", "no-psram-starve").unwrap())
+        .store(store_np)
+        .clock(Arc::new(FixedClock(500)))
+        .build()
+        .unwrap();
+    let scope_np = rt_np.skill_scopes()[0].clone();
+    seed_custom(
+        &rt_np,
+        scope_np.clone(),
+        "old-thermo",
+        "thermostat",
+        "calibrate thermostat setpoint",
+        1,
+        100,
+        MemoryPrivacyClass::SharedWithSubject,
+        RuntimeSkillApplicability::Global,
+        vec![],
+    );
+    seed_custom(
+        &rt_np,
+        scope_np,
+        "new-wifi",
+        "wifi",
+        "reconnect wifi ssid",
+        1,
+        200,
+        MemoryPrivacyClass::SharedWithSubject,
+        RuntimeSkillApplicability::Global,
+        vec![],
+    );
+    let np_rec = rt_np
+        .recall(crate::MemoryRecallRequest {
+            query: "thermostat".into(),
+            limit: 4,
+            temporal_operation: crate::MemoryRecallTemporalOperation::Current,
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    assert!(
+        np_rec
+            .procedural_delivery_reports
+            .iter()
+            .any(|item| item.selected),
+        "older matching skill must not be starved on no-PSRAM ESP32: {:?}",
+        np_rec.procedural_delivery_reports
+    );
+    let np_proj = rt_np.project(proj_req("thermostat", "t-np-starve")).unwrap();
+    assert!(np_proj
+        .provider_payload()
+        .system_memory_block()
+        .contains("calibrate thermostat setpoint"));
+
+    // 2. PSRAM ESP32 (`max_procedural_candidates == 4`): oldest matching skill among 6 active skills must win.
+    let store_ps = open_esp_store(true);
+    let rt_ps = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent", "owner").unwrap())
+        .subject_id("s1")
+        .scope(MemoryScope::new("test", "psram-starve").unwrap())
+        .store(store_ps)
+        .clock(Arc::new(FixedClock(500)))
+        .build()
+        .unwrap();
+    let scope_ps = rt_ps.skill_scopes()[0].clone();
+    seed_custom(
+        &rt_ps,
+        scope_ps.clone(),
+        "oldest-target",
+        "thermostat",
+        "thermostat calibration steps",
+        1,
+        100,
+        MemoryPrivacyClass::SharedWithSubject,
+        RuntimeSkillApplicability::Global,
+        vec![],
+    );
+    for (idx, topic) in ["wifi", "ble", "audio", "camera", "battery"]
+        .iter()
+        .enumerate()
+    {
+        seed_custom(
+            &rt_ps,
+            scope_ps.clone(),
+            &format!("newer-{idx}"),
+            topic,
+            &format!("procedure for {topic}"),
+            1,
+            200 + idx as u64,
+            MemoryPrivacyClass::SharedWithSubject,
+            RuntimeSkillApplicability::Global,
+            vec![],
+        );
+    }
+    let ps_rec = rt_ps
+        .recall(crate::MemoryRecallRequest {
+            query: "thermostat".into(),
+            limit: 4,
+            temporal_operation: crate::MemoryRecallTemporalOperation::Current,
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    assert!(
+        ps_rec
+            .procedural_delivery_reports
+            .iter()
+            .any(|item| item.selected),
+        "oldest matching skill among 6 active skills must not be starved on PSRAM ESP32: {:?}",
+        ps_rec.procedural_delivery_reports
+    );
+    let ps_proj = rt_ps.project(proj_req("thermostat", "t-ps-starve")).unwrap();
+    assert!(ps_proj
+        .provider_payload()
+        .system_memory_block()
+        .contains("thermostat calibration steps"));
 }

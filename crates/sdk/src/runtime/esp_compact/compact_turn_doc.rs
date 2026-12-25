@@ -156,6 +156,7 @@ enum CompactPerceptionReplyEvidenceV1 {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CompactPerceptionSourceUseV1 {
     source: PerceptionEpisodeSourceRef,
     first_affected_assistant_sequence: u64,
@@ -163,6 +164,7 @@ struct CompactPerceptionSourceUseV1 {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CompactExternalVisualUseV1 {
     source: PerceptionEpisodeSourceRef,
     input_id: String,
@@ -173,6 +175,7 @@ struct CompactExternalVisualUseV1 {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CompactExternalReplayedVisualUseV1 {
     source: PerceptionEpisodeSourceRef,
     owner: CompactPerceptionReplayOwnerV1,
@@ -180,6 +183,7 @@ struct CompactExternalReplayedVisualUseV1 {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CompactExternalOtherUseV1 {
     category: ExternalContentCategoryV1,
     content_digest: String,
@@ -195,6 +199,7 @@ enum CompactExternalContentUseV1 {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CompactExternalContentManifestV1 {
     completeness: ExternalContentCompletenessV1,
     request_sha256: Vec<String>,

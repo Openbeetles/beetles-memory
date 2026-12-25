@@ -768,6 +768,10 @@ pub struct RuntimeSkillOwnerRecord {
 }
 
 impl RuntimeSkillOwnerRecord {
+    pub fn matches_query(&self, query: &RuntimeSkillRecallQuery) -> bool {
+        runtime_skill_query_matches(self, query)
+    }
+
     /// Validate the actual persisted transition, not just a self-consistent
     /// post-image. Store invokes this again under its commit lock.
     pub fn validate_successor(&self, next: &Self) -> crate::error::Result<()> {
@@ -1578,7 +1582,7 @@ impl RuntimeSkillApplicabilityContext {
             && self.targets.windows(2).all(|pair| pair[0] < pair[1])
     }
 
-    fn satisfies(&self, applicability: &RuntimeSkillApplicability) -> bool {
+    pub fn satisfies(&self, applicability: &RuntimeSkillApplicability) -> bool {
         applicability
             .required_targets()
             .iter()

@@ -638,3 +638,217 @@ fn esp_red_team_gates_block_project_facets_bulk_forget_and_selector_mismatch_wit
         "mutate_op_forget_by_query_disabled_policy",
     );
 }
+
+#[test]
+fn esp_inspect_and_recover_do_not_report_archived_reset_or_deleted_soul_as_active() {
+    use bm_core::memory::{
+        HumanSoulLifecycleConfirmationV1, SubjectSoulExpectedStateV1,
+        SubjectSoulFoundingCharterSeedV1, SubjectSoulLifecycleActionV1,
+        SubjectSoulLifecycleAuthorityV1, SubjectSoulLifecycleMutationRequestV1,
+        SubjectSoulLifecycleStateV1, SubjectSoulProvisionIntentV1, SubjectSoulReadOutcomeV1,
+        SubjectSoulReadRequestV1, SubjectSoulReadSelectorV1, SubjectSoulReadViewV1,
+        SubjectSoulTerminalActionV1,
+    };
+
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    fw.psram.store(8 * 1024 * 1024, SeqCst);
+    let clock = Arc::new(TestClock(AtomicU64::new(1_800_030_000)));
+    let sink = Arc::new(RecordingAuditSink::default());
+    let store = handle(flash, fw).unwrap();
+    let owner = "owner-obs";
+    let rt = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-obs", owner).unwrap())
+        .scope(MemoryScope::new("chat", "obs-room").unwrap())
+        .store(store)
+        .clock(clock.clone())
+        .capability_policy(MemoryCapabilityPolicy::strict_profile())
+        .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+        .audit_sink(sink)
+        .build()
+        .unwrap();
+    let target = rt.scoped_runtime().mounted_subject_id.clone();
+
+    let charter = SubjectSoulFoundingCharterSeedV1 {
+        identity_anchor: Some("steady embedded companion".into()),
+        character_tendencies: vec!["clear".into()],
+        priority_constitution: vec!["truth first".into()],
+        non_negotiables: vec!["never fabricate telemetry".into()],
+        ..Default::default()
+    }
+    .canonicalize()
+    .unwrap();
+    let seeded = rt
+        .provision_subject_soul(SubjectSoulProvisionIntentV1::Founding {
+            operation_id: "op-esp-soul-seed".into(),
+            human_actor_subject_id: bm_sdk::primary_human_subject_id(owner),
+            charter: Box::new(charter),
+            source_asserted_at: Some(1_800_030_000),
+        })
+        .unwrap();
+    let active_rev = seeded.revision.expect("active soul revision");
+    let inspect_req = || MemoryInspectionRequest {
+        query: "sensor".into(),
+        system_max_len: 4096,
+        pressure: PressureLevel::Normal,
+        mode_input: RuntimeLifecycleModeInput::default(),
+    };
+    let recover_req = || MemoryRecoverRequest {
+        trigger: bm_core::runtime::RuntimeLifecycleTrigger::SdkCall,
+        mode_input: RuntimeLifecycleModeInput::default(),
+    };
+
+    let inspect_active = rt.inspect(inspect_req()).unwrap();
+    assert_eq!(
+        inspect_active
+            .operator_action_report
+            .surface
+            .soul_governance_view
+            .board_revision,
+        active_rev
+    );
+    assert!(
+        inspect_active
+            .operator_action_report
+            .surface
+            .inspect
+            .subject_shell_grounded
+    );
+    let rec_active = rt.recover(recover_req()).unwrap();
+    assert!(rec_active.report.status_before.self_authored_core.present);
+    assert!(rec_active
+        .report
+        .status_before
+        .self_authored_core
+        .updated_at
+        .is_some());
+
+    let exact_expected = || {
+        let SubjectSoulReadOutcomeV1::Verified { view } = rt
+            .read_subject_soul(SubjectSoulReadRequestV1 {
+                target_subject_id: target.clone(),
+                selector: SubjectSoulReadSelectorV1::Current,
+                view: SubjectSoulReadViewV1::OperatorSafe,
+            })
+            .unwrap()
+        else {
+            panic!("expected verified soul state");
+        };
+        SubjectSoulExpectedStateV1::Exact {
+            generation: view.generation,
+            revision: view.revision,
+            lifecycle_state: view.state,
+            head_digest: view.head_digest,
+            manifest_digest: view.manifest_digest,
+        }
+    };
+
+    // Archive -> must NOT report active or grounded in inspect()/recover().
+    clock.0.fetch_add(10, SeqCst);
+    let archived = rt
+        .mutate_subject_soul(SubjectSoulLifecycleMutationRequestV1 {
+            operation_id: "op-esp-soul-archive".into(),
+            target_subject_id: target.clone(),
+            expected_state: exact_expected(),
+            authority: SubjectSoulLifecycleAuthorityV1::Maintenance {
+                system_actor_subject_id: bm_sdk::system_governor_subject_id(owner),
+            },
+            action: SubjectSoulLifecycleActionV1::Archive,
+        })
+        .unwrap();
+    assert_eq!(archived.state_after, SubjectSoulLifecycleStateV1::Archived);
+    let inspect_arch = rt.inspect(inspect_req()).unwrap();
+    assert_eq!(
+        inspect_arch
+            .operator_action_report
+            .surface
+            .soul_governance_view
+            .board_revision,
+        0
+    );
+    assert!(
+        !inspect_arch
+            .operator_action_report
+            .surface
+            .inspect
+            .subject_shell_grounded
+    );
+    let rec_arch = rt.recover(recover_req()).unwrap();
+    assert!(!rec_arch.report.status_before.self_authored_core.present);
+    assert_eq!(
+        rec_arch.report.status_before.self_authored_core.updated_at,
+        None
+    );
+
+    // Reset -> must NOT report grounded or stale updated_at in inspect()/recover().
+    clock.0.fetch_add(10, SeqCst);
+    let reset = rt
+        .mutate_subject_soul(SubjectSoulLifecycleMutationRequestV1 {
+            operation_id: "op-esp-soul-reset".into(),
+            target_subject_id: target.clone(),
+            expected_state: exact_expected(),
+            authority: SubjectSoulLifecycleAuthorityV1::Destructive {
+                system_actor_subject_id: bm_sdk::system_governor_subject_id(owner),
+                human_confirmation: HumanSoulLifecycleConfirmationV1 {
+                    human_subject_id: bm_sdk::primary_human_subject_id(owner),
+                    target_subject_id: target.clone(),
+                    expected_generation: archived.generation,
+                    action: SubjectSoulTerminalActionV1::Reset,
+                    reason_code: "esp_reset_check".into(),
+                    confirmed_at: clock.0.load(SeqCst),
+                    evidence_digest: "a".repeat(64),
+                },
+            },
+            action: SubjectSoulLifecycleActionV1::Reset {
+                reason_code: "esp_reset_check".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(reset.state_after, SubjectSoulLifecycleStateV1::Unseeded);
+    let inspect_reset = rt.inspect(inspect_req()).unwrap();
+    assert!(
+        !inspect_reset
+            .operator_action_report
+            .surface
+            .inspect
+            .subject_shell_grounded
+    );
+    let rec_reset = rt.recover(recover_req()).unwrap();
+    assert!(!rec_reset.report.status_before.self_authored_core.present);
+    assert_eq!(
+        rec_reset.report.status_before.self_authored_core.updated_at,
+        None
+    );
+
+    // Delete -> terminal, must NOT report present or updated_at.
+    clock.0.fetch_add(10, SeqCst);
+    let deleted = rt
+        .mutate_subject_soul(SubjectSoulLifecycleMutationRequestV1 {
+            operation_id: "op-esp-soul-delete".into(),
+            target_subject_id: target.clone(),
+            expected_state: exact_expected(),
+            authority: SubjectSoulLifecycleAuthorityV1::Destructive {
+                system_actor_subject_id: bm_sdk::system_governor_subject_id(owner),
+                human_confirmation: HumanSoulLifecycleConfirmationV1 {
+                    human_subject_id: bm_sdk::primary_human_subject_id(owner),
+                    target_subject_id: target,
+                    expected_generation: reset.generation,
+                    action: SubjectSoulTerminalActionV1::Delete,
+                    reason_code: "esp_delete_check".into(),
+                    confirmed_at: clock.0.load(SeqCst),
+                    evidence_digest: "b".repeat(64),
+                },
+            },
+            action: SubjectSoulLifecycleActionV1::Delete {
+                reason_code: "esp_delete_check".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(deleted.state_after, SubjectSoulLifecycleStateV1::Deleted);
+    let rec_del = rt.recover(recover_req()).unwrap();
+    assert!(!rec_del.report.status_before.self_authored_core.present);
+    assert_eq!(
+        rec_del.report.status_before.self_authored_core.updated_at,
+        None
+    );
+}

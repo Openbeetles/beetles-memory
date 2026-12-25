@@ -1764,7 +1764,7 @@ impl MemoryRuntime {
             .config
             .store
             .count_namespace(NS_LTM, &self.ltm_prefix())?;
-        let rskill_count = self.visible_runtime_skill_count()?;
+        let (rskill_count, rskill_excess) = self.visible_runtime_skill_count()?;
         Ok(*self.run_inspect_body(
             request.mode_input,
             working,
@@ -1773,6 +1773,7 @@ impl MemoryRuntime {
             soul_ts,
             ltm_count,
             rskill_count,
+            rskill_excess,
         )?)
     }
 
@@ -1782,8 +1783,12 @@ impl MemoryRuntime {
         let mut core_ts = 0u64;
         if let Ok(owner) = self.mounted_soul_owner(crate::SubjectSoulSdkOperation::Read) {
             if let Some(st) = self.load_soul_const(&owner)? {
-                board_rev = st.revision.unwrap_or(0);
-                core_ts = st.updated_at;
+                if st.state == bm_core::memory::SubjectSoulLifecycleStateV1::Active {
+                    if let Some(rev) = st.revision {
+                        board_rev = rev;
+                        core_ts = st.updated_at;
+                    }
+                }
             }
         }
         let inward = self.load_soul_inward()?;
@@ -1807,13 +1812,20 @@ impl MemoryRuntime {
         soul_ts: (u64, u64, u64, u64, u64),
         ltm_count: usize,
         rskill_count: usize,
+        rskill_excess: u64,
     ) -> Result<Box<MemoryInspectionReport>> {
-        let hygiene = self.build_hygiene_for_inspect(&deferred_governance, ltm_count, rskill_count);
+        let hygiene = self.build_hygiene_for_inspect(
+            &deferred_governance,
+            ltm_count,
+            rskill_count,
+            rskill_excess,
+        );
         let operator_action_report = self.build_operator_action_for_inspect_boxed(
             mode_input,
             &deferred_governance,
             ltm_count,
             rskill_count,
+            rskill_excess,
             soul_ts,
         );
         Ok(Box::new(MemoryInspectionReport {
@@ -1844,6 +1856,7 @@ impl MemoryRuntime {
         deferred: &DeferredGovernanceQueueReport,
         ltm_count: usize,
         rskill_count: usize,
+        rskill_excess: u64,
     ) -> MemoryHygieneInspection {
         let open_report = self.config.store.open_report();
         let mount_label = match open_report.mount_mode {
@@ -1856,6 +1869,9 @@ impl MemoryRuntime {
         }
         if deferred.failed > 0 {
             repair_candidates.push("deferred_governance_failed".to_owned());
+        }
+        if rskill_excess > 0 {
+            repair_candidates.push("runtime_skill_scope_retention_exceeded".to_owned());
         }
         let mut summary = format!(
             "cadence=esp_lightweight | mount={mount_label} | runtime_skills={rskill_count} | long_term={ltm_count} | pending_jobs={} | retrying_jobs={} | failed_jobs={}",
@@ -1886,6 +1902,7 @@ impl MemoryRuntime {
         deferred: &DeferredGovernanceQueueReport,
         ltm_count: usize,
         rskill_count: usize,
+        rskill_excess: u64,
         soul_ts: (u64, u64, u64, u64, u64),
     ) -> Box<MemoryOperatorSurfaceSummary> {
         let mut surface = Box::<MemoryOperatorSurfaceSummary>::default();
@@ -1939,6 +1956,16 @@ impl MemoryRuntime {
                 .outstanding
                 .push("deferred_governance_failed".to_owned());
         }
+        if rskill_excess > 0 {
+            surface
+                .repair
+                .reasons
+                .push("runtime_skill_scope_retention_exceeded".to_owned());
+            surface
+                .diff
+                .outstanding
+                .push("runtime_skill_scope_retention_exceeded".to_owned());
+        }
         if !surface.repair.reasons.is_empty() {
             surface.repair.repair_needed = true;
             surface.repair.primary_action = "inspect_store_and_governance_queue".to_owned();
@@ -1968,10 +1995,16 @@ impl MemoryRuntime {
         deferred: &DeferredGovernanceQueueReport,
         ltm_count: usize,
         rskill_count: usize,
+        rskill_excess: u64,
         soul_ts: (u64, u64, u64, u64, u64),
     ) -> Box<RuntimeOperatorActionReport> {
-        let surface =
-            self.build_esp_operator_surface_boxed(deferred, ltm_count, rskill_count, soul_ts);
+        let surface = self.build_esp_operator_surface_boxed(
+            deferred,
+            ltm_count,
+            rskill_count,
+            rskill_excess,
+            soul_ts,
+        );
         let diagnosis = build_runtime_lifecycle_diagnosis(&surface);
         let safe_actions_available = diagnosis.safe_actions_available.clone();
         Box::new(RuntimeOperatorActionReport {
@@ -2042,8 +2075,12 @@ impl MemoryRuntime {
             let core = self.load_soul_const(&owner)?;
             status.self_authored_core.readable = true;
             if let Some(st) = core {
-                status.self_authored_core.present = st.revision.is_some();
-                status.self_authored_core.updated_at = (st.updated_at > 0).then_some(st.updated_at);
+                let active_present = st.state
+                    == bm_core::memory::SubjectSoulLifecycleStateV1::Active
+                    && st.revision.is_some();
+                status.self_authored_core.present = active_present;
+                status.self_authored_core.updated_at =
+                    (active_present && st.updated_at > 0).then_some(st.updated_at);
             }
         }
         let inward = self.load_soul_inward()?;
