@@ -9,6 +9,7 @@ mod error;
 mod governance_model;
 mod governance_model_client;
 mod http_ingress;
+mod http_wire;
 mod idempotency;
 mod learning_service;
 mod network_front;
@@ -63,6 +64,10 @@ pub use http_ingress::{
     read_accepted_tcp_http_request_head, read_authorized_http_request, read_http_request_head,
     validate_loopback_origin, EntryAuthorizedHttpRequest, EntryHttpAuthorization,
     EntryHttpIngressError, EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryHttpRequestHead,
+};
+pub use http_wire::{
+    http_reason_phrase, write_http_rejection_and_close, write_http_response,
+    write_http_streaming_head, EntryHttpResponse,
 };
 pub use idempotency::EntryIdempotencyCache;
 pub use learning_service::{

@@ -1106,11 +1106,12 @@ fn write_http_json_rejection_response(
     body: String,
     budget_report_id: &str,
 ) -> bm_sdk::Result<()> {
-    write_http_json_response(stream, status, body, budget_report_id)?;
-    stream
-        .shutdown(std::net::Shutdown::Write)
-        .and_then(|_| stream.discard_currently_buffered_input())
-        .map_err(|error| bm_sdk::Error::config("mcp_http_rejection_close", error.to_string()))
+    bm_entry::write_http_rejection_and_close(
+        stream,
+        bm_entry::EntryHttpResponse::json(status, body.as_bytes())
+            .with_budget_report_id(Some(budget_report_id)),
+    )
+    .map_err(|error| bm_sdk::Error::config("mcp_http_rejection_close", error.to_string()))
 }
 
 #[cfg(feature = "server-stdio")]
@@ -1121,35 +1122,13 @@ fn write_http_response(
     body: &str,
     budget_report_id: &str,
 ) -> bm_sdk::Result<()> {
-    let reason = match status {
-        200 => "OK",
-        202 => "Accepted",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        415 => "Unsupported Media Type",
-        _ => "OK",
-    };
-    let write_result = if content_type.is_empty() {
-        write!(
-            stream,
-            "HTTP/1.1 {status} {reason}\r\ncontent-length: {}\r\nx-bm-runtime-budget-report-id: {budget_report_id}\r\nconnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        )
-    } else {
-        write!(
-            stream,
-            "HTTP/1.1 {status} {reason}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nx-bm-runtime-budget-report-id: {budget_report_id}\r\nconnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        )
-    };
-    write_result
-        .and_then(|()| stream.flush())
-        .map_err(|error| bm_sdk::Error::config("mcp_http_write", error.to_string()))
+    bm_entry::write_http_response(
+        stream,
+        bm_entry::EntryHttpResponse::json(status, body.as_bytes())
+            .with_content_type((!content_type.is_empty()).then_some(content_type))
+            .with_budget_report_id(Some(budget_report_id)),
+    )
+    .map_err(|error| bm_sdk::Error::config("mcp_http_write", error.to_string()))
 }
 
 #[cfg(feature = "server-stdio")]

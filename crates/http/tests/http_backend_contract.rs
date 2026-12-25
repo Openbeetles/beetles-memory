@@ -749,3 +749,130 @@ fn missing_http_operation_key_fails_closed_and_explicit_key_is_safe_and_replayab
         "scope injection must not write"
     );
 }
+
+#[test]
+fn http_wire_returns_502_bad_gateway_and_400_422_without_disconnect() {
+    struct FailingProbe;
+    impl bm_entry::GovernanceModelConnectionProbe for FailingProbe {
+        fn probe(
+            &self,
+            _plan: &bm_entry::EntryGovernanceModelProbePlan,
+        ) -> bm_sdk::Result<bm_entry::GovernanceModelConnectionReport> {
+            Err(bm_sdk::Error::config(
+                "governance_model_http",
+                "upstream connection refused",
+            ))
+        }
+    }
+
+    let runtime = runtime();
+    runtime
+        .console_update_governance_model(bm_entry::EntryGovernanceModelConfigUpdate {
+            enabled: true,
+            protocol: bm_entry::EntryGovernanceModelProtocol::OpenAiCompatible,
+            endpoint: "http://127.0.0.1:11434/v1".to_string(),
+            model: "qwen2.5:7b".to_string(),
+            auth_mode: bm_entry::EntryGovernanceModelAuthMode::LocalUnauthenticated,
+            request_timeout_ms: 5_000,
+            max_input_tokens: 4_096,
+            max_output_tokens: 512,
+        })
+        .expect("configure governance model");
+
+    let probe = FailingProbe;
+    let services = HttpConsoleServices::none().with_governance_model_probe(&probe);
+    let (res_502, wire_502) = serve_memory_request_result_with_console(
+        &runtime,
+        "POST /console/governance-model/test-connection HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+            .to_string(),
+        services,
+    );
+    res_502.expect("502 must write wire response");
+    assert!(
+        wire_502.starts_with("HTTP/1.1 502 Bad Gateway\r\n"),
+        "expected 502 Bad Gateway, got: {wire_502}"
+    );
+    assert!(!wire_502.starts_with("HTTP/1.1 502 OK"), "{wire_502}");
+
+    // Malformed JSON to /console/* and PUT /agent-tool-registries/* returns 400 invalid_json without disconnect.
+    for raw_req in [
+        "POST /console/devices HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{",
+        "POST /console/skills/detail HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{",
+        "PUT /agent-tool-registries/host-tools HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{",
+    ] {
+        let (res, wire) =
+            serve_memory_request_result_with_console(&runtime, raw_req.to_string(), services);
+        res.expect("malformed JSON must write 400 wire response without disconnect");
+        assert!(
+            wire.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "expected 400 Bad Request for {raw_req}, got: {wire}"
+        );
+        let body: serde_json::Value =
+            serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["error_key"], "invalid_json");
+    }
+
+    // Bad fingerprint on PUT /agent-tool-registries/{id} returns 422 with clean canonical reason.
+    let mut bad_registry =
+        bm_sdk::AgentToolRegistrySnapshot::compact("host-tools", "host", Vec::new(), 1_800_000_000);
+    bad_registry.fingerprint = "wrong-fingerprint".to_string();
+    let bad_fp_body = serde_json::to_string(&bad_registry).expect("serialize bad registry");
+    let (fp_res, fp_wire) = serve_memory_request_result_with_console(
+        &runtime,
+        format!(
+            "PUT /agent-tool-registries/host-tools HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            bad_fp_body.len(),
+            bad_fp_body
+        ),
+        services,
+    );
+    fp_res.expect("invalid registry snapshot must write 422 wire response without disconnect");
+    assert!(
+        fp_wire.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"),
+        "{fp_wire}"
+    );
+    let fp_json: serde_json::Value =
+        serde_json::from_str(fp_wire.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(fp_json["error_key"], "RuntimeRejected");
+    assert_eq!(
+        fp_json["reason"],
+        "agent_tool_registry_fingerprint_mismatch"
+    );
+
+    // PATCH /console/devices/{id}: invalid payloads -> 422, missing device -> 404 NotFound.
+    for bad_patch in [
+        "{}",
+        r#"{"label":"   "}"#,
+        r#"{"status":"revoked"}"#,
+        r#"{"label":"Changed","status":"bogus"}"#,
+    ] {
+        let (res, wire) = serve_memory_request_result_with_console(
+            &runtime,
+            format!(
+                "PATCH /console/devices/http-backend-agent HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                bad_patch.len(),
+                bad_patch
+            ),
+            services,
+        );
+        res.expect("invalid device patch must write 422");
+        assert!(
+            wire.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"),
+            "patch {bad_patch}: {wire}"
+        );
+    }
+    let (nf_res, nf_wire) = serve_memory_request_result_with_console(
+        &runtime,
+        "PATCH /console/devices/no-such-device HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 21\r\n\r\n{\"status\":\"disabled\"}"
+            .to_string(),
+        services,
+    );
+    nf_res.expect("missing device must write 404");
+    assert!(
+        nf_wire.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{nf_wire}"
+    );
+    let nf_json: serde_json::Value =
+        serde_json::from_str(nf_wire.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(nf_json["error_key"], "NotFound");
+}

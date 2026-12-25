@@ -462,13 +462,7 @@ fn write_streaming_http_response(
     content_type: &str,
     body: &mut impl StreamingDeliveryBody,
 ) -> bool {
-    let headers = format!(
-        "HTTP/1.1 {} {}\r\ncontent-type: {}\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n",
-        status_code,
-        reason_phrase(status_code),
-        content_type
-    );
-    if stream.write_all(headers.as_bytes()).is_err() {
+    if bm_entry::write_http_streaming_head(stream, status_code, content_type).is_err() {
         let _ = stream.flush();
         return false;
     }
@@ -512,21 +506,16 @@ fn write_error_response(stream: &mut impl Write, error: &GatewayError) -> Result
 }
 
 fn write_http_json_frame(stream: &mut impl Write, status_code: u16, body: &str) -> Result<()> {
-    let response = format!(
-        "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-        status_code,
-        reason_phrase(status_code),
-        body.len(),
-        body
-    );
     // Once bytes may have been committed onto the wire, do not return Err so outer
     // error handlers never append a second HTTP/1.1 502 frame onto the connection.
-    let _ = stream.write_all(response.as_bytes());
-    let _ = stream.flush();
+    let _ = bm_entry::write_http_response(
+        stream,
+        bm_entry::EntryHttpResponse::json(status_code, body.as_bytes()),
+    );
     Ok(())
 }
 
-fn error_status_code(error: &GatewayError) -> u16 {
+pub(crate) fn error_status_code(error: &GatewayError) -> u16 {
     if error.key() == GatewayErrorKey::InvalidRequest
         && error.message().contains("runtime adapter budget")
     {
@@ -543,22 +532,6 @@ fn error_status_code(error: &GatewayError) -> u16 {
         GatewayErrorKey::ScopeResolutionFailed
         | GatewayErrorKey::ProjectionFailed
         | GatewayErrorKey::RuntimeUnavailable => 422,
-    }
-}
-
-fn reason_phrase(status_code: u16) -> &'static str {
-    match status_code {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        409 => "Conflict",
-        413 => "Payload Too Large",
-        422 => "Unprocessable Entity",
-        500 => "Internal Server Error",
-        502 => "Bad Gateway",
-        503 => "Service Unavailable",
-        _ => "OK",
     }
 }
 

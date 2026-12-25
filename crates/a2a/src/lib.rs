@@ -30,8 +30,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 #[cfg(feature = "bridge-http")]
 use std::io::Write;
-#[cfg(feature = "bridge-http")]
-use std::net::Shutdown;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -312,7 +310,7 @@ pub fn serve_a2a_http_accepted_stream(
         Err(error) if error.kind() == EntryHttpIngressErrorKind::Unauthorized => {
             return write_a2a_http_rejection(
                 stream,
-                "401 Unauthorized",
+                401,
                 AdapterErrorKey::Unauthorized.as_str(),
                 error.message(),
                 &budget_report.report_id,
@@ -321,7 +319,7 @@ pub fn serve_a2a_http_accepted_stream(
         Err(error) if error.kind() == EntryHttpIngressErrorKind::Forbidden => {
             return write_a2a_http_rejection(
                 stream,
-                "403 Forbidden",
+                403,
                 AdapterErrorKey::Forbidden.as_str(),
                 error.message(),
                 &budget_report.report_id,
@@ -380,7 +378,7 @@ fn map_a2a_ingress_error(error: EntryHttpIngressError) -> bm_sdk::Error {
 #[cfg(feature = "bridge-http")]
 fn write_a2a_http_rejection(
     stream: &mut EntryAcceptedTcpStream,
-    status_line: &str,
+    status_code: u16,
     error_key: &str,
     reason: &str,
     budget_report_id: &str,
@@ -391,17 +389,12 @@ fn write_a2a_http_rejection(
         "reason": reason,
     })
     .to_string();
-    write!(
+    bm_entry::write_http_rejection_and_close(
         stream,
-        "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nx-bm-runtime-budget-report-id: {budget_report_id}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
+        bm_entry::EntryHttpResponse::json(status_code, body.as_bytes())
+            .with_budget_report_id(Some(budget_report_id)),
     )
-    .and_then(|_| stream.flush())
-    .map_err(|err| bm_sdk::Error::config("a2a_http_write", err.to_string()))?;
-    stream
-        .shutdown(Shutdown::Write)
-        .and_then(|_| stream.discard_currently_buffered_input())
-        .map_err(|err| bm_sdk::Error::config("a2a_http_write", err.to_string()))
+    .map_err(|err| bm_sdk::Error::config("a2a_http_write", err.to_string()))
 }
 
 #[cfg(feature = "bridge-http")]
@@ -412,15 +405,11 @@ fn write_a2a_http_response(
     budget_report_id: &str,
 ) -> bm_sdk::Result<()> {
     let body = encode_a2a_http_response(&response, body_max_bytes)?;
-    let head = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nx-bm-runtime-budget-report-id: {budget_report_id}\r\nconnection: close\r\n\r\n",
-        body.len()
-    );
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|_| stream.write_all(&body))
-        .and_then(|_| stream.flush())
-        .map_err(|err| bm_sdk::Error::config("a2a_http_write", err.to_string()))
+    bm_entry::write_http_response(
+        stream,
+        bm_entry::EntryHttpResponse::json(200, &body).with_budget_report_id(Some(budget_report_id)),
+    )
+    .map_err(|err| bm_sdk::Error::config("a2a_http_write", err.to_string()))
 }
 
 #[cfg(feature = "bridge-http")]

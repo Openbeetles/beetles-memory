@@ -814,7 +814,7 @@ pub fn serve_http_accepted_stream(
     let request = http_runtime_request_from_ingress(ingress)?;
     let auth = request.1;
     let request = request.0;
-    let is_console_request = split_query_path(&request.path).0.starts_with("/console/");
+    let is_console_mapped = is_console_error_mapped_path(&request.path);
     let response = runtime.execute_with_budget_lease(&lease, || {
         handle_http_in_process_request_with_budget_lease(
             runtime,
@@ -827,7 +827,7 @@ pub fn serve_http_accepted_stream(
     });
     let response = match response {
         Ok(response) => response,
-        Err(error) if is_console_request => console_typed_error_response(error)?,
+        Err(error) if is_console_mapped => console_typed_error_response(error)?,
         Err(error) => return Err(error),
     };
     let response = bind_http_response_budget(response, budget_report)?;
@@ -957,33 +957,12 @@ fn write_http_response(
     stream: &mut impl Write,
     response: HttpRuntimeResponse,
 ) -> bm_sdk::Result<()> {
-    let reason = match response.status_code {
-        200 => "OK",
-        202 => "Accepted",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        409 => "Conflict",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        413 => "Payload Too Large",
-        422 => "Unprocessable Entity",
-        500 => "Internal Server Error",
-        _ => "OK",
-    };
-    let body = response.body;
-    let head = format!(
-        "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nx-bm-runtime-budget-report-id: {}\r\nconnection: close\r\n\r\n",
-        response.status_code,
-        reason,
-        body.len(),
-        response.budget_report_id,
-    );
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|_| stream.write_all(body.as_bytes()))
-        .and_then(|_| stream.flush())
-        .map_err(|err| bm_sdk::Error::config("http_write", err.to_string()))
+    bm_entry::write_http_response(
+        stream,
+        bm_entry::EntryHttpResponse::json(response.status_code, response.body.as_bytes())
+            .with_budget_report_id(Some(response.budget_report_id.as_str())),
+    )
+    .map_err(|err| bm_sdk::Error::config("http_write", err.to_string()))
 }
 
 #[cfg(feature = "server-std")]
@@ -991,11 +970,12 @@ fn write_http_rejection_response(
     stream: &mut EntryAcceptedTcpStream,
     response: HttpRuntimeResponse,
 ) -> bm_sdk::Result<()> {
-    write_http_response(stream, response)?;
-    stream
-        .shutdown(std::net::Shutdown::Write)
-        .and_then(|_| stream.discard_currently_buffered_input())
-        .map_err(|error| bm_sdk::Error::config("http_rejection_close", error.to_string()))
+    bm_entry::write_http_rejection_and_close(
+        stream,
+        bm_entry::EntryHttpResponse::json(response.status_code, response.body.as_bytes())
+            .with_budget_report_id(Some(response.budget_report_id.as_str())),
+    )
+    .map_err(|error| bm_sdk::Error::config("http_rejection_close", error.to_string()))
 }
 
 #[cfg(feature = "server-std")]
@@ -1321,16 +1301,14 @@ fn handle_console_request(
                         "appKeyOnce": report.app_key_once,
                     }),
                 )),
-                Err(reason) if reason == "cryptographic random generator unavailable" => {
-                    Ok(json_response(
-                        500,
-                        json!({
-                            "status": "rejected",
-                            "error_key": "RuntimeRejected",
-                            "reason": "console device key generation failed",
-                        }),
-                    ))
-                }
+                Err("cryptographic random generator unavailable") => Ok(json_response(
+                    500,
+                    json!({
+                        "status": "rejected",
+                        "error_key": "RuntimeRejected",
+                        "reason": "console device key generation failed",
+                    }),
+                )),
                 Err(reason) => Ok(json_response(
                     422,
                     json!({
@@ -1373,14 +1351,17 @@ fn handle_console_request(
             let device_id = trim_suffix_path(path, "/console/devices/");
             let payload: EntryConsoleDeviceUpdate = parse_console_json(&request.body)?;
             match runtime.console_update_device(device_id, payload) {
-                Some(device) => Ok(json_response(
+                Ok(device) => Ok(json_response(
                     200,
                     json!({
                         "status": "accepted",
                         "device": device,
                     }),
                 )),
-                None => Ok(not_found("console device not found")),
+                Err(error) if error.class() == Some(bm_sdk::ErrorClass::NotFound) => {
+                    Ok(not_found("console device not found"))
+                }
+                Err(error) => console_typed_error_response(error),
             }
         }
         (HttpMethod::Post, path)
@@ -1426,7 +1407,15 @@ fn handle_console_request(
 #[cfg(feature = "server-std")]
 fn parse_console_json<T: serde::de::DeserializeOwned>(body: &str) -> bm_sdk::Result<T> {
     serde_json::from_str(body)
-        .map_err(|error| bm_sdk::Error::config("console_json", error.to_string()))
+        .map_err(|error| bm_sdk::Error::invalid_input("console_json", error.to_string()))
+}
+
+#[cfg(feature = "server-std")]
+pub fn is_console_error_mapped_path(path: &str) -> bool {
+    let (route_path, _) = split_query_path(path);
+    route_path.starts_with("/console/")
+        || route_path == "/agent-tool-registries"
+        || route_path.starts_with("/agent-tool-registries/")
 }
 
 #[cfg(feature = "server-std")]
@@ -1593,6 +1582,24 @@ pub fn console_error_to_http_response(error: bm_sdk::Error) -> HttpRuntimeRespon
         );
     }
     match error.class() {
+        Some(bm_sdk::ErrorClass::InvalidInput) if error.stage() == "console_json" => json_response(
+            400,
+            json!({
+                "status": "rejected",
+                "error_key": AdapterErrorKey::InvalidJson.as_str(),
+                "reason": "invalid JSON request body",
+            }),
+        ),
+        Some(bm_sdk::ErrorClass::InvalidInput) if error.stage() == "console_device" => {
+            json_response(
+                422,
+                json!({
+                    "status": "rejected",
+                    "error_key": "InvalidInput",
+                    "reason": error.to_string(),
+                }),
+            )
+        }
         Some(bm_sdk::ErrorClass::InvalidInput) if error.stage() == "entry_governance_model" => {
             json_response(
                 422,
@@ -1624,6 +1631,39 @@ pub fn console_error_to_http_response(error: bm_sdk::Error) -> HttpRuntimeRespon
                 "error_key": "RuntimeRejected",
             }),
         ),
+        _ if error.stage() == "agent_tool_registry" => {
+            let msg = error.to_string();
+            if msg.contains("agent_tool_registry_forbidden_by_profile") {
+                json_response(
+                    422,
+                    json!({
+                        "status": "rejected",
+                        "error_key": "UnsupportedOperation",
+                        "reason": "agent_tool_registry_forbidden_by_profile",
+                    }),
+                )
+            } else {
+                let reason = [
+                    "agent_tool_registry_fingerprint_mismatch",
+                    "agent_tool_registry_id_noncanonical",
+                    "agent_tool_registry_scope_noncanonical",
+                    "agent_tool_id_noncanonical",
+                    "agent_tool_id_duplicate",
+                    "agent_tool_schema_fingerprint_noncanonical",
+                ]
+                .into_iter()
+                .find(|code| msg.contains(code))
+                .unwrap_or("invalid agent tool registry");
+                json_response(
+                    422,
+                    json!({
+                        "status": "rejected",
+                        "error_key": "RuntimeRejected",
+                        "reason": reason,
+                    }),
+                )
+            }
+        }
         _ if error.stage() == "entry_governance_model" => {
             let msg = error.to_string();
             let safe_reason = if msg.contains("is not configured") {

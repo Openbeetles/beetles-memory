@@ -353,3 +353,70 @@ fn console_llm_gateway_surface_reports_protocols_rules_and_smoke_checks() {
         assert!(runtime.console_run_llm_gateway_smoke_check(id).is_none());
     }
 }
+
+#[test]
+fn console_update_device_validates_atomically_without_partial_mutation_or_fake_events() {
+    let runtime = EntryRuntime::open(config()).expect("runtime");
+    let before_device = runtime
+        .console_devices()
+        .into_iter()
+        .find(|d| d.device_id == "console-agent")
+        .expect("seeded console-agent");
+    let before_events = runtime
+        .console_overview()
+        .expect("overview")
+        .recent_events
+        .len();
+
+    let missing = runtime
+        .console_update_device(
+            "nonexistent-device",
+            EntryConsoleDeviceUpdate {
+                label: Some("Valid".to_string()),
+                status: None,
+            },
+        )
+        .expect_err("missing device must return NotFound");
+    assert_eq!(missing.class(), Some(bm_sdk::ErrorClass::NotFound));
+
+    for bad_update in [
+        EntryConsoleDeviceUpdate {
+            label: None,
+            status: None,
+        },
+        EntryConsoleDeviceUpdate {
+            label: Some("   ".to_string()),
+            status: None,
+        },
+        EntryConsoleDeviceUpdate {
+            label: None,
+            status: Some("revoked".to_string()),
+        },
+        EntryConsoleDeviceUpdate {
+            label: Some("Should Not Persist".to_string()),
+            status: Some("bogus".to_string()),
+        },
+    ] {
+        let err = runtime
+            .console_update_device("console-agent", bad_update)
+            .expect_err("invalid device update must fail closed");
+        assert_eq!(err.class(), Some(bm_sdk::ErrorClass::InvalidInput));
+        assert_eq!(err.stage(), "console_device");
+    }
+
+    let after_device = runtime
+        .console_devices()
+        .into_iter()
+        .find(|d| d.device_id == "console-agent")
+        .expect("seeded console-agent");
+    assert_eq!(after_device.label, before_device.label);
+    assert_eq!(after_device.desired_status, before_device.desired_status);
+    assert_eq!(
+        runtime
+            .console_overview()
+            .expect("overview")
+            .recent_events
+            .len(),
+        before_events
+    );
+}

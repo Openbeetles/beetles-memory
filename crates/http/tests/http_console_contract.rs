@@ -1107,7 +1107,7 @@ fn console_http_routes_are_served_outside_memory_operation_routes() {
         let response = handle_http_in_process_request(
             &runtime,
             HttpRuntimeRequest::post_json(
-                &format!("/console/llm-gateway/smoke-checks/{id}/run"),
+                format!("/console/llm-gateway/smoke-checks/{id}/run"),
                 "{}",
             ),
         )

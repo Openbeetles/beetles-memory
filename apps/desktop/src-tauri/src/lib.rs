@@ -162,7 +162,7 @@ impl DesktopConsoleState {
         &self,
         request: DesktopConsoleRequest,
     ) -> Result<DesktopConsoleResponse> {
-        let is_console = request.path.starts_with("/console/");
+        let is_console_mapped = bm_http::is_console_error_mapped_path(&request.path);
         let probe = ReqwestGovernanceModelConnectionProbe::new();
         let response = match handle_http_in_process_request_with_console(
             &self.runtime,
@@ -172,7 +172,7 @@ impl DesktopConsoleState {
                 .with_governance_model_probe(&probe),
         ) {
             Ok(response) => response,
-            Err(error) if is_console => bm_http::console_error_to_http_response(error),
+            Err(error) if is_console_mapped => bm_http::console_error_to_http_response(error),
             Err(error) => return Err(error),
         };
         Ok(DesktopConsoleResponse {

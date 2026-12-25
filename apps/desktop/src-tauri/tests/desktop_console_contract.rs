@@ -89,6 +89,18 @@ fn desktop_console_wires_governance_model_connection_probe() {
         "{}",
         response.body
     );
+
+    for bad_req in [
+        DesktopConsoleRequest::post_json("/console/skills/detail", "{"),
+        DesktopConsoleRequest::put_json("/agent-tool-registries/host-tools", "{"),
+    ] {
+        let resp = state
+            .handle_console_request(bad_req)
+            .expect("malformed JSON must serialize as 400 DesktopConsoleResponse");
+        assert_eq!(resp.status_code, 400, "{}", resp.body);
+        let err_body: Value = serde_json::from_str(&resp.body).expect("error json");
+        assert_eq!(err_body["error_key"], "invalid_json");
+    }
 }
 
 #[test]

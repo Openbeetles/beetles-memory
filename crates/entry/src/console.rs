@@ -989,34 +989,63 @@ impl EntryConsoleState {
         &self,
         device_id: &str,
         update: EntryConsoleDeviceUpdate,
-    ) -> Option<EntryConsoleDevice> {
+    ) -> bm_sdk::Result<EntryConsoleDevice> {
         let mut inner = lock_recover(&self.inner);
-        let updated = {
-            let device = inner
-                .devices
-                .iter_mut()
-                .find(|device| device.device_id == device_id)?;
-            if let Some(label) = update
-                .label
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                device.label = label.to_string();
-            }
-            if let Some(status) = update.status.as_deref() {
-                if matches!(status, "allowed" | "disabled") {
-                    device.desired_status = status.to_string();
-                }
-            }
-            device.clone()
+        let Some(index) = inner
+            .devices
+            .iter()
+            .position(|device| device.device_id == device_id)
+        else {
+            return Err(bm_sdk::Error::not_found(
+                "console_device",
+                "console device not found",
+            ));
         };
+        if update.label.is_none() && update.status.is_none() {
+            return Err(bm_sdk::Error::invalid_input(
+                "console_device",
+                "at least one of label or status is required",
+            ));
+        }
+        let validated_label = match update.label.as_deref() {
+            Some(raw_label) => {
+                let trimmed = raw_label.trim();
+                if trimmed.is_empty() {
+                    return Err(bm_sdk::Error::invalid_input(
+                        "console_device",
+                        "device label must not be empty",
+                    ));
+                }
+                Some(trimmed.to_string())
+            }
+            None => None,
+        };
+        let validated_status = match update.status.as_deref() {
+            Some(raw_status) => {
+                if !matches!(raw_status, "allowed" | "disabled") {
+                    return Err(bm_sdk::Error::invalid_input(
+                        "console_device",
+                        "device status must be 'allowed' or 'disabled'",
+                    ));
+                }
+                Some(raw_status.to_string())
+            }
+            None => None,
+        };
+        let device = &mut inner.devices[index];
+        if let Some(label) = validated_label {
+            device.label = label;
+        }
+        if let Some(status) = validated_status {
+            device.desired_status = status;
+        }
+        let updated = device.clone();
         push_event(
             &mut inner,
             format!("Device draft {} updated", device_id),
             "limited",
         );
-        Some(updated)
+        Ok(updated)
     }
 
     pub fn rotate_device_key(

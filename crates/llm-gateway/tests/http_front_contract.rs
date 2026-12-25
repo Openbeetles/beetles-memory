@@ -320,6 +320,54 @@ fn slow_streaming_turn_returns_409_for_same_conversation_without_starving_tags()
     assert!(first.contains("slow-done"), "{first}");
 }
 
+#[test]
+fn front_error_response_uses_mapped_status_code_instead_of_hardcoded_502() {
+    struct InvalidRequestHandler;
+    impl GatewayHttpConnectionHandler for InvalidRequestHandler {
+        fn handle(
+            &mut self,
+            _context: &bm_llm_gateway::GatewayRequestBudgetContext,
+            _stream: &mut bm_entry::EntryAcceptedTcpStream,
+        ) -> bm_llm_gateway::Result<()> {
+            Err(bm_llm_gateway::GatewayError::invalid_request(
+                "malformed gateway payload",
+            ))
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind front error listener");
+    let front_addr = listener.local_addr().expect("front error addr");
+    let gateway = Arc::new(
+        GatewayRuntime::open(GatewayConfig::default_for_local_dev()).expect("front runtime"),
+    );
+    let front = GatewayHttpFront::new(
+        gateway,
+        GatewayHttpFrontConfig {
+            worker_count: 1,
+            max_in_flight: 1,
+            request_timeout: Duration::from_secs(2),
+            idle_timeout: Duration::from_secs(2),
+            force_close_client_connections: true,
+        },
+    )
+    .expect("front config");
+    let handle = thread::spawn(move || {
+        front.serve_listener_n_with_factory(listener, 1, move || Box::new(InvalidRequestHandler))
+    });
+
+    let response = get(front_addr, "/api/tags");
+    handle
+        .join()
+        .expect("front error thread")
+        .expect("front error result");
+
+    assert!(
+        response.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "expected mapped 400 Bad Request, got: {response}"
+    );
+    assert!(response.contains("malformed gateway payload"), "{response}");
+}
+
 fn get(addr: SocketAddr, path: &str) -> String {
     request(
         addr,

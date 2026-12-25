@@ -1459,7 +1459,7 @@ impl EntryRuntime {
         &self,
         device_id: &str,
         update: EntryConsoleDeviceUpdate,
-    ) -> Option<EntryConsoleDevice> {
+    ) -> bm_sdk::Result<EntryConsoleDevice> {
         self.console.update_device(device_id, update)
     }
 

@@ -159,15 +159,12 @@ impl GatewayHttpFront {
 }
 
 fn reject_over_capacity(stream: &mut EntryAcceptedTcpStream) -> Result<()> {
-    stream
-        .write_all(
-            b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-        )
-        .and_then(|_| stream.flush())
+    bm_entry::write_http_rejection_and_close(stream, bm_entry::EntryHttpResponse::empty(503))
         .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))
 }
 
 fn write_front_error(stream: &mut EntryAcceptedTcpStream, error: &GatewayError) -> Result<()> {
+    let status_code = crate::server::error_status_code(error);
     let body = serde_json::json!({
         "error": {
             "type": error.key().as_str(),
@@ -175,12 +172,9 @@ fn write_front_error(stream: &mut EntryAcceptedTcpStream, error: &GatewayError) 
         }
     })
     .to_string();
-    let response = format!(
-        "HTTP/1.1 502 Bad Gateway\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    stream
-        .write_all(response.as_bytes())
-        .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))
+    bm_entry::write_http_rejection_and_close(
+        stream,
+        bm_entry::EntryHttpResponse::json(status_code, body.as_bytes()),
+    )
+    .map_err(|error| GatewayError::upstream_unavailable(error.to_string()))
 }
