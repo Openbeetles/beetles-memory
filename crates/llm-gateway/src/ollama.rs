@@ -267,7 +267,7 @@ impl OllamaNdjsonBody {
         }
     }
 
-    pub fn next_chunk(&mut self) -> Result<Option<String>> {
+    pub(crate) fn next_chunk_unrecorded(&mut self) -> Result<Option<String>> {
         let mut chunk = match &mut self.source {
             OllamaNdjsonSource::Buffered { chunks, offset } => {
                 if let Some(chunk) = chunks.get(*offset).cloned() {
@@ -279,18 +279,29 @@ impl OllamaNdjsonBody {
             }
             OllamaNdjsonSource::Streaming(stream) => stream.next_chunk()?,
         };
+        if let Some(raw_chunk) = chunk.as_deref() {
+            if let Some(tracker) = &mut self.budget_tracker {
+                tracker.observe_chunk(raw_chunk)?;
+            }
+        }
         if self.strip_thinking {
             if let Some(raw_chunk) = chunk.take() {
                 chunk = Some(strip_ollama_thinking_from_ndjson_chunk(&raw_chunk).0);
             }
         }
+        Ok(chunk)
+    }
+
+    pub(crate) fn record_delivered_chunk(&mut self, chunk: &str) {
+        if let Some(maintenance) = &mut self.deferred_maintenance {
+            maintenance.observe_ndjson_chunk(chunk);
+        }
+    }
+
+    pub fn next_chunk(&mut self) -> Result<Option<String>> {
+        let chunk = self.next_chunk_unrecorded()?;
         if let Some(chunk) = chunk.as_deref() {
-            if let Some(tracker) = &mut self.budget_tracker {
-                tracker.observe_chunk(chunk)?;
-            }
-            if let Some(maintenance) = &mut self.deferred_maintenance {
-                maintenance.observe_ndjson_chunk(chunk);
-            }
+            self.record_delivered_chunk(chunk);
         }
         Ok(chunk)
     }
@@ -317,6 +328,16 @@ impl OllamaNdjsonBody {
         self.deferred_maintenance
             .take()
             .map(|maintenance| maintenance.finish_interrupted())
+    }
+}
+
+impl crate::server::StreamingDeliveryBody for OllamaNdjsonBody {
+    fn next_chunk_unrecorded(&mut self) -> Result<Option<String>> {
+        OllamaNdjsonBody::next_chunk_unrecorded(self)
+    }
+
+    fn record_delivered_chunk(&mut self, chunk: &str) {
+        OllamaNdjsonBody::record_delivered_chunk(self, chunk)
     }
 }
 
@@ -687,7 +708,6 @@ fn handle_chat(
     let turn_session = GatewayActiveTurnSession::begin_or_continue(
         gateway,
         GatewayTurnBeginInput {
-            auth: request.scope.auth,
             runtime,
             conversation,
             has_explicit_conversation_scope: scope.has_explicit_conversation_scope,
@@ -695,17 +715,15 @@ fn handle_chat(
             turn_source,
             default_turn_id: turn_id,
             request_id,
-            input_messages: input_transcript.messages.clone(),
+            input_messages: input_transcript.messages,
             trailing_tool_results,
             external_content_used,
             selection_receipt: projection.report().selection_receipt().cloned(),
-            pressure: config.projection.pressure,
-            mode_input: RuntimeLifecycleModeInput::default(),
-            maintenance_budget: context.report().maintenance_budget,
             reply_max_bytes: context
                 .report()
                 .transcript_governance_budget
                 .transcript_message_max_bytes,
+            transcript_budget: context.report().transcript_governance_budget,
             mode: GatewayTurnProtocolMode::ContinuationCapable,
         },
     )?;
@@ -863,7 +881,6 @@ fn handle_generate(
     let turn_session = GatewayActiveTurnSession::begin_or_continue(
         gateway,
         GatewayTurnBeginInput {
-            auth: request.scope.auth,
             runtime,
             conversation,
             has_explicit_conversation_scope: scope.has_explicit_conversation_scope,
@@ -875,13 +892,11 @@ fn handle_generate(
             trailing_tool_results: Vec::new(),
             external_content_used,
             selection_receipt: projection.report().selection_receipt().cloned(),
-            pressure: config.projection.pressure,
-            mode_input: RuntimeLifecycleModeInput::default(),
-            maintenance_budget: context.report().maintenance_budget,
             reply_max_bytes: context
                 .report()
                 .transcript_governance_budget
                 .transcript_message_max_bytes,
+            transcript_budget: context.report().transcript_governance_budget,
             mode: GatewayTurnProtocolMode::SingleShotOnly,
         },
     )?;
@@ -1209,12 +1224,19 @@ struct OllamaDeferredMaintenance {
 
 impl OllamaDeferredMaintenance {
     fn new(session: GatewayActiveTurnSession, endpoint: OllamaCompletionEndpoint) -> Self {
-        let max_bytes = session.reply_max_bytes().max(4096);
+        let max_bytes = session.reply_max_bytes().max(1);
+        let max_tool_calls = session.max_tool_calls();
+        let tool_payload_max_bytes = session.tool_payload_max_bytes();
         let step_seed = ollama_call_step_seed(session.request_id());
         Self {
             session: Some(session),
             endpoint,
-            accumulator: OllamaReplyAccumulator::new(max_bytes, step_seed),
+            accumulator: OllamaReplyAccumulator::new(
+                max_bytes,
+                max_tool_calls,
+                tool_payload_max_bytes,
+                step_seed,
+            ),
         }
     }
 
@@ -1264,9 +1286,14 @@ fn run_ollama_json_session(
     endpoint: OllamaCompletionEndpoint,
     body: &Value,
 ) -> crate::maintenance::GatewayMaintenanceRunOutcome {
-    let max_bytes = session.reply_max_bytes().max(4096);
+    let max_bytes = session.reply_max_bytes().max(1);
     let step_seed = ollama_call_step_seed(session.request_id());
-    let mut accumulator = OllamaReplyAccumulator::new(max_bytes, step_seed);
+    let mut accumulator = OllamaReplyAccumulator::new(
+        max_bytes,
+        session.max_tool_calls(),
+        session.tool_payload_max_bytes(),
+        step_seed,
+    );
     accumulator.observe_json_response(body, endpoint);
     let (output, saw_done) = accumulator.take_step_output(endpoint);
     session.apply_model_output(output, saw_done)
@@ -1277,16 +1304,25 @@ struct OllamaReplyAccumulator {
     ndjson_buffer: String,
     saw_done: bool,
     step_seed: String,
+    max_tool_calls: usize,
+    tool_payload_max_bytes: usize,
     tool_calls: Vec<GatewayToolCallOutput>,
 }
 
 impl OllamaReplyAccumulator {
-    fn new(max_bytes: usize, step_seed: String) -> Self {
+    fn new(
+        max_bytes: usize,
+        max_tool_calls: usize,
+        tool_payload_max_bytes: usize,
+        step_seed: String,
+    ) -> Self {
         Self {
             reply: BoundedText::new(max_bytes, max_bytes),
             ndjson_buffer: String::new(),
             saw_done: false,
             step_seed,
+            max_tool_calls,
+            tool_payload_max_bytes,
             tool_calls: Vec::new(),
         }
     }
@@ -1336,20 +1372,23 @@ impl OllamaReplyAccumulator {
         }
         if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
             for call in calls {
+                if self.tool_calls.len() >= self.max_tool_calls {
+                    break;
+                }
                 let func = call.get("function");
                 let name = func
                     .and_then(|f| f.get("name"))
                     .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                    .map(crate::maintenance::sanitize_tool_call_ident)
+                    .unwrap_or_default();
                 if name.is_empty() {
                     continue;
                 }
                 let call_id = call
                     .get("id")
                     .and_then(Value::as_str)
-                    .filter(|id| !id.trim().is_empty())
-                    .map(str::to_string)
+                    .map(crate::maintenance::sanitize_tool_call_ident)
+                    .filter(|id| !id.is_empty())
                     .unwrap_or_else(|| {
                         format!(
                             "ollama-call-{}-{}",
@@ -1357,13 +1396,20 @@ impl OllamaReplyAccumulator {
                             self.tool_calls.len() + 1
                         )
                     });
-                let arguments_json = func
+                let raw_args = func
                     .and_then(|f| f.get("arguments"))
                     .map(|v| match v {
                         Value::String(s) => s.clone(),
                         other => other.to_string(),
                     })
                     .unwrap_or_else(|| "{}".to_string());
+                let bounded_args =
+                    BoundedText::truncate_to_string(&raw_args, self.tool_payload_max_bytes);
+                let arguments_json = if bounded_args.is_empty() {
+                    "{}".to_string()
+                } else {
+                    bounded_args
+                };
                 self.tool_calls.push(GatewayToolCallOutput {
                     call_id,
                     tool_name: name,
@@ -1381,7 +1427,15 @@ impl OllamaReplyAccumulator {
             let line = std::mem::take(&mut self.ndjson_buffer);
             self.observe_ndjson_line(&line, endpoint);
         }
-        let tool_calls = std::mem::take(&mut self.tool_calls);
+        let mut seen_call_ids = std::collections::BTreeSet::new();
+        let tool_calls: Vec<GatewayToolCallOutput> = std::mem::take(&mut self.tool_calls)
+            .into_iter()
+            .filter(|tc| {
+                !tc.call_id.is_empty()
+                    && !tc.tool_name.is_empty()
+                    && seen_call_ids.insert(tc.call_id.clone())
+            })
+            .collect();
         let finish_reason = if !tool_calls.is_empty() {
             Some("tool_calls".to_string())
         } else {

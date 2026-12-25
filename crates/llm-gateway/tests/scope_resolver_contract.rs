@@ -226,7 +226,6 @@ fn scope_resolver_stable_hash_changes_by_workspace_digest_without_leaking_path()
     let resolver = GatewayScopeResolver::new(GatewayScopeResolverConfig::default_for_local_dev());
     let left = GatewayScopeRequest {
         workspace_root_digest: Some("digest-left".to_string()),
-        workspace_root_path: Some("/Users/alice/secret/project".to_string()),
         client_conversation_hint: Some("thread-1".to_string()),
         model_alias: Some("local-model".to_string()),
         ..support::loopback_scope_request("scope-test")
@@ -298,6 +297,7 @@ fn ollama_app_scope_ignores_transient_request_id_for_internal_new_chat_requests(
     assert!(resolved_first
         .audit_safe_summary
         .contains("ollama_app_hint_source=local_app_daily_bucket"));
+    assert!(!resolved_first.has_explicit_conversation_scope);
     assert!(!resolved_first.audit_safe_summary.contains("request-a"));
 }
 
@@ -330,5 +330,6 @@ fn ollama_app_scope_prefers_referer_chat_path_over_daily_bucket() {
     assert!(resolved_a
         .audit_safe_summary
         .contains("ollama_app_hint_source=referer_chat_path"));
+    assert!(resolved_a.has_explicit_conversation_scope);
     assert!(!resolved_a.audit_safe_summary.contains("transient-request"));
 }

@@ -46,8 +46,6 @@ pub struct GatewayProviderConfig {
     pub api_key_env: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_aliases: Vec<(String, String)>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u64>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub ollama_generate_system_supported: bool,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -71,7 +69,6 @@ impl GatewayProviderConfig {
             base_url: base_url.into(),
             api_key_env: api_key_env.map(str::to_string),
             model_aliases: Vec::new(),
-            timeout_ms: None,
             ollama_generate_system_supported: true,
             openai_responses_supported: true,
             openai_stateful_responses_supported: false,
@@ -88,7 +85,6 @@ impl GatewayProviderConfig {
             base_url: base_url.into(),
             api_key_env: None,
             model_aliases: Vec::new(),
-            timeout_ms: None,
             ollama_generate_system_supported: true,
             openai_responses_supported: false,
             openai_stateful_responses_supported: false,

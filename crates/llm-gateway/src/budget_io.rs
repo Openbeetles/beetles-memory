@@ -14,11 +14,11 @@ pub(crate) fn ensure_rustls_crypto_provider() -> Result<()> {
     #[cfg(all(feature = "tls-ring", not(feature = "tls-aws-lc")))]
     {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        return Ok(());
+        Ok(())
     }
     #[cfg(feature = "tls-aws-lc")]
     {
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(any(feature = "tls-ring", feature = "tls-aws-lc")))]
     {
@@ -146,6 +146,7 @@ pub(crate) struct StreamBudgetTracker {
     protocol: StreamProtocol,
     response_bytes: usize,
     sse: SseFraming,
+    ndjson_line_bytes: usize,
     events: usize,
 }
 
@@ -156,6 +157,7 @@ impl StreamBudgetTracker {
             protocol,
             response_bytes: 0,
             sse: SseFraming::default(),
+            ndjson_line_bytes: 0,
             events: 0,
         }
     }
@@ -173,21 +175,31 @@ impl StreamBudgetTracker {
             }
             return Ok(());
         }
-        if chunk.len() > limits.stream_event_max_bytes {
-            return Err(response_budget_error("stream event"));
+        for segment in chunk.as_bytes().split_inclusive(|byte| *byte == b'\n') {
+            if segment.is_empty() {
+                continue;
+            }
+            if self.ndjson_line_bytes == 0 {
+                self.events = self
+                    .events
+                    .checked_add(1)
+                    .filter(|events| *events <= limits.stream_max_events)
+                    .ok_or_else(|| response_budget_error("cumulative stream events"))?;
+            }
+            self.ndjson_line_bytes = self
+                .ndjson_line_bytes
+                .checked_add(segment.len())
+                .ok_or_else(|| response_budget_error("NDJSON line"))?;
+            if self.ndjson_line_bytes > limits.stream_chunk_max_bytes {
+                return Err(response_budget_error("NDJSON line"));
+            }
+            if self.ndjson_line_bytes > limits.stream_event_max_bytes {
+                return Err(response_budget_error("stream event"));
+            }
+            if segment.ends_with(b"\n") {
+                self.ndjson_line_bytes = 0;
+            }
         }
-        if chunk
-            .as_bytes()
-            .split_inclusive(|byte| *byte == b'\n')
-            .any(|line| line.len() > limits.stream_chunk_max_bytes)
-        {
-            return Err(response_budget_error("NDJSON line"));
-        }
-        self.events = self
-            .events
-            .checked_add(1)
-            .filter(|events| *events <= limits.stream_max_events)
-            .ok_or_else(|| response_budget_error("cumulative stream events"))?;
         Ok(())
     }
 }
@@ -527,5 +539,28 @@ mod tests {
         let mut events = BoundedStreamReader::new(Cursor::new(b"0\n1\n"), budget(1, 2, 2, 1, 4));
         assert!(events.next_ndjson_line().expect("first").is_some());
         assert!(events.next_ndjson_line().is_err());
+    }
+
+    #[test]
+    fn stream_budget_tracker_rejects_cross_chunk_ndjson_line_overflow_and_counts_multiline_events()
+    {
+        let mut tracker = StreamBudgetTracker::new(budget(1, 5, 5, 2, 64), StreamProtocol::Ndjson);
+        tracker
+            .observe_chunk("abc")
+            .expect("3-byte partial NDJSON line fits");
+        assert!(
+            tracker.observe_chunk("def\n").is_err(),
+            "combined 7-byte cross-chunk NDJSON line must exceed 5-byte limit"
+        );
+
+        let mut multiline =
+            StreamBudgetTracker::new(budget(1, 8, 8, 2, 64), StreamProtocol::Ndjson);
+        multiline
+            .observe_chunk("1\n2\n")
+            .expect("2 lines in one chunk fits stream_max_events=2");
+        assert!(
+            multiline.observe_chunk("3\n").is_err(),
+            "3rd NDJSON line must exceed stream_max_events=2"
+        );
     }
 }

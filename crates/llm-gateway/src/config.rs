@@ -24,20 +24,52 @@ pub struct GatewayConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GatewayServerConfig {
     pub bind_addr: String,
-    pub memory_required: bool,
     pub allowed_origins: Vec<String>,
+}
+
+impl GatewayServerConfig {
+    pub fn local_origins_for_bind_addr(bind_addr: &str) -> crate::Result<Vec<String>> {
+        let parsed = bind_addr.parse::<SocketAddr>().map_err(|_| {
+            GatewayError::invalid_config("server.bind_addr must be a socket address")
+        })?;
+        let port = parsed.port();
+        if port == 0 {
+            return Err(GatewayError::invalid_config(
+                "server.bind_addr port must be non-zero",
+            ));
+        }
+        let mut origins = vec![
+            format!("http://127.0.0.1:{port}"),
+            format!("http://localhost:{port}"),
+            format!("http://[::1]:{port}"),
+        ];
+        if port == 80 {
+            origins.extend([
+                "http://127.0.0.1".to_string(),
+                "http://localhost".to_string(),
+                "http://[::1]".to_string(),
+            ]);
+        }
+        Ok(origins)
+    }
+
+    pub fn set_bind_addr(&mut self, bind_addr: impl Into<String>) -> crate::Result<()> {
+        let bind_addr = bind_addr.into();
+        let origins = Self::local_origins_for_bind_addr(&bind_addr)?;
+        self.bind_addr = bind_addr;
+        self.allowed_origins = origins;
+        Ok(())
+    }
 }
 
 impl Default for GatewayServerConfig {
     fn default() -> Self {
+        let bind_addr = "127.0.0.1:8787".to_string();
+        let allowed_origins = Self::local_origins_for_bind_addr(&bind_addr)
+            .expect("default local bind_addr must produce valid origins");
         Self {
-            bind_addr: "127.0.0.1:8787".to_string(),
-            memory_required: true,
-            allowed_origins: vec![
-                "http://127.0.0.1:8787".to_string(),
-                "http://localhost:8787".to_string(),
-                "http://[::1]:8787".to_string(),
-            ],
+            bind_addr,
+            allowed_origins,
         }
     }
 }
@@ -72,8 +104,6 @@ pub struct GatewayAuditConfig {
     pub record_raw_projection: bool,
     pub raw_projection_diagnostic_path: Option<PathBuf>,
     pub raw_projection_retention_limit: usize,
-    pub record_full_request_body: bool,
-    pub record_full_response_body: bool,
 }
 
 impl Default for GatewayAuditConfig {
@@ -83,8 +113,6 @@ impl Default for GatewayAuditConfig {
             record_raw_projection: false,
             raw_projection_diagnostic_path: None,
             raw_projection_retention_limit: 32,
-            record_full_request_body: false,
-            record_full_response_body: false,
         }
     }
 }

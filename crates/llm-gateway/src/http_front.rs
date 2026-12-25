@@ -30,7 +30,7 @@ pub struct GatewayHttpFrontConfig {
 impl Default for GatewayHttpFrontConfig {
     fn default() -> Self {
         Self {
-            worker_count: 4,
+            worker_count: 16,
             max_in_flight: 64,
             request_timeout: Duration::from_secs(600),
             idle_timeout: Duration::from_secs(10),

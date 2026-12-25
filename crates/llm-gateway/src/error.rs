@@ -10,6 +10,7 @@ pub enum GatewayErrorKey {
     UpstreamUnavailable,
     RuntimeUnavailable,
     CapacityExceeded,
+    ConversationTurnInProgress,
 }
 
 impl GatewayErrorKey {
@@ -25,6 +26,7 @@ impl GatewayErrorKey {
             Self::UpstreamUnavailable => "upstream_unavailable",
             Self::RuntimeUnavailable => "runtime_unavailable",
             Self::CapacityExceeded => "capacity_exceeded",
+            Self::ConversationTurnInProgress => "conversation_turn_in_progress",
         }
     }
 }
@@ -90,6 +92,10 @@ impl GatewayError {
         Self::new(GatewayErrorKey::CapacityExceeded, message)
     }
 
+    pub fn conversation_turn_in_progress(message: impl Into<String>) -> Self {
+        Self::new(GatewayErrorKey::ConversationTurnInProgress, message)
+    }
+
     pub const fn key(&self) -> GatewayErrorKey {
         self.key
     }
@@ -127,6 +133,10 @@ mod tests {
             (GatewayErrorKey::UpstreamUnavailable, "upstream_unavailable"),
             (GatewayErrorKey::RuntimeUnavailable, "runtime_unavailable"),
             (GatewayErrorKey::CapacityExceeded, "capacity_exceeded"),
+            (
+                GatewayErrorKey::ConversationTurnInProgress,
+                "conversation_turn_in_progress",
+            ),
         ];
         for (key, label) in cases {
             assert_eq!(key.as_str(), label);

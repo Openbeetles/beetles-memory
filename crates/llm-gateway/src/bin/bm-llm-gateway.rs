@@ -44,12 +44,17 @@ use bm_sdk::StoreBackendConfig;
 #[cfg(test)]
 use bm_sdk::StoreBackendKind;
 
+fn apply_bind_addr_env(config: &mut GatewayConfig) -> bm_llm_gateway::Result<()> {
+    if let Ok(bind_addr) = std::env::var("BM_LLM_GATEWAY_BIND") {
+        config.server.set_bind_addr(bind_addr)?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = GatewayConfig::default_for_local_dev();
     apply_shared_memory_runtime_env(&mut config)?;
-    if let Ok(bind_addr) = std::env::var("BM_LLM_GATEWAY_BIND") {
-        config.server.bind_addr = bind_addr;
-    }
+    apply_bind_addr_env(&mut config)?;
     if let Ok(base_url) = std::env::var("BM_LLM_GATEWAY_OPENAI_BASE_URL") {
         let api_key_env = std::env::var("BM_LLM_GATEWAY_OPENAI_API_KEY_ENV").ok();
         config.providers.insert(
@@ -260,5 +265,26 @@ mod tests {
         apply_shared_memory_runtime_env(&mut config).expect("explicit memory store");
         assert_eq!(config.entry.store.backend(), StoreBackendKind::InMemory);
         assert_eq!(config.entry.store.data_path(), None);
+    }
+
+    #[test]
+    fn llm_gateway_derives_allowed_origins_for_transparent_bind_port() {
+        let _lock = store_env_lock();
+        let _bind_guard = EnvRestore::new("BM_LLM_GATEWAY_BIND");
+        std::env::set_var("BM_LLM_GATEWAY_BIND", "127.0.0.1:11434");
+        let mut config = GatewayConfig::default_for_local_dev();
+        apply_bind_addr_env(&mut config).expect("valid 11434 bind addr");
+        assert_eq!(config.server.bind_addr, "127.0.0.1:11434");
+        assert_eq!(
+            config.server.allowed_origins,
+            vec![
+                "http://127.0.0.1:11434".to_string(),
+                "http://localhost:11434".to_string(),
+                "http://[::1]:11434".to_string(),
+            ]
+        );
+        config
+            .validate()
+            .expect("config with 11434 origins must validate");
     }
 }

@@ -272,6 +272,54 @@ fn request_timeout_releases_slow_handler_connection() {
         .expect("timeout front result");
 }
 
+#[test]
+fn slow_streaming_turn_returns_409_for_same_conversation_without_starving_tags() {
+    let upstream = MockOllamaServer::start();
+    let front = start_front(
+        upstream.addr(),
+        Duration::from_secs(10),
+        Duration::from_secs(10),
+        3,
+    );
+    let front_addr = front.addr();
+
+    let slow_stream = thread::spawn(move || {
+        post_json_with_conversation(
+            front_addr,
+            "/api/chat",
+            "conv-slow-409",
+            r#"{"model":"local","stream":true,"messages":[{"role":"user","content":"hold-lock-slow-stream"}]}"#,
+            Duration::from_secs(10),
+        )
+    });
+    // Wait briefly so the slow stream acquires the conversation lock and starts streaming.
+    thread::sleep(Duration::from_millis(250));
+
+    let tags = get(front_addr, "/api/tags");
+    assert!(tags.starts_with("HTTP/1.1 200 OK"), "{tags}");
+
+    let conflict = post_json_with_conversation(
+        front_addr,
+        "/api/chat",
+        "conv-slow-409",
+        r#"{"model":"local","stream":false,"messages":[{"role":"user","content":"second-caller"}]}"#,
+        Duration::from_secs(10),
+    );
+    assert!(
+        conflict.starts_with("HTTP/1.1 409 Conflict"),
+        "expected 409 Conflict for overlapping same-conversation request, got: {conflict}"
+    );
+    assert!(
+        conflict.contains(r#""type":"conversation_turn_in_progress""#),
+        "{conflict}"
+    );
+
+    let first = slow_stream.join().expect("slow stream thread");
+    front.join();
+    assert!(first.starts_with("HTTP/1.1 200 OK"), "{first}");
+    assert!(first.contains("slow-done"), "{first}");
+}
+
 fn get(addr: SocketAddr, path: &str) -> String {
     request(
         addr,
@@ -285,6 +333,24 @@ fn post_json(addr: SocketAddr, path: &str, body: &str, timeout: Duration) -> Str
         addr,
         format!(
             "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        ),
+        timeout,
+    )
+}
+
+fn post_json_with_conversation(
+    addr: SocketAddr,
+    path: &str,
+    conversation_id: &str,
+    body: &str,
+    timeout: Duration,
+) -> String {
+    request(
+        addr,
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-BM-Conversation-Id: {conversation_id}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
             body
         ),
@@ -485,6 +551,26 @@ fn serve_mock_upstream_connection(mut stream: TcpStream, state: Arc<MockState>) 
             &mut stream,
             r#"{"capabilities":["completion"],"details":{"family":"qwen2"}}"#,
         ),
+        "/api/chat" if request.body.contains("hold-lock-slow-stream") => {
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\nconnection: close\r\n\r\n"
+            )
+            .expect("write slow ndjson headers");
+            stream
+                .write_all(
+                    b"{\"message\":{\"role\":\"assistant\",\"content\":\"slow-start\"},\"done\":false}\n",
+                )
+                .expect("write first slow chunk");
+            stream.flush().expect("flush first slow chunk");
+            thread::sleep(Duration::from_millis(3600));
+            stream
+                .write_all(
+                    b"{\"message\":{\"role\":\"assistant\",\"content\":\"slow-done\"},\"done\":true}\n",
+                )
+                .expect("write final slow chunk");
+            stream.flush().expect("flush final slow chunk");
+        }
         "/api/chat" if request.body.contains(r#""stream":true"#) => write_ndjson_stream(
             &mut stream,
             &[

@@ -16,6 +16,11 @@ use crate::{
     OpenAiGatewayRequest, Result,
 };
 
+pub(crate) trait StreamingDeliveryBody {
+    fn next_chunk_unrecorded(&mut self) -> Result<Option<String>>;
+    fn record_delivered_chunk(&mut self, chunk: &str);
+}
+
 pub struct GatewayHttpRequestBindings<'a> {
     openai_upstream: &'a mut dyn OpenAiCompatibleUpstream,
     ollama_upstream: &'a mut dyn OllamaNativeUpstream,
@@ -352,7 +357,6 @@ fn read_http_gateway_request(
         auth,
         headers: headers.clone(),
         workspace_root_digest: headers.get("x-bm-workspace-digest").cloned(),
-        workspace_root_path: None,
         client_conversation_hint: headers.get("x-bm-conversation-id").cloned(),
         request_id_hint: headers.get("x-request-id").cloned(),
         body_conversation_hint: body.as_ref().and_then(extract_body_conversation_hint),
@@ -416,9 +420,7 @@ fn write_openai_http_response(
     match &mut response.body {
         OpenAiGatewayBody::Json(body) => write_json_http_response(stream, status_code, body),
         OpenAiGatewayBody::Sse(body) => {
-            if write_streaming_http_response(stream, status_code, "text/event-stream", || {
-                body.next_chunk()
-            }) {
+            if write_streaming_http_response(stream, status_code, "text/event-stream", body) {
                 response.finish_deferred_maintenance();
             } else {
                 response.finish_deferred_maintenance_interrupted();
@@ -436,9 +438,7 @@ fn write_ollama_http_response(
     match &mut response.body {
         OllamaGatewayBody::Json(body) => write_json_http_response(stream, status_code, body),
         OllamaGatewayBody::Ndjson(body) => {
-            if write_streaming_http_response(stream, status_code, "application/x-ndjson", || {
-                body.next_chunk()
-            }) {
+            if write_streaming_http_response(stream, status_code, "application/x-ndjson", body) {
                 response.finish_deferred_maintenance();
             } else {
                 response.finish_deferred_maintenance_interrupted();
@@ -460,7 +460,7 @@ fn write_streaming_http_response(
     stream: &mut impl Write,
     status_code: u16,
     content_type: &str,
-    mut next_chunk: impl FnMut() -> Result<Option<String>>,
+    body: &mut impl StreamingDeliveryBody,
 ) -> bool {
     let headers = format!(
         "HTTP/1.1 {} {}\r\ncontent-type: {}\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n",
@@ -473,12 +473,13 @@ fn write_streaming_http_response(
         return false;
     }
     loop {
-        match next_chunk() {
+        match body.next_chunk_unrecorded() {
             Ok(Some(chunk)) => {
                 if stream.write_all(chunk.as_bytes()).is_err() || stream.flush().is_err() {
                     let _ = stream.flush();
                     return false;
                 }
+                body.record_delivered_chunk(&chunk);
             }
             Ok(None) => return true,
             Err(_) => {
@@ -534,6 +535,7 @@ fn error_status_code(error: &GatewayError) -> u16 {
     match error.key() {
         GatewayErrorKey::InvalidConfig => 500,
         GatewayErrorKey::CapacityExceeded => 503,
+        GatewayErrorKey::ConversationTurnInProgress => 409,
         GatewayErrorKey::InvalidRequest => 400,
         GatewayErrorKey::Unauthorized => 401,
         GatewayErrorKey::Forbidden => 403,
@@ -550,6 +552,7 @@ fn reason_phrase(status_code: u16) -> &'static str {
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
+        409 => "Conflict",
         413 => "Payload Too Large",
         422 => "Unprocessable Entity",
         500 => "Internal Server Error",
@@ -574,19 +577,36 @@ mod tests {
 
     #[test]
     fn streaming_failure_after_headers_does_not_append_second_http_status_line() {
-        let mut step = 0usize;
-        let mut wire = Vec::new();
-        let completed = write_streaming_http_response(&mut wire, 200, "text/event-stream", || {
-            step += 1;
-            if step == 1 {
-                Ok(Some("data: {\"id\":\"1\"}\n\n".to_string()))
-            } else {
-                Err(GatewayError::upstream_unavailable(
-                    "stream broke mid-flight",
-                ))
+        struct FailingBody {
+            step: usize,
+            recorded: Vec<String>,
+        }
+        impl StreamingDeliveryBody for FailingBody {
+            fn next_chunk_unrecorded(&mut self) -> Result<Option<String>> {
+                self.step += 1;
+                if self.step == 1 {
+                    Ok(Some("data: {\"id\":\"1\"}\n\n".to_string()))
+                } else {
+                    Err(GatewayError::upstream_unavailable(
+                        "stream broke mid-flight",
+                    ))
+                }
             }
-        });
+
+            fn record_delivered_chunk(&mut self, chunk: &str) {
+                self.recorded.push(chunk.to_string());
+            }
+        }
+
+        let mut body = FailingBody {
+            step: 0,
+            recorded: Vec::new(),
+        };
+        let mut wire = Vec::new();
+        let completed =
+            write_streaming_http_response(&mut wire, 200, "text/event-stream", &mut body);
         assert!(!completed);
+        assert_eq!(body.recorded, vec!["data: {\"id\":\"1\"}\n\n".to_string()]);
         let rendered = String::from_utf8(wire).expect("utf8 wire bytes");
         assert!(rendered.starts_with("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n"));
         assert!(rendered.contains("data: {\"id\":\"1\"}\n\n"));
@@ -618,5 +638,71 @@ mod tests {
         let rendered = String::from_utf8(writer.buf).expect("utf8 wire bytes");
         assert!(rendered.starts_with("HTTP/1.1 200 OK\r\n"));
         assert_eq!(rendered.matches("HTTP/1.1 ").count(), 1);
+    }
+
+    #[test]
+    fn broken_pipe_on_second_chunk_does_not_record_undelivered_chunk_and_409_uses_conflict() {
+        struct TwoChunkBody {
+            step: usize,
+            recorded: Vec<String>,
+        }
+        impl StreamingDeliveryBody for TwoChunkBody {
+            fn next_chunk_unrecorded(&mut self) -> Result<Option<String>> {
+                self.step += 1;
+                match self.step {
+                    1 => Ok(Some("chunk-1\n".to_string())),
+                    2 => Ok(Some("chunk-2-undelivered\n".to_string())),
+                    _ => Ok(None),
+                }
+            }
+
+            fn record_delivered_chunk(&mut self, chunk: &str) {
+                self.recorded.push(chunk.to_string());
+            }
+        }
+        struct BrokenPipeOnSecondChunk {
+            writes: usize,
+        }
+        impl Write for BrokenPipeOnSecondChunk {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.writes += 1;
+                if self.writes >= 3 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "client disconnected",
+                    ));
+                }
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut body = TwoChunkBody {
+            step: 0,
+            recorded: Vec::new(),
+        };
+        let mut writer = BrokenPipeOnSecondChunk { writes: 0 };
+        let completed =
+            write_streaming_http_response(&mut writer, 200, "application/x-ndjson", &mut body);
+        assert!(!completed);
+        assert_eq!(body.recorded, vec!["chunk-1\n".to_string()]);
+
+        let mut err_wire = Vec::new();
+        write_error_response(
+            &mut err_wire,
+            &GatewayError::conversation_turn_in_progress("busy"),
+        )
+        .expect("write 409 error");
+        let rendered = String::from_utf8(err_wire).expect("utf8 409");
+        assert!(
+            rendered.starts_with("HTTP/1.1 409 Conflict\r\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(r#""type":"conversation_turn_in_progress""#),
+            "{rendered}"
+        );
     }
 }

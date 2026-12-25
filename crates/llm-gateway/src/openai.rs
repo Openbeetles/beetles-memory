@@ -235,7 +235,7 @@ impl OpenAiSseBody {
         }
     }
 
-    pub fn next_chunk(&mut self) -> Result<Option<String>> {
+    pub(crate) fn next_chunk_unrecorded(&mut self) -> Result<Option<String>> {
         let chunk = match &mut self.source {
             OpenAiSseSource::Buffered { chunks, offset } => {
                 if let Some(chunk) = chunks.get(*offset).cloned() {
@@ -251,9 +251,20 @@ impl OpenAiSseBody {
             if let Some(tracker) = &mut self.budget_tracker {
                 tracker.observe_chunk(chunk)?;
             }
-            if let Some(maintenance) = &mut self.deferred_maintenance {
-                maintenance.observe_sse_chunk(chunk);
-            }
+        }
+        Ok(chunk)
+    }
+
+    pub(crate) fn record_delivered_chunk(&mut self, chunk: &str) {
+        if let Some(maintenance) = &mut self.deferred_maintenance {
+            maintenance.observe_sse_chunk(chunk);
+        }
+    }
+
+    pub fn next_chunk(&mut self) -> Result<Option<String>> {
+        let chunk = self.next_chunk_unrecorded()?;
+        if let Some(chunk) = chunk.as_deref() {
+            self.record_delivered_chunk(chunk);
         }
         Ok(chunk)
     }
@@ -276,6 +287,16 @@ impl OpenAiSseBody {
         self.deferred_maintenance
             .take()
             .map(|maintenance| maintenance.finish_interrupted())
+    }
+}
+
+impl crate::server::StreamingDeliveryBody for OpenAiSseBody {
+    fn next_chunk_unrecorded(&mut self) -> Result<Option<String>> {
+        OpenAiSseBody::next_chunk_unrecorded(self)
+    }
+
+    fn record_delivered_chunk(&mut self, chunk: &str) {
+        OpenAiSseBody::record_delivered_chunk(self, chunk)
     }
 }
 
@@ -558,7 +579,6 @@ fn handle_chat_completion(
     let turn_session = GatewayActiveTurnSession::begin_or_continue(
         gateway,
         GatewayTurnBeginInput {
-            auth: request.scope.auth,
             runtime,
             conversation,
             has_explicit_conversation_scope: scope.has_explicit_conversation_scope,
@@ -566,17 +586,15 @@ fn handle_chat_completion(
             turn_source,
             default_turn_id: turn_id,
             request_id,
-            input_messages: input_transcript.messages.clone(),
+            input_messages: input_transcript.messages,
             trailing_tool_results,
             external_content_used,
             selection_receipt: projection.report().selection_receipt().cloned(),
-            pressure: config.projection.pressure,
-            mode_input: RuntimeLifecycleModeInput::default(),
-            maintenance_budget: context.report().maintenance_budget,
             reply_max_bytes: context
                 .report()
                 .transcript_governance_budget
                 .transcript_message_max_bytes,
+            transcript_budget: context.report().transcript_governance_budget,
             mode: GatewayTurnProtocolMode::ContinuationCapable,
         },
     )?;
@@ -739,7 +757,6 @@ fn handle_responses(
     let turn_session = GatewayActiveTurnSession::begin_or_continue(
         gateway,
         GatewayTurnBeginInput {
-            auth: request.scope.auth,
             runtime,
             conversation,
             has_explicit_conversation_scope: scope.has_explicit_conversation_scope,
@@ -751,13 +768,11 @@ fn handle_responses(
             trailing_tool_results,
             external_content_used,
             selection_receipt: projection.report().selection_receipt().cloned(),
-            pressure: config.projection.pressure,
-            mode_input: RuntimeLifecycleModeInput::default(),
-            maintenance_budget: context.report().maintenance_budget,
             reply_max_bytes: context
                 .report()
                 .transcript_governance_budget
                 .transcript_message_max_bytes,
+            transcript_budget: context.report().transcript_governance_budget,
             mode: GatewayTurnProtocolMode::ContinuationCapable,
         },
     )?;

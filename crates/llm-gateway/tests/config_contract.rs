@@ -15,7 +15,6 @@ fn gateway_config_defaults_are_memory_required_origin_bounded_and_loopback_bound
     assert_eq!(config.entry.store.profile().role(), RoleFeature::DevFull);
     assert_eq!(config.entry.transports, llm_gateway_transport_config());
     assert_eq!(config.server.bind_addr, "127.0.0.1:8787");
-    assert!(config.server.memory_required);
     assert_eq!(
         config.server.allowed_origins,
         [
@@ -36,8 +35,6 @@ fn gateway_config_defaults_are_memory_required_origin_bounded_and_loopback_bound
     assert!(!config.audit.record_raw_projection);
     assert_eq!(config.audit.raw_projection_diagnostic_path, None);
     assert_eq!(config.audit.raw_projection_retention_limit, 32);
-    assert!(!config.audit.record_full_request_body);
-    assert!(!config.audit.record_full_response_body);
 }
 
 #[test]
@@ -109,6 +106,30 @@ fn gateway_config_rejects_zero_runtime_cache_missing_provider_and_unbounded_raw_
         .expect_err("raw projection audit requires a retention limit");
     assert_eq!(error.key(), GatewayErrorKey::InvalidConfig);
 
+    let mut config = GatewayConfig::default_for_local_dev();
+    config
+        .server
+        .set_bind_addr("127.0.0.1:11434")
+        .expect("set 11434 bind_addr");
+    assert_eq!(
+        config.server.allowed_origins,
+        [
+            "http://127.0.0.1:11434",
+            "http://localhost:11434",
+            "http://[::1]:11434",
+        ]
+    );
+    config
+        .server
+        .set_bind_addr("127.0.0.1:80")
+        .expect("set port 80 bind_addr");
+    assert!(config
+        .server
+        .allowed_origins
+        .iter()
+        .any(|origin| origin == "http://localhost"));
+    assert!(config.server.set_bind_addr("127.0.0.1:0").is_err());
+
     assert!(GatewayConfig::default_for_local_dev().validate().is_ok());
 }
 
@@ -131,7 +152,6 @@ fn provider_config_uses_secret_env_not_plaintext_api_key() {
         base_url: "http://127.0.0.1:8000/v1".to_string(),
         api_key_env: Some("VLLM_API_KEY".to_string()),
         model_aliases: vec![("local".to_string(), "qwen2.5".to_string())],
-        timeout_ms: Some(30_000),
         ollama_generate_system_supported: true,
         openai_responses_supported: true,
         openai_stateful_responses_supported: false,

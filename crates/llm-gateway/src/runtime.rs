@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use bm_entry::{EntryRuntime, EntryRuntimeBudgetLease, EntryRuntimeManager, EntryRuntimeScope};
 use bm_sdk::{ConversationKey, RuntimeBudgetReport};
@@ -8,6 +9,8 @@ use bm_sdk::{ConversationKey, RuntimeBudgetReport};
 use crate::{
     GatewayConfig, GatewayError, GatewayProviderConfig, GatewayUpstreamResponseBudget, Result,
 };
+
+const CONVERSATION_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct GatewayRuntime {
     config: GatewayConfig,
@@ -28,6 +31,22 @@ pub(crate) struct GatewayConversationLockGuard {
     slot: Arc<ConversationSlot>,
 }
 
+fn reclaim_conversation_slot(
+    locks: &Mutex<HashMap<String, Arc<ConversationSlot>>>,
+    map_key: &str,
+    slot: &Arc<ConversationSlot>,
+) {
+    let mut table = locks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if table
+        .get(map_key)
+        .is_some_and(|entry| Arc::ptr_eq(entry, slot) && Arc::strong_count(entry) == 2)
+    {
+        table.remove(map_key);
+    }
+}
+
 impl Drop for GatewayConversationLockGuard {
     fn drop(&mut self) {
         {
@@ -41,16 +60,7 @@ impl Drop for GatewayConversationLockGuard {
         }
         // Reclaim the slot from the lock table once no waiters hold an Arc reference,
         // preventing unbounded HashMap memory growth across unique conversations.
-        let mut locks = self
-            .locks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if locks
-            .get(&self.map_key)
-            .is_some_and(|entry| Arc::ptr_eq(entry, &self.slot) && Arc::strong_count(entry) == 2)
-        {
-            locks.remove(&self.map_key);
-        }
+        reclaim_conversation_slot(&self.locks, &self.map_key, &self.slot);
     }
 }
 
@@ -104,7 +114,18 @@ impl GatewayRuntime {
         })
     }
 
-    pub(crate) fn lock_conversation(&self, key: &ConversationKey) -> GatewayConversationLockGuard {
+    pub(crate) fn lock_conversation(
+        &self,
+        key: &ConversationKey,
+    ) -> Result<GatewayConversationLockGuard> {
+        self.lock_conversation_timeout(key, CONVERSATION_LOCK_WAIT_TIMEOUT)
+    }
+
+    pub(crate) fn lock_conversation_timeout(
+        &self,
+        key: &ConversationKey,
+        timeout: Duration,
+    ) -> Result<GatewayConversationLockGuard> {
         let map_key = format!(
             "{}\0{}\0{}",
             key.memory_space_id, key.channel_id, key.conversation_id
@@ -120,23 +141,36 @@ impl GatewayRuntime {
                     .or_insert_with(|| Arc::new(ConversationSlot::default())),
             )
         };
+        let deadline = Instant::now() + timeout;
         let mut busy = slot
             .busy
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         while *busy {
-            busy = slot
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                drop(busy);
+                reclaim_conversation_slot(&self.conversation_locks, &map_key, &slot);
+                return Err(GatewayError::conversation_turn_in_progress(
+                    "another turn is currently in progress for this conversation",
+                ));
+            }
+            let (guard, _wait_result) = slot
                 .ready
-                .wait(busy)
+                .wait_timeout(busy, remaining)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            busy = guard;
+            if !*busy {
+                break;
+            }
         }
         *busy = true;
         drop(busy);
-        GatewayConversationLockGuard {
+        Ok(GatewayConversationLockGuard {
             locks: Arc::clone(&self.conversation_locks),
             map_key,
             slot,
-        }
+        })
     }
 
     pub(crate) fn config(&self) -> &GatewayConfig {
@@ -281,5 +315,37 @@ impl GatewayRequestAdmission {
 impl Drop for GatewayRequestPermit {
     fn drop(&mut self) {
         self.admission.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use crate::GatewayErrorKey;
+
+    #[test]
+    fn conversation_lock_times_out_with_409_and_reclaims_slot_without_leak() {
+        let gateway = GatewayRuntime::open(GatewayConfig::default_for_local_dev()).expect("gw");
+        let key = ConversationKey::new("space-lock", "llm.gateway", "conv-timeout").expect("key");
+
+        let holder = gateway
+            .lock_conversation_timeout(&key, Duration::from_millis(50))
+            .expect("first holder acquires lock");
+        let err = gateway
+            .lock_conversation_timeout(&key, Duration::from_millis(30))
+            .err()
+            .expect("second waiter must time out");
+        assert_eq!(err.key(), GatewayErrorKey::ConversationTurnInProgress);
+
+        drop(holder);
+        let remaining = gateway
+            .conversation_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len();
+        assert_eq!(
+            remaining, 0,
+            "conversation_locks table must reclaim slot after timeout and holder drop"
+        );
     }
 }

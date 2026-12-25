@@ -161,9 +161,16 @@ pub(crate) struct OpenAiDeferredMaintenance {
 
 impl OpenAiDeferredMaintenance {
     pub(crate) fn new(session: GatewayActiveTurnSession, protocol: MemoryTurnProtocol) -> Self {
-        let max_bytes = session.reply_max_bytes().max(4096);
+        let max_bytes = session.reply_max_bytes().max(1);
+        let max_tool_calls = session.max_tool_calls();
+        let tool_payload_max_bytes = session.tool_payload_max_bytes();
         Self {
-            accumulator: OpenAiReplyAccumulator::new_with_max_bytes(max_bytes, protocol),
+            accumulator: OpenAiReplyAccumulator::new_with_limits(
+                max_bytes,
+                max_tool_calls,
+                tool_payload_max_bytes,
+                protocol,
+            ),
             session: Some(session),
         }
     }
@@ -205,11 +212,23 @@ pub(crate) fn run_openai_json_session(
     protocol: MemoryTurnProtocol,
     body: &Value,
 ) -> GatewayMaintenanceRunOutcome {
-    let max_bytes = session.reply_max_bytes().max(4096);
-    let mut accumulator = OpenAiReplyAccumulator::new_with_max_bytes(max_bytes, protocol);
+    let max_bytes = session.reply_max_bytes().max(1);
+    let mut accumulator = OpenAiReplyAccumulator::new_with_limits(
+        max_bytes,
+        session.max_tool_calls(),
+        session.tool_payload_max_bytes(),
+        protocol,
+    );
     accumulator.observe_json_response(body);
     let (output, completed) = accumulator.take_step_output();
     session.apply_model_output(output, completed)
+}
+
+pub(crate) const TOOL_CALL_IDENT_MAX_BYTES: usize = 512;
+
+pub(crate) fn sanitize_tool_call_ident(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+    BoundedText::truncate_to_string(cleaned.trim(), TOOL_CALL_IDENT_MAX_BYTES)
 }
 
 #[cfg(test)]
@@ -219,11 +238,28 @@ struct MaintenanceSnapshot {
     reply_content: String,
 }
 
-#[derive(Default)]
 struct PartialToolCall {
-    call_id: String,
-    tool_name: String,
-    arguments_json: String,
+    call_id: BoundedText,
+    tool_name: BoundedText,
+    arguments_json: BoundedText,
+}
+
+impl PartialToolCall {
+    fn new(payload_max_bytes: usize) -> Self {
+        Self {
+            call_id: BoundedText::new(TOOL_CALL_IDENT_MAX_BYTES, TOOL_CALL_IDENT_MAX_BYTES),
+            tool_name: BoundedText::new(TOOL_CALL_IDENT_MAX_BYTES, TOOL_CALL_IDENT_MAX_BYTES),
+            arguments_json: BoundedText::new(payload_max_bytes, payload_max_bytes),
+        }
+    }
+
+    fn from_parts(call_id: &str, tool_name: &str, args: &str, payload_max_bytes: usize) -> Self {
+        let mut entry = Self::new(payload_max_bytes);
+        entry.call_id.set_bounded(call_id);
+        entry.tool_name.set_bounded(tool_name);
+        entry.arguments_json.set_bounded(args);
+        entry
+    }
 }
 
 struct OpenAiReplyAccumulator {
@@ -235,6 +271,8 @@ struct OpenAiReplyAccumulator {
     terminal: Option<MemoryTurnDeliveryStatus>,
     response_id: Option<String>,
     finish_reason: Option<String>,
+    max_tool_calls: usize,
+    tool_payload_max_bytes: usize,
     tool_calls: BTreeMap<usize, PartialToolCall>,
 }
 
@@ -250,11 +288,18 @@ impl OpenAiReplyAccumulator {
             terminal: None,
             response_id: None,
             finish_reason: None,
+            max_tool_calls: 63,
+            tool_payload_max_bytes: 8 * 1024,
             tool_calls: BTreeMap::new(),
         }
     }
 
-    fn new_with_max_bytes(max_bytes: usize, protocol: MemoryTurnProtocol) -> Self {
+    fn new_with_limits(
+        max_bytes: usize,
+        max_tool_calls: usize,
+        tool_payload_max_bytes: usize,
+        protocol: MemoryTurnProtocol,
+    ) -> Self {
         Self {
             reply: BoundedText::new(max_bytes, max_bytes),
             sse_buffer: String::new(),
@@ -264,7 +309,21 @@ impl OpenAiReplyAccumulator {
             terminal: None,
             response_id: None,
             finish_reason: None,
+            max_tool_calls,
+            tool_payload_max_bytes,
             tool_calls: BTreeMap::new(),
+        }
+    }
+
+    fn insert_tool_call(&mut self, idx: usize, call_id: &str, tool_name: &str, args: &str) {
+        if !self.tool_calls.contains_key(&idx) && self.tool_calls.len() >= self.max_tool_calls {
+            return;
+        }
+        if !call_id.trim().is_empty() && !tool_name.trim().is_empty() {
+            self.tool_calls.insert(
+                idx,
+                PartialToolCall::from_parts(call_id, tool_name, args, self.tool_payload_max_bytes),
+            );
         }
     }
 
@@ -294,17 +353,12 @@ impl OpenAiReplyAccumulator {
         }
         if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
             for (idx, call) in calls.iter().enumerate() {
-                let id = call
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
                 let func = call.get("function");
                 let name = func
                     .and_then(|f| f.get("name"))
                     .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                    .unwrap_or_default();
                 let args = func
                     .and_then(|f| f.get("arguments"))
                     .map(|v| match v {
@@ -312,16 +366,7 @@ impl OpenAiReplyAccumulator {
                         other => other.to_string(),
                     })
                     .unwrap_or_else(|| "{}".to_string());
-                if !id.is_empty() && !name.is_empty() {
-                    self.tool_calls.insert(
-                        idx,
-                        PartialToolCall {
-                            call_id: id,
-                            tool_name: name,
-                            arguments_json: args,
-                        },
-                    );
-                }
+                self.insert_tool_call(idx, id, name, &args);
             }
         }
     }
@@ -344,13 +389,8 @@ impl OpenAiReplyAccumulator {
                     .get("call_id")
                     .or_else(|| item.get("id"))
                     .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let tool_name = item
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                    .unwrap_or_default();
+                let tool_name = item.get("name").and_then(Value::as_str).unwrap_or_default();
                 let args = item
                     .get("arguments")
                     .map(|v| match v {
@@ -358,17 +398,8 @@ impl OpenAiReplyAccumulator {
                         other => other.to_string(),
                     })
                     .unwrap_or_else(|| "{}".to_string());
-                if !call_id.is_empty() && !tool_name.is_empty() {
-                    let next_idx = self.tool_calls.len();
-                    self.tool_calls.insert(
-                        next_idx,
-                        PartialToolCall {
-                            call_id,
-                            tool_name,
-                            arguments_json: args,
-                        },
-                    );
-                }
+                let next_idx = self.tool_calls.len();
+                self.insert_tool_call(next_idx, call_id, tool_name, &args);
                 continue;
             }
             if !self.reply.text.is_empty() && body.get("output_text").is_some() {
@@ -472,13 +503,9 @@ impl OpenAiReplyAccumulator {
                             .get("call_id")
                             .or_else(|| item.get("id"))
                             .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string();
-                        let tool_name = item
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string();
+                            .unwrap_or_default();
+                        let tool_name =
+                            item.get("name").and_then(Value::as_str).unwrap_or_default();
                         let args = item
                             .get("arguments")
                             .map(|v| match v {
@@ -486,21 +513,12 @@ impl OpenAiReplyAccumulator {
                                 other => other.to_string(),
                             })
                             .unwrap_or_else(|| "{}".to_string());
-                        if !call_id.is_empty() && !tool_name.is_empty() {
-                            let idx = event
-                                .get("output_index")
-                                .and_then(Value::as_u64)
-                                .map(|n| n as usize)
-                                .unwrap_or(self.tool_calls.len());
-                            self.tool_calls.insert(
-                                idx,
-                                PartialToolCall {
-                                    call_id,
-                                    tool_name,
-                                    arguments_json: args,
-                                },
-                            );
-                        }
+                        let idx = event
+                            .get("output_index")
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize)
+                            .unwrap_or(self.tool_calls.len());
+                        self.insert_tool_call(idx, call_id, tool_name, &args);
                     }
                 }
             }
@@ -519,7 +537,12 @@ impl OpenAiReplyAccumulator {
                     if saved_reply_empty {
                         self.observe_responses_json(response);
                     } else if saved_tools_empty {
-                        let mut probe = Self::new_with_max_bytes(4096, self.protocol);
+                        let mut probe = Self::new_with_limits(
+                            4096,
+                            self.max_tool_calls,
+                            self.tool_payload_max_bytes,
+                            self.protocol,
+                        );
                         probe.observe_responses_json(response);
                         self.tool_calls = probe.tool_calls;
                     }
@@ -559,16 +582,25 @@ impl OpenAiReplyAccumulator {
             self.reply.push_str(content);
         }
         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+            let payload_limit = self.tool_payload_max_bytes;
             for (fallback_idx, call) in calls.iter().enumerate() {
                 let idx = call
                     .get("index")
                     .and_then(Value::as_u64)
                     .map(|n| n as usize)
                     .unwrap_or(fallback_idx);
-                let entry = self.tool_calls.entry(idx).or_default();
+                if !self.tool_calls.contains_key(&idx)
+                    && self.tool_calls.len() >= self.max_tool_calls
+                {
+                    continue;
+                }
+                let entry = self
+                    .tool_calls
+                    .entry(idx)
+                    .or_insert_with(|| PartialToolCall::new(payload_limit));
                 if let Some(id) = call.get("id").and_then(Value::as_str) {
                     if !id.is_empty() {
-                        entry.call_id = id.to_string();
+                        entry.call_id.set_bounded(id);
                     }
                 }
                 if let Some(func) = call.get("function") {
@@ -599,17 +631,28 @@ impl OpenAiReplyAccumulator {
                 Some(TurnTerminalStatus::RejectedByPolicy)
             }
         };
+        let mut seen_call_ids = std::collections::BTreeSet::new();
         let tool_calls = std::mem::take(&mut self.tool_calls)
             .into_values()
-            .filter(|tc| !tc.call_id.is_empty() && !tc.tool_name.is_empty())
-            .map(|tc| GatewayToolCallOutput {
-                call_id: tc.call_id,
-                tool_name: tc.tool_name,
-                arguments_json: if tc.arguments_json.trim().is_empty() {
-                    "{}".to_string()
-                } else {
-                    tc.arguments_json
-                },
+            .filter_map(|mut tc| {
+                let call_id = sanitize_tool_call_ident(&tc.call_id.take_string());
+                let tool_name = sanitize_tool_call_ident(&tc.tool_name.take_string());
+                if call_id.is_empty()
+                    || tool_name.is_empty()
+                    || !seen_call_ids.insert(call_id.clone())
+                {
+                    return None;
+                }
+                let args = tc.arguments_json.take_string();
+                Some(GatewayToolCallOutput {
+                    call_id,
+                    tool_name,
+                    arguments_json: if args.is_empty() {
+                        "{}".to_string()
+                    } else {
+                        args
+                    },
+                })
             })
             .collect();
         let reply = self.reply.take_string();
@@ -665,6 +708,18 @@ impl BoundedText {
             self.text.push(ch);
             self.chars += 1;
         }
+    }
+
+    pub(crate) fn set_bounded(&mut self, value: &str) {
+        self.text.clear();
+        self.chars = 0;
+        self.push_str(value);
+    }
+
+    pub(crate) fn truncate_to_string(value: &str, max_bytes: usize) -> String {
+        let mut bounded = Self::new(max_bytes, max_bytes);
+        bounded.push_str(value);
+        bounded.take_string()
     }
 
     pub(crate) fn take_string(&mut self) -> String {

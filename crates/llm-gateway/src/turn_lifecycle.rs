@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bm_entry::{EntryAuthDecision, EntryRuntime};
+use bm_entry::EntryRuntime;
 use bm_sdk::{
     ActorAttribution, AppendTurnItemsIntent, AssistantMessageSettlement, BeginTurnIntent,
-    ConversationKey, ConversationScope, FinishTurnIntent, MaintenanceBudget,
-    MemoryTurnProjectionReceiptV2, MemoryTurnSource, PressureLevel, RuntimeLifecycleModeInput,
-    StaleOpenTurnPolicy, ToolResultOutcome, TranscriptInputMessage, TranscriptItemInput,
-    TranscriptItemPayload, TranscriptReplayView, TurnTerminalStatus,
+    ConversationKey, ConversationScope, FinishTurnIntent, MemoryTurnProjectionReceiptV2,
+    MemoryTurnSource, StaleOpenTurnPolicy, ToolResultOutcome, TranscriptGovernanceBudget,
+    TranscriptInputMessage, TranscriptItemInput, TranscriptItemPayload, TranscriptReplayView,
+    TurnTerminalStatus,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -48,7 +48,6 @@ pub(crate) struct GatewayModelStepOutput {
 }
 
 pub(crate) struct GatewayTurnBeginInput {
-    pub(crate) auth: EntryAuthDecision,
     pub(crate) runtime: Arc<EntryRuntime>,
     pub(crate) conversation: ConversationScope,
     pub(crate) has_explicit_conversation_scope: bool,
@@ -60,31 +59,22 @@ pub(crate) struct GatewayTurnBeginInput {
     pub(crate) trailing_tool_results: Vec<GatewayToolResultInput>,
     pub(crate) external_content_used: bool,
     pub(crate) selection_receipt: Option<MemoryTurnProjectionReceiptV2>,
-    pub(crate) pressure: PressureLevel,
-    pub(crate) mode_input: RuntimeLifecycleModeInput,
-    pub(crate) maintenance_budget: MaintenanceBudget,
     pub(crate) reply_max_bytes: usize,
+    pub(crate) transcript_budget: TranscriptGovernanceBudget,
     pub(crate) mode: GatewayTurnProtocolMode,
 }
 
-#[allow(dead_code)]
 pub(crate) struct GatewayActiveTurnSession {
     _lock: GatewayConversationLockGuard,
-    auth: EntryAuthDecision,
     runtime: Arc<EntryRuntime>,
     key: ConversationKey,
-    conversation: ConversationScope,
     turn_id: String,
     request_id: String,
-    turn_source: MemoryTurnSource,
-    input_messages: Vec<TranscriptInputMessage>,
     external_content_used: bool,
     selection_receipt: Option<MemoryTurnProjectionReceiptV2>,
-    pressure: PressureLevel,
-    mode_input: RuntimeLifecycleModeInput,
-    maintenance_budget: MaintenanceBudget,
     reply_max_bytes: usize,
-    mode: GatewayTurnProtocolMode,
+    max_tool_calls: usize,
+    tool_payload_max_bytes: usize,
     can_continue: bool,
     continued_existing_turn: bool,
     v32_write_enabled: bool,
@@ -123,7 +113,7 @@ impl GatewayActiveTurnSession {
             Some((mapped_key, mapped_turn)) => (mapped_key, Some(mapped_turn)),
             None => (default_key, None),
         };
-        let lock = gateway.lock_conversation(&key);
+        let lock = gateway.lock_conversation(&key)?;
         let can_continue = input.mode == GatewayTurnProtocolMode::ContinuationCapable
             && (input.has_explicit_conversation_scope || mapped_turn_id.is_some());
 
@@ -319,7 +309,7 @@ impl GatewayActiveTurnSession {
                 supersedes_turn_id: None,
                 stale_open_turn_policy: StaleOpenTurnPolicy::AutoInterrupt,
                 initial_items,
-                source: input.turn_source.clone(),
+                source: input.turn_source,
                 actor: None,
                 mounted_relationship_id: None,
                 host_refs: Vec::new(),
@@ -329,23 +319,27 @@ impl GatewayActiveTurnSession {
             (input.default_turn_id, false)
         };
 
+        let max_tool_calls = input
+            .transcript_budget
+            .max_items_per_append_batch
+            .saturating_sub(1);
+        let tool_payload_max_bytes = if input.transcript_budget.tool_payload_blob_max_bytes > 0 {
+            input.transcript_budget.tool_payload_blob_max_bytes
+        } else {
+            input.transcript_budget.tool_payload_inline_max_bytes
+        };
+
         Ok(Self {
             _lock: lock,
-            auth: input.auth,
             runtime: input.runtime,
             key,
-            conversation: input.conversation,
             turn_id,
             request_id: input.request_id,
-            turn_source: input.turn_source,
-            input_messages: input.input_messages,
             external_content_used: input.external_content_used,
             selection_receipt: input.selection_receipt,
-            pressure: input.pressure,
-            mode_input: input.mode_input,
-            maintenance_budget: input.maintenance_budget,
             reply_max_bytes: input.reply_max_bytes,
-            mode: input.mode,
+            max_tool_calls,
+            tool_payload_max_bytes,
             can_continue,
             continued_existing_turn,
             v32_write_enabled,
@@ -355,6 +349,14 @@ impl GatewayActiveTurnSession {
 
     pub(crate) fn reply_max_bytes(&self) -> usize {
         self.reply_max_bytes
+    }
+
+    pub(crate) fn max_tool_calls(&self) -> usize {
+        self.max_tool_calls
+    }
+
+    pub(crate) fn tool_payload_max_bytes(&self) -> usize {
+        self.tool_payload_max_bytes
     }
 
     pub(crate) fn request_id(&self) -> &str {
@@ -389,7 +391,6 @@ impl GatewayActiveTurnSession {
         output: GatewayModelStepOutput,
         stream_completed: bool,
     ) -> GatewayMaintenanceRunOutcome {
-        self.settled = true;
         self.apply_model_output_inner(output, stream_completed)
     }
 
@@ -399,6 +400,7 @@ impl GatewayActiveTurnSession {
         stream_completed: bool,
     ) -> GatewayMaintenanceRunOutcome {
         if !self.v32_write_enabled {
+            self.settled = true;
             return GatewayMaintenanceRunOutcome::Skipped;
         }
         let now_secs = now_unix_secs();
@@ -450,8 +452,8 @@ impl GatewayActiveTurnSession {
                 actor: None,
             });
         }
-        if !model_items.is_empty() {
-            if rt
+        if !model_items.is_empty()
+            && rt
                 .append_turn_items(AppendTurnItemsIntent {
                     key: self.key.clone(),
                     turn_id: self.turn_id.clone(),
@@ -462,9 +464,21 @@ impl GatewayActiveTurnSession {
                     now_secs,
                 })
                 .is_err()
-            {
-                return GatewayMaintenanceRunOutcome::Failed;
-            }
+        {
+            let _ = rt.finish_turn(
+                FinishTurnIntent {
+                    key: self.key.clone(),
+                    turn_id: self.turn_id.clone(),
+                    terminal_status: TurnTerminalStatus::IncompleteStream,
+                    execution_observation: None,
+                    learning_input: None,
+                    selection_receipt_id: None,
+                    now_secs,
+                },
+                None,
+            );
+            self.settled = true;
+            return GatewayMaintenanceRunOutcome::Failed;
         }
         let mut response_bind_error = false;
         if let Some(resp_id) = output.response_id.as_deref() {
@@ -486,6 +500,7 @@ impl GatewayActiveTurnSession {
         let awaiting_tools =
             self.can_continue && stream_completed && !is_interrupted && proposed_tool_calls;
         if awaiting_tools {
+            self.settled = true;
             return if response_bind_error {
                 GatewayMaintenanceRunOutcome::Failed
             } else {
@@ -523,8 +538,12 @@ impl GatewayActiveTurnSession {
             None,
         ) {
             Ok(report) => report,
-            Err(_) => return GatewayMaintenanceRunOutcome::Failed,
+            Err(_) => {
+                self.settled = true;
+                return GatewayMaintenanceRunOutcome::Failed;
+            }
         };
+        self.settled = true;
         if response_bind_error {
             return GatewayMaintenanceRunOutcome::Failed;
         }
@@ -656,4 +675,125 @@ fn now_unix_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs().max(1))
         .unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GatewayConfig;
+    use bm_entry::{EntryIdentity, EntryRuntimeScope, EntryScope};
+    use bm_sdk::{IngressKind, MemoryTurnProtocol, TurnPhase};
+
+    #[test]
+    fn append_turn_items_failure_settles_open_turn_as_incomplete_stream() {
+        let config = GatewayConfig::default_for_local_dev();
+        let gateway = GatewayRuntime::open(config).expect("gateway");
+        let context = gateway.begin_request().expect("context");
+        let entry = gateway
+            .runtime_for_scope(EntryRuntimeScope {
+                identity: EntryIdentity {
+                    owner_id: "owner-default".to_string(),
+                    agent_id: "agent-main".to_string(),
+                },
+                scope: EntryScope {
+                    channel: "llm.gateway".to_string(),
+                    chat_id: "chat-append-fail".to_string(),
+                    conversation_id: Some("conv-append-fail".to_string()),
+                },
+            })
+            .expect("entry");
+        let rt_scope = entry.runtime().scope();
+        let key = ConversationKey::new(
+            entry.runtime().memory_space_id(),
+            rt_scope.channel.clone(),
+            rt_scope
+                .conversation_id
+                .clone()
+                .unwrap_or_else(|| rt_scope.chat_id.clone()),
+        )
+        .expect("key");
+        let session = GatewayActiveTurnSession::begin_or_continue(
+            &gateway,
+            GatewayTurnBeginInput {
+                runtime: Arc::clone(&entry),
+                conversation: ConversationScope {
+                    channel: rt_scope.channel.clone(),
+                    chat_id: rt_scope.chat_id.clone(),
+                    conversation_id: rt_scope.conversation_id.clone(),
+                },
+                has_explicit_conversation_scope: true,
+                previous_response_id: None,
+                turn_source: MemoryTurnSource {
+                    ingress: IngressKind::User,
+                    channel: "llm.gateway".to_string(),
+                    provider: Some("open_ai_compatible".to_string()),
+                    protocol: MemoryTurnProtocol::OpenAiChat,
+                    endpoint: Some("/v1/chat/completions".to_string()),
+                    model_alias: Some("local".to_string()),
+                    model_resolved: Some("local".to_string()),
+                    request_id: Some("req-append-fail".to_string()),
+                    client_conversation_hint: Some("conv-append-fail".to_string()),
+                },
+                default_turn_id: "turn-append-fail-1".to_string(),
+                request_id: "req-append-fail".to_string(),
+                input_messages: vec![TranscriptInputMessage::user("hello")],
+                trailing_tool_results: Vec::new(),
+                external_content_used: false,
+                selection_receipt: None,
+                reply_max_bytes: 4096,
+                transcript_budget: context.report().transcript_governance_budget,
+                mode: GatewayTurnProtocolMode::ContinuationCapable,
+            },
+        )
+        .expect("begin session");
+
+        // Bypass accumulator limits to force Core `append_turn_items` admission rejection
+        // via duplicate call_ids, and verify the turn settles cleanly instead of sticking Open.
+        let outcome = session.apply_model_output(
+            GatewayModelStepOutput {
+                assistant_text: "attempting tools".to_string(),
+                tool_calls: vec![
+                    GatewayToolCallOutput {
+                        call_id: "dup-call".to_string(),
+                        tool_name: "lookup".to_string(),
+                        arguments_json: "{}".to_string(),
+                    },
+                    GatewayToolCallOutput {
+                        call_id: "dup-call".to_string(),
+                        tool_name: "lookup".to_string(),
+                        arguments_json: "{}".to_string(),
+                    },
+                ],
+                response_id: None,
+                finish_reason: Some("tool_calls".to_string()),
+                terminal_status: Some(TurnTerminalStatus::Completed),
+            },
+            true,
+        );
+        assert_eq!(outcome, GatewayMaintenanceRunOutcome::Failed);
+
+        let meta = entry
+            .runtime()
+            .read_conversation_meta(&key)
+            .expect("meta")
+            .expect("meta exists");
+        assert_eq!(
+            meta.active_turn_id, None,
+            "failed append_turn_items MUST NOT leave an active Open turn"
+        );
+        let page = entry
+            .runtime()
+            .read_turn_items_page(
+                &key,
+                "turn-append-fail-1",
+                None,
+                16,
+                TranscriptReplayView::HostUi,
+            )
+            .expect("turn page");
+        assert_eq!(
+            page.header.turn_phase,
+            TurnPhase::Settled(TurnTerminalStatus::IncompleteStream)
+        );
+    }
 }

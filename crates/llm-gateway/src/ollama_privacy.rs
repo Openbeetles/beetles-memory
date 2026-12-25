@@ -18,9 +18,13 @@ pub fn strip_ollama_thinking(value: &mut Value) -> bool {
             }
             stripped
         }
-        Value::Array(values) => values.iter_mut().fold(false, |stripped, value| {
-            strip_ollama_thinking(value) || stripped
-        }),
+        Value::Array(values) => {
+            let mut stripped = false;
+            for value in values {
+                stripped |= strip_ollama_thinking(value);
+            }
+            stripped
+        }
         _ => false,
     }
 }

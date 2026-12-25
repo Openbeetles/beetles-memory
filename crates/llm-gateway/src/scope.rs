@@ -12,7 +12,6 @@ pub struct GatewayScopeRequest {
     pub auth: EntryAuthDecision,
     pub headers: BTreeMap<String, String>,
     pub workspace_root_digest: Option<String>,
-    pub workspace_root_path: Option<String>,
     pub client_conversation_hint: Option<String>,
     pub request_id_hint: Option<String>,
     pub body_conversation_hint: Option<String>,
@@ -130,13 +129,6 @@ impl GatewayScopeResolver {
             ),
             self.config.default_chat_id.as_deref(),
         ]);
-        let has_explicit_conversation_scope = explicit_header_or_default.is_some()
-            || self.config.ollama_app.enabled
-            || first_non_empty([
-                request.client_conversation_hint.as_deref(),
-                request.body_conversation_hint.as_deref(),
-            ])
-            .is_some();
         let chat_id = explicit_header_or_default
             .map(str::to_string)
             .map(|chat_id| ChatIdResolution {
@@ -146,6 +138,13 @@ impl GatewayScopeResolver {
             .unwrap_or_else(|| {
                 self.stable_chat_id_resolution(owner_id, agent_id, channel, request)
             });
+        let has_explicit_conversation_scope = explicit_header_or_default.is_some()
+            || first_non_empty([
+                request.client_conversation_hint.as_deref(),
+                request.body_conversation_hint.as_deref(),
+            ])
+            .is_some()
+            || chat_id.ollama_app_hint_source == Some("referer_chat_path");
 
         let mut resolution = GatewayScopeResolution::from_parts(
             owner_id,
@@ -207,7 +206,6 @@ impl GatewayScopeRequest {
             auth,
             headers: BTreeMap::new(),
             workspace_root_digest: None,
-            workspace_root_path: None,
             client_conversation_hint: None,
             request_id_hint: None,
             body_conversation_hint: None,

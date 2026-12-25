@@ -1120,3 +1120,103 @@ fn user_think_tags_are_preserved_anonymous_tool_calls_never_leak_open_and_blob_r
     );
     assert_eq!(anon_meta.last_settled_turn_seq, 1);
 }
+
+#[test]
+fn gateway_bounds_70_short_tool_calls_sanitizes_control_chars_and_dedups_call_ids() {
+    let config = GatewayConfig::default_for_local_dev();
+    let gateway = GatewayRuntime::open(config.clone()).expect("gateway");
+    let max_batch = gateway
+        .runtime_budget()
+        .transcript_governance_budget
+        .max_items_per_append_batch;
+
+    let mut calls = Vec::new();
+    calls.push(json!({
+        "id": "call_dup\n",
+        "type": "function",
+        "function": { "name": "look\tup", "arguments": "{\"i\":0}" }
+    }));
+    calls.push(json!({
+        "id": "call_dup",
+        "type": "function",
+        "function": { "name": "lookup", "arguments": "{\"i\":1}" }
+    }));
+    for idx in 0..70usize {
+        calls.push(json!({
+            "id": format!("call_{idx}"),
+            "type": "function",
+            "function": { "name": "lookup", "arguments": format!("{{\"i\":{idx}}}") }
+        }));
+    }
+
+    let mut upstream = QueuedOpenAiUpstream::chat(vec![OpenAiUpstreamResponse::json(
+        200,
+        json!({
+            "id": "chatcmpl-70-tools",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "running batch",
+                    "tool_calls": calls
+                },
+                "finish_reason": "tool_calls"
+            }]
+        }),
+    )]);
+    let scope = scope_for("conv-70-tools");
+    let resp = handle_openai_request(
+        &gateway,
+        OpenAiGatewayRequest::post_json(
+            "/v1/chat/completions",
+            scope.clone(),
+            json!({
+                "model": "local",
+                "messages": [{ "role": "user", "content": "run 70 tools" }]
+            }),
+        ),
+        &mut upstream,
+    )
+    .expect("70 tool_calls response");
+    assert_eq!(resp.status_code, 200);
+
+    let (entry, key) = runtime_and_key(&gateway, &config, &scope);
+    let meta = entry
+        .runtime()
+        .read_conversation_meta(&key)
+        .expect("meta")
+        .expect("meta exists");
+    let open_turn_id = meta
+        .active_turn_id
+        .expect("explicit continuable tool turn remains cleanly open");
+    let page = entry
+        .runtime()
+        .read_turn_items_page(
+            &key,
+            &open_turn_id,
+            None,
+            256,
+            bm_sdk::TranscriptReplayView::HostUi,
+        )
+        .expect("items page");
+    let tool_call_ids: Vec<String> = page
+        .items_page
+        .items
+        .iter()
+        .filter_map(|item| match &item.payload {
+            bm_sdk::TranscriptItemPayload::ToolCall(tc) => Some(tc.call_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!tool_call_ids.is_empty());
+    assert!(
+        tool_call_ids.len() < max_batch,
+        "tool_calls ({}) must stay strictly below max_items_per_append_batch ({})",
+        tool_call_ids.len(),
+        max_batch
+    );
+    assert_eq!(
+        tool_call_ids.iter().filter(|id| *id == "call_dup").count(),
+        1,
+        "sanitized duplicate call_ids must be deduplicated"
+    );
+}
