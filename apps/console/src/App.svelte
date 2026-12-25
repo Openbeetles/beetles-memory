@@ -116,7 +116,13 @@
   $effect(() => writeStorage(STORAGE_KEYS.theme, theme));
   $effect(() => writeStorage(STORAGE_KEYS.lang, lang));
   $effect(() => {
-    if (activePage === "workbench" && backendConnected && workbenchReport === null && !workbenchLoading) {
+    if (
+      activePage === "workbench"
+      && backendConnected
+      && workbenchReport === null
+      && !workbenchLoading
+      && !workbenchError
+    ) {
       void refreshWorkbenchReport();
     }
   });
@@ -127,7 +133,15 @@
 
   function setActivePage(page: PageId) {
     activePage = page;
-    if (page === "workbench" && backendConnected && workbenchReport === null && !workbenchLoading) {
+    transportActionError = "";
+    deviceActionError = "";
+    if (
+      page === "workbench"
+      && backendConnected
+      && workbenchReport === null
+      && !workbenchLoading
+      && !workbenchError
+    ) {
       void refreshWorkbenchReport();
     }
   }
@@ -155,6 +169,9 @@
       transports = snapshot.transports;
       devices = snapshot.devices;
       sessionData = snapshot.session;
+      deviceActionError = "";
+      transportActionError = "";
+      workbenchError = "";
       backendConnected = true;
     } catch {
       overviewData = null;

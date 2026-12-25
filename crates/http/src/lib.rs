@@ -18,12 +18,13 @@ use bm_adapter::{
 };
 #[cfg(feature = "server-std")]
 use bm_entry::{
-    ensure_loopback_origin, percent_decode_query, read_authorized_http_request,
-    EntryAcceptedTcpStream, EntryAuthDecision, EntryConsoleDeviceCreate, EntryConsoleDeviceUpdate,
-    EntryConsoleRuntimeSkillEdit, EntryConsoleSkillSetEnabled, EntryConsoleTransportUpdate,
-    EntryHttpAuthorization, EntryHttpIngressErrorKind, EntryHttpIngressLimits,
-    EntryHttpRequestHead, EntryLocalTransport, EntryOperationCapability, EntryRuntime,
-    EntryRuntimeBudgetLease, EntryTransportContext, GovernanceModelConnectionProbe,
+    ensure_loopback_origin, percent_decode_path_segment, percent_decode_query,
+    read_authorized_http_request, EntryAcceptedTcpStream, EntryAuthDecision,
+    EntryConsoleDeviceCreate, EntryConsoleDeviceUpdate, EntryConsoleRuntimeSkillEdit,
+    EntryConsoleSkillSetEnabled, EntryConsoleTransportUpdate, EntryHttpAuthorization,
+    EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryHttpRequestHead, EntryLocalTransport,
+    EntryOperationCapability, EntryRuntime, EntryRuntimeBudgetLease, EntryTransportContext,
+    GovernanceModelConnectionProbe,
 };
 #[cfg(feature = "server-std")]
 use bm_ollama_transparent::{
@@ -1196,14 +1197,15 @@ fn handle_console_request(
         (HttpMethod::Post, path)
             if path.starts_with("/console/llm-gateway/smoke-checks/") && path.ends_with("/run") =>
         {
-            let id = trim_suffix_path(path, "/console/llm-gateway/smoke-checks/")
+            let raw_id = trim_suffix_path(path, "/console/llm-gateway/smoke-checks/")
                 .strip_suffix("/run")
                 .unwrap_or("")
                 .trim_matches('/');
+            let id = percent_decode_path_segment(raw_id);
             if id.is_empty() {
                 return Ok(not_found("console llm gateway smoke check not found"));
             }
-            match runtime.console_run_llm_gateway_smoke_check(id) {
+            match runtime.console_run_llm_gateway_smoke_check(&id) {
                 Some(result) => Ok(json_response(
                     200,
                     json!({
@@ -1320,7 +1322,7 @@ fn handle_console_request(
             }
         }
         (HttpMethod::Patch, path) if path.starts_with("/console/transports/") => {
-            let id = trim_suffix_path(path, "/console/transports/");
+            let id = percent_decode_path_segment(trim_suffix_path(path, "/console/transports/"));
             let payload: EntryConsoleTransportUpdate = parse_console_json(&request.body)?;
             if !runtime
                 .console_transports()
@@ -1329,7 +1331,7 @@ fn handle_console_request(
             {
                 return Ok(not_found("console transport not found"));
             }
-            match runtime.console_update_transport(id, payload) {
+            match runtime.console_update_transport(&id, payload) {
                 Some(transport) => Ok(json_response(
                     200,
                     json!({
@@ -1348,9 +1350,10 @@ fn handle_console_request(
             }
         }
         (HttpMethod::Patch, path) if path.starts_with("/console/devices/") => {
-            let device_id = trim_suffix_path(path, "/console/devices/");
+            let device_id =
+                percent_decode_path_segment(trim_suffix_path(path, "/console/devices/"));
             let payload: EntryConsoleDeviceUpdate = parse_console_json(&request.body)?;
-            match runtime.console_update_device(device_id, payload) {
+            match runtime.console_update_device(&device_id, payload) {
                 Ok(device) => Ok(json_response(
                     200,
                     json!({
@@ -1367,12 +1370,13 @@ fn handle_console_request(
         (HttpMethod::Post, path)
             if path.starts_with("/console/devices/") && path.ends_with("/rotate-key") =>
         {
-            let device_id = path
+            let raw_device_id = path
                 .strip_prefix("/console/devices/")
                 .and_then(|value| value.strip_suffix("/rotate-key"))
                 .map(|value| value.trim_matches('/'))
                 .unwrap_or_default();
-            match runtime.console_rotate_device_key(device_id) {
+            let device_id = percent_decode_path_segment(raw_device_id);
+            match runtime.console_rotate_device_key(&device_id) {
                 Ok(Some(report)) => Ok(json_response(
                     200,
                     json!({

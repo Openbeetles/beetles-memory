@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isTauriRuntime } from "../api";
 
 const interactiveSelector = [
   "a",
@@ -10,11 +11,6 @@ const interactiveSelector = [
   "[role='button']",
   "[data-tauri-no-drag]",
 ].join(",");
-
-function isTauriRuntime(): boolean {
-  return typeof window !== "undefined"
-    && ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
-}
 
 export function startWindowDrag(event: PointerEvent) {
   if (event.button !== 0 || !isTauriRuntime()) return;

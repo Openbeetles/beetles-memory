@@ -14,10 +14,6 @@ const CONSOLE_ROOT = path.resolve(__dirname, "..");
 const FIXTURE_PATH = path.join(__dirname, "fixtures", "console-contract-snapshots.json");
 const SNAPSHOTS = JSON.parse(fs.readFileSync(FIXTURE_PATH, "utf8"));
 
-let tauriInvokeHandler = async () => {
-  throw new Error("tauriInvokeHandler not configured");
-};
-
 function createSvelteSsrPlugin() {
   return {
     name: "svelte-ssr-test",
@@ -107,6 +103,20 @@ test("WorkbenchPage SSR renders populated and null-counts Rust snapshots without
   assert.match(nullOut.body, /502 probe failed/);
   assert.match(nullOut.body, /ESP standalone memory/);
   assert.match(nullOut.body, /not materialized/);
+
+  const connectedErrOut = renderSvelte(WorkbenchPage, {
+    props: {
+      t: copy["en"],
+      lang: "en",
+      report: null,
+      backendConnected: true,
+      loading: false,
+      error: "502 probe failed",
+      onRefresh: () => {},
+    },
+  });
+  assert.match(connectedErrOut.body, /502 probe failed/);
+  assert.doesNotMatch(connectedErrOut.body, /Backend offline/);
 });
 
 test("SkillMemoryPage SSR surfaces readAvailability and N/A counts instead of fake zero", async () => {
@@ -267,6 +277,110 @@ test("api.ts produces identical ConsoleApiResponseError across HTTP and Tauri sh
     else globalThis.window = origWindow;
     delete globalThis.__BM_TEST_TAURI_INVOKE__;
   }
+});
+
+test("snapshot enum string literals match TypeScript narrow union contracts", () => {
+  const statusKinds = new Set([
+    "ready",
+    "allowed",
+    "limited",
+    "draft",
+    "locked",
+    "blocked",
+    "disabled",
+    "active",
+    "stale",
+    "low_value",
+    "superseded",
+    "retired",
+  ]);
+  const readAvailabilities = new Set([
+    "ready",
+    "reconciling",
+    "blocked",
+    "subject_unavailable",
+    "profile_unavailable",
+    "not_materialized",
+  ]);
+  const deferredJobStatuses = new Set(["pending", "retrying", "failed", "terminal"]);
+  const protocols = new Set([
+    "open_ai_compatible",
+    "open_ai_responses",
+    "ollama_native",
+    "anthropic_messages",
+  ]);
+  const ollamaStates = new Set([
+    "Disabled",
+    "PreflightFailed",
+    "Enabling",
+    "Active",
+    "Degraded",
+    "Disabling",
+    "RollingBack",
+  ]);
+  const portOwners = new Set([
+    "NoListener",
+    "OfficialOllama",
+    "BeetleMemoryTransparentFront",
+    "ManagedOllamaRunner",
+    "Unknown",
+  ]);
+  const transitionOutcomes = new Set(["Completed", "Rejected", "Failed", "RolledBack"]);
+
+  for (const job of SNAPSHOTS.overview.deferredGovernance.recentJobs) {
+    assert.ok(deferredJobStatuses.has(job.status), `unexpected deferred job status: ${job.status}`);
+  }
+  for (const cap of SNAPSHOTS.overview.capabilities) {
+    assert.ok(statusKinds.has(cap.status), `unexpected capability status: ${cap.status}`);
+  }
+  for (const wb of [SNAPSHOTS.workbenchReady, SNAPSHOTS.workbenchNullCounts]) {
+    for (const section of [
+      wb.benchmarkWall,
+      wb.recallInspector,
+      wb.facetInspector,
+      wb.projectionInspector,
+      wb.proceduralEvolution,
+      wb.archiveRestore,
+      wb.soulHealth,
+    ]) {
+      assert.ok(statusKinds.has(section.status.status), `unexpected workbench status: ${section.status.status}`);
+    }
+    assert.ok(
+      readAvailabilities.has(wb.soulHealth.agentToolReadAvailability),
+      `unexpected agentToolReadAvailability: ${wb.soulHealth.agentToolReadAvailability}`,
+    );
+    assert.ok(["subject", "shared_program"].includes(wb.archiveRestore.scope.kind));
+    assert.ok(["exclude_private", "include_private"].includes(wb.archiveRestore.privateMaterialPolicy));
+    for (const skill of wb.proceduralEvolution.topSkills) {
+      assert.ok(statusKinds.has(skill.status));
+      assert.ok(["subject", "shared_program"].includes(skill.locator.owning_scope.kind));
+    }
+  }
+  for (const list of [SNAPSHOTS.skillListReady, SNAPSHOTS.skillListUnavailable]) {
+    assert.ok(readAvailabilities.has(list.readAvailability));
+    for (const skill of list.skills) {
+      assert.ok(statusKinds.has(skill.status));
+      assert.ok(["subject", "shared_program"].includes(skill.locator.owning_scope.kind));
+    }
+  }
+  assert.ok(statusKinds.has(SNAPSHOTS.skillDetail.summary.status));
+  assert.ok(["subject", "shared_program"].includes(SNAPSHOTS.skillDetail.summary.locator.owning_scope.kind));
+  assert.ok(["subject", "shared_program"].includes(SNAPSHOTS.skillMutation.previousLocator.owning_scope.kind));
+  assert.ok(["subject", "shared_program"].includes(SNAPSHOTS.skillMutation.currentLocator.owning_scope.kind));
+  assert.ok(["durable", "ephemeral"].includes(SNAPSHOTS.governanceModel.persistence));
+  assert.ok(protocols.has(SNAPSHOTS.governanceModel.protocol));
+  assert.ok(["credential_env", "local_unauthenticated"].includes(SNAPSHOTS.governanceModel.authMode.kind));
+  assert.ok(protocols.has(SNAPSHOTS.governanceModelConnection.protocol));
+  assert.ok(ollamaStates.has(SNAPSHOTS.ollamaTransparentStatus.state));
+  assert.ok(portOwners.has(SNAPSHOTS.ollamaTransparentStatus.publicPort.owner));
+  assert.ok(portOwners.has(SNAPSHOTS.ollamaTransparentStatus.upstreamPort.owner));
+  assert.ok(portOwners.has(SNAPSHOTS.ollamaTransparentStatus.gatewayFront.expectedOwner));
+  assert.ok(ollamaStates.has(SNAPSHOTS.ollamaTransparentStatus.lastTransition.fromState));
+  assert.ok(ollamaStates.has(SNAPSHOTS.ollamaTransparentStatus.lastTransition.toState));
+  assert.ok(transitionOutcomes.has(SNAPSHOTS.ollamaTransparentStatus.lastTransition.outcome));
+  assert.ok(ollamaStates.has(SNAPSHOTS.ollamaTransparentPreflight.resultingState));
+  assert.ok(portOwners.has(SNAPSHOTS.ollamaTransparentPreflight.publicPort.owner));
+  assert.ok(portOwners.has(SNAPSHOTS.ollamaTransparentPreflight.upstreamPort.owner));
 });
 
 test("deletion manifest: StatusBar.svelte and dead citation helpers are physically removed", async () => {

@@ -262,7 +262,7 @@
   {/if}
 
   {#if !report}
-    <div class="skill-empty detail-empty">{loading ? wb.loading : t.labels.backendOffline}</div>
+    <div class="skill-empty detail-empty">{loading ? wb.loading : backendConnected ? wb.unavailable : t.labels.backendOffline}</div>
   {:else}
     <div class="workbench-grid lower-grid">
       <InspectorCard

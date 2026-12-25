@@ -194,7 +194,6 @@ export const copy = {
       exactDocs: "精确命中",
       expandedDocs: "扩展命中",
       renderGrowth: "展开增量",
-      localDesktop: "本机桌面",
       classLabels: {
         recall_multisession: "跨会话检索",
         temporal_update: "新旧事实更新",
@@ -715,7 +714,6 @@ export const copy = {
       exactDocs: "Exact docs",
       expandedDocs: "Expanded docs",
       renderGrowth: "Render growth",
-      localDesktop: "Local desktop",
       classLabels: {
         recall_multisession: "recall multisession",
         temporal_update: "temporal update",

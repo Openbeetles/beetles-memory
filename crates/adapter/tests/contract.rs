@@ -1333,6 +1333,9 @@ fn governed_request_schema_is_owned_once_by_the_adapter_contract() {
             AdapterOperation::TranscriptAttrWrite,
             r#"{"memory_space_id":"ms1","channel_id":"ch1","conversation_id":"cv1","unknown":true}"#,
         ),
+        (AdapterOperation::Maintain, r#"{"unknown":true}"#),
+        (AdapterOperation::Recover, r#"{"unknown":true}"#),
+        (AdapterOperation::Close, r#"{"unknown":true}"#),
     ] {
         let err = decode_json_adapter_command(operation, payload)
             .expect_err("unknown field must be rejected");

@@ -530,6 +530,26 @@ fn is_http_token(value: &str) -> bool {
         })
 }
 
+/// URL path-segment percent-decode: decodes `%XX` bytes without turning literal `+` into spaces.
+pub fn percent_decode_path_segment(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut out = Vec::with_capacity(len);
+    let mut i = 0;
+    while i < len {
+        if bytes[i] == b'%' && i + 2 < len {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(hi << 4 | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// URL query percent-decode: decodes `%XX` bytes and `+` into spaces, keeping literal bytes otherwise.
 pub fn percent_decode_query(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -703,5 +723,17 @@ mod tests {
         )
         .expect_err("oversized header must fail");
         assert_eq!(err.kind(), EntryHttpIngressErrorKind::PayloadTooLarge);
+    }
+
+    #[test]
+    fn percent_decode_path_segment_decodes_hex_and_preserves_plus() {
+        assert_eq!(
+            percent_decode_path_segment("esp32%3Aliving%40home+1%2Fnode"),
+            "esp32:living@home+1/node"
+        );
+        assert_eq!(
+            percent_decode_path_segment("%E5%AE%A2%E5%8E%85%E8%AE%BE%E5%A4%87"),
+            "客厅设备"
+        );
     }
 }

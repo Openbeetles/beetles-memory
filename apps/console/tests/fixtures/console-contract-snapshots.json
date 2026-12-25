@@ -132,11 +132,22 @@
         "classCoverage": [
           { "class": "recall_multisession", "compactFixtures": 1, "fullFixtures": 2 }
         ],
-        "missingClasses": [],
+        "missingClasses": [
+          { "class": "privacy_refusal", "mode": "compact" }
+        ],
         "soulKernelJudge": { "releaseGatePassed": true, "fixtureIds": ["f1"], "blockedReasons": [] },
         "subjectProjectionJudge": { "releaseGatePassed": true, "fixtureIds": ["f2"], "blockedReasons": [] },
         "agentToolExperienceJudge": { "releaseGatePassed": true, "fixtureIds": ["f3"], "blockedReasons": [] },
-        "failures": [],
+        "failures": [
+          {
+            "fixtureId": "fix-1",
+            "class": "recall_multisession",
+            "mode": "full",
+            "profile": "target-desktop-macos+role-standalone-memory",
+            "stage": "recall",
+            "reason": "sample_failure"
+          }
+        ],
         "passed": true
       }
     },

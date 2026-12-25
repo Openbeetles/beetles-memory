@@ -1566,7 +1566,13 @@ fn console_error_maps_capability_unavailable_to_403_or_422_never_500() {
     }
 }
 
-fn assert_json_shape_matches(path: &str, fixture: &Value, live: &Value, allow_null_diff: bool) {
+fn assert_json_shape_matches(
+    path: &str,
+    fixture: &Value,
+    live: &Value,
+    optional_null_paths: &[&str],
+    empty_ok_arrays: &[&str],
+) {
     match (fixture, live) {
         (Value::Object(f_map), Value::Object(l_map)) => {
             let mut f_keys: Vec<&str> = f_map.keys().map(String::as_str).collect();
@@ -1579,15 +1585,30 @@ fn assert_json_shape_matches(path: &str, fixture: &Value, live: &Value, allow_nu
             );
             for key in f_keys {
                 let child_path = format!("{path}.{key}");
-                assert_json_shape_matches(&child_path, &f_map[key], &l_map[key], allow_null_diff);
+                assert_json_shape_matches(
+                    &child_path,
+                    &f_map[key],
+                    &l_map[key],
+                    optional_null_paths,
+                    empty_ok_arrays,
+                );
             }
         }
-        (Value::Array(f_arr), Value::Array(l_arr)) => {
-            if let (Some(f_first), Some(l_first)) = (f_arr.first(), l_arr.first()) {
-                assert_json_shape_matches(&format!("{path}[0]"), f_first, l_first, allow_null_diff);
-            }
-        }
-        (Value::Null, _) | (_, Value::Null) if allow_null_diff => {}
+        (Value::Array(f_arr), Value::Array(l_arr)) => match (f_arr.first(), l_arr.first()) {
+            (Some(f_first), Some(l_first)) => assert_json_shape_matches(
+                &format!("{path}[0]"),
+                f_first,
+                l_first,
+                optional_null_paths,
+                empty_ok_arrays,
+            ),
+            (Some(_), None) if empty_ok_arrays.contains(&path) => {}
+            (Some(_), None) => panic!(
+                "fixture array at {path} is non-empty while live array is empty (construct a populated live DTO)"
+            ),
+            (None, Some(_)) | (None, None) => {}
+        },
+        (Value::Null, _) | (_, Value::Null) if optional_null_paths.contains(&path) => {}
         (Value::Null, Value::Null)
         | (Value::Bool(_), Value::Bool(_))
         | (Value::Number(_), Value::Number(_))
@@ -1600,14 +1621,18 @@ fn assert_json_shape_matches(path: &str, fixture: &Value, live: &Value, allow_nu
 fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
     use bm_entry::{
         EntryConsoleMemoryBenchmarkBaseline, EntryConsoleMemoryBenchmarkClassCoverage,
+        EntryConsoleMemoryBenchmarkFailure, EntryConsoleMemoryBenchmarkMissingClass,
         EntryConsoleMemoryBenchmarkPhaseJudge, EntryConsoleMemoryBenchmarkReport,
         EntryConsoleSkillDetail, EntryConsoleSkillList, EntryConsoleSkillMutation,
-        EntryConsoleSkillSummary, EntryGovernanceModelAuthMode, EntryGovernanceModelConfigView,
+        EntryConsoleSkillSummary, EntryConsoleWorkbenchProceduralEvolution,
+        EntryConsoleWorkbenchSkillRef, EntryConsoleWorkbenchSoulHealth,
+        EntryConsoleWorkbenchStatus, EntryGovernanceModelAuthMode, EntryGovernanceModelConfigView,
     };
     use bm_ollama_transparent::{ExecutableFileIdentity, ObservedProcess, RollbackReport};
     use bm_sdk::{
-        DeferredGovernanceJobStatus, DeferredGovernanceJobSummary,
-        ProceduralLearningReadAvailabilityV1, RuntimeSkillOwnerLocator,
+        DeferredGovernanceJobStatus, DeferredGovernanceJobSummary, GovernedScopeArchiveRootV2,
+        MemoryArchiveScope, MemorySpacePrivateMaterialPolicy, ProceduralLearningReadAvailabilityV1,
+        RuntimeSkillOwnerLocator,
     };
 
     let snapshots: Value = serde_json::from_str(include_str!(
@@ -1667,14 +1692,29 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "runtimeSkillOwnerLocator",
         &snapshots["runtimeSkillOwnerLocator"],
         &live_locator,
-        false,
+        &[],
+        &[],
     );
     assert!(live_locator.get("owner_revision_ref").is_none());
 
-    // 3. Live runtime overview, workbench report, skill list, and governance model.
+    // 3. Live runtime overview & workbench (only explicit runtime-dependent Option/empty paths allowlisted).
     let rt = runtime();
     let live_overview = serde_json::to_value(rt.console_overview().expect("overview")).unwrap();
-    assert_json_shape_matches("overview", &snapshots["overview"], &live_overview, true);
+    assert_json_shape_matches(
+        "overview",
+        &snapshots["overview"],
+        &live_overview,
+        &[
+            "overview.storage.progress",
+            "overview.writesToday.progress",
+            "overview.recall.progress",
+            "overview.projection.progress",
+            "overview.devices.progress",
+            "overview.deferredGovernance.oldestPendingAt",
+            "overview.deferredGovernance.newestPendingAt",
+        ],
+        &["overview.deferredGovernance.recentJobs"],
+    );
 
     let live_job = serde_json::to_value(DeferredGovernanceJobSummary {
         job_id: "job-1".to_string(),
@@ -1700,7 +1740,8 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "overview.deferredGovernance.recentJobs[0]",
         &snapshots["overview"]["deferredGovernance"]["recentJobs"][0],
         &live_job,
-        false,
+        &[],
+        &[],
     );
 
     let live_wb = serde_json::to_value(rt.console_workbench_report()).unwrap();
@@ -1708,13 +1749,165 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "workbenchReady",
         &snapshots["workbenchReady"],
         &live_wb,
-        true,
+        &[
+            "workbenchReady.benchmarkWall.report",
+            "workbenchReady.facetInspector.indexRevision",
+            "workbenchReady.proceduralEvolution.totalSkills",
+            "workbenchReady.proceduralEvolution.activeSkills",
+            "workbenchReady.proceduralEvolution.runtimeLearned",
+            "workbenchReady.proceduralEvolution.disabled",
+            "workbenchReady.archiveRestore.archiveRoot",
+            "workbenchReady.soulHealth.agentToolExperiences",
+            "workbenchReady.soulHealth.agentToolStaleExperiences",
+        ],
+        &[
+            "workbenchReady.recallInspector.graphSelectedIds",
+            "workbenchReady.proceduralEvolution.topSkills",
+        ],
     );
     assert_json_shape_matches(
         "workbenchNullCounts",
         &snapshots["workbenchNullCounts"],
         &live_wb,
-        true,
+        &[
+            "workbenchNullCounts.benchmarkWall.report",
+            "workbenchNullCounts.facetInspector.indexRevision",
+            "workbenchNullCounts.proceduralEvolution.totalSkills",
+            "workbenchNullCounts.proceduralEvolution.activeSkills",
+            "workbenchNullCounts.proceduralEvolution.runtimeLearned",
+            "workbenchNullCounts.proceduralEvolution.disabled",
+            "workbenchNullCounts.archiveRestore.archiveRoot",
+            "workbenchNullCounts.soulHealth.agentToolExperiences",
+            "workbenchNullCounts.soulHealth.agentToolStaleExperiences",
+        ],
+        &[],
+    );
+
+    let live_proc_ready = serde_json::to_value(EntryConsoleWorkbenchProceduralEvolution {
+        status: EntryConsoleWorkbenchStatus {
+            available: true,
+            status: "ready".into(),
+            reason: "ok".into(),
+        },
+        total_skills: Some(2),
+        active_skills: Some(1),
+        runtime_learned: Some(1),
+        disabled: Some(1),
+        top_skills: vec![EntryConsoleWorkbenchSkillRef {
+            locator: locator.clone(),
+            owner_id: "skill-deploy-checklist".into(),
+            title: "Deploy Checklist".into(),
+            topic: "release".into(),
+            status: "active".into(),
+            quality_score: Some(92),
+        }],
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "workbenchReady.proceduralEvolution",
+        &snapshots["workbenchReady"]["proceduralEvolution"],
+        &live_proc_ready,
+        &[],
+        &[],
+    );
+    let live_proc_null = serde_json::to_value(EntryConsoleWorkbenchProceduralEvolution {
+        status: EntryConsoleWorkbenchStatus {
+            available: false,
+            status: "limited".into(),
+            reason: "not_materialized".into(),
+        },
+        total_skills: None,
+        active_skills: None,
+        runtime_learned: None,
+        disabled: None,
+        top_skills: Vec::new(),
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "workbenchNullCounts.proceduralEvolution",
+        &snapshots["workbenchNullCounts"]["proceduralEvolution"],
+        &live_proc_null,
+        &[],
+        &[],
+    );
+    let live_soul_ready = serde_json::to_value(EntryConsoleWorkbenchSoulHealth {
+        status: EntryConsoleWorkbenchStatus {
+            available: true,
+            status: "ready".into(),
+            reason: "ok".into(),
+        },
+        profile: "target-desktop-macos+role-standalone-memory".into(),
+        hygiene_summary: "healthy".into(),
+        runtime_skill_records: 2,
+        deferred_total: 1,
+        deferred_pending: 1,
+        deferred_failed: 0,
+        safe_actions: Vec::new(),
+        agent_tool_registries: 1,
+        agent_tool_registry_tools: 3,
+        agent_tool_read_availability: ProceduralLearningReadAvailabilityV1::Ready,
+        agent_tool_experiences: Some(5),
+        agent_tool_stale_experiences: Some(1),
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "workbenchReady.soulHealth",
+        &snapshots["workbenchReady"]["soulHealth"],
+        &live_soul_ready,
+        &[],
+        &[],
+    );
+    let live_soul_null = serde_json::to_value(EntryConsoleWorkbenchSoulHealth {
+        status: EntryConsoleWorkbenchStatus {
+            available: true,
+            status: "ready".into(),
+            reason: "ok".into(),
+        },
+        profile: "target-esp+role-standalone-memory".into(),
+        hygiene_summary: "healthy".into(),
+        runtime_skill_records: 0,
+        deferred_total: 0,
+        deferred_pending: 0,
+        deferred_failed: 0,
+        safe_actions: Vec::new(),
+        agent_tool_registries: 0,
+        agent_tool_registry_tools: 0,
+        agent_tool_read_availability: ProceduralLearningReadAvailabilityV1::NotMaterialized,
+        agent_tool_experiences: None,
+        agent_tool_stale_experiences: None,
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "workbenchNullCounts.soulHealth",
+        &snapshots["workbenchNullCounts"]["soulHealth"],
+        &live_soul_null,
+        &[],
+        &[],
+    );
+    let live_archive_root = serde_json::to_value(GovernedScopeArchiveRootV2 {
+        schema_version: 2,
+        store_schema_id: "bm-store-v36".into(),
+        store_schema_version: 36,
+        scope: MemoryArchiveScope::Subject {
+            memory_space_id: "space-1".into(),
+            mounted_subject_id: "subject-console".into(),
+        },
+        private_material_policy: MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+        json_doc_count: 12,
+        event_count: 4,
+        blob_count: 2,
+        json_bytes: 2048,
+        event_bytes: 512,
+        blob_bytes: 1024,
+        closure_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+    })
+    .unwrap();
+    assert_json_shape_matches(
+        "workbenchReady.archiveRestore.archiveRoot",
+        &snapshots["workbenchReady"]["archiveRestore"]["archiveRoot"],
+        &live_archive_root,
+        &[],
+        &[],
     );
 
     let live_bench = serde_json::to_value(EntryConsoleMemoryBenchmarkReport {
@@ -1738,7 +1931,10 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
             compact_fixtures: 1,
             full_fixtures: 1,
         }],
-        missing_classes: Vec::new(),
+        missing_classes: vec![EntryConsoleMemoryBenchmarkMissingClass {
+            class: "privacy_refusal".to_string(),
+            mode: "compact".to_string(),
+        }],
         soul_kernel_judge: EntryConsoleMemoryBenchmarkPhaseJudge {
             release_gate_passed: true,
             fixture_ids: vec!["f1".to_string()],
@@ -1754,7 +1950,14 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
             fixture_ids: vec!["f3".to_string()],
             blocked_reasons: Vec::new(),
         },
-        failures: Vec::new(),
+        failures: vec![EntryConsoleMemoryBenchmarkFailure {
+            fixture_id: "fix-1".to_string(),
+            class: "recall_multisession".to_string(),
+            mode: "full".to_string(),
+            profile: "target-desktop-macos+role-standalone-memory".to_string(),
+            stage: "recall".to_string(),
+            reason: "sample_failure".to_string(),
+        }],
         passed: true,
     })
     .unwrap();
@@ -1762,7 +1965,8 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "workbenchReady.benchmarkWall.report",
         &snapshots["workbenchReady"]["benchmarkWall"]["report"],
         &live_bench,
-        false,
+        &[],
+        &[],
     );
 
     let summary = EntryConsoleSkillSummary {
@@ -1793,7 +1997,8 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "skillListReady",
         &snapshots["skillListReady"],
         &live_skill_list_ready,
-        false,
+        &[],
+        &[],
     );
     let live_skill_list_unavail = serde_json::to_value(EntryConsoleSkillList {
         read_availability: ProceduralLearningReadAvailabilityV1::NotMaterialized,
@@ -1808,7 +2013,8 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "skillListUnavailable",
         &snapshots["skillListUnavailable"],
         &live_skill_list_unavail,
-        false,
+        &[],
+        &[],
     );
     let live_skill_detail = serde_json::to_value(EntryConsoleSkillDetail {
         summary,
@@ -1826,7 +2032,8 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "skillDetail",
         &snapshots["skillDetail"],
         &live_skill_detail,
-        false,
+        &[],
+        &[],
     );
     let prev_locator = RuntimeSkillOwnerLocator::try_new(
         RuntimeSkillOwningScope::Subject {
@@ -1850,7 +2057,8 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "skillMutation",
         &snapshots["skillMutation"],
         &live_skill_mutation,
-        false,
+        &[],
+        &[],
     );
 
     let live_gov_model = serde_json::to_value(EntryGovernanceModelConfigView {
@@ -1875,7 +2083,8 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "governanceModel",
         &snapshots["governanceModel"],
         &live_gov_model,
-        false,
+        &[],
+        &[],
     );
     let live_gov_conn = serde_json::to_value(GovernanceModelConnectionReport {
         status: "ready".to_string(),
@@ -1891,7 +2100,8 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "governanceModelConnection",
         &snapshots["governanceModelConnection"],
         &live_gov_conn,
-        false,
+        &[],
+        &[],
     );
 
     let exec_id = ExecutableFileIdentity {
@@ -1971,7 +2181,8 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "ollamaTransparentStatus",
         &snapshots["ollamaTransparentStatus"],
         &live_transparent_status,
-        false,
+        &[],
+        &[],
     );
 
     let live_transparent_preflight = serde_json::to_value(OllamaTransparentPreflightReport {
@@ -2011,6 +2222,49 @@ fn console_frontend_contract_snapshot_matches_live_rust_serialization() {
         "ollamaTransparentPreflight",
         &snapshots["ollamaTransparentPreflight"],
         &live_transparent_preflight,
-        false,
+        &[],
+        &[],
     );
+}
+
+#[test]
+fn console_http_decodes_percent_encoded_device_ids_on_patch_and_rotate_key() {
+    let runtime = runtime();
+    let created = handle_http_in_process_request(
+        &runtime,
+        HttpRuntimeRequest::post_json(
+            "/console/devices",
+            r#"{"deviceId":"esp32:living@home+1","label":"Living Room Node"}"#,
+        ),
+    )
+    .expect("create custom device");
+    assert_eq!(created.status_code, 200, "{}", created.body);
+
+    let patched = handle_http_in_process_request(
+        &runtime,
+        HttpRuntimeRequest::patch_json(
+            "/console/devices/esp32%3Aliving%40home%2B1",
+            r#"{"status":"disabled"}"#,
+        ),
+    )
+    .expect("patch percent-encoded device");
+    assert_eq!(patched.status_code, 200, "{}", patched.body);
+    let patched_body: Value = serde_json::from_str(&patched.body).expect("patch json");
+    assert_eq!(patched_body["device"]["deviceId"], "esp32:living@home+1");
+    assert_eq!(patched_body["device"]["desiredStatus"], "disabled");
+
+    let rotated = handle_http_in_process_request(
+        &runtime,
+        HttpRuntimeRequest::post_json(
+            "/console/devices/esp32%3Aliving%40home%2B1/rotate-key",
+            "{}",
+        ),
+    )
+    .expect("rotate key on percent-encoded device");
+    assert_eq!(rotated.status_code, 200, "{}", rotated.body);
+    let rotated_body: Value = serde_json::from_str(&rotated.body).expect("rotate json");
+    assert_eq!(rotated_body["device"]["deviceId"], "esp32:living@home+1");
+    assert!(rotated_body["appKeyOnce"]
+        .as_str()
+        .is_some_and(|key| !key.is_empty()));
 }
