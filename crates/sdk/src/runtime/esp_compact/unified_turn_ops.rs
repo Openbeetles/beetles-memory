@@ -49,7 +49,7 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn auto_interrupt_open_turn_esp(
+    pub(super) fn auto_interrupt_open_turn_esp(
         &self,
         head: &mut Head,
         now: u64,
@@ -206,7 +206,7 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn init_begin_turn_header_boxed(
+    pub(super) fn init_begin_turn_header_boxed(
         &self,
         intent: &BeginTurnIntent,
         turn_seq: u64,
@@ -258,7 +258,7 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn build_begin_stored_turn_boxed(
+    pub(super) fn build_begin_stored_turn_boxed(
         &self,
         intent: &BeginTurnIntent,
         header: &TranscriptTurnHeader,

@@ -6,15 +6,15 @@
 //! stays `<= 6144 B`.
 
 use bm_core::memory::{
-    assess_soul_pulse_signals, build_interrupted_orphan_tool_results_with_items,
-    compute_canonical_turn_digest_v3, AppendTurnItemsIntent, BeginTurnIntent, CanonicalTurnDelta,
-    ConversationMeta, ConversationScope, FinishTurnIntent, MemoryMutationReceipt,
-    MemoryTurnDeliveryStatus, PostTurnGovernanceIdentityV2, PostTurnLearningEvidenceV3,
-    PostTurnLearningInputV3, ProceduralFeedbackAuthorityV2, SelfRuntimeJobPayload,
-    SelfRuntimeTrigger, TranscriptAssistantMessage, TranscriptInputMessage, TranscriptItemInput,
-    TranscriptItemRecord, TranscriptLifecycleState, TranscriptRedactionState, TranscriptTurnHeader,
-    TranscriptTurnRecord, TurnExecutionObservation, TurnPhase, TurnTerminalStatus,
-    POST_TURN_LEARNING_EVIDENCE_SCHEMA_VERSION,
+    admit_turn_items_batch, assess_soul_pulse_signals,
+    build_interrupted_orphan_tool_results_with_items, compute_canonical_turn_digest_v3,
+    BeginTurnIntent, CanonicalTurnDelta, ConversationMeta, ConversationScope, FinishTurnIntent,
+    MemoryMutationReceipt, MemoryTurnDeliveryStatus, PostTurnGovernanceIdentityV2,
+    PostTurnLearningEvidenceV3, PostTurnLearningInputV3, ProceduralFeedbackAuthorityV2,
+    SelfRuntimeJobPayload, SelfRuntimeTrigger, StaleOpenTurnPolicy, TranscriptAssistantMessage,
+    TranscriptInputMessage, TranscriptItemInput, TranscriptItemRecord, TranscriptLifecycleState,
+    TranscriptRedactionState, TranscriptTurnHeader, TranscriptTurnRecord, TurnExecutionObservation,
+    TurnPhase, TurnTerminalStatus, POST_TURN_LEARNING_EVIDENCE_SCHEMA_VERSION,
 };
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
@@ -805,6 +805,244 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
+    fn build_finish_intent_boxed(
+        begin: &BeginTurnIntent,
+        terminal_status: TurnTerminalStatus,
+        execution_observation: Option<Box<TurnExecutionObservation>>,
+        learning_input: Option<Box<PostTurnLearningInputV3>>,
+        now_secs: u64,
+    ) -> Box<FinishTurnIntent> {
+        Box::new(FinishTurnIntent {
+            key: begin.key.clone(),
+            turn_id: begin.turn_id.clone(),
+            terminal_status,
+            execution_observation,
+            learning_input,
+            selection_receipt_id: None,
+            now_secs,
+        })
+    }
+
+    #[inline(never)]
+    fn finalize_atomic_admit_items_esp(
+        &self,
+        begin: &BeginTurnIntent,
+        follow_up_items: &[TranscriptItemInput],
+        terminal_status: TurnTerminalStatus,
+        head: &mut Head,
+        now: u64,
+    ) -> Result<Box<EspAtomicAdmittedTurn>> {
+        let turn_seq = head.next()?;
+        let mut header = self.init_begin_turn_header_boxed(begin, turn_seq, now);
+        let budget = self.shared_runtime_budget().transcript_governance_budget;
+        let admitted_initial = admit_turn_items_batch(
+            &mut header,
+            &begin.initial_items,
+            head.next_item_seq.saturating_add(1),
+            &[],
+            &[],
+            &budget,
+            now,
+        )?;
+        if !admitted_initial.blobs.is_empty() {
+            return Err(Error::config_code(STAGE, "blob_plane_unavailable_on_esp"));
+        }
+        let mut all_items = admitted_initial.items;
+        if !follow_up_items.is_empty() {
+            let next_seq = header
+                .last_item_seq
+                .saturating_add(1)
+                .max(head.next_item_seq.saturating_add(1));
+            let admitted_follow = admit_turn_items_batch(
+                &mut header,
+                follow_up_items,
+                next_seq,
+                &[],
+                &[],
+                &budget,
+                now,
+            )?;
+            if !admitted_follow.blobs.is_empty() {
+                return Err(Error::config_code(STAGE, "blob_plane_unavailable_on_esp"));
+            }
+            all_items.extend(admitted_follow.items);
+        }
+        head.last = turn_seq;
+        head.next_item_seq = header.last_item_seq.max(head.next_item_seq);
+        let mut synth = Vec::new();
+        if !header.open_tool_call_ids.is_empty() {
+            if terminal_status == TurnTerminalStatus::Completed {
+                return Err(Error::conflict(STAGE, "open_tool_calls_remaining"));
+            }
+            let actor = header.actor.clone();
+            synth = build_interrupted_orphan_tool_results_with_items(
+                &mut header,
+                &all_items,
+                head.next_item_seq.saturating_add(1),
+                now,
+                &actor,
+            )?;
+            if let Some(last) = synth.last() {
+                head.next_item_seq = last.item_seq;
+                all_items.extend(synth.iter().cloned());
+            }
+        }
+        Ok(Box::new(EspAtomicAdmittedTurn {
+            turn_seq,
+            header,
+            all_items,
+            synth,
+        }))
+    }
+
+    #[inline(never)]
+    fn finalize_atomic_pack_and_build_stored_esp(
+        &self,
+        begin: &BeginTurnIntent,
+        header: &TranscriptTurnHeader,
+        turn_seq: u64,
+        all_items: &[TranscriptItemRecord],
+        now: u64,
+        records: &mut Vec<CompactMutation>,
+    ) -> Result<Box<CompactStoredTurnV1>> {
+        let hkey = self.head_key(&begin.key);
+        let compact: Vec<_> = all_items.iter().map(compact_from_transcript_item).collect();
+        let (chunk_count, chunk_muts) = pack_turn_item_chunks(&hkey, turn_seq, 0, None, compact)?;
+        records.extend(chunk_muts);
+        Ok(self.build_begin_stored_turn_boxed(
+            begin,
+            header,
+            turn_seq,
+            chunk_count,
+            Vec::new(),
+            now,
+        ))
+    }
+
+    #[inline(never)]
+    fn finalize_unified_turn_atomic_esp(
+        &self,
+        begin: &BeginTurnIntent,
+        follow_up_items: &[TranscriptItemInput],
+        finish: &FinishTurnIntent,
+    ) -> Result<Box<V32FinishTurnReport>> {
+        const OP: &str = "write.turn.finalize";
+        let _lease = self.ensure_active_runtime_budget_lease()?;
+        self.ensure_visible(OP, self.capabilities.write)?;
+        self.enforce_esp_space(OP, &begin.key.memory_space_id)?;
+        begin.validate()?;
+        finish.validate()?;
+        if begin.mounted_relationship_id.as_deref().is_some_and(|id| {
+            Some(id)
+                != self
+                    .config
+                    .fact_partition
+                    .scope()
+                    .relationship()
+                    .map(|edge| edge.relationship_id.as_str())
+        }) {
+            return Err(Error::conflict(STAGE, "relationship_mismatch"));
+        }
+        if begin.supersedes_turn_id.as_deref() == Some(begin.turn_id.as_str()) {
+            return Err(Error::config_code(STAGE, "turn_cannot_supersede_itself"));
+        }
+        let guard = self.config.store.transcript_guard()?;
+        let now = finish.now_secs;
+        let old = self.read_head(&begin.key)?;
+        if self.receipt(&begin.key, &begin.turn_id)?.is_some() {
+            return Err(Error::conflict(
+                STAGE,
+                "turn_id_already_exists_in_finalize_unified_turn",
+            ));
+        }
+        let mut head = old.clone();
+        let mut records = Vec::new();
+        if head.active_turn_id.is_some() {
+            match begin.stale_open_turn_policy {
+                StaleOpenTurnPolicy::Reject => {
+                    return Err(Error::conflict(STAGE, "active_open_turn_already_exists"));
+                }
+                StaleOpenTurnPolicy::AutoInterrupt => {
+                    let _ = self.auto_interrupt_open_turn_esp(&mut head, now, &mut records)?;
+                }
+            }
+        }
+        let EspAtomicAdmittedTurn {
+            turn_seq,
+            mut header,
+            all_items,
+            synth,
+        } = *self.finalize_atomic_admit_items_esp(
+            begin,
+            follow_up_items,
+            finish.terminal_status,
+            &mut head,
+            now,
+        )?;
+        self.validate_esp_v32_learning_and_receipt(finish, &mut header)?;
+        self.stage_esp_superseded_previous_turn(finish, &header, &mut head, now, &mut records)?;
+        let stored = self.finalize_atomic_pack_and_build_stored_esp(
+            begin,
+            &header,
+            turn_seq,
+            &all_items,
+            now,
+            &mut records,
+        )?;
+        let skey = self.seq_key(&begin.key, turn_seq);
+        let (rec, stored_digest, permits) = self.finish_turn_seal_stored_esp(
+            finish,
+            &skey,
+            stored,
+            &mut header,
+            &all_items,
+            now,
+            &mut records,
+        )?;
+        drop(all_items);
+        self.stage_esp_v32_soul_l0_and_swc(&header, &rec, now, &mut records)?;
+        let (meta, enqueued) = self.finish_turn_finalize_head_and_meta_esp(
+            finish,
+            &old,
+            &mut head,
+            turn_seq,
+            &rec,
+            stored_digest,
+            permits,
+            now,
+            &mut records,
+        )?;
+        drop(rec);
+        drop(old);
+        drop(head);
+        let mut_count = records.len();
+        let tx_id = format!("v32-finalize-{}", finish.turn_id);
+        let ev = self.make_store_event(
+            "tx-finalize",
+            MemoryStoreEventKind::MemoryWrite,
+            NS_TX_TURN,
+            &skey,
+        );
+        let ev_id = ev.event_id.clone();
+        self.config
+            .store
+            .commit_records(&tx_id, records, vec![ev])?;
+        *self
+            .last_conversation_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(finish.key.conversation_id.clone());
+        drop(guard);
+        if enqueued {
+            self.notify_wake_sinks();
+        }
+        let rep =
+            Box::new(self.make_esp_mutation_report(tx_id, mut_count, 1, enqueued, vec![ev_id]));
+        Ok(Self::pack_finish_turn_report_boxed(
+            meta, header, synth, permits, rep,
+        ))
+    }
+
+    #[inline(never)]
     pub fn finalize_unified_turn(
         &self,
         begin: BeginTurnIntent,
@@ -824,37 +1062,26 @@ impl MemoryRuntime {
                 ProceduralLearningErrorKeyV1::CapabilityUnavailable,
             ));
         }
-        let key = begin.key.clone();
-        let turn_id = begin.turn_id.clone();
         let now_secs = if begin.now_secs == 0 {
             self.config.clock.now_secs().max(1)
         } else {
             begin.now_secs
         };
-        let _ = self.begin_turn_ref(&begin, None)?;
-        drop(begin);
-        if !follow_up_items.is_empty() {
-            let append = AppendTurnItemsIntent {
-                key: key.clone(),
-                turn_id: turn_id.clone(),
-                append_op_id: format!("finalize:{turn_id}"),
-                items: follow_up_items,
-                perception_source_uses: Vec::new(),
-                external_content_manifest: None,
-                now_secs,
-            };
-            let _ = self.append_turn_items_ref(&append, None)?;
-        }
-        let finish = FinishTurnIntent {
-            key,
-            turn_id,
+        let finish = Self::build_finish_intent_boxed(
+            &begin,
             terminal_status,
             execution_observation,
             learning_input,
-            selection_receipt_id: None,
             now_secs,
-        };
-        let (report, _, _) = self.finish_turn_ref(&finish, None)?;
-        Ok(*report.expect("non-replayed finish_turn"))
+        );
+        let report = self.finalize_unified_turn_atomic_esp(&begin, &follow_up_items, &finish)?;
+        Ok(*report)
     }
+}
+
+struct EspAtomicAdmittedTurn {
+    turn_seq: u64,
+    header: Box<TranscriptTurnHeader>,
+    all_items: Vec<TranscriptItemRecord>,
+    synth: Vec<TranscriptItemRecord>,
 }

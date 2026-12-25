@@ -1970,3 +1970,474 @@ fn esp_v32_selection_receipt_incremental_ttl_and_producer_fail_closed() {
     );
     assert_eq!(evidence.selection_receipt.as_ref(), Some(&receipt));
 }
+
+#[test]
+fn v35_esp_finalize_unified_turn_is_single_commit_and_rolls_back_atomically_on_failure() {
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let clock = Arc::new(TestClock(AtomicU64::new(1_800_001_000)));
+    let rt = mount(handle(flash.clone(), fw).unwrap(), clock.clone());
+    let key = ConversationKey::new(rt.memory_space_id(), "chat", "atomic-fin").unwrap();
+    let user_msg = |t: &str, at: u64| TranscriptItemInput::UserMessage {
+        text: t.into(),
+        attachments: Vec::new(),
+        steering: false,
+        observed_at: at,
+        reply_to_item_id: None,
+        actor: None,
+        external_content: false,
+    };
+    let tool_call = |id: &str, at: u64| TranscriptItemInput::ToolCall {
+        call_id: id.into(),
+        tool_name: "sensor.read".into(),
+        arguments_json: r#"{"ch":1}"#.into(),
+        risk_level: None,
+        observed_at: at,
+        reply_to_item_id: None,
+        actor: None,
+    };
+    let tool_res = |id: &str, at: u64| TranscriptItemInput::ToolResult {
+        call_id: id.into(),
+        tool_name: "sensor.read".into(),
+        outcome: ToolResultOutcome::Succeeded,
+        summary: "ok".into(),
+        output: "24C".into(),
+        exit_code: Some(0),
+        duration_ms: Some(12),
+        external_content: false,
+        external_spill_hint: None,
+        observed_at: at,
+        reply_to_item_id: None,
+        actor: None,
+    };
+    let asst_msg = |t: &str, at: u64| TranscriptItemInput::AssistantMessage {
+        text: t.into(),
+        attachments: Vec::new(),
+        settlement: AssistantMessageSettlement::Complete,
+        observed_at: at,
+        reply_to_item_id: None,
+        actor: None,
+        external_content: false,
+    };
+    let mk_begin =
+        |tid: &str, sup: Option<&str>, items: Vec<TranscriptItemInput>, at: u64| BeginTurnIntent {
+            key: key.clone(),
+            turn_id: tid.into(),
+            parent_turn_id: None,
+            supersedes_turn_id: sup.map(str::to_owned),
+            stale_open_turn_policy: StaleOpenTurnPolicy::AutoInterrupt,
+            initial_items: items,
+            source: v32_source(),
+            actor: None,
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: at,
+        };
+
+    // Open stale turn with an unclosed ToolCall.
+    rt.begin_turn(mk_begin(
+        "t-stale",
+        None,
+        vec![
+            user_msg("stale", 1_800_001_000),
+            tool_call("c-stale", 1_800_001_001),
+        ],
+        1_800_001_000,
+    ))
+    .unwrap();
+    let rev_before = rt.read_conversation_meta(&key).unwrap().unwrap().revision;
+    let writes_before = flash.writes.load(SeqCst);
+    let seals_before = flash.wal_seals.load(SeqCst);
+
+    // 5 failure modes under AutoInterrupt must leave zero Flash writes and untouched stale Open turn.
+    assert!(rt
+        .finalize_unified_turn(
+            mk_begin(
+                "t-stale",
+                None,
+                vec![user_msg("dup", 1_800_001_010)],
+                1_800_001_010
+            ),
+            vec![asst_msg("a", 1_800_001_011)],
+            TurnTerminalStatus::Completed,
+            None,
+            None,
+            None,
+        )
+        .is_err());
+    assert!(rt
+        .finalize_unified_turn(
+            mk_begin(
+                "t-open-tool",
+                None,
+                vec![
+                    user_msg("u", 1_800_001_010),
+                    tool_call("c-open", 1_800_001_011)
+                ],
+                1_800_001_010,
+            ),
+            vec![asst_msg("a", 1_800_001_012)],
+            TurnTerminalStatus::Completed,
+            None,
+            None,
+            None,
+        )
+        .is_err());
+    assert!(rt
+        .finalize_unified_turn(
+            mk_begin(
+                "t-bad-sup-missing",
+                Some("missing-turn"),
+                vec![user_msg("u", 1_800_001_010)],
+                1_800_001_010
+            ),
+            vec![asst_msg("a", 1_800_001_011)],
+            TurnTerminalStatus::Completed,
+            None,
+            None,
+            None,
+        )
+        .is_err());
+    assert!(rt
+        .finalize_unified_turn(
+            mk_begin(
+                "t-bad-sup-open",
+                Some("t-stale"),
+                vec![user_msg("u", 1_800_001_010)],
+                1_800_001_010
+            ),
+            vec![asst_msg("a", 1_800_001_011)],
+            TurnTerminalStatus::Completed,
+            None,
+            None,
+            None,
+        )
+        .is_err());
+    assert!(rt
+        .finalize_unified_turn(
+            mk_begin(
+                "t-over-batch",
+                None,
+                vec![user_msg("u", 1_800_001_010)],
+                1_800_001_010
+            ),
+            vec![
+                asst_msg("1", 1_800_001_011),
+                asst_msg("2", 1_800_001_012),
+                asst_msg("3", 1_800_001_013)
+            ],
+            TurnTerminalStatus::Completed,
+            None,
+            None,
+            None,
+        )
+        .is_err());
+
+    assert_eq!(flash.writes.load(SeqCst), writes_before);
+    assert_eq!(flash.wal_seals.load(SeqCst), seals_before);
+    let meta_after_fails = rt.read_conversation_meta(&key).unwrap().unwrap();
+    assert_eq!(meta_after_fails.active_turn_id.as_deref(), Some("t-stale"));
+    assert_eq!(meta_after_fails.revision, rev_before);
+
+    // Valid atomic finalize with AutoInterrupt + follow_up_items + execution_observation = 1 WAL seal.
+    let obs = Box::new(TurnExecutionObservation {
+        key: key.clone(),
+        mounted_subject_id: rt.subject_id().to_owned(),
+        relationship_id: None,
+        turn_id: "t-ok".into(),
+        turn_seq: 2,
+        observed_at: 1_800_001_020,
+        ledger: Box::new(TurnLedger::default()),
+    });
+    let rep = rt
+        .finalize_unified_turn(
+            mk_begin(
+                "t-ok",
+                None,
+                vec![
+                    user_msg("ok", 1_800_001_020),
+                    tool_call("c-ok", 1_800_001_021),
+                ],
+                1_800_001_020,
+            ),
+            vec![
+                tool_res("c-ok", 1_800_001_022),
+                asst_msg("done", 1_800_001_023),
+            ],
+            TurnTerminalStatus::Completed,
+            Some(obs),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(flash.wal_seals.load(SeqCst) - seals_before, 1);
+    assert_eq!(
+        rep.header.turn_phase,
+        TurnPhase::Settled(TurnTerminalStatus::Completed)
+    );
+    assert_eq!(rep.header.item_count, 4);
+    assert_eq!(rep.meta.active_turn_id, None);
+    assert_eq!(rep.meta.revision, rev_before + 1);
+    assert_eq!(
+        rep.meta.last_execution_observation_turn_id.as_deref(),
+        Some("t-ok")
+    );
+    let stale_page = rt
+        .read_turn_items_page(&key, "t-stale", None, 8, TranscriptReplayView::HostUi)
+        .unwrap();
+    assert_eq!(
+        stale_page.header.turn_phase,
+        TurnPhase::Settled(TurnTerminalStatus::InterruptedByCrash)
+    );
+    assert_eq!(stale_page.header.item_count, 3);
+    let mut total_stale_items = stale_page.items_page.items.len();
+    if let Some(cursor) = stale_page.items_page.next_item_cursor.as_ref() {
+        let p2 = rt
+            .read_turn_items_page(
+                &key,
+                "t-stale",
+                Some(cursor),
+                8,
+                TranscriptReplayView::HostUi,
+            )
+            .unwrap();
+        total_stale_items += p2.items_page.items.len();
+    }
+    assert_eq!(total_stale_items, 3);
+}
+
+#[test]
+fn v35_esp_finalize_unified_turn_preserves_split_batch_budget_for_3_plus_3_and_2_plus_2() {
+    let user_msg = |t: &str, at: u64| TranscriptItemInput::UserMessage {
+        text: t.into(),
+        attachments: Vec::new(),
+        steering: false,
+        observed_at: at,
+        reply_to_item_id: None,
+        actor: None,
+        external_content: false,
+    };
+    let asst_msg = |t: &str, at: u64| TranscriptItemInput::AssistantMessage {
+        text: t.into(),
+        attachments: Vec::new(),
+        settlement: AssistantMessageSettlement::Complete,
+        observed_at: at,
+        reply_to_item_id: None,
+        actor: None,
+        external_content: false,
+    };
+
+    // Case A: No-PSRAM Firmware (max_items_per_append_batch == 2) -> 2 + 2 = 4 succeeds in 1 WAL seal.
+    let flash_a = Arc::new(Flash::default());
+    let rt_a = mount(
+        handle(flash_a.clone(), Arc::new(Firmware::default())).unwrap(),
+        Arc::new(TestClock(AtomicU64::new(1_800_002_000))),
+    );
+    let key_a = ConversationKey::new(rt_a.memory_space_id(), "chat", "split-2-2").unwrap();
+    let seals_a = flash_a.wal_seals.load(SeqCst);
+    let rep_a = rt_a
+        .finalize_unified_turn(
+            BeginTurnIntent {
+                key: key_a,
+                turn_id: "t-2-2".into(),
+                parent_turn_id: None,
+                supersedes_turn_id: None,
+                stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+                initial_items: vec![user_msg("u1", 1_800_002_000), user_msg("u2", 1_800_002_001)],
+                source: v32_source(),
+                actor: None,
+                mounted_relationship_id: None,
+                host_refs: Vec::new(),
+                now_secs: 1_800_002_000,
+            },
+            vec![asst_msg("a1", 1_800_002_002), asst_msg("a2", 1_800_002_003)],
+            TurnTerminalStatus::Completed,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(rep_a.header.item_count, 4);
+    assert_eq!(flash_a.wal_seals.load(SeqCst) - seals_a, 1);
+
+    // Case B: 8 MiB PSRAM Firmware (EspEmbeddedSdk max_items_per_append_batch == 4) -> 3 + 3 = 6 succeeds in 1 seal.
+    let flash_b = Arc::new(Flash::default());
+    let fw_b = Arc::new(Firmware::default());
+    fw_b.psram.store(8 * 1024 * 1024, SeqCst);
+    let rt_b = mount(
+        handle(flash_b.clone(), fw_b).unwrap(),
+        Arc::new(TestClock(AtomicU64::new(1_800_002_100))),
+    );
+    let key_b = ConversationKey::new(rt_b.memory_space_id(), "chat", "split-3-3").unwrap();
+    let seals_b = flash_b.wal_seals.load(SeqCst);
+    let rep_b = rt_b
+        .finalize_unified_turn(
+            BeginTurnIntent {
+                key: key_b.clone(),
+                turn_id: "t-3-3".into(),
+                parent_turn_id: None,
+                supersedes_turn_id: None,
+                stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+                initial_items: vec![
+                    user_msg("u1", 1_800_002_100),
+                    user_msg("u2", 1_800_002_101),
+                    user_msg("u3", 1_800_002_102),
+                ],
+                source: v32_source(),
+                actor: None,
+                mounted_relationship_id: None,
+                host_refs: Vec::new(),
+                now_secs: 1_800_002_100,
+            },
+            vec![
+                asst_msg("a1", 1_800_002_103),
+                asst_msg("a2", 1_800_002_104),
+                asst_msg("a3", 1_800_002_105),
+            ],
+            TurnTerminalStatus::Completed,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(rep_b.header.item_count, 6);
+    assert_eq!(flash_b.wal_seals.load(SeqCst) - seals_b, 1);
+
+    // Over-batch (batch > max_items_per_append_batch) fails with zero Flash writes.
+    let max_b = rt_b
+        .runtime_budget()
+        .transcript_governance_budget
+        .max_items_per_append_batch;
+    let writes_b = flash_b.writes.load(SeqCst);
+    assert!(rt_b
+        .finalize_unified_turn(
+            BeginTurnIntent {
+                key: key_b,
+                turn_id: "t-over".into(),
+                parent_turn_id: None,
+                supersedes_turn_id: None,
+                stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+                initial_items: vec![user_msg("u", 1_800_002_200)],
+                source: v32_source(),
+                actor: None,
+                mounted_relationship_id: None,
+                host_refs: Vec::new(),
+                now_secs: 1_800_002_200,
+            },
+            (0..=max_b)
+                .map(|i| asst_msg(&format!("a{i}"), 1_800_002_201 + i as u64))
+                .collect(),
+            TurnTerminalStatus::Completed,
+            None,
+            None,
+            None,
+        )
+        .is_err());
+    assert_eq!(flash_b.writes.load(SeqCst), writes_b);
+}
+
+#[test]
+fn v35_esp_finalize_unified_turn_power_cut_is_all_or_nothing() {
+    for (cut, expect_committed) in [
+        (Cut::PartialPage, false),
+        (Cut::TornSeal, false),
+        (Cut::Sealed, true),
+    ] {
+        let flash = Arc::new(Flash::default());
+        let fw = Arc::new(Firmware::default());
+        let clock = Arc::new(TestClock(AtomicU64::new(1_800_003_000)));
+        let rt = mount(handle(flash.clone(), fw.clone()).unwrap(), clock.clone());
+        let key = ConversationKey::new(rt.memory_space_id(), "chat", "cut-fin").unwrap();
+        rt.begin_turn(BeginTurnIntent {
+            key: key.clone(),
+            turn_id: "t-open".into(),
+            parent_turn_id: None,
+            supersedes_turn_id: None,
+            stale_open_turn_policy: StaleOpenTurnPolicy::Reject,
+            initial_items: vec![TranscriptItemInput::UserMessage {
+                text: "open".into(),
+                attachments: Vec::new(),
+                steering: false,
+                observed_at: 1_800_003_000,
+                reply_to_item_id: None,
+                actor: None,
+                external_content: false,
+            }],
+            source: v32_source(),
+            actor: None,
+            mounted_relationship_id: None,
+            host_refs: Vec::new(),
+            now_secs: 1_800_003_000,
+        })
+        .unwrap();
+
+        flash.arm(cut);
+        assert!(rt
+            .finalize_unified_turn(
+                BeginTurnIntent {
+                    key: key.clone(),
+                    turn_id: "t-next".into(),
+                    parent_turn_id: None,
+                    supersedes_turn_id: None,
+                    stale_open_turn_policy: StaleOpenTurnPolicy::AutoInterrupt,
+                    initial_items: vec![TranscriptItemInput::UserMessage {
+                        text: "next".into(),
+                        attachments: Vec::new(),
+                        steering: false,
+                        observed_at: 1_800_003_010,
+                        reply_to_item_id: None,
+                        actor: None,
+                        external_content: false,
+                    }],
+                    source: v32_source(),
+                    actor: None,
+                    mounted_relationship_id: None,
+                    host_refs: Vec::new(),
+                    now_secs: 1_800_003_010,
+                },
+                vec![TranscriptItemInput::AssistantMessage {
+                    text: "reply".into(),
+                    attachments: Vec::new(),
+                    settlement: AssistantMessageSettlement::Complete,
+                    observed_at: 1_800_003_011,
+                    reply_to_item_id: None,
+                    actor: None,
+                    external_content: false,
+                }],
+                TurnTerminalStatus::Completed,
+                None,
+                None,
+                None,
+            )
+            .is_err());
+
+        drop(rt);
+        let reopened = mount(handle(flash, fw).unwrap(), clock);
+        let meta = reopened.read_conversation_meta(&key).unwrap().unwrap();
+        let open_page = reopened
+            .read_turn_items_page(&key, "t-open", None, 8, TranscriptReplayView::HostUi)
+            .unwrap();
+        if expect_committed {
+            assert_eq!(meta.active_turn_id, None, "{cut:?}");
+            assert_eq!(
+                open_page.header.turn_phase,
+                TurnPhase::Settled(TurnTerminalStatus::InterruptedByCrash),
+                "{cut:?}"
+            );
+            let next_page = reopened
+                .read_turn_items_page(&key, "t-next", None, 8, TranscriptReplayView::HostUi)
+                .unwrap();
+            assert_eq!(
+                next_page.header.turn_phase,
+                TurnPhase::Settled(TurnTerminalStatus::Completed),
+                "{cut:?}"
+            );
+        } else {
+            assert_eq!(meta.active_turn_id.as_deref(), Some("t-open"), "{cut:?}");
+            assert_eq!(open_page.header.turn_phase, TurnPhase::Open, "{cut:?}");
+            assert!(reopened
+                .read_turn_items_page(&key, "t-next", None, 8, TranscriptReplayView::HostUi)
+                .is_err());
+        }
+    }
+}

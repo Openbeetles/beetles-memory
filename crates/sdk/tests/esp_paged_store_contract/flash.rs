@@ -21,6 +21,7 @@ pub enum Cut {
 pub struct Flash {
     files: Mutex<BTreeMap<String, Vec<u8>>>,
     pub writes: AtomicUsize,
+    pub wal_seals: AtomicUsize,
     pub reads: AtomicUsize,
     pub reads_bytes: AtomicUsize,
     pub enumerations: AtomicUsize,
@@ -147,6 +148,9 @@ impl EmbeddedStorageIo for Flash {
     fn append_file_durable(&self, key: &str, b: &[u8], _: bool) -> Result<()> {
         let _medium = super::allocation::ExternalMedium::enter();
         self.writes.fetch_add(1, SeqCst);
+        if key == "ep.wal" {
+            self.wal_seals.fetch_add(1, SeqCst);
+        }
         let torn = self.take_cut(Cut::TornSeal);
         let mut bytes = self
             .files
@@ -196,6 +200,7 @@ pub struct Firmware {
     pub available: AtomicU64,
     pub heap: AtomicU64,
     pub largest: AtomicU64,
+    pub psram: AtomicU64,
 }
 impl Default for Firmware {
     fn default() -> Self {
@@ -205,6 +210,7 @@ impl Default for Firmware {
             calls: AtomicUsize::new(0),
             heap: AtomicU64::new(224 * 1024),
             largest: AtomicU64::new(128 * 1024),
+            psram: AtomicU64::new(0),
         }
     }
 }
@@ -221,6 +227,12 @@ impl RuntimeResourceProbe for Firmware {
         obs.internal_heap_free_bytes = Some(self.heap.load(SeqCst));
         obs.internal_heap_minimum_free_bytes = Some(self.heap.load(SeqCst).min(160 * 1024));
         obs.internal_heap_largest_block_bytes = Some(self.largest.load(SeqCst));
+        let psram = self.psram.load(SeqCst);
+        if psram > 0 {
+            obs.psram_total_bytes = Some(psram);
+            obs.psram_free_bytes = Some(psram);
+            obs.psram_largest_block_bytes = Some(psram / 2);
+        }
         obs.storage_total_bytes = Some(16 * 1024 * 1024);
         obs.storage_available_bytes = Some(self.available.load(SeqCst));
         Ok(obs)

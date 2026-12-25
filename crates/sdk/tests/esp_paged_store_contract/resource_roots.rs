@@ -40,6 +40,7 @@ pub extern "C" fn esp_sdk_probe(index: u32) -> *const () {
         34 => MemoryLearningEngine::attach as *const (),
         35 => MemoryLearningEngine::attach_subject_wide as *const (),
         36 => MemoryLearningEngine::run_due_cycle as *const (),
+        37 => MemoryRuntime::finalize_unified_turn as *const (),
         _ => core::ptr::null(),
     }
 }
