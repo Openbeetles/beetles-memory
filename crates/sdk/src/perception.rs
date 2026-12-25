@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use std::sync::Arc;
 
+mod bounded_turn_map;
+use bounded_turn_map::BoundedTurnMap;
 mod turn_batch;
 pub(crate) use turn_batch::BatchPerception;
 
@@ -33,8 +35,6 @@ use crate::store_internal::perception::{
 use crate::{CanonicalTurnDelta, Error, MemoryRuntime, Result, StoreEventScope};
 
 const MAX_ACTIVE_INPUTS: usize = 128;
-
-const MAX_TAINTED_TURNS: usize = 4096;
 
 const MAX_PROVIDER_RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -78,6 +78,8 @@ struct ActiveVisual {
     observation: Option<VisualObservation>,
     retain_media: bool,
     independent_persisted: bool,
+    delivery_attested: bool,
+    delivery_turn_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -161,13 +163,13 @@ pub(crate) struct RuntimePerceptionState {
     sources: HashMap<SourceIdentity, SourceEpoch>,
     active: VecDeque<ActiveVisual>,
     packets: HashMap<String, PreparedPacket>,
-    tainted_turns: HashMap<String, Vec<TaintedVisual>>,
+    tainted_turns: BoundedTurnMap<Vec<TaintedVisual>>,
     ephemeral_turns: VecDeque<EphemeralVisualTurn>,
-    ephemeral_finalized_turns: HashSet<String>,
-    suppressed_turns: HashSet<String>,
-    replay_receipts: HashMap<String, TurnReplayReceipt>,
+    ephemeral_finalized_turns: BoundedTurnMap<()>,
+    suppressed_turns: BoundedTurnMap<()>,
+    replay_receipts: BoundedTurnMap<TurnReplayReceipt>,
     external_content_manifests:
-        HashMap<String, (PerceptionHostHandle, TranscriptExternalContentManifestV1)>,
+        BoundedTurnMap<(PerceptionHostHandle, TranscriptExternalContentManifestV1)>,
     next_revision: u64,
     media_bytes: usize,
     pub(super) budget: bm_core::VisualPerceptionRuntimeBudget,
@@ -405,9 +407,15 @@ impl RuntimePerceptionState {
             }
             return Err(invalid("Beetle visual observation cannot be replaced"));
         }
-        if self.tainted_turns.values().flatten().any(|taint| {
-            taint.input_id == input_id && (taint.revoked || taint.source_key != entry.source_key)
-        }) {
+        if self
+            .sources
+            .get(&SourceIdentity::from_key(&entry.source_key))
+            .is_some_and(|epoch| epoch.revoked || epoch.revoke_epoch != entry.revoke_epoch)
+            || self.tainted_turns.values().flatten().any(|taint| {
+                taint.input_id == input_id
+                    && (taint.revoked || taint.source_key != entry.source_key)
+            })
+        {
             return Err(invalid("visual source was revoked before observation"));
         }
         let entry = self
@@ -697,12 +705,13 @@ impl RuntimePerceptionState {
         self.active
             .iter()
             .filter(|entry| {
-                self.tainted_turns.values().flatten().any(|taint| {
-                    taint.input_id == entry.input_id
-                        && taint.source_key == entry.source_key
-                        && !taint.revoked
-                        && taint.delivery.is_some()
-                })
+                entry.delivery_attested
+                    && !self
+                        .sources
+                        .get(&SourceIdentity::from_key(&entry.source_key))
+                        .is_some_and(|epoch| {
+                            epoch.revoked || epoch.revoke_epoch != entry.revoke_epoch
+                        })
             })
             .map(|entry| entry.view.clone())
             .collect()
@@ -852,13 +861,6 @@ impl RuntimePerceptionState {
         if media_bytes > self.budget.max_runtime_media_bytes {
             return Err(invalid("visual input exceeds Runtime media capacity"));
         }
-        if let Some(turn_id) = &input.scope.turn_id {
-            if !self.tainted_turns.contains_key(turn_id)
-                && self.tainted_turns.len() >= MAX_TAINTED_TURNS
-            {
-                return Err(invalid("visual turn lineage capacity is exhausted"));
-            }
-        }
         let mut evicted_input_ids = Vec::new();
         while self.media_bytes.saturating_add(media_bytes) > self.budget.max_runtime_media_bytes
             || self.active.len() >= MAX_ACTIVE_INPUTS
@@ -895,31 +897,45 @@ impl RuntimePerceptionState {
             observation: None,
             retain_media: false,
             independent_persisted: false,
+            delivery_attested: false,
+            delivery_turn_id: None,
         });
         self.media_bytes = self.media_bytes.saturating_add(media_bytes);
-        let entry = self.active.back().expect("visual input was just inserted");
-        if let Some(turn_id) = &entry.scope.turn_id {
-            self.tainted_turns
-                .entry(turn_id.clone())
-                .or_default()
-                .push(TaintedVisual {
-                    input_id: entry.input_id.clone(),
-                    source_key: entry.source_key.clone(),
-                    source_kind: entry.source_kind,
-                    source_ref: entry.source_ref.clone(),
-                    scope: entry.scope.clone(),
-                    time: entry.time,
-                    revoke_epoch: entry.revoke_epoch,
-                    retention,
-                    authorization_generation: entry.authorization_generation,
-                    position,
-                    delivery: None,
-                    revoked: false,
-                    observation: None,
-                    retain_media: false,
-                    audio_free_video_sha256: entry.audio_free_video_sha256.clone(),
-                    independent_persisted: false,
-                });
+        let taint_item = self.active.back().and_then(|entry| {
+            entry.scope.turn_id.as_ref().map(|turn_id| {
+                (
+                    turn_id.clone(),
+                    TaintedVisual {
+                        input_id: entry.input_id.clone(),
+                        source_key: entry.source_key.clone(),
+                        source_kind: entry.source_kind,
+                        source_ref: entry.source_ref.clone(),
+                        scope: entry.scope.clone(),
+                        time: entry.time,
+                        revoke_epoch: entry.revoke_epoch,
+                        retention,
+                        authorization_generation: entry.authorization_generation,
+                        position,
+                        delivery: None,
+                        revoked: false,
+                        observation: None,
+                        retain_media: false,
+                        audio_free_video_sha256: entry.audio_free_video_sha256.clone(),
+                        independent_persisted: false,
+                    },
+                )
+            })
+        });
+        if let Some((turn_id, taint)) = taint_item {
+            let max_turns = self.budget.max_tracked_turns;
+            let ttl_secs = self.budget.turn_state_ttl_secs;
+            let (slot, evicted_turns) = self
+                .tainted_turns
+                .get_or_insert_default_bounded(&turn_id, now_secs, max_turns, ttl_secs);
+            if let Some(taints) = slot {
+                taints.push(taint);
+            }
+            self.remove_packets_for_turns(&evicted_turns);
         }
         Ok(VisualSubmissionReport {
             input_id,
@@ -962,34 +978,27 @@ impl RuntimePerceptionState {
                 "one visual delivery packet cannot span multiple host devices",
             ));
         }
-        if !self.tainted_turns.contains_key(turn_id)
-            && self.tainted_turns.len() >= MAX_TAINTED_TURNS
-        {
-            return Err(invalid("visual turn lineage capacity is exhausted"));
-        }
-        let taints = self.tainted_turns.entry(turn_id.to_string()).or_default();
-        for entry in &selected {
-            if !taints.iter().any(|taint| taint.input_id == entry.input_id) {
-                taints.push(TaintedVisual {
-                    input_id: entry.input_id.clone(),
-                    source_key: entry.source_key.clone(),
-                    source_kind: entry.source_kind,
-                    source_ref: entry.source_ref.clone(),
-                    scope: entry.scope.clone(),
-                    time: entry.time,
-                    revoke_epoch: entry.revoke_epoch,
-                    retention: entry.retention,
-                    authorization_generation: entry.authorization_generation,
-                    position: entry.position,
-                    delivery: None,
-                    revoked: false,
-                    observation: entry.observation.clone(),
-                    retain_media: entry.retain_media,
-                    audio_free_video_sha256: entry.audio_free_video_sha256.clone(),
-                    independent_persisted: entry.independent_persisted,
-                });
-            }
-        }
+        let new_taints: Vec<TaintedVisual> = selected
+            .iter()
+            .map(|entry| TaintedVisual {
+                input_id: entry.input_id.clone(),
+                source_key: entry.source_key.clone(),
+                source_kind: entry.source_kind,
+                source_ref: entry.source_ref.clone(),
+                scope: entry.scope.clone(),
+                time: entry.time,
+                revoke_epoch: entry.revoke_epoch,
+                retention: entry.retention,
+                authorization_generation: entry.authorization_generation,
+                position: entry.position,
+                delivery: None,
+                revoked: false,
+                observation: entry.observation.clone(),
+                retain_media: entry.retain_media,
+                audio_free_video_sha256: entry.audio_free_video_sha256.clone(),
+                independent_persisted: entry.independent_persisted,
+            })
+            .collect();
         let revision = selected
             .iter()
             .map(|entry| entry.revision)
@@ -999,6 +1008,22 @@ impl RuntimePerceptionState {
             .iter()
             .flat_map(|entry| entry.parts.iter().cloned())
             .collect();
+        let max_turns = self.budget.max_tracked_turns;
+        let ttl_secs = self.budget.turn_state_ttl_secs;
+        let (slot, evicted_turns) = self
+            .tainted_turns
+            .get_or_insert_default_bounded(turn_id, now_secs, max_turns, ttl_secs);
+        if let Some(taints) = slot {
+            for new_taint in new_taints {
+                if !taints
+                    .iter()
+                    .any(|taint| taint.input_id == new_taint.input_id)
+                {
+                    taints.push(new_taint);
+                }
+            }
+        }
+        self.remove_packets_for_turns(&evicted_turns);
         let packet_id = packet_digest(turn_id, revision, &parts);
         if !self.packets.contains_key(&packet_id) && self.packets.len() >= MAX_PREPARED_PACKETS {
             return Err(invalid("visual delivery packet capacity is exhausted"));
@@ -1184,6 +1209,12 @@ impl RuntimePerceptionState {
         prepared.level = VisualDeliveryProofLevel::HostAttested;
         prepared.receipt_sha256 = Some(digest.clone());
         prepared.final_request_sha256 = Some(receipt.final_request_sha256.clone());
+        for entry in &mut self.active {
+            if sent_media_by_input.contains_key(&entry.input_id) {
+                entry.delivery_attested = true;
+                entry.delivery_turn_id = Some(receipt.turn_id.clone());
+            }
+        }
         if let Some(taints) = self.tainted_turns.get_mut(&receipt.turn_id) {
             for taint in taints {
                 if let Some(sent_digests) = sent_media_by_input.get(&taint.input_id) {
@@ -1249,6 +1280,7 @@ impl RuntimePerceptionState {
     pub(crate) fn turn_episode_candidates(
         &mut self,
         turn_id: &str,
+        now_secs: u64,
     ) -> Result<VisualTurnEpisodeCandidates> {
         let Some(taints) = self.tainted_turns.get(turn_id) else {
             return Ok((None, Vec::new()));
@@ -1258,7 +1290,7 @@ impl RuntimePerceptionState {
             .map(|taint| taint.retention)
             .min()
             .ok_or_else(|| invalid("visual turn has an empty source lineage"))?;
-        if self.suppressed_turns.contains(turn_id)
+        if self.suppressed_turns.contains_key(turn_id)
             || taints.iter().any(|taint| {
                 taint.revoked
                     || taint.delivery.is_none()
@@ -1273,7 +1305,15 @@ impl RuntimePerceptionState {
                             }))
             })
         {
-            self.suppressed_turns.insert(turn_id.into());
+            let max_turns = self.budget.max_tracked_turns;
+            let ttl_secs = self.budget.turn_state_ttl_secs;
+            self.suppressed_turns.insert_or_touch(
+                turn_id.into(),
+                (),
+                now_secs,
+                max_turns,
+                ttl_secs,
+            );
             return Ok((Some(PerceptionRetentionCeiling::CurrentTurn), Vec::new()));
         }
         if !retention.permits_durable_semantic() {
@@ -1440,12 +1480,7 @@ impl RuntimePerceptionState {
         self.ephemeral_turns.clear();
         self.replay_receipts.clear();
         self.external_content_manifests.clear();
-        for taints in self.tainted_turns.values_mut() {
-            for taint in taints {
-                taint.revoked = true;
-                taint.delivery = None;
-            }
-        }
+        self.tainted_turns.clear();
         self.media_bytes = 0;
         revoked
     }
@@ -1630,6 +1665,15 @@ impl RuntimePerceptionState {
     }
 
     fn prune_expired(&mut self, now_secs: u64) {
+        let ttl_secs = self.budget.turn_state_ttl_secs;
+        let evicted_tainted = self.tainted_turns.prune_expired(now_secs, ttl_secs);
+        self.remove_packets_for_turns(&evicted_tainted);
+        self.replay_receipts.prune_expired(now_secs, ttl_secs);
+        self.external_content_manifests
+            .prune_expired(now_secs, ttl_secs);
+        self.ephemeral_finalized_turns
+            .prune_expired(now_secs, ttl_secs);
+        self.suppressed_turns.prune_expired(now_secs, ttl_secs);
         self.ephemeral_turns.retain(|turn| {
             now_secs.saturating_sub(turn.admitted_at_secs) < self.budget.ephemeral_ttl_secs
         });
@@ -1654,6 +1698,15 @@ impl RuntimePerceptionState {
         self.remove_packets_using_inputs(&expired);
     }
 
+    pub(crate) fn clear_settled_turn(&mut self, turn_id: &str) {
+        self.tainted_turns.remove(turn_id);
+        self.replay_receipts.remove(turn_id);
+        self.external_content_manifests.remove(turn_id);
+        self.suppressed_turns.remove(turn_id);
+        self.packets
+            .retain(|_, packet| packet.packet.turn_id != turn_id);
+    }
+
     pub(crate) fn remember_ephemeral_turn(
         &mut self,
         turn_id: &str,
@@ -1662,7 +1715,7 @@ impl RuntimePerceptionState {
         now_secs: u64,
     ) -> Result<()> {
         self.prune_expired(now_secs);
-        if self.ephemeral_finalized_turns.contains(turn_id) {
+        if self.ephemeral_finalized_turns.contains_key(turn_id) {
             return Ok(());
         }
         let taints = self.tainted_turns.get(turn_id);
@@ -1750,7 +1803,15 @@ impl RuntimePerceptionState {
             text_bytes,
             admitted_at_secs,
         });
-        self.ephemeral_finalized_turns.insert(turn_id.into());
+        let max_turns = self.budget.max_tracked_turns;
+        let ttl_secs = self.budget.turn_state_ttl_secs;
+        self.ephemeral_finalized_turns.insert_or_touch(
+            turn_id.into(),
+            (),
+            now_secs,
+            max_turns,
+            ttl_secs,
+        );
         Ok(())
     }
 
@@ -1800,6 +1861,14 @@ impl RuntimePerceptionState {
                 .iter()
                 .any(|part| input_ids.contains(&part.input_id))
         });
+    }
+
+    fn remove_packets_for_turns(&mut self, turn_ids: &[String]) {
+        if turn_ids.is_empty() {
+            return;
+        }
+        self.packets
+            .retain(|_, packet| !turn_ids.contains(&packet.packet.turn_id));
     }
 
     fn validate_handle(&self, handle: &PerceptionHostHandle) -> Result<()> {
@@ -1860,6 +1929,8 @@ mod budget_enforcement_tests {
             max_ephemeral_text_bytes: 32 * 1024,
             media_ttl_secs: 300,
             ephemeral_ttl_secs: 1800,
+            max_tracked_turns: 256,
+            turn_state_ttl_secs: 1800,
         };
         let handle = state
             .register_host("host-linux".into(), Some("cam-0".into()))

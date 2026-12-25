@@ -1092,6 +1092,101 @@ impl StorePlatform {
         Ok(taint)
     }
 
+    /// Monotonically tightens an existing persisted turn taint record to
+    /// `CurrentTurn` without mutating `source_commitments` or creating rows for
+    /// visual-free turns. Returns `Ok(true)` iff a row was downgraded.
+    pub(crate) fn downgrade_perception_turn_taint_to_current_turn(
+        &self,
+        scope: &PerceptionScope,
+        subject_incarnation: u64,
+        event_scope: StoreEventScope,
+        now_secs: u64,
+    ) -> Result<bool> {
+        scope.validate_contract()?;
+        if event_scope.memory_space_id != scope.memory_space_id
+            || event_scope.subject_id != scope.subject_id
+            || subject_incarnation == 0
+            || now_secs == 0
+        {
+            return Err(invalid("turn taint downgrade scope or time is invalid"));
+        }
+        let turn_id = scope
+            .turn_id
+            .as_deref()
+            .ok_or_else(|| invalid("turn taint downgrade requires a bound turn_id"))?;
+        let key = perception_turn_taint_key(
+            &scope.memory_space_id,
+            &scope.subject_id,
+            subject_incarnation,
+            &scope.session_id,
+            turn_id,
+        )?;
+        let Some(before) = self
+            .read_json_docs_by_keys(PERCEPTION_TURN_TAINT_NAMESPACE, std::slice::from_ref(&key))?
+            .into_iter()
+            .next()
+            .map(|doc| doc.value)
+        else {
+            return Ok(false);
+        };
+        let old: PerceptionTurnTaintV1 = bm_core::compact_runtime::json::from_value(before.clone())
+            .map_err(|error| invalid(error.to_string()))?;
+        old.validate_contract()?;
+        if old.memory_space_id != scope.memory_space_id
+            || old.subject_id != scope.subject_id
+            || old.subject_incarnation != subject_incarnation
+            || old.session_id != scope.session_id
+            || old.turn_id != turn_id
+        {
+            return Err(invalid("turn taint owner differs from current scope"));
+        }
+        if old.retention_ceiling == PerceptionRetentionCeiling::CurrentTurn {
+            return Ok(false);
+        }
+        let mut taint = old;
+        taint.retention_ceiling = PerceptionRetentionCeiling::CurrentTurn;
+        taint.updated_at_unix_secs = now_secs.max(taint.updated_at_unix_secs);
+        taint.validate_contract()?;
+        let value = bm_core::compact_runtime::json::to_value(&taint)
+            .map_err(|error| invalid(error.to_string()))?;
+        let precondition = StoreJsonPrecondition::Exact {
+            namespace: PERCEPTION_TURN_TAINT_NAMESPACE.into(),
+            key: key.clone(),
+            value: before,
+        };
+        let transaction_id = format!(
+            "perception-taint-downgrade:{:x}",
+            Sha256::digest(
+                bm_core::compact_runtime::json::to_vec(&(
+                    key.as_str(),
+                    taint.updated_at_unix_secs,
+                    taint.source_commitments.len()
+                ))
+                .map_err(|error| invalid(error.to_string()))?
+            )
+        );
+        let batch = StoreMutationBatch {
+            transaction_id,
+            operation: "perception_turn_taint_downgrade".into(),
+            scope: event_scope,
+            mutations: vec![StoreMutation::put_json(
+                PERCEPTION_TURN_TAINT_NAMESPACE,
+                key,
+                value,
+                MemoryStoreEventKind::MemoryControl,
+            )],
+        };
+        let admission_now = super::super::platform::current_unix_secs();
+        let budget = self.current_runtime_budget(admission_now);
+        self.commit_governed_memory_transaction_with_runtime_budget_at(
+            batch,
+            &[precondition],
+            &budget,
+            admission_now,
+        )?;
+        Ok(true)
+    }
+
     pub(crate) fn persist_perception_episode(
         &self,
         episode: PerceptionEpisodeEvidenceV1,

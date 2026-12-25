@@ -130,6 +130,10 @@ pub(super) fn compile_visual_perception_budget(
                 .min(ceiling.max_ephemeral_text_bytes),
             media_ttl_secs: ceiling.media_ttl_secs,
             ephemeral_ttl_secs: ceiling.ephemeral_ttl_secs,
+            max_tracked_turns: scale_usize(ceiling.max_tracked_turns, source_scale)
+                .max(64)
+                .min(ceiling.max_tracked_turns),
+            turn_state_ttl_secs: ceiling.turn_state_ttl_secs,
         },
         store_budget,
     )
@@ -514,6 +518,8 @@ const DESKTOP_AND_SERVER_VISUAL_BUDGET: VisualPerceptionRuntimeBudget =
         max_ephemeral_text_bytes: 64 * 1024,
         media_ttl_secs: 300,
         ephemeral_ttl_secs: 1800,
+        max_tracked_turns: 1024,
+        turn_state_ttl_secs: 1800,
     };
 
 const LINUX_DEVICE_EMBEDDED_VISUAL_BUDGET: VisualPerceptionRuntimeBudget =
@@ -526,6 +532,8 @@ const LINUX_DEVICE_EMBEDDED_VISUAL_BUDGET: VisualPerceptionRuntimeBudget =
         max_ephemeral_text_bytes: 32 * 1024,
         media_ttl_secs: 300,
         ephemeral_ttl_secs: 1800,
+        max_tracked_turns: 256,
+        turn_state_ttl_secs: 1800,
     };
 
 const LINUX_DEVICE_STANDALONE_VISUAL_BUDGET: VisualPerceptionRuntimeBudget =
@@ -538,6 +546,8 @@ const LINUX_DEVICE_STANDALONE_VISUAL_BUDGET: VisualPerceptionRuntimeBudget =
         max_ephemeral_text_bytes: 48 * 1024,
         media_ttl_secs: 300,
         ephemeral_ttl_secs: 1800,
+        max_tracked_turns: 512,
+        turn_state_ttl_secs: 1800,
     };
 
 pub(super) const fn profile_budget_ceiling(profile: ProfileId) -> ProfileBudgetCeiling {

@@ -793,6 +793,13 @@ impl MemoryRuntime {
         {
             self.remember_ephemeral_visual_turn(&request.turn, &inherited_ephemeral_sources)?;
         }
+        if self.is_visual_turn_suppressed(&request.turn.turn_id)?
+            || perception_retention
+                == Some(bm_core::memory::PerceptionRetentionCeiling::CurrentTurn)
+        {
+            self.downgrade_visual_turn_taint_to_current_turn(&request.turn.turn_id)?;
+        }
+        self.clear_settled_visual_turn(&request.turn.turn_id)?;
 
         if !session_commit.committed && !transcript_committed {
             let (memory_consolidation, procedural_learning) = if transcript_commit.is_some() {

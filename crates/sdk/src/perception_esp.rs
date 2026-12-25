@@ -87,6 +87,21 @@ impl MemoryRuntime {
         Ok(())
     }
 
+    pub(crate) fn downgrade_visual_turn_taint_to_current_turn(
+        &self,
+        _turn_id: &str,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    pub(crate) fn clear_settled_visual_turn(&self, _turn_id: &str) -> Result<()> {
+        Ok(())
+    }
+
+    pub(crate) fn is_visual_turn_suppressed(&self, _turn_id: &str) -> Result<bool> {
+        Ok(false)
+    }
+
     pub(crate) fn ephemeral_replay_source_keys(
         &self,
         _turn_id: &str,

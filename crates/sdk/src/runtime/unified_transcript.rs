@@ -96,6 +96,9 @@ impl MemoryRuntime {
             source_scope,
             Some(learning_ceiling),
         )?;
+        if let Some(stale_id) = report.auto_interrupted_turn_id.as_deref() {
+            self.clear_settled_visual_turn(stale_id)?;
+        }
         self.audit(
             OP,
             true,
@@ -176,6 +179,7 @@ impl MemoryRuntime {
         if report.permits_post_turn_learning {
             self.enqueue_post_turn_learning_for_v32_turn(platform, &report.header)?;
         }
+        self.clear_settled_visual_turn(&intent.turn_id)?;
         self.audit(OP, true, "turn_settled");
         Ok(report)
     }
@@ -290,6 +294,13 @@ impl MemoryRuntime {
             &operation,
             &intent_digest,
         )?;
+        if let Some(stale_id) = exec
+            .report
+            .as_ref()
+            .and_then(|report| report.auto_interrupted_turn_id.as_deref())
+        {
+            self.clear_settled_visual_turn(stale_id)?;
+        }
         self.audit(OP, true, "turn_opened");
         Ok(exec)
     }
@@ -409,6 +420,7 @@ impl MemoryRuntime {
         {
             self.enqueue_post_turn_learning_for_v32_turn(platform, &report.header)?;
         }
+        self.clear_settled_visual_turn(&intent.turn_id)?;
         self.audit(OP, true, "turn_settled");
         Ok(exec)
     }
@@ -510,6 +522,7 @@ impl MemoryRuntime {
         if report.permits_post_turn_learning {
             self.enqueue_post_turn_learning_for_v32_turn(platform, &report.header)?;
         }
+        self.clear_settled_visual_turn(&begin.turn_id)?;
         self.audit(OP, true, "turn_finalized_unified_atomic");
         Ok(report)
     }

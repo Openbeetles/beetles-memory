@@ -315,6 +315,8 @@ pub struct VisualPerceptionRuntimeBudget {
     pub max_ephemeral_text_bytes: usize,
     pub media_ttl_secs: u64,
     pub ephemeral_ttl_secs: u64,
+    pub max_tracked_turns: usize,
+    pub turn_state_ttl_secs: u64,
 }
 
 impl VisualPerceptionRuntimeBudget {
@@ -328,6 +330,8 @@ impl VisualPerceptionRuntimeBudget {
             max_ephemeral_text_bytes: 0,
             media_ttl_secs: 0,
             ephemeral_ttl_secs: 0,
+            max_tracked_turns: 0,
+            turn_state_ttl_secs: 0,
         }
     }
 }

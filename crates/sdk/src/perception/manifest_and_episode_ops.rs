@@ -258,6 +258,10 @@ impl MemoryRuntime {
         }
         uses.compact_sort();
         uses.dedup_by(|left, right| left.source == right.source);
+        if uses.is_empty() && ephemeral_source_keys.is_empty() && subject_visual_sources.is_empty()
+        {
+            return Ok(());
+        }
         for use_ in &uses {
             use_.source.validate_contract()?;
             if use_.source.memory_space_id != self.config.memory_space_id
@@ -310,16 +314,59 @@ impl MemoryRuntime {
                 self.config.clock.now_secs(),
             )?;
         }
-        let mut state = self.perception_state()?;
-        if !state.replay_receipts.contains_key(turn_id)
-            && state.replay_receipts.len() >= MAX_TAINTED_TURNS
-        {
-            return Err(invalid("visual replay receipt capacity is exhausted"));
+        if !ephemeral_source_keys.is_empty() && self.config.store_platform.is_some() {
+            let mut sorted_ephemeral = ephemeral_source_keys.to_vec();
+            sorted_ephemeral.compact_sort_by(|left, right| {
+                (
+                    &left.host_id,
+                    &left.device_id,
+                    &left.source_id,
+                    left.source_generation,
+                    left.subject_incarnation,
+                )
+                    .cmp(&(
+                        &right.host_id,
+                        &right.device_id,
+                        &right.source_id,
+                        right.source_generation,
+                        right.subject_incarnation,
+                    ))
+            });
+            sorted_ephemeral.dedup();
+            let digest = format!(
+                "sha256:{:x}",
+                Sha256::digest(
+                    bm_core::compact_runtime::json::to_vec(&sorted_ephemeral)
+                        .map_err(|error| invalid(error.to_string()))?
+                )
+            );
+            let folded_key = PerceptionSourceKey {
+                subject_incarnation: sorted_ephemeral[0].subject_incarnation,
+                host_id: "ephemeral_session_replay".into(),
+                device_id: None,
+                source_id: digest,
+                source_generation: 1,
+            };
+            let scope = self.visual_authorization_scope(Some(turn_id));
+            self.mark_visual_turn_taint(
+                &scope,
+                &folded_key,
+                "ephemeral_session_replay",
+                0,
+                PerceptionRetentionCeiling::CurrentTurn,
+                self.config.clock.now_secs(),
+            )?;
         }
-        let receipt = state
+        let now_secs = self.config.clock.now_secs();
+        let mut state = self.perception_state()?;
+        let max_turns = state.budget.max_tracked_turns;
+        let ttl_secs = state.budget.turn_state_ttl_secs;
+        let (slot, _) = state
             .replay_receipts
-            .entry(turn_id.to_string())
-            .or_default();
+            .get_or_insert_default_bounded(turn_id, now_secs, max_turns, ttl_secs);
+        let Some(receipt) = slot else {
+            return Ok(());
+        };
         receipt.ephemeral_context_present |= !ephemeral_source_keys.is_empty();
         receipt.subject_visual_unresolved |= !subject_visual_sources.is_empty();
         receipt
@@ -557,15 +604,9 @@ impl MemoryRuntime {
     ) -> Result<()> {
         self.ensure_visual_sdk_profile()?;
         self.verify_turn_external_content_manifest(turn_id, &manifest)?;
+        let now_secs = self.config.clock.now_secs();
         let mut state = self.perception_state()?;
         state.validate_handle(handle)?;
-        if state.external_content_manifests.len() >= MAX_TAINTED_TURNS
-            && !state.external_content_manifests.contains_key(turn_id)
-        {
-            return Err(invalid(
-                "turn external-content manifest capacity is exhausted",
-            ));
-        }
         if let Some((existing_handle, existing)) = state.external_content_manifests.get(turn_id) {
             if existing_handle.host_id != handle.host_id
                 || existing_handle.device_id != handle.device_id
@@ -575,9 +616,15 @@ impl MemoryRuntime {
             }
             return Ok(());
         }
-        state
-            .external_content_manifests
-            .insert(turn_id.to_string(), (handle.clone(), manifest));
+        let max_turns = state.budget.max_tracked_turns;
+        let ttl_secs = state.budget.turn_state_ttl_secs;
+        state.external_content_manifests.insert_or_touch(
+            turn_id.to_string(),
+            (handle.clone(), manifest),
+            now_secs,
+            max_turns,
+            ttl_secs,
+        );
         Ok(())
     }
 
@@ -602,6 +649,56 @@ impl MemoryRuntime {
         self.perception_state()?
             .external_content_manifests
             .remove(turn_id);
+        Ok(())
+    }
+
+    pub(crate) fn is_visual_turn_suppressed(&self, turn_id: &str) -> Result<bool> {
+        if !self.visual_sdk_profile_supported() {
+            return Ok(false);
+        }
+        Ok(self
+            .perception_state()?
+            .suppressed_turns
+            .contains_key(turn_id))
+    }
+
+    pub(crate) fn downgrade_visual_turn_taint_to_current_turn(
+        &self,
+        turn_id: &str,
+    ) -> Result<bool> {
+        if !self.visual_sdk_profile_supported() {
+            return Ok(false);
+        }
+        let Some(platform) = self.config.store_platform.as_ref() else {
+            return Ok(false);
+        };
+        let scope = self.visual_authorization_scope(Some(turn_id));
+        let subject_incarnation = self
+            .subject_registry()
+            .active_ref(self.subject_id())?
+            .incarnation;
+        let event_scope = StoreEventScope::new(
+            self.config.identity.agent_id.clone(),
+            self.config.identity.owner_id.clone(),
+            self.config.scope.channel.clone(),
+            self.config.scope.chat_id.clone(),
+        )
+        .with_memory_space(self.config.memory_space_id.clone())
+        .with_subject(self.config.subject_id.clone())
+        .with_conversation(self.config.scope.conversation_id_or_chat_id().to_string());
+        platform.downgrade_perception_turn_taint_to_current_turn(
+            &scope,
+            subject_incarnation,
+            event_scope,
+            self.config.clock.now_secs().max(1),
+        )
+    }
+
+    pub(crate) fn clear_settled_visual_turn(&self, turn_id: &str) -> Result<()> {
+        if !self.visual_sdk_profile_supported() {
+            return Ok(());
+        }
+        self.perception_state()?.clear_settled_turn(turn_id);
         Ok(())
     }
 
@@ -696,25 +793,58 @@ impl MemoryRuntime {
         valid_id(input_id, "input_id")?;
         let candidate = {
             let state = self.perception_state()?;
-            state.tainted_turns.iter().find_map(|(turn_id, taints)| {
-                taints
-                    .iter()
-                    .find(|taint| taint.input_id == input_id)
-                    .map(|taint| (turn_id.clone(), taint.clone()))
-            })
+            let found = state
+                .tainted_turns
+                .iter()
+                .find_map(|(turn_id, taints)| {
+                    taints
+                        .iter()
+                        .find(|taint| taint.input_id == input_id)
+                        .and_then(|taint| {
+                            (!taint.revoked && taint.delivery.is_some()).then(|| {
+                                (
+                                    turn_id.clone(),
+                                    taint.source_key.clone(),
+                                    taint.input_id.clone(),
+                                    taint.revoke_epoch,
+                                )
+                            })
+                        })
+                })
+                .or_else(|| {
+                    state.active.iter().find_map(|entry| {
+                        if entry.input_id != input_id || !entry.delivery_attested {
+                            return None;
+                        }
+                        if state
+                            .sources
+                            .get(&SourceIdentity::from_key(&entry.source_key))
+                            .is_some_and(|epoch| {
+                                epoch.revoked || epoch.revoke_epoch != entry.revoke_epoch
+                            })
+                        {
+                            return None;
+                        }
+                        entry.delivery_turn_id.as_ref().map(|turn_id| {
+                            (
+                                turn_id.clone(),
+                                entry.source_key.clone(),
+                                entry.input_id.clone(),
+                                entry.revoke_epoch,
+                            )
+                        })
+                    })
+                });
+            found
         };
-        let Some((turn_id, taint)) = candidate else {
+        let Some((turn_id, source_key, input_id, revoke_epoch)) = candidate else {
             return Ok(false);
         };
-        if taint.revoked || taint.delivery.is_none() {
-            return Ok(false);
-        }
         let marker = self.visual_turn_persisted_taint(&turn_id)?;
         let Some(marker) = marker else {
             return Ok(false);
         };
-        let commitment =
-            perception_source_commitment(&taint.source_key, &taint.input_id, taint.revoke_epoch)?;
+        let commitment = perception_source_commitment(&source_key, &input_id, revoke_epoch)?;
         Ok(marker.source_commitments.contains(&commitment))
     }
     pub fn register_perception_host(
@@ -1215,8 +1345,10 @@ impl MemoryRuntime {
     ) -> Result<VisualTurnEpisodeCandidates> {
         let marker = self.visual_turn_persisted_taint(turn_id)?;
         let replay = self.visual_replay_receipt(turn_id)?;
-        let (ram_retention, episodes) =
-            self.perception_state()?.turn_episode_candidates(turn_id)?;
+        let now_secs = self.config.clock.now_secs();
+        let (ram_retention, episodes) = self
+            .perception_state()?
+            .turn_episode_candidates(turn_id, now_secs)?;
         for (intake, _) in &episodes {
             let scope = PerceptionScope {
                 memory_space_id: intake.episode.memory_space_id.clone(),
@@ -1248,6 +1380,9 @@ impl MemoryRuntime {
                 Vec::new(),
             ));
         };
+        if marker.retention_ceiling == PerceptionRetentionCeiling::CurrentTurn {
+            return Ok((Some(PerceptionRetentionCeiling::CurrentTurn), Vec::new()));
+        }
         let mut commitments = self
             .perception_state()?
             .tainted_turns

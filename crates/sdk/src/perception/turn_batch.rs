@@ -10,13 +10,22 @@ pub(crate) struct BatchPerception<'a> {
     undo: Option<PerceptionUndo>,
 }
 
+struct TurnPerceptionSnapshot {
+    turn_id: String,
+    tainted: Option<(Vec<TaintedVisual>, u64)>,
+    replay_receipt: Option<(TurnReplayReceipt, u64)>,
+    manifest: Option<(
+        (PerceptionHostHandle, TranscriptExternalContentManifestV1),
+        u64,
+    )>,
+    ephemeral_finalized: Option<((), u64)>,
+    suppressed: Option<((), u64)>,
+}
+
 struct PerceptionUndo {
     ephemeral: VecDeque<EphemeralVisualTurn>,
-    turns: Vec<(String, bool, bool)>,
-    manifests: Vec<(
-        String,
-        (PerceptionHostHandle, TranscriptExternalContentManifestV1),
-    )>,
+    turns: Vec<TurnPerceptionSnapshot>,
+    packets: Vec<(String, PreparedPacket)>,
 }
 
 impl<'a> BatchPerception<'a> {
@@ -28,21 +37,30 @@ impl<'a> BatchPerception<'a> {
             .lock()
             .map_err(|_| invalid("perception state poisoned"))?;
         let mut turns = Vec::new();
-        let mut manifests = Vec::new();
+        let mut seen = HashSet::new();
         for id in turn_ids {
-            turns.push((
-                id.to_owned(),
-                mounted.ephemeral_finalized_turns.contains(id),
-                mounted.suppressed_turns.contains(id),
-            ));
-            if let Some(manifest) = mounted.external_content_manifests.get(id) {
-                manifests.push((id.to_owned(), manifest.clone()));
+            if !seen.insert(id.to_owned()) {
+                continue;
             }
+            turns.push(TurnPerceptionSnapshot {
+                turn_id: id.to_owned(),
+                tainted: mounted.tainted_turns.snapshot_entry(id),
+                replay_receipt: mounted.replay_receipts.snapshot_entry(id),
+                manifest: mounted.external_content_manifests.snapshot_entry(id),
+                ephemeral_finalized: mounted.ephemeral_finalized_turns.snapshot_entry(id),
+                suppressed: mounted.suppressed_turns.snapshot_entry(id),
+            });
         }
+        let packets = mounted
+            .packets
+            .iter()
+            .filter(|(_, packet)| seen.contains(&packet.packet.turn_id))
+            .map(|(key, packet)| (key.clone(), packet.clone()))
+            .collect();
         let undo = PerceptionUndo {
             ephemeral: mounted.ephemeral_turns.clone(),
             turns,
-            manifests,
+            packets,
         };
         let working = Arc::new(Mutex::new(std::mem::take(&mut *mounted)));
         Ok(Self {
@@ -65,13 +83,65 @@ impl Drop for BatchPerception<'_> {
             .unwrap_or_else(|error| error.into_inner());
         if let Some(undo) = self.undo.take() {
             working.ephemeral_turns = undo.ephemeral;
-            working.external_content_manifests.extend(undo.manifests);
-            for (id, finalized, suppressed) in undo.turns {
-                if !finalized {
-                    working.ephemeral_finalized_turns.remove(&id);
+            let batch_turn_ids: HashSet<String> =
+                undo.turns.iter().map(|snap| snap.turn_id.clone()).collect();
+            working
+                .packets
+                .retain(|_, packet| !batch_turn_ids.contains(&packet.packet.turn_id));
+            for (packet_id, packet) in undo.packets {
+                working.packets.insert(packet_id, packet);
+            }
+            for snap in undo.turns {
+                let id = snap.turn_id;
+                match snap.tainted {
+                    Some((value, touched)) => {
+                        working
+                            .tainted_turns
+                            .restore_entry(id.clone(), value, touched)
+                    }
+                    None => {
+                        working.tainted_turns.remove(&id);
+                    }
                 }
-                if !suppressed {
-                    working.suppressed_turns.remove(&id);
+                match snap.replay_receipt {
+                    Some((value, touched)) => {
+                        working
+                            .replay_receipts
+                            .restore_entry(id.clone(), value, touched)
+                    }
+                    None => {
+                        working.replay_receipts.remove(&id);
+                    }
+                }
+                match snap.manifest {
+                    Some((value, touched)) => {
+                        working
+                            .external_content_manifests
+                            .restore_entry(id.clone(), value, touched)
+                    }
+                    None => {
+                        working.external_content_manifests.remove(&id);
+                    }
+                }
+                match snap.ephemeral_finalized {
+                    Some((value, touched)) => {
+                        working
+                            .ephemeral_finalized_turns
+                            .restore_entry(id.clone(), value, touched)
+                    }
+                    None => {
+                        working.ephemeral_finalized_turns.remove(&id);
+                    }
+                }
+                match snap.suppressed {
+                    Some((value, touched)) => {
+                        working
+                            .suppressed_turns
+                            .restore_entry(id.clone(), value, touched)
+                    }
+                    None => {
+                        working.suppressed_turns.remove(&id);
+                    }
                 }
             }
         }

@@ -793,10 +793,22 @@ fn visual_perception_budget_tiers_clamp_blob_and_preserve_ttl() {
     assert_eq!(v.max_ephemeral_text_bytes, 32 * 1024);
     assert_eq!(v.media_ttl_secs, 300);
     assert_eq!(v.ephemeral_ttl_secs, 1800);
+    assert_eq!(v.max_tracked_turns, 256);
+    assert_eq!(v.turn_state_ttl_secs, 1800);
 
     let linux_standalone = compile_runtime_budget(full_resource_compiler_fixture(
         ProfileId::LinuxDeviceStandaloneMemory,
     ));
+    assert_eq!(
+        linux_standalone.visual_perception_budget.max_tracked_turns,
+        512
+    );
+    assert_eq!(
+        linux_standalone
+            .visual_perception_budget
+            .turn_state_ttl_secs,
+        1800
+    );
     assert_eq!(
         linux_standalone
             .visual_perception_budget
@@ -835,6 +847,8 @@ fn visual_perception_budget_tiers_clamp_blob_and_preserve_ttl() {
             report.visual_perception_budget.max_durable_media_bytes,
             8 * 1024 * 1024
         );
+        assert_eq!(report.visual_perception_budget.max_tracked_turns, 1024);
+        assert_eq!(report.visual_perception_budget.turn_state_ttl_secs, 1800);
     }
 
     // Fallback/pressure scaling preserves TTL and respects capacity floors.

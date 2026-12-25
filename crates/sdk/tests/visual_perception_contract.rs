@@ -1,5 +1,7 @@
 #![cfg(feature = "nonproduction-replay-harness")]
 
+#[path = "visual_perception_contract/bounded_ram_lifecycle.rs"]
+mod bounded_ram_lifecycle;
 #[path = "visual_perception_contract/cross_profile_budget.rs"]
 mod cross_profile_budget;
 #[cfg(feature = "sqlite-store")]
