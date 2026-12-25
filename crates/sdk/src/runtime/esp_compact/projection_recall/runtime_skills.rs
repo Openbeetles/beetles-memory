@@ -9,12 +9,12 @@ use bm_core::compact_runtime::digest::digest_json_parts_hex;
 use bm_core::compact_runtime::CompactSortExt;
 use bm_core::skills::{
     build_runtime_skill_recall_plan_boxed, runtime_skill_projection_candidate_ref,
-    RuntimeSkillApplicabilityContext, RuntimeSkillApplicabilityTarget,
-    RuntimeSkillDeliveryDropReason, RuntimeSkillOperationAuthorityRef, RuntimeSkillOwnerBinding,
-    RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord, RuntimeSkillOwningScope,
-    RuntimeSkillPremise, RuntimeSkillPremiseObservation, RuntimeSkillProceduralContent,
-    RuntimeSkillRecallAuthority, RuntimeSkillRecallBudgetAuthority, RuntimeSkillRecallQuery,
-    RuntimeSkillScopeManifest,
+    RuntimeSkillApplicabilityContext, RuntimeSkillApplicabilityTarget, RuntimeSkillAvailability,
+    RuntimeSkillDeliveryDropReason, RuntimeSkillLifecycleState, RuntimeSkillOperationAuthorityRef,
+    RuntimeSkillOwnerBinding, RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord,
+    RuntimeSkillOwningScope, RuntimeSkillPremise, RuntimeSkillPremiseObservation,
+    RuntimeSkillProceduralContent, RuntimeSkillRecallAuthority, RuntimeSkillRecallBudgetAuthority,
+    RuntimeSkillRecallQuery, RuntimeSkillScopeManifest,
 };
 use bm_core::{Error, Result};
 
@@ -236,11 +236,16 @@ impl MemoryRuntime {
             }
         }
 
-        // Guard C: deterministic truncation to `max_procedural_candidates`, then Subject-first order.
+        // Guard C: prioritize active+enabled skills before deterministic truncation to
+        // `max_procedural_candidates`, so disabled/retired tombstones never starve live skills.
+        let is_active_enabled = |rec: &RuntimeSkillOwnerRecord| {
+            rec.lifecycle.availability == RuntimeSkillAvailability::Enabled
+                && rec.lifecycle.state == RuntimeSkillLifecycleState::Active
+        };
         eligible.compact_sort_by(|a, b| {
-            b.lifecycle
-                .updated_at
-                .cmp(&a.lifecycle.updated_at)
+            is_active_enabled(b)
+                .cmp(&is_active_enabled(a))
+                .then_with(|| b.lifecycle.updated_at.cmp(&a.lifecycle.updated_at))
                 .then_with(|| a.owner_ref.owner_id.cmp(&b.owner_ref.owner_id))
         });
         if eligible.len() > max_candidates {

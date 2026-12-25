@@ -407,7 +407,7 @@ impl MemoryRuntime {
             return Ok(None);
         }
         let chunk_count = stored.head.item_chunk_count;
-        let mut base = super::compact_turn_doc::into_turn_record_boxed(*stored);
+        let mut base = super::compact_turn_doc::into_turn_record_boxed(*stored)?;
         if head.generation != 0 {
             let applied = self
                 .config

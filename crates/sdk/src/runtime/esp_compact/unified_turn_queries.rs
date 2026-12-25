@@ -121,10 +121,13 @@ impl MemoryRuntime {
     #[inline(never)]
     pub(super) fn header_from_stored_boxed(
         stored: &CompactStoredTurnV1,
-    ) -> Box<TranscriptTurnHeader> {
+    ) -> Result<Box<TranscriptTurnHeader>> {
         let h = &stored.head;
         let ext = h.v32_ext.as_deref();
-        Box::new(TranscriptTurnHeader {
+        let external_content_manifest = super::compact_turn_doc::decode_external_content_manifest(
+            stored.body.external_content_manifest_json.as_deref(),
+        )?;
+        Ok(Box::new(TranscriptTurnHeader {
             key: h.key.clone(),
             mounted_subject_id: h.subject.clone(),
             turn_id: h.turn_id.clone(),
@@ -150,17 +153,19 @@ impl MemoryRuntime {
             canonical_turn_digest: (!h.canonical_turn_digest.is_empty())
                 .then(|| h.canonical_turn_digest.clone()),
             external_content_used: h.external_content_used,
-            external_content_manifest: stored.body.external_content_manifest.clone(),
+            external_content_manifest,
             perception_source_uses: Vec::new(),
             execution_observation: None,
             host_refs: stored.body.host_refs.clone(),
-            learning_evidence: stored.learning_evidence.clone(),
+            learning_evidence: super::compact_turn_doc::decode_learning_evidence_boxed(
+                stored.learning_evidence_json.as_deref(),
+            )?,
             selection_receipt_id: ext.and_then(|e| e.selection_receipt_id.clone()),
             created_at: h.created_at,
             updated_at: h.updated_at,
             settled_at: ext.and_then(|e| e.settled_at),
             settled_summary: None,
-        })
+        }))
     }
 
     #[inline(never)]
@@ -385,7 +390,7 @@ impl MemoryRuntime {
             .load_stored_turn_raw_boxed(&skey, usize::MAX)?
             .ok_or_else(|| Error::config_code(OP, "turn_not_found"))?;
         head.authorize_stored_turn(&stored, receipt.sequence, turn_id)?;
-        let mut header = Self::header_from_stored_boxed(&stored);
+        let mut header = Self::header_from_stored_boxed(&stored)?;
         if receipt.sequence < head.visible_start() {
             header.redaction_state = TranscriptRedactionState::Masked;
         }

@@ -64,6 +64,7 @@ impl Publication {
 
     /// A private source is submitted under its own authority. An initiator
     /// cannot use a combined proposal to read the other participants' inputs.
+    #[inline(never)]
     pub fn propose_joint(
         views: &[AuthoritySnapshot<'_>],
         requests: &[RequestContext],
@@ -204,6 +205,7 @@ impl Publication {
         )
     }
 
+    #[inline(never)]
     pub fn vote(
         &mut self,
         view: &AuthoritySnapshot<'_>,
@@ -252,6 +254,7 @@ impl Publication {
     }
 
     /// `approvers` is resolved afresh from the publication transaction's current root.
+    #[inline(never)]
     pub fn publish(
         &mut self,
         view: &AuthoritySnapshot<'_>,
@@ -296,6 +299,7 @@ impl Publication {
         Ok(&self.proposal.target)
     }
 
+    #[inline(never)]
     pub fn restrict(
         &mut self,
         view: &AuthoritySnapshot<'_>,

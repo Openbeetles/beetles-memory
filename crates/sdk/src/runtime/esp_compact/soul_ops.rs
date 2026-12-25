@@ -691,6 +691,50 @@ impl MemoryRuntime {
         mor_intent_digest: &str,
         mor_id: MemoryMutationOperationIdentity,
     ) -> SubjectSoulSdkResult<SubjectSoulMutationReportV1> {
+        let staged = self.prepare_founding_soul_provision_boxed(
+            owner,
+            charter,
+            human_actor_subject_id,
+            source_asserted_at,
+            operation_id,
+            intent_hex,
+            mor_intent_digest,
+            mor_id,
+        )?;
+        let (tx_id, records, ev, report) = *staged;
+        self.config
+            .store
+            .commit_records(&tx_id, records, vec![ev])
+            .map_err(|_| {
+                soul_sdk_err(
+                    SubjectSoulSdkOperation::Provision,
+                    SubjectSoulLifecycleErrorKey::CapacityExceeded,
+                    SoulGovernanceSdkErrorDisposition::StoreCommitRejected,
+                )
+            })?;
+        Ok(*report)
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[inline(never)]
+    fn prepare_founding_soul_provision_boxed(
+        &self,
+        owner: &SubjectSoulOwnerV1,
+        charter: &bm_core::memory::SubjectSoulFoundingCharterSeedV1,
+        human_actor_subject_id: &str,
+        source_asserted_at: Option<u64>,
+        operation_id: &str,
+        intent_hex: &str,
+        mor_intent_digest: &str,
+        mor_id: MemoryMutationOperationIdentity,
+    ) -> SubjectSoulSdkResult<
+        Box<(
+            String,
+            Vec<super::store::CompactMutation>,
+            MemoryStoreEvent,
+            Box<SubjectSoulMutationReportV1>,
+        )>,
+    > {
         let op = SubjectSoulSdkOperation::Provision;
         let now = self.config.clock.now_secs().max(1);
         let core = Box::new(
@@ -788,28 +832,19 @@ impl MemoryRuntime {
         )
         .with_plane(NS_SOUL_CONST)
         .with_record_key(&key);
-        self.config
-            .store
-            .commit_records(&tx_id, vec![r1, r2], vec![ev])
-            .map_err(|_| {
-                soul_sdk_err(
-                    op,
-                    SubjectSoulLifecycleErrorKey::CapacityExceeded,
-                    SoulGovernanceSdkErrorDisposition::StoreCommitRejected,
-                )
-            })?;
-        Ok(SubjectSoulMutationReportV1 {
+        let report = Box::new(SubjectSoulMutationReportV1 {
             outcome: SubjectSoulMutationOutcomeV1::Committed,
             state_before: SubjectSoulLifecycleStateV1::Unseeded,
             state_after: SubjectSoulLifecycleStateV1::Active,
             generation: 1,
             revision: Some(1),
             head_digest: Some(head_digest),
-            transaction_id: Some(tx_id),
+            transaction_id: Some(tx_id.clone()),
             durable_receipt_ref: Some(mor_id.storage_key()),
             replayed: false,
             safe_event_ref: Some(ev_ref),
-        })
+        });
+        Ok(Box::new((tx_id, vec![r1, r2], ev, report)))
     }
 
     pub fn archive_subject_soul_self_governed(

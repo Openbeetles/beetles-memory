@@ -714,6 +714,21 @@ impl MemoryRuntimeBuilder {
             &memory_space_id,
             topology.1.mounted_subject_id.trim(),
         )?;
+        let clock = this
+            .clock
+            .take()
+            .ok_or_else(|| Error::config_code("memory_runtime_config", "missing_clock"))?;
+        let (topology, store, names, procedural_selection_signer) =
+            Self::bind_store_authority_and_signer(
+                topology,
+                store,
+                &identity,
+                &scope,
+                &memory_space_id,
+                expected,
+                capabilities.procedural_learning.selection_receipt.visible,
+                clock.now_secs(),
+            )?;
         Self::finish_runtime_build(
             this,
             profile,
@@ -722,7 +737,9 @@ impl MemoryRuntimeBuilder {
             memory_space_id,
             topology,
             store,
-            expected,
+            names,
+            clock,
+            procedural_selection_signer,
             capabilities,
         )
     }
@@ -823,7 +840,65 @@ impl MemoryRuntimeBuilder {
         Ok(store)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[inline(never)]
+    fn bind_store_authority_and_signer(
+        mut topology: Box<(
+            Box<SubjectRegistry>,
+            Box<SubjectScopedRuntime>,
+            Box<SubjectRelationshipGraph>,
+        )>,
+        mut store: Box<CompactEspStore>,
+        identity: &MemoryIdentity,
+        scope: &MemoryScope,
+        memory_space_id: &str,
+        expected: Option<bm_core::memory::authorization::ReadStamp>,
+        selection_receipt_visible: bool,
+        now_secs: u64,
+    ) -> Result<(
+        Box<(
+            Box<SubjectRegistry>,
+            Box<SubjectScopedRuntime>,
+            Box<SubjectRelationshipGraph>,
+        )>,
+        Box<CompactEspStore>,
+        Option<Box<crate::instance_mount::MountNames>>,
+        Option<Box<ProceduralSelectionSigner>>,
+    )> {
+        let names = crate::instance_mount::MountNames::bind(
+            &mut topology.0,
+            &mut topology.1,
+            &mut topology.2,
+        )?;
+        if names.is_some() {
+            let subject_id = topology.1.mounted_subject_id.trim().to_owned();
+            *store = store.with_runtime_event_scope(
+                StoreEventScope::new(
+                    identity.agent_id.clone(),
+                    identity.owner_id.clone(),
+                    scope.channel.clone(),
+                    scope.chat_id.clone(),
+                )
+                .with_memory_space(memory_space_id.to_owned())
+                .with_subject(subject_id)
+                .with_conversation(scope.conversation_id_or_chat_id().to_owned()),
+            );
+        }
+        store.bind_registry(
+            names.as_ref().map_or(&*topology.0, |names| &names.registry),
+            expected,
+        )?;
+        let procedural_selection_signer = if selection_receipt_visible {
+            store
+                .prepare_procedural_selection_signer(memory_space_id, now_secs)?
+                .map(Box::new)
+        } else {
+            None
+        };
+        Ok((topology, store, names, procedural_selection_signer))
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     #[inline(never)]
     fn finish_runtime_build(
         this: &mut Self,
@@ -836,21 +911,14 @@ impl MemoryRuntimeBuilder {
             Box<SubjectScopedRuntime>,
             Box<SubjectRelationshipGraph>,
         )>,
-        mut store: Box<CompactEspStore>,
-        expected: Option<bm_core::memory::authorization::ReadStamp>,
+        store: Box<CompactEspStore>,
+        names: Option<Box<crate::instance_mount::MountNames>>,
+        clock: Arc<dyn MemoryClock>,
+        procedural_selection_signer: Option<Box<ProceduralSelectionSigner>>,
         capabilities: Box<MemoryCapabilityCatalog>,
     ) -> Result<MemoryRuntime> {
-        let (mut subject_registry, mut scoped_runtime, mut subject_relationship_graph) = *topology;
-        let names = crate::instance_mount::MountNames::bind(
-            &mut subject_registry,
-            &mut scoped_runtime,
-            &mut subject_relationship_graph,
-        )?;
+        let (subject_registry, scoped_runtime, subject_relationship_graph) = *topology;
         let subject_id = scoped_runtime.mounted_subject_id.trim().to_owned();
-        let clock = this
-            .clock
-            .take()
-            .ok_or_else(|| Error::config_code("memory_runtime_config", "missing_clock"))?;
         let audit_sink = this
             .audit_sink
             .take()
@@ -867,33 +935,6 @@ impl MemoryRuntimeBuilder {
         let partition =
             bm_core::memory::PrivateFactScope::resolve(&subject_registry, &scoped_runtime)?;
         let fact_partition = long_term_skill_ops::FactPartition::new(partition)?;
-        if names.is_some() {
-            *store = store.with_runtime_event_scope(
-                StoreEventScope::new(
-                    identity.agent_id.clone(),
-                    identity.owner_id.clone(),
-                    scope.channel.clone(),
-                    scope.chat_id.clone(),
-                )
-                .with_memory_space(memory_space_id.clone())
-                .with_subject(subject_id.clone())
-                .with_conversation(scope.conversation_id_or_chat_id().to_owned()),
-            );
-        }
-        store.bind_registry(
-            names
-                .as_ref()
-                .map_or(&*subject_registry, |names| &names.registry),
-            expected,
-        )?;
-        let procedural_selection_signer =
-            if capabilities.procedural_learning.selection_receipt.visible {
-                store
-                    .prepare_procedural_selection_signer(&memory_space_id, clock.now_secs())?
-                    .map(Box::new)
-            } else {
-                None
-            };
         let _ = RuntimeLifecycleEventKind::RuntimeLifecycle;
         let tool_regs = std::mem::take(&mut this.agent_tool_registries);
         let runtime_skill_applicability_context = std::mem::replace(

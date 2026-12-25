@@ -64,7 +64,7 @@ impl MemoryRuntime {
         let mut stored = self
             .load_stored_turn_raw_boxed(&skey, usize::MAX)?
             .ok_or_else(|| Error::config_code(STAGE, "active_open_turn_missing"))?;
-        let mut header = Self::header_from_stored_boxed(&stored);
+        let mut header = Self::header_from_stored_boxed(&stored)?;
         let existing_items = self.load_all_turn_items_esp(&head.key, &stored)?;
         let next_seq = head.next_item_seq.saturating_add(1);
         let actor = header.actor.clone();
@@ -125,7 +125,7 @@ impl MemoryRuntime {
             seq,
             stored_digest.clone(),
         )?);
-        let mut rec = into_turn_record_boxed(*stored);
+        let mut rec = into_turn_record_boxed(*stored)?;
         for item in &all_items {
             let c = compact_from_transcript_item(item);
             super::compact_turn_items::append_compact_item_to_session_parts(
@@ -167,7 +167,7 @@ impl MemoryRuntime {
         {
             return Err(Error::not_found(STAGE, "turn not found"));
         }
-        let mut header = Self::header_from_stored_boxed(&stored);
+        let mut header = Self::header_from_stored_boxed(&stored)?;
         let mut probe = self.init_begin_turn_header_boxed(intent, seq, header.created_at);
         let initial = admit_turn_items_batch(
             &mut probe,
@@ -309,7 +309,7 @@ impl MemoryRuntime {
                 host_refs: intent.host_refs.clone(),
                 ..CompactTurnBodyV1::default()
             }),
-            learning_evidence: None,
+            learning_evidence_json: None,
         })
     }
 
@@ -562,7 +562,7 @@ impl MemoryRuntime {
         let pages = stored.head.v32_ext.as_deref().map_or(0, |e| e.append_pages);
         let pending = self.plan_append_commitment(intent, &hkey, seq, pages)?;
         let Some((page_count, commitment)) = pending else {
-            let header = Self::header_from_stored_boxed(&stored);
+            let header = Self::header_from_stored_boxed(&stored)?;
             let mor = if let Some(op) = durable {
                 let mut mor_recs = Vec::with_capacity(1);
                 let r = self.stage_esp_durable_receipt(op, false, now, &mut mor_recs)?;
@@ -587,7 +587,7 @@ impl MemoryRuntime {
                 false,
             ));
         };
-        let mut header = Self::header_from_stored_boxed(&stored);
+        let mut header = Self::header_from_stored_boxed(&stored)?;
         let existing_results = stored
             .head
             .v32_ext
@@ -628,7 +628,8 @@ impl MemoryRuntime {
         stored.head.external_content_used = header.external_content_used;
         stored.head.updated_at = header.updated_at;
         if let Some(manifest) = &intent.external_content_manifest {
-            stored.body.external_content_manifest = Some(manifest.clone());
+            stored.body.external_content_manifest_json =
+                super::compact_turn_doc::encode_external_content_manifest(&Some(manifest.clone()))?;
         }
         let ext = stored
             .head

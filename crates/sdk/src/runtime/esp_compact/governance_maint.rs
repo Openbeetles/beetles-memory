@@ -908,12 +908,47 @@ impl MemoryRuntime {
         request: MemoryGovernanceJobRunRequest,
         authority: Option<&dyn crate::GovernanceCommitAuthority>,
     ) -> Result<MemoryGovernanceJobRunReport> {
+        Ok(*self.run_claimed_governance_with_authority_boxed(http, llm, request, authority)?)
+    }
+
+    #[inline(never)]
+    fn run_claimed_governance_with_authority_boxed(
+        &self,
+        http: &mut dyn LlmHttpClient,
+        llm: Option<&(dyn CoreLlmClient + Send + Sync)>,
+        request: MemoryGovernanceJobRunRequest,
+        authority: Option<&dyn crate::GovernanceCommitAuthority>,
+    ) -> Result<Box<MemoryGovernanceJobRunReport>> {
+        let llm = llm.ok_or_else(|| Error::config_code("governance_execution", "missing_llm"))?;
+        let prep = match self.prepare_claimed_governance_boxed(&request)? {
+            PreparedClaimedGovernanceOutcome::Withdrawn(job) => {
+                return self.cancel_withdrawn_governance(job);
+            }
+            PreparedClaimedGovernanceOutcome::Ready(prep) => prep,
+        };
+        if !prep.controls.learn_facts && !prep.soul_admitted {
+            let job = prep.job;
+            let now = prep.now;
+            return crate::learning::commit_under_governance_authority(authority, || {
+                self.commit_skipped_claimed_governance_boxed(&request, job, now)
+            });
+        }
+        let content = self.invoke_claimed_governance_llm(http, llm, &request, &prep.turn_msgs)?;
+        crate::learning::commit_under_governance_authority(authority, || {
+            self.execute_claimed_governance_commit_boxed(&request, prep, &content)
+        })
+    }
+
+    #[inline(never)]
+    fn prepare_claimed_governance_boxed(
+        &self,
+        request: &MemoryGovernanceJobRunRequest,
+    ) -> Result<PreparedClaimedGovernanceOutcome> {
         self.revalidate_governance_egress_authority(
             &request.job_id,
             &request.lease_owner,
             request.lease_epoch,
         )?;
-        let llm = llm.ok_or_else(|| Error::config_code("governance_execution", "missing_llm"))?;
         let job = self.governance_job_status_boxed(&request.job_id)?;
         let key = bm_core::memory::ConversationKey::new(
             &job.identity.memory_space_id,
@@ -934,32 +969,59 @@ impl MemoryRuntime {
             ));
         }
         if !turn.permits_post_turn_learning() {
-            return self.cancel_withdrawn_governance(job);
+            return Ok(PreparedClaimedGovernanceOutcome::Withdrawn(job));
         }
         let now = self.governance_now_secs();
-        let mut redo_records = Vec::new();
         let (user_text, reply_text, turn_msgs) = Self::build_turn_gov_inputs(&turn);
         let controls = turn
             .learning_ceiling
             .intersect(self.subject_registry().learning_controls(self.subject_id()));
         let soul_admitted = controls.grow_persona && self.soul_turn_current(&turn)?;
-        if !controls.learn_facts && !soul_admitted {
-            return crate::learning::commit_under_governance_authority(authority, || {
-                let _guard = self.config.store.transcript_guard()?;
-                self.revalidate_governance_egress_authority(
-                    &request.job_id,
-                    &request.lease_owner,
-                    request.lease_epoch,
-                )?;
-                self.finalize_claimed_gov_job(
-                    job,
-                    PostTurnPrivateGardenReport::skipped("subject_learning_disabled"),
-                    PostTurnSemanticGovernanceReport::skipped("subject_learning_disabled"),
-                    redo_records,
-                    now,
-                )
-            });
-        }
+        Ok(PreparedClaimedGovernanceOutcome::Ready(Box::new(
+            PreparedClaimedGovernance {
+                job,
+                key,
+                turn,
+                user_text,
+                reply_text,
+                turn_msgs,
+                controls,
+                soul_admitted,
+                now,
+            },
+        )))
+    }
+
+    #[inline(never)]
+    fn commit_skipped_claimed_governance_boxed(
+        &self,
+        request: &MemoryGovernanceJobRunRequest,
+        job: Box<PostTurnGovernanceJob>,
+        now: u64,
+    ) -> Result<Box<MemoryGovernanceJobRunReport>> {
+        let _guard = self.config.store.transcript_guard()?;
+        self.revalidate_governance_egress_authority(
+            &request.job_id,
+            &request.lease_owner,
+            request.lease_epoch,
+        )?;
+        self.finalize_claimed_gov_job_boxed(
+            job,
+            PostTurnPrivateGardenReport::skipped("subject_learning_disabled"),
+            PostTurnSemanticGovernanceReport::skipped("subject_learning_disabled"),
+            Vec::new(),
+            now,
+        )
+    }
+
+    #[inline(never)]
+    fn invoke_claimed_governance_llm(
+        &self,
+        http: &mut dyn LlmHttpClient,
+        llm: &(dyn CoreLlmClient + Send + Sync),
+        request: &MemoryGovernanceJobRunRequest,
+        turn_msgs: &[Message],
+    ) -> Result<String> {
         struct EspEgressFencedHttp<'a> {
             inner: &'a mut dyn LlmHttpClient,
             runtime: &'a MemoryRuntime,
@@ -1008,52 +1070,99 @@ impl MemoryRuntime {
         let resp = llm.chat(
             &mut fenced_http,
             CONSOLIDATED_ESP_PULSE_PROMPT,
-            &turn_msgs,
+            turn_msgs,
             None,
             ToolChoicePolicy::Auto,
         )?;
         resp.require_complete_text("esp_governance_output")?;
-        crate::learning::commit_under_governance_authority(authority, || {
-            let _guard = self.config.store.transcript_guard()?;
-            self.revalidate_governance_egress_authority(
-                &request.job_id,
-                &request.lease_owner,
-                request.lease_epoch,
-            )?;
-            if !self.continuity_source_active(
-                self.read_learning_head(&key)?.as_ref(),
-                &job.identity.turn_id,
-                job.transcript_sequence,
-            )? {
-                return self.cancel_withdrawn_governance(job);
+        Ok(resp.content)
+    }
+
+    #[inline(never)]
+    fn execute_claimed_governance_commit_boxed(
+        &self,
+        request: &MemoryGovernanceJobRunRequest,
+        prep: Box<PreparedClaimedGovernance>,
+        content: &str,
+    ) -> Result<Box<MemoryGovernanceJobRunReport>> {
+        let _guard = self.config.store.transcript_guard()?;
+        match self.stage_claimed_governance_commit_boxed(request, prep, content)? {
+            StagedClaimedGovernance::Withdrawn(job) => self.cancel_withdrawn_governance(job),
+            StagedClaimedGovernance::Ready(staged) => {
+                let (tx_id, redo_records, ev, report) = *staged;
+                self.config
+                    .store
+                    .commit_records(&tx_id, redo_records, vec![ev])?;
+                Ok(report)
             }
-            let mut pulse = parse_consolidated_esp_pulse(&resp.content)?;
-            let soul_admitted = soul_admitted && self.soul_turn_current(&turn)?;
-            let pg_report = self.apply_pg_patch(
-                pulse.private_garden.take(),
+        }
+    }
+
+    #[inline(never)]
+    fn stage_claimed_governance_commit_boxed(
+        &self,
+        request: &MemoryGovernanceJobRunRequest,
+        prep: Box<PreparedClaimedGovernance>,
+        content: &str,
+    ) -> Result<StagedClaimedGovernance> {
+        let PreparedClaimedGovernance {
+            job,
+            key,
+            turn,
+            user_text,
+            reply_text,
+            controls,
+            soul_admitted,
+            now,
+            ..
+        } = *prep;
+        self.revalidate_governance_egress_authority(
+            &request.job_id,
+            &request.lease_owner,
+            request.lease_epoch,
+        )?;
+        if !self.continuity_source_active(
+            self.read_learning_head(&key)?.as_ref(),
+            &job.identity.turn_id,
+            job.transcript_sequence,
+        )? {
+            return Ok(StagedClaimedGovernance::Withdrawn(job));
+        }
+        let mut redo_records = Vec::new();
+        let mut pulse = parse_consolidated_esp_pulse(content)?;
+        let soul_admitted = soul_admitted && self.soul_turn_current(&turn)?;
+        let pg_report = self.apply_pg_patch(
+            pulse.private_garden.take(),
+            &turn,
+            soul_admitted,
+            now,
+            &mut redo_records,
+        )?;
+        if soul_admitted {
+            self.apply_soul_pulse_patch(
+                pulse.soul_pulse.take(),
+                &job,
                 &turn,
-                soul_admitted,
+                &user_text,
+                &reply_text,
                 now,
                 &mut redo_records,
             )?;
-            if soul_admitted {
-                self.apply_soul_pulse_patch(
-                    pulse.soul_pulse.take(),
-                    &job,
-                    &turn,
-                    &user_text,
-                    &reply_text,
-                    now,
-                    &mut redo_records,
-                )?;
-            }
-            let sem_report = if controls.learn_facts {
-                self.apply_ltm_items(&pulse.long_term, &turn, now, &mut redo_records)?
-            } else {
-                PostTurnSemanticGovernanceReport::skipped("subject_factual_learning_disabled")
-            };
-            self.finalize_claimed_gov_job(job, pg_report, sem_report, redo_records, now)
-        })
+        }
+        let sem_report = if controls.learn_facts {
+            self.apply_ltm_items(&pulse.long_term, &turn, now, &mut redo_records)?
+        } else {
+            PostTurnSemanticGovernanceReport::skipped("subject_factual_learning_disabled")
+        };
+        Ok(StagedClaimedGovernance::Ready(
+            self.prepare_claimed_gov_job_commit_boxed(
+                job,
+                pg_report,
+                sem_report,
+                redo_records,
+                now,
+            )?,
+        ))
     }
 
     fn cancel_esp_gov_job_if_active(&self, job_id: &str) -> Result<()> {
@@ -1080,17 +1189,18 @@ impl MemoryRuntime {
         Ok(())
     }
 
+    #[inline(never)]
     fn cancel_withdrawn_governance(
         &self,
         mut job: Box<PostTurnGovernanceJob>,
-    ) -> Result<MemoryGovernanceJobRunReport> {
+    ) -> Result<Box<MemoryGovernanceJobRunReport>> {
         Self::mark_esp_gov_job_cancelled(&mut job, self.governance_now_secs())?;
         self.save_gov_job(&job)?;
-        Ok(MemoryGovernanceJobRunReport {
+        Ok(Box::new(MemoryGovernanceJobRunReport {
             job: *job,
             private_garden_self_work: PostTurnPrivateGardenReport::skipped("turn_withdrawn"),
             semantic_governance: PostTurnSemanticGovernanceReport::skipped("turn_withdrawn"),
-        })
+        }))
     }
 
     #[inline(never)]
@@ -1360,7 +1470,7 @@ impl MemoryRuntime {
         batch_revs: &mut super::long_term_skill_ops::FactRevisionBatch,
     ) -> Result<Box<bm_core::memory::LongTermMemoryEntry>> {
         let source = bm_core::memory::TranscriptEvidenceRef::from_turn(turn);
-        let draft = LongTermMemoryDraft {
+        let draft = Box::new(LongTermMemoryDraft {
             kind: LongTermMemoryKind::Fact,
             topic: item.topic.clone(),
             content: item.content.clone(),
@@ -1383,22 +1493,52 @@ impl MemoryRuntime {
             observed_at: Some(now),
             source_revision: Some(1),
             governed_evidence_refs: Vec::new(),
-        };
-        let mut entry =
-            Box::new(self.draft_to_entry_with_batch(partition, &draft, now, batch_revs)?);
+        });
+        let mut entry = self.draft_to_entry_with_batch(partition, &draft, now, batch_revs)?;
         entry.transcript_sources.push(source);
         Ok(entry)
     }
 
     #[inline(never)]
-    fn finalize_claimed_gov_job(
+    fn finalize_claimed_gov_job_boxed(
+        &self,
+        job: Box<PostTurnGovernanceJob>,
+        pg_report: PostTurnPrivateGardenReport,
+        sem_report: PostTurnSemanticGovernanceReport,
+        redo_records: Vec<super::store::CompactMutation>,
+        now: u64,
+    ) -> Result<Box<MemoryGovernanceJobRunReport>> {
+        let staged = self.prepare_claimed_gov_job_commit_boxed(
+            job,
+            pg_report,
+            sem_report,
+            redo_records,
+            now,
+        )?;
+        let (tx_id, redo_records, ev, report) = *staged;
+        self.config
+            .store
+            .commit_records(&tx_id, redo_records, vec![ev])?;
+        Ok(report)
+    }
+
+    #[allow(clippy::type_complexity)]
+    #[inline(never)]
+    fn prepare_claimed_gov_job_commit_boxed(
         &self,
         mut job: Box<PostTurnGovernanceJob>,
         pg_report: PostTurnPrivateGardenReport,
         sem_report: PostTurnSemanticGovernanceReport,
         mut redo_records: Vec<super::store::CompactMutation>,
         now: u64,
-    ) -> Result<MemoryGovernanceJobRunReport> {
+    ) -> Result<
+        Box<(
+            String,
+            Vec<super::store::CompactMutation>,
+            crate::MemoryStoreEvent,
+            Box<MemoryGovernanceJobRunReport>,
+        )>,
+    > {
         let summary = PostTurnGovernanceDecisionSummaryV1::from_semantic_report(&sem_report)?;
         let tx_id = format!(
             "sha256:{}",
@@ -1439,14 +1579,12 @@ impl MemoryRuntime {
             &job.job_id,
             scope.with_conversation(job.identity.conversation_id.clone()),
         );
-        self.config
-            .store
-            .commit_records(&tx_id, redo_records, vec![ev])?;
-        Ok(MemoryGovernanceJobRunReport {
+        let report = Box::new(MemoryGovernanceJobRunReport {
             job: *job,
             private_garden_self_work: pg_report,
             semantic_governance: sem_report,
-        })
+        });
+        Ok(Box::new((tx_id, redo_records, ev, report)))
     }
 
     #[inline(never)]
@@ -1472,11 +1610,10 @@ impl MemoryRuntime {
             / 4;
         let _ = self.config.store.trim_ordinary_events(max_keep.max(16))?;
         let checkpointed = self.config.store.checkpoint_wal_if_needed(false)?;
-        let after_count = self
-            .projection_conversation_key()
-            .and_then(|key| self.read_head(&key))
-            .map(|head| head.effective_settled_last() as usize)
-            .unwrap_or(0);
+        let after_count = {
+            let key = self.projection_conversation_key()?;
+            self.read_head(&key)?.effective_settled_last() as usize
+        };
 
         let outcome = PostReplyMemoryMaintenanceOutcome {
             after_count,
@@ -1567,9 +1704,44 @@ impl MemoryRuntime {
         let working = self.build_working_inspection(&request.query)?;
         let deferred = Box::new(self.deferred_governance_report()?);
         let tools = Box::new(self.agent_tool_registry_report()?);
-        self.run_inspect_body(request.mode_input, working, deferred, tools)
+        let soul_ts = self.load_inspect_soul_timestamps()?;
+        let ltm_count = self
+            .config
+            .store
+            .count_namespace(NS_LTM, &self.ltm_prefix())?;
+        let rskill_count = self.visible_runtime_skill_count()?;
+        Ok(*self.run_inspect_body(
+            request.mode_input,
+            working,
+            deferred,
+            tools,
+            soul_ts,
+            ltm_count,
+            rskill_count,
+        )?)
     }
 
+    #[inline(never)]
+    fn load_inspect_soul_timestamps(&self) -> Result<(u64, u64, u64, u64, u64)> {
+        let mut board_rev = 0u64;
+        let mut core_ts = 0u64;
+        if let Ok(owner) = self.mounted_soul_owner(crate::SubjectSoulSdkOperation::Read) {
+            if let Some(st) = self.load_soul_const(&owner)? {
+                board_rev = st.revision.unwrap_or(0);
+                core_ts = st.updated_at;
+            }
+        }
+        let inward = self.load_soul_inward()?;
+        let sm_ts = inward.self_model.as_ref().map_or(0, |m| m.updated_at);
+        let sc_ts = inward.self_continuity.as_ref().map_or(0, |c| c.updated_at);
+        drop(inward);
+        let rel = self.load_soul_rel()?;
+        let ov_ts = rel.outer_voice.as_ref().map_or(0, |v| v.updated_at);
+        drop(rel);
+        Ok((board_rev, core_ts, sm_ts, sc_ts, ov_ts))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     fn run_inspect_body(
         &self,
@@ -1577,29 +1749,28 @@ impl MemoryRuntime {
         working: Box<crate::WorkingRecallInspection>,
         deferred_governance: Box<DeferredGovernanceQueueReport>,
         agent_tool_registry: Box<bm_core::skills::AgentToolRegistryReport>,
-    ) -> Result<MemoryInspectionReport> {
-        let ltm_count = self
-            .config
-            .store
-            .count_namespace(NS_LTM, &self.ltm_prefix())?;
-        let rskill_count = self.visible_runtime_skill_count()?;
+        soul_ts: (u64, u64, u64, u64, u64),
+        ltm_count: usize,
+        rskill_count: usize,
+    ) -> Result<Box<MemoryInspectionReport>> {
         let hygiene = self.build_hygiene_for_inspect(&deferred_governance, ltm_count, rskill_count);
-        let operator_action_report = self.build_operator_action_for_inspect(
+        let operator_action_report = self.build_operator_action_for_inspect_boxed(
             mode_input,
             &deferred_governance,
             ltm_count,
             rskill_count,
-        )?;
-        Ok(MemoryInspectionReport {
+            soul_ts,
+        );
+        Ok(Box::new(MemoryInspectionReport {
             working: *working,
             hygiene,
             deferred_governance: *deferred_governance,
             agent_skill_directory: self.build_agent_skill_dir_report(),
             agent_tool_registry: *agent_tool_registry,
             capabilities: self.clone_capabilities_for_inspect(),
-            operator_action_report,
+            operator_action_report: *operator_action_report,
             lifecycle_report: self.build_inspect_lifecycle_report(mode_input),
-        })
+        }))
     }
 
     #[inline(never)]
@@ -1660,7 +1831,8 @@ impl MemoryRuntime {
         deferred: &DeferredGovernanceQueueReport,
         ltm_count: usize,
         rskill_count: usize,
-    ) -> Result<Box<MemoryOperatorSurfaceSummary>> {
+        soul_ts: (u64, u64, u64, u64, u64),
+    ) -> Box<MemoryOperatorSurfaceSummary> {
         let mut surface = Box::<MemoryOperatorSurfaceSummary>::default();
         let kind = MemorySystemKind::EspCompact.as_str().to_owned();
         let snap_supported = self.capabilities.export.visible || self.capabilities.import.visible;
@@ -1674,22 +1846,9 @@ impl MemoryRuntime {
         surface.inspect.long_term_count = ltm_count;
         surface.inspect.continuity_snapshot_supported = snap_supported;
 
-        let mut core_ts = 0u64;
-        if let Ok(owner) = self.mounted_soul_owner(crate::SubjectSoulSdkOperation::Read) {
-            if let Some(st) = self.load_soul_const(&owner)? {
-                surface.soul_governance_view.board_revision = st.revision.unwrap_or(0);
-                surface.diff.board_revision = st.revision.unwrap_or(0);
-                core_ts = st.updated_at;
-            }
-        }
-        let inward = self.load_soul_inward()?;
-        let sm_ts = inward.self_model.as_ref().map_or(0, |m| m.updated_at);
-        let sc_ts = inward.self_continuity.as_ref().map_or(0, |c| c.updated_at);
-        drop(inward);
-        let rel = self.load_soul_rel()?;
-        let ov_ts = rel.outer_voice.as_ref().map_or(0, |v| v.updated_at);
-        drop(rel);
-
+        let (board_rev, core_ts, sm_ts, sc_ts, ov_ts) = soul_ts;
+        surface.soul_governance_view.board_revision = board_rev;
+        surface.diff.board_revision = board_rev;
         surface.soul_governance_view.self_authored_core_updated_at = core_ts;
         surface.soul_governance_view.self_model_updated_at = sm_ts;
         surface.soul_governance_view.self_continuity_updated_at = sc_ts;
@@ -1729,7 +1888,7 @@ impl MemoryRuntime {
             surface.repair.repair_needed = true;
             surface.repair.primary_action = "inspect_store_and_governance_queue".to_owned();
         }
-        Ok(surface)
+        surface
     }
 
     #[inline(never)]
@@ -1748,17 +1907,19 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn build_operator_action_for_inspect(
+    fn build_operator_action_for_inspect_boxed(
         &self,
         mode_input: RuntimeLifecycleModeInput,
         deferred: &DeferredGovernanceQueueReport,
         ltm_count: usize,
         rskill_count: usize,
-    ) -> Result<RuntimeOperatorActionReport> {
-        let surface = self.build_esp_operator_surface_boxed(deferred, ltm_count, rskill_count)?;
+        soul_ts: (u64, u64, u64, u64, u64),
+    ) -> Box<RuntimeOperatorActionReport> {
+        let surface =
+            self.build_esp_operator_surface_boxed(deferred, ltm_count, rskill_count, soul_ts);
         let diagnosis = build_runtime_lifecycle_diagnosis(&surface);
         let safe_actions_available = diagnosis.safe_actions_available.clone();
-        Ok(RuntimeOperatorActionReport {
+        Box::new(RuntimeOperatorActionReport {
             action: RuntimeOperatorAction::InspectMemoryStatus,
             accepted: true,
             lifecycle: self.build_inspect_lifecycle_report(mode_input),
@@ -1823,8 +1984,9 @@ impl MemoryRuntime {
             .store
             .count_namespace(NS_LTM, &self.ltm_prefix())?;
         if let Ok(owner) = self.mounted_soul_owner(crate::SubjectSoulSdkOperation::Read) {
-            if let Some(st) = self.load_soul_const(&owner)? {
-                status.self_authored_core.readable = true;
+            let core = self.load_soul_const(&owner)?;
+            status.self_authored_core.readable = true;
+            if let Some(st) = core {
                 status.self_authored_core.present = st.revision.is_some();
                 status.self_authored_core.updated_at = (st.updated_at > 0).then_some(st.updated_at);
             }
@@ -1914,6 +2076,36 @@ impl MemoryRuntime {
         );
         Ok(MemoryCloseReport { lifecycle_report })
     }
+}
+
+struct PreparedClaimedGovernance {
+    job: Box<PostTurnGovernanceJob>,
+    key: bm_core::memory::ConversationKey,
+    turn: Box<TranscriptTurnRecord>,
+    user_text: String,
+    reply_text: String,
+    turn_msgs: [Message; 1],
+    controls: bm_core::memory::authorization::LearningControls,
+    soul_admitted: bool,
+    now: u64,
+}
+
+enum PreparedClaimedGovernanceOutcome {
+    Withdrawn(Box<PostTurnGovernanceJob>),
+    Ready(Box<PreparedClaimedGovernance>),
+}
+
+#[allow(clippy::type_complexity)]
+enum StagedClaimedGovernance {
+    Withdrawn(Box<PostTurnGovernanceJob>),
+    Ready(
+        Box<(
+            String,
+            Vec<super::store::CompactMutation>,
+            crate::MemoryStoreEvent,
+            Box<MemoryGovernanceJobRunReport>,
+        )>,
+    ),
 }
 
 #[cfg(test)]

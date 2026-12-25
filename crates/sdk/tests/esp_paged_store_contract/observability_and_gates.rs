@@ -487,4 +487,154 @@ fn esp_project_recall_inspect_and_recover_report_real_privacy_budget_and_health(
     assert_eq!(recovered.report.status_before.subject_id, "subject-obs");
     assert_eq!(recovered.report.status_before.key_memory_count, 1);
     assert!(recovered.report.status_before.minimum_viable);
+    assert!(recovered.report.status_before.self_authored_core.readable);
+    assert_eq!(
+        rec.privacy_report.passed,
+        rec.privacy_report.private_raw_candidate_count == 0
+            && rec.privacy_report.failures.is_empty()
+    );
+}
+
+#[test]
+fn esp_red_team_gates_block_project_facets_bulk_forget_and_selector_mismatch_without_false_allow() {
+    let flash = Arc::new(Flash::default());
+    let fw = Arc::new(Firmware::default());
+    let clock = Arc::new(TestClock(AtomicU64::new(1_800_030_000)));
+    let sink = Arc::new(RecordingAuditSink::default());
+    let store = handle(flash, fw).unwrap();
+    let rt = mount_with_policy(
+        store.clone(),
+        clock.clone(),
+        MemoryPrivacyPolicy::standard_private_boundary(),
+        sink.clone(),
+    );
+    let _ = sink.take();
+
+    // 1. project / project_brief / project_safe reject non-empty structured_query_facets.
+    let facet_req = MemoryProjectionRequest {
+        binding: ProceduralProjectionBindingV1::Preview,
+        temporal_operation: MemoryRecallTemporalOperation::Current,
+        user_query: "sensor".into(),
+        system_max_len: 1024,
+        recent_messages_limit: 0,
+        pressure: PressureLevel::Normal,
+        mode_input: RuntimeLifecycleModeInput::default(),
+        structured_query_facets: vec![QueryFacetInput::Keyword("sensor".into())],
+        tool_registry_refs: Vec::new(),
+    };
+    let err = rt.project(facet_req.clone()).err().unwrap();
+    assert_forbidden_no_false_allow(&sink, err, "memory_facet_query", "project_facets");
+    let err = rt.project_safe(facet_req).err().unwrap();
+    assert_forbidden_no_false_allow(&sink, err, "memory_facet_query", "project_safe_facets");
+
+    let brief_facet = bm_sdk::MemoryBriefProjectionRequest {
+        binding: ProceduralProjectionBindingV1::Preview,
+        temporal_operation: MemoryRecallTemporalOperation::Current,
+        user_query: "sensor".into(),
+        system_max_len: 1024,
+        max_episodic_pulses: 2,
+        max_factual_items: 2,
+        include_procedural_hints: false,
+        pressure: PressureLevel::Normal,
+        mode_input: RuntimeLifecycleModeInput::default(),
+        structured_query_facets: vec![QueryFacetInput::Keyword("sensor".into())],
+        tool_registry_refs: Vec::new(),
+    };
+    let err = rt.project_brief(brief_facet).err().unwrap();
+    assert_forbidden_no_false_allow(&sink, err, "memory_facet_query", "project_brief_facets");
+
+    // 2. HistoricalAsOf with explicit Current soul selector still yields ForbiddenByProfile (not InvalidInput).
+    let hist_req = MemoryProjectionRequest {
+        binding: ProceduralProjectionBindingV1::Preview,
+        temporal_operation: MemoryRecallTemporalOperation::HistoricalAsOf {
+            as_of_time: 1_800_000_000,
+        },
+        user_query: "sensor".into(),
+        system_max_len: 1024,
+        recent_messages_limit: 0,
+        pressure: PressureLevel::Normal,
+        mode_input: RuntimeLifecycleModeInput::default(),
+        structured_query_facets: Vec::new(),
+        tool_registry_refs: Vec::new(),
+    };
+    let err = rt
+        .project_with_options(
+            hist_req,
+            MemoryProjectionOptions::new()
+                .subject_soul_selector(Some(bm_core::memory::SubjectSoulReadSelectorV1::Current)),
+        )
+        .err()
+        .unwrap();
+    assert_forbidden_no_false_allow(
+        &sink,
+        err,
+        "governed_historical_recall",
+        "project_hist_with_current_soul_selector",
+    );
+
+    // 3. ForgetByQuery rejects with ForbiddenByProfile + zero allowed=true even when mutation disabled or dry_run.
+    let mut disabled_policy = MemoryCapabilityPolicy::strict_profile();
+    disabled_policy.long_term_control_mutation_enabled = false;
+    disabled_policy.recall_enabled = false;
+    let rt_disabled = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-obs", "owner-obs").unwrap())
+        .subject_id("subject-obs")
+        .scope(MemoryScope::new("chat", "obs-room").unwrap())
+        .store(store)
+        .clock(Arc::new(TestClock(AtomicU64::new(0))))
+        .capability_policy(disabled_policy)
+        .privacy_policy(MemoryPrivacyPolicy::standard_private_boundary())
+        .audit_sink(sink.clone())
+        .build()
+        .unwrap();
+    let _ = sink.take();
+    // 3a. B-P1-1: recall with structured_query_facets rejects BEFORE sharing::recall::select (even when clock == 0 & recall disabled).
+    let err = rt_disabled
+        .recall(MemoryRecallRequest {
+            query: "sensor".into(),
+            limit: 4,
+            temporal_operation: MemoryRecallTemporalOperation::Current,
+            structured_query_facets: vec![QueryFacetInput::Keyword("sensor".into())],
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap_err();
+    assert_forbidden_no_false_allow(
+        &sink,
+        err,
+        "memory_facet_query",
+        "recall_facets_before_share",
+    );
+
+    let forget_req = bm_sdk::MemoryLongTermMutationRequest {
+        operation: bm_core::memory::MemoryLongTermMutation::ForgetByQuery {
+            selector: bm_core::memory::MemoryLongTermSelector {
+                query: bm_core::memory::LongTermMemoryQuery::default(),
+                evidence_ref: None,
+            },
+            confirmation_token: None,
+        },
+        reason: "test".into(),
+        dry_run: true,
+        mode_input: RuntimeLifecycleModeInput::default(),
+    };
+    let err = rt
+        .mutate_long_term_memory(forget_req.clone())
+        .err()
+        .unwrap();
+    assert_forbidden_no_false_allow(
+        &sink,
+        err,
+        "memory_capability_gate",
+        "mutate_forget_by_query",
+    );
+    let err = rt_disabled
+        .mutate_long_term_memory_operation("op-forget-1", forget_req)
+        .err()
+        .unwrap();
+    assert_forbidden_no_false_allow(
+        &sink,
+        err,
+        "memory_capability_gate",
+        "mutate_op_forget_by_query_disabled_policy",
+    );
 }

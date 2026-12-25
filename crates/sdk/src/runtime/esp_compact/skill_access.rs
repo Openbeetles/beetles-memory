@@ -333,14 +333,21 @@ impl MemoryRuntime {
         request: RuntimeSkillSetEnabledRequest,
     ) -> Result<RuntimeSkillMutationReport> {
         self.revise_skill(request.locator, "runtime_skill.set_enabled", |record| {
-            record.revise_availability(
+            let next = record.revise_availability(
                 if request.enabled {
                     RuntimeSkillAvailability::Enabled
                 } else {
                     RuntimeSkillAvailability::Disabled
                 },
                 request.observed_at,
-            )
+            )?;
+            if request.enabled && next.owner_revision > 4 {
+                return Err(Error::config_code(
+                    "runtime_skill",
+                    "lineage_depth_exceeded",
+                ));
+            }
+            Ok(next)
         })
     }
 

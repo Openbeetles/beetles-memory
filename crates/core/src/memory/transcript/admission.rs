@@ -13,6 +13,7 @@ pub use super::reasoning_and_digest::{
 };
 use super::*;
 use crate::budget::TranscriptGovernanceBudget;
+use crate::compact_runtime::CompactSortExt;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 const ADMISSION_STAGE: &str = "conversation_transcript_admission";
@@ -605,10 +606,10 @@ pub fn admit_turn_items_batch(
     }
     header.open_tool_call_ids = next_open_calls;
     let mut next_seen_calls: Vec<String> = seen_call_ids.into_iter().collect();
-    next_seen_calls.sort();
+    next_seen_calls.compact_sort();
     header.open_seen_tool_call_ids = next_seen_calls;
     let mut next_result_digests: Vec<(String, String)> = seen_results.into_iter().collect();
-    next_result_digests.sort();
+    next_result_digests.compact_sort();
     header.open_tool_result_digests = next_result_digests;
     header.external_content_used = external_taint;
     header.updated_at = header.updated_at.max(now_secs);

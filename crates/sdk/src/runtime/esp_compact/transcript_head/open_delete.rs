@@ -183,16 +183,16 @@ impl MemoryRuntime {
         ext.settled_at = Some(h.updated_at);
         stored.body.input_messages.clear();
         stored.body.assistant_messages.clear();
-        stored.body.perception_source_uses.clear();
-        stored.body.external_content_manifest = None;
+        stored.body.perception_source_uses_json = None;
+        stored.body.external_content_manifest_json = None;
         stored.body.tool_observations.clear();
         for r in &mut stored.body.host_refs {
             r.label = None;
         }
-        stored.learning_evidence = None;
+        stored.learning_evidence_json = None;
         // ESP tombstones own no retained items. Hash the actual post-delete state.
         stored.head.canonical_turn_digest = bm_core::memory::compute_canonical_turn_digest_v3(
-            &Self::header_from_stored_boxed(&stored),
+            &*Self::header_from_stored_boxed(&stored)?,
             &[],
         )?;
         let put = put_stored_turn_boxed(&skey, &stored)?;

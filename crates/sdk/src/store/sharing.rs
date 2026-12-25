@@ -396,7 +396,7 @@ impl MemoryStoreHandle {
         let key = format!("{PREFIX}{}", i.id()?);
         if let Some(old) = self.inner.share_journal(&key)? {
             check(old.intent == i)?;
-            return old.receipt(&old.replay(&turn, now, None)?);
+            return old.receipt(&*old.replay(&turn, now, None)?);
         }
         let mut journal = Journal {
             intent: i,
@@ -457,7 +457,7 @@ impl MemoryStoreHandle {
             prior.seal = prior.fingerprint()?;
             check(
                 expected == &receipt
-                    || expected == &prior.receipt(&prior.replay(&turn, now, None)?)?,
+                    || expected == &prior.receipt(&*prior.replay(&turn, now, None)?)?,
             )?;
             return Ok(receipt);
         }

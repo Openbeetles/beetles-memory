@@ -114,11 +114,12 @@ pub(crate) trait Reader {
 }
 
 pub(crate) struct Selection {
-    selected: Vec<(String, Journal, Vec<Box<TranscriptTurnRecord>>)>,
+    selected: Vec<(String, Box<Journal>, Vec<Box<TranscriptTurnRecord>>)>,
     now: u64,
     expiry: u64,
 }
 
+#[inline(never)]
 pub(crate) fn select(
     store: &mut impl Reader,
     runtime: &MemoryRuntime,
@@ -140,10 +141,24 @@ pub(crate) fn select(
         return Ok(None);
     };
     let stamp = root.read_stamp();
-    let Some(index) = store.index(&address(&stamp, &reader)?)? else {
+    let ranked = rank_share_candidates(store, &reader, &stamp, &request.query, now)?;
+    if ranked.is_empty() {
         return Ok(None);
-    };
+    }
+    resolve_ranked_shares(store, ranked, limit, now, &reader)
+}
 
+#[inline(never)]
+fn rank_share_candidates(
+    store: &mut impl Reader,
+    reader: &ShareRecipient,
+    stamp: &ReadStamp,
+    query: &str,
+    now: u64,
+) -> Result<Vec<(std::cmp::Reverse<u32>, String, String)>> {
+    let Some(index) = store.index(&address(stamp, reader)?)? else {
+        return Ok(Vec::new());
+    };
     check(now > 0)?;
     // Score each approved text independently. A withdrawn document must
     // never change another document's rank through corpus statistics.
@@ -156,18 +171,18 @@ pub(crate) fn select(
         let Some(j) = store.journal(&key)? else {
             continue;
         };
-        if j.intent.stamp != stamp
+        if j.intent.stamp != *stamp
             || j.intent.expires != expires
-            || !j.recall_recipients().is_some_and(|r| r.contains(&reader))
+            || !j.recall_recipients().is_some_and(|r| r.contains(reader))
         {
             continue;
         }
         let text = j.intent.fact.as_deref().ok_or_else(denied)?;
-        if !bm_core::memory::has_recall_delivery_lexical_anchor(&request.query, text) {
+        if !bm_core::memory::has_recall_delivery_lexical_anchor(query, text) {
             continue;
         }
         let score = bm_core::memory::score_recall_delivery_texts(
-            &request.query,
+            query,
             &[bm_core::memory::RecallDeliveryText {
                 candidate_id: &id,
                 text,
@@ -176,27 +191,60 @@ pub(crate) fn select(
         ranked.push((std::cmp::Reverse(score[0].score), key, j.seal));
     }
     ranked.sort_unstable();
+    Ok(ranked)
+}
+
+#[inline(never)]
+fn load_boxed_journal(store: &mut impl Reader, key: &str) -> Result<Option<Box<Journal>>> {
+    Ok(store.journal(key)?.map(Box::new))
+}
+
+#[inline(never)]
+fn load_share_turns(
+    store: &mut impl Reader,
+    sources: &[Source],
+) -> Result<Option<Vec<Box<TranscriptTurnRecord>>>> {
+    sources.iter().map(|s| store.turn(s)).collect()
+}
+
+#[inline(never)]
+fn recall_share_text_digest(
+    journal: &Journal,
+    turns: &[Box<TranscriptTurnRecord>],
+    now: u64,
+    reader: &ShareRecipient,
+) -> Result<Option<String>> {
+    let Ok(text) = journal.recall_text(turns, now, reader) else {
+        return Ok(None);
+    };
+    Ok(Some(digest(&text)?))
+}
+
+#[inline(never)]
+fn resolve_ranked_shares(
+    store: &mut impl Reader,
+    ranked: Vec<(std::cmp::Reverse<u32>, String, String)>,
+    limit: usize,
+    now: u64,
+    reader: &ShareRecipient,
+) -> Result<Option<Selection>> {
     let mut selected = Vec::new();
     let mut expiry = u64::MAX;
     let mut delivered = BTreeSet::new();
     for (_, key, seal) in ranked {
-        let Some(j) = store.journal(&key)? else {
+        let Some(j) = load_boxed_journal(store, &key)? else {
             continue;
         };
         if j.seal != seal {
             continue;
         }
-        let turns = j
-            .intent
-            .sources
-            .iter()
-            .map(|s| store.turn(s))
-            .collect::<Result<Option<Vec<_>>>>()?;
-        let Some(turns) = turns else { continue };
-        let Ok(text) = j.recall_text(&turns, now, &reader) else {
+        let Some(turns) = load_share_turns(store, &j.intent.sources)? else {
             continue;
         };
-        if !delivered.insert(digest(&text)?) {
+        let Some(text_digest) = recall_share_text_digest(&j, &turns, now, reader)? else {
+            continue;
+        };
+        if !delivered.insert(text_digest) {
             continue;
         }
         expiry = expiry.min(j.intent.expires);
@@ -215,6 +263,7 @@ pub(crate) fn select(
     }))
 }
 impl Selection {
+    #[inline(never)]
     pub(crate) fn disclose(
         self,
         store: &StorePlatform,
@@ -230,7 +279,7 @@ impl Selection {
             root,
             selected
                 .iter()
-                .map(|(key, j, turns)| (key.as_str(), j, turns.as_slice())),
+                .map(|(key, j, turns)| (key.as_str(), j.as_ref(), turns.as_slice())),
         )?;
         let (_, _, end) = runtime.share_mount()?;
         check(end >= now && end < expiry)?;

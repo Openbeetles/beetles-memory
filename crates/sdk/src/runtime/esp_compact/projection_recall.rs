@@ -4,6 +4,7 @@
 //! `LongTermMemoryEntry` recall, read-only `SKILL.md` package mounting, dynamic
 //! `RuntimeSkill` (`CompactTypedDirect`), and HMAC-signed `selection_receipt`.
 
+mod governed_views;
 mod runtime_skills;
 mod selection;
 
@@ -13,42 +14,29 @@ use std::fmt::Write as _;
 
 use bm_core::compact_runtime::CompactSortExt;
 use bm_core::memory::{
-    CompactMemoryGraph, FacetCoverageSelectionReport, FacetRankFusionReport,
-    GovernedMemoryOwnerPlane, GovernedMemoryOwnerRef, GraphRecallRerankReport, LongTermMemoryEntry,
-    MemoryTurnProjectionReceiptV2, ProceduralProjectionBindingV1, ProceduralProjectionIdentityV1,
-    PromptRecallIntent, RuntimeSkillSelectionV1, SessionMessage, SharedFactualPlaneSnapshot,
-    StandardAgentSkillSelectionV1, SubjectSoulReadSelectorV1, TemporalMemoryGraphGateReport,
-    TranscriptLifecycleState, WorkingRecallInspection, PROCEDURAL_SELECTION_RECEIPT_SCHEMA_VERSION,
+    LongTermMemoryEntry, MemoryTurnProjectionReceiptV2, ProceduralProjectionBindingV1,
+    ProceduralProjectionIdentityV1, PromptRecallIntent, QueryFacetInput, RuntimeSkillSelectionV1,
+    SessionMessage, SharedFactualPlaneSnapshot, StandardAgentSkillSelectionV1,
+    SubjectSoulReadSelectorV1, TranscriptLifecycleState, WorkingRecallInspection,
+    PROCEDURAL_SELECTION_RECEIPT_SCHEMA_VERSION,
 };
 use bm_core::runtime::{
     RuntimeLifecycleEffect, RuntimeLifecycleModeInput, RuntimeLifecycleOperation,
     RuntimeLifecycleTrigger,
 };
 use bm_core::skills::{
-    build_projected_agent_skill_hints, retrieve_agent_skill_hits, AgentToolExperienceStatusReport,
-    RuntimeSkillOwnerLocator,
+    build_projected_agent_skill_hints, retrieve_agent_skill_hits, RuntimeSkillOwnerLocator,
 };
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
 
-use crate::governed_report::{
-    domain_separated_sha256, empty_eligibility_counts, empty_reason_counts,
-    GovernedCandidateSafeBindingV1, GovernedDynamicStateSafeDecisionV1,
-    GovernedLineageSafeSummaryV1, GovernedOwnerRevisionSafeRef, GovernedRecallBudgetSafeCeilingsV1,
-    GovernedRecallOperatorReportPayloadV1, GovernedRecallOperatorReportV1,
-    GovernedRecallPublicReportV1, RecallOperationAuthoritySafeViewV1,
-    RecallPrivateAdmissionCommitmentRef, RecallStoreSnapshotReceiptRef,
-    GOVERNED_RECALL_OPERATOR_REPORT_SCHEMA_V1, GOVERNED_RECALL_PUBLIC_REPORT_SCHEMA_V1,
-};
+use crate::governed_report::domain_separated_sha256;
 use crate::ops::{
-    MemoryBriefProjectionRequest, MemoryEvalRecallPrivacyReport, MemoryEvalRecallReport,
-    MemoryEvalRecallRequest, MemoryEvidenceRefView, MemoryEvidenceRefVisibility,
-    MemoryFacetRecallIndexReport, MemoryGraphRecallIndexReport, MemoryProjectionGatewayAuditView,
-    MemoryProjectionOutput, MemoryProjectionReport, MemoryProjectionRequest,
-    MemoryProjectionSafeAuditReport, MemoryRecallDeliveryReport, MemoryRecallDeliverySafeView,
-    MemoryRecallRenderDecision, MemoryRecallReport, MemoryRecallRequest,
-    MemoryRecallSelectionDecision, MemoryRecallTemporalOperation, MemoryRenderedEvidenceCapsule,
-    ProceduralMemoryDeliveryView, ProviderProjectionPayload, MEMORY_RECALL_DELIVERY_SCHEMA_VERSION,
+    MemoryBriefProjectionRequest, MemoryEvalRecallReport, MemoryEvalRecallRequest,
+    MemoryProjectionGatewayAuditView, MemoryProjectionOutput, MemoryProjectionReport,
+    MemoryProjectionRequest, MemoryProjectionSafeAuditReport, MemoryRecallDeliverySafeView,
+    MemoryRecallReport, MemoryRecallRequest, MemoryRecallTemporalOperation,
+    ProceduralMemoryDeliveryView, ProviderProjectionPayload,
 };
 
 use super::long_term_skill_ops::NS_LTM;
@@ -326,189 +314,15 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn build_governed_reports_boxed(
-        &self,
-        budget: &bm_core::budget::RuntimeBudgetReport,
-        temporal_operation: MemoryRecallTemporalOperation,
-        selected_entries: &[LongTermMemoryEntry],
-        procedural_delivery: &[ProceduralMemoryDeliveryView],
-        procedural_summary: EspGovernedProceduralSummary,
-    ) -> Result<(
-        Box<GovernedRecallPublicReportV1>,
-        Box<GovernedRecallOperatorReportV1>,
-    )> {
-        let public_report = self.build_public_governed_report_boxed(
-            budget,
-            temporal_operation,
-            selected_entries,
-            procedural_delivery,
-            procedural_summary,
-        );
-        let operator_report = self.build_operator_governed_report_boxed(&public_report)?;
-        Ok((public_report, operator_report))
-    }
-
-    #[inline(never)]
-    fn build_operator_governed_report_boxed(
-        &self,
-        public_report: &GovernedRecallPublicReportV1,
-    ) -> Result<Box<GovernedRecallOperatorReportV1>> {
-        let state_hex = self.config.store.state_digest()?;
-        let store_snapshot_receipt = RecallStoreSnapshotReceiptRef::derive(&[state_hex.as_bytes()]);
-        Ok(Box::new(GovernedRecallOperatorReportV1::from_payload(
-            GovernedRecallOperatorReportPayloadV1 {
-                schema: GOVERNED_RECALL_OPERATOR_REPORT_SCHEMA_V1.to_owned(),
-                public_report: public_report.clone(),
-                store_snapshot_receipt,
-                bounded_lineage_items: Vec::new(),
-                manifest_verified: true,
-                read_set_exact: true,
-                session_open_count: 1,
-                receipt_count: 1,
-            },
-        )))
-    }
-
-    #[inline(never)]
-    fn build_public_governed_report_boxed(
-        &self,
-        budget: &bm_core::budget::RuntimeBudgetReport,
-        temporal_operation: MemoryRecallTemporalOperation,
-        selected_entries: &[LongTermMemoryEntry],
-        procedural_delivery: &[ProceduralMemoryDeliveryView],
-        procedural_summary: EspGovernedProceduralSummary,
-    ) -> Box<GovernedRecallPublicReportV1> {
-        let cat_json = bm_core::compact_runtime::json::to_vec(
-            &crate::platform_capability_snapshot(&self.capabilities),
-        )
-        .unwrap_or_default();
-        let cat_id = format!(
-            "capability_catalog:sha256:{}",
-            domain_separated_sha256("esp_cap_catalog_v1", &[&cat_json])
-        );
-        let disclosure_flags = self.config.privacy_policy.disclosure_flags();
-        let priv_ref = RecallPrivateAdmissionCommitmentRef::derive(&[
-            &disclosure_flags,
-            self.config.memory_space_id.as_bytes(),
-            self.config.subject_id.as_bytes(),
-            self.config.scoped_runtime.actor_subject_id.as_bytes(),
-        ]);
-        let ceilings = GovernedRecallBudgetSafeCeilingsV1 {
-            max_validity_joins: budget.governed_state_budget.max_validity_joins.max(1) as u64,
-            max_lineage_depth: budget.governed_state_budget.max_lineage_depth.max(1) as u64,
-            max_as_of_candidates: budget.governed_state_budget.max_as_of_candidates.max(1) as u64,
-            max_obsolete_decisions: budget.governed_state_budget.max_obsolete_decisions.max(1)
-                as u64,
-            max_procedural_candidates: budget
-                .governed_state_budget
-                .max_procedural_candidates
-                .max(1) as u64,
-            max_premises_per_skill: budget.governed_state_budget.max_premises_per_skill.max(1)
-                as u64,
-            max_premise_evidence_reads: budget
-                .governed_state_budget
-                .max_premise_evidence_reads
-                .max(1) as u64,
-            effective_selected_candidates: budget
-                .recall_delivery_budget
-                .max_selected_candidates
-                .max(1) as u64,
-        };
-        let authority = RecallOperationAuthoritySafeViewV1::new(
-            priv_ref,
-            temporal_operation,
-            self.config.profile,
-            crate::PLATFORM_CAPABILITY_SNAPSHOT_SCHEMA.to_owned(),
-            cat_id,
-            budget.report_id.clone(),
-            ceilings,
-            self.capabilities
-                .governed_state
-                .runtime_skill_recall_transport,
-        );
-        let mut eligibility_counts = empty_eligibility_counts();
-        let reason_counts = empty_reason_counts();
-        let mut dynamic_state = Vec::new();
-        let mut validity_candidate_bindings = Vec::new();
-        let max_joins = budget.governed_state_budget.max_validity_joins.max(1);
-        for entry in selected_entries.iter().take(max_joins) {
-            let rev_ref = GovernedOwnerRevisionSafeRef::derive(&[
-                self.config.memory_space_id.as_bytes(),
-                entry.id.as_bytes(),
-                &entry.updated_at.to_be_bytes(),
-            ]);
-            dynamic_state.push(GovernedDynamicStateSafeDecisionV1 {
-                owner_revision: rev_ref.clone(),
-                current_eligibility: bm_core::memory::GovernedRecallEligibility::EligibleCurrent,
-                as_of_eligibility: None,
-                conflict_count: 0,
-                unknown_count: 0,
-            });
-            validity_candidate_bindings.push(GovernedCandidateSafeBindingV1 {
-                candidate_ref: rev_ref,
-                eligibility: bm_core::memory::GovernedRecallEligibility::EligibleCurrent,
-                primary_reason: None,
-                suppression_reasons: Vec::new(),
-                matched: true,
-                selected: true,
-                rendered: true,
-            });
-            if let Some(cnt) = eligibility_counts
-                .get_mut(&bm_core::memory::GovernedRecallEligibility::EligibleCurrent)
-            {
-                *cnt += 1;
-            }
-        }
-        dynamic_state.compact_sort_by(|a, b| a.owner_revision.cmp(&b.owner_revision));
-        validity_candidate_bindings.compact_sort_by(|a, b| a.candidate_ref.cmp(&b.candidate_ref));
-        Box::new(GovernedRecallPublicReportV1 {
-            schema: GOVERNED_RECALL_PUBLIC_REPORT_SCHEMA_V1.to_owned(),
-            authority,
-            eligibility_counts,
-            reason_counts,
-            dynamic_state,
-            lineage: GovernedLineageSafeSummaryV1 {
-                item_count: 0,
-                cycle_count: 0,
-                gap_count: 0,
-                scope_mismatch_count: 0,
-                privacy_mismatch_count: 0,
-                depth_exceeded_count: 0,
-                complete: true,
-            },
-            premise: procedural_summary.premise,
-            procedural_delivery: procedural_delivery.to_vec(),
-            validity_candidate_bindings,
-            privacy_suppression_count: procedural_summary.privacy_suppression_count,
-            profile_suppression_count: procedural_summary.profile_suppression_count,
-            budget_suppression_count: procedural_summary.budget_suppression_count,
-            integrity_failures: Vec::new(),
-        })
-    }
-
-    #[inline(never)]
     pub fn recall(&self, request: MemoryRecallRequest) -> Result<MemoryRecallReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
-        let mut store = self.config.store.as_ref();
-        let root = store
-            .subject_authority_root(self.memory_space_id())?
-            .ok_or_else(|| Error::config_code("subject_authority", "missing_root"))?;
-        let selection = crate::store::sharing::recall::select(
-            &mut store,
-            self,
-            &root,
-            &request,
-            self.share_mount()?.2,
-        )?;
-        let mut report = self.recall_boxed(request)?;
-        if let Some(selection) = selection {
-            report.shared_facts = selection.disclose(store, &root, self)?;
-        }
+        let mut report = self.recall_boxed(&request)?;
+        self.attach_shared_recall_facts(&request, &mut report)?;
         Ok(*report)
     }
 
     #[inline(never)]
-    fn recall_boxed(&self, request: MemoryRecallRequest) -> Result<Box<MemoryRecallReport>> {
+    fn recall_boxed(&self, request: &MemoryRecallRequest) -> Result<Box<MemoryRecallReport>> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         if matches!(
             request.temporal_operation,
@@ -529,6 +343,7 @@ impl MemoryRuntime {
         }
         self.ensure_visible("recall", self.capabilities.recall)?;
         let _guard = self.config.store.transcript_guard()?;
+        let state_hex = self.config.store.state_digest()?;
         let recall_budget = self.shared_runtime_budget();
         let max_sel = recall_budget
             .recall_delivery_budget
@@ -569,162 +384,22 @@ impl MemoryRuntime {
             &entries,
             &procedural_delivery_reports,
             rskill_eval.summary,
-        )?;
-        let lifecycle_report = self.make_lifecycle_report(
-            RuntimeLifecycleOperation::Recall,
-            RuntimeLifecycleTrigger::SdkCall,
-            RuntimeLifecycleModeInput::default(),
-            RuntimeLifecycleEffect::Noop,
-            false,
-            "recall_completed",
+            private_raw_ltm as u64,
+            &state_hex,
         );
-        let privacy_passed = entries
-            .iter()
-            .all(|entry| entry.privacy.projection_content_allowed());
-        Ok(Box::new(MemoryRecallReport {
-            shared_facts: Vec::new(),
-            query: request.query,
-            temporal_operation: request.temporal_operation,
+        Ok(self.assemble_recall_report_boxed(
+            request.query.clone(),
+            request.temporal_operation,
             procedural_delivery_reports,
-            agent_skill_hits: skill_hits,
-            agent_tool_hints: Vec::new(),
-            tool_experience_status: AgentToolExperienceStatusReport::no_experience(0, 0),
-            working: *working,
-            source_candidate_ids: source_candidate_ids.clone(),
-            graph_anchor_candidate_ids: source_candidate_ids.clone(),
-            graph_index_report: MemoryGraphRecallIndexReport::default(),
-            facet_index_report: MemoryFacetRecallIndexReport::default(),
-            rank_fusion_report: FacetRankFusionReport::default(),
-            coverage_selection_report: FacetCoverageSelectionReport::default(),
-            graph_rerank: GraphRecallRerankReport {
-                candidate_ids: source_candidate_ids.clone(),
-                reranked_candidate_ids: source_candidate_ids,
-                ..Default::default()
-            },
-            graph_gate: TemporalMemoryGraphGateReport::default(),
-            graph_candidate_evidence_ref_index: Vec::new(),
-            compact_graph: CompactMemoryGraph::default(),
+            skill_hits,
+            working,
+            source_candidate_ids,
             delivery_report,
-            privacy_report: MemoryEvalRecallPrivacyReport {
-                passed: privacy_passed,
-                checked_long_term_owner_count: scanned_ltm,
-                checked_evidence_document_owner_count: 0,
-                private_raw_candidate_count: private_raw_ltm,
-                redacted_candidate_ids: Vec::new(),
-                failures: Vec::new(),
-            },
-            store_snapshot_consistent: true,
-            lifecycle_report,
-            governed_public_report: Some(*pub_rep),
-            governed_operator_report: Some(*op_rep),
-        }))
-    }
-
-    #[inline(never)]
-    fn recall_delivery(
-        entries: &[LongTermMemoryEntry],
-        requested_limit: usize,
-        budget: &bm_core::budget::RuntimeBudgetReport,
-    ) -> (MemoryRecallDeliveryReport, Vec<String>) {
-        let render_budget_chars = budget
-            .recall_delivery_budget
-            .max_capsule_chars
-            .min(budget.projection_render_budget.system_block_max_chars)
-            .max(1);
-        let max_capsules = budget.recall_delivery_budget.max_rendered_capsules.max(1);
-        let mut capsules = Vec::new();
-        let mut selection_decisions = Vec::new();
-        let mut render_decisions = Vec::new();
-        let mut source_candidate_ids = Vec::new();
-        let mut delivery_drop_reasons = Vec::new();
-        let mut rendered_chars = 0usize;
-        for entry in entries {
-            let cid = format!("ltm:{}", entry.id);
-            let owner_ref =
-                GovernedMemoryOwnerRef::new(GovernedMemoryOwnerPlane::LongTerm, entry.id.clone());
-            let text = format!("I remember: {}: {}", entry.topic, entry.content);
-            let chars = text.chars().count();
-            source_candidate_ids.push(cid.clone());
-            selection_decisions.push(MemoryRecallSelectionDecision {
-                owner_ref: Some(owner_ref.clone()),
-                candidate_id: cid.clone(),
-                canonical_evidence_groups: vec![format!("ltm:{}", entry.id)],
-                evidence_family_groups: vec![entry.topic.clone()],
-                renderable_evidence_groups: vec![format!("ltm:{}", entry.id)],
-                selected: true,
-                drop_reason: None,
-            });
-            if capsules.len() >= max_capsules
-                || rendered_chars.saturating_add(chars) > render_budget_chars
-            {
-                let (drop_reason, label) = if capsules.len() >= max_capsules {
-                    (
-                        crate::ops::MemoryRecallRenderDropReason::CapsuleBudgetExhausted,
-                        "capsule_budget_exhausted",
-                    )
-                } else {
-                    (
-                        crate::ops::MemoryRecallRenderDropReason::RenderBudgetExhausted,
-                        "render_budget_exhausted",
-                    )
-                };
-                render_decisions.push(MemoryRecallRenderDecision {
-                    candidate_id: cid,
-                    rendered: false,
-                    drop_reason: Some(drop_reason),
-                });
-                delivery_drop_reasons.push(label.to_owned());
-                continue;
-            }
-            rendered_chars += chars;
-            render_decisions.push(MemoryRecallRenderDecision {
-                candidate_id: cid.clone(),
-                rendered: true,
-                drop_reason: None,
-            });
-            capsules.push(MemoryRenderedEvidenceCapsule {
-                owner_ref,
-                candidate_id: cid,
-                content: text,
-                evidence_ref_views: Vec::new(),
-                visible_evidence_refs: entry.supporting_citations.clone(),
-                canonical_evidence_groups: vec![format!("ltm:{}", entry.id)],
-                source_locator_view: MemoryEvidenceRefView {
-                    visibility: MemoryEvidenceRefVisibility::GovernedOpaque,
-                    reference: Some(format!("ltm:{}", entry.id)),
-                    reason: None,
-                },
-                observed_at: entry.observed_at,
-                valid_from: Some(entry.observed_at),
-                valid_until: None,
-                facet_summary: entry.topic.clone(),
-                redaction_state: entry.privacy.label().to_owned(),
-                shared_fact_surface_allowed: entry.privacy.shared_fact_surface_allowed(),
-                rendered_chars: chars,
-            });
-        }
-        let delivery_report = MemoryRecallDeliveryReport {
-            schema_version: MEMORY_RECALL_DELIVERY_SCHEMA_VERSION,
-            owner: "compact_esp_recall".to_owned(),
-            selection_strategy: "compact_lexical_recency_v1".to_owned(),
-            render_strategy: "first_person_capsule_v1".to_owned(),
-            requested_limit,
-            profile_selected_ceiling: budget.recall_delivery_budget.max_selected_candidates,
-            loss_ledger_entry_ceiling: budget.recall_delivery_budget.max_loss_ledger_entries,
-            governed_candidate_count: entries.len(),
-            redacted_candidate_count: 0,
-            selected_candidate_ids: source_candidate_ids.clone(),
-            selection_decisions,
-            covered_evidence_family_groups: Vec::new(),
-            rendered_capsules: capsules,
-            render_decisions,
-            render_budget_chars,
-            rendered_chars,
-            render_growth: 0,
-            integrity_failures: Vec::new(),
-            delivery_drop_reasons,
-        };
-        (delivery_report, source_candidate_ids)
+            &entries,
+            scanned_ltm,
+            pub_rep,
+            op_rep,
+        ))
     }
 
     #[inline(never)]
@@ -793,6 +468,32 @@ impl MemoryRuntime {
         self.project_with_options(request, crate::MemoryProjectionOptions::default())
     }
 
+    #[inline(never)]
+    fn reject_unsupported_projection_request(
+        &self,
+        temporal: MemoryRecallTemporalOperation,
+        facets: &[QueryFacetInput],
+    ) -> Result<()> {
+        if matches!(
+            temporal,
+            MemoryRecallTemporalOperation::HistoricalAsOf { .. }
+        ) {
+            return Err(self.reject_unsupported_on_esp(
+                "governed_historical_recall",
+                "historical_as_of_recall",
+                "project.historical_as_of",
+            ));
+        }
+        if !facets.is_empty() {
+            return Err(self.reject_unsupported_on_esp(
+                "memory_facet_query",
+                "memory_facet_query",
+                "project.facet_query",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn project_with_options(
         &self,
         request: MemoryProjectionRequest,
@@ -805,6 +506,10 @@ impl MemoryRuntime {
                 "project.external_grounded_snippets",
             ));
         }
+        self.reject_unsupported_projection_request(
+            request.temporal_operation,
+            &request.structured_query_facets,
+        )?;
         let _ = options.perception_host;
         let selector = options.resolved_soul_selector(request.temporal_operation)?;
         self.project_internal(request, selector, None)
@@ -829,6 +534,10 @@ impl MemoryRuntime {
                 "project.external_grounded_snippets",
             ));
         }
+        self.reject_unsupported_projection_request(
+            request.temporal_operation,
+            &request.structured_query_facets,
+        )?;
         let _ = options.perception_host;
         let brief = (
             request.max_episodic_pulses as usize,
@@ -872,6 +581,10 @@ impl MemoryRuntime {
                 "project.external_grounded_snippets",
             ));
         }
+        self.reject_unsupported_projection_request(
+            request.temporal_operation,
+            &request.structured_query_facets,
+        )?;
         let _ = options.perception_host;
         Ok(self
             .project_internal_boxed(
@@ -902,18 +615,13 @@ impl MemoryRuntime {
         brief_spec: Option<(usize, usize, bool)>,
     ) -> Result<Box<MemoryProjectionOutput>> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
-        if matches!(
+        self.reject_unsupported_projection_request(
             request.temporal_operation,
-            MemoryRecallTemporalOperation::HistoricalAsOf { .. }
-        ) {
-            return Err(self.reject_unsupported_on_esp(
-                "governed_historical_recall",
-                "historical_as_of_recall",
-                "project.historical_as_of",
-            ));
-        }
+            &request.structured_query_facets,
+        )?;
         self.ensure_visible("project", self.capabilities.projection)?;
         let _guard = self.config.store.transcript_guard()?;
+        let state_hex = self.config.store.state_digest()?;
         let key = self.projection_conversation_key()?;
         let (after, summary) = self.projected_summary(&key)?;
         let recent_messages = if brief_spec.is_some() || request.recent_messages_limit == 0 {
@@ -938,6 +646,7 @@ impl MemoryRuntime {
             summary.as_deref(),
             &budget,
             rskill_eval,
+            &state_hex,
         )
     }
 
@@ -952,6 +661,7 @@ impl MemoryRuntime {
         summary: Option<&str>,
         budget: &bm_core::budget::RuntimeBudgetReport,
         rskill_eval: Box<EspRuntimeSkillEvaluation>,
+        state_hex: &str,
     ) -> Result<Box<MemoryProjectionOutput>> {
         let admission = self.lifecycle.admit(
             RuntimeLifecycleOperation::Project,
@@ -971,7 +681,9 @@ impl MemoryRuntime {
         let mut withheld_sources = 0usize;
         if soul_selector.is_some() {
             withheld_sources +=
-                self.append_soul_blocks(soul_selector, max_len, &mut system_block)?;
+                self.append_soul_constitutional_block(soul_selector, max_len, &mut system_block)?;
+            withheld_sources += self.append_soul_inward_block(&mut system_block)?;
+            withheld_sources += self.append_soul_rel_block(&mut system_block)?;
         }
         withheld_sources += self.append_continuity_blocks(
             max_len,
@@ -1002,6 +714,7 @@ impl MemoryRuntime {
             request.temporal_operation,
             request.mode_input,
             prep,
+            state_hex,
         )
     }
 
@@ -1154,6 +867,7 @@ impl MemoryRuntime {
         temporal_operation: MemoryRecallTemporalOperation,
         mode_input: RuntimeLifecycleModeInput,
         prep: Box<PreparedEspProjection>,
+        state_hex: &str,
     ) -> Result<Box<MemoryProjectionOutput>> {
         let PreparedEspProjection {
             max_len,
@@ -1176,14 +890,15 @@ impl MemoryRuntime {
         } = *prep;
         let entry_count = entries.len();
         let privacy_suppressed = procedural_summary.privacy_suppression_count as usize;
-        let (governed_public_report, governed_operator_report) = self
-            .build_governed_reports_boxed(
-                budget,
-                temporal_operation,
-                &entries,
-                &procedural_delivery,
-                procedural_summary,
-            )?;
+        let (governed_public_report, governed_operator_report) = self.build_governed_reports_boxed(
+            budget,
+            temporal_operation,
+            &entries,
+            &procedural_delivery,
+            procedural_summary,
+            private_raw_ltm as u64,
+            state_hex,
+        );
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::Project,
             RuntimeLifecycleTrigger::SdkCall,
@@ -1297,20 +1012,25 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    fn append_soul_blocks(
+    fn append_soul_constitutional_block(
         &self,
         soul_selector: Option<&SubjectSoulReadSelectorV1>,
         max_len: usize,
         system_block: &mut String,
     ) -> Result<usize> {
-        let mut withheld = 0usize;
         if let Some(soul_block) =
             self.render_active_soul_constitutional_section(soul_selector, max_len / 2)?
         {
             system_block.push_str(&soul_block);
             system_block.push('\n');
-            withheld += 1;
+            return Ok(1);
         }
+        Ok(0)
+    }
+
+    #[inline(never)]
+    fn append_soul_inward_block(&self, system_block: &mut String) -> Result<usize> {
+        let mut withheld = 0usize;
         let inward = self.load_soul_inward()?;
         if let Some(sm) = &inward.self_model {
             if !sm.self_narrative.trim().is_empty() {
@@ -1334,6 +1054,11 @@ impl MemoryRuntime {
                 withheld += 1;
             }
         }
+        Ok(withheld)
+    }
+
+    #[inline(never)]
+    fn append_soul_rel_block(&self, system_block: &mut String) -> Result<usize> {
         let rel = self.load_soul_rel()?;
         if let Some(ov) = &rel.outer_voice {
             if !ov.tone.trim().is_empty() {
@@ -1342,10 +1067,10 @@ impl MemoryRuntime {
                     "My way of speaking follows {}.",
                     ov.tone.trim().trim_end_matches(&['.', '。'][..])
                 );
-                withheld += 1;
+                return Ok(1);
             }
         }
-        Ok(withheld)
+        Ok(0)
     }
 
     #[inline(never)]

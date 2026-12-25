@@ -25,7 +25,8 @@ use crate::store_internal::mutation::StoreMutationBatchReport;
 use crate::{ProceduralLearningErrorKeyV1, ProceduralLearningSdkOperation};
 
 use super::compact_turn_doc::{
-    into_turn_record_boxed, put_stored_turn_boxed, CompactStoredTurnV1, CompactTurnV32ExtV1,
+    into_turn_record_with_evidence_boxed, put_stored_turn_boxed, CompactStoredTurnV1,
+    CompactTurnV32ExtV1,
 };
 use super::compact_turn_items::{
     append_compact_item_to_session_parts, compact_from_transcript_item, item_chunk_key,
@@ -115,7 +116,7 @@ impl MemoryRuntime {
         stored: Box<CompactStoredTurnV1>,
         now: u64,
     ) -> Result<Box<V32FinishTurnReport>> {
-        let mut header = Self::header_from_stored_boxed(&stored);
+        let mut header = Self::header_from_stored_boxed(&stored)?;
         let has_obs = stored
             .head
             .v32_ext
@@ -392,6 +393,26 @@ impl MemoryRuntime {
         ) {
             return Ok(());
         }
+        if header.turn_phase == TurnPhase::Settled(TurnTerminalStatus::Completed)
+            && header.source.ingress == crate::IngressKind::User
+            && header.source.channel != "cron"
+            && header.key.channel_id != "cron"
+        {
+            self.stage_esp_v32_soul_l0(header, rec, now, records)?;
+        }
+        self.stage_esp_v32_swc(rec, now, records)
+    }
+
+    #[inline(never)]
+    fn stage_esp_v32_soul_l0(
+        &self,
+        header: &TranscriptTurnHeader,
+        rec: &TranscriptTurnRecord,
+        now: u64,
+        records: &mut Vec<CompactMutation>,
+    ) -> Result<()> {
+        let partition = &self.config.fact_partition;
+        let mut row = self.load_inward_for(partition)?;
         let user_text: String = rec
             .input_messages
             .iter()
@@ -408,44 +429,46 @@ impl MemoryRuntime {
             .learning_evidence
             .as_deref()
             .map_or(0, |e| e.tool_call_count);
-        if header.turn_phase == TurnPhase::Settled(TurnTerminalStatus::Completed)
-            && header.source.ingress == crate::IngressKind::User
-            && header.source.channel != "cron"
-            && header.key.channel_id != "cron"
-        {
-            let payload = SelfRuntimeJobPayload {
-                trigger: SelfRuntimeTrigger::PostReply,
-                user_content: user_text,
-                reply_content: reply_text,
-                source_channel: header.key.channel_id.clone(),
-                tool_calls,
-                external_content_used: header.external_content_used,
-                now_secs: now,
-                user_local_time: None,
-            };
-            let partition = &self.config.fact_partition;
-            let mut row = self.load_inward_for(partition)?;
-            let inward = &mut row.state;
-            let signal = assess_soul_pulse_signals(&payload, false, None, None, None);
-            inward.pulse_state.last_l0_pulse_at = now;
-            if signal.is_substantive_turn {
-                inward.pulse_state.substantive_turns_since_l1 = inward
-                    .pulse_state
-                    .substantive_turns_since_l1
-                    .saturating_add(1);
-                let mut sc = inward.self_continuity.take().unwrap_or_default();
-                sc.last_user_turn_at = now;
-                sc.last_user_chat_id = rec.session_chat_id.clone();
-                sc.last_user_channel = payload.source_channel;
-                sc.updated_at = now;
-                inward.self_continuity = Some(sc);
-            }
-            records.push(CompactEspStore::put_json_serialized(
-                NS_SOUL_INWARD,
-                &super::soul_lineage::inward_key(partition),
-                &*row,
-            )?);
+        let payload = SelfRuntimeJobPayload {
+            trigger: SelfRuntimeTrigger::PostReply,
+            user_content: user_text,
+            reply_content: reply_text,
+            source_channel: header.key.channel_id.clone(),
+            tool_calls,
+            external_content_used: header.external_content_used,
+            now_secs: now,
+            user_local_time: None,
+        };
+        let inward = &mut row.state;
+        let signal = assess_soul_pulse_signals(&payload, false, None, None, None);
+        inward.pulse_state.last_l0_pulse_at = now;
+        if signal.is_substantive_turn {
+            inward.pulse_state.substantive_turns_since_l1 = inward
+                .pulse_state
+                .substantive_turns_since_l1
+                .saturating_add(1);
+            let mut sc = inward.self_continuity.take().unwrap_or_default();
+            sc.last_user_turn_at = now;
+            sc.last_user_chat_id = rec.session_chat_id.clone();
+            sc.last_user_channel = payload.source_channel;
+            sc.updated_at = now;
+            inward.self_continuity = Some(sc);
         }
+        records.push(CompactEspStore::put_json_serialized(
+            NS_SOUL_INWARD,
+            &super::soul_lineage::inward_key(partition),
+            &*row,
+        )?);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn stage_esp_v32_swc(
+        &self,
+        rec: &TranscriptTurnRecord,
+        now: u64,
+        records: &mut Vec<CompactMutation>,
+    ) -> Result<()> {
         let delta = CanonicalTurnDelta {
             turn_id: rec.turn_id.clone(),
             conversation: ConversationScope {
@@ -516,30 +539,30 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn finish_turn_seal_stored_esp(
+    #[allow(clippy::type_complexity)]
+    fn prepare_finish_turn_seal_boxed(
         &self,
         intent: &FinishTurnIntent,
-        skey: &str,
-        mut stored: Box<CompactStoredTurnV1>,
+        session_chat_id: &str,
         header: &mut TranscriptTurnHeader,
         all_items: &[TranscriptItemRecord],
         now: u64,
-        records: &mut Vec<CompactMutation>,
-    ) -> Result<(Box<TranscriptTurnRecord>, String, bool)> {
+    ) -> Result<(
+        u64,
+        String,
+        Option<Box<bm_core::memory::PostTurnLearningEvidenceV3>>,
+    )> {
         let settled_at = now.max(header.created_at);
         header.turn_phase = TurnPhase::Settled(intent.terminal_status);
         header.open_seen_tool_call_ids.clear();
         header.open_tool_result_digests.clear();
         header.settled_at = Some(settled_at);
         header.updated_at = header.updated_at.max(settled_at);
-        header.execution_observation = intent.execution_observation.clone();
+        header.execution_observation =
+            Self::clone_opt_execution_observation_boxed(intent.execution_observation.as_deref());
         header.learning_evidence = None;
-        let digest = Self::populate_and_validate_esp_settled_header(
-            header,
-            all_items,
-            &stored.head.session_chat_id,
-        )?;
+        let digest =
+            Self::populate_and_validate_esp_settled_header(header, all_items, session_chat_id)?;
         let tool_count = header
             .settled_summary
             .as_ref()
@@ -547,10 +570,46 @@ impl MemoryRuntime {
         let evidence = self.build_esp_v32_learning_evidence_boxed(
             intent, header, settled_at, &digest, tool_count,
         )?;
-        header.learning_evidence = evidence.clone();
+        header.learning_evidence = Self::clone_opt_learning_evidence_boxed(evidence.as_deref());
         if header.learning_evidence.is_some() {
-            header.validate_header()?;
+            Self::validate_turn_header_out_of_line(header)?;
         }
+        Ok((settled_at, digest, evidence))
+    }
+
+    #[inline(never)]
+    fn clone_opt_execution_observation_boxed(
+        obs: Option<&TurnExecutionObservation>,
+    ) -> Option<Box<TurnExecutionObservation>> {
+        obs.map(|value| Box::new(value.clone()))
+    }
+
+    #[inline(never)]
+    fn clone_opt_learning_evidence_boxed(
+        ev: Option<&PostTurnLearningEvidenceV3>,
+    ) -> Option<Box<PostTurnLearningEvidenceV3>> {
+        ev.map(|value| Box::new(value.clone()))
+    }
+
+    #[inline(never)]
+    fn validate_turn_header_out_of_line(header: &TranscriptTurnHeader) -> Result<()> {
+        header.validate_header()
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn finish_turn_seal_stored_esp(
+        &self,
+        intent: &FinishTurnIntent,
+        skey: &str,
+        mut stored: Box<CompactStoredTurnV1>,
+        header: &TranscriptTurnHeader,
+        all_items: &[TranscriptItemRecord],
+        settled_at: u64,
+        digest: String,
+        evidence: Option<Box<bm_core::memory::PostTurnLearningEvidenceV3>>,
+        records: &mut Vec<CompactMutation>,
+    ) -> Result<(Box<TranscriptTurnRecord>, String, bool)> {
         let permits = header.permits_post_turn_learning();
         stored.head.set_turn_phase(header.turn_phase);
         stored.head.delivery_status = delivery_for_terminal(intent.terminal_status);
@@ -559,7 +618,8 @@ impl MemoryRuntime {
         stored.head.last_item_seq = header.last_item_seq;
         stored.head.item_count = header.item_count as u32;
         stored.head.updated_at = header.updated_at;
-        stored.learning_evidence = evidence;
+        stored.learning_evidence_json =
+            super::compact_turn_doc::encode_learning_evidence(evidence.as_deref())?;
         let ext = stored
             .head
             .v32_ext
@@ -581,13 +641,11 @@ impl MemoryRuntime {
         }
         let turn_put = put_stored_turn_boxed(skey, &stored)?;
         let stored_digest = match &turn_put {
-            CompactMutation::PutJson { raw_json, .. } => {
-                format!("sha256:{:x}", Sha256::digest(raw_json))
-            }
+            CompactMutation::PutJson { raw_json, .. } => Self::sha256_prefixed_raw(raw_json),
             _ => unreachable!(),
         };
         records.push(turn_put);
-        let mut rec = into_turn_record_boxed(*stored);
+        let mut rec = into_turn_record_with_evidence_boxed(stored, evidence)?;
         for item in all_items {
             let c = compact_from_transcript_item(item);
             append_compact_item_to_session_parts(
@@ -599,6 +657,11 @@ impl MemoryRuntime {
             );
         }
         Ok((rec, stored_digest, permits))
+    }
+
+    #[inline(never)]
+    fn sha256_prefixed_raw(raw: &[u8]) -> String {
+        format!("sha256:{:x}", Sha256::digest(raw))
     }
 
     #[inline(never)]
@@ -730,7 +793,7 @@ impl MemoryRuntime {
             }
             return Err(Error::conflict(STAGE, "turn_already_settled_differently"));
         }
-        let mut header = Self::header_from_stored_boxed(&stored);
+        let mut header = Self::header_from_stored_boxed(&stored)?;
         let mut head = old.clone();
         let mut records = Vec::new();
         let (all_items, synth) = self.finish_turn_collect_items_esp(
@@ -744,13 +807,22 @@ impl MemoryRuntime {
         )?;
         self.validate_esp_v32_learning_and_receipt(intent, &mut header)?;
         self.stage_esp_superseded_previous_turn(intent, &header, &mut head, now, &mut records)?;
+        let (settled_at, digest, evidence) = self.prepare_finish_turn_seal_boxed(
+            intent,
+            &stored.head.session_chat_id,
+            &mut header,
+            &all_items,
+            now,
+        )?;
         let (rec, stored_digest, permits) = self.finish_turn_seal_stored_esp(
             intent,
             &skey,
             stored,
-            &mut header,
+            &header,
             &all_items,
-            now,
+            settled_at,
+            digest,
+            evidence,
             &mut records,
         )?;
         drop(all_items);
@@ -990,13 +1062,22 @@ impl MemoryRuntime {
             &mut records,
         )?;
         let skey = self.seq_key(&begin.key, turn_seq);
+        let (settled_at, digest, evidence) = self.prepare_finish_turn_seal_boxed(
+            finish,
+            &stored.head.session_chat_id,
+            &mut header,
+            &all_items,
+            now,
+        )?;
         let (rec, stored_digest, permits) = self.finish_turn_seal_stored_esp(
             finish,
             &skey,
             stored,
-            &mut header,
+            &header,
             &all_items,
-            now,
+            settled_at,
+            digest,
+            evidence,
             &mut records,
         )?;
         drop(all_items);

@@ -190,13 +190,14 @@ impl MemoryRuntime {
         Ok(())
     }
 
+    #[inline(never)]
     pub(super) fn draft_to_entry_with_batch(
         &self,
         partition: &FactPartition,
         draft: &LongTermMemoryDraft,
         now_secs: u64,
         batch_revs: &mut FactRevisionBatch,
-    ) -> Result<LongTermMemoryEntry> {
+    ) -> Result<Box<LongTermMemoryEntry>> {
         if !partition.permits(&draft.subject_visibility)
             || !draft.privacy.projection_content_allowed()
         {
@@ -205,12 +206,7 @@ impl MemoryRuntime {
                 "private_fact_authority_required",
             ));
         }
-        let normalized = draft.normalized().ok_or_else(|| {
-            Error::invalid_input(
-                "long_term_memory",
-                "long-term memory draft failed canonical normalization",
-            )
-        })?;
+        let mut normalized = Self::normalize_ltm_draft_boxed(draft)?;
         let id = normalized.stable_id().ok_or_else(|| {
             Error::invalid_input(
                 "long_term_memory",
@@ -229,6 +225,7 @@ impl MemoryRuntime {
         }
         let chat = normalized
             .source_chat_id
+            .take()
             .unwrap_or_else(|| self.config.scope.chat_id.clone());
         let prior = if let Some(previous) = batch_revs.get(&id) {
             Some(*previous)
@@ -283,7 +280,33 @@ impl MemoryRuntime {
             id.clone(),
             (next_rev, created_at, normalized.privacy, scope),
         );
-        Ok(LongTermMemoryEntry {
+        Ok(Self::build_ltm_entry_boxed(
+            id, chat, scope, normalized, created_at, now_secs, next_rev,
+        ))
+    }
+
+    #[inline(never)]
+    fn normalize_ltm_draft_boxed(draft: &LongTermMemoryDraft) -> Result<Box<LongTermMemoryDraft>> {
+        draft.normalized().map(Box::new).ok_or_else(|| {
+            Error::invalid_input(
+                "long_term_memory",
+                "long-term memory draft failed canonical normalization",
+            )
+        })
+    }
+
+    #[inline(never)]
+    fn build_ltm_entry_boxed(
+        id: String,
+        chat: String,
+        scope: LongTermMemorySourceScope,
+        normalized: Box<LongTermMemoryDraft>,
+        created_at: u64,
+        now_secs: u64,
+        next_rev: u64,
+    ) -> Box<LongTermMemoryEntry> {
+        let normalized = *normalized;
+        Box::new(LongTermMemoryEntry {
             transcript_sources: Vec::new(),
             perception_sources: Vec::new(),
             control_barrier_scope_revision: None,
@@ -558,7 +581,7 @@ impl MemoryRuntime {
                 &mut batch_revs,
             )?;
             let key = self.ltm_key(&entry.id);
-            records.push(CompactEspStore::put_json_serialized(NS_LTM, &key, &entry)?);
+            records.push(CompactEspStore::put_json_serialized(NS_LTM, &key, &*entry)?);
             records.push(CompactMutation::DeleteJson {
                 namespace: NS_LTM_TOMB.to_owned(),
                 key: self.ltm_tomb_key(&entry.id),
@@ -778,6 +801,16 @@ impl MemoryRuntime {
         request: MemoryLongTermMutationRequest,
     ) -> Result<MemoryLongTermMutationReport> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
+        if matches!(
+            request.operation,
+            MemoryLongTermMutation::ForgetByQuery { .. }
+        ) {
+            return Err(self.reject_unsupported_on_esp(
+                "memory_capability_gate",
+                "mutate_long_term_memory.bulk_forget",
+                "mutate_long_term_memory.bulk_forget",
+            ));
+        }
         self.ensure_visible(
             "mutate_long_term_memory",
             self.capabilities.long_term_control_mutation,
@@ -1181,6 +1214,16 @@ impl MemoryRuntime {
         request: MemoryLongTermMutationRequest,
     ) -> Result<MemoryMutationExecution<MemoryLongTermMutationReport>> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
+        if matches!(
+            request.operation,
+            MemoryLongTermMutation::ForgetByQuery { .. }
+        ) {
+            return Err(self.reject_unsupported_on_esp(
+                "memory_capability_gate",
+                "mutate_long_term_memory.bulk_forget",
+                "mutate_long_term_memory.bulk_forget",
+            ));
+        }
         self.ensure_visible(
             "mutate_long_term_memory",
             self.capabilities.long_term_control_mutation,

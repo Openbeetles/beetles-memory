@@ -397,14 +397,14 @@ impl MemoryRuntime {
         if let Some(names) = &self.config.names {
             names.bind_turn(&self.config.scoped_runtime, &mut request.turn);
         }
-        self.finalize_turn_ref(&request)
+        Ok(*self.finalize_turn_ref(&request)?)
     }
 
     #[inline(never)]
     fn finalize_turn_ref(
         &self,
         request: &MemoryTurnFinalizeRequest,
-    ) -> Result<MemoryTurnFinalizeReport> {
+    ) -> Result<Box<MemoryTurnFinalizeReport>> {
         let _lease = self.ensure_active_runtime_budget_lease()?;
         self.ensure_visible("finalize_turn", self.capabilities.write)?;
         let guard = self.config.store.transcript_guard()?;
@@ -420,15 +420,20 @@ impl MemoryRuntime {
             return Ok(self.assemble_finalize_report(committed, result, request.mode_input));
         }
         let tx_digest = std::mem::take(&mut committed.tx_digest);
-        let staged_records = std::mem::take(&mut committed.staged_records);
+        let mut follow_records = std::mem::take(&mut committed.staged_records);
         let staged_events = std::mem::take(&mut committed.staged_events);
+        let now = self.config.clock.now_secs().max(1);
+        if let Some(inward_rec) = self.build_l0_inward_redo_record(request, now)? {
+            follow_records.push(inward_rec);
+        }
         let consolidation = self.run_finalize_l0_and_enqueue(
             request,
             &committed.key,
             &committed.turn_id,
             committed.sequence,
             tx_digest,
-            staged_records,
+            now,
+            follow_records,
             staged_events,
         )?;
         if committed.changed {
@@ -448,7 +453,7 @@ impl MemoryRuntime {
         committed: Box<CommitTurnCoreOutcome>,
         consolidation: MemoryConsolidationReport,
         mode_input: RuntimeLifecycleModeInput,
-    ) -> MemoryTurnFinalizeReport {
+    ) -> Box<MemoryTurnFinalizeReport> {
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::OperatorAction,
             RuntimeLifecycleTrigger::SdkCall,
@@ -461,7 +466,7 @@ impl MemoryRuntime {
             committed.changed,
             "turn_finalized",
         );
-        MemoryTurnFinalizeReport {
+        Box::new(MemoryTurnFinalizeReport {
             session_commit: committed.session_commit,
             transcript_commit: Some(committed.tx_rep),
             maintenance: None,
@@ -478,7 +483,7 @@ impl MemoryRuntime {
                 reason: "procedural_worker_disabled_on_esp".to_owned(),
             },
             lifecycle_report,
-        }
+        })
     }
 
     #[inline(never)]
@@ -490,13 +495,10 @@ impl MemoryRuntime {
         turn_id: &str,
         sequence: u64,
         tx_digest: String,
+        now: u64,
         mut follow_records: Vec<super::store::CompactMutation>,
         staged_events: Vec<MemoryStoreEvent>,
     ) -> Result<MemoryConsolidationReport> {
-        let now = self.config.clock.now_secs().max(1);
-        if let Some(inward_rec) = self.build_l0_inward_redo_record(request, now)? {
-            follow_records.push(inward_rec);
-        }
         if let Some(pulse) = self.distill_esp_pulse_for_turn(key, &request.turn, sequence, now) {
             if let Some(swc_rec) = self.build_swc_redo_for_pulses(vec![pulse])? {
                 follow_records.push(swc_rec);

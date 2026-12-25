@@ -1331,7 +1331,7 @@ pub struct RuntimeSkillOwnerBinding {
 }
 
 impl RuntimeSkillOwnerBinding {
-    pub(super) fn from_validated_record(record: &RuntimeSkillOwnerRecord) -> Self {
+    fn from_validated_record(record: &RuntimeSkillOwnerRecord) -> Self {
         Self {
             owner_ref: record.owner_ref.clone(),
             owner_revision: record.owner_revision,

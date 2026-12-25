@@ -5,9 +5,12 @@
 //! `PostTurnLearningEvidenceV3` components.
 
 use bm_core::memory::{
-    ActorAttribution, ConversationKey, HostOpaqueRef, MemoryTurnDeliveryStatus, MemoryTurnSource,
-    PostTurnLearningEvidenceV3, ToolObservationDigest, TranscriptAssistantMessageRecord,
-    TranscriptExternalContentManifestV1, TranscriptLifecycleState, TranscriptMessageRecord,
+    ActorAttribution, ConversationKey, ExternalContentCategoryV1, ExternalContentCompletenessV1,
+    HostOpaqueRef, MemoryTurnDeliveryStatus, MemoryTurnProjectionReceiptV2, MemoryTurnSource,
+    PerceptionEpisodeSourceRef, PerceptionReplayOwnerV1, PerceptionReplyEvidenceV1,
+    PostTurnLearningEvidenceV3, ProceduralFeedbackAuthorityV2, ToolObservationDigest,
+    TranscriptAssistantMessageRecord, TranscriptEvidenceRef, TranscriptExternalContentManifestV1,
+    TranscriptExternalContentUseV1, TranscriptLifecycleState, TranscriptMessageRecord,
     TranscriptPerceptionSourceUseV1, TranscriptRedactionState, TranscriptTurnRecord, TurnPhase,
     TurnTerminalStatus,
 };
@@ -127,11 +130,424 @@ impl CompactTurnHeadV1 {
 pub(super) struct CompactTurnBodyV1 {
     pub input_messages: Vec<TranscriptMessageRecord>,
     pub assistant_messages: Vec<TranscriptAssistantMessageRecord>,
-    pub perception_source_uses: Vec<TranscriptPerceptionSourceUseV1>,
-    pub external_content_manifest: Option<TranscriptExternalContentManifestV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perception_source_uses_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_content_manifest_json: Option<String>,
     pub tool_observations: Vec<ToolObservationDigest>,
     pub host_refs: Vec<HostOpaqueRef>,
     pub candidate_ids: Vec<String>,
+}
+
+/// Externally-tagged ESP-private storage DTOs avoiding serde's internally-tagged
+/// `ContentDeserializer`/`SeqDeserializer` stack buffers on 32-bit Xtensa while
+/// round-tripping 100% losslessly with `bm_core`'s public domain types.
+#[derive(Serialize, Deserialize)]
+enum CompactPerceptionReplayOwnerV1 {
+    TranscriptMessage(Box<TranscriptEvidenceRef>),
+    LongTermMemory(String, u64),
+}
+
+#[derive(Serialize, Deserialize)]
+enum CompactPerceptionReplyEvidenceV1 {
+    HostAttested(String),
+    BeetleObservation(String),
+    ReplayedOwner(CompactPerceptionReplayOwnerV1),
+}
+
+#[derive(Serialize, Deserialize)]
+struct CompactPerceptionSourceUseV1 {
+    source: PerceptionEpisodeSourceRef,
+    first_affected_assistant_sequence: u64,
+    delivery: CompactPerceptionReplyEvidenceV1,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CompactExternalVisualUseV1 {
+    source: PerceptionEpisodeSourceRef,
+    input_id: String,
+    packet_id: String,
+    request_sha256: String,
+    receipt_digest: String,
+    tool_observation_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CompactExternalReplayedVisualUseV1 {
+    source: PerceptionEpisodeSourceRef,
+    owner: CompactPerceptionReplayOwnerV1,
+    request_sha256: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CompactExternalOtherUseV1 {
+    category: ExternalContentCategoryV1,
+    content_digest: String,
+    request_sha256: String,
+    tool_observation_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+enum CompactExternalContentUseV1 {
+    Visual(Box<CompactExternalVisualUseV1>),
+    ReplayedVisual(Box<CompactExternalReplayedVisualUseV1>),
+    Other(Box<CompactExternalOtherUseV1>),
+}
+
+#[derive(Serialize, Deserialize)]
+struct CompactExternalContentManifestV1 {
+    completeness: ExternalContentCompletenessV1,
+    request_sha256: Vec<String>,
+    uses: Vec<CompactExternalContentUseV1>,
+}
+
+impl From<&PerceptionReplayOwnerV1> for CompactPerceptionReplayOwnerV1 {
+    fn from(v: &PerceptionReplayOwnerV1) -> Self {
+        match v {
+            PerceptionReplayOwnerV1::TranscriptMessage { reference } => {
+                Self::TranscriptMessage(Box::new(reference.clone()))
+            }
+            PerceptionReplayOwnerV1::LongTermMemory {
+                owner_id,
+                owner_revision,
+            } => Self::LongTermMemory(owner_id.clone(), *owner_revision),
+        }
+    }
+}
+
+impl From<CompactPerceptionReplayOwnerV1> for PerceptionReplayOwnerV1 {
+    fn from(v: CompactPerceptionReplayOwnerV1) -> Self {
+        match v {
+            CompactPerceptionReplayOwnerV1::TranscriptMessage(reference) => {
+                Self::TranscriptMessage {
+                    reference: *reference,
+                }
+            }
+            CompactPerceptionReplayOwnerV1::LongTermMemory(owner_id, owner_revision) => {
+                Self::LongTermMemory {
+                    owner_id,
+                    owner_revision,
+                }
+            }
+        }
+    }
+}
+
+#[inline(never)]
+pub(super) fn encode_external_content_manifest(
+    manifest: &Option<TranscriptExternalContentManifestV1>,
+) -> Result<Option<String>> {
+    let Some(m) = manifest else {
+        return Ok(None);
+    };
+    let dto = CompactExternalContentManifestV1 {
+        completeness: m.completeness,
+        request_sha256: m.request_sha256.clone(),
+        uses: m
+            .uses
+            .iter()
+            .map(|u| match u {
+                TranscriptExternalContentUseV1::Visual {
+                    source,
+                    input_id,
+                    packet_id,
+                    request_sha256,
+                    receipt_digest,
+                    tool_observation_id,
+                } => CompactExternalContentUseV1::Visual(Box::new(CompactExternalVisualUseV1 {
+                    source: source.clone(),
+                    input_id: input_id.clone(),
+                    packet_id: packet_id.clone(),
+                    request_sha256: request_sha256.clone(),
+                    receipt_digest: receipt_digest.clone(),
+                    tool_observation_id: tool_observation_id.clone(),
+                })),
+                TranscriptExternalContentUseV1::ReplayedVisual {
+                    source,
+                    owner,
+                    request_sha256,
+                } => CompactExternalContentUseV1::ReplayedVisual(Box::new(
+                    CompactExternalReplayedVisualUseV1 {
+                        source: source.clone(),
+                        owner: owner.into(),
+                        request_sha256: request_sha256.clone(),
+                    },
+                )),
+                TranscriptExternalContentUseV1::Other {
+                    category,
+                    content_digest,
+                    request_sha256,
+                    tool_observation_id,
+                } => CompactExternalContentUseV1::Other(Box::new(CompactExternalOtherUseV1 {
+                    category: *category,
+                    content_digest: content_digest.clone(),
+                    request_sha256: request_sha256.clone(),
+                    tool_observation_id: tool_observation_id.clone(),
+                })),
+            })
+            .collect(),
+    };
+    Ok(Some(
+        bm_core::compact_runtime::json::to_string(&dto)
+            .map_err(|e| bm_core::Error::config("compact_esp_transcript", e.to_string()))?,
+    ))
+}
+
+#[inline(never)]
+pub(super) fn decode_external_content_manifest(
+    raw: Option<&str>,
+) -> Result<Option<TranscriptExternalContentManifestV1>> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    let dto = bm_core::compact_runtime::json::from_slice::<Box<CompactExternalContentManifestV1>>(
+        s.as_bytes(),
+    )
+    .map_err(|e| bm_core::Error::config("compact_esp_transcript", e.to_string()))?;
+    Ok(Some(TranscriptExternalContentManifestV1 {
+        completeness: dto.completeness,
+        request_sha256: dto.request_sha256,
+        uses: dto
+            .uses
+            .into_iter()
+            .map(|u| match u {
+                CompactExternalContentUseV1::Visual(v) => TranscriptExternalContentUseV1::Visual {
+                    source: v.source,
+                    input_id: v.input_id,
+                    packet_id: v.packet_id,
+                    request_sha256: v.request_sha256,
+                    receipt_digest: v.receipt_digest,
+                    tool_observation_id: v.tool_observation_id,
+                },
+                CompactExternalContentUseV1::ReplayedVisual(v) => {
+                    TranscriptExternalContentUseV1::ReplayedVisual {
+                        source: v.source,
+                        owner: v.owner.into(),
+                        request_sha256: v.request_sha256,
+                    }
+                }
+                CompactExternalContentUseV1::Other(v) => TranscriptExternalContentUseV1::Other {
+                    category: v.category,
+                    content_digest: v.content_digest,
+                    request_sha256: v.request_sha256,
+                    tool_observation_id: v.tool_observation_id,
+                },
+            })
+            .collect(),
+    }))
+}
+
+#[inline(never)]
+fn encode_perception_source_uses(
+    uses: &[TranscriptPerceptionSourceUseV1],
+) -> Result<Option<String>> {
+    if uses.is_empty() {
+        return Ok(None);
+    }
+    let dtos: Vec<CompactPerceptionSourceUseV1> = uses
+        .iter()
+        .map(|u| CompactPerceptionSourceUseV1 {
+            source: u.source.clone(),
+            first_affected_assistant_sequence: u.first_affected_assistant_sequence,
+            delivery: match &u.delivery {
+                PerceptionReplyEvidenceV1::HostAttested { receipt_digest } => {
+                    CompactPerceptionReplyEvidenceV1::HostAttested(receipt_digest.clone())
+                }
+                PerceptionReplyEvidenceV1::BeetleObservation { observation_digest } => {
+                    CompactPerceptionReplyEvidenceV1::BeetleObservation(observation_digest.clone())
+                }
+                PerceptionReplyEvidenceV1::ReplayedOwner { owner } => {
+                    CompactPerceptionReplyEvidenceV1::ReplayedOwner(owner.into())
+                }
+            },
+        })
+        .collect();
+    Ok(Some(
+        bm_core::compact_runtime::json::to_string(&dtos)
+            .map_err(|e| bm_core::Error::config("compact_esp_transcript", e.to_string()))?,
+    ))
+}
+
+#[inline(never)]
+fn decode_perception_source_uses(
+    raw: Option<&str>,
+) -> Result<Vec<TranscriptPerceptionSourceUseV1>> {
+    let Some(s) = raw else {
+        return Ok(Vec::new());
+    };
+    let dtos = bm_core::compact_runtime::json::from_slice::<Vec<CompactPerceptionSourceUseV1>>(
+        s.as_bytes(),
+    )
+    .map_err(|e| bm_core::Error::config("compact_esp_transcript", e.to_string()))?;
+    Ok(dtos
+        .into_iter()
+        .map(|u| TranscriptPerceptionSourceUseV1 {
+            source: u.source,
+            first_affected_assistant_sequence: u.first_affected_assistant_sequence,
+            delivery: match u.delivery {
+                CompactPerceptionReplyEvidenceV1::HostAttested(receipt_digest) => {
+                    PerceptionReplyEvidenceV1::HostAttested { receipt_digest }
+                }
+                CompactPerceptionReplyEvidenceV1::BeetleObservation(observation_digest) => {
+                    PerceptionReplyEvidenceV1::BeetleObservation { observation_digest }
+                }
+                CompactPerceptionReplyEvidenceV1::ReplayedOwner(owner) => {
+                    PerceptionReplyEvidenceV1::ReplayedOwner {
+                        owner: owner.into(),
+                    }
+                }
+            },
+        })
+        .collect())
+}
+
+/// Flat ESP-private storage DTO for `PostTurnLearningEvidenceV3` separating
+/// `selection_receipt` and `authority` into sibling JSON strings so their
+/// `stream_de` frames never nest inside `PostTurnLearningEvidenceV3` on Xtensa.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompactLearningEvidenceV1 {
+    schema_version: u32,
+    memory_space_id: String,
+    mounted_subject_id: String,
+    conversation_id: String,
+    turn_id: String,
+    canonical_turn_digest: String,
+    tool_call_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submitted_input_commitment: Option<String>,
+    learning_evidence_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection_receipt_json: Option<String>,
+    authority_json: String,
+}
+
+#[inline(never)]
+fn encode_selection_receipt_json(
+    receipt: Option<&MemoryTurnProjectionReceiptV2>,
+) -> Result<Option<String>> {
+    match receipt {
+        Some(r) => Ok(Some(bm_core::compact_runtime::json::to_string(r).map_err(
+            |e| bm_core::Error::config("compact_esp_transcript", e.to_string()),
+        )?)),
+        None => Ok(None),
+    }
+}
+
+#[inline(never)]
+fn decode_selection_receipt_json_boxed(
+    raw: Option<&str>,
+) -> Result<Option<Box<MemoryTurnProjectionReceiptV2>>> {
+    match raw {
+        Some(s) => Ok(Some(
+            bm_core::compact_runtime::json::from_slice::<Box<MemoryTurnProjectionReceiptV2>>(
+                s.as_bytes(),
+            )
+            .map_err(|e| bm_core::Error::config("compact_esp_transcript", e.to_string()))?,
+        )),
+        None => Ok(None),
+    }
+}
+
+#[inline(never)]
+fn encode_feedback_authority_json(auth: &ProceduralFeedbackAuthorityV2) -> Result<String> {
+    bm_core::compact_runtime::json::to_string(auth)
+        .map_err(|e| bm_core::Error::config("compact_esp_transcript", e.to_string()))
+}
+
+#[inline(never)]
+fn decode_feedback_authority_json_boxed(raw: &str) -> Result<Box<ProceduralFeedbackAuthorityV2>> {
+    bm_core::compact_runtime::json::from_slice::<Box<ProceduralFeedbackAuthorityV2>>(raw.as_bytes())
+        .map_err(|e| bm_core::Error::config("compact_esp_transcript", e.to_string()))
+}
+
+#[inline(never)]
+fn assemble_learning_evidence_boxed(
+    dto: Box<CompactLearningEvidenceV1>,
+    selection_receipt: Option<Box<MemoryTurnProjectionReceiptV2>>,
+    authority: Box<ProceduralFeedbackAuthorityV2>,
+) -> Box<PostTurnLearningEvidenceV3> {
+    Box::new(PostTurnLearningEvidenceV3 {
+        schema_version: dto.schema_version,
+        memory_space_id: dto.memory_space_id,
+        mounted_subject_id: dto.mounted_subject_id,
+        conversation_id: dto.conversation_id,
+        turn_id: dto.turn_id,
+        canonical_turn_digest: dto.canonical_turn_digest,
+        tool_call_count: dto.tool_call_count,
+        selection_receipt: selection_receipt.map(|r| *r),
+        runtime_skill_feedback: Vec::new(),
+        agent_skill_feedback: Vec::new(),
+        task_learning_feedback: Vec::new(),
+        agent_tool_feedback: Vec::new(),
+        method_learning_inputs: Vec::new(),
+        method_adoptions: Vec::new(),
+        method_task_evaluations: Vec::new(),
+        submitted_input_commitment: dto.submitted_input_commitment,
+        authority: *authority,
+        learning_evidence_digest: dto.learning_evidence_digest,
+    })
+}
+
+#[inline(never)]
+pub(super) fn encode_learning_evidence(
+    ev: Option<&PostTurnLearningEvidenceV3>,
+) -> Result<Option<String>> {
+    let Some(ev) = ev else {
+        return Ok(None);
+    };
+    if !ev.runtime_skill_feedback.is_empty()
+        || !ev.agent_skill_feedback.is_empty()
+        || !ev.task_learning_feedback.is_empty()
+        || !ev.agent_tool_feedback.is_empty()
+        || !ev.method_learning_inputs.is_empty()
+        || !ev.method_adoptions.is_empty()
+        || !ev.method_task_evaluations.is_empty()
+    {
+        return Err(bm_core::Error::config_code(
+            "compact_esp_transcript",
+            "esp_learning_evidence_feedback_must_be_empty",
+        ));
+    }
+    let selection_receipt_json = encode_selection_receipt_json(ev.selection_receipt.as_ref())?;
+    let authority_json = encode_feedback_authority_json(&ev.authority)?;
+    let dto = CompactLearningEvidenceV1 {
+        schema_version: ev.schema_version,
+        memory_space_id: ev.memory_space_id.clone(),
+        mounted_subject_id: ev.mounted_subject_id.clone(),
+        conversation_id: ev.conversation_id.clone(),
+        turn_id: ev.turn_id.clone(),
+        canonical_turn_digest: ev.canonical_turn_digest.clone(),
+        tool_call_count: ev.tool_call_count,
+        submitted_input_commitment: ev.submitted_input_commitment.clone(),
+        learning_evidence_digest: ev.learning_evidence_digest.clone(),
+        selection_receipt_json,
+        authority_json,
+    };
+    Ok(Some(
+        bm_core::compact_runtime::json::to_string(&dto)
+            .map_err(|e| bm_core::Error::config("compact_esp_transcript", e.to_string()))?,
+    ))
+}
+
+#[inline(never)]
+pub(super) fn decode_learning_evidence_boxed(
+    raw: Option<&str>,
+) -> Result<Option<Box<PostTurnLearningEvidenceV3>>> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    let dto =
+        bm_core::compact_runtime::json::from_slice::<Box<CompactLearningEvidenceV1>>(s.as_bytes())
+            .map_err(|e| bm_core::Error::config("compact_esp_transcript", e.to_string()))?;
+    let selection_receipt =
+        decode_selection_receipt_json_boxed(dto.selection_receipt_json.as_deref())?;
+    let authority = decode_feedback_authority_json_boxed(&dto.authority_json)?;
+    Ok(Some(assemble_learning_evidence_boxed(
+        dto,
+        selection_receipt,
+        authority,
+    )))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,7 +555,8 @@ pub(super) struct CompactTurnBodyV1 {
 pub(super) struct CompactStoredTurnV1 {
     pub head: Box<CompactTurnHeadV1>,
     pub body: Box<CompactTurnBodyV1>,
-    pub learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning_evidence_json: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -168,8 +585,8 @@ struct CompactTurnHeadRefV1<'a> {
 struct CompactTurnBodyRefV1<'a> {
     input_messages: &'a [TranscriptMessageRecord],
     assistant_messages: &'a [TranscriptAssistantMessageRecord],
-    perception_source_uses: &'a [TranscriptPerceptionSourceUseV1],
-    external_content_manifest: &'a Option<TranscriptExternalContentManifestV1>,
+    perception_source_uses_json: Option<String>,
+    external_content_manifest_json: Option<String>,
     tool_observations: &'a [ToolObservationDigest],
     host_refs: &'a [HostOpaqueRef],
     candidate_ids: &'a [String],
@@ -179,11 +596,43 @@ struct CompactTurnBodyRefV1<'a> {
 struct CompactStoredTurnRefV1<'a> {
     head: CompactTurnHeadRefV1<'a>,
     body: CompactTurnBodyRefV1<'a>,
-    learning_evidence: &'a Option<PostTurnLearningEvidenceV3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    learning_evidence_json: Option<String>,
 }
 
 #[inline(never)]
-pub(super) fn into_turn_record_boxed(stored: CompactStoredTurnV1) -> Box<TranscriptTurnRecord> {
+pub(super) fn into_turn_record_with_evidence_boxed(
+    stored: Box<CompactStoredTurnV1>,
+    learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
+) -> Result<Box<TranscriptTurnRecord>> {
+    let perception_source_uses =
+        decode_perception_source_uses(stored.body.perception_source_uses_json.as_deref())?;
+    let external_content_manifest =
+        decode_external_content_manifest(stored.body.external_content_manifest_json.as_deref())?;
+    Ok(assemble_turn_record_boxed(
+        stored,
+        perception_source_uses,
+        external_content_manifest,
+        learning_evidence,
+    ))
+}
+
+#[inline(never)]
+pub(super) fn into_turn_record_boxed(
+    stored: CompactStoredTurnV1,
+) -> Result<Box<TranscriptTurnRecord>> {
+    let learning_evidence =
+        decode_learning_evidence_boxed(stored.learning_evidence_json.as_deref())?;
+    into_turn_record_with_evidence_boxed(Box::new(stored), learning_evidence)
+}
+
+#[inline(never)]
+fn assemble_turn_record_boxed(
+    stored: Box<CompactStoredTurnV1>,
+    perception_source_uses: Vec<TranscriptPerceptionSourceUseV1>,
+    external_content_manifest: Option<TranscriptExternalContentManifestV1>,
+    learning_evidence: Option<Box<PostTurnLearningEvidenceV3>>,
+) -> Box<TranscriptTurnRecord> {
     let h = stored.head;
     let b = stored.body;
     Box::new(TranscriptTurnRecord {
@@ -202,11 +651,11 @@ pub(super) fn into_turn_record_boxed(stored: CompactStoredTurnV1) -> Box<Transcr
         actor: h.actor,
         input_messages: b.input_messages,
         assistant_messages: b.assistant_messages,
-        perception_source_uses: b.perception_source_uses,
-        external_content_manifest: b.external_content_manifest,
+        perception_source_uses,
+        external_content_manifest,
         tool_observations: b.tool_observations,
         host_refs: b.host_refs,
-        learning_evidence: stored.learning_evidence.map(|e| *e),
+        learning_evidence: learning_evidence.map(|e| *e),
         external_content_used: h.external_content_used,
         candidate_ids: b.candidate_ids,
         lifecycle_state: h.lifecycle_state,
@@ -262,17 +711,22 @@ pub(super) fn build_turn_record_from_delta_boxed(
     let body = Box::new(CompactTurnBodyV1 {
         input_messages,
         assistant_messages,
-        perception_source_uses: Vec::new(),
-        external_content_manifest: None,
+        perception_source_uses_json: None,
+        external_content_manifest_json: None,
         tool_observations: delta.tool_observations.clone(),
         host_refs,
         candidate_ids: delta.candidate_ids.clone(),
     });
-    let record = into_turn_record_boxed(CompactStoredTurnV1 {
-        head,
-        body,
+    let record = assemble_turn_record_boxed(
+        Box::new(CompactStoredTurnV1 {
+            head,
+            body,
+            learning_evidence_json: None,
+        }),
+        Vec::new(),
+        None,
         learning_evidence,
-    });
+    );
     record.validate_canonical_intake()?;
     Ok(record)
 }
@@ -294,13 +748,13 @@ pub(super) fn update_stored_turn_lifecycle_boxed(
         stored.head.item_chunk_count = 0;
         stored.body.input_messages.clear();
         stored.body.assistant_messages.clear();
-        stored.body.perception_source_uses.clear();
-        stored.body.external_content_manifest = None;
+        stored.body.perception_source_uses_json = None;
+        stored.body.external_content_manifest_json = None;
         stored.body.tool_observations.clear();
         for host_ref in &mut stored.body.host_refs {
             host_ref.label = None;
         }
-        stored.learning_evidence = None;
+        stored.learning_evidence_json = None;
         if let Some(ext) = stored.head.v32_ext.as_deref_mut() {
             ext.has_execution_observation = false;
             ext.open_tool_call_ids.clear();
@@ -348,13 +802,15 @@ pub(super) fn put_turn_record_serialized(
         body: CompactTurnBodyRefV1 {
             input_messages: &r.input_messages,
             assistant_messages: &r.assistant_messages,
-            perception_source_uses: &r.perception_source_uses,
-            external_content_manifest: &r.external_content_manifest,
+            perception_source_uses_json: encode_perception_source_uses(&r.perception_source_uses)?,
+            external_content_manifest_json: encode_external_content_manifest(
+                &r.external_content_manifest,
+            )?,
             tool_observations: &r.tool_observations,
             host_refs: &r.host_refs,
             candidate_ids: &r.candidate_ids,
         },
-        learning_evidence: &r.learning_evidence,
+        learning_evidence_json: encode_learning_evidence(r.learning_evidence.as_ref())?,
     };
     CompactEspStore::put_json_serialized(NS_TX_TURN, key, &view)
 }
@@ -404,7 +860,7 @@ impl MemoryRuntime {
         let chunk_count = stored.head.item_chunk_count;
         let head_hash = key.split(':').next().unwrap_or("");
         let seq = stored.head.sequence;
-        let mut record = into_turn_record_boxed(*stored);
+        let mut record = into_turn_record_boxed(*stored)?;
         if chunk_count > 0
             && record.redaction_state != TranscriptRedactionState::RawDeleted
             && record.input_messages.is_empty()

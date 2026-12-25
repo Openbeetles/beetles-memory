@@ -614,7 +614,7 @@ pub(super) fn share_source_locked(
         from_slice::<Box<CompactStoredTurnV1>>(&read(NS_TX_TURN, &key)?.ok_or_else(invalid)?)
             .map_err(|_| invalid())?;
     let chunk_count = stored.head.item_chunk_count;
-    let mut turn = into_turn_record_boxed(*stored);
+    let mut turn = into_turn_record_boxed(*stored).map_err(|_| invalid())?;
     hydrate_share_turn_items_from_reader(&address, i.sequence, chunk_count, &mut turn, &mut read)?;
     let turn = head.verified_sequence(i.sequence, turn, state)?;
     // Bulk withdrawals leave valid source references below the visible floor.

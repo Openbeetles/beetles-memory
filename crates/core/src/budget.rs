@@ -386,8 +386,10 @@ pub enum RuntimeBudgetReadmissionRequired {
 }
 
 impl RuntimeBudgetReport {
+    #[inline(never)]
     pub fn validate_for_admission(&self, now_secs: u64) -> Result<()> {
-        let expected = finalize_runtime_budget_report_id(self.clone());
+        let mut expected = Box::new(self.clone());
+        finalize_runtime_budget_report_id_in_place(&mut expected);
         if expected.report_id != self.report_id {
             return Err(Error::config(
                 "runtime_budget_admission",

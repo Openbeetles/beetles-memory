@@ -964,3 +964,116 @@ fn esp_budget_lineage_no_psram_privacy_empty_query_and_deep_source_never_brick()
         })
         .is_err());
 }
+
+#[test]
+fn esp_guard_c_active_skills_never_starved_by_newer_retired_or_disabled_tombstones() {
+    let store = open_esp_store(true);
+    let rt = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent", "owner").unwrap())
+        .subject_id("s1")
+        .scope(MemoryScope::new("test", "starve").unwrap())
+        .store(store)
+        .clock(Arc::new(FixedClock(400)))
+        .build()
+        .unwrap();
+    let scope = rt.skill_scopes()[0].clone();
+    // Seed 4 older active skills (updated_at 100..103).
+    for (idx, tag) in ["a", "b", "c", "d"].iter().enumerate() {
+        seed_custom(
+            &rt,
+            scope.clone(),
+            tag,
+            "thermostat",
+            &format!("live body {tag}"),
+            1,
+            100 + idx as u64,
+            MemoryPrivacyClass::SharedWithSubject,
+            RuntimeSkillApplicability::Global,
+            vec![],
+        );
+    }
+    // Seed 4 skills and disable/retire them at much newer timestamps (300..303).
+    for (idx, tag) in ["e", "f", "g", "h"].iter().enumerate() {
+        let loc = seed_custom(
+            &rt,
+            scope.clone(),
+            tag,
+            "thermostat",
+            &format!("dead body {tag}"),
+            1,
+            200 + idx as u64,
+            MemoryPrivacyClass::SharedWithSubject,
+            RuntimeSkillApplicability::Global,
+            vec![],
+        );
+        if idx % 2 == 0 {
+            rt.set_runtime_skill_enabled(RuntimeSkillSetEnabledRequest {
+                locator: loc,
+                enabled: false,
+                observed_at: 300 + idx as u64,
+            })
+            .unwrap();
+        } else {
+            rt.retire_runtime_skill(RuntimeSkillRetireRequest {
+                locator: loc,
+                observed_at: 300 + idx as u64,
+            })
+            .unwrap();
+        }
+    }
+    let rec = rt
+        .recall(crate::MemoryRecallRequest {
+            query: "thermostat".into(),
+            limit: 4,
+            temporal_operation: crate::MemoryRecallTemporalOperation::Current,
+            structured_query_facets: Vec::new(),
+            tool_registry_refs: Vec::new(),
+        })
+        .unwrap();
+    assert_eq!(rec.procedural_delivery_reports.len(), 4);
+    assert!(
+        rec.procedural_delivery_reports
+            .iter()
+            .all(|item| item.selected),
+        "active skills must never be starved by newer disabled/retired tombstones: {:?}",
+        rec.procedural_delivery_reports
+    );
+
+    // Re-enabling past static depth 4 is rejected, while disabling/retiring stays unblocked.
+    let loc_rev3 = seed_custom(
+        &rt,
+        scope,
+        "z",
+        "cap",
+        "body",
+        3,
+        350,
+        MemoryPrivacyClass::SharedWithSubject,
+        RuntimeSkillApplicability::Global,
+        vec![],
+    );
+    let loc_rev4_disabled = rt
+        .set_runtime_skill_enabled(RuntimeSkillSetEnabledRequest {
+            locator: loc_rev3,
+            enabled: false,
+            observed_at: 360,
+        })
+        .unwrap()
+        .current_locator;
+    assert_eq!(loc_rev4_disabled.owner_revision(), 4);
+    assert!(rt
+        .set_runtime_skill_enabled(RuntimeSkillSetEnabledRequest {
+            locator: loc_rev4_disabled.clone(),
+            enabled: true,
+            observed_at: 370,
+        })
+        .is_err());
+    let retired_rev5 = rt
+        .retire_runtime_skill(RuntimeSkillRetireRequest {
+            locator: loc_rev4_disabled,
+            observed_at: 380,
+        })
+        .unwrap()
+        .current_locator;
+    assert_eq!(retired_rev5.owner_revision(), 5);
+}
