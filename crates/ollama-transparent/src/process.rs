@@ -8,10 +8,14 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_os = "macos"))]
+use crate::process_authority::AttachedProcessAuthority;
 use crate::{
     port_owner::{inspect_process_at_bind, observe_process},
-    process_authority::{AttachedProcessAuthority, SpawnedProcess},
-    process_receipt::{read_receipt_book, write_receipt_book, ManagedProcessControlRecord},
+    process_authority::SpawnedProcess,
+    process_receipt::{
+        read_receipt_book, write_receipt_book, ManagedProcessControlRecord, PendingLaunchIntent,
+    },
     runner::{publish_gateway_executable, published_managed_runner},
     ExecutableFileIdentity, ManagedRunnerReport, OfficialOllamaStopPlan, OllamaTransparentConfig,
     OllamaTransparentError, PortOwnerKind, PortOwnerObserver, Result, SystemPortOwnerObserver,
@@ -105,7 +109,22 @@ impl ProbeReport {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OfficialStopAuthorityInspection {
+    Supported,
+    RequiresManualClose(String),
+}
+
 pub(crate) trait ProcessManager {
+    fn inspect_official_stop_authority(
+        &self,
+        config: &OllamaTransparentConfig,
+        bind: SocketAddr,
+        process: &crate::ObservedProcess,
+    ) -> Result<OfficialStopAuthorityInspection>;
+
+    fn reconcile_pending_launches(&self, config: &OllamaTransparentConfig) -> Result<()>;
+
     fn inspect_managed_process_ownership(
         &self,
         config: &OllamaTransparentConfig,
@@ -113,6 +132,7 @@ pub(crate) trait ProcessManager {
 
     fn stop_official_ollama(
         &self,
+        config: &OllamaTransparentConfig,
         plan: &OfficialOllamaStopPlan,
     ) -> Result<Vec<ProcessActionReport>>;
 
@@ -164,6 +184,53 @@ struct TrackedChild {
 }
 
 impl ProcessManager for SystemProcessManager {
+    fn inspect_official_stop_authority(
+        &self,
+        config: &OllamaTransparentConfig,
+        _bind: SocketAddr,
+        process: &crate::ObservedProcess,
+    ) -> Result<OfficialStopAuthorityInspection> {
+        #[cfg(target_os = "macos")]
+        {
+            match crate::macos_app_quit::inspect_macos_official_app_authority(config, process.pid)? {
+                Some(_) => Ok(OfficialStopAuthorityInspection::Supported),
+                None => Ok(OfficialStopAuthorityInspection::RequiresManualClose(
+                    "official Ollama on the public port is not owned by a verified running Ollama.app bundle; close the external ollama process manually before enabling transparent mode".to_string(),
+                )),
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (config, process);
+            if AttachedProcessAuthority::is_supported() {
+                Ok(OfficialStopAuthorityInspection::Supported)
+            } else {
+                Ok(OfficialStopAuthorityInspection::RequiresManualClose(
+                    "platform cannot retain a stable authority for externally launched Ollama; close the official app before enabling transparent mode".to_string(),
+                ))
+            }
+        }
+    }
+
+    fn reconcile_pending_launches(&self, config: &OllamaTransparentConfig) -> Result<()> {
+        let mut book = read_receipt_book(&config.managed_process_receipt_path)?;
+        let mut changed = false;
+        for kind in [
+            ManagedProcessKind::ManagedUpstream,
+            ManagedProcessKind::TransparentFront,
+        ] {
+            if let Some(pending) = book.get_pending(kind).cloned() {
+                SpawnedProcess::reconcile_pending_launch(config, kind, &pending.authority)?;
+                book.set_pending(kind, None);
+                changed = true;
+            }
+        }
+        if changed {
+            write_receipt_book(&config.managed_process_receipt_path, &book)?;
+        }
+        Ok(())
+    }
+
     fn inspect_managed_process_ownership(
         &self,
         config: &OllamaTransparentConfig,
@@ -191,6 +258,7 @@ impl ProcessManager for SystemProcessManager {
 
     fn stop_official_ollama(
         &self,
+        config: &OllamaTransparentConfig,
         plan: &OfficialOllamaStopPlan,
     ) -> Result<Vec<ProcessActionReport>> {
         if !plan.allowed || plan.targets.is_empty() {
@@ -200,21 +268,55 @@ impl ProcessManager for SystemProcessManager {
         }
         let mut reports = Vec::with_capacity(plan.targets.len());
         for target in &plan.targets {
-            let authority = AttachedProcessAuthority::attach(target.process.pid)?;
-            let observed = inspect_process_at_bind(target.bind)?.ok_or_else(|| {
-                OllamaTransparentError::process_action_failed(format!(
-                    "refusing to stop pid {}; port {} no longer has the preflight owner",
-                    target.process.pid, target.bind
-                ))
-            })?;
-            validate_stop_target(target, &observed)?;
-            authority.terminate()?;
-            reports.push(ProcessActionReport {
-                action: "stop_official_ollama".to_string(),
-                ok: true,
-                pid: Some(target.process.pid),
-                message: None,
-            });
+            #[cfg(target_os = "macos")]
+            {
+                let observed = inspect_process_at_bind(target.bind)?.ok_or_else(|| {
+                    OllamaTransparentError::process_action_failed(format!(
+                        "refusing to stop pid {}; port {} no longer has the preflight owner",
+                        target.process.pid, target.bind
+                    ))
+                })?;
+                validate_stop_target(target, &observed)?;
+                let app_pid = crate::macos_app_quit::terminate_verified_macos_official_app(
+                    config,
+                    target.process.pid,
+                )?;
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while inspect_process_at_bind(target.bind)?.is_some() {
+                    if Instant::now() >= deadline {
+                        return Err(OllamaTransparentError::process_action_failed(format!(
+                            "Ollama.app pid {app_pid} was asked to quit gracefully, but port {} remained occupied after 10s; close the external ollama process manually",
+                            target.bind
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                reports.push(ProcessActionReport {
+                    action: "stop_official_ollama".to_string(),
+                    ok: true,
+                    pid: Some(app_pid),
+                    message: None,
+                });
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = config;
+                let authority = AttachedProcessAuthority::attach(target.process.pid)?;
+                let observed = inspect_process_at_bind(target.bind)?.ok_or_else(|| {
+                    OllamaTransparentError::process_action_failed(format!(
+                        "refusing to stop pid {}; port {} no longer has the preflight owner",
+                        target.process.pid, target.bind
+                    ))
+                })?;
+                validate_stop_target(target, &observed)?;
+                authority.terminate()?;
+                reports.push(ProcessActionReport {
+                    action: "stop_official_ollama".to_string(),
+                    ok: true,
+                    pid: Some(target.process.pid),
+                    message: None,
+                });
+            }
         }
         Ok(reports)
     }
@@ -241,29 +343,70 @@ impl ProcessManager for SystemProcessManager {
         command
             .arg("serve")
             .env("OLLAMA_HOST", config.upstream_bind.to_string());
-        let process = SpawnedProcess::spawn(
+        let planned = SpawnedProcess::prepare_launch_authority(
+            &published_runner,
+            ManagedProcessKind::ManagedUpstream,
+        )?;
+        if let Some(authority) = planned.as_ref() {
+            self.persist_pending_launch(
+                config,
+                ManagedProcessKind::ManagedUpstream,
+                Some(PendingLaunchIntent {
+                    authority: authority.clone(),
+                }),
+            )?;
+        }
+        let process = match SpawnedProcess::spawn_with_planned(
             command,
             &published_runner,
             ManagedProcessKind::ManagedUpstream,
+            planned.as_ref(),
             &config.managed_log_dir.join("managed-upstream.stdout.log"),
             &config.managed_log_dir.join("managed-upstream.stderr.log"),
-        )?;
-        let mut tracked = track_spawned_child(
+        ) {
+            Ok(process) => process,
+            Err(error) => {
+                if let Some(authority) = planned.as_ref() {
+                    SpawnedProcess::abort_planned_launch(authority);
+                    let _ = self.persist_pending_launch(
+                        config,
+                        ManagedProcessKind::ManagedUpstream,
+                        None,
+                    );
+                }
+                return Err(error);
+            }
+        };
+        let mut tracked = match track_spawned_child(
             process,
             ManagedProcessKind::ManagedUpstream,
             published_runner.identity(),
-        )?;
+        ) {
+            Ok(tracked) => tracked,
+            Err(error) => {
+                if let Some(authority) = planned.as_ref() {
+                    SpawnedProcess::abort_planned_launch(authority);
+                    let _ = self.persist_pending_launch(
+                        config,
+                        ManagedProcessKind::ManagedUpstream,
+                        None,
+                    );
+                }
+                return Err(error);
+            }
+        };
         let pid = tracked.process.id();
-        if let Err(error) = self.persist_receipt(
+        if let Err(error) = self.promote_pending_receipt(
             config,
             ManagedProcessKind::ManagedUpstream,
-            Some(ManagedProcessControlRecord::new(
+            ManagedProcessControlRecord::new(
                 tracked.receipt.clone(),
                 tracked.persisted_authority.clone(),
-            )),
+            ),
         ) {
             let _ = tracked.process.terminate();
             tracked.process.wait_after_terminate();
+            let _ = self.persist_pending_launch(config, ManagedProcessKind::ManagedUpstream, None);
             return Err(error);
         }
         crate::lock_recover(&self.children).managed_upstream = Some(tracked);
@@ -309,29 +452,70 @@ impl ProcessManager for SystemProcessManager {
         let published_gateway = publish_gateway_executable(config, gateway_executable)?;
         let mut command = Command::new(published_gateway.path());
         configure_transparent_front(&mut command, config);
-        let process = SpawnedProcess::spawn(
+        let planned = SpawnedProcess::prepare_launch_authority(
+            &published_gateway,
+            ManagedProcessKind::TransparentFront,
+        )?;
+        if let Some(authority) = planned.as_ref() {
+            self.persist_pending_launch(
+                config,
+                ManagedProcessKind::TransparentFront,
+                Some(PendingLaunchIntent {
+                    authority: authority.clone(),
+                }),
+            )?;
+        }
+        let process = match SpawnedProcess::spawn_with_planned(
             command,
             &published_gateway,
             ManagedProcessKind::TransparentFront,
+            planned.as_ref(),
             &config.managed_log_dir.join("transparent-front.stdout.log"),
             &config.managed_log_dir.join("transparent-front.stderr.log"),
-        )?;
-        let mut tracked = track_spawned_child(
+        ) {
+            Ok(process) => process,
+            Err(error) => {
+                if let Some(authority) = planned.as_ref() {
+                    SpawnedProcess::abort_planned_launch(authority);
+                    let _ = self.persist_pending_launch(
+                        config,
+                        ManagedProcessKind::TransparentFront,
+                        None,
+                    );
+                }
+                return Err(error);
+            }
+        };
+        let mut tracked = match track_spawned_child(
             process,
             ManagedProcessKind::TransparentFront,
             published_gateway.identity(),
-        )?;
+        ) {
+            Ok(tracked) => tracked,
+            Err(error) => {
+                if let Some(authority) = planned.as_ref() {
+                    SpawnedProcess::abort_planned_launch(authority);
+                    let _ = self.persist_pending_launch(
+                        config,
+                        ManagedProcessKind::TransparentFront,
+                        None,
+                    );
+                }
+                return Err(error);
+            }
+        };
         let pid = tracked.process.id();
-        if let Err(error) = self.persist_receipt(
+        if let Err(error) = self.promote_pending_receipt(
             config,
             ManagedProcessKind::TransparentFront,
-            Some(ManagedProcessControlRecord::new(
+            ManagedProcessControlRecord::new(
                 tracked.receipt.clone(),
                 tracked.persisted_authority.clone(),
-            )),
+            ),
         ) {
             let _ = tracked.process.terminate();
             tracked.process.wait_after_terminate();
+            let _ = self.persist_pending_launch(config, ManagedProcessKind::TransparentFront, None);
             return Err(error);
         }
         crate::lock_recover(&self.children).transparent_front = Some(tracked);
@@ -651,6 +835,28 @@ impl SystemProcessManager {
     ) -> Result<()> {
         let mut receipts = read_receipt_book(&config.managed_process_receipt_path)?;
         receipts.set(kind, record);
+        write_receipt_book(&config.managed_process_receipt_path, &receipts)
+    }
+
+    fn persist_pending_launch(
+        &self,
+        config: &OllamaTransparentConfig,
+        kind: ManagedProcessKind,
+        pending: Option<PendingLaunchIntent>,
+    ) -> Result<()> {
+        let mut receipts = read_receipt_book(&config.managed_process_receipt_path)?;
+        receipts.set_pending(kind, pending);
+        write_receipt_book(&config.managed_process_receipt_path, &receipts)
+    }
+
+    fn promote_pending_receipt(
+        &self,
+        config: &OllamaTransparentConfig,
+        kind: ManagedProcessKind,
+        record: ManagedProcessControlRecord,
+    ) -> Result<()> {
+        let mut receipts = read_receipt_book(&config.managed_process_receipt_path)?;
+        receipts.promote_pending(kind, record);
         write_receipt_book(&config.managed_process_receipt_path, &receipts)
     }
 

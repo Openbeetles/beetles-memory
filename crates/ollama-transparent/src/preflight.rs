@@ -13,6 +13,7 @@ pub enum PreflightBlockerCode {
     PublicPortOwnedByUnknownProcess,
     PublicPortOwnedByManagedRunner,
     OfficialOllamaStopNotAllowed,
+    ExternalOfficialOllamaRequiresManualClose,
     UpstreamPortUnavailable,
     ManagedRunnerUnavailable,
     GatewayFrontUnavailable,

@@ -10,7 +10,7 @@ use crate::{
     OllamaTransparentError, Result,
 };
 
-const RECEIPT_SCHEMA_VERSION: u32 = 3;
+const RECEIPT_SCHEMA_VERSION: u32 = 4;
 const MAX_RECEIPT_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +19,14 @@ pub(crate) struct ManagedProcessReceiptBook {
     schema_version: u32,
     managed_upstream: Option<ManagedProcessControlRecord>,
     transparent_front: Option<ManagedProcessControlRecord>,
+    pending_managed_upstream: Option<PendingLaunchIntent>,
+    pending_transparent_front: Option<PendingLaunchIntent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PendingLaunchIntent {
+    pub(crate) authority: PersistedProcessAuthority,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +63,85 @@ impl ManagedProcessReceiptBook {
             ManagedProcessKind::ManagedUpstream => self.managed_upstream = record,
             ManagedProcessKind::TransparentFront => self.transparent_front = record,
         }
+    }
+
+    pub(crate) fn get_pending(&self, kind: ManagedProcessKind) -> Option<&PendingLaunchIntent> {
+        match kind {
+            ManagedProcessKind::ManagedUpstream => self.pending_managed_upstream.as_ref(),
+            ManagedProcessKind::TransparentFront => self.pending_transparent_front.as_ref(),
+        }
+    }
+
+    pub(crate) fn set_pending(
+        &mut self,
+        kind: ManagedProcessKind,
+        pending: Option<PendingLaunchIntent>,
+    ) {
+        self.schema_version = RECEIPT_SCHEMA_VERSION;
+        match kind {
+            ManagedProcessKind::ManagedUpstream => self.pending_managed_upstream = pending,
+            ManagedProcessKind::TransparentFront => self.pending_transparent_front = pending,
+        }
+    }
+
+    pub(crate) fn promote_pending(
+        &mut self,
+        kind: ManagedProcessKind,
+        record: ManagedProcessControlRecord,
+    ) {
+        self.schema_version = RECEIPT_SCHEMA_VERSION;
+        match kind {
+            ManagedProcessKind::ManagedUpstream => {
+                self.managed_upstream = Some(record);
+                self.pending_managed_upstream = None;
+            }
+            ManagedProcessKind::TransparentFront => {
+                self.transparent_front = Some(record);
+                self.pending_transparent_front = None;
+            }
+        }
+    }
+
+    pub(crate) fn referenced_sha256_digests(&self) -> Vec<String> {
+        let mut digests = Vec::new();
+        for record in [
+            self.managed_upstream.as_ref(),
+            self.transparent_front.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(identity) = record.process.executable_identity.as_ref() {
+                if let Some(hex) = identity.sha256.strip_prefix("sha256:") {
+                    digests.push(hex.to_string());
+                }
+            }
+            if let Some(PersistedProcessAuthority::LaunchdJob {
+                executable_identity,
+                ..
+            }) = record.authority.as_ref()
+            {
+                if let Some(hex) = executable_identity.sha256.strip_prefix("sha256:") {
+                    digests.push(hex.to_string());
+                }
+            }
+        }
+        for pending in [
+            self.pending_managed_upstream.as_ref(),
+            self.pending_transparent_front.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let PersistedProcessAuthority::LaunchdJob {
+                executable_identity,
+                ..
+            } = &pending.authority;
+            if let Some(hex) = executable_identity.sha256.strip_prefix("sha256:") {
+                digests.push(hex.to_string());
+            }
+        }
+        digests
     }
 }
 
@@ -375,6 +462,64 @@ mod tests {
         std::fs::write(&target, b"{}").expect("symlink target");
         symlink(&target, &path).expect("receipt symlink");
         assert!(read_receipt_book(&path).is_err());
+        std::fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn pending_launch_intent_roundtrips_and_promotes_atomically_at_schema_v4() {
+        let root = root("pending-wal");
+        let path = root.join("control").join("managed-processes.json");
+        let identity = crate::ExecutableFileIdentity {
+            sha256: format!("sha256:{}", "a".repeat(64)),
+            byte_len: 128,
+            unix_mode: 0o500,
+            device: 1,
+            inode: 2,
+        };
+        let authority = PersistedProcessAuthority::LaunchdJob {
+            label: format!(
+                "com.beetlememory.ollama-transparent.upstream.{}.1.1",
+                "a".repeat(16)
+            ),
+            service_target: format!(
+                "gui/{}/com.beetlememory.ollama-transparent.upstream.{}.1.1",
+                unsafe { libc::getuid() },
+                "a".repeat(16)
+            ),
+            executable_path: root.join("program"),
+            executable_identity: identity.clone(),
+        };
+        let mut book = ManagedProcessReceiptBook::default();
+        book.set_pending(
+            ManagedProcessKind::ManagedUpstream,
+            Some(PendingLaunchIntent {
+                authority: authority.clone(),
+            }),
+        );
+        write_receipt_book(&path, &book).expect("write pending intent");
+        let loaded = read_receipt_book(&path).expect("read pending intent");
+        assert_eq!(loaded.schema_version, RECEIPT_SCHEMA_VERSION);
+        assert!(loaded
+            .get_pending(ManagedProcessKind::ManagedUpstream)
+            .is_some());
+        assert_eq!(loaded.referenced_sha256_digests(), vec!["a".repeat(64)]);
+
+        let mut promoted = loaded;
+        promoted.promote_pending(
+            ManagedProcessKind::ManagedUpstream,
+            ManagedProcessControlRecord::new(
+                receipt(99).with_executable_identity(identity),
+                Some(authority),
+            ),
+        );
+        write_receipt_book(&path, &promoted).expect("promote pending intent");
+        let final_book = read_receipt_book(&path).expect("read promoted book");
+        assert!(final_book
+            .get_pending(ManagedProcessKind::ManagedUpstream)
+            .is_none());
+        assert!(final_book
+            .get(ManagedProcessKind::ManagedUpstream)
+            .is_some());
         std::fs::remove_dir_all(root).expect("cleanup");
     }
 }

@@ -2,8 +2,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::process::{ProcessManager, SystemProcessManager};
-use crate::process_authority::AttachedProcessAuthority;
+use crate::process::{OfficialStopAuthorityInspection, ProcessManager, SystemProcessManager};
 use crate::runner::{FileSystemRunnerInstaller, RunnerInstaller};
 use crate::{
     lease::OsTransitionLease, runner::inspect_executable_identity, GatewayFrontReport,
@@ -130,7 +129,7 @@ struct TransitionLease<'a> {
     from_state: OllamaTransparentState,
     controller_state: &'a Mutex<ControllerState>,
     committed: bool,
-    _os_lease: OsTransitionLease,
+    os_lease: Option<OsTransitionLease>,
 }
 
 impl TransitionLease<'_> {
@@ -150,6 +149,7 @@ impl TransitionLease<'_> {
         mut self,
         report: OllamaTransparentTransitionReport,
     ) -> Result<OllamaTransparentTransitionReport> {
+        drop(self.os_lease.take());
         {
             let mut state = crate::lock_recover(self.controller_state);
             if state.active_transition != Some(self.record) {
@@ -167,6 +167,7 @@ impl TransitionLease<'_> {
     }
 
     fn commit_exclusive(mut self) -> Result<()> {
+        drop(self.os_lease.take());
         {
             let mut state = crate::lock_recover(self.controller_state);
             if state.active_transition != Some(self.record) {
@@ -184,12 +185,31 @@ impl TransitionLease<'_> {
 
 impl Drop for TransitionLease<'_> {
     fn drop(&mut self) {
+        drop(self.os_lease.take());
         if self.committed {
             return;
         }
         let mut state = crate::lock_recover(self.controller_state);
         if state.active_transition == Some(self.record) {
             state.state = self.from_state;
+            state.active_transition = None;
+        }
+    }
+}
+
+struct PendingTransitionReservation<'a> {
+    record: TransitionLeaseRecord,
+    controller_state: &'a Mutex<ControllerState>,
+    disarmed: bool,
+}
+
+impl Drop for PendingTransitionReservation<'_> {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        let mut state = crate::lock_recover(self.controller_state);
+        if state.active_transition == Some(self.record) {
             state.active_transition = None;
         }
     }
@@ -239,34 +259,51 @@ where
     }
 
     fn begin_transition(&self, kind: TransitionKind) -> Result<TransitionLease<'_>> {
-        let mut state = crate::lock_recover(&self.state);
-        if let Some(active) = state.active_transition {
-            return Err(OllamaTransparentError::preflight_rejected(format!(
-                "transparent transition {:?} lease {} is already active",
-                active.kind, active.id
-            )));
-        }
-        let lease_id = state.next_lease_id;
-        let next_lease_id = lease_id.checked_add(1).ok_or_else(|| {
-            OllamaTransparentError::preflight_rejected("transition lease id exhausted")
-        })?;
-        let os_lease = OsTransitionLease::acquire(&self.config.transition_lease_path)?;
-        let lease_record = TransitionLeaseRecord { id: lease_id, kind };
-        let from_state = state.state;
-        state.next_lease_id = next_lease_id;
-        state.active_transition = Some(lease_record);
-        state.state = match kind {
-            TransitionKind::Enable => OllamaTransparentState::Enabling,
-            TransitionKind::Disable => OllamaTransparentState::Disabling,
-            TransitionKind::OpenApp => from_state,
+        let (lease_record, from_state) = {
+            let mut state = crate::lock_recover(&self.state);
+            if let Some(active) = state.active_transition {
+                return Err(OllamaTransparentError::preflight_rejected(format!(
+                    "transparent transition {:?} lease {} is already active",
+                    active.kind, active.id
+                )));
+            }
+            let lease_id = state.next_lease_id;
+            let next_lease_id = lease_id.checked_add(1).ok_or_else(|| {
+                OllamaTransparentError::preflight_rejected("transition lease id exhausted")
+            })?;
+            let lease_record = TransitionLeaseRecord { id: lease_id, kind };
+            let from_state = state.state;
+            state.next_lease_id = next_lease_id;
+            state.active_transition = Some(lease_record);
+            (lease_record, from_state)
         };
-        drop(state);
+        let mut reservation = PendingTransitionReservation {
+            record: lease_record,
+            controller_state: &self.state,
+            disarmed: false,
+        };
+        let os_lease = OsTransitionLease::acquire(&self.config.transition_lease_path)?;
+        {
+            let mut state = crate::lock_recover(&self.state);
+            if state.active_transition != Some(lease_record) {
+                return Err(OllamaTransparentError::preflight_rejected(format!(
+                    "transition lease {} lost reservation before activation",
+                    lease_record.id
+                )));
+            }
+            state.state = match kind {
+                TransitionKind::Enable => OllamaTransparentState::Enabling,
+                TransitionKind::Disable => OllamaTransparentState::Disabling,
+                TransitionKind::OpenApp => from_state,
+            };
+        }
+        reservation.disarmed = true;
         Ok(TransitionLease {
             record: lease_record,
             from_state,
             controller_state: &self.state,
             committed: false,
-            _os_lease: os_lease,
+            os_lease: Some(os_lease),
         })
     }
 }
@@ -287,7 +324,8 @@ where
 {
     fn preflight(&self) -> Result<OllamaTransparentPreflightReport> {
         let observed_lease_id = crate::lock_recover(&self.state).next_lease_id;
-        let report = build_preflight_report(&self.config, &self.ports, &self.runner)?;
+        let report =
+            build_preflight_report(&self.config, &self.ports, &self.runner, &self.processes)?;
         if !report.accepted {
             let mut state = crate::lock_recover(&self.state);
             if state.active_transition.is_none() && state.next_lease_id == observed_lease_id {
@@ -310,7 +348,25 @@ where
         let mut steps = Vec::new();
         let mut progress = EnableProgress::default();
 
-        let preflight = match build_preflight_report(&effective_config, &self.ports, &self.runner) {
+        if let Err(error) = self.processes.reconcile_pending_launches(&effective_config) {
+            let failed = TransitionStepReport::failed(TransitionStep::Preflight, error.to_string());
+            let report = OllamaTransparentTransitionReport {
+                from_state,
+                to_state: OllamaTransparentState::Degraded,
+                outcome: TransitionOutcome::Failed,
+                steps: vec![failed.clone()],
+                failing_step: Some(failed),
+                rollback: None,
+            };
+            return lease.commit_report(report);
+        }
+
+        let preflight = match build_preflight_report(
+            &effective_config,
+            &self.ports,
+            &self.runner,
+            &self.processes,
+        ) {
             Ok(report) => report,
             Err(error) => {
                 let failed =
@@ -374,8 +430,27 @@ where
             return lease.commit_report(report);
         }
 
+        let Some(gateway_executable) = preflight.gateway_executable.as_ref() else {
+            let failed = TransitionStepReport::failed(
+                TransitionStep::Preflight,
+                "accepted preflight omitted gateway executable identity",
+            );
+            let report = OllamaTransparentTransitionReport {
+                from_state,
+                to_state: OllamaTransparentState::PreflightFailed,
+                outcome: TransitionOutcome::Rejected,
+                steps: vec![failed.clone()],
+                failing_step: Some(failed),
+                rollback: None,
+            };
+            return lease.commit_report(report);
+        };
+
         if let Some(stop_plan) = preflight.stop_plan.as_ref() {
-            match self.processes.stop_official_ollama(stop_plan) {
+            match self
+                .processes
+                .stop_official_ollama(&effective_config, stop_plan)
+            {
                 Ok(_) => {
                     progress.official_stopped = true;
                     steps.push(TransitionStepReport::ok(TransitionStep::StopOfficialOllama));
@@ -450,11 +525,6 @@ where
             }
         }
 
-        let gateway_executable = preflight.gateway_executable.as_ref().ok_or_else(|| {
-            OllamaTransparentError::preflight_rejected(
-                "accepted preflight omitted gateway executable identity",
-            )
-        })?;
         match self
             .processes
             .start_transparent_front(&effective_config, gateway_executable)
@@ -526,6 +596,15 @@ where
         let from_state = lease.from_state;
         let mut steps = Vec::new();
         let mut failing_step = None;
+
+        if let Err(error) = self.processes.reconcile_pending_launches(&self.config) {
+            let failed = TransitionStepReport::failed(
+                TransitionStep::StopTransparentFront,
+                error.to_string(),
+            );
+            steps.push(failed.clone());
+            failing_step = Some(failed);
+        }
 
         match self.processes.stop_transparent_front(&self.config) {
             Ok(_) => steps.push(TransitionStepReport::ok(
@@ -680,7 +759,7 @@ where
     ) -> Result<OllamaTransparentTransitionReport> {
         let failed = TransitionStepReport::failed(failing_step, error.to_string());
         steps.push(failed.clone());
-        lease.set_state(OllamaTransparentState::RollingBack)?;
+        let _ = lease.set_state(OllamaTransparentState::RollingBack);
         let rollback = self.rollback_enable_failure(progress);
         let to_state = if rollback.completed {
             OllamaTransparentState::Disabled
@@ -745,14 +824,16 @@ where
     }
 }
 
-fn build_preflight_report<P, R>(
+fn build_preflight_report<P, R, M>(
     config: &OllamaTransparentConfig,
     ports: &P,
     runner: &R,
+    processes: &M,
 ) -> Result<OllamaTransparentPreflightReport>
 where
     P: PortOwnerObserver,
     R: RunnerInstaller,
+    M: ProcessManager,
 {
     config.validate()?;
     let public_port = ports.inspect(config.public_bind)?;
@@ -837,19 +918,26 @@ where
                         blockers,
                     ));
                 }
-                if !AttachedProcessAuthority::is_supported() {
-                    blockers.push(PreflightBlocker::new(
-                        PreflightBlockerCode::PublicPortOwnedByUnknownProcess,
-                        "platform cannot retain a stable authority for externally launched Ollama; close the official app before enabling transparent mode",
-                    ));
-                    return Ok(report_from_parts(
-                        public_port,
-                        upstream_port,
-                        managed_runner,
-                        gateway_executable,
-                        stop_plan,
-                        blockers,
-                    ));
+                match processes.inspect_official_stop_authority(
+                    config,
+                    public_port.bind,
+                    &process,
+                )? {
+                    OfficialStopAuthorityInspection::Supported => {}
+                    OfficialStopAuthorityInspection::RequiresManualClose(message) => {
+                        blockers.push(PreflightBlocker::new(
+                            PreflightBlockerCode::ExternalOfficialOllamaRequiresManualClose,
+                            message,
+                        ));
+                        return Ok(report_from_parts(
+                            public_port,
+                            upstream_port,
+                            managed_runner,
+                            gateway_executable,
+                            stop_plan,
+                            blockers,
+                        ));
+                    }
                 }
                 stop_plan = Some(OfficialOllamaStopPlan {
                     allowed: true,

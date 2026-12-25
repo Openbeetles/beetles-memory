@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use super::ControllerCore;
-use crate::process::ProcessManager;
+use crate::process::{OfficialStopAuthorityInspection, ProcessManager};
 use crate::runner::RunnerInstaller;
 use crate::{
     inspect_executable_identity, ClassifyPortOwnerRequest, ExecutableFileIdentity,
@@ -133,7 +133,6 @@ fn preflight_rejects_official_ollama_owner_until_user_allows_stop() {
 }
 
 #[test]
-#[cfg(any(target_os = "linux", windows))]
 fn preflight_builds_stop_plan_for_official_ollama_when_allowed() {
     let config = test_config(true);
     let official = official_process(&config, 301, "start-301");
@@ -153,29 +152,16 @@ fn preflight_builds_stop_plan_for_official_ollama_when_allowed() {
 
     let report = controller.preflight().expect("preflight report");
 
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        assert!(report.accepted);
-        assert_eq!(report.resulting_state, OllamaTransparentState::Disabled);
-        let stop_plan = report.stop_plan.expect("official stop plan");
-        assert_eq!(stop_plan.targets.len(), 1);
-        assert_eq!(stop_plan.targets[0].bind, config.public_bind);
-        assert_eq!(stop_plan.targets[0].process, official);
-        assert!(stop_plan.allowed);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        assert!(!report.accepted);
-        assert!(report.stop_plan.is_none());
-        assert!(report
-            .blockers
-            .iter()
-            .any(|blocker| blocker.message.contains("cannot retain a stable authority")));
-    }
+    assert!(report.accepted);
+    assert_eq!(report.resulting_state, OllamaTransparentState::Disabled);
+    let stop_plan = report.stop_plan.expect("official stop plan");
+    assert_eq!(stop_plan.targets.len(), 1);
+    assert_eq!(stop_plan.targets[0].bind, config.public_bind);
+    assert_eq!(stop_plan.targets[0].process, official);
+    assert!(stop_plan.allowed);
 }
 
 #[test]
-#[cfg(target_os = "macos")]
 fn preflight_rejects_external_official_ollama_without_stable_process_authority() {
     let config = test_config(true);
     let official = official_process(&config, 301, "start-301");
@@ -186,7 +172,7 @@ fn preflight_rejects_external_official_ollama_without_stable_process_authority()
             PortBindingReport::empty(config.upstream_bind),
         ),
         MockRunner::installed(),
-        MockProcesses::default(),
+        MockProcesses::require_manual_close(),
     );
 
     let report = controller.preflight().expect("preflight report");
@@ -196,7 +182,8 @@ fn preflight_rejects_external_official_ollama_without_stable_process_authority()
     assert!(report
         .blockers
         .iter()
-        .any(|blocker| blocker.message.contains("cannot retain a stable authority")));
+        .any(|blocker| blocker.code
+            == PreflightBlockerCode::ExternalOfficialOllamaRequiresManualClose));
 }
 
 #[test]
@@ -355,9 +342,38 @@ impl RunnerInstaller for MockRunner {
 #[derive(Default)]
 struct MockProcesses {
     actions: Mutex<Vec<String>>,
+    require_manual_close: bool,
+}
+
+impl MockProcesses {
+    fn require_manual_close() -> Self {
+        Self {
+            actions: Mutex::new(Vec::new()),
+            require_manual_close: true,
+        }
+    }
 }
 
 impl ProcessManager for MockProcesses {
+    fn inspect_official_stop_authority(
+        &self,
+        _config: &OllamaTransparentConfig,
+        _bind: SocketAddr,
+        _process: &ObservedProcess,
+    ) -> crate::Result<OfficialStopAuthorityInspection> {
+        if self.require_manual_close {
+            Ok(OfficialStopAuthorityInspection::RequiresManualClose(
+                "standalone ollama serve must be closed manually".to_string(),
+            ))
+        } else {
+            Ok(OfficialStopAuthorityInspection::Supported)
+        }
+    }
+
+    fn reconcile_pending_launches(&self, _config: &OllamaTransparentConfig) -> crate::Result<()> {
+        Ok(())
+    }
+
     fn inspect_managed_process_ownership(
         &self,
         _config: &OllamaTransparentConfig,
@@ -367,6 +383,7 @@ impl ProcessManager for MockProcesses {
 
     fn stop_official_ollama(
         &self,
+        _config: &OllamaTransparentConfig,
         _plan: &crate::OfficialOllamaStopPlan,
     ) -> crate::Result<Vec<crate::ProcessActionReport>> {
         self.actions

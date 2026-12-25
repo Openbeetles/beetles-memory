@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -53,7 +54,7 @@ impl OsTransitionLease {
         let receipt = current_process_receipt()?;
         write_receipt(&mut file, &receipt)?;
         let persisted = read_receipt(&mut file)?;
-        if persisted != receipt || !receipt_matches_live_process(&persisted) {
+        if persisted != receipt {
             return Err(OllamaTransparentError::transition_lease_failed(
                 "persisted transition receipt failed exact readback validation",
             ));
@@ -66,13 +67,19 @@ impl OsTransitionLease {
 }
 
 fn current_process_receipt() -> Result<TransitionProcessReceipt> {
+    static SELF_PROCESS_RECEIPT: OnceLock<TransitionProcessReceipt> = OnceLock::new();
     let pid = std::process::id();
+    if let Some(cached) = SELF_PROCESS_RECEIPT.get() {
+        if cached.pid == pid {
+            return Ok(cached.clone());
+        }
+    }
     let observed = observe_process(pid, None).ok_or_else(|| {
         OllamaTransparentError::transition_lease_failed(
             "failed to observe current process exact executable/start identity",
         )
     })?;
-    Ok(TransitionProcessReceipt {
+    let receipt = TransitionProcessReceipt {
         version: 1,
         pid,
         start_identity: observed.start_identity.ok_or_else(|| {
@@ -86,7 +93,9 @@ fn current_process_receipt() -> Result<TransitionProcessReceipt> {
                 "current process executable identity is unavailable",
             )
         })?,
-    })
+    };
+    let _ = SELF_PROCESS_RECEIPT.set(receipt.clone());
+    Ok(receipt)
 }
 
 fn receipt_matches_live_process(receipt: &TransitionProcessReceipt) -> bool {

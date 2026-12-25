@@ -4,6 +4,8 @@ mod config;
 mod controller;
 mod error;
 mod lease;
+#[cfg(target_os = "macos")]
+mod macos_app_quit;
 mod port_owner;
 mod preflight;
 mod process;

@@ -50,6 +50,22 @@ impl std::fmt::Debug for SpawnedProcess {
 }
 
 impl SpawnedProcess {
+    pub(crate) fn prepare_launch_authority(
+        executable: &PublishedExecutable,
+        kind: ManagedProcessKind,
+    ) -> Result<Option<PersistedProcessAuthority>> {
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Some(LaunchdJobAuthority::prepare_plan(executable, kind)?))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (executable, kind);
+            Ok(None)
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn spawn(
         command: Command,
         executable: &PublishedExecutable,
@@ -57,13 +73,45 @@ impl SpawnedProcess {
         stdout_path: &Path,
         stderr_path: &Path,
     ) -> Result<Self> {
+        let planned = Self::prepare_launch_authority(executable, kind)?;
+        Self::spawn_with_planned(
+            command,
+            executable,
+            kind,
+            planned.as_ref(),
+            stdout_path,
+            stderr_path,
+        )
+    }
+
+    pub(crate) fn spawn_with_planned(
+        command: Command,
+        executable: &PublishedExecutable,
+        kind: ManagedProcessKind,
+        planned: Option<&PersistedProcessAuthority>,
+        stdout_path: &Path,
+        stderr_path: &Path,
+    ) -> Result<Self> {
         #[cfg(not(target_os = "macos"))]
-        let _ = kind;
+        let _ = (kind, planned);
 
         #[cfg(target_os = "macos")]
         {
-            let authority =
-                LaunchdJobAuthority::submit(&command, executable, kind, stdout_path, stderr_path)?;
+            let fallback_plan;
+            let plan = match planned {
+                Some(plan) => plan,
+                None => {
+                    fallback_plan = LaunchdJobAuthority::prepare_plan(executable, kind)?;
+                    &fallback_plan
+                }
+            };
+            let authority = LaunchdJobAuthority::submit_prepared(
+                &command,
+                executable,
+                plan,
+                stdout_path,
+                stderr_path,
+            )?;
             Ok(Self {
                 pid: authority.pid,
                 owner: SpawnOwner::Launchd(authority),
@@ -121,6 +169,37 @@ impl SpawnedProcess {
             SpawnOwner::Direct { .. } => None,
             #[cfg(target_os = "macos")]
             SpawnOwner::Launchd(authority) => Some(authority.persisted()),
+        }
+    }
+
+    pub(crate) fn reconcile_pending_launch(
+        config: &OllamaTransparentConfig,
+        kind: ManagedProcessKind,
+        authority: &PersistedProcessAuthority,
+    ) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            LaunchdJobAuthority::reconcile_pending(config, kind, authority)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (config, kind, authority);
+            Ok(())
+        }
+    }
+
+    pub(crate) fn abort_planned_launch(authority: &PersistedProcessAuthority) {
+        #[cfg(target_os = "macos")]
+        {
+            let PersistedProcessAuthority::LaunchdJob { service_target, .. } = authority;
+            let _ = Command::new("launchctl")
+                .args(["bootout", service_target])
+                .output();
+            wait_until_launchd_stopped(service_target);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = authority;
         }
     }
 
@@ -315,6 +394,7 @@ impl DirectProcessAuthority {
     }
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) struct AttachedProcessAuthority {
     #[cfg(target_os = "linux")]
     authority: DirectProcessAuthority,
@@ -322,6 +402,7 @@ pub(crate) struct AttachedProcessAuthority {
     handle: std::os::windows::io::OwnedHandle,
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl AttachedProcessAuthority {
     pub(crate) const fn is_supported() -> bool {
         cfg!(any(target_os = "linux", windows))
@@ -407,21 +488,13 @@ struct LaunchdJobAuthority {
 
 #[cfg(target_os = "macos")]
 impl LaunchdJobAuthority {
-    fn submit(
-        command: &Command,
+    fn prepare_plan(
         executable: &PublishedExecutable,
         kind: ManagedProcessKind,
-        stdout_path: &Path,
-        stderr_path: &Path,
-    ) -> Result<Self> {
+    ) -> Result<PersistedProcessAuthority> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static JOB_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-        if command.get_program() != executable.path() {
-            return Err(process_error(
-                "launchd command is not bound to the published executable",
-            ));
-        }
         let digest_tag = executable
             .identity()
             .sha256
@@ -438,10 +511,39 @@ impl LaunchdJobAuthority {
             JOB_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         );
         let service_target = format!("gui/{}/{label}", unsafe { libc::getuid() });
+        Ok(PersistedProcessAuthority::LaunchdJob {
+            label,
+            service_target,
+            executable_path: executable.path().to_path_buf(),
+            executable_identity: executable.identity().clone(),
+        })
+    }
+
+    fn submit_prepared(
+        command: &Command,
+        executable: &PublishedExecutable,
+        planned: &PersistedProcessAuthority,
+        stdout_path: &Path,
+        stderr_path: &Path,
+    ) -> Result<Self> {
+        let PersistedProcessAuthority::LaunchdJob {
+            label,
+            service_target,
+            executable_path,
+            executable_identity,
+        } = planned;
+        if command.get_program() != executable.path()
+            || executable_path != executable.path()
+            || executable_identity != executable.identity()
+        {
+            return Err(process_error(
+                "launchd command is not bound to the published executable",
+            ));
+        }
         let mut launchctl = Command::new("launchctl");
         launchctl
             .arg("submit")
-            .args(["-l", &label, "-o"])
+            .args(["-l", label, "-o"])
             .arg(stdout_path)
             .arg("-e")
             .arg(stderr_path)
@@ -473,17 +575,17 @@ impl LaunchdJobAuthority {
             )));
         }
         for _ in 0..100 {
-            if let Some(snapshot) = launchd_job_snapshot(&service_target)? {
+            if let Some(snapshot) = launchd_job_snapshot(service_target)? {
                 if snapshot.program != executable.path() {
                     let _ = Command::new("launchctl")
-                        .args(["bootout", &service_target])
+                        .args(["bootout", service_target])
                         .status();
                     return Err(process_error(
                         "launchd published a program path different from the immutable executable",
                     ));
                 }
                 return Ok(Self {
-                    service_target,
+                    service_target: service_target.clone(),
                     pid: snapshot.pid,
                     executable: executable.clone(),
                 });
@@ -491,32 +593,18 @@ impl LaunchdJobAuthority {
             std::thread::sleep(Duration::from_millis(10));
         }
         let _ = Command::new("launchctl")
-            .args(["bootout", &service_target])
+            .args(["bootout", service_target])
             .status();
         Err(process_error(format!(
             "launchd job {service_target} did not publish a pid"
         )))
     }
 
-    fn persisted(&self) -> PersistedProcessAuthority {
-        let label = self.service_target.rsplit_once('/').map_or_else(
-            || self.service_target.clone(),
-            |(_, label)| label.to_string(),
-        );
-        PersistedProcessAuthority::LaunchdJob {
-            label,
-            service_target: self.service_target.clone(),
-            executable_path: self.executable.path().to_path_buf(),
-            executable_identity: self.executable.identity().clone(),
-        }
-    }
-
-    fn recover(
+    fn validate_persisted_authority(
         config: &OllamaTransparentConfig,
         kind: ManagedProcessKind,
-        receipt: &crate::ObservedProcess,
         persisted: &PersistedProcessAuthority,
-    ) -> Result<Self> {
+    ) -> Result<PublishedExecutable> {
         let PersistedProcessAuthority::LaunchdJob {
             label,
             service_target,
@@ -533,13 +621,6 @@ impl LaunchdJobAuthority {
             executable_path,
             executable_identity,
         )?;
-        if receipt.executable != *executable_path
-            || receipt.executable_identity.as_ref() != Some(executable_identity)
-        {
-            return Err(process_error(
-                "persisted process receipt is not bound to its launchd executable authority",
-            ));
-        }
         let digest_tag = executable_identity
             .sha256
             .strip_prefix("sha256:")
@@ -565,6 +646,75 @@ impl LaunchdJobAuthority {
         if service_target != &expected_target {
             return Err(process_error(
                 "persisted launchd authority is outside the current user bootstrap domain",
+            ));
+        }
+        Ok(executable)
+    }
+
+    fn reconcile_pending(
+        config: &OllamaTransparentConfig,
+        kind: ManagedProcessKind,
+        persisted: &PersistedProcessAuthority,
+    ) -> Result<()> {
+        let _executable = Self::validate_persisted_authority(config, kind, persisted)?;
+        let PersistedProcessAuthority::LaunchdJob {
+            service_target,
+            executable_path,
+            ..
+        } = persisted;
+        let Some(snapshot) = launchd_job_snapshot(service_target)? else {
+            return Ok(());
+        };
+        if snapshot.program != *executable_path {
+            return Err(process_error(
+                "pending launchd job program does not match the executable bound in the intent",
+            ));
+        }
+        let output = Command::new("launchctl")
+            .args(["bootout", service_target])
+            .output()
+            .map_err(|error| process_error(format!("launchctl bootout failed: {error}")))?;
+        if !output.status.success() && launchd_job_snapshot(service_target)?.is_some() {
+            return Err(process_error(format!(
+                "launchctl bootout rejected pending {service_target}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        wait_until_launchd_stopped(service_target);
+        Ok(())
+    }
+
+    fn persisted(&self) -> PersistedProcessAuthority {
+        let label = self.service_target.rsplit_once('/').map_or_else(
+            || self.service_target.clone(),
+            |(_, label)| label.to_string(),
+        );
+        PersistedProcessAuthority::LaunchdJob {
+            label,
+            service_target: self.service_target.clone(),
+            executable_path: self.executable.path().to_path_buf(),
+            executable_identity: self.executable.identity().clone(),
+        }
+    }
+
+    fn recover(
+        config: &OllamaTransparentConfig,
+        kind: ManagedProcessKind,
+        receipt: &crate::ObservedProcess,
+        persisted: &PersistedProcessAuthority,
+    ) -> Result<Self> {
+        let executable = Self::validate_persisted_authority(config, kind, persisted)?;
+        let PersistedProcessAuthority::LaunchdJob {
+            service_target,
+            executable_path,
+            executable_identity,
+            ..
+        } = persisted;
+        if receipt.executable != *executable_path
+            || receipt.executable_identity.as_ref() != Some(executable_identity)
+        {
+            return Err(process_error(
+                "persisted process receipt is not bound to its launchd executable authority",
             ));
         }
         let Some(snapshot) = launchd_job_snapshot(service_target)? else {
@@ -625,16 +775,21 @@ impl LaunchdJobAuthority {
     }
 
     fn wait_until_stopped(&self) {
-        for _ in 0..100 {
-            if launchd_job_snapshot(&self.service_target)
-                .ok()
-                .flatten()
-                .is_none()
-            {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        wait_until_launchd_stopped(&self.service_target);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn wait_until_launchd_stopped(service_target: &str) {
+    for _ in 0..100 {
+        if launchd_job_snapshot(service_target)
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            return;
         }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

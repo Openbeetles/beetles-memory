@@ -4,9 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use super::ControllerCore;
-#[cfg(any(target_os = "linux", windows))]
 use crate::inspect_executable_identity;
-use crate::process::ProcessManager;
+use crate::process::{OfficialStopAuthorityInspection, ProcessManager};
 use crate::runner::RunnerInstaller;
 use crate::{
     ExecutableFileIdentity, ManagedRunnerReport, OllamaTransparentConfig,
@@ -17,7 +16,6 @@ use crate::{
 static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[test]
-#[cfg(any(target_os = "linux", windows))]
 fn enable_success_stops_official_starts_runner_front_and_opens_app() {
     let config = test_config(true);
     let controller = controller(
@@ -44,6 +42,7 @@ fn enable_success_stops_official_starts_runner_front_and_opens_app() {
     assert_eq!(
         controller.processes().actions(),
         vec![
+            "reconcile_pending",
             "stop_official",
             "start_upstream",
             "probe_upstream",
@@ -59,7 +58,6 @@ fn enable_success_stops_official_starts_runner_front_and_opens_app() {
 }
 
 #[test]
-#[cfg(any(target_os = "linux", windows))]
 fn enable_failure_after_public_front_starts_rolls_back_front_upstream_and_app() {
     let config = test_config(true);
     let controller = controller(
@@ -104,6 +102,7 @@ fn enable_failure_after_public_front_starts_rolls_back_front_upstream_and_app() 
     assert_eq!(
         controller.processes().actions(),
         vec![
+            "reconcile_pending",
             "stop_official",
             "start_upstream",
             "probe_upstream",
@@ -143,7 +142,10 @@ fn enable_failure_before_any_owned_process_starts_returns_disabled_without_rollb
     assert!(!rollback.attempted);
     assert!(rollback.completed);
     assert!(rollback.steps.is_empty());
-    assert_eq!(controller.processes().actions(), vec!["start_upstream"]);
+    assert_eq!(
+        controller.processes().actions(),
+        vec!["reconcile_pending", "start_upstream"]
+    );
 }
 
 #[test]
@@ -177,7 +179,7 @@ fn enable_is_idempotent_when_ports_are_already_transparently_owned() {
 
     assert_eq!(report.outcome, TransitionOutcome::Completed);
     assert_eq!(report.to_state, OllamaTransparentState::Active);
-    assert_eq!(controller.processes().actions(), Vec::<String>::new());
+    assert_eq!(controller.processes().actions(), vec!["reconcile_pending"]);
     assert_eq!(controller.runner().actions(), vec!["inspect_runner"]);
 }
 
@@ -209,6 +211,10 @@ fn status_rejects_managed_looking_ports_without_persisted_launch_receipts_after_
     let status = controller.status().expect("status");
 
     assert_eq!(status.state, OllamaTransparentState::Degraded);
+    assert!(
+        controller.processes().actions().is_empty(),
+        "read-only status() MUST NOT invoke reconcile_pending_launches or any mutating process action"
+    );
 }
 
 #[test]
@@ -248,7 +254,13 @@ fn disable_releases_public_front_stops_managed_upstream_and_restores_official_ap
     assert_eq!(report.to_state, OllamaTransparentState::Disabled);
     assert_eq!(
         controller.processes().actions(),
-        vec!["stop_front", "stop_upstream", "open_app"]
+        vec![
+            "reconcile_pending",
+            "reconcile_pending",
+            "stop_front",
+            "stop_upstream",
+            "open_app"
+        ]
     );
 }
 
@@ -394,7 +406,6 @@ fn test_config(allow_stop_official_ollama: bool) -> OllamaTransparentConfig {
     config
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn official_process(
     config: &OllamaTransparentConfig,
     pid: u32,
@@ -540,6 +551,23 @@ impl MockProcesses {
 }
 
 impl ProcessManager for MockProcesses {
+    fn inspect_official_stop_authority(
+        &self,
+        _config: &OllamaTransparentConfig,
+        _bind: SocketAddr,
+        _process: &crate::ObservedProcess,
+    ) -> crate::Result<OfficialStopAuthorityInspection> {
+        Ok(OfficialStopAuthorityInspection::Supported)
+    }
+
+    fn reconcile_pending_launches(&self, _config: &OllamaTransparentConfig) -> crate::Result<()> {
+        self.actions
+            .lock()
+            .expect("actions")
+            .push("reconcile_pending".to_string());
+        Ok(())
+    }
+
     fn inspect_managed_process_ownership(
         &self,
         _config: &OllamaTransparentConfig,
@@ -563,6 +591,7 @@ impl ProcessManager for MockProcesses {
 
     fn stop_official_ollama(
         &self,
+        _config: &OllamaTransparentConfig,
         _plan: &crate::OfficialOllamaStopPlan,
     ) -> crate::Result<Vec<crate::ProcessActionReport>> {
         self.actions

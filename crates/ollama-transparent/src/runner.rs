@@ -274,7 +274,149 @@ fn publish_open_file(
         ))
     })?;
     set_directory_owner_only_mode(&parent, 0o500)?;
-    validate_published_content(config, kind, &path, expected)
+    let published = validate_published_content(config, kind, &path, expected)?;
+    if let Some(current_hex) = published.identity.sha256.strip_prefix("sha256:") {
+        gc_stale_object_directories(config, kind, current_hex);
+    }
+    Ok(published)
+}
+
+#[cfg(unix)]
+fn gc_stale_object_directories(
+    config: &OllamaTransparentConfig,
+    kind: PublishedExecutableKind,
+    current_hex: &str,
+) {
+    use std::collections::BTreeSet;
+    use std::ffi::{CStr, CString};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::MetadataExt;
+
+    const KEEP_LATEST_VERSIONS: usize = 2;
+
+    let Ok(book) = crate::process_receipt::read_receipt_book(&config.managed_process_receipt_path)
+    else {
+        return;
+    };
+    let mut keep: BTreeSet<String> = book.referenced_sha256_digests().into_iter().collect();
+    keep.insert(current_hex.to_string());
+
+    let Some(owner_parent) = config.managed_runner_path.parent() else {
+        return;
+    };
+    let kind_dir_path = owner_parent.join("objects").join(kind.directory_name());
+    let Ok(kind_dir) = secure_open_directory(&kind_dir_path, false) else {
+        return;
+    };
+    let dup_fd = unsafe { libc::dup(kind_dir.as_raw_fd()) };
+    if dup_fd < 0 {
+        return;
+    }
+    let dir_stream = unsafe { libc::fdopendir(dup_fd) };
+    if dir_stream.is_null() {
+        unsafe { libc::close(dup_fd) };
+        return;
+    }
+
+    let current_euid = unsafe { libc::geteuid() };
+    let mut candidates: Vec<(i64, String)> = Vec::new();
+    loop {
+        let entry = unsafe { libc::readdir(dir_stream) };
+        if entry.is_null() {
+            break;
+        }
+        let name_cstr = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        let Ok(name) = name_cstr.to_str() else {
+            continue;
+        };
+        if name.len() != 64 || !name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            continue;
+        }
+        let Ok(c_name) = CString::new(name) else {
+            continue;
+        };
+        let mut st = unsafe { std::mem::zeroed::<libc::stat>() };
+        if unsafe {
+            libc::fstatat(
+                kind_dir.as_raw_fd(),
+                c_name.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            continue;
+        }
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR || st.st_uid != current_euid {
+            continue;
+        }
+        candidates.push((st.st_mtime as i64, name.to_string()));
+    }
+    unsafe { libc::closedir(dir_stream) };
+
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, name) in candidates.iter().take(KEEP_LATEST_VERSIONS) {
+        keep.insert(name.clone());
+    }
+    for (_, name) in candidates {
+        if keep.contains(&name) {
+            continue;
+        }
+        let Ok(c_name) = CString::new(name.as_str()) else {
+            continue;
+        };
+        let dir_fd = unsafe {
+            libc::openat(
+                kind_dir.as_raw_fd(),
+                c_name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if dir_fd < 0 {
+            continue;
+        }
+        let digest_dir = unsafe { File::from_raw_fd(dir_fd) };
+        let Ok(meta) = digest_dir.metadata() else {
+            continue;
+        };
+        if meta.uid() != current_euid {
+            continue;
+        }
+        if unsafe { libc::fchmod(digest_dir.as_raw_fd(), 0o700) } != 0 {
+            continue;
+        }
+        let child_dup = unsafe { libc::dup(digest_dir.as_raw_fd()) };
+        if child_dup >= 0 {
+            let child_stream = unsafe { libc::fdopendir(child_dup) };
+            if !child_stream.is_null() {
+                loop {
+                    let child = unsafe { libc::readdir(child_stream) };
+                    if child.is_null() {
+                        break;
+                    }
+                    let cname = unsafe { CStr::from_ptr((*child).d_name.as_ptr()) };
+                    if cname.to_bytes() == b"." || cname.to_bytes() == b".." {
+                        continue;
+                    }
+                    let _ = unsafe { libc::unlinkat(digest_dir.as_raw_fd(), cname.as_ptr(), 0) };
+                }
+                unsafe { libc::closedir(child_stream) };
+            } else {
+                unsafe { libc::close(child_dup) };
+            }
+        }
+        drop(digest_dir);
+        let _ =
+            unsafe { libc::unlinkat(kind_dir.as_raw_fd(), c_name.as_ptr(), libc::AT_REMOVEDIR) };
+    }
+}
+
+#[cfg(not(unix))]
+fn gc_stale_object_directories(
+    _config: &OllamaTransparentConfig,
+    _kind: PublishedExecutableKind,
+    _current_hex: &str,
+) {
 }
 
 fn validate_published_content(
@@ -1139,6 +1281,73 @@ mod tests {
         assert!(error
             .message()
             .contains("identity changed before immutable publication"));
+    }
+
+    #[test]
+    fn stale_0o500_object_directories_gc_keeps_top_2_and_active_receipt_digest() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TestRoot::new("object-gc");
+        let mut config = test_config(&root.path);
+        fs::create_dir_all(config.official_ollama_binary.parent().unwrap()).unwrap();
+
+        let mut published_dirs = Vec::new();
+        let mut published_identities = Vec::new();
+        for version in 1u8..=4u8 {
+            let gateway_path = root.path.join(format!("bm-llm-gateway-v{version}"));
+            fs::write(&gateway_path, format!("gateway-binary-payload-v{version}")).unwrap();
+            let mut perms = fs::metadata(&gateway_path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&gateway_path, perms).unwrap();
+            config.gateway_binary_path = gateway_path;
+            let expected = inspect_executable_identity(&config.gateway_binary_path).unwrap();
+            let pub_exec = publish_gateway_executable(&config, &expected).unwrap();
+            let digest_dir = pub_exec.path().parent().unwrap().to_path_buf();
+            published_dirs.push(digest_dir);
+            published_identities.push(pub_exec.identity().clone());
+
+            if version == 1 {
+                // Pin version 1 in managed-processes.json so GC must never delete it.
+                let mut book = crate::process_receipt::ManagedProcessReceiptBook::default();
+                book.set(
+                    crate::ManagedProcessKind::TransparentFront,
+                    Some(crate::process_receipt::ManagedProcessControlRecord::new(
+                        crate::ObservedProcess::new(901, "front", pub_exec.path())
+                            .with_start_identity("start-901")
+                            .with_executable_identity(pub_exec.identity().clone()),
+                        None,
+                    )),
+                );
+                crate::process_receipt::write_receipt_book(
+                    &config.managed_process_receipt_path,
+                    &book,
+                )
+                .unwrap();
+            }
+            // Ensure distinct mtime ordering across versions on coarse filesystems.
+            std::thread::sleep(std::time::Duration::from_millis(1050));
+        }
+
+        assert!(
+            published_dirs[0].exists(),
+            "version 1 referenced by active receipt must be preserved"
+        );
+        assert!(
+            !published_dirs[1].exists(),
+            "unreferenced stale 0o500 version 2 must be GC'd"
+        );
+        assert!(
+            published_dirs[2].exists() && published_dirs[3].exists(),
+            "top 2 newest versions (3 and 4) must be preserved"
+        );
+        // Clean up 0o500 directories before TestRoot::drop removes root.
+        for dir in &published_dirs {
+            if dir.exists() {
+                let mut perms = fs::metadata(dir).unwrap().permissions();
+                perms.set_mode(0o700);
+                let _ = fs::set_permissions(dir, perms);
+            }
+        }
     }
 
     fn test_config(root: &Path) -> OllamaTransparentConfig {
