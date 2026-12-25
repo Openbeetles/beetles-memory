@@ -1,4 +1,19 @@
+#[cfg(not(feature = "target-esp"))]
+use std::sync::{Mutex, MutexGuard};
+
+#[cfg(not(feature = "target-esp"))]
+use bm_core::{Error, Result};
+
 pub(crate) const STORE_MEDIUM_CAPACITY_STAGE: &str = "store_medium_capacity";
+
+#[cfg(not(feature = "target-esp"))]
+pub(crate) fn lock_mutex<'a, T>(
+    mutex: &'a Mutex<T>,
+    stage: &'static str,
+    code: &'static str,
+) -> Result<MutexGuard<'a, T>> {
+    mutex.lock().map_err(|_| Error::config_code(stage, code))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreRepairReport {

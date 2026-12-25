@@ -20,12 +20,7 @@ pub(super) fn sqlite_engine(
 }
 
 pub(super) fn next_event_id() -> String {
-    let mut counter = EVENT_SEQUENCE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let sequence = *counter;
-    *counter = counter.wrapping_add(1);
-    drop(counter);
+    let sequence = EVENT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     format!(
         "evt_{:032x}_{:08x}_{sequence:016x}",
         current_unix_nanos(),
@@ -36,13 +31,11 @@ pub(super) fn next_event_id() -> String {
 pub(super) fn stable_hash_json(value: &serde_json::Value) -> Result<String> {
     let bytes = bm_core::compact_runtime::json::to_vec(value)
         .map_err(|error| Error::config("store_json_hash", error.to_string()))?;
-    Ok(stable_hash_hex(bytes.as_slice()))
+    Ok(stable_hash_bytes_hex(bytes.as_slice()))
 }
 
-pub(super) fn stable_hash_hex<T: Hash + ?Sized>(value: &T) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    value.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+pub(super) fn stable_hash_bytes_hex(bytes: &[u8]) -> String {
+    bm_core::compact_runtime::digest::sha256_bytes_hex32(bytes)
 }
 
 pub(super) fn validate_transcript_query_engine_open_closure(

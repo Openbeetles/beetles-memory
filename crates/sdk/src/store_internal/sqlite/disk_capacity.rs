@@ -124,7 +124,10 @@ impl WriteTransaction<'_> {
             .restore_page_limit(self.fence.db)
             .and_then(|_| self.transaction.commit())
             .map_err(map_error)?;
-        Ok(self.fence.armed.then(|| self.fence.meter.report()))
+        self.fence
+            .armed
+            .then(|| self.fence.meter.report())
+            .transpose()
     }
 }
 
@@ -137,7 +140,7 @@ pub(super) fn commit(
     map_error: impl FnOnce(rusqlite::Error) -> Error,
 ) -> Result<Option<SqliteMutationCapacity>> {
     tx.commit().map_err(map_error)?;
-    Ok(meter.as_ref().map(Meter::report))
+    meter.as_ref().map(Meter::report).transpose()
 }
 
 /// Existing stores hold BEGIN IMMEDIATE. A freshly claimed empty database
@@ -188,7 +191,7 @@ pub(super) fn reserve(
         .pragma_query_value(Some("main"), "max_page_count", |row| row.get(0))
         .map_err(|error| map_sqlite_storage_error(PAGER_STAGE, error))?;
     if prior != limit {
-        meter.remember_page_limit(prior);
+        meter.remember_page_limit(prior)?;
     }
     let applied: u32 = tx
         .pragma_update_and_check(Some("main"), "max_page_count", limit, |row| row.get(0))
@@ -199,6 +202,6 @@ pub(super) fn reserve(
             "SQLite could not enforce the reserved page limit",
         ));
     }
-    meter.begin(current_main_bytes, available_growth_bytes, unit);
+    meter.begin(current_main_bytes, available_growth_bytes, unit)?;
     Ok(true)
 }

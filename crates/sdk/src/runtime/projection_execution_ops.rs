@@ -1063,7 +1063,11 @@ impl MemoryRuntime {
         let transaction_timestamp = self.config.clock.now_secs();
         let transaction_id = format!(
             "memory_write_txn_{}",
-            stable_hash_hex(&(operation, transaction_timestamp, plan.mutations.len(),))
+            deterministic_transaction_suffix(
+                operation,
+                transaction_timestamp,
+                plan.mutations.len()
+            )
         );
         bind_control_audit_transaction_id(&mut plan.mutations, &transaction_id)?;
         self.append_graph_owner_cascade_mutations(&mut plan.mutations, &mut plan.preconditions)?;

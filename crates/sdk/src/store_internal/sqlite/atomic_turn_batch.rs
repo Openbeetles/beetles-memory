@@ -123,23 +123,23 @@ impl Lease<'_> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        let mut slot = self
-            .view
-            .connection
-            .slot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(db) = slot.take() {
-            if !db.is_autocommit() {
-                let _ = db.execute_batch("ROLLBACK");
+        let meter = &self.batch.meter;
+        if let Ok(mut slot) = self.view.connection.slot.lock() {
+            if let Some(db) = slot.take() {
+                if !db.is_autocommit() {
+                    let _ = db.execute_batch("ROLLBACK");
+                }
+                meter.disarm();
+                let _ = meter.restore_page_limit(&db);
+                // Never hand a live, uncommitted transaction back to the mount.
+                if db.is_autocommit() {
+                    *self.home = Some(db);
+                }
             }
-            let meter = &self.batch.meter;
+        } else {
+            // Fail-closed: disarm meter and leave `*self.home = None`. SQLite closes
+            // and rolls back any open transaction when `self.view` is dropped.
             meter.disarm();
-            let _ = meter.restore_page_limit(&db);
-            // Never hand a live, uncommitted transaction back to the mount.
-            if db.is_autocommit() {
-                *self.home = Some(db);
-            }
         }
     }
 }

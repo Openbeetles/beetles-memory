@@ -1,13 +1,13 @@
 //! Subject-bound continuity payloads for internal Soul recovery.
 #![allow(clippy::too_many_arguments)]
 
+use crate::compact_runtime::digest::DeterministicSha256;
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::hash::{Hash, Hasher};
 
 use super::{
     plan_governed_shared_memory_in_space, select_relationship_portfolio_targets,
@@ -885,47 +885,70 @@ fn snapshot_content_fingerprint(
     snapshot: &ContinuitySnapshot,
     manifest: &ContinuitySnapshotManifest,
 ) -> String {
-    let mut hasher = DefaultHasher::new();
-    snapshot.version.hash(&mut hasher);
-    snapshot.mode.hash(&mut hasher);
-    snapshot.chat_id.hash(&mut hasher);
-    snapshot.subject_id.hash(&mut hasher);
-    snapshot.long_term_memory.len().hash(&mut hasher);
-    manifest.long_term_count.hash(&mut hasher);
-    manifest
-        .relationship_scope_id
-        .as_deref()
-        .unwrap_or_default()
-        .hash(&mut hasher);
+    let mut hasher = DeterministicSha256::with_domain("continuity_snapshot_v1");
+    hasher.write_u32(snapshot.version);
+    hasher.write_str(match snapshot.mode {
+        ContinuitySnapshotMode::Bootstrap => "bootstrap",
+        ContinuitySnapshotMode::FullRestore => "full_restore",
+    });
+    hasher.write_str(&snapshot.chat_id);
+    hasher.write_str(&snapshot.subject_id);
+    hasher.write_usize(snapshot.long_term_memory.len());
+    hasher.write_usize(manifest.long_term_count);
+    hasher.write_str(
+        manifest
+            .relationship_scope_id
+            .as_deref()
+            .unwrap_or_default(),
+    );
+    hasher.write_usize(manifest.long_term_kind_counts.len());
     for count in &manifest.long_term_kind_counts {
-        count.kind.hash(&mut hasher);
-        count.count.hash(&mut hasher);
+        hasher.write_str(count.kind.label());
+        hasher.write_usize(count.count);
     }
-    if let Some(summary) = snapshot.summary_text.as_deref() {
-        summary.trim().hash(&mut hasher);
+    hasher.write_opt_str(snapshot.summary_text.as_deref().map(str::trim));
+    match snapshot.self_model.as_ref() {
+        Some(self_model) => {
+            hasher.write_bool(true);
+            hasher.write_u64(self_model.updated_at);
+            hasher.write_str(&self_model.continuity_anchor);
+        }
+        None => hasher.write_bool(false),
     }
-    if let Some(self_model) = snapshot.self_model.as_ref() {
-        self_model.updated_at.hash(&mut hasher);
-        self_model.continuity_anchor.hash(&mut hasher);
+    match snapshot.self_authored_core.as_ref() {
+        Some(self_authored_core) => {
+            hasher.write_bool(true);
+            hasher.write_u64(self_authored_core.updated_at);
+            hasher.write_u64(self_authored_core.revision);
+        }
+        None => hasher.write_bool(false),
     }
-    if let Some(self_authored_core) = snapshot.self_authored_core.as_ref() {
-        self_authored_core.updated_at.hash(&mut hasher);
-        self_authored_core.revision.hash(&mut hasher);
+    match snapshot.self_continuity.as_ref() {
+        Some(self_continuity) => {
+            hasher.write_bool(true);
+            hasher.write_u64(self_continuity.updated_at);
+            hasher.write_str(&self_continuity.current_self_state);
+        }
+        None => hasher.write_bool(false),
     }
-    if let Some(self_continuity) = snapshot.self_continuity.as_ref() {
-        self_continuity.updated_at.hash(&mut hasher);
-        self_continuity.current_self_state.hash(&mut hasher);
+    match snapshot.relationship_portfolio.as_ref() {
+        Some(relationship_portfolio) => {
+            hasher.write_bool(true);
+            hasher.write_u64(relationship_portfolio.updated_at);
+            hasher.write_usize(relationship_portfolio.entries.len());
+        }
+        None => hasher.write_bool(false),
     }
-    if let Some(relationship_portfolio) = snapshot.relationship_portfolio.as_ref() {
-        relationship_portfolio.updated_at.hash(&mut hasher);
-        relationship_portfolio.entries.len().hash(&mut hasher);
+    match snapshot.execution_state.as_ref() {
+        Some(execution_state) => {
+            hasher.write_bool(true);
+            hasher.write_u64(execution_state.updated_at);
+            hasher.write_str(&execution_state.goal);
+            hasher.write_str(&execution_state.next_action);
+        }
+        None => hasher.write_bool(false),
     }
-    if let Some(execution_state) = snapshot.execution_state.as_ref() {
-        execution_state.updated_at.hash(&mut hasher);
-        execution_state.goal.hash(&mut hasher);
-        execution_state.next_action.hash(&mut hasher);
-    }
-    format!("snapshot-{:016x}", hasher.finish())
+    format!("snapshot-{}", hasher.finish_hex32())
 }
 
 pub fn select_active_continuity_snapshot_chat_ids(

@@ -131,7 +131,7 @@ pub(super) fn transcript_owner_storage_key_prefix(
     format!(
         "{}__subject__{}__",
         key.storage_key(),
-        stable_hash_hex(mounted_subject_id)
+        stable_hash_bytes_hex(mounted_subject_id.as_bytes())
     )
 }
 
@@ -155,7 +155,7 @@ pub(crate) fn transcript_derived_ref_storage_key(
     Ok(format!(
         "{}{}",
         transcript_derived_ref_storage_key_prefix(key, mounted_subject_id),
-        stable_hash_hex(&payload)
+        stable_hash_bytes_hex(payload.as_bytes())
     ))
 }
 
@@ -188,7 +188,7 @@ pub(super) fn transcript_attr_storage_key(
     format!(
         "{}{}",
         transcript_attr_storage_key_prefix(key, mounted_subject_id),
-        stable_hash_hex(&attr.attr_id)
+        stable_hash_bytes_hex(attr.attr_id.as_bytes())
     )
 }
 

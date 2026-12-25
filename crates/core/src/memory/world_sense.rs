@@ -1,6 +1,7 @@
 //! 世界感知层：把当前外部处境压缩成可持续的世界感觉。
 
 use crate::bus::IngressKind;
+use crate::compact_runtime::digest::DeterministicSha256;
 use crate::error::Result;
 use crate::llm::{LlmClient, LlmHttpClient, Message, ToolChoicePolicy};
 use crate::orchestrator::PressureLevel;
@@ -9,9 +10,7 @@ use crate::task::{TaskPriority, TaskQuery, TaskStatus, TaskStore};
 use crate::util::{scrub_credentials, truncate_content_to_max};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write as _;
-use std::hash::{Hash, Hasher};
 
 use super::{
     llm_json::{get_object_text, parse_llm_json_payload, LlmJsonPayload},
@@ -582,56 +581,66 @@ pub(crate) fn render_world_sense_subject_context(
 }
 
 pub fn world_snapshot_fingerprint(snapshot: &WorldSnapshot) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    snapshot
-        .user_local_time
-        .as_ref()
-        .map(|time| {
-            (
-                time.local_date_hour(),
-                time.utc_offset_seconds(),
-                time.time_zone(),
-            )
-        })
-        .hash(&mut hasher);
-    snapshot.interaction_mode.hash(&mut hasher);
-    snapshot.activity_rhythm.hash(&mut hasher);
-    snapshot.situational_pull.hash(&mut hasher);
-    snapshot.resource_tension.hash(&mut hasher);
-    snapshot
-        .pressure
-        .map(PressureLevel::as_str)
-        .hash(&mut hasher);
-    snapshot
-        .memory_available_bytes
-        .map(|bytes| {
+    let mut hasher = DeterministicSha256::with_domain("world_snapshot_v1");
+    match snapshot.user_local_time.as_ref() {
+        Some(time) => {
+            hasher.write_bool(true);
+            let (year, month, day, hour) = time.local_date_hour();
+            hasher.write_i32(year);
+            hasher.write_u32(month);
+            hasher.write_u32(day);
+            hasher.write_u32(hour);
+            hasher.write_i32(time.utc_offset_seconds());
+            hasher.write_str(time.time_zone());
+        }
+        None => hasher.write_bool(false),
+    }
+    hasher.write_str(&snapshot.interaction_mode);
+    hasher.write_str(&snapshot.activity_rhythm);
+    hasher.write_str(&snapshot.situational_pull);
+    hasher.write_str(&snapshot.resource_tension);
+    hasher.write_opt_str(snapshot.pressure.map(PressureLevel::as_str));
+    match snapshot.memory_available_bytes {
+        Some(bytes) => {
+            hasher.write_bool(true);
             if bytes < 64 * 1024 * 1024 {
-                (0u8, bytes / (64 * 1024))
+                hasher.write_u8(0);
+                hasher.write_u64(bytes / (64 * 1024));
             } else {
-                (1u8, bytes / (64 * 1024 * 1024))
+                hasher.write_u8(1);
+                hasher.write_u64(bytes / (64 * 1024 * 1024));
             }
-        })
-        .hash(&mut hasher);
-    snapshot
-        .storage_used_bytes
-        .zip(snapshot.storage_total_bytes)
-        .filter(|(_, total)| *total > 0)
-        .map(|(used, total)| ((used.saturating_mul(100) / total) / 5).min(20))
-        .hash(&mut hasher);
-    snapshot.network_online.hash(&mut hasher);
-    snapshot.active_agent_tasks.map(|n| n > 0).hash(&mut hasher);
-    snapshot.inbound_depth.map(|n| n > 0).hash(&mut hasher);
-    snapshot.outbound_depth.map(|n| n > 0).hash(&mut hasher);
-    snapshot.audio_recording.hash(&mut hasher);
-    snapshot.audio_playing.hash(&mut hasher);
-    snapshot.source_channel.hash(&mut hasher);
-    snapshot.open_tasks.hash(&mut hasher);
-    snapshot.in_progress_tasks.hash(&mut hasher);
-    snapshot.due_tasks.hash(&mut hasher);
-    snapshot.high_priority_tasks.hash(&mut hasher);
-    snapshot.upcoming_reminders.hash(&mut hasher);
-    snapshot.next_reminder_at.hash(&mut hasher);
-    snapshot.system_event_watermark.hash(&mut hasher);
+        }
+        None => hasher.write_bool(false),
+    }
+    hasher.write_opt_u64(
+        snapshot
+            .storage_used_bytes
+            .zip(snapshot.storage_total_bytes)
+            .filter(|(_, total)| *total > 0)
+            .map(|(used, total)| ((used.saturating_mul(100) / total) / 5).min(20)),
+    );
+    hasher.write_opt_bool(snapshot.network_online);
+    hasher.write_opt_bool(snapshot.active_agent_tasks.map(|n| n > 0));
+    hasher.write_opt_bool(snapshot.inbound_depth.map(|n| n > 0));
+    hasher.write_opt_bool(snapshot.outbound_depth.map(|n| n > 0));
+    hasher.write_opt_bool(snapshot.audio_recording);
+    hasher.write_opt_bool(snapshot.audio_playing);
+    hasher.write_str(&snapshot.source_channel);
+    hasher.write_usize(snapshot.open_tasks);
+    hasher.write_usize(snapshot.in_progress_tasks);
+    hasher.write_usize(snapshot.due_tasks);
+    hasher.write_usize(snapshot.high_priority_tasks);
+    hasher.write_usize(snapshot.upcoming_reminders);
+    hasher.write_u64(snapshot.next_reminder_at);
+    match snapshot.system_event_watermark {
+        Some(watermark) => {
+            hasher.write_bool(true);
+            hasher.write_u64(watermark.observed_at);
+            hasher.write_u64(watermark.source_set());
+        }
+        None => hasher.write_bool(false),
+    }
     // This fingerprint persists with WorldSense. A VisualView is an ephemeral
     // delivery reference, not proof of retention rights. Do not hash input
     // handles, media digests, presentation counters or per-frame changes.
@@ -640,7 +649,7 @@ pub fn world_snapshot_fingerprint(snapshot: &WorldSnapshot) -> u64 {
     // even when the qualitative world state is unchanged. The derived fields above
     // (`interaction_mode`, `activity_rhythm`, `situational_pull`) already capture the
     // meaningful bucket transitions.
-    hasher.finish()
+    hasher.finish_u64()
 }
 
 pub fn run_world_sense_refresh(

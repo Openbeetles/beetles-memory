@@ -1,11 +1,11 @@
+use crate::compact_runtime::digest::DeterministicSha256;
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactBTreeExt;
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactSortExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet};
-use std::hash::{Hash, Hasher};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use crate::error::{Error, Result};
@@ -2137,8 +2137,6 @@ use self::forget_and_planning::required_policy_memory_space;
 use self::forget_and_planning::resolve_target;
 #[allow(unused_imports)]
 use self::forget_and_planning::selector_matches_candidate;
-#[allow(unused_imports)]
-use self::forget_and_planning::stable_id;
 #[allow(unused_imports)]
 use self::forget_and_planning::stable_text_id;
 #[allow(unused_imports)]

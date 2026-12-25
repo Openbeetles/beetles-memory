@@ -421,7 +421,7 @@ impl SqliteStoreEngine {
                     journal.clone(),
                     open_preflight.sqlite_recovery_available_bytes()?,
                     capacity.snapshot_max_bytes,
-                ));
+                ))?;
             }
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)

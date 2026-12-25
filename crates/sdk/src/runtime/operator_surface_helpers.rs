@@ -472,10 +472,27 @@ pub(super) fn long_term_extraction_state_mutation(
     }))
 }
 
-pub(super) fn stable_hash_hex<T: Hash>(value: &T) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    value.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+pub(super) fn deterministic_transaction_suffix(
+    operation: &str,
+    transaction_timestamp: u64,
+    mutation_count: usize,
+) -> String {
+    let mut hasher =
+        bm_core::compact_runtime::digest::DeterministicSha256::with_domain("memory_write_txn_v1");
+    hasher.write_str(operation);
+    hasher.write_u64(transaction_timestamp);
+    hasher.write_usize(mutation_count);
+    hasher.finish_hex32()
+}
+
+pub(super) fn deterministic_evidence_backlink_fingerprint(
+    canonical_evidence_group: &str,
+) -> String {
+    let mut hasher = bm_core::compact_runtime::digest::DeterministicSha256::with_domain(
+        "governed_evidence_document_backlink_v1",
+    );
+    hasher.write_str(canonical_evidence_group);
+    hasher.finish_hex32()
 }
 
 pub(super) fn candidate_transcript_evidence_refs(

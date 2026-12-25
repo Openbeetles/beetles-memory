@@ -235,3 +235,137 @@ fn durable_frame_orders_blob_publication_and_recovers_append_errors() {
     drop(engine);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn bmsnp_v2_replace_failure_preserves_old_blobs_and_sweeps_orphans_without_resurrection() {
+    use std::sync::atomic::Ordering;
+    let root = std::env::temp_dir().join(format!(
+        "bm-embedded-bmsnp2-atomicity-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let io = Arc::new(InjectedIo {
+        files: crate::DefaultVfsStorageIo::new(root.clone()),
+        faults: Faults::default(),
+    });
+    let cfg = StoreBackendConfig::embedded_persistent(&root, ProfileId::EspEmbeddedSdk)
+        .unwrap()
+        .with_embedded_storage_io(io.clone());
+    let open = || {
+        EmbeddedStoreEngine::open_with_capacity_and_authority(
+            &cfg,
+            StoreCapacityBudget::embedded_sdk(),
+            StoreAdmissionAuthority::new(),
+            None,
+            1,
+        )
+        .unwrap()
+    };
+
+    let (engine, _, _) = open();
+    engine.put_blob("state_fs", "keep", b"v1-original").unwrap();
+    engine
+        .put_blob("state_fs", "gone", b"to-be-deleted")
+        .unwrap();
+    assert!(engine.delete_blob("state_fs", "gone").unwrap());
+
+    // Inject blob write failure during replace_snapshot: old blob in RAM and on disk must survive.
+    io.faults
+        .blob_materialization_error
+        .store(true, Ordering::SeqCst);
+    let replace_err = engine
+        .replace_snapshot(
+            &[],
+            &["state_fs"],
+            &[],
+            &[StoreSnapshotBlob {
+                namespace: "state_fs".into(),
+                key: "keep".into(),
+                value: b"v2-replacement".to_vec(),
+            }],
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(replace_err.stage(), "injected_blob_write");
+    io.faults
+        .blob_materialization_error
+        .store(false, Ordering::SeqCst);
+    assert_eq!(
+        engine.get_blob("state_fs", "keep").unwrap(),
+        Some(b"v1-original".to_vec())
+    );
+    assert_eq!(engine.get_blob("state_fs", "gone").unwrap(), None);
+    drop(engine);
+
+    // Plant an unreferenced orphan file in `b/` and verify reopen sweeps it without resurrecting deleted blobs.
+    let orphan_path = root.join("b").join("deadbeefdeadbeefdead.b");
+    std::fs::write(&orphan_path, b"stale-orphan-payload").unwrap();
+    assert!(orphan_path.exists());
+
+    let (reopened, repair, _) = open();
+    assert!(repair.repaired);
+    assert!(repair
+        .findings
+        .contains(&"swept_unreferenced_blob_files".to_string()));
+    assert!(!orphan_path.exists());
+    assert_eq!(
+        reopened.get_blob("state_fs", "keep").unwrap(),
+        Some(b"v1-original".to_vec())
+    );
+    assert_eq!(reopened.get_blob("state_fs", "gone").unwrap(), None);
+
+    // Write a new WAL frame, then perform a clean replace_snapshot: `wal.log` must be
+    // cleared and reopening must observe only the replacement snapshot, never stale WAL data.
+    reopened
+        .put_blob("state_fs", "stale_wal", b"old-wal")
+        .unwrap();
+    assert!(root.join("wal.log").exists());
+    reopened
+        .replace_snapshot(
+            &[],
+            &["state_fs"],
+            &[],
+            &[StoreSnapshotBlob {
+                namespace: "state_fs".into(),
+                key: "fresh".into(),
+                value: b"v2-clean".to_vec(),
+            }],
+            &[],
+        )
+        .unwrap();
+    assert!(!root.join("wal.log").exists());
+    drop(reopened);
+
+    let (final_reopen, final_repair, _) = open();
+    assert!(!final_repair.repaired);
+    assert_eq!(
+        final_reopen.get_blob("state_fs", "fresh").unwrap(),
+        Some(b"v2-clean".to_vec())
+    );
+    assert_eq!(
+        final_reopen.get_blob("state_fs", "stale_wal").unwrap(),
+        None
+    );
+    assert_eq!(final_reopen.get_blob("state_fs", "keep").unwrap(), None);
+    drop(final_reopen);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn poisoned_embedded_state_lock_fails_closed() {
+    let engine = EmbeddedStoreEngine::new(StoreCapacityBudget::embedded_sdk());
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = engine.state.lock().unwrap();
+        panic!("intentional embedded poison");
+    }));
+    let err = engine.get_blob("state_fs", "a").unwrap_err();
+    assert!(err.to_string().contains("embedded_store_lock_poisoned"));
+
+    let engine2 = EmbeddedStoreEngine::new(StoreCapacityBudget::embedded_sdk());
+    engine2.state.lock().unwrap().poisoned = true;
+    let err2 = engine2.get_blob("state_fs", "a").unwrap_err();
+    assert!(err2.to_string().contains("embedded_store_state_poisoned"));
+}

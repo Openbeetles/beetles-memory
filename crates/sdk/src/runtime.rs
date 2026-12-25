@@ -33,8 +33,6 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use std::fmt::Write as _;
 
-use std::hash::{Hash, Hasher};
-
 use std::path::PathBuf;
 
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -1957,6 +1955,10 @@ mod operator_surface_helpers;
 #[allow(unused_imports)]
 use self::operator_surface_helpers::candidate_transcript_evidence_refs;
 #[allow(unused_imports)]
+use self::operator_surface_helpers::deterministic_evidence_backlink_fingerprint;
+#[allow(unused_imports)]
+use self::operator_surface_helpers::deterministic_transaction_suffix;
+#[allow(unused_imports)]
 use self::operator_surface_helpers::find_runtime_skill_record_for_locator;
 #[allow(unused_imports)]
 use self::operator_surface_helpers::long_term_extraction_state_mutation;
@@ -1982,8 +1984,6 @@ use self::operator_surface_helpers::runtime_skill_record_for_locator;
 use self::operator_surface_helpers::runtime_skill_summary;
 #[allow(unused_imports)]
 use self::operator_surface_helpers::skill_matches_query;
-#[allow(unused_imports)]
-use self::operator_surface_helpers::stable_hash_hex;
 #[allow(unused_imports)]
 use self::operator_surface_helpers::transcript_evidence_refs_from_display_citations;
 #[allow(unused_imports)]

@@ -51,6 +51,7 @@ pub struct EmbeddedStoreEngine {
 
 #[derive(Default)]
 struct EmbeddedStoreState {
+    poisoned: bool,
     batch: Option<Box<atomic_turn_batch::TurnBatch>>,
     closed_batch: bool,
     json: BTreeMap<(String, String), Box<[u8]>>,
@@ -221,7 +222,17 @@ impl StoreImmutableReadSession for EmbeddedImmutableReadSession<'_> {
 
 impl EmbeddedStoreEngine {
     fn lock_state(&self) -> Result<MutexGuard<'_, EmbeddedStoreState>> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = crate::store_internal::error::lock_mutex(
+            &self.state,
+            "embedded_store_lock",
+            "embedded_store_lock_poisoned",
+        )?;
+        if state.poisoned {
+            return Err(Error::config_code(
+                "embedded_store_lock",
+                "embedded_store_state_poisoned",
+            ));
+        }
         if let Some(flash) = &self.flash {
             flash.validate_mounted_generation()?;
         }
@@ -263,6 +274,7 @@ impl EmbeddedStoreEngine {
                 admission_authority,
                 flash: Some(Arc::new(flash)),
                 state: Mutex::new(EmbeddedStoreState {
+                    poisoned: false,
                     batch: None,
                     closed_batch: false,
                     json: loaded.json,
@@ -283,6 +295,7 @@ fn build_redo_wal_for_mutations(
     prefix_len: usize,
     max_event_items: usize,
     mutations: &[crate::StoreEngineMutation],
+    pruned_events_prefix: Option<&[MemoryStoreEvent]>,
 ) -> Result<EmbeddedRedoWal> {
     let mut records = Vec::with_capacity(mutations.len() + 1);
     let mut appended_events = Vec::new();
@@ -336,7 +349,13 @@ fn build_redo_wal_for_mutations(
             }
         }
     }
-    if !appended_events.is_empty() {
+    if let Some(pruned_prefix) = pruned_events_prefix {
+        let mut next_events = pruned_prefix.to_vec();
+        next_events.extend(appended_events);
+        records.push(EmbeddedRedoRecord::ReplaceEvents {
+            events: next_events,
+        });
+    } else if !appended_events.is_empty() {
         records.push(EmbeddedRedoRecord::AppendEvents {
             prefix_len,
             max_items: max_event_items,
@@ -494,39 +513,46 @@ impl EmbeddedStoreEngine {
                     if event.kind == crate::MemoryStoreEventKind::RuntimeLifecycle
             )
         });
+        let mut pruned_lifecycle_events: Option<(
+            Vec<MemoryStoreEvent>,
+            BTreeSet<String>,
+            Vec<(usize, MemoryStoreEvent)>,
+        )> = None;
         if appended_lifecycle_only && state.events.len() >= self.capacity.event_log_max_items {
-            let mut trimmed = false;
-            while state.events.len() >= self.capacity.event_log_max_items {
-                if let Some(pos) = state
-                    .events
+            let mut next_events = state.events.clone();
+            let mut next_event_ids = state.event_ids.clone();
+            let mut removed_events = Vec::new();
+            while next_events.len() >= self.capacity.event_log_max_items {
+                if let Some(pos) = next_events
                     .iter()
                     .position(|ev| ev.kind == crate::MemoryStoreEventKind::RuntimeLifecycle)
                 {
-                    let removed = state.events.remove(pos);
-                    state.event_ids.remove(&removed.event_id);
-                    if let Some(batch) = &mut state.batch {
-                        batch.record_removed_event(pos, removed);
-                    }
-                    trimmed = true;
+                    let removed = next_events.remove(pos);
+                    next_event_ids.remove(&removed.event_id);
+                    removed_events.push((pos, removed));
                 } else {
                     break;
                 }
             }
-            if trimmed {
-                if let Some(flash) = &self.flash {
-                    flash.rewrite_events_durable(&state.events)?;
-                }
+            if !removed_events.is_empty() {
+                pruned_lifecycle_events = Some((next_events, next_event_ids, removed_events));
             }
         }
+        let effective_events = pruned_lifecycle_events
+            .as_ref()
+            .map_or(&state.events, |(ev, _, _)| ev);
+        let effective_event_ids = pruned_lifecycle_events
+            .as_ref()
+            .map_or(&state.event_ids, |(_, ids, _)| ids);
         let existing_event_ids = request
             .mutations
             .iter()
             .filter_map(crate::store_internal::transaction::mutation_event_id)
-            .filter(|event_id| state.event_ids.contains(*event_id))
+            .filter(|event_id| effective_event_ids.contains(*event_id))
             .map(str::to_string)
             .collect();
         if request.initializes_authority_directory() {
-            for event in &state.events {
+            for event in effective_events {
                 super::platform::subject_authority::require_bootstrap_event(event)?;
             }
         }
@@ -538,7 +564,7 @@ impl EmbeddedStoreEngine {
                 usage: StoreBackendUsage {
                     kv_entries: state.json.len().saturating_add(state.blob_lengths.len()),
                     blob_bytes: state.blob_lengths.values().copied().sum(),
-                    event_count: state.events.len(),
+                    event_count: effective_events.len(),
                 },
                 existing_event_ids,
             },
@@ -546,9 +572,12 @@ impl EmbeddedStoreEngine {
         if let Some(flash) = &self.flash {
             let wal = build_redo_wal_for_mutations(
                 &request.transaction_id,
-                state.events.len(),
+                effective_events.len(),
                 self.capacity.event_log_max_items,
                 &plan.effective_mutations,
+                pruned_lifecycle_events
+                    .as_ref()
+                    .map(|(ev, _, _)| ev.as_slice()),
             )?;
             flash.commit_with_checkpoint(&wal, Some((&state.json, &state.events)))?;
         }
@@ -557,6 +586,15 @@ impl EmbeddedStoreEngine {
             &plan.effective_mutations,
             admission.operation_capacity().snapshot_max_bytes,
         )?;
+        if let Some((next_events, next_event_ids, removed_events)) = pruned_lifecycle_events {
+            state.events = next_events;
+            state.event_ids = next_event_ids;
+            if let Some(batch) = &mut state.batch {
+                for (pos, removed) in removed_events {
+                    batch.record_removed_event(pos, removed);
+                }
+            }
+        }
         apply_embedded_transaction_plan(state, self.flash.is_some(), &plan.effective_mutations)?;
         Ok(plan.report)
     }
@@ -568,22 +606,27 @@ impl StoreEventLog for EmbeddedStoreEngine {
         enforce_event_key_budget(self.capacity, &event, "embedded_store_event")?;
         let mut state = self.lock_state()?;
         state.require_outside_turn_batch()?;
-        if !state.event_ids.insert(event.event_id.clone()) {
+        if state.event_ids.contains(&event.event_id) {
             return Err(Error::config(
                 "store_event_log",
                 format!("duplicate event id {}", event.event_id),
             ));
         }
-        state.events.push(event);
-        while state.events.len() > self.capacity.event_log_max_items {
-            if let Some(removed_id) = state.events.first().map(|event| event.event_id.clone()) {
-                state.event_ids.remove(&removed_id);
+        let mut next_events = state.events.clone();
+        let mut next_event_ids = state.event_ids.clone();
+        next_event_ids.insert(event.event_id.clone());
+        next_events.push(event);
+        while next_events.len() > self.capacity.event_log_max_items {
+            if let Some(removed_id) = next_events.first().map(|event| event.event_id.clone()) {
+                next_event_ids.remove(&removed_id);
             }
-            state.events.remove(0);
+            next_events.remove(0);
         }
         if let Some(flash) = &self.flash {
-            flash.rewrite_events_durable(&state.events)?;
+            flash.rewrite_events_durable(&next_events)?;
         }
+        state.events = next_events;
+        state.event_ids = next_event_ids;
         Ok(())
     }
 
@@ -797,16 +840,15 @@ impl StoreEngine for EmbeddedStoreEngine {
         enforce_logical_key_budget(self.capacity, namespace, key, "embedded_store_json_delete")?;
         let mut state = self.lock_state()?;
         state.require_outside_turn_batch()?;
-        let removed = state
-            .json
-            .remove(&(namespace.to_string(), key.to_string()))
-            .is_some();
-        if removed {
-            if let Some(flash) = &self.flash {
-                flash.write_json_direct(namespace, key, None)?;
-            }
+        let address = (namespace.to_string(), key.to_string());
+        if !state.json.contains_key(&address) {
+            return Ok(false);
         }
-        Ok(removed)
+        if let Some(flash) = &self.flash {
+            flash.write_json_direct(namespace, key, None)?;
+        }
+        state.json.remove(&address);
+        Ok(true)
     }
 
     fn catalog_window(
@@ -875,14 +917,15 @@ impl StoreEngine for EmbeddedStoreEngine {
         let mut state = self.lock_state()?;
         state.require_outside_turn_batch()?;
         let address = (namespace.to_string(), key.to_string());
-        let removed = state.blob_lengths.remove(&address).is_some();
-        state.volatile_blobs.remove(&address);
-        if removed {
-            if let Some(flash) = &self.flash {
-                flash.write_blob_direct(namespace, key, None)?;
-            }
+        if !state.blob_lengths.contains_key(&address) {
+            return Ok(false);
         }
-        Ok(removed)
+        if let Some(flash) = &self.flash {
+            flash.write_blob_direct(namespace, key, None)?;
+        }
+        state.blob_lengths.remove(&address);
+        state.volatile_blobs.remove(&address);
+        Ok(true)
     }
 
     fn list_blob_keys(&self, namespace: &str) -> Result<Vec<String>> {
@@ -1018,33 +1061,44 @@ impl StoreEngine for EmbeddedStoreEngine {
             }
         }
 
-        state
-            .json
+        let mut next_json = state.json.clone();
+        next_json
             .retain(|(namespace, _key), _value| !json_namespace_set.contains(namespace.as_str()));
-        state
-            .blob_lengths
-            .retain(|(namespace, _key), _len| !blob_namespace_set.contains(namespace.as_str()));
-        state
-            .volatile_blobs
-            .retain(|(namespace, _key), _value| !blob_namespace_set.contains(namespace.as_str()));
         for doc in json_docs {
             let boxed = encode_json_box(&doc.value, "embedded_store_snapshot_import")?;
-            state
-                .json
-                .insert((doc.namespace.clone(), doc.key.clone()), boxed);
+            next_json.insert((doc.namespace.clone(), doc.key.clone()), boxed);
         }
+        let mut next_blob_lengths = state.blob_lengths.clone();
+        next_blob_lengths
+            .retain(|(namespace, _key), _len| !blob_namespace_set.contains(namespace.as_str()));
+        let mut next_volatile_blobs = if self.flash.is_none() {
+            let mut copy = state.volatile_blobs.clone();
+            copy.retain(|(namespace, _key), _value| {
+                !blob_namespace_set.contains(namespace.as_str())
+            });
+            copy
+        } else {
+            BTreeMap::new()
+        };
         for blob in blobs {
             let address = (blob.namespace.clone(), blob.key.clone());
-            state.blob_lengths.insert(address.clone(), blob.value.len());
+            next_blob_lengths.insert(address.clone(), blob.value.len());
             if self.flash.is_none() {
-                state.volatile_blobs.insert(address, blob.value.clone());
+                next_volatile_blobs.insert(address, blob.value.clone());
             }
         }
-        state.events = events.to_vec();
-        state.event_ids = event_ids;
+        let next_events = events.to_vec();
         if let Some(flash) = &self.flash {
-            flash.replace_all_direct(&state.json, &retained_flash_blobs, &state.events)?;
+            // Compact any pending WAL frames of the previous state first so `wal.log` is gone
+            // before `snap.b` atomically switches to the replacement snapshot.
+            flash.checkpoint_if_needed(&state.json, &state.events, true)?;
+            flash.replace_all_direct(&next_json, &retained_flash_blobs, &next_events)?;
         }
+        state.json = next_json;
+        state.blob_lengths = next_blob_lengths;
+        state.volatile_blobs = next_volatile_blobs;
+        state.events = next_events;
+        state.event_ids = event_ids;
 
         Ok(StoreSnapshotReplaceReport {
             json_deleted,

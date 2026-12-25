@@ -1,7 +1,7 @@
 #![cfg_attr(feature = "target-esp", allow(dead_code))]
+use bm_core::compact_runtime::digest::DeterministicSha256;
 #[allow(unused_imports)]
 use bm_core::compact_runtime::CompactSortExt;
-use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -57,41 +57,44 @@ impl StoreSnapshot {
                 .cmp(&right.namespace)
                 .then_with(|| left.key.cmp(&right.key))
         });
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = DeterministicSha256::with_domain("store_snapshot_state_v1");
+        hasher.write_usize(json_docs.len());
         for doc in json_docs {
-            doc.namespace.hash(&mut hasher);
-            doc.key.hash(&mut hasher);
-            bm_core::compact_runtime::json::to_string(&doc.value)
-                .unwrap_or_default()
-                .hash(&mut hasher);
+            hasher.write_str(&doc.namespace);
+            hasher.write_str(&doc.key);
+            hasher.write_str(
+                &bm_core::compact_runtime::json::to_string(&doc.value).unwrap_or_default(),
+            );
         }
+        hasher.write_usize(blobs.len());
         for blob in blobs {
-            blob.namespace.hash(&mut hasher);
-            blob.key.hash(&mut hasher);
-            blob.value.hash(&mut hasher);
+            hasher.write_str(&blob.namespace);
+            hasher.write_str(&blob.key);
+            hasher.write_bytes(&blob.value);
         }
-        format!("{:016x}", hasher.finish())
+        hasher.finish_hex32()
     }
 
     pub fn event_fingerprint(&self) -> String {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = DeterministicSha256::with_domain("store_snapshot_event_v1");
+        hasher.write_usize(self.events.len());
         for event in &self.events {
-            event.event_id.hash(&mut hasher);
-            event.kind_name.hash(&mut hasher);
-            event.scope.agent_id.hash(&mut hasher);
-            event.scope.owner_id.hash(&mut hasher);
-            event.scope.memory_space_id.hash(&mut hasher);
-            event.scope.subject_id.hash(&mut hasher);
-            event.scope.conversation_id.hash(&mut hasher);
-            event.scope.channel.hash(&mut hasher);
-            event.scope.chat_id.hash(&mut hasher);
-            event.plane.hash(&mut hasher);
-            event.record_key.hash(&mut hasher);
-            event.content_hash.hash(&mut hasher);
-            event.schema_version.hash(&mut hasher);
-            event.timestamp_unix_secs.hash(&mut hasher);
+            hasher.write_str(&event.event_id);
+            hasher.write_str(&event.kind_name);
+            hasher.write_str(&event.scope.agent_id);
+            hasher.write_str(&event.scope.owner_id);
+            hasher.write_str(&event.scope.memory_space_id);
+            hasher.write_str(&event.scope.subject_id);
+            hasher.write_opt_str(event.scope.conversation_id.as_deref());
+            hasher.write_str(&event.scope.channel);
+            hasher.write_str(&event.scope.chat_id);
+            hasher.write_str(&event.plane);
+            hasher.write_str(&event.record_key);
+            hasher.write_str(&event.content_hash);
+            hasher.write_u32(event.schema_version);
+            hasher.write_u64(event.timestamp_unix_secs);
         }
-        format!("{:016x}", hasher.finish())
+        hasher.finish_hex32()
     }
 }
 

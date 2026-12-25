@@ -1,5 +1,6 @@
 use super::super::{path, recovery, SqliteFileIdentity};
 use super::STAGE;
+use crate::store_internal::error::lock_mutex;
 use crate::store_internal::mutation::SqliteMutationCapacity;
 use bm_core::{Error, Result};
 use rusqlite::{ffi, Connection};
@@ -74,14 +75,15 @@ impl Meter {
         }
     }
 
-    pub(in super::super) fn allow_recovery(&self, gate: super::super::recovery::Gate) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .recovery = Some(gate);
+    pub(in super::super) fn allow_recovery(
+        &self,
+        gate: super::super::recovery::Gate,
+    ) -> Result<()> {
+        lock_mutex(&self.state, STAGE, "sqlite_meter_lock_poisoned")?.recovery = Some(gate);
+        Ok(())
     }
     pub(in super::super) fn end_recovery(&self) -> Result<JournalObservation> {
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = lock_mutex(&self.state, STAGE, "sqlite_meter_lock_poisoned")?;
         s.recovery = None;
         match s.recovery_error.take() {
             Some(e) => Err(e),
@@ -98,12 +100,11 @@ impl Meter {
         })
     }
 
-    pub(in super::super) fn remember_page_limit(&self, previous: u32) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+    pub(in super::super) fn remember_page_limit(&self, previous: u32) -> Result<()> {
+        lock_mutex(&self.state, STAGE, "sqlite_meter_lock_poisoned")?
             .previous_page_limit
             .get_or_insert(previous);
+        Ok(())
     }
 
     pub(in super::super) fn restore_page_limit(&self, db: &Connection) -> rusqlite::Result<()> {
@@ -112,13 +113,23 @@ impl Meter {
         let prior = self
             .state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .map_err(|_| {
+                rusqlite::Error::SqliteFailure(
+                    ffi::Error::new(ffi::SQLITE_MISUSE),
+                    Some("sqlite meter lock poisoned".to_string()),
+                )
+            })?
             .previous_page_limit;
         if let Some(prior) = prior {
             db.pragma_update(Some("main"), "max_page_count", prior)?;
             self.state
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .map_err(|_| {
+                    rusqlite::Error::SqliteFailure(
+                        ffi::Error::new(ffi::SQLITE_MISUSE),
+                        Some("sqlite meter lock poisoned".to_string()),
+                    )
+                })?
                 .previous_page_limit = None;
         }
         Ok(())
@@ -129,8 +140,8 @@ impl Meter {
         initial_main: u64,
         available: u64,
         allocation_unit: NonZeroU64,
-    ) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).active = Some(Usage {
+    ) -> Result<()> {
+        lock_mutex(&self.state, STAGE, "sqlite_meter_lock_poisoned")?.active = Some(Usage {
             allocation_unit,
             initial_main,
             available,
@@ -141,6 +152,7 @@ impl Meter {
             #[cfg(test)]
             test: IoTrace::default(),
         });
+        Ok(())
     }
 
     #[cfg(test)]
@@ -149,21 +161,16 @@ impl Meter {
     }
 
     pub(in super::super) fn disarm(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active
-            .take();
+        if let Ok(mut state) = self.state.lock() {
+            state.active.take();
+        }
     }
 
-    pub(in super::super) fn report(&self) -> SqliteMutationCapacity {
-        let usage = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+    pub(in super::super) fn report(&self) -> Result<SqliteMutationCapacity> {
+        let usage = lock_mutex(&self.state, STAGE, "sqlite_meter_lock_poisoned")?
             .active
             .take()
-            .expect("writer holds its admitted transaction");
+            .ok_or_else(|| Error::config_code(STAGE, "sqlite_meter_unarmed"))?;
         let report = SqliteMutationCapacity {
             available_growth_bytes: usage.available,
             rollback_journal_peak_bytes: usage.journal_peak,
@@ -173,7 +180,7 @@ impl Meter {
         };
         #[cfg(all(test, feature = "nonproduction-replay-harness"))]
         super::changes::record(|changes| changes.committed = Some(report));
-        report
+        Ok(report)
     }
 }
 
@@ -200,7 +207,7 @@ unsafe fn admit_journal(
     flags: c_int,
 ) -> Result<()> {
     let main = (*ffi::sqlite3_database_file_object(name).cast::<WrappedFile>()).native;
-    let mut state = meter.state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = lock_mutex(&meter.state, STAGE, "sqlite_meter_lock_poisoned")?;
     if flags & ffi::SQLITE_OPEN_CREATE == 0 && flags & ffi::SQLITE_OPEN_READWRITE != 0 {
         let gate = state.recovery.as_ref().ok_or_else(|| {
             Error::config_code(
@@ -293,25 +300,19 @@ pub(super) unsafe extern "C" fn open(
         .add(1)
         .cast::<ffi::sqlite3_file>();
     ptr::write_bytes(native.cast::<u8>(), 0, (*base).szOsFile as usize);
-    let rc = ((*base).xOpen.unwrap_unchecked())(
-        base,
-        name,
-        native,
-        if journal {
-            flags | ffi::SQLITE_OPEN_NOFOLLOW
-        } else if meter
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active
-            .is_some()
-        {
+    let open_flags = if journal {
+        flags | ffi::SQLITE_OPEN_NOFOLLOW
+    } else {
+        let Ok(state) = meter.state.lock() else {
+            return ffi::SQLITE_CANTOPEN;
+        };
+        if state.active.is_some() {
             (flags | ffi::SQLITE_OPEN_NOFOLLOW) & !ffi::SQLITE_OPEN_CREATE
         } else {
             flags
-        },
-        out_flags,
-    );
+        }
+    };
+    let rc = ((*base).xOpen.unwrap_unchecked())(base, name, native, open_flags, out_flags);
     if rc != ffi::SQLITE_OK {
         if !(*native).pMethods.is_null() {
             ((*(*native).pMethods).xClose.unwrap_unchecked())(native);
@@ -320,11 +321,9 @@ pub(super) unsafe extern "C" fn open(
     }
     if journal {
         if let Err(error) = admit_journal(&meter, name, native, flags) {
-            meter
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .recovery_error = Some(error);
+            if let Ok(mut state) = meter.state.lock() {
+                state.recovery_error = Some(error);
+            }
             ((*(*native).pMethods).xClose.unwrap_unchecked())(native);
             return ffi::SQLITE_IOERR;
         }
@@ -358,7 +357,13 @@ fn change_extent(
     truncate: bool,
     operation: impl FnOnce() -> c_int,
 ) -> c_int {
-    let mut guard = file.meter.state.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(mut guard) = file.meter.state.lock() else {
+        return if truncate {
+            ffi::SQLITE_IOERR_TRUNCATE
+        } else {
+            ffi::SQLITE_IOERR_WRITE
+        };
+    };
     let Some(usage) = guard.active.as_mut() else {
         return operation();
     };

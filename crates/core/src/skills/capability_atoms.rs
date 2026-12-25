@@ -713,15 +713,14 @@ fn normalize_capability_atom_components(
 }
 
 fn capability_atom_strategy_digest(summary: &str, macro_steps: &[String]) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = DefaultHasher::new();
-    summary.trim().to_ascii_lowercase().hash(&mut hasher);
+    let mut hasher =
+        crate::compact_runtime::digest::DeterministicSha256::with_domain("capability_atom_v1");
+    hasher.write_str(&summary.trim().to_ascii_lowercase());
+    hasher.write_usize(macro_steps.len());
     for step in macro_steps {
-        step.trim().to_ascii_lowercase().hash(&mut hasher);
+        hasher.write_str(&step.trim().to_ascii_lowercase());
     }
-    format!("{:016x}", hasher.finish())
+    hasher.finish_hex32()
 }
 
 #[cfg(test)]

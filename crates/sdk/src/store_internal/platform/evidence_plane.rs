@@ -581,7 +581,7 @@ impl StorePlatform {
     }
 
     pub(super) fn blob_put(&self, namespace: &str, key: &str, value: &[u8]) -> Result<()> {
-        let content_hash = stable_hash_hex(value);
+        let content_hash = stable_hash_bytes_hex(value);
         let event = self.build_memory_event(
             MemoryStoreEventKind::MemoryWrite,
             namespace,

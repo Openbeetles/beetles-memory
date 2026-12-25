@@ -2,6 +2,8 @@
 //! 任务学习治理层：把任务产物分流到 canonical / runtime skill / archive / workspace。
 #![allow(clippy::too_many_arguments)]
 
+#[cfg(feature = "sqlite-index")]
+use crate::compact_runtime::digest::DeterministicSha256;
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactSortExt;
 use crate::error::{Error, Result};
@@ -24,8 +26,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-#[cfg(feature = "sqlite-index")]
-use std::hash::{DefaultHasher, Hash, Hasher};
 #[cfg(feature = "sqlite-index")]
 use std::path::PathBuf;
 
@@ -934,36 +934,33 @@ fn task_learning_index_hints_sqlite(
 fn build_task_learning_index_signature(
     records: &[TaskLearningRecord],
 ) -> TaskLearningIndexSignature {
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = DeterministicSha256::with_domain("task_learning_index_v1");
+    hasher.write_usize(records.len());
     let mut latest_observed_at = 0u64;
     for record in records {
-        record.learning_id.hash(&mut hasher);
-        record.source_channel.hash(&mut hasher);
-        record.source_chat_id.hash(&mut hasher);
-        record.run_id.hash(&mut hasher);
-        record.step_id.hash(&mut hasher);
-        record.kind.label().hash(&mut hasher);
-        record.route.label().hash(&mut hasher);
-        record.topic.hash(&mut hasher);
-        record.summary.hash(&mut hasher);
-        record.content.hash(&mut hasher);
-        record
-            .memory_kind
-            .as_ref()
-            .map(|kind| format!("{kind:?}"))
-            .hash(&mut hasher);
-        record.review_summary.hash(&mut hasher);
-        record.source_artifact_ids.hash(&mut hasher);
-        record.provenance.hash(&mut hasher);
-        record.archive_note_name.hash(&mut hasher);
-        record.route_detail.hash(&mut hasher);
-        record.observed_at.hash(&mut hasher);
+        hasher.write_str(&record.learning_id);
+        hasher.write_str(&record.source_channel);
+        hasher.write_str(&record.source_chat_id);
+        hasher.write_str(&record.run_id);
+        hasher.write_str(&record.step_id);
+        hasher.write_str(record.kind.label());
+        hasher.write_str(record.route.label());
+        hasher.write_str(&record.topic);
+        hasher.write_str(&record.summary);
+        hasher.write_str(&record.content);
+        hasher.write_opt_str(record.memory_kind.as_ref().map(LongTermMemoryKind::label));
+        hasher.write_str(&record.review_summary);
+        hasher.write_str_slice(&record.source_artifact_ids);
+        hasher.write_str(&record.provenance);
+        hasher.write_str(&record.archive_note_name);
+        hasher.write_str(&record.route_detail);
+        hasher.write_u64(record.observed_at);
         latest_observed_at = latest_observed_at.max(record.observed_at);
     }
     TaskLearningIndexSignature {
         record_count: records.len(),
         latest_observed_at,
-        digest: hasher.finish(),
+        digest: hasher.finish_u64(),
     }
 }
 

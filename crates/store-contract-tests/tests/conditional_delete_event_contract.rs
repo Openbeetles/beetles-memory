@@ -5,7 +5,6 @@ use bm_sdk::nonproduction_replay_harness::{
     StoreEngine, StoreEngineMutation, StoreEventScope, StoreTransactionRequest,
 };
 use serde_json::{json, Value};
-use std::hash::{Hash, Hasher};
 
 const NAMESPACE: &str = "world_sense";
 const JSON_KEY: &str = "conditional-delete-json";
@@ -24,9 +23,7 @@ fn root(label: &str) -> std::path::PathBuf {
 }
 
 fn content_hash(bytes: &[u8]) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    bm_core::compact_runtime::digest::sha256_bytes_hex32(bytes)
 }
 
 fn json_content_hash(value: &Value) -> String {

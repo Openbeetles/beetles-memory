@@ -4,10 +4,9 @@
 //! slow asynchronous `LongTermMemory` consolidation without LLM latency, while strictly
 //! enforcing multi-subject relationship isolation and `Mask`/`DeleteRaw` withdrawal.
 
+use crate::compact_runtime::digest::DeterministicSha256;
 use crate::compact_runtime::CompactSortExt;
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 
 use crate::error::{Error, Result};
 use crate::util::truncate_content_to_max;
@@ -124,6 +123,12 @@ pub struct SubjectWorkingContinuityV1 {
 pub struct SystemEventWatermark {
     pub observed_at: u64,
     source_set: u64,
+}
+
+impl SystemEventWatermark {
+    pub(crate) fn source_set(&self) -> u64 {
+        self.source_set
+    }
 }
 
 impl SubjectWorkingContinuityV1 {
@@ -249,16 +254,19 @@ impl SubjectWorkingContinuityV1 {
             .collect::<Vec<_>>();
         sources.compact_sort();
         sources.dedup();
-        let mut hasher = DefaultHasher::new();
-        (
-            self.memory_space_id.as_str(),
-            self.mounted_subject_id.as_str(),
-            sources,
-        )
-            .hash(&mut hasher);
+        let mut hasher = DeterministicSha256::with_domain("system_event_watermark_v1");
+        hasher.write_str(&self.memory_space_id);
+        hasher.write_str(&self.mounted_subject_id);
+        hasher.write_usize(sources.len());
+        for (channel_id, conversation_id, sequence, turn_id) in sources {
+            hasher.write_str(channel_id);
+            hasher.write_str(conversation_id);
+            hasher.write_u64(sequence);
+            hasher.write_str(turn_id);
+        }
         Some(SystemEventWatermark {
             observed_at,
-            source_set: hasher.finish(),
+            source_set: hasher.finish_u64(),
         })
     }
 

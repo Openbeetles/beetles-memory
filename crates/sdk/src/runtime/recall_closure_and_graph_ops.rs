@@ -1365,10 +1365,9 @@ impl MemoryRuntime {
                 EvidenceBacklink {
                     source_kind: "governed_evidence_document".to_string(),
                     source_id: document.canonical_evidence_group.clone(),
-                    fingerprint: stable_hash_hex(&(
-                        "governed_evidence_document_backlink_v1",
+                    fingerprint: deterministic_evidence_backlink_fingerprint(
                         document.canonical_evidence_group.as_str(),
-                    )),
+                    ),
                 },
             );
         }

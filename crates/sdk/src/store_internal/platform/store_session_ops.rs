@@ -1089,7 +1089,7 @@ impl StorePlatform {
                         event_kind.clone(),
                         plane,
                         record_key,
-                        stable_hash_hex(value),
+                        stable_hash_bytes_hex(value.as_slice()),
                     );
                     enforce_event_key_budget(
                         operation_capacity,

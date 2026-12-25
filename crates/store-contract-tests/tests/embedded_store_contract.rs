@@ -220,7 +220,7 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
     };
 
     // 1. Torn / truncated `snap.t` staging snapshot MUST NOT brick open().
-    std::fs::write(bm_root.join("snap.t"), b"BMSNP\x01\x00\x05torn").unwrap();
+    std::fs::write(bm_root.join("snap.t"), b"BMSNP\x02\x00\x05torn").unwrap();
     let after_torn_staging = support::open_store(config.clone()).unwrap();
     assert!(after_torn_staging.open_report().repair.repaired);
     assert!(after_torn_staging
@@ -238,8 +238,10 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
     drop(after_torn_staging);
 
     // 2. Power loss mid-append on `wal.log` (truncated tail frame) + valid preceding frame healing torn `.b` file.
+    let v1_content_hash: [u8; 32] = Sha256::digest(b"v1").into();
     let mut blob_digest_hasher = Sha256::new();
-    blob_digest_hasher.update(b"blob\0state_fs\0cfg/mode");
+    blob_digest_hasher.update(b"blob_v2\0state_fs\0cfg/mode\0");
+    blob_digest_hasher.update(v1_content_hash);
     let blob_hex = format!("{:x}", blob_digest_hasher.finalize());
     let blob_file = bm_root.join("b").join(format!("{}.b", &blob_hex[..20]));
     assert!(blob_file.exists(), "expected physical blob file to exist");
@@ -555,8 +557,8 @@ fn previous_store_format_preserves_embedded_manifest_staging_and_data() {
     let manifest = root.join("mf.j");
     let mut value: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-    assert_eq!(value["schema_version"], 35);
-    value["schema_version"] = 34.into();
+    assert_eq!(value["schema_version"], 36);
+    value["schema_version"] = 35.into();
     std::fs::write(manifest, serde_json::to_vec(&value).unwrap()).unwrap();
     std::fs::write(root.join("mf.t"), b"unfinished old manifest").unwrap();
     let snapshot = || {

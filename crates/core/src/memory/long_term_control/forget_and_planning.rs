@@ -1110,14 +1110,11 @@ pub(super) fn apply_invalidate(
             )
         })?;
         let revision = LongTermMemoryControlRevisionIntent::for_invalidation(
-            stable_id(
-                "ltmr",
-                &(
-                    LongTermControlOperation::Invalidate.as_str(),
-                    &previous.id,
-                    previous.owner_revision,
-                    request.now_secs,
-                ),
+            stable_invalidation_revision_id(
+                LongTermControlOperation::Invalidate.as_str(),
+                &previous.id,
+                previous.owner_revision,
+                request.now_secs,
             ),
             &previous,
             contract.reason_code,
@@ -1806,7 +1803,7 @@ pub(super) fn tombstone_for(
     })?;
     let tombstone = LongTermMemoryTombstone {
         schema_version: LONG_TERM_CONTROL_TOMBSTONE_SCHEMA_VERSION,
-        tombstone_id: stable_id("ltmt", &(operation.as_str(), &entry.id, request.now_secs)),
+        tombstone_id: stable_tombstone_id(operation.as_str(), &entry.id, request.now_secs),
         record_id: entry.id.clone(),
         operation,
         last_owner_revision: entry.owner_revision,
@@ -1838,15 +1835,12 @@ pub(super) fn control_revision_intent_for(
         )
     })?;
     LongTermMemoryControlRevisionIntent::for_owner_change(
-        stable_id(
-            "ltmr",
-            &(
-                operation.as_str(),
-                &before.id,
-                after.map(|entry| entry.id.as_str()),
-                after.map(|entry| entry.owner_revision),
-                request.now_secs,
-            ),
+        stable_owner_change_revision_id(
+            operation.as_str(),
+            &before.id,
+            after.map(|entry| entry.id.as_str()),
+            after.map(|entry| entry.owner_revision),
+            request.now_secs,
         ),
         operation,
         before,
@@ -2227,14 +2221,47 @@ pub(super) fn digest_entry(entry: &LongTermMemoryEntry) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-pub(super) fn stable_id<T: Hash>(prefix: &str, value: &T) -> String {
-    let mut hasher = DefaultHasher::new();
-    value.hash(&mut hasher);
-    format!("{prefix}-{:016x}", hasher.finish())
+fn stable_invalidation_revision_id(
+    operation: &str,
+    previous_id: &str,
+    previous_owner_revision: u64,
+    now_secs: u64,
+) -> String {
+    let mut hasher = DeterministicSha256::with_domain("ltm_control_invalidation_rev_v1");
+    hasher.write_str(operation);
+    hasher.write_str(previous_id);
+    hasher.write_u64(previous_owner_revision);
+    hasher.write_u64(now_secs);
+    format!("ltmr-{}", hasher.finish_hex32())
+}
+
+fn stable_tombstone_id(operation: &str, entry_id: &str, now_secs: u64) -> String {
+    let mut hasher = DeterministicSha256::with_domain("ltm_control_tombstone_v1");
+    hasher.write_str(operation);
+    hasher.write_str(entry_id);
+    hasher.write_u64(now_secs);
+    format!("ltmt-{}", hasher.finish_hex32())
+}
+
+fn stable_owner_change_revision_id(
+    operation: &str,
+    before_id: &str,
+    after_id: Option<&str>,
+    after_owner_revision: Option<u64>,
+    now_secs: u64,
+) -> String {
+    let mut hasher = DeterministicSha256::with_domain("ltm_control_owner_change_rev_v1");
+    hasher.write_str(operation);
+    hasher.write_str(before_id);
+    hasher.write_opt_str(after_id);
+    hasher.write_opt_u64(after_owner_revision);
+    hasher.write_u64(now_secs);
+    format!("ltmr-{}", hasher.finish_hex32())
 }
 
 pub(super) fn stable_text_id(prefix: &str, value: &str) -> String {
-    let mut hasher = DefaultHasher::new();
-    value.hash(&mut hasher);
-    format!("{prefix}-{:016x}", hasher.finish())
+    let mut hasher = DeterministicSha256::with_domain("ltm_control_text_id_v1");
+    hasher.write_str(prefix);
+    hasher.write_str(value);
+    format!("{prefix}-{}", hasher.finish_hex32())
 }

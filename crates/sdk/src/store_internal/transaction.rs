@@ -24,8 +24,6 @@ use bm_core::compact_runtime::CompactSortExt;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use std::hash::{Hash, Hasher};
-
 use std::sync::Arc;
 
 use bm_core::memory::{

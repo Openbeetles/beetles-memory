@@ -127,13 +127,140 @@ pub fn digest_json_single(part: &dyn JsonDigestPart) -> serde_json::Result<[u8; 
 
 #[inline(never)]
 pub fn encode_hex_32(bytes: &[u8; 32]) -> String {
+    encode_hex_prefix(bytes, 32)
+}
+
+#[inline(never)]
+pub fn encode_hex_prefix(bytes: &[u8; 32], byte_len: usize) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for &b in bytes {
+    let n = byte_len.min(bytes.len());
+    let mut out = String::with_capacity(n * 2);
+    for &b in &bytes[..n] {
         out.push(HEX[(b >> 4) as usize] as char);
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
     out
+}
+
+/// Canonical 128-bit SHA-256 prefix (32 lowercase hex chars) of raw bytes.
+///
+/// Single source of truth shared by `StorePlatform` content hashing,
+/// `StoreEngine` conditional delete before-image hashing, and contract tests.
+#[inline(never)]
+pub fn sha256_bytes_hex32(bytes: &[u8]) -> String {
+    let raw: [u8; 32] = Sha256::digest(bytes).into();
+    encode_hex_prefix(&raw, 16)
+}
+
+/// Cross-platform (32-bit/64-bit) deterministic SHA-256 framing hasher.
+///
+/// Never feeds platform-width `usize` directly; all lengths and integer counts are
+/// explicitly framed in big-endian fixed-width encodings so 32-bit Xtensa and
+/// 64-bit host targets produce bit-identical digests.
+pub struct DeterministicSha256(Sha256);
+
+impl Default for DeterministicSha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DeterministicSha256 {
+    pub fn new() -> Self {
+        Self(Sha256::new())
+    }
+
+    pub fn with_domain(domain: &str) -> Self {
+        let mut h = Self::new();
+        h.write_str(domain);
+        h
+    }
+
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        self.0.update((bytes.len() as u64).to_be_bytes());
+        self.0.update(bytes);
+    }
+
+    pub fn write_str(&mut self, s: &str) {
+        self.write_bytes(s.as_bytes());
+    }
+
+    pub fn write_opt_str(&mut self, value: Option<&str>) {
+        match value {
+            Some(s) => {
+                self.0.update([1u8]);
+                self.write_str(s);
+            }
+            None => self.0.update([0u8]),
+        }
+    }
+
+    pub fn write_bool(&mut self, value: bool) {
+        self.0.update([u8::from(value)]);
+    }
+
+    pub fn write_opt_bool(&mut self, value: Option<bool>) {
+        match value {
+            Some(b) => self.0.update([1u8, u8::from(b)]),
+            None => self.0.update([0u8]),
+        }
+    }
+
+    pub fn write_u8(&mut self, value: u8) {
+        self.0.update([value]);
+    }
+
+    pub fn write_u32(&mut self, value: u32) {
+        self.0.update(value.to_be_bytes());
+    }
+
+    pub fn write_i32(&mut self, value: i32) {
+        self.0.update(value.to_be_bytes());
+    }
+
+    pub fn write_u64(&mut self, value: u64) {
+        self.0.update(value.to_be_bytes());
+    }
+
+    pub fn write_opt_u64(&mut self, value: Option<u64>) {
+        match value {
+            Some(v) => {
+                self.0.update([1u8]);
+                self.write_u64(v);
+            }
+            None => self.0.update([0u8]),
+        }
+    }
+
+    pub fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+
+    pub fn write_str_slice(&mut self, values: &[String]) {
+        self.write_usize(values.len());
+        for value in values {
+            self.write_str(value);
+        }
+    }
+
+    pub fn finish_bytes(self) -> [u8; 32] {
+        self.0.finalize().into()
+    }
+
+    pub fn finish_u64(self) -> u64 {
+        let digest = self.finish_bytes();
+        u64::from_be_bytes([
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+        ])
+    }
+
+    pub fn finish_hex32(self) -> String {
+        encode_hex_prefix(&self.finish_bytes(), 16)
+    }
+
+    pub fn finish_hex64(self) -> String {
+        encode_hex_32(&self.finish_bytes())
+    }
 }
 
 pub(crate) struct Sha256JsonSerializer<'a>(pub(crate) &'a mut Sha256);
@@ -602,5 +729,43 @@ impl<'a> ser::Serializer for Sha256JsonSerializer<'a> {
             first: true,
             close: b"}}",
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deterministic_sha256_is_framed_and_width_independent() {
+        let mut h1 = DeterministicSha256::with_domain("domain_a");
+        h1.write_str("ab");
+        h1.write_str("c");
+        h1.write_usize(42);
+
+        let mut h2 = DeterministicSha256::with_domain("domain_a");
+        h2.write_str("ab");
+        h2.write_str("c");
+        h2.write_u64(42);
+
+        let mut h3 = DeterministicSha256::with_domain("domain_a");
+        h3.write_str("a");
+        h3.write_str("bc");
+        h3.write_u64(42);
+
+        assert_eq!(h1.finish_hex64(), h2.finish_hex64());
+        let mut h4 = DeterministicSha256::with_domain("domain_a");
+        h4.write_str("ab");
+        h4.write_str("c");
+        h4.write_usize(42);
+        assert_ne!(h4.finish_hex32(), h3.finish_hex32());
+
+        let raw_hex = sha256_bytes_hex32(b"beetle-memory-v36");
+        assert_eq!(raw_hex.len(), 32);
+        assert!(raw_hex
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        let expected_full = encode_hex_32(&Sha256::digest(b"beetle-memory-v36").into());
+        assert_eq!(raw_hex, expected_full[..32]);
     }
 }

@@ -1,3 +1,4 @@
+use crate::compact_runtime::digest::DeterministicSha256;
 #[allow(unused_imports)]
 use crate::compact_runtime::CompactBTreeExt;
 #[allow(unused_imports)]
@@ -13,11 +14,7 @@ use crate::util::{
 };
 #[cfg(feature = "sqlite-index")]
 use rusqlite::{params, Connection, OptionalExtension};
-#[cfg(feature = "sqlite-index")]
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(feature = "sqlite-index")]
-use std::hash::{Hash, Hasher};
 #[cfg(feature = "sqlite-index")]
 use std::path::PathBuf;
 
@@ -1257,31 +1254,32 @@ fn runtime_skill_index_hints_sqlite(
 fn build_runtime_skill_index_signature(
     records: &[RuntimeSkillRecord],
 ) -> RuntimeSkillIndexSignature {
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = DeterministicSha256::with_domain("runtime_skill_index_v1");
+    hasher.write_usize(records.len());
     let mut latest_updated_at = 0u64;
     for record in records {
-        record.name.hash(&mut hasher);
-        record.title.hash(&mut hasher);
-        record.topic.hash(&mut hasher);
-        record.summary.hash(&mut hasher);
-        record.procedure.hash(&mut hasher);
-        record.citations.hash(&mut hasher);
-        record.source_chat_id.hash(&mut hasher);
-        record.origin.label().hash(&mut hasher);
-        record.observed_at.hash(&mut hasher);
-        record.updated_at.hash(&mut hasher);
-        record.last_used_at.hash(&mut hasher);
-        record.use_count.hash(&mut hasher);
-        record.quality_score.hash(&mut hasher);
-        record.status.label().hash(&mut hasher);
-        record.supersedes.hash(&mut hasher);
-        record.component_topics.hash(&mut hasher);
+        hasher.write_str(&record.name);
+        hasher.write_str(&record.title);
+        hasher.write_str(&record.topic);
+        hasher.write_str(&record.summary);
+        hasher.write_str(&record.procedure);
+        hasher.write_str_slice(&record.citations);
+        hasher.write_opt_str(record.source_chat_id.as_deref());
+        hasher.write_str(record.origin.label());
+        hasher.write_u64(record.observed_at);
+        hasher.write_u64(record.updated_at);
+        hasher.write_opt_u64(record.last_used_at);
+        hasher.write_u32(record.use_count);
+        hasher.write_u8(record.quality_score);
+        hasher.write_str(record.status.label());
+        hasher.write_str_slice(&record.supersedes);
+        hasher.write_str_slice(&record.component_topics);
         latest_updated_at = latest_updated_at.max(record.updated_at.max(record.observed_at));
     }
     RuntimeSkillIndexSignature {
         record_count: records.len(),
         latest_updated_at,
-        digest: hasher.finish(),
+        digest: hasher.finish_u64(),
     }
 }
 
@@ -1551,13 +1549,10 @@ where
 }
 
 fn runtime_skill_strategy_digest(summary: &str, procedure: &str) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = DefaultHasher::new();
-    normalize_runtime_skill_text(summary).hash(&mut hasher);
-    normalize_runtime_skill_text(procedure).hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    let mut hasher = DeterministicSha256::with_domain("runtime_skill_strategy_v1");
+    hasher.write_str(&normalize_runtime_skill_text(summary));
+    hasher.write_str(&normalize_runtime_skill_text(procedure));
+    hasher.finish_hex32()
 }
 
 fn runtime_skill_summary_excerpt(summary: &str, procedure: &str) -> String {

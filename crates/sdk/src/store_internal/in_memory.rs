@@ -51,6 +51,7 @@ pub struct InMemoryStoreEngine {
 
 #[derive(Default)]
 struct InMemoryStoreEngineState {
+    poisoned: bool,
     ledger: MemoryLedger,
     turn_undo: Option<Box<atomic_turn_batch::TurnUndo>>,
     json: BTreeMap<(String, String), Value>,
@@ -166,6 +167,18 @@ impl StoreImmutableReadSession for InMemoryImmutableReadSession<'_> {
 }
 
 impl InMemoryStoreEngine {
+    fn lock_state(&self, stage: &'static str) -> Result<MutexGuard<'_, InMemoryStoreEngineState>> {
+        let state = crate::store_internal::error::lock_mutex(
+            &self.state,
+            stage,
+            "in_memory_store_lock_poisoned",
+        )?;
+        if state.poisoned {
+            return Err(Error::config_code(stage, "in_memory_store_state_poisoned"));
+        }
+        Ok(state)
+    }
+
     pub fn new(capacity: StoreCapacityBudget) -> Self {
         Self::new_with_admission_authority(capacity, StoreAdmissionAuthority::new())
     }
@@ -233,7 +246,7 @@ impl StoreEventLog for InMemoryStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
     fn append_event(&self, event: MemoryStoreEvent) -> Result<()> {
         enforce_event_key_budget(self.capacity, &event, "in_memory_store_event")?;
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state("in_memory_store_event")?;
         state.require_outside_turn_batch()?;
         if state.event_ids.contains(&event.event_id) {
             return Err(Error::config(
@@ -256,12 +269,7 @@ impl StoreEventLog for InMemoryStoreEngine {
 
     #[cfg(any(test, feature = "nonproduction-replay-harness"))]
     fn read_events(&self) -> Result<Vec<MemoryStoreEvent>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .events
-            .clone())
+        Ok(self.lock_state("in_memory_store_event")?.events.clone())
     }
 }
 
@@ -281,7 +289,7 @@ impl StoreEngine for InMemoryStoreEngine {
         &self,
         capacity: StoreCapacityBudget,
     ) -> Result<StoreMetricEventSourceRead> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state("in_memory_store_metric_events")?;
         materialize_metric_event_source(&state.events, capacity)
     }
 
@@ -295,7 +303,7 @@ impl StoreEngine for InMemoryStoreEngine {
         request: &StoreTransactionRequest,
         admission: &StoreTransactionAdmission,
     ) -> Result<StoreTransactionReport> {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state("memory_write_transaction")?;
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
         let mut memory = MemoryAdmission::begin(&state, admission.memory_sample)?;
         if let Some(undo) = &state.turn_undo {
@@ -426,7 +434,7 @@ impl StoreEngine for InMemoryStoreEngine {
         &self,
         request: &StoreConsistentReadRequest,
     ) -> Result<StoreConsistentReadResult> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state("in_memory_store_read_consistent")?;
         Ok(read_consistent_from_state(
             request,
             &BackendTransactionState {
@@ -444,7 +452,7 @@ impl StoreEngine for InMemoryStoreEngine {
         include_events: bool,
         capacity: StoreCapacityBudget,
     ) -> Result<StoreBoundedKnownKeyReadResult> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state("in_memory_store_read_known_keys")?;
         read_bounded_known_keys_from_parts(
             json_keys,
             blob_keys,
@@ -462,7 +470,7 @@ impl StoreEngine for InMemoryStoreEngine {
     ) -> Result<Box<dyn StoreImmutableReadSession + 'a>> {
         validate_immutable_read_session_capacity(self.capacity, capacity)?;
         Ok(Box::new(InMemoryImmutableReadSession {
-            state: self.state.lock().unwrap_or_else(|error| error.into_inner()),
+            state: self.lock_state("in_memory_read_session")?,
             read: StoreReadSessionState::new(capacity),
         }))
     }
@@ -472,7 +480,7 @@ impl StoreEngine for InMemoryStoreEngine {
         request: &crate::StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
     ) -> Result<crate::StoreScopedProjection> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state("store_scoped_projection")?;
         read_scoped_projection_from_parts(request, capacity, &state.json, &state.events)
     }
 
@@ -490,7 +498,7 @@ impl StoreEngine for InMemoryStoreEngine {
         capacity: StoreCapacityBudget,
         include_visual_media: bool,
     ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state("store_scoped_projection")?;
         let projection =
             read_scoped_projection_from_parts(request, capacity, &state.json, &state.events)?;
         let tx_blobs = super::unified_transcript::collect_settled_v32_transcript_blobs_under_fence(
@@ -550,9 +558,7 @@ impl StoreEngine for InMemoryStoreEngine {
     fn get_json_value(&self, namespace: &str, key: &str) -> Result<Option<Value>> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_json_read")?;
         Ok(self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .lock_state("in_memory_json_read")?
             .json
             .get(&(namespace.to_string(), key.to_string()))
             .cloned())
@@ -561,7 +567,7 @@ impl StoreEngine for InMemoryStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
     fn put_json_value(&self, namespace: &str, key: &str, value: Value) -> Result<()> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_json_write")?;
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state("in_memory_json_write")?;
         state.require_outside_turn_batch()?;
         let storage_key = (namespace.to_string(), key.to_string());
         if !state.json.contains_key(&storage_key)
@@ -582,7 +588,7 @@ impl StoreEngine for InMemoryStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
     fn delete_json_value(&self, namespace: &str, key: &str) -> Result<bool> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_json_delete")?;
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state("in_memory_json_delete")?;
         state.require_outside_turn_batch()?;
         let old_event_capacity = state.events.capacity();
         let removed = state.delete_json(&(namespace.into(), key.into()));
@@ -598,7 +604,7 @@ impl StoreEngine for InMemoryStoreEngine {
     ) -> Result<Vec<(String, super::message_index::MessageIndexCandidate)>> {
         use super::message_index::{NAMESPACE, STAGE};
         use std::ops::Bound::{Excluded, Unbounded};
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state(STAGE)?;
         let start = (NAMESPACE.to_owned(), query.first_key(after).to_owned());
         let rows = state
             .json
@@ -618,18 +624,14 @@ impl StoreEngine for InMemoryStoreEngine {
         after: Option<(u64, &str, &str)>,
         limit: usize,
     ) -> Result<Vec<bm_core::memory::ConversationCatalogHead>> {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        self.lock_state("store_catalog_read_session")?
             .catalog_window(selection, after, limit)
     }
 
     fn list_json_keys(&self, namespace: &str) -> Result<Vec<String>> {
         enforce_logical_key_budget(self.capacity, namespace, "", "in_memory_json_list")?;
         let mut keys = self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .lock_state("in_memory_json_list")?
             .json
             .keys()
             .filter(|(candidate_namespace, _key)| candidate_namespace == namespace)
@@ -651,7 +653,7 @@ impl StoreEngine for InMemoryStoreEngine {
             return Ok(Vec::new());
         }
         use std::ops::Bound;
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.lock_state("in_memory_json_list")?;
         let ns = namespace.to_string();
         let lower = match after_key {
             Some(after) if after >= prefix => Bound::Excluded((ns.clone(), after.to_string())),
@@ -677,9 +679,7 @@ impl StoreEngine for InMemoryStoreEngine {
     fn get_blob(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_blob_read")?;
         Ok(self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .lock_state("in_memory_blob_read")?
             .blobs
             .get(&(namespace.to_string(), key.to_string()))
             .cloned())
@@ -688,7 +688,7 @@ impl StoreEngine for InMemoryStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
     fn put_blob(&self, namespace: &str, key: &str, value: &[u8]) -> Result<()> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_blob_write")?;
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state("in_memory_blob_write")?;
         state.require_outside_turn_batch()?;
         let storage_key = (namespace.to_string(), key.to_string());
         let current_bytes = state.ledger.blob_bytes;
@@ -711,7 +711,7 @@ impl StoreEngine for InMemoryStoreEngine {
     #[cfg(feature = "nonproduction-replay-harness")]
     fn delete_blob(&self, namespace: &str, key: &str) -> Result<bool> {
         enforce_logical_key_budget(self.capacity, namespace, key, "in_memory_blob_delete")?;
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state("in_memory_blob_delete")?;
         state.require_outside_turn_batch()?;
         let old_event_capacity = state.events.capacity();
         let removed = state.delete_blob_record(&(namespace.into(), key.into()));
@@ -722,9 +722,7 @@ impl StoreEngine for InMemoryStoreEngine {
     fn list_blob_keys(&self, namespace: &str) -> Result<Vec<String>> {
         enforce_logical_key_budget(self.capacity, namespace, "", "in_memory_blob_list")?;
         let mut keys = self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .lock_state("in_memory_blob_list")?
             .blobs
             .keys()
             .filter(|(candidate_namespace, _key)| candidate_namespace == namespace)
@@ -792,7 +790,7 @@ impl StoreEngine for InMemoryStoreEngine {
             })
             .try_collect_btree_set()?;
 
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock_state("in_memory_snapshot_import")?;
         state.require_outside_turn_batch()?;
         let retained_json_entries = state
             .json
@@ -891,4 +889,28 @@ fn namespace_set(namespaces: &[&str]) -> BTreeSet<String> {
         .iter()
         .map(|namespace| (*namespace).to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod poisoned_lock_tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_in_memory_state_lock_fails_closed() {
+        let engine = InMemoryStoreEngine::new(StoreCapacityBudget::full());
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = engine.state.lock().unwrap();
+            panic!("intentional poison");
+        }));
+        let err = engine.get_json_value("world_sense", "k").unwrap_err();
+        assert!(err.to_string().contains("in_memory_store_lock_poisoned"));
+    }
+
+    #[test]
+    fn poisoned_flag_fails_closed_after_corrupted_batch() {
+        let engine = InMemoryStoreEngine::new(StoreCapacityBudget::full());
+        engine.state.lock().unwrap().poisoned = true;
+        let err = engine.list_json_keys("world_sense").unwrap_err();
+        assert!(err.to_string().contains("in_memory_store_state_poisoned"));
+    }
 }

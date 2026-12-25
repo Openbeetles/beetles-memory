@@ -241,7 +241,7 @@ fn sqlite_capacity_journal_write_rejects_multiple_overwrites_before_growing_beyo
         assert_eq!(full.sqlite_error_code(), Some(ErrorCode::DiskFull));
         drop(tx);
         meter.trace(|trace| assert!(trace.journal_refused));
-        let measured = meter.report();
+        let measured = meter.report().unwrap();
         assert!(
             measured.rollback_journal_peak_bytes >= prior
                 && measured.rollback_journal_peak_bytes <= allowance
@@ -785,7 +785,7 @@ fn current_store_open_recovers_its_own_journal_and_preserves_unproven_copies() {
         let c =
             metered_vfs::open(&actual.canonical_path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
         let m = metered_vfs::Meter::for_connection(&c).unwrap();
-        m.allow_recovery(g);
+        m.allow_recovery(g).unwrap();
         let (result, io) = metered_vfs::changes::observe(|| {
             c.query_row("PRAGMA main.page_count", [], |r| r.get::<_, i64>(0))
         });
@@ -951,5 +951,45 @@ fn sqlite_compact_bundled_ddl_and_root_positions() {
         drop(db2);
         std::fs::remove_file(target).unwrap();
         verdict.unwrap();
+    });
+}
+
+#[test]
+fn poisoned_metered_vfs_lock_fails_closed() {
+    with_capacity_fixture(|_path, db| {
+        let meter = metered_vfs::Meter::for_connection(db).unwrap();
+        let unit = meter.allocation_unit().unwrap();
+        meter.begin(0, 4096, unit).unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            meter.trace(|_| panic!("intentional meter poison"));
+        }));
+        assert!(meter
+            .begin(0, 4096, unit)
+            .unwrap_err()
+            .to_string()
+            .contains("sqlite_meter_lock_poisoned"));
+        assert!(meter
+            .remember_page_limit(10)
+            .unwrap_err()
+            .to_string()
+            .contains("sqlite_meter_lock_poisoned"));
+        assert!(meter
+            .end_recovery()
+            .unwrap_err()
+            .to_string()
+            .contains("sqlite_meter_lock_poisoned"));
+        assert!(meter
+            .report()
+            .unwrap_err()
+            .to_string()
+            .contains("sqlite_meter_lock_poisoned"));
+        assert_eq!(
+            meter
+                .restore_page_limit(db)
+                .unwrap_err()
+                .sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ApiMisuse)
+        );
+        meter.disarm();
     });
 }

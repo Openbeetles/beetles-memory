@@ -142,13 +142,20 @@ struct BatchGuard<'a> {
 
 impl Drop for BatchGuard<'_> {
     fn drop(&mut self) {
-        let mut state = self.private.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(undo) = state.turn_undo.take() {
-            if !self.committed {
-                undo.rollback(&mut state);
+        match self.private.state.lock() {
+            Ok(mut state) => {
+                if let Some(undo) = state.turn_undo.take() {
+                    if !self.committed {
+                        undo.rollback(&mut state);
+                    }
+                }
+                *self.original = std::mem::take(&mut *state);
+            }
+            Err(_) => {
+                // Fail-closed: never copy half-mutated poisoned state back into parent engine.
+                self.original.poisoned = true;
             }
         }
-        *self.original = std::mem::take(&mut *state);
     }
 }
 
@@ -157,7 +164,7 @@ impl InMemoryStoreEngine {
         &self,
         run: &mut dyn FnMut(Arc<dyn StoreEngine>) -> Result<()>,
     ) -> Result<()> {
-        let mut original = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut original = self.lock_state("atomic_turn_batch")?;
         original.require_outside_turn_batch()?;
         let private = Arc::new(Self::new_with_admission_authority(
             self.capacity,

@@ -225,18 +225,25 @@ struct BatchGuard<'a> {
 
 impl Drop for BatchGuard<'_> {
     fn drop(&mut self) {
-        let mut state = self.private.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(batch) = state.batch.take() {
-            if !self.committed {
-                batch.rollback(&mut state);
-            } else if batch.flash.is_some() {
-                for key in batch.before_blobs.keys() {
-                    state.volatile_blobs.remove(key);
+        match self.private.state.lock() {
+            Ok(mut state) => {
+                if let Some(batch) = state.batch.take() {
+                    if !self.committed {
+                        batch.rollback(&mut state);
+                    } else if batch.flash.is_some() {
+                        for key in batch.before_blobs.keys() {
+                            state.volatile_blobs.remove(key);
+                        }
+                    }
                 }
+                *self.original = std::mem::take(&mut *state);
+                state.closed_batch = true;
+            }
+            Err(_) => {
+                // Fail-closed: never copy half-mutated poisoned state back into parent engine.
+                self.original.poisoned = true;
             }
         }
-        *self.original = std::mem::take(&mut *state);
-        state.closed_batch = true;
     }
 }
 

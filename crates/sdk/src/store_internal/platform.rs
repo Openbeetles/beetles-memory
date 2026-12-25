@@ -55,11 +55,9 @@ use bm_core::compact_runtime::CompactSortExt;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use std::hash::{Hash, Hasher};
-
 use std::path::Path;
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use std::sync::{Arc, Mutex};
 
@@ -187,7 +185,7 @@ use crate::{
 #[cfg(feature = "nonproduction-replay-harness")]
 use crate::{StoreSnapshotBlob, StoreSnapshotExportReport, StoreSnapshotImportReport};
 
-static EVENT_SEQUENCE: Mutex<u64> = Mutex::new(1);
+static EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 type RecallIndexMutationPlan = (
     &'static str,
@@ -1054,7 +1052,7 @@ use self::snapshot_and_index_ops::next_event_id;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::sqlite_engine;
 #[allow(unused_imports)]
-use self::snapshot_and_index_ops::stable_hash_hex;
+use self::snapshot_and_index_ops::stable_hash_bytes_hex;
 #[allow(unused_imports)]
 use self::snapshot_and_index_ops::stable_hash_json;
 #[allow(unused_imports)]

@@ -90,9 +90,7 @@ pub(crate) fn mutation_event_id(mutation: &StoreEngineMutation) -> Option<&str> 
 }
 
 pub(super) fn content_hash_from_bytes(bytes: &[u8]) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    bm_core::compact_runtime::digest::sha256_bytes_hex32(bytes)
 }
 
 pub(super) fn backend_budget_report(

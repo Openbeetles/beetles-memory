@@ -43,7 +43,7 @@ pub(in super::super) fn copy(
         .to_str()
         .ok_or_else(|| Error::config_code(STAGE, "invalid_output_path"))?;
     let meter = Meter::default();
-    meter.begin(0, limit, unit);
+    meter.begin(0, limit, unit)?;
     #[cfg(test)]
     if std::env::var("BM_SQLITE_TEST_CRASH").as_deref() == Ok("candidate_write") {
         meter.trace(|t| t.exit_after_main_write = true);
@@ -62,7 +62,7 @@ pub(in super::super) fn copy(
     let _scope = Scope;
     db.execute("VACUUM INTO ?1", [filename])
         .map_err(|e| super::super::map_sqlite_storage_error(STAGE, e))?;
-    let usage = meter.report();
+    let usage = meter.report()?;
     if usage.main_growth_bytes == 0 || usage.peak_allocated_growth_bytes > limit {
         return Err(Error::config_code(STAGE, "unmetered_vacuum"));
     }
