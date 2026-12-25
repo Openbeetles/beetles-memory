@@ -266,6 +266,7 @@ fn mcp_rejects_direct_finalize_turn_to_prevent_model_forgery() {
     assert!(
         error.to_string().contains("unknown")
             || error.to_string().contains("forbidden")
+            || error.to_string().contains("unsupported")
             || error.to_string().contains("not supported"),
         "unexpected error: {error}"
     );

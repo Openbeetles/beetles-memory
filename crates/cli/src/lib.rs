@@ -23,11 +23,10 @@ use bm_sdk::{
     MemoryGovernanceSuppressionDuration, MemoryInspectionRequest, MemoryLongTermControlView,
     MemoryLongTermListRequest, MemoryLongTermMutation, MemoryLongTermMutationRequest,
     MemoryLongTermPolicyRequest, MemoryLongTermTarget, MemoryPrivacyPolicy,
-    MemoryProjectionRequest, MemoryRecallRequest, MemoryReplayRequest,
-    MemoryTranscriptAttrWriteRequest, PressureLevel, ProfileId, RuntimeLifecycleModeInput,
-    RuntimeSkillOwnerLocator, RuntimeSkillOwningScope, StoreBackendConfig, TranscriptAttrEnvelope,
+    MemoryProjectionRequest, MemoryRecallRequest, MemoryReplayRequest, PressureLevel, ProfileId,
+    RuntimeLifecycleModeInput, RuntimeSkillOwnerLocator, RuntimeSkillOwningScope,
+    StoreBackendConfig,
 };
-use serde::Deserialize;
 use serde_json::json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -530,19 +529,6 @@ struct CliOptions {
     idempotency_key: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct CliTranscriptAttrWritePayload {
-    memory_space_id: String,
-    channel_id: String,
-    conversation_id: String,
-    #[serde(default)]
-    attrs: Vec<TranscriptAttrEnvelope>,
-    #[serde(default)]
-    idempotency_key: Option<String>,
-    #[serde(default)]
-    dry_run: Option<bool>,
-}
-
 impl CliOptions {
     fn parse(args: &[String]) -> Result<Self, String> {
         let mut profile = None;
@@ -861,18 +847,8 @@ impl CliOptions {
                 })?;
                 let raw = std::fs::read_to_string(path)
                     .map_err(|err| format!("failed to read transcript attr request: {err}"))?;
-                let payload: CliTranscriptAttrWritePayload = serde_json::from_str(&raw)
-                    .map_err(|err| format!("failed to parse transcript attr request: {err}"))?;
-                Ok(AdapterCommand::TranscriptAttrWrite(
-                    MemoryTranscriptAttrWriteRequest {
-                        memory_space_id: payload.memory_space_id,
-                        channel_id: payload.channel_id,
-                        conversation_id: payload.conversation_id,
-                        attrs: payload.attrs,
-                        idempotency_key: payload.idempotency_key,
-                        dry_run: payload.dry_run.unwrap_or(false),
-                    },
-                ))
+                decode_json_adapter_command(AdapterOperation::TranscriptAttrWrite, &raw)
+                    .map_err(|err| format!("failed to parse transcript attr request: {err}"))
             }
             "recall" => Ok(AdapterCommand::Recall(MemoryRecallRequest {
                 temporal_operation: bm_sdk::MemoryRecallTemporalOperation::Current,

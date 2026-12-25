@@ -137,3 +137,79 @@ fn write_candidate_tool_schema_discovers_the_typed_adapter_write_variants() {
         ["kind", "candidates", "extraction", "mutations"]
     );
 }
+
+#[test]
+fn every_mcp_tool_is_backed_by_governed_adapter_schema_and_decodes_round_trip() {
+    use bm_adapter::{decode_json_adapter_command, governed_adapter_json_command_schema};
+    use serde_json::json;
+
+    let tools = tool_specs();
+    assert_eq!(tools.len(), 19);
+    for tool in &tools {
+        let schema = governed_adapter_json_command_schema(tool.operation)
+            .unwrap_or_else(|| panic!("tool {} must have governed adapter schema", tool.name));
+        assert_eq!(
+            tool.schema_fields,
+            schema
+                .field_names
+                .iter()
+                .map(|field| (*field).to_string())
+                .collect::<Vec<_>>(),
+            "schema_fields mismatch for {}",
+            tool.name
+        );
+    }
+
+    // Verify all 4 previously broken schemas + inspect/replay/capabilities decode round-trip.
+    for (op, valid_json) in [
+        (AdapterOperation::Capabilities, "{}"),
+        (
+            AdapterOperation::Inspect,
+            r#"{"query":"release","system_max_len":1024,"pressure":"normal"}"#,
+        ),
+        (
+            AdapterOperation::Replay,
+            r#"{"chat_id":"chat-1","limit":4}"#,
+        ),
+        (
+            AdapterOperation::LongTermList,
+            r#"{"query":{},"cursor":null,"limit":10,"view":"host_ui"}"#,
+        ),
+        (
+            AdapterOperation::LongTermDetail,
+            r#"{"target":{"record_id":"rec-1"},"view":"operator"}"#,
+        ),
+        (
+            AdapterOperation::LongTermMutate,
+            r#"{"operation":{"delete":{"target":{"record_id":"rec-1"}}},"reason":"audit","dry_run":true}"#,
+        ),
+        (
+            AdapterOperation::TranscriptAttrWrite,
+            r#"{"memory_space_id":"ms-1","channel_id":"ch-1","conversation_id":"cv-1","attrs":[],"idempotency_key":"idem-1","dry_run":true}"#,
+        ),
+    ] {
+        decode_json_adapter_command(op, valid_json).unwrap_or_else(|err| {
+            panic!("operation {:?} failed valid round-trip decode: {err}", op)
+        });
+    }
+
+    // Negative: LongTermList/LongTermDetail view must reject transcript "model_context" & null.
+    for op in [
+        AdapterOperation::LongTermList,
+        AdapterOperation::LongTermDetail,
+    ] {
+        let schema = governed_adapter_json_command_schema(op).expect("schema");
+        assert_eq!(
+            schema.input_schema["properties"]["view"]["enum"],
+            json!(["host_ui", "operator", "raw_owner"])
+        );
+    }
+    assert!(decode_json_adapter_command(
+        AdapterOperation::LongTermList,
+        r#"{"view":"model_context"}"#
+    )
+    .is_err());
+    assert!(
+        decode_json_adapter_command(AdapterOperation::LongTermList, r#"{"view":null}"#).is_err()
+    );
+}

@@ -57,7 +57,7 @@ pub struct McpResourceSpec {
 
 pub fn tool_specs() -> Vec<McpToolSpec> {
     vec![
-        tool("memory_capabilities", AdapterOperation::Capabilities, &[]),
+        governed_tool("memory_capabilities", AdapterOperation::Capabilities),
         governed_tool("list_conversations", AdapterOperation::ListConversations),
         governed_tool(
             "query_transcript_timeline",
@@ -70,32 +70,12 @@ pub fn tool_specs() -> Vec<McpToolSpec> {
         ),
         governed_tool("memory_recall", AdapterOperation::Recall),
         governed_tool("memory_project", AdapterOperation::Project),
-        tool(
-            "memory_inspect",
-            AdapterOperation::Inspect,
-            &["query", "system_max_len"],
-        ),
-        tool(
-            "memory_replay",
-            AdapterOperation::Replay,
-            &["chat_id", "limit"],
-        ),
+        governed_tool("memory_inspect", AdapterOperation::Inspect),
+        governed_tool("memory_replay", AdapterOperation::Replay),
         governed_tool("memory_write_candidate", AdapterOperation::Write),
-        tool(
-            "memory_long_term_list",
-            AdapterOperation::LongTermList,
-            &["query", "limit"],
-        ),
-        tool(
-            "memory_long_term_detail",
-            AdapterOperation::LongTermDetail,
-            &["target"],
-        ),
-        tool(
-            "memory_long_term_mutate",
-            AdapterOperation::LongTermMutate,
-            &["operation", "reason", "dry_run"],
-        ),
+        governed_tool("memory_long_term_list", AdapterOperation::LongTermList),
+        governed_tool("memory_long_term_detail", AdapterOperation::LongTermDetail),
+        governed_tool("memory_long_term_mutate", AdapterOperation::LongTermMutate),
         governed_tool("memory_long_term_policy", AdapterOperation::LongTermPolicy),
         governed_tool(
             "memory_long_term_policy_list",
@@ -113,17 +93,9 @@ pub fn tool_specs() -> Vec<McpToolSpec> {
             "memory_evidence_document_replace_logical",
             AdapterOperation::EvidenceDocumentReplaceLogical,
         ),
-        tool(
+        governed_tool(
             "memory_transcript_attr_write",
             AdapterOperation::TranscriptAttrWrite,
-            &[
-                "memory_space_id",
-                "channel_id",
-                "conversation_id",
-                "attrs",
-                "idempotency_key",
-                "dry_run",
-            ],
         ),
     ]
 }
@@ -147,15 +119,6 @@ fn governed_tool(name: &'static str, operation: AdapterOperation) -> McpToolSpec
             .iter()
             .map(|field| (*field).to_string())
             .collect(),
-        private_raw_allowed: false,
-    }
-}
-
-fn tool(name: &'static str, operation: AdapterOperation, fields: &[&str]) -> McpToolSpec {
-    McpToolSpec {
-        name,
-        operation,
-        schema_fields: fields.iter().map(|field| (*field).to_string()).collect(),
         private_raw_allowed: false,
     }
 }
@@ -418,8 +381,7 @@ impl McpToolServer {
         let spec = snapshot
             .tool(&call.name)
             .ok_or_else(|| bm_sdk::Error::config("mcp_runtime", "unsupported tool"))?;
-        let arguments = normalize_typed_tool_arguments(spec.name, &call.arguments)?;
-        let command = decode_json_adapter_command(spec.operation, &arguments)?;
+        let command = decode_json_adapter_command(spec.operation, &call.arguments)?;
         let request_identity = AdapterRequestIdentityOwner::new(
             TransportKind::Mcp,
             &self.server_id,
@@ -1208,44 +1170,6 @@ fn mcp_auth_error(code: i64, message: impl Into<String>) -> String {
 }
 
 #[cfg(feature = "server-stdio")]
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct McpInspectArguments {
-    query: String,
-    system_max_len: usize,
-}
-
-#[cfg(feature = "server-stdio")]
-impl McpInspectArguments {
-    fn input_schema() -> Value {
-        bounded_query_schema()
-    }
-}
-
-#[cfg(feature = "server-stdio")]
-fn bounded_query_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "query": {"type": "string"},
-            "system_max_len": {"type": "integer", "minimum": 1}
-        },
-        "required": ["query", "system_max_len"],
-        "additionalProperties": false
-    })
-}
-
-#[cfg(feature = "server-stdio")]
-fn normalize_typed_tool_arguments(name: &str, arguments: &str) -> bm_sdk::Result<String> {
-    match name {
-        "memory_inspect" => serde_json::from_str::<McpInspectArguments>(arguments)
-            .and_then(|arguments| serde_json::to_string(&arguments))
-            .map_err(|error| bm_sdk::Error::config("mcp_tool_arguments", error.to_string())),
-        _ => Ok(arguments.to_string()),
-    }
-}
-
-#[cfg(feature = "server-stdio")]
 fn mcp_tool_descriptor(tool: &McpToolSpec) -> Value {
     json!({
         "name": tool.name,
@@ -1261,7 +1185,14 @@ fn mcp_tool_descriptor(tool: &McpToolSpec) -> Value {
 
 #[cfg(feature = "server-stdio")]
 fn mcp_tool_input_schema(tool: &McpToolSpec) -> Value {
-    if let Some(mut schema) = governed_adapter_json_command_schema(tool.operation) {
+    let mut schema = governed_adapter_json_command_schema(tool.operation)
+        .expect("all MCP tools must declare a governed adapter JSON command schema");
+    if matches!(
+        tool.operation,
+        AdapterOperation::ListConversations
+            | AdapterOperation::QueryTranscriptTimeline
+            | AdapterOperation::SearchTranscripts
+    ) {
         if let Some(view_prop) = schema
             .input_schema
             .get_mut("properties")
@@ -1273,53 +1204,8 @@ fn mcp_tool_input_schema(tool: &McpToolSpec) -> Value {
                 "enum": ["model_context", null],
             });
         }
-        return schema.input_schema;
     }
-    if tool.name == "memory_inspect" {
-        return McpInspectArguments::input_schema();
-    }
-    let fields = &tool.schema_fields;
-    let properties = fields
-        .iter()
-        .map(|field| {
-            (
-                field.clone(),
-                match field.as_str() {
-                    "limit" | "system_max_len" | "recent_messages_limit" => json!({
-                        "type": "integer",
-                        "minimum": 1,
-                    }),
-                    _ => json!({
-                        "type": "string",
-                    }),
-                },
-            )
-        })
-        .collect::<serde_json::Map<_, _>>();
-    let required = fields
-        .iter()
-        .filter(|field| {
-            !matches!(
-                field.as_str(),
-                "limit" | "system_max_len" | "recent_messages_limit"
-            )
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-
-    if fields.is_empty() {
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-        })
-    } else {
-        json!({
-            "type": "object",
-            "properties": properties,
-            "required": required,
-            "additionalProperties": false,
-        })
-    }
+    schema.input_schema
 }
 
 #[cfg(feature = "server-stdio")]
@@ -1330,21 +1216,39 @@ fn tool_description(name: &str) -> &'static str {
         "search_transcripts" => "Search model-visible conversation messages by text and optional UTC range.",
         "compact_conversation" => "Summarize the visible prefix through a sequence. Requires write permission and a V2 idempotency key.",
         "memory_capabilities" => "Return the visible Beetle Memory capability surface.",
-        "memory_finalize_turn" => {
-            "Commit one canonical turn through the runtime-owned transcript and post-turn path."
-        }
         "memory_recall" => "Recall governed memory snippets for an explicit query.",
         "memory_project" => "Build a bounded memory projection preview for an explicit query.",
         "memory_inspect" => "Inspect governed memory state without exposing raw private planes.",
         "memory_replay" => "Replay safe memory timeline events for a chat scope.",
         "memory_write_candidate" => {
-            "Submit typed factual candidates, long-term extraction, or governed evidence. Procedural feedback belongs to memory_finalize_turn."
+            "Submit typed factual candidates, long-term extraction, or governed evidence. Procedural feedback is host-owned outside MCP."
+        }
+        "memory_long_term_list" => {
+            "List governed long-term memory entries with optional query filters, cursor, limit, and control view."
+        }
+        "memory_long_term_detail" => {
+            "Fetch detailed governed metadata for one long-term memory target."
+        }
+        "memory_long_term_mutate" => {
+            "Apply a governed mutation operation to long-term memory with an explicit audit reason."
+        }
+        "memory_long_term_policy" => {
+            "Create or mutate a long-term memory governance policy with an explicit audit reason."
+        }
+        "memory_long_term_policy_list" => {
+            "List active and historical long-term memory governance policies."
+        }
+        "memory_long_term_policy_detail" => {
+            "Inspect one long-term memory governance policy by policy_id."
         }
         "memory_evidence_document_list" => {
             "List governed evidence documents without inline full document bodies."
         }
         "memory_evidence_document_replace_logical" => {
             "Atomically replace one logical governed evidence document across its parts."
+        }
+        "memory_transcript_attr_write" => {
+            "Write governed transcript attributes for a conversation scope."
         }
         _ => "Beetle Memory MCP tool.",
     }

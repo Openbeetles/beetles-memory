@@ -1217,7 +1217,137 @@ fn governed_request_schema_is_owned_once_by_the_adapter_contract() {
         finalize.input_schema["properties"]["learning"]["type"],
         "object"
     );
-    assert!(governed_adapter_json_command_schema(AdapterOperation::Inspect).is_none());
+    assert!(governed_adapter_json_command_schema(AdapterOperation::Subscribe).is_none());
+
+    let capabilities = governed_adapter_json_command_schema(AdapterOperation::Capabilities)
+        .expect("capabilities schema");
+    assert!(capabilities.field_names.is_empty());
+    assert_eq!(capabilities.input_schema["additionalProperties"], false);
+    assert!(decode_json_adapter_command(AdapterOperation::Capabilities, "").is_ok());
+    assert!(decode_json_adapter_command(AdapterOperation::Capabilities, "   ").is_ok());
+    assert!(decode_json_adapter_command(AdapterOperation::Capabilities, "{}").is_ok());
+    assert_eq!(
+        decode_json_adapter_command(AdapterOperation::Capabilities, r#"{"unknown":1}"#)
+            .expect_err("capabilities must reject unknown fields")
+            .stage(),
+        "adapter_json_command"
+    );
+
+    let inspect =
+        governed_adapter_json_command_schema(AdapterOperation::Inspect).expect("inspect schema");
+    assert_eq!(
+        inspect.input_schema["required"],
+        json!(["query", "system_max_len"])
+    );
+    assert_eq!(inspect.input_schema["additionalProperties"], false);
+
+    let replay =
+        governed_adapter_json_command_schema(AdapterOperation::Replay).expect("replay schema");
+    assert_eq!(replay.input_schema["required"], json!(["chat_id"]));
+    assert_eq!(replay.input_schema["additionalProperties"], false);
+
+    let lt_list = governed_adapter_json_command_schema(AdapterOperation::LongTermList)
+        .expect("long_term_list schema");
+    assert_eq!(lt_list.input_schema["required"], json!([]));
+    assert_eq!(
+        lt_list.input_schema["properties"]["query"]["type"],
+        "object"
+    );
+    assert_eq!(
+        lt_list.input_schema["properties"]["cursor"]["type"],
+        json!(["string", "null"])
+    );
+    assert_eq!(
+        lt_list.input_schema["properties"]["view"]["enum"],
+        json!(["host_ui", "operator", "raw_owner"])
+    );
+
+    let lt_detail = governed_adapter_json_command_schema(AdapterOperation::LongTermDetail)
+        .expect("long_term_detail schema");
+    assert_eq!(lt_detail.input_schema["required"], json!(["target"]));
+    assert_eq!(
+        lt_detail.input_schema["properties"]["target"]["type"],
+        "object"
+    );
+    assert_eq!(
+        lt_detail.input_schema["properties"]["view"]["enum"],
+        json!(["host_ui", "operator", "raw_owner"])
+    );
+
+    let lt_mutate = governed_adapter_json_command_schema(AdapterOperation::LongTermMutate)
+        .expect("long_term_mutate schema");
+    assert_eq!(
+        lt_mutate.input_schema["required"],
+        json!(["operation", "reason"])
+    );
+    assert_eq!(
+        lt_mutate.input_schema["properties"]["operation"]["type"],
+        "object"
+    );
+    assert_eq!(
+        lt_mutate.input_schema["properties"]["dry_run"]["type"],
+        "boolean"
+    );
+
+    let attr_write = governed_adapter_json_command_schema(AdapterOperation::TranscriptAttrWrite)
+        .expect("transcript_attr_write schema");
+    assert_eq!(
+        attr_write.input_schema["required"],
+        json!(["memory_space_id", "channel_id", "conversation_id"])
+    );
+    assert_eq!(
+        attr_write.input_schema["properties"]["attrs"]["type"],
+        "array"
+    );
+    assert_eq!(
+        attr_write.input_schema["properties"]["dry_run"]["type"],
+        "boolean"
+    );
+
+    for (operation, payload) in [
+        (
+            AdapterOperation::Inspect,
+            r#"{"query":"release","system_max_len":512,"unknown":true}"#,
+        ),
+        (
+            AdapterOperation::Replay,
+            r#"{"chat_id":"chat-1","unknown":true}"#,
+        ),
+        (
+            AdapterOperation::LongTermList,
+            r#"{"view":"host_ui","unknown":true}"#,
+        ),
+        (
+            AdapterOperation::LongTermDetail,
+            r#"{"target":{"record_id":"r1"},"unknown":true}"#,
+        ),
+        (
+            AdapterOperation::LongTermMutate,
+            r#"{"operation":{"delete":{"target":{"record_id":"r1"}}},"reason":"audit","unknown":true}"#,
+        ),
+        (
+            AdapterOperation::LongTermPolicy,
+            r#"{"operation":{"resume":{"target":{"policy_id":"p1","policy_revision":1}}},"reason":"audit","unknown":true}"#,
+        ),
+        (
+            AdapterOperation::TranscriptAttrWrite,
+            r#"{"memory_space_id":"ms1","channel_id":"ch1","conversation_id":"cv1","unknown":true}"#,
+        ),
+    ] {
+        let err = decode_json_adapter_command(operation, payload)
+            .expect_err("unknown field must be rejected");
+        assert_eq!(
+            err.stage(),
+            "adapter_json_command",
+            "operation {:?} failed deny_unknown_fields stage",
+            operation
+        );
+        assert!(
+            err.to_string().contains("unknown field"),
+            "operation {:?} should fail specifically on unknown field, got: {err}",
+            operation
+        );
+    }
 }
 
 #[test]

@@ -48,6 +48,103 @@ pub fn governed_adapter_json_command_schema(
         ]
     });
     match operation {
+        AdapterOperation::Capabilities => Some(GovernedAdapterJsonCommandSchema {
+            field_names: &[],
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        }),
+        AdapterOperation::Inspect => Some(GovernedAdapterJsonCommandSchema {
+            field_names: &["query", "system_max_len", "pressure", "mode_input"],
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "system_max_len": {"type": "integer", "minimum": 1},
+                    "pressure": {"type": "string", "enum": ["normal", "cautious", "critical"]},
+                    "mode_input": {"type": "object"}
+                },
+                "required": ["query", "system_max_len"],
+                "additionalProperties": false
+            }),
+        }),
+        AdapterOperation::Replay => Some(GovernedAdapterJsonCommandSchema {
+            field_names: &["chat_id", "limit"],
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "chat_id": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1}
+                },
+                "required": ["chat_id"],
+                "additionalProperties": false
+            }),
+        }),
+        AdapterOperation::LongTermList => Some(GovernedAdapterJsonCommandSchema {
+            field_names: &["query", "cursor", "limit", "view"],
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "object"},
+                    "cursor": {"type": ["string", "null"]},
+                    "limit": {"type": "integer", "minimum": 1},
+                    "view": {"type": "string", "enum": ["host_ui", "operator", "raw_owner"]}
+                },
+                "required": [],
+                "additionalProperties": false
+            }),
+        }),
+        AdapterOperation::LongTermDetail => Some(GovernedAdapterJsonCommandSchema {
+            field_names: &["target", "view"],
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "target": {"type": "object"},
+                    "view": {"type": "string", "enum": ["host_ui", "operator", "raw_owner"]}
+                },
+                "required": ["target"],
+                "additionalProperties": false
+            }),
+        }),
+        AdapterOperation::LongTermMutate => Some(GovernedAdapterJsonCommandSchema {
+            field_names: &["operation", "reason", "dry_run", "mode_input"],
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "operation": {"type": "object"},
+                    "reason": {"type": "string"},
+                    "dry_run": {"type": "boolean"},
+                    "mode_input": {"type": "object"}
+                },
+                "required": ["operation", "reason"],
+                "additionalProperties": false
+            }),
+        }),
+        AdapterOperation::TranscriptAttrWrite => Some(GovernedAdapterJsonCommandSchema {
+            field_names: &[
+                "memory_space_id",
+                "channel_id",
+                "conversation_id",
+                "attrs",
+                "idempotency_key",
+                "dry_run",
+            ],
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "memory_space_id": {"type": "string", "minLength": 1},
+                    "channel_id": {"type": "string", "minLength": 1},
+                    "conversation_id": {"type": "string", "minLength": 1},
+                    "attrs": {"type": "array", "items": {"type": "object"}},
+                    "idempotency_key": {"type": ["string", "null"]},
+                    "dry_run": {"type": "boolean"}
+                },
+                "required": ["memory_space_id", "channel_id", "conversation_id"],
+                "additionalProperties": false
+            }),
+        }),
         AdapterOperation::LongTermPolicyList => Some(GovernedAdapterJsonCommandSchema {
             field_names: &["cursor", "limit"],
             input_schema: json!({"type":"object", "properties": {
@@ -269,7 +366,12 @@ pub fn decode_json_adapter_command(
     body: &str,
 ) -> Result<AdapterCommand> {
     match operation {
-        AdapterOperation::Capabilities => Ok(AdapterCommand::Capabilities),
+        AdapterOperation::Capabilities => {
+            if !body.trim().is_empty() {
+                let _empty: EmptyPayload = parse_json(body)?;
+            }
+            Ok(AdapterCommand::Capabilities)
+        }
         AdapterOperation::ListConversations => {
             parse_json(body).map(AdapterCommand::ListConversations)
         }
@@ -518,6 +620,11 @@ struct FinalizeTurnPayload {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyPayload {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MaintainPayload {
     #[serde(default)]
     ingress: IngressKind,
@@ -536,6 +643,7 @@ struct MaintainPayload {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InspectPayload {
     query: String,
     system_max_len: usize,
@@ -546,6 +654,7 @@ struct InspectPayload {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RecoverPayload {
     #[serde(default = "default_recover_trigger")]
     trigger: RuntimeLifecycleTrigger,
@@ -554,6 +663,7 @@ struct RecoverPayload {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReplayPayload {
     chat_id: String,
     #[serde(default)]
@@ -565,6 +675,7 @@ fn default_long_term_control_view() -> MemoryLongTermControlView {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LongTermListPayload {
     #[serde(default)]
     query: LongTermMemoryQuery,
@@ -577,6 +688,7 @@ struct LongTermListPayload {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LongTermDetailPayload {
     target: MemoryLongTermTarget,
     #[serde(default = "default_long_term_control_view")]
@@ -584,6 +696,7 @@ struct LongTermDetailPayload {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LongTermMutationPayload {
     operation: MemoryLongTermMutation,
     reason: String,
@@ -594,6 +707,7 @@ struct LongTermMutationPayload {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LongTermPolicyPayload {
     operation: MemoryGovernancePolicyMutation,
     reason: String,
@@ -604,6 +718,7 @@ struct LongTermPolicyPayload {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TranscriptAttrWritePayload {
     memory_space_id: String,
     channel_id: String,
@@ -617,6 +732,7 @@ struct TranscriptAttrWritePayload {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ClosePayload {
     #[serde(default)]
     reason: String,

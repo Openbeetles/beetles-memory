@@ -511,13 +511,7 @@ fn wss_frame_limit_comes_from_bound_runtime_report() {
 fn wss_frame_accepts_payload_at_exact_pinned_budget() {
     let runtime = runtime();
     let max_frame_bytes = runtime.runtime_budget().adapter_budget.wss_frame_max_bytes;
-    let prefix = r#"{"padding":""#;
-    let suffix = r#""}"#;
-    assert!(prefix.len() + suffix.len() <= max_frame_bytes);
-    let payload = format!(
-        "{prefix}{}{suffix}",
-        "x".repeat(max_frame_bytes - prefix.len() - suffix.len())
-    );
+    let payload = format!("{{{}}}", " ".repeat(max_frame_bytes - 2));
     let mut session = WssRuntimeSession::new(
         &runtime,
         "session-exact-frame-budget",

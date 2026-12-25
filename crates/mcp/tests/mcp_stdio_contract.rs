@@ -176,7 +176,7 @@ fn project_schema_comes_from_governed_adapter_owner_and_inspect_remains_strict()
             bm_mcp::McpToolCall::json("memory_inspect", r#"{"query":"release"}"#),
         )
         .expect_err("typed decoder must require system_max_len");
-    assert_eq!(missing_bound.stage(), "mcp_tool_arguments");
+    assert_eq!(missing_bound.stage(), "adapter_json_command");
 }
 
 #[test]
@@ -261,4 +261,121 @@ fn stdio_json_rpc_flushes_writer_after_response() {
 
     assert!(!writer.bytes.is_empty());
     assert_eq!(writer.flush_count, 1);
+}
+
+#[test]
+fn stdio_tools_list_publishes_governed_schemas_and_preserves_long_term_view() {
+    let runtime = runtime();
+    let server = McpToolServer::new("mcp-tools-list-governed", "mcp-stdio-client");
+    let input = br#"{"jsonrpc":"2.0","id":11,"method":"tools/list","params":{}}
+"#;
+    let mut reader = Cursor::new(input.as_slice());
+    let mut writer = Vec::new();
+
+    serve_mcp_stdio_once(&server, &runtime, &mut reader, &mut writer).expect("tools/list");
+    let response: Value = serde_json::from_slice(&writer).expect("jsonrpc response");
+    let tools = response
+        .pointer("/result/tools")
+        .and_then(Value::as_array)
+        .expect("tools array");
+
+    assert!(!tools.is_empty());
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name");
+        let desc = tool["description"].as_str().expect("tool description");
+        assert!(
+            !desc.contains("memory_finalize_turn"),
+            "tool {name} description must not mention forbidden memory_finalize_turn"
+        );
+        assert_ne!(
+            desc, "Beetle Memory MCP tool.",
+            "tool {name} must have an explicit English description"
+        );
+    }
+
+    let find_tool = |name: &str| {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("missing tool {name}"))
+    };
+
+    let lt_list = find_tool("memory_long_term_list");
+    assert_eq!(
+        lt_list.pointer("/inputSchema/properties/query/type"),
+        Some(&serde_json::json!("object"))
+    );
+    assert_eq!(
+        lt_list.pointer("/inputSchema/required"),
+        Some(&serde_json::json!([]))
+    );
+    assert_eq!(
+        lt_list.pointer("/inputSchema/properties/view/enum"),
+        Some(&serde_json::json!(["host_ui", "operator", "raw_owner"]))
+    );
+
+    let lt_detail = find_tool("memory_long_term_detail");
+    assert_eq!(
+        lt_detail.pointer("/inputSchema/properties/target/type"),
+        Some(&serde_json::json!("object"))
+    );
+    assert_eq!(
+        lt_detail.pointer("/inputSchema/properties/view/enum"),
+        Some(&serde_json::json!(["host_ui", "operator", "raw_owner"]))
+    );
+
+    let lt_mutate = find_tool("memory_long_term_mutate");
+    assert_eq!(
+        lt_mutate.pointer("/inputSchema/properties/operation/type"),
+        Some(&serde_json::json!("object"))
+    );
+    assert_eq!(
+        lt_mutate.pointer("/inputSchema/properties/dry_run/type"),
+        Some(&serde_json::json!("boolean"))
+    );
+    assert_eq!(
+        lt_mutate.pointer("/inputSchema/required"),
+        Some(&serde_json::json!(["operation", "reason"]))
+    );
+
+    let attr_write = find_tool("memory_transcript_attr_write");
+    assert_eq!(
+        attr_write.pointer("/inputSchema/properties/attrs/type"),
+        Some(&serde_json::json!("array"))
+    );
+    assert_eq!(
+        attr_write.pointer("/inputSchema/properties/dry_run/type"),
+        Some(&serde_json::json!("boolean"))
+    );
+    assert_eq!(
+        attr_write.pointer("/inputSchema/required"),
+        Some(&serde_json::json!([
+            "memory_space_id",
+            "channel_id",
+            "conversation_id"
+        ]))
+    );
+
+    for transcript_tool in [
+        "list_conversations",
+        "query_transcript_timeline",
+        "search_transcripts",
+    ] {
+        let tool = find_tool(transcript_tool);
+        assert_eq!(
+            tool.pointer("/inputSchema/properties/view/enum"),
+            Some(&serde_json::json!(["model_context", null]))
+        );
+    }
+
+    let unknown_err = server
+        .call(
+            &runtime,
+            bm_mcp::McpToolCall::json(
+                "memory_inspect",
+                r#"{"query":"release","system_max_len":512,"unknown":1}"#,
+            ),
+        )
+        .expect_err("unknown field must be rejected");
+    assert_eq!(unknown_err.stage(), "adapter_json_command");
 }
