@@ -247,34 +247,41 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
     assert!(blob_file.exists(), "expected physical blob file to exist");
     std::fs::write(&blob_file, b"torn-partial-bytes").unwrap();
 
-    let build_wal_frame =
-        |tx_id: &str, ns: &str, key: &str, val: &[u8], prefix_len: u32| -> Vec<u8> {
-            let mut raw = Vec::new();
-            raw.extend_from_slice(b"BMWAL\x02");
-            raw.extend_from_slice(&(tx_id.len() as u16).to_be_bytes());
-            raw.extend_from_slice(tx_id.as_bytes());
-            raw.extend_from_slice(&2u32.to_be_bytes());
-            raw.push(0x03); // TAG_PUT_BLOB
-            raw.extend_from_slice(&(ns.len() as u16).to_be_bytes());
-            raw.extend_from_slice(&(key.len() as u16).to_be_bytes());
-            raw.extend_from_slice(&(val.len() as u32).to_be_bytes());
-            raw.extend_from_slice(ns.as_bytes());
-            raw.extend_from_slice(key.as_bytes());
-            raw.extend_from_slice(val);
-            raw.push(0x05); // TAG_APPEND_EVENTS
-            raw.extend_from_slice(&prefix_len.to_be_bytes());
-            raw.extend_from_slice(&2048u32.to_be_bytes());
-            raw.extend_from_slice(&0u32.to_be_bytes());
-            let digest: [u8; 32] = Sha256::digest(&raw).into();
-            raw.extend_from_slice(&digest);
-            let mut frame = Vec::with_capacity(8 + raw.len());
-            frame.extend_from_slice(b"BMWF");
-            frame.extend_from_slice(&(raw.len() as u32).to_be_bytes());
-            frame.extend_from_slice(&raw);
-            frame
-        };
+    let build_wal_frame = |base_snapshot_epoch: u64,
+                           tx_id: &str,
+                           ns: &str,
+                           key: &str,
+                           val: &[u8],
+                           prefix_len: u32|
+     -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"BMWAL\x02");
+        raw.extend_from_slice(&(tx_id.len() as u16).to_be_bytes());
+        raw.extend_from_slice(tx_id.as_bytes());
+        raw.extend_from_slice(&2u32.to_be_bytes());
+        raw.push(0x03); // TAG_PUT_BLOB
+        raw.extend_from_slice(&(ns.len() as u16).to_be_bytes());
+        raw.extend_from_slice(&(key.len() as u16).to_be_bytes());
+        raw.extend_from_slice(&(val.len() as u32).to_be_bytes());
+        raw.extend_from_slice(ns.as_bytes());
+        raw.extend_from_slice(key.as_bytes());
+        raw.extend_from_slice(val);
+        raw.push(0x05); // TAG_APPEND_EVENTS
+        raw.extend_from_slice(&prefix_len.to_be_bytes());
+        raw.extend_from_slice(&2048u32.to_be_bytes());
+        raw.extend_from_slice(&0u32.to_be_bytes());
+        let digest: [u8; 32] = Sha256::digest(&raw).into();
+        raw.extend_from_slice(&digest);
+        let mut frame = Vec::with_capacity(16 + raw.len());
+        frame.extend_from_slice(b"BMWF");
+        frame.extend_from_slice(&base_snapshot_epoch.to_be_bytes());
+        frame.extend_from_slice(&(raw.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&raw);
+        frame
+    };
 
     let valid_frame = build_wal_frame(
+        0,
         "tx-commit-redo",
         "state_fs",
         "cfg/mode",
@@ -289,8 +296,9 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
             .open(bm_root.join("wal.log"))
             .unwrap();
         wal.write_all(&valid_frame).unwrap();
-        // Simulate torn power-loss tail frame (claims 512 bytes payload, only 6 bytes flushed).
-        wal.write_all(b"BMWF\x00\x00\x02\x00half").unwrap();
+        // Simulate torn power-loss tail frame (claims 512 bytes payload, only 4 bytes flushed).
+        wal.write_all(b"BMWF\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00half")
+            .unwrap();
     }
 
     let replayed = support::open_store(config.clone()).unwrap();
@@ -324,7 +332,7 @@ fn embedded_persistent_store_recovers_redo_wal_survives_torn_staging_and_low_mem
     drop(reopened_low_mem);
 
     // 4. Tampered SHA-256 trailer in a full-length `wal.log` frame must fail closed with repair_required stage.
-    let mut tampered = valid_frame;
+    let mut tampered = build_wal_frame(2, "tx-commit-tampered", "state_fs", "cfg/mode", b"v3", 2);
     let last = tampered.len() - 1;
     tampered[last] ^= 0xff;
     std::fs::write(bm_root.join("wal.log"), &tampered).unwrap();
@@ -580,4 +588,87 @@ fn previous_store_format_preserves_embedded_manifest_staging_and_data() {
     assert_eq!(error.stage(), "store_rebuild_required");
     assert_eq!(before, snapshot());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn embedded_flash_discards_stale_wal_after_snapshot_switch_and_rejects_future_epoch() {
+    let root = std::env::temp_dir().join(format!(
+        "bm-stale-wal-epoch-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let config = StoreBackendConfig::embedded_persistent(&root, ProfileId::EspEmbeddedSdk).unwrap();
+    let store = support::open_store(config.clone()).unwrap();
+    store.state_fs().write("epoch/anchor", b"v1").unwrap();
+    let expected_events = store.read_events().unwrap().len();
+    drop(store);
+
+    // Save epoch-0 wal.log containing the committed event before snapshot compaction.
+    let stale_wal = std::fs::read(root.join("wal.log")).expect("epoch-0 wal.log");
+    assert!(!stale_wal.is_empty());
+
+    // Force a snapshot compaction (advancing snap.b to epoch 1 and deleting wal.log)
+    // by appending a torn tail frame and reopening.
+    {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(root.join("wal.log"))
+            .unwrap();
+        f.write_all(b"BMWF\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00cut")
+            .unwrap();
+    }
+    let compacted = support::open_store(config.clone()).unwrap();
+    assert!(root.join("snap.b").exists());
+    // `open_store` appends a fresh epoch-1 lifecycle frame after compaction removes epoch-0 WAL.
+    let compacted_wal = std::fs::read(root.join("wal.log")).unwrap();
+    assert_eq!(
+        u64::from_be_bytes(compacted_wal[4..12].try_into().unwrap()),
+        1
+    );
+    assert_eq!(
+        compacted.state_fs().read("epoch/anchor").unwrap(),
+        Some(b"v1".to_vec())
+    );
+    drop(compacted);
+
+    // Simulate crash window: snap.b is already at epoch 1 while old epoch-0 wal.log remains.
+    std::fs::write(root.join("wal.log"), &stale_wal).unwrap();
+    let recovered = support::open_store(config.clone()).unwrap();
+    assert!(
+        recovered
+            .open_report()
+            .repair
+            .findings
+            .contains(&"discarded_stale_wal_after_snapshot_switch".to_string()),
+        "stale WAL must be discarded cleanly instead of replaying duplicate events"
+    );
+    let recovered_wal = std::fs::read(root.join("wal.log")).unwrap();
+    assert_eq!(
+        u64::from_be_bytes(recovered_wal[4..12].try_into().unwrap()),
+        1
+    );
+    assert_eq!(
+        recovered.state_fs().read("epoch/anchor").unwrap(),
+        Some(b"v1".to_vec())
+    );
+    assert!(recovered.read_events().unwrap().len() >= expected_events);
+    drop(recovered);
+
+    // Future-epoch WAL frame (base_snapshot_epoch = 999 > snap.b epoch) must fail closed.
+    let mut future_wal = stale_wal;
+    future_wal[4..12].copy_from_slice(&999u64.to_be_bytes());
+    std::fs::write(root.join("wal.log"), &future_wal).unwrap();
+    let err = support::open_store(config)
+        .err()
+        .expect("future-epoch WAL must fail closed");
+    assert_eq!(err.stage(), "memory_write_transaction_repair_required");
+    assert!(
+        err.to_string().contains("wal_snapshot_epoch_mismatch"),
+        "unexpected error: {err}"
+    );
+    let _ = std::fs::remove_dir_all(root);
 }

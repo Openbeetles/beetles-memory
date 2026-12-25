@@ -40,12 +40,6 @@ pub(crate) struct PreparedSourceClosure {
     pub(crate) events: Vec<MemoryStoreEvent>,
 }
 
-impl PreparedSourceClosure {
-    pub(crate) fn added_entries(&self) -> usize {
-        self.before.values().filter(|value| value.is_none()).count()
-    }
-}
-
 pub(crate) fn transaction_id(scope: &StoreScopedProjectionScope) -> String {
     let owner = match &scope.physical_owning_scope {
         StorePhysicalOwningScope::Subject { mounted_subject_id } => {

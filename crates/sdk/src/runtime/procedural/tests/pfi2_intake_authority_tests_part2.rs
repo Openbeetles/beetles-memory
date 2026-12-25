@@ -49,7 +49,7 @@ fn pfi2_skill_control_rejects_foreign_owner_before_reading_its_body() {
             namespace: foreign.namespace.clone(),
             key: foreign.key.clone(),
             event_kind: crate::MemoryStoreEventKind::MemoryDelete,
-            plane: "procedural_memory".into(),
+            plane: foreign.namespace.clone(),
             record_key: foreign.key.clone(),
         }],
     });

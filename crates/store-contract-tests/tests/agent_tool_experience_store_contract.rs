@@ -267,7 +267,7 @@ fn dedicated_owner_documents_reject_primitive_store_writes_without_operation_aut
             key: fixture.material.physical_key.clone(),
             value: serde_json::to_value(&fixture.material).expect("material JSON"),
             event_kind: MemoryStoreEventKind::MemoryWrite,
-            plane: "agent_tool_experience".to_string(),
+            plane: AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE.to_string(),
             record_key: fixture.material.physical_key,
         }],
     };

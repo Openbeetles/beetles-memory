@@ -144,6 +144,14 @@ impl crate::EmbeddedStorageIo for InjectedIo {
         self.files.write_file_durable(path, bytes, sync)
     }
     fn write_file_atomic(&self, staging: &str, path: &str, bytes: &[u8], sync: bool) -> Result<()> {
+        if path.starts_with("b/")
+            && self
+                .faults
+                .blob_materialization_error
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(Error::config_code("injected_blob_write", "io_failure"));
+        }
         self.files.write_file_atomic(staging, path, bytes, sync)
     }
     fn append_file_durable(&self, path: &str, bytes: &[u8], sync: bool) -> Result<()> {

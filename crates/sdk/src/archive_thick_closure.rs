@@ -529,13 +529,6 @@ pub(super) fn thick_snapshot_doc_requires_private_export(
     doc: &StoreSnapshotJsonDoc,
 ) -> Option<bool> {
     match doc.namespace.as_str() {
-        store_internal::schema::AGENT_TOOL_EXPERIENCE_MATERIAL_NAMESPACE => Some(
-            bm_core::compact_runtime::json::from_value::<
-                bm_core::skills::AgentToolExperienceRevisionMaterialV4,
-            >(doc.value.clone())
-            .map(|owner| !owner.privacy_class.projection_content_allowed())
-            .unwrap_or(true),
-        ),
         GOVERNED_EVIDENCE_DOCUMENT_NAMESPACE => {
             Some(
                 bm_core::compact_runtime::json::from_value::<

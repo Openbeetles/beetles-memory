@@ -148,7 +148,6 @@ impl EmbeddedFlashStore {
         wal: &EmbeddedRedoWal,
         preimage: Option<Checkpoint<'_>>,
     ) -> Result<()> {
-        let frame = encode_wal_frame(wal)?;
         let mut generation = lock_mutex(
             &self.root_gate,
             "memory_write_transaction",
@@ -158,7 +157,8 @@ impl EmbeddedFlashStore {
         self.flush_pending_blobs_locked()?;
         let wal_rel = self.check_rel(WAL_LOG_FILE)?;
         let limit = self.wal_read_limit();
-        if frame.len() > limit {
+        let probe_frame = encode_wal_frame(self.snapshot_epoch.load(Ordering::Relaxed), wal)?;
+        if probe_frame.len() > limit {
             return Err(store_budget_error(
                 "embedded transaction exceeds WAL recovery budget",
             ));
@@ -166,13 +166,13 @@ impl EmbeddedFlashStore {
         // Run all blob preflight checks BEFORE pre-checkpoint so a rejected commit
         // never triggers unnecessary compaction or generation churn.
         self.preflight_wal_blobs_locked(wal)?;
-        if lock_mutex(
+        let frame = if lock_mutex(
             &self.wal_stats,
             "memory_write_transaction",
             "embedded_wal_stats_poisoned",
         )?
         .1
-        .saturating_add(frame.len())
+        .saturating_add(probe_frame.len())
             > limit
         {
             let state = preimage
@@ -184,7 +184,10 @@ impl EmbeddedFlashStore {
             )?
             .clone();
             self.write_snapshot_locked(&mut generation, state.0, &live_snapshot, state.1)?;
-        }
+            encode_wal_frame(self.snapshot_epoch.load(Ordering::Relaxed), wal)?
+        } else {
+            probe_frame
+        };
         let mut stats = lock_mutex(
             &self.wal_stats,
             "memory_write_transaction",

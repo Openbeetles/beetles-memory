@@ -325,6 +325,20 @@ pub(super) mod recall_immutable_session_observer_tests {
                 .read_scoped_projection_with_visual_media(request, capacity)
         }
 
+        fn read_scoped_projection_with_transcript_blobs(
+            &self,
+            request: &StoreScopedProjectionRequest,
+            capacity: StoreCapacityBudget,
+            include_visual_media: bool,
+        ) -> Result<StoreScopedVisualMediaProjection> {
+            self.reject_direct_read_if_armed("read_scoped_projection_with_transcript_blobs")?;
+            self.inner.read_scoped_projection_with_transcript_blobs(
+                request,
+                capacity,
+                include_visual_media,
+            )
+        }
+
         fn replace_scoped_projection(
             &self,
             request: &StoreScopedProjectionReplaceRequest,

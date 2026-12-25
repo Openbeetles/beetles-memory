@@ -1282,21 +1282,12 @@ pub(super) fn memory_write_transaction_commit_error(
 
 pub(crate) fn snapshot_namespace_requires_private_export(namespace: &str) -> bool {
     use crate::store_internal::schema::{
-        lookup_blob_namespace_contract, lookup_json_namespace_contract,
-        ArchiveEventDisclosurePolicy,
+        lookup_blob_namespace_contract, lookup_json_namespace_contract, StoreArchiveDocumentPolicy,
     };
     let policy = lookup_json_namespace_contract(namespace)
-        .map(|c| c.event_disclosure_policy)
-        .or_else(|| lookup_blob_namespace_contract(namespace).map(|c| c.event_disclosure_policy));
-    !matches!(
-        policy,
-        Some(
-            ArchiveEventDisclosurePolicy::PublicAlways
-                | ArchiveEventDisclosurePolicy::PublicUnlessRemovedByAddress
-                | ArchiveEventDisclosurePolicy::PublicUnlessGovernedOwnerRemoved
-                | ArchiveEventDisclosurePolicy::ByMutationOperationKind
-        )
-    )
+        .map(|c| c.archive_document_policy)
+        .or_else(|| lookup_blob_namespace_contract(namespace).map(|c| c.archive_document_policy));
+    !matches!(policy, Some(StoreArchiveDocumentPolicy::PublicClosure))
 }
 
 pub(crate) fn snapshot_key_requires_private_export(key: &str) -> bool {

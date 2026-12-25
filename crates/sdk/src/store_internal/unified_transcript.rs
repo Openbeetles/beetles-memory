@@ -334,6 +334,7 @@ pub(crate) fn plan_scoped_transcript_blob_replace(
     after_docs: &[crate::StoreSnapshotJsonDoc],
     incoming_transcript_blobs: &[crate::store_internal::snapshot::StoreSnapshotBlob],
 ) -> Result<ScopedTranscriptBlobPlan> {
+    use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
     let mut deleted_keys = BTreeSet::new();
     for doc in before_docs {
@@ -346,31 +347,34 @@ pub(crate) fn plan_scoped_transcript_blob_replace(
             }
         }
     }
-    let mut expected_new_keys = BTreeSet::new();
-    for doc in after_docs {
-        if doc.namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
-            let item: TranscriptItemRecord =
-                bm_core::compact_runtime::json::from_value(doc.value.clone())
-                    .map_err(|e| Error::config(STAGE, e.to_string()))?;
-            for blob_key in item.owned_blob_keys() {
-                expected_new_keys.insert(blob_key);
-            }
-        }
-    }
+    let expected_owners = scoped_transcript_blob_owners(after_docs)?;
     let mut provided = BTreeSet::new();
     for blob in incoming_transcript_blobs {
         if blob.namespace != CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE
             || !is_valid_transcript_blob_key(&blob.key)
             || !provided.insert(blob.key.clone())
-            || !expected_new_keys.contains(&blob.key)
         {
             return Err(Error::config(
                 "store_scoped_transcript_blob",
                 "incoming transcript blob is malformed, duplicate, or unreferenced",
             ));
         }
+        let Some((expected_len, expected_sha)) = expected_owners.get(&blob.key) else {
+            return Err(Error::config(
+                "store_scoped_transcript_blob",
+                "incoming transcript blob is malformed, duplicate, or unreferenced",
+            ));
+        };
+        let len = usize::try_from(*expected_len).unwrap_or(usize::MAX);
+        let actual_sha = format!("{:x}", Sha256::digest(&blob.value));
+        if blob.value.len() != len || actual_sha != *expected_sha {
+            return Err(Error::config(
+                "store_scoped_transcript_blob",
+                "incoming transcript blob bytes differ from their item digest",
+            ));
+        }
     }
-    if provided != expected_new_keys {
+    if provided.len() != expected_owners.len() {
         return Err(Error::config(
             "store_scoped_transcript_blob",
             "missing transcript blob referenced by restored item",

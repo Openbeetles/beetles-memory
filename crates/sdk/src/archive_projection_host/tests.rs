@@ -375,3 +375,138 @@ fn memory_space_import_rejects_old_and_unknown_archive_schema_before_write() {
         assert_eq!(after.event_fingerprint(), before.event_fingerprint());
     }
 }
+
+#[test]
+fn exclude_private_archive_rejects_forged_private_doc_blob_and_event() {
+    use crate::store_internal::unified_transcript::{
+        CONVERSATION_META_NAMESPACE, CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+    };
+
+    let profile = ProfileId::DesktopMacosEmbeddedSdk;
+    let source = StorePlatform::open_in_memory(
+        StoreBackendConfig::in_memory(profile).expect("in-memory source config"),
+    )
+    .expect("open in-memory source");
+    let target = StorePlatform::open_in_memory(
+        StoreBackendConfig::in_memory(profile).expect("in-memory target config"),
+    )
+    .expect("open in-memory target");
+    let source_scope = scope("space:a", "subject:a");
+    let archive_scope = MemoryArchiveScope::subject("space:a", "subject:a").unwrap();
+    let exported = export_memory_space_from_platform_with_budget(
+        &source,
+        MemorySpaceExportRequest {
+            scope: archive_scope.clone(),
+            private_material_policy: MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+        },
+        None,
+    )
+    .unwrap();
+    let base_snap = exported.archive.snapshot().clone();
+
+    // 1. Forged PrivateArchiveOnly document with matching recomputed ExcludePrivate root.
+    let mut doc_snap = base_snap.clone();
+    doc_snap.json_docs.push(StoreSnapshotJsonDoc {
+        namespace: CONVERSATION_META_NAMESPACE.into(),
+        key: "forged-conv-meta".into(),
+        value: serde_json::json!({ "forged": true }),
+    });
+    let doc_root = governed_scope_archive_root_from_snapshot(
+        &doc_snap,
+        archive_scope.clone(),
+        MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+    )
+    .unwrap();
+    let doc_archive = MemorySpaceArchive::from_snapshot(doc_root, doc_snap);
+    let doc_encode_err = encode_verified_memory_space_archive(&doc_archive)
+        .expect_err("forged private doc must be rejected during archive verification");
+    assert!(
+        doc_encode_err
+            .to_string()
+            .contains("public_archive_contains_private_document"),
+        "unexpected error: {doc_encode_err}"
+    );
+    let doc_import_err = import_memory_space_from_platform_with_budget(
+        &target,
+        MemorySpaceImportRequest {
+            scope: archive_scope.clone(),
+            expected_private_material_policy: MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+            archive: doc_archive,
+        },
+        None,
+    )
+    .expect_err("forged private doc must be rejected on ExcludePrivate import");
+    assert!(
+        doc_import_err
+            .to_string()
+            .contains("public_archive_contains_private_document"),
+        "unexpected error: {doc_import_err}"
+    );
+
+    // 2. Forged PrivateArchiveOnly event with matching recomputed ExcludePrivate root.
+    let mut event_snap = base_snap.clone();
+    event_snap.events.push(
+        MemoryStoreEvent::new(
+            "evt-forged-private-turn",
+            MemoryStoreEventKind::MemoryWrite,
+            StoreEventScope::system("test")
+                .with_memory_space(&source_scope.memory_space_id)
+                .with_subject(&source_scope.mounted_subject_id),
+            100,
+        )
+        .with_plane(CONVERSATION_TRANSCRIPT_TURN_NAMESPACE)
+        .with_record_key("forged-turn-1"),
+    );
+    let event_root = governed_scope_archive_root_from_snapshot(
+        &event_snap,
+        archive_scope.clone(),
+        MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+    )
+    .unwrap();
+    let event_archive = MemorySpaceArchive::from_snapshot(event_root, event_snap);
+    let event_encode_err = encode_verified_memory_space_archive(&event_archive)
+        .expect_err("forged private event must be rejected during archive verification");
+    assert!(
+        event_encode_err
+            .to_string()
+            .contains("event_outside_disclosure"),
+        "unexpected error: {event_encode_err}"
+    );
+    let event_import_err = import_memory_space_from_platform_with_budget(
+        &target,
+        MemorySpaceImportRequest {
+            scope: archive_scope.clone(),
+            expected_private_material_policy: MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+            archive: event_archive,
+        },
+        None,
+    )
+    .expect_err("forged private event must be rejected on ExcludePrivate import");
+    assert!(
+        event_import_err
+            .to_string()
+            .contains("event_outside_disclosure"),
+        "unexpected error: {event_import_err}"
+    );
+
+    // 3. Forged PrivateArchiveOnly blob fails closed in policy check.
+    let mut blob_snap = base_snap;
+    blob_snap.blobs.push(store_internal::StoreSnapshotBlob {
+        namespace: CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.into(),
+        key: "txb_0123456789abcdef0123456789abcdef".into(),
+        value: b"secret-transcript-bytes".to_vec(),
+    });
+    let blob_err = ensure_archive_memory_space_identity_and_policy(
+        &blob_snap,
+        &archive_scope,
+        MemorySpacePrivateMaterialPolicy::ExcludePrivate,
+    )
+    .expect_err("forged private blob must be rejected on ExcludePrivate");
+    assert!(
+        blob_err
+            .to_string()
+            .contains("public_archive_contains_private_blob"),
+        "unexpected error: {blob_err}"
+    );
+}

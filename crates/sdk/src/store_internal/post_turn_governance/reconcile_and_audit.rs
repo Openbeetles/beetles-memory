@@ -493,7 +493,7 @@ pub(super) fn commit_recovery_job_and_index(
         scope.clone(),
         now_secs,
     )
-    .with_plane("post_turn_governance")
+    .with_plane(POST_TURN_GOVERNANCE_JOB_NAMESPACE)
     .with_record_key(&after_job.job_id);
     let outcome = platform.commit_memory_mutation_operation_with_runtime_budget(
         StoreMutationBatch {

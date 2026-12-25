@@ -698,6 +698,81 @@ impl StoreTransactionRequest {
     pub(crate) fn read_set(&self) -> &StoreTransactionReadSet {
         &self.read_set
     }
+
+    pub(crate) fn verify_read_set_freshness(&self) -> Result<()> {
+        let stale = || {
+            Error::config_code(
+                "memory_write_transaction_preflight_failed",
+                "transaction_read_set_stale",
+            )
+        };
+        for precondition in &self.preconditions {
+            match precondition {
+                StoreJsonPrecondition::Absent { namespace, key }
+                | StoreJsonPrecondition::Exact { namespace, key, .. } => {
+                    if !self
+                        .read_set
+                        .json
+                        .contains(&(namespace.clone(), key.clone()))
+                    {
+                        return Err(stale());
+                    }
+                }
+                StoreJsonPrecondition::PrefixCount {
+                    namespace, prefix, ..
+                } => {
+                    if !self
+                        .read_set
+                        .json_prefixes
+                        .contains(&(namespace.clone(), prefix.clone()))
+                    {
+                        return Err(stale());
+                    }
+                }
+            }
+        }
+        for precondition in &self.blob_preconditions {
+            let (namespace, key) = match precondition {
+                StoreBlobPrecondition::Absent { namespace, key }
+                | StoreBlobPrecondition::ExactDigest { namespace, key, .. } => (namespace, key),
+            };
+            if !self
+                .read_set
+                .blobs
+                .contains(&(namespace.clone(), key.clone()))
+            {
+                return Err(stale());
+            }
+        }
+        for mutation in &self.mutations {
+            match mutation {
+                StoreEngineMutation::PutJson { namespace, key, .. }
+                | StoreEngineMutation::DeleteJson { namespace, key }
+                | StoreEngineMutation::DeleteJsonIfPresent { namespace, key, .. } => {
+                    if !self
+                        .read_set
+                        .json
+                        .contains(&(namespace.clone(), key.clone()))
+                    {
+                        return Err(stale());
+                    }
+                }
+                StoreEngineMutation::PutBlob { namespace, key, .. }
+                | StoreEngineMutation::DeleteBlob { namespace, key }
+                | StoreEngineMutation::DeleteBlobIfPresent { namespace, key, .. } => {
+                    if !self
+                        .read_set
+                        .blobs
+                        .contains(&(namespace.clone(), key.clone()))
+                    {
+                        return Err(stale());
+                    }
+                }
+                StoreEngineMutation::AppendEvent { .. } => {}
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1527,6 +1602,7 @@ pub(crate) fn apply_transaction(
             "transaction_id is required",
         ));
     }
+    request.verify_read_set_freshness()?;
     let capacity = admission.operation_capacity();
     let current = &context.touched;
     let current_json_bytes = current.json.values().try_fold(0_usize, |total, value| {
@@ -1716,53 +1792,66 @@ pub(crate) fn apply_transaction(
         super::schema::is_subject_soul_protected_json_namespace(namespace)
             || super::schema::is_relationship_source_protected_json_namespace(namespace)
     };
-    let requested_soul = request
-        .mutations
-        .iter()
-        .filter_map(|mutation| {
-            let (namespace, key, value) = match mutation {
-                StoreEngineMutation::PutJson {
-                    namespace,
-                    key,
-                    value,
-                } => (namespace, key, Some(value)),
-                StoreEngineMutation::DeleteJson { namespace, key }
-                | StoreEngineMutation::DeleteJsonIfPresent { namespace, key, .. } => {
-                    (namespace, key, None)
-                }
-                _ => return None,
-            };
-            is_protected_soul_namespace(namespace).then_some(((namespace, key), value))
-        })
-        .collect_btree_map();
-    let declared_soul = request
+    let mut requested_soul = BTreeMap::<(&str, &str), Option<&Value>>::new();
+    for mutation in &request.mutations {
+        let (namespace, key, value) = match mutation {
+            StoreEngineMutation::PutJson {
+                namespace,
+                key,
+                value,
+            } => (namespace.as_str(), key.as_str(), Some(value)),
+            StoreEngineMutation::DeleteJson { namespace, key }
+            | StoreEngineMutation::DeleteJsonIfPresent { namespace, key, .. } => {
+                (namespace.as_str(), key.as_str(), None)
+            }
+            _ => continue,
+        };
+        if is_protected_soul_namespace(namespace)
+            && requested_soul.insert((namespace, key), value).is_some()
+        {
+            return Err(Error::config_code(
+                "memory_write_transaction_subject_soul_authority_missing",
+                "duplicate protected soul mutation key in one transaction",
+            ));
+        }
+    }
+    let mut declared_soul = BTreeMap::<(&str, &str), Option<&Value>>::new();
+    for mutation in request
         .governed_batch
         .iter()
         .flat_map(|batch| &batch.mutations)
-        .filter_map(|mutation| {
-            let (namespace, key, value) = match mutation {
-                StoreMutation::PutJson {
-                    namespace,
-                    key,
-                    value,
-                    ..
-                } => (namespace, key, Some(value)),
-                StoreMutation::DeleteJson { namespace, key, .. } => (namespace, key, None),
-                _ => return None,
-            };
-            is_protected_soul_namespace(namespace).then_some(((namespace, key), value))
-        })
-        .collect_btree_map();
+    {
+        let (namespace, key, value) = match mutation {
+            StoreMutation::PutJson {
+                namespace,
+                key,
+                value,
+                ..
+            } => (namespace.as_str(), key.as_str(), Some(value)),
+            StoreMutation::DeleteJson { namespace, key, .. } => {
+                (namespace.as_str(), key.as_str(), None)
+            }
+            _ => continue,
+        };
+        if is_protected_soul_namespace(namespace)
+            && declared_soul.insert((namespace, key), value).is_some()
+        {
+            return Err(Error::config_code(
+                "memory_write_transaction_subject_soul_authority_missing",
+                "duplicate declared protected soul mutation key in governed batch",
+            ));
+        }
+    }
     let effective_soul_subset_ok = effective_mutations.iter().all(|mutation| {
         let (namespace, key, value) = match mutation {
             StoreEngineMutation::PutJson {
                 namespace,
                 key,
                 value,
-            } => (namespace, key, Some(value)),
+            } => (namespace.as_str(), key.as_str(), Some(value)),
             StoreEngineMutation::DeleteJson { namespace, key }
             | StoreEngineMutation::DeleteJsonIfPresent { namespace, key, .. } => {
-                (namespace, key, None)
+                (namespace.as_str(), key.as_str(), None)
             }
             _ => return true,
         };

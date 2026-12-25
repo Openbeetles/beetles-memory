@@ -770,23 +770,16 @@ impl StoreEngine for EmbeddedStoreEngine {
         request: &crate::StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
     ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
-        let state = self.lock_state()?;
-        let json_map = materialize_value_map(&state.json, "store_scoped_visual_media")?;
-        let projection =
-            read_scoped_projection_from_parts(request, capacity, &json_map, &state.events)?;
-        super::engine::collect_scoped_visual_media_under_fence(
-            projection,
-            capacity,
-            |key, _remaining| {
-                read_blob_bytes(
-                    self.flash.as_deref(),
-                    &state,
-                    super::perception::PERCEPTION_MEDIA_NAMESPACE,
-                    key,
-                    "store_scoped_visual_media",
-                )
-            },
-        )
+        self.read_scoped_projection_internal(request, capacity, true, false)
+    }
+
+    fn read_scoped_projection_with_transcript_blobs(
+        &self,
+        request: &crate::StoreScopedProjectionRequest,
+        capacity: StoreCapacityBudget,
+        include_visual_media: bool,
+    ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
+        self.read_scoped_projection_internal(request, capacity, include_visual_media, true)
     }
 
     fn replace_scoped_projection(
@@ -1116,7 +1109,150 @@ fn namespace_set(namespaces: &[&str]) -> BTreeSet<String> {
         .collect()
 }
 
+struct EmbeddedScopedView<'a> {
+    state: &'a EmbeddedStoreState,
+    json_map: &'a BTreeMap<(String, String), Value>,
+    flash: Option<&'a EmbeddedFlashStore>,
+}
+
+impl super::scoped_projection_plan::ScopedProjectionBackendView for EmbeddedScopedView<'_> {
+    fn get_json(&mut self, namespace: &str, key: &str) -> Result<Option<Value>> {
+        Ok(self.json_map.get(&(namespace.into(), key.into())).cloned())
+    }
+
+    fn json_exists(&mut self, namespace: &str, key: &str) -> Result<bool> {
+        Ok(self
+            .state
+            .json
+            .contains_key(&(namespace.into(), key.into())))
+    }
+
+    fn load_actual_projection(
+        &mut self,
+        request: &crate::StoreScopedProjectionReplaceRequest,
+        capacity: StoreCapacityBudget,
+    ) -> Result<crate::StoreScopedProjection> {
+        super::platform::scoped_projection_source::actual_projection(
+            request,
+            capacity,
+            self.json_map,
+            &self.state.events,
+        )
+    }
+
+    fn blob_len(&mut self, namespace: &str, key: &str) -> Result<Option<usize>> {
+        Ok(self
+            .state
+            .blob_lengths
+            .get(&(namespace.into(), key.into()))
+            .copied())
+    }
+
+    fn read_old_visual_blob(&mut self, key: &str) -> Result<Option<Vec<u8>>> {
+        read_blob_bytes(
+            self.flash,
+            self.state,
+            super::perception::PERCEPTION_MEDIA_NAMESPACE,
+            key,
+            "store_scoped_visual_media",
+        )
+    }
+
+    fn event_id_exists(&mut self, event_id: &str) -> Result<bool> {
+        Ok(self.state.event_ids.contains(event_id))
+    }
+
+    fn whole_store_pre_usage(&self) -> Option<StoreBackendUsage> {
+        Some(StoreBackendUsage {
+            kv_entries: self
+                .state
+                .json
+                .len()
+                .saturating_add(self.state.blob_lengths.len()),
+            blob_bytes: self.state.blob_lengths.values().copied().sum(),
+            event_count: self.state.events.len(),
+        })
+    }
+}
+
 impl EmbeddedStoreEngine {
+    fn read_scoped_projection_internal(
+        &self,
+        request: &crate::StoreScopedProjectionRequest,
+        capacity: StoreCapacityBudget,
+        include_visual_media: bool,
+        include_transcript_blobs: bool,
+    ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
+        let state = self.lock_state()?;
+        let json_map = materialize_value_map(&state.json, "store_scoped_projection")?;
+        let projection =
+            read_scoped_projection_from_parts(request, capacity, &json_map, &state.events)?;
+        let tx_blobs = if include_transcript_blobs {
+            super::unified_transcript::collect_settled_v32_transcript_blobs_under_fence(
+                &projection.json_docs,
+                capacity,
+                |key, remaining| {
+                    let ns = super::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE;
+                    if state
+                        .blob_lengths
+                        .get(&(ns.into(), key.into()))
+                        .is_some_and(|len| *len > remaining)
+                    {
+                        return Err(Error::config(
+                            "store_scoped_transcript_blob",
+                            "selected transcript blob exceeds pinned read budget",
+                        ));
+                    }
+                    read_blob_bytes(
+                        self.flash.as_deref(),
+                        &state,
+                        ns,
+                        key,
+                        "store_scoped_transcript_blob",
+                    )
+                },
+            )?
+        } else {
+            Vec::new()
+        };
+        let tx_blob_bytes = tx_blobs.iter().map(|blob| blob.value.len()).sum::<usize>();
+        let mut visual_capacity = capacity;
+        visual_capacity.blob_max_bytes = capacity.blob_max_bytes.saturating_sub(tx_blob_bytes);
+        let mut selected = if include_visual_media {
+            super::engine::collect_scoped_visual_media_under_fence(
+                projection,
+                visual_capacity,
+                |key, remaining| {
+                    let ns = super::perception::PERCEPTION_MEDIA_NAMESPACE;
+                    if state
+                        .blob_lengths
+                        .get(&(ns.into(), key.into()))
+                        .is_some_and(|len| *len > remaining)
+                    {
+                        return Err(Error::config(
+                            "store_scoped_visual_media",
+                            "selected media bytes exceed pinned read budget",
+                        ));
+                    }
+                    read_blob_bytes(
+                        self.flash.as_deref(),
+                        &state,
+                        ns,
+                        key,
+                        "store_scoped_visual_media",
+                    )
+                },
+            )?
+        } else {
+            super::engine::StoreScopedVisualMediaProjection {
+                projection,
+                blobs: Vec::new(),
+            }
+        };
+        selected.blobs.extend(tx_blobs);
+        Ok(selected)
+    }
+
     fn replace_scoped_projection_internal(
         &self,
         request: &crate::StoreScopedProjectionReplaceRequest,
@@ -1126,241 +1262,68 @@ impl EmbeddedStoreEngine {
         let mut state = self.lock_state()?;
         state.require_outside_turn_batch()?;
         admission.validate_inside_engine_fence(self.capacity, &self.admission_authority)?;
-        if media_blobs.is_none() {
-            super::engine::reject_visual_episode_in_plain_scoped_replace(request)?;
-        }
         let json_map = materialize_value_map(&state.json, "store_scoped_projection")?;
-        crate::store_internal::platform::subject_authority::validate_scoped_replacement(
-            admission,
-            request,
-            |namespace, key| Ok(json_map.get(&(namespace.into(), key.into())).cloned()),
-        )?;
-        let actual = super::platform::scoped_projection_source::actual_projection(
-            request,
-            admission.operation_capacity(),
-            &json_map,
-            &state.events,
-        )?;
-        let source_closure = super::platform::scoped_projection_source::prepare(
-            request,
-            &actual,
-            admission.operation_capacity(),
-            |namespace, key| Ok(json_map.get(&(namespace.into(), key.into())).cloned()),
-        )?;
-        let deleted_json = crate::store_internal::transaction::scoped_projection_json_addresses(
-            &request.json_namespaces,
-            &json_map,
-            &request.scope,
-            admission.operation_capacity(),
-        )?;
-        let deleted_json = deleted_json
-            .into_iter()
-            .filter_map(|address| {
-                json_map
-                    .get(&address)
-                    .map(|value| {
-                        crate::store_internal::engine::json_document_is_preserved_by_scoped_projection(
-                            &address.0, value, request,
-                        )
-                    })
-                    .transpose()
-                    .map(|protected| {
-                        (!protected.unwrap_or(false))
-                            .then_some(address)
-                    })
-                    .transpose()
-            })
-            .try_collect_btree_set()?;
-        let visual_plan = media_blobs
-            .map(|blobs| {
-                let before_docs = deleted_json
-                    .iter()
-                    .filter_map(|(namespace, key)| {
-                        json_map
-                            .get(&(namespace.clone(), key.clone()))
-                            .map(|value| crate::StoreSnapshotJsonDoc {
-                                namespace: namespace.clone(),
-                                key: key.clone(),
-                                value: value.clone(),
-                            })
-                    })
-                    .collect::<Vec<_>>();
-                let plan = super::engine::plan_scoped_visual_media_replace(
-                    request,
-                    &before_docs,
-                    blobs,
-                    admission.operation_capacity(),
-                )?;
-                let owners =
-                    super::engine::scoped_visual_media_owners(&request.scope, &before_docs)?;
-                let old_blobs = owners
-                    .keys()
-                    .map(|key| {
-                        read_blob_bytes(
-                            self.flash.as_deref(),
-                            &state,
-                            super::perception::PERCEPTION_MEDIA_NAMESPACE,
-                            key,
-                            "store_scoped_visual_media",
-                        )?
-                        .map(|value| StoreSnapshotBlob {
-                            namespace: super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                            key: key.clone(),
-                            value,
-                        })
-                        .ok_or_else(|| {
-                            Error::config(
-                                "store_scoped_visual_media",
-                                "old media owner has no blob",
-                            )
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                super::engine::validate_scoped_visual_media_blobs(
-                    &owners,
-                    &old_blobs,
-                    admission.operation_capacity(),
-                )?;
-                for blob in blobs {
-                    if state
-                        .blob_lengths
-                        .contains_key(&(blob.namespace.clone(), blob.key.clone()))
-                        && !plan.deleted_keys.contains(&blob.key)
-                    {
-                        return Err(Error::config(
-                            "store_scoped_visual_media",
-                            "new media key is owned outside the replaced projection",
-                        ));
-                    }
-                }
-                Ok(plan)
-            })
-            .transpose()?;
-        let deleted_events = state
-            .events
+        let plan = {
+            let mut view = EmbeddedScopedView {
+                state: &state,
+                json_map: &json_map,
+                flash: self.flash.as_deref(),
+            };
+            super::scoped_projection_plan::plan_scoped_projection_replace(
+                request,
+                media_blobs,
+                admission,
+                &mut view,
+            )?
+        };
+        drop(json_map);
+
+        let encoded_json = request
+            .json_docs
             .iter()
-            .filter(|event| {
-                crate::store_internal::engine::event_is_replaced_by_scoped_projection(
-                    event, request,
-                )
+            .chain(&plan.source_closure.documents)
+            .map(|doc| {
+                let boxed = encode_json_box(&doc.value, "store_scoped_projection")?;
+                Ok((doc.namespace.clone(), doc.key.clone(), boxed))
             })
-            .count();
-        let next_entries = state
-            .json
-            .len()
-            .saturating_add(state.blob_lengths.len())
-            .saturating_sub(deleted_json.len())
-            .saturating_add(request.json_docs.len())
-            .saturating_add(source_closure.added_entries())
-            .saturating_sub(
-                visual_plan
-                    .as_ref()
-                    .map_or(0, |plan| plan.deleted_keys.len()),
-            )
-            .saturating_add(media_blobs.map_or(0, |blobs| blobs.len()));
-        let next_events = state
-            .events
-            .len()
-            .saturating_sub(deleted_events)
-            .saturating_add(request.events.len())
-            .saturating_add(source_closure.events.len());
-        for doc in &request.json_docs {
-            let address = (doc.namespace.clone(), doc.key.clone());
-            if state.json.contains_key(&address) && !deleted_json.contains(&address) {
-                return Err(Error::config(
-                    "store_scoped_projection",
-                    format!(
-                        "replacement address {}/{} is owned by another projection scope",
-                        doc.namespace, doc.key
-                    ),
-                ));
-            }
-        }
-        let retained_event_ids = state
-            .events
-            .iter()
-            .filter(|event| {
-                !crate::store_internal::engine::event_is_replaced_by_scoped_projection(
-                    event, request,
-                )
-            })
-            .map(|event| event.event_id.as_str())
-            .collect_btree_set();
-        if request
-            .events
-            .iter()
-            .chain(&source_closure.events)
-            .any(|event| retained_event_ids.contains(event.event_id.as_str()))
-        {
-            return Err(Error::config(
-                "store_scoped_projection",
-                "replacement would create a duplicate event id",
-            ));
-        }
-        validate_scoped_projection_post_image(
-            admission,
-            request,
-            next_entries,
-            state
-                .blob_lengths
-                .iter()
-                .filter_map(|((namespace, key), len)| {
-                    (!visual_plan.as_ref().is_some_and(|plan| {
-                        namespace == super::perception::PERCEPTION_MEDIA_NAMESPACE
-                            && plan.deleted_keys.contains(key)
-                    }))
-                    .then_some(*len)
-                }),
-            media_blobs
-                .into_iter()
-                .flatten()
-                .map(|blob| blob.value.len()),
-            next_events,
-        )?;
+            .collect::<Result<Vec<_>>>()?;
+
         let mut next_event_vec: Vec<MemoryStoreEvent> = state
             .events
             .iter()
-            .filter(|event| {
-                !crate::store_internal::engine::event_is_replaced_by_scoped_projection(
-                    event, request,
-                )
-            })
+            .filter(|event| !plan.deleted_event_ids.contains(&event.event_id))
             .cloned()
             .collect();
         next_event_vec.extend(request.events.iter().cloned());
-        next_event_vec.extend(source_closure.events.iter().cloned());
+        next_event_vec.extend(plan.source_closure.events.iter().cloned());
 
         if let Some(flash) = &self.flash {
             let mut records = Vec::new();
-            for (namespace, key) in &deleted_json {
+            for (namespace, key) in &plan.deleted_json {
                 records.push(EmbeddedRedoRecord::DeleteJson {
                     namespace: namespace.clone(),
                     key: key.clone(),
                 });
             }
-            for doc in request.json_docs.iter().chain(&source_closure.documents) {
-                let raw_json = bm_core::compact_runtime::json::value_to_vec(&doc.value)
-                    .map_err(|e| Error::config("store_scoped_projection", e.to_string()))?;
+            for (namespace, key, raw_json) in &encoded_json {
                 records.push(EmbeddedRedoRecord::PutJson {
-                    namespace: doc.namespace.clone(),
-                    key: doc.key.clone(),
-                    raw_json,
+                    namespace: namespace.clone(),
+                    key: key.clone(),
+                    raw_json: raw_json.to_vec(),
                 });
             }
-            if let Some(plan) = &visual_plan {
-                for key in &plan.deleted_keys {
-                    records.push(EmbeddedRedoRecord::DeleteBlob {
-                        namespace: super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                        key: key.clone(),
-                    });
-                }
-                for blob in media_blobs.into_iter().flatten() {
-                    records.push(EmbeddedRedoRecord::PutBlob {
-                        namespace: blob.namespace.clone(),
-                        key: blob.key.clone(),
-                        bytes: blob.value.clone(),
-                    });
-                }
+            for (namespace, key) in &plan.deleted_blobs {
+                records.push(EmbeddedRedoRecord::DeleteBlob {
+                    namespace: namespace.clone(),
+                    key: key.clone(),
+                });
+            }
+            for blob in &plan.incoming_blobs {
+                records.push(EmbeddedRedoRecord::PutBlob {
+                    namespace: blob.namespace.clone(),
+                    key: blob.key.clone(),
+                    bytes: blob.value.clone(),
+                });
             }
             records.push(EmbeddedRedoRecord::ReplaceEvents {
                 events: next_event_vec.clone(),
@@ -1372,31 +1335,22 @@ impl EmbeddedStoreEngine {
             flash.commit_with_checkpoint(&wal, Some((&state.json, &state.events)))?;
         }
 
-        if let Some(plan) = &visual_plan {
-            for key in &plan.deleted_keys {
-                let address = (
-                    super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                    key.clone(),
-                );
-                state.blob_lengths.remove(&address);
-                state.volatile_blobs.remove(&address);
-            }
-            for blob in media_blobs.into_iter().flatten() {
-                let address = (blob.namespace.clone(), blob.key.clone());
-                state.blob_lengths.insert(address.clone(), blob.value.len());
-                if self.flash.is_none() {
-                    state.volatile_blobs.insert(address, blob.value.clone());
-                }
+        for address in &plan.deleted_blobs {
+            state.blob_lengths.remove(address);
+            state.volatile_blobs.remove(address);
+        }
+        for blob in plan.incoming_blobs {
+            let address = (blob.namespace, blob.key);
+            state.blob_lengths.insert(address.clone(), blob.value.len());
+            if self.flash.is_none() {
+                state.volatile_blobs.insert(address, blob.value);
             }
         }
-        for address in &deleted_json {
+        for address in &plan.deleted_json {
             state.json.remove(address);
         }
-        for doc in request.json_docs.iter().chain(&source_closure.documents) {
-            let boxed = encode_json_box(&doc.value, "store_scoped_projection")?;
-            state
-                .json
-                .insert((doc.namespace.clone(), doc.key.clone()), boxed);
+        for (namespace, key, boxed) in encoded_json {
+            state.json.insert((namespace, key), boxed);
         }
         state.events = next_event_vec;
         state.event_ids = state
@@ -1406,9 +1360,9 @@ impl EmbeddedStoreEngine {
             .collect();
         Ok(crate::StoreScopedProjectionReplaceReport {
             admission_report_id: admission.report_id().to_string(),
-            deleted_json: deleted_json.len(),
+            deleted_json: plan.deleted_json.len(),
             inserted_json: request.json_docs.len(),
-            deleted_events,
+            deleted_events: plan.deleted_event_ids.len(),
             inserted_events: request.events.len(),
         })
     }

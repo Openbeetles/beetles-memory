@@ -901,7 +901,7 @@ impl StoreEngine for SqliteStoreEngine {
         request: &crate::StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
     ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
-        self.read_scoped_projection_internal(request, capacity, true, true)
+        self.read_scoped_projection_internal(request, capacity, true, false)
     }
 
     fn read_scoped_projection_with_transcript_blobs(

@@ -24,18 +24,24 @@ const SNAPSHOT_MAGIC: &[u8; 6] = b"BMSNP\x02";
 /// Authoritative map of live embedded blobs: `(namespace, key) -> (rel_path, byte_len)`.
 pub(crate) type LiveBlobMap = BTreeMap<(String, String), (String, usize)>;
 
+pub(crate) struct WalStreamFrame {
+    pub base_snapshot_epoch: u64,
+    pub wal: EmbeddedRedoWal,
+}
+
 pub(crate) struct WalStreamReplay {
-    pub frames: Vec<EmbeddedRedoWal>,
+    pub frames: Vec<WalStreamFrame>,
     pub valid_bytes: usize,
     pub truncated_tail: bool,
 }
 
-pub(crate) fn encode_wal_frame(wal: &EmbeddedRedoWal) -> Result<Vec<u8>> {
+pub(crate) fn encode_wal_frame(base_snapshot_epoch: u64, wal: &EmbeddedRedoWal) -> Result<Vec<u8>> {
     let payload = wal.encode()?;
     let len = u32::try_from(payload.len())
         .map_err(|_| store_budget_error("embedded WAL frame exceeds u32"))?;
-    let mut frame = Vec::with_capacity(8 + payload.len());
+    let mut frame = Vec::with_capacity(16 + payload.len());
     frame.extend_from_slice(WAL_FRAME_MAGIC);
+    frame.extend_from_slice(&base_snapshot_epoch.to_be_bytes());
     frame.extend_from_slice(&len.to_be_bytes());
     frame.extend_from_slice(&payload);
     Ok(frame)
@@ -65,19 +71,29 @@ pub(crate) fn decode_wal_stream(raw: &[u8]) -> Result<WalStreamReplay> {
                 "invalid_wal_frame_magic",
             ));
         }
-        if rem < 8 {
+        if rem < 16 {
             return Ok(WalStreamReplay {
                 frames,
                 valid_bytes: pos,
                 truncated_tail: true,
             });
         }
-        let len =
-            u32::from_be_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]]) as usize;
+        let base_snapshot_epoch = u64::from_be_bytes([
+            raw[pos + 4],
+            raw[pos + 5],
+            raw[pos + 6],
+            raw[pos + 7],
+            raw[pos + 8],
+            raw[pos + 9],
+            raw[pos + 10],
+            raw[pos + 11],
+        ]);
+        let len = u32::from_be_bytes([raw[pos + 12], raw[pos + 13], raw[pos + 14], raw[pos + 15]])
+            as usize;
         if len == 0 {
             return Err(Error::config_code(WAL_REPAIR_STAGE, "empty_wal_frame"));
         }
-        let Some(frame_end) = (pos + 8).checked_add(len) else {
+        let Some(frame_end) = (pos + 16).checked_add(len) else {
             return Err(Error::config_code(WAL_REPAIR_STAGE, "wal_frame_overflow"));
         };
         if frame_end > raw.len() {
@@ -87,8 +103,11 @@ pub(crate) fn decode_wal_stream(raw: &[u8]) -> Result<WalStreamReplay> {
                 truncated_tail: true,
             });
         }
-        let wal = EmbeddedRedoWal::decode(&raw[pos + 8..frame_end])?;
-        frames.push(wal);
+        let wal = EmbeddedRedoWal::decode(&raw[pos + 16..frame_end])?;
+        frames.push(WalStreamFrame {
+            base_snapshot_epoch,
+            wal,
+        });
         pos = frame_end;
     }
     Ok(WalStreamReplay {
@@ -99,6 +118,7 @@ pub(crate) fn decode_wal_stream(raw: &[u8]) -> Result<WalStreamReplay> {
 }
 
 pub(crate) fn encode_compact_snapshot(
+    snapshot_epoch: u64,
     json: &BTreeMap<(String, String), Box<[u8]>>,
     live_blobs: &LiveBlobMap,
     events: &[MemoryStoreEvent],
@@ -106,6 +126,7 @@ pub(crate) fn encode_compact_snapshot(
     let mut out =
         Vec::with_capacity(256 + json.len() * 64 + live_blobs.len() * 64 + events.len() * 96);
     out.extend_from_slice(SNAPSHOT_MAGIC);
+    out.extend_from_slice(&snapshot_epoch.to_be_bytes());
     let jcount = u32::try_from(json.len())
         .map_err(|_| store_budget_error("snapshot json count exceeds u32"))?;
     out.extend_from_slice(&jcount.to_be_bytes());
@@ -163,11 +184,12 @@ pub(crate) fn decode_compact_snapshot(
     raw: &[u8],
     stage: &'static str,
 ) -> Result<(
+    u64,
     BTreeMap<(String, String), Box<[u8]>>,
     LiveBlobMap,
     Vec<MemoryStoreEvent>,
 )> {
-    if raw.len() < SNAPSHOT_MAGIC.len() + 44 || &raw[..SNAPSHOT_MAGIC.len()] != SNAPSHOT_MAGIC {
+    if raw.len() < SNAPSHOT_MAGIC.len() + 8 + 44 || &raw[..SNAPSHOT_MAGIC.len()] != SNAPSHOT_MAGIC {
         return Err(Error::config_code(stage, "invalid_snapshot_magic"));
     }
     let body_end = raw.len() - 32;
@@ -177,6 +199,17 @@ pub(crate) fn decode_compact_snapshot(
     }
     let body = &raw[..body_end];
     let mut pos = SNAPSHOT_MAGIC.len();
+    let epoch_raw = read_raw_slice(body, &mut pos, 8, stage)?;
+    let snapshot_epoch = u64::from_be_bytes([
+        epoch_raw[0],
+        epoch_raw[1],
+        epoch_raw[2],
+        epoch_raw[3],
+        epoch_raw[4],
+        epoch_raw[5],
+        epoch_raw[6],
+        epoch_raw[7],
+    ]);
     let jcount = read_u32_be(body, &mut pos, stage)?;
     let mut json = BTreeMap::new();
     for _ in 0..jcount {
@@ -214,7 +247,7 @@ pub(crate) fn decode_compact_snapshot(
     if pos != body.len() {
         return Err(Error::config_code(stage, "trailing_snapshot_bytes"));
     }
-    Ok((json, live_blobs, events))
+    Ok((snapshot_epoch, json, live_blobs, events))
 }
 
 pub(crate) fn apply_redo_to_ram(

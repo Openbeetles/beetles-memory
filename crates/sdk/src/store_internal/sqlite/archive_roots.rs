@@ -110,7 +110,7 @@ pub(super) fn read_scoped_json_exact(
             ),
             (
                 crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
-                true,
+                false,
             ),
             (
                 crate::store_internal::unified_transcript::CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE,

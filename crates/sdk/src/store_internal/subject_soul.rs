@@ -1247,20 +1247,17 @@ fn validate_subject_soul_closure_map(
             ))
             .ok_or_else(|| closure_error("Soul result audit lineage is missing"))?,
         )?;
+        receipt.validate_pair_with_audit(&audit)?;
         if super::schema::composite_result_required_for(receipt.identity.operation_kind()) {
-            receipt.validate_pair_with_audit(&audit)?;
             super::schema::validate_composite_result(&receipt, Some(&result))?;
         }
         if receipt.identity != result.identity
-            || audit.identity != result.identity
             || receipt.transaction_id
                 != result
                     .committed_report
                     .transaction_id
                     .clone()
                     .unwrap_or_default()
-            || audit.transaction_id != receipt.transaction_id
-            || audit.audit_record_id != receipt.audit_record_id
         {
             return Err(closure_error(
                 "Soul durable result does not exactly bind receipt/audit lineage",
@@ -1302,15 +1299,12 @@ fn validate_subject_soul_closure_map(
             ))
             .ok_or_else(|| closure_error("relationship result audit lineage is missing"))?,
         )?;
+        receipt.validate_pair_with_audit(&audit)?;
         let mor_intent_digest =
             canonical_mor_intent_digest_from_core_digest(&result.committed_report.intent_digest)?;
         if receipt.identity != result.identity
-            || audit.identity != result.identity
             || receipt.intent_digest != mor_intent_digest
-            || audit.intent_digest != receipt.intent_digest
             || receipt.transaction_id != result.committed_report.transaction_id
-            || audit.transaction_id != receipt.transaction_id
-            || audit.audit_record_id != receipt.audit_record_id
         {
             return Err(closure_error(
                 "relationship durable result does not bind exact receipt/audit lineage",

@@ -60,6 +60,8 @@ pub(crate) mod recall_index;
 pub(crate) mod recall_read;
 #[cfg(not(feature = "target-esp"))]
 pub(crate) mod schema;
+#[cfg(not(feature = "target-esp"))]
+pub(crate) mod scoped_projection_plan;
 #[cfg(all(not(feature = "target-esp"), feature = "sqlite-store"))]
 mod sqlite;
 #[cfg(all(not(feature = "target-esp"), feature = "sqlite-store"))]

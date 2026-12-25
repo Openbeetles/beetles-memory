@@ -489,7 +489,7 @@ impl StoreEngine for InMemoryStoreEngine {
         request: &crate::StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
     ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
-        self.read_scoped_projection_with_transcript_blobs(request, capacity, true)
+        self.read_scoped_projection_internal(request, capacity, true, false)
     }
 
     fn read_scoped_projection_with_transcript_blobs(
@@ -498,44 +498,7 @@ impl StoreEngine for InMemoryStoreEngine {
         capacity: StoreCapacityBudget,
         include_visual_media: bool,
     ) -> Result<super::engine::StoreScopedVisualMediaProjection> {
-        let state = self.lock_state("store_scoped_projection")?;
-        let projection =
-            read_scoped_projection_from_parts(request, capacity, &state.json, &state.events)?;
-        let tx_blobs = super::unified_transcript::collect_settled_v32_transcript_blobs_under_fence(
-            &projection.json_docs,
-            capacity,
-            |key, _remaining| {
-                Ok(state
-                    .blobs
-                    .get(&(
-                        super::unified_transcript::CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE.into(),
-                        key.into(),
-                    ))
-                    .cloned())
-            },
-        )?;
-        let mut selected = if include_visual_media {
-            super::engine::collect_scoped_visual_media_under_fence(
-                projection,
-                capacity,
-                |key, _remaining| {
-                    Ok(state
-                        .blobs
-                        .get(&(
-                            super::perception::PERCEPTION_MEDIA_NAMESPACE.into(),
-                            key.into(),
-                        ))
-                        .cloned())
-                },
-            )?
-        } else {
-            super::engine::StoreScopedVisualMediaProjection {
-                projection,
-                blobs: Vec::new(),
-            }
-        };
-        selected.blobs.extend(tx_blobs);
-        Ok(selected)
+        self.read_scoped_projection_internal(request, capacity, include_visual_media, true)
     }
 
     fn replace_scoped_projection(

@@ -915,18 +915,9 @@ impl StorePlatform {
                 receipt
                     .classify_replay(identity, intent_digest)
                     .map_err(SubjectSoulStoreFailure::from_store)?;
-                audit
-                    .validate_contract()
+                receipt
+                    .validate_pair_with_audit(&audit)
                     .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))?;
-                if audit.identity != receipt.identity
-                    || audit.intent_digest != receipt.intent_digest
-                    || audit.transaction_id != receipt.transaction_id
-                    || audit.audit_record_id != receipt.audit_record_id
-                {
-                    return Err(SubjectSoulStoreFailure::repair(
-                        "typed operation preflight receipt/audit closure mismatch",
-                    ));
-                }
                 bm_core::compact_runtime::json::from_value(result.clone())
                     .map(|result| Some((result, receipt.transaction_id)))
                     .map_err(|error| SubjectSoulStoreFailure::repair(error.to_string()))

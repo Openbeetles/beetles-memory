@@ -636,6 +636,38 @@ pub(super) fn ensure_archive_memory_space_identity_and_policy(
             ),
         ));
     }
+    if !expected_policy.includes_private() {
+        if snapshot
+            .json_docs
+            .iter()
+            .any(snapshot_doc_requires_private_export)
+        {
+            return Err(Error::config_code(
+                "memory_space_import",
+                "public_archive_contains_private_document",
+            ));
+        }
+        if snapshot
+            .blobs
+            .iter()
+            .any(|blob| is_private_snapshot_namespace(&blob.namespace))
+        {
+            return Err(Error::config_code(
+                "memory_space_import",
+                "public_archive_contains_private_blob",
+            ));
+        }
+    }
+    if snapshot
+        .events
+        .iter()
+        .any(|event| !archive_event_is_disclosed(event, expected_policy, false))
+    {
+        return Err(Error::config_code(
+            "memory_space_import",
+            "event_outside_disclosure",
+        ));
+    }
     Ok(())
 }
 
@@ -1394,23 +1426,15 @@ pub(super) fn snapshot_doc_requires_private_export(doc: &StoreSnapshotJsonDoc) -
     if let Some(thick) = thick_snapshot_doc_requires_private_export(doc) {
         return thick;
     }
-    match doc.namespace.as_str() {
-        store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE => {
-            return bm_core::compact_runtime::json::from_value::<
-                bm_core::memory::LongTermMemoryVersionMaterial,
-            >(doc.value.clone())
-            .map(|owner| !owner.privacy_class.projection_content_allowed())
-            .unwrap_or(true);
-        }
-        store_internal::schema::RUNTIME_SKILL_RECORD_NAMESPACE => {
-            return bm_core::compact_runtime::json::from_value::<
-                bm_core::skills::RuntimeSkillOwnerRecord,
-            >(doc.value.clone())
-            .map(|owner| !owner.privacy_class.projection_content_allowed())
-            .unwrap_or(true);
-        }
-        store_internal::schema::RUNTIME_SKILL_SCOPE_MANIFEST_NAMESPACE => return false,
-        _ => {}
+    if doc.namespace == store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE {
+        return bm_core::compact_runtime::json::from_value::<
+            bm_core::memory::LongTermMemoryVersionMaterial,
+        >(doc.value.clone())
+        .map(|owner| {
+            !owner.privacy_class.projection_content_allowed()
+                || !owner.governed_content.perception_sources.is_empty()
+        })
+        .unwrap_or(true);
     }
     match lookup_json_namespace_contract(&doc.namespace).map(|c| c.archive_document_policy) {
         Some(StoreArchiveDocumentPolicy::PublicClosure) => {

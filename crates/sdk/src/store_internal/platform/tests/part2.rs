@@ -1778,3 +1778,741 @@ fn engine_mor_pair_invariant_and_tampered_v32_audit_fail_closed() {
         "memory_write_transaction_repair_required"
     );
 }
+
+#[cfg(all(feature = "nonproduction-replay-harness", feature = "sqlite-store"))]
+#[test]
+fn three_backend_scoped_projection_tight_budget_and_read_parity_contract() {
+    use crate::store_internal::perception::{
+        perception_media_storage_key, project_perception_historical_authorization,
+        rebuild_perception_archive_roots, PerceptionDeliveryEvidenceV1,
+        PerceptionEpisodeEvidenceV1, PerceptionMediaOwnerRefV1, PerceptionSourceAuthorizationV1,
+        PerceptionSourceEpisodeCountV1, PERCEPTION_EPISODE_NAMESPACE,
+        PERCEPTION_EPISODE_SCHEMA_VERSION, PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE,
+        PERCEPTION_MEDIA_NAMESPACE, PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE,
+        PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE,
+    };
+    use crate::store_internal::unified_transcript::{
+        CONVERSATION_META_NAMESPACE, CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE,
+        CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE, CONVERSATION_TRANSCRIPT_TURN_NAMESPACE,
+    };
+    use bm_core::memory::{
+        ConversationKey, PerceptionModality, PerceptionRetentionCeiling,
+        PerceptionSourceDependentsRootV1, PerceptionSourceKey, PerceptionSourceKind,
+        PerceptionSourceRef, PerceptionTime, TranscriptItemPayload, TranscriptItemRecord,
+        TurnTerminalStatus,
+    };
+    use sha2::{Digest, Sha256};
+
+    let root = std::env::temp_dir().join(format!(
+        "bm-w02d-3backend-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let host = ProfileId::native_dev_full().expect("profile");
+    let embedded_dir = root.join("embedded_flash");
+    let sqlite_path = root.join("store.db");
+    let backends = vec![
+        ("in_memory", StoreBackendConfig::in_memory(host).unwrap()),
+        (
+            "embedded_flash",
+            StoreBackendConfig::embedded_persistent(&embedded_dir, ProfileId::EspStandaloneMemory)
+                .unwrap(),
+        ),
+        (
+            "sqlite",
+            StoreBackendConfig::sqlite(&sqlite_path, host).unwrap(),
+        ),
+    ];
+
+    let space = "space-w02d";
+    let subj_a = "subject-a";
+    let subj_b = "subject-b";
+    let conv_key = ConversationKey::new(space, "chan", "conv-1").unwrap();
+    let namespaces: Vec<String> =
+        crate::store_internal::schema::store_memory_space_archive_json_namespaces()
+            .map(str::to_string)
+            .collect();
+
+    let spill_base = bm_core::budget::TranscriptGovernanceBudget::for_profile(host)
+        .transcript_inline_text_max_bytes;
+    let old_a_len = spill_base + 512;
+    let new_a_len = spill_base + 512;
+    let b_len = spill_base + 256;
+
+    let seed_v32_turn =
+        |target: &StorePlatform, subject: &str, turn_id: &str, fill_char: char, byte_len: usize| {
+            let budget = bm_core::budget::TranscriptGovernanceBudget::for_profile(host);
+            target
+                .v32_create_conversation(
+                    subject,
+                    &crate::CreateConversationIntent {
+                        key: conv_key.clone(),
+                        title: Some("w02d".into()),
+                        external_thread_id: None,
+                        now_secs: 100,
+                    },
+                    None,
+                )
+                .unwrap();
+            let text: String = std::iter::repeat_n(fill_char, byte_len).collect();
+            target
+                .v32_begin_turn(
+                    subject,
+                    &crate::BeginTurnIntent {
+                        key: conv_key.clone(),
+                        turn_id: turn_id.into(),
+                        initial_items: vec![crate::TranscriptItemInput::UserMessage {
+                            text,
+                            attachments: Vec::new(),
+                            steering: false,
+                            observed_at: 100,
+                            reply_to_item_id: None,
+                            actor: None,
+                            external_content: false,
+                        }],
+                        stale_open_turn_policy: crate::StaleOpenTurnPolicy::Reject,
+                        parent_turn_id: None,
+                        supersedes_turn_id: None,
+                        actor: None,
+                        source: bm_core::memory::MemoryTurnSource {
+                            ingress: bm_core::memory::IngressKind::User,
+                            channel: "chan".into(),
+                            provider: Some("native".into()),
+                            protocol: bm_core::memory::MemoryTurnProtocol::Native,
+                            endpoint: None,
+                            model_alias: None,
+                            model_resolved: None,
+                            request_id: Some("req-w02d".into()),
+                            client_conversation_hint: None,
+                        },
+                        mounted_relationship_id: None,
+                        host_refs: Vec::new(),
+                        now_secs: 100,
+                    },
+                    &budget,
+                )
+                .unwrap();
+            target
+                .v32_finish_turn(
+                    subject,
+                    &crate::FinishTurnIntent {
+                        key: conv_key.clone(),
+                        turn_id: turn_id.into(),
+                        terminal_status: TurnTerminalStatus::Completed,
+                        execution_observation: None,
+                        learning_input: None,
+                        selection_receipt_id: None,
+                        now_secs: 101,
+                    },
+                    &budget,
+                )
+                .unwrap();
+        };
+
+    let tmp_extra =
+        StorePlatform::open_in_memory(StoreBackendConfig::in_memory(host).unwrap()).unwrap();
+    seed_v32_turn(&tmp_extra, subj_a, "turn-new", 'N', new_a_len);
+    let new_a_docs = tmp_extra
+        .engine
+        .read_scoped_projection_with_transcript_blobs(
+            &StoreScopedProjectionRequest {
+                scope: StoreScopedProjectionScope::subject(space, subj_a).unwrap(),
+                json_namespaces: namespaces.clone(),
+                include_events: false,
+            },
+            tmp_extra.capacity(),
+            false,
+        )
+        .unwrap()
+        .projection
+        .json_docs;
+
+    for (name, cfg) in backends {
+        let platform = StorePlatform::open(cfg.clone()).unwrap();
+        let scope_a = StoreScopedProjectionScope::subject(space, subj_a).unwrap();
+        let scope_b = StoreScopedProjectionScope::subject(space, subj_b).unwrap();
+
+        seed_v32_turn(&platform, subj_a, "turn-old", 'A', old_a_len);
+        seed_v32_turn(&platform, subj_b, "turn-b", 'B', b_len);
+
+        let proj_a = platform
+            .engine
+            .read_scoped_projection_with_transcript_blobs(
+                &StoreScopedProjectionRequest {
+                    scope: scope_a.clone(),
+                    json_namespaces: namespaces.clone(),
+                    include_events: false,
+                },
+                platform.capacity(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            proj_a.blobs.len(),
+            1,
+            "{name} expected 1 blob for subject A"
+        );
+        let old_a_docs = proj_a.projection.json_docs;
+        let old_a_blob = proj_a.blobs.into_iter().next().unwrap();
+
+        let proj_b = platform
+            .engine
+            .read_scoped_projection_with_transcript_blobs(
+                &StoreScopedProjectionRequest {
+                    scope: scope_b.clone(),
+                    json_namespaces: namespaces.clone(),
+                    include_events: false,
+                },
+                platform.capacity(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            proj_b.blobs.len(),
+            1,
+            "{name} expected 1 blob for subject B"
+        );
+        let b_blob = proj_b.blobs.into_iter().next().unwrap();
+
+        // 1. Tight-budget replacement: blob_max_bytes == exact post-replacement sum (b + old_a).
+        //    Double-billing old_a + incoming old_a would exceed blob_max_bytes and fail!
+        let mut tight_cap = platform.capacity();
+        tight_cap.blob_max_bytes = b_len + old_a_len;
+        let tight_adm = StoreTransactionAdmission::for_nonproduction_harness(
+            tight_cap,
+            platform.engine.admission_authority(),
+        );
+        let mut replace_a = StoreScopedProjectionReplaceRequest {
+            scope: scope_a.clone(),
+            json_namespaces: namespaces.clone(),
+            json_docs: old_a_docs.clone(),
+            events: Vec::new(),
+            preserve_protected_owner_state: true,
+            source_closure: None,
+        };
+        platform
+            .bind_scoped_source_closure(&mut replace_a, tight_cap, 101)
+            .unwrap();
+        platform
+            .engine
+            .replace_scoped_projection_with_visual_media(
+                &replace_a,
+                std::slice::from_ref(&old_a_blob),
+                &tight_adm,
+            )
+            .unwrap_or_else(|e| panic!("{name} tight-budget transcript blob replace failed: {e}"));
+
+        // One byte below ceiling MUST reject cleanly!
+        let mut too_tight_cap = platform.capacity();
+        too_tight_cap.blob_max_bytes = b_len + old_a_len - 1;
+        let too_tight_adm = StoreTransactionAdmission::for_nonproduction_harness(
+            too_tight_cap,
+            platform.engine.admission_authority(),
+        );
+        assert!(
+            platform
+                .engine
+                .replace_scoped_projection_with_visual_media(
+                    &replace_a,
+                    std::slice::from_ref(&old_a_blob),
+                    &too_tight_adm,
+                )
+                .is_err(),
+            "{name} must reject 1 byte below combined blob ceiling"
+        );
+
+        assert_eq!(
+            platform
+                .engine
+                .get_blob(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, &old_a_blob.key)
+                .unwrap()
+                .as_deref(),
+            Some(old_a_blob.value.as_slice()),
+            "{name} missing transcript blob after tight-budget replace"
+        );
+
+        // 2. Out-of-scope blob collision (adding a second settled turn pointing to subject B's blob) rolls back cleanly.
+        let mut collide_docs = old_a_docs.clone();
+        for doc in &new_a_docs {
+            if doc.namespace == CONVERSATION_TRANSCRIPT_TURN_NAMESPACE {
+                collide_docs.push(doc.clone());
+            } else if doc.namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
+                let mut extra_doc = doc.clone();
+                let mut item: TranscriptItemRecord =
+                    serde_json::from_value(extra_doc.value.clone()).unwrap();
+                if let TranscriptItemPayload::UserMessage(ref mut body) = item.payload {
+                    if let bm_core::memory::TextBodyRef::BlobBacked {
+                        ref mut blob_key,
+                        ref mut byte_len,
+                        ref mut sha256,
+                        ..
+                    } = body.text
+                    {
+                        *blob_key = b_blob.key.clone();
+                        *byte_len = b_len as u64;
+                        *sha256 = format!("{:x}", Sha256::digest(&b_blob.value));
+                    }
+                }
+                extra_doc.value = serde_json::to_value(&item).unwrap();
+                collide_docs.push(extra_doc);
+            }
+        }
+        let mut collide_req = StoreScopedProjectionReplaceRequest {
+            scope: scope_a.clone(),
+            json_namespaces: namespaces.clone(),
+            json_docs: collide_docs,
+            events: Vec::new(),
+            preserve_protected_owner_state: true,
+            source_closure: None,
+        };
+        platform
+            .bind_scoped_source_closure(&mut collide_req, platform.capacity(), 102)
+            .unwrap();
+        let adm = platform.current_store_transaction_admission().unwrap();
+        let collide_err = platform
+            .engine
+            .replace_scoped_projection_with_visual_media(
+                &collide_req,
+                &[old_a_blob.clone(), b_blob.clone()],
+                &adm,
+            )
+            .expect_err(&format!("{name} must reject out-of-scope blob collision"));
+        assert_eq!(collide_err.stage(), "store_scoped_transcript_blob");
+        assert_eq!(
+            platform
+                .engine
+                .get_blob(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, &old_a_blob.key)
+                .unwrap()
+                .as_deref(),
+            Some(old_a_blob.value.as_slice()),
+            "{name} collision must leave subject A untouched"
+        );
+
+        // 2b. Corrupted transcript blob bytes (same length, bad SHA-256) and plain scoped
+        // replace dropping existing transcript blobs must both fail closed.
+        let mut corrupt_blob = old_a_blob.clone();
+        corrupt_blob.value[0] ^= 0xff;
+        let mut corrupt_req = StoreScopedProjectionReplaceRequest {
+            scope: scope_a.clone(),
+            json_namespaces: namespaces.clone(),
+            json_docs: old_a_docs.clone(),
+            events: Vec::new(),
+            preserve_protected_owner_state: true,
+            source_closure: None,
+        };
+        platform
+            .bind_scoped_source_closure(&mut corrupt_req, platform.capacity(), 102)
+            .unwrap();
+        let adm = platform.current_store_transaction_admission().unwrap();
+        let corrupt_err = platform
+            .engine
+            .replace_scoped_projection_with_visual_media(&corrupt_req, &[corrupt_blob], &adm)
+            .expect_err(&format!(
+                "{name} must reject corrupted transcript blob bytes"
+            ));
+        assert_eq!(corrupt_err.stage(), "store_scoped_transcript_blob");
+
+        let mut inline_replacement_docs = old_a_docs.clone();
+        for doc in &mut inline_replacement_docs {
+            if doc.namespace == CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE {
+                let mut item: TranscriptItemRecord =
+                    serde_json::from_value(doc.value.clone()).unwrap();
+                if let TranscriptItemPayload::UserMessage(ref mut body) = item.payload {
+                    body.text = TextBodyRef::Inline {
+                        text: "inline replacement".into(),
+                    };
+                }
+                doc.value = serde_json::to_value(&item).unwrap();
+            }
+        }
+        let plain_tx_namespaces = vec![
+            CONVERSATION_META_NAMESPACE.to_string(),
+            CONVERSATION_TRANSCRIPT_TURN_NAMESPACE.to_string(),
+            CONVERSATION_TRANSCRIPT_ITEM_NAMESPACE.to_string(),
+        ];
+        let mut plain_drop_req = StoreScopedProjectionReplaceRequest {
+            scope: scope_a.clone(),
+            json_namespaces: plain_tx_namespaces,
+            json_docs: inline_replacement_docs,
+            events: Vec::new(),
+            preserve_protected_owner_state: true,
+            source_closure: None,
+        };
+        platform
+            .bind_scoped_source_closure(&mut plain_drop_req, platform.capacity(), 102)
+            .unwrap();
+        let adm = platform.current_store_transaction_admission().unwrap();
+        let plain_err = platform
+            .engine
+            .replace_scoped_projection(&plain_drop_req, &adm)
+            .expect_err(&format!(
+                "{name} plain scoped replace must reject dropping transcript blobs"
+            ));
+        assert_eq!(plain_err.stage(), "store_scoped_transcript_blob");
+
+        // 3. Read-phase parity across all 3 backends.
+        let read_req = StoreScopedProjectionRequest {
+            scope: scope_a.clone(),
+            json_namespaces: namespaces.clone(),
+            include_events: false,
+        };
+        let visual_only = platform
+            .engine
+            .read_scoped_projection_with_visual_media(&read_req, platform.capacity())
+            .unwrap();
+        assert!(
+            visual_only.blobs.is_empty(),
+            "{name} visual-only read must not return transcript blobs"
+        );
+        let with_tx = platform
+            .engine
+            .read_scoped_projection_with_transcript_blobs(&read_req, platform.capacity(), false)
+            .unwrap();
+        assert_eq!(with_tx.blobs.len(), 1, "{name} missing transcript blob");
+        assert_eq!(with_tx.blobs[0], old_a_blob);
+
+        // 4. Combined read-phase blob_max_bytes ceiling (no 2 * blob_max_bytes loophole).
+        let vis_bytes = vec![0x55u8; 1024];
+        let vis_sha = format!("sha256:{:x}", Sha256::digest(&vis_bytes));
+        let mut episode = PerceptionEpisodeEvidenceV1 {
+            schema_version: PERCEPTION_EPISODE_SCHEMA_VERSION,
+            memory_space_id: space.into(),
+            subject_id: subj_a.into(),
+            relationship_id: None,
+            source: PerceptionSourceKey {
+                subject_incarnation: 1,
+                host_id: "host".into(),
+                device_id: Some("device".into()),
+                source_id: "camera".into(),
+                source_generation: 1,
+            },
+            revoke_epoch: 1,
+            authorization_generation: 1,
+            episode_id: "ep-w02d-1".into(),
+            input_id: "input-1".into(),
+            modality: PerceptionModality::Visual,
+            source_kind: PerceptionSourceKind::HostVisualObservation,
+            origin_ref: PerceptionSourceRef::Sensor {
+                sensor_id: "camera".into(),
+            },
+            time: PerceptionTime {
+                observed_at_unix_ms: Some(1),
+                presented_at_unix_ms: 2,
+            },
+            retention_ceiling: PerceptionRetentionCeiling::DurableMedia,
+            audio_free_video_sha256: None,
+            observation: None,
+            delivery: Some(PerceptionDeliveryEvidenceV1 {
+                input_id: "input-1".into(),
+                packet_id: "packet-1".into(),
+                turn_id: "turn-old".into(),
+                final_request_sha256: format!("sha256:{}", "a".repeat(64)),
+                sent_media_sha256: format!("sha256:{}", "b".repeat(64)),
+                receipt_sha256: format!("sha256:{}", "c".repeat(64)),
+            }),
+            media: None,
+        };
+        episode.observation = Some(bm_core::memory::VisualObservation {
+            input_id: episode.input_id.clone(),
+            source_key: episode.source.clone(),
+            scope: bm_core::memory::PerceptionScope {
+                memory_space_id: space.into(),
+                subject_id: subj_a.into(),
+                relationship_id: None,
+                session_id: "sess-1".into(),
+                turn_id: Some("turn-old".into()),
+                step_id: None,
+            },
+            revoke_epoch: episode.revoke_epoch,
+            observed_at_unix_ms: episode.time.observed_at_unix_ms,
+            text: "w02d visual test".into(),
+            search_terms: Vec::new(),
+            uncertainty: bm_core::memory::VisualObservationUncertainty::Low,
+            classification: bm_core::memory::VisualClassification {
+                subject_attribution: bm_core::memory::SubjectAttribution::ContextualCurrentUser,
+                attribution_confidence: bm_core::memory::AttributionConfidence::High,
+                visible_person_count: Some(1),
+                third_party_present: false,
+                sensitivity: bm_core::memory::VisualSensitivity::Ordinary,
+                minor_present: false,
+                sensitive_document_present: false,
+                attribution_evidence_refs: vec!["interaction".into()],
+                conflicting_evidence: false,
+            },
+            evidence_origin: bm_core::memory::VisualEvidenceOrigin::HostAttestedReply {
+                delivery_receipt_digest: format!("sha256:{}", "c".repeat(64)),
+                reply_digest: format!("sha256:{}", "d".repeat(64)),
+            },
+        });
+        let ep_key = episode.key().unwrap();
+        let vis_key = perception_media_storage_key(&ep_key);
+        episode.media = Some(PerceptionMediaOwnerRefV1 {
+            key: vis_key.clone(),
+            sha256: vis_sha,
+            mime: "image/jpeg".into(),
+            byte_len: vis_bytes.len(),
+        });
+        let mut combined_docs = old_a_docs.clone();
+        let dep_root =
+            PerceptionSourceDependentsRootV1::new(episode.source_ref().unwrap(), Vec::new())
+                .unwrap();
+        let auth = PerceptionSourceAuthorizationV1 {
+            schema_version: PERCEPTION_EPISODE_SCHEMA_VERSION,
+            memory_space_id: episode.memory_space_id.clone(),
+            subject_id: episode.subject_id.clone(),
+            relationship_id: episode.relationship_id.clone(),
+            source: episode.source.clone(),
+            source_kind: episode.source_kind,
+            revoke_epoch: episode.revoke_epoch,
+            authorization_generation: episode.authorization_generation,
+            retention_ceiling: episode.retention_ceiling,
+            user_consent_attested: true,
+            policy_manifest_revision: 0,
+            policy_manifest_digest: None,
+            updated_at_unix_secs: 1,
+        };
+        let historical = project_perception_historical_authorization(&episode, &auth).unwrap();
+        combined_docs.push(StoreSnapshotJsonDoc {
+            namespace: PERCEPTION_EPISODE_NAMESPACE.into(),
+            key: ep_key.clone(),
+            value: serde_json::to_value(&episode).unwrap(),
+        });
+        combined_docs.push(StoreSnapshotJsonDoc {
+            namespace: PERCEPTION_SOURCE_DEPENDENTS_NAMESPACE.into(),
+            key: ep_key.clone(),
+            value: serde_json::to_value(&dep_root).unwrap(),
+        });
+        let ep_count = PerceptionSourceEpisodeCountV1 {
+            subject_incarnation: episode.source.subject_incarnation,
+            schema_version: PERCEPTION_EPISODE_SCHEMA_VERSION,
+            memory_space_id: episode.memory_space_id.clone(),
+            subject_id: episode.subject_id.clone(),
+            relationship_id: episode.relationship_id.clone(),
+            host_id: episode.source.host_id.clone(),
+            device_id: episode.source.device_id.clone(),
+            source_id: episode.source.source_id.clone(),
+            revision: 1,
+            active_count: 1,
+        };
+        combined_docs.push(StoreSnapshotJsonDoc {
+            namespace: PERCEPTION_HISTORICAL_AUTHORIZATION_NAMESPACE.into(),
+            key: ep_key,
+            value: serde_json::to_value(&historical).unwrap(),
+        });
+        combined_docs.push(StoreSnapshotJsonDoc {
+            namespace: PERCEPTION_SOURCE_EPISODE_COUNT_NAMESPACE.into(),
+            key: ep_count.key().unwrap(),
+            value: serde_json::to_value(&ep_count).unwrap(),
+        });
+        let mut combined_snap = StoreSnapshot::new(
+            platform.schema_manifest.clone(),
+            combined_docs,
+            Vec::new(),
+            Vec::new(),
+        );
+        rebuild_perception_archive_roots(&mut combined_snap).unwrap();
+        let combined_docs = combined_snap.json_docs;
+        let vis_blob = StoreSnapshotBlob {
+            namespace: PERCEPTION_MEDIA_NAMESPACE.into(),
+            key: vis_key,
+            value: vis_bytes,
+        };
+        let mut add_vis = StoreScopedProjectionReplaceRequest {
+            scope: scope_a.clone(),
+            json_namespaces: namespaces.clone(),
+            json_docs: combined_docs,
+            events: Vec::new(),
+            preserve_protected_owner_state: true,
+            source_closure: None,
+        };
+        platform
+            .bind_scoped_source_closure(&mut add_vis, platform.capacity(), 103)
+            .unwrap();
+        let adm = platform.current_store_transaction_admission().unwrap();
+        platform
+            .engine
+            .replace_scoped_projection_with_visual_media(
+                &add_vis,
+                &[old_a_blob.clone(), vis_blob],
+                &adm,
+            )
+            .unwrap_or_else(|e| panic!("{name} combined visual+tx seed failed: {e}"));
+
+        // Each blob individually <= old_a_len, combined (old_a_len + 1024) > old_a_len: MUST reject!
+        let mut cap_single = platform.capacity();
+        cap_single.blob_max_bytes = old_a_len;
+        let combined_err = platform
+            .engine
+            .read_scoped_projection_with_transcript_blobs(&read_req, cap_single, true)
+            .expect_err(&format!(
+                "{name} must enforce combined blob_max_bytes ceiling"
+            ));
+        assert_eq!(combined_err.stage(), "store_scoped_visual_media");
+
+        // At exact combined sum: MUST succeed and return both blobs!
+        let mut cap_both = platform.capacity();
+        cap_both.blob_max_bytes = old_a_len + 1024;
+        let combined_ok = platform
+            .engine
+            .read_scoped_projection_with_transcript_blobs(&read_req, cap_both, true)
+            .unwrap_or_else(|e| panic!("{name} exact combined budget read failed: {e}"));
+        assert_eq!(combined_ok.blobs.len(), 2, "{name} expected both blobs");
+
+        // Embedded Flash reopen durability check!
+        if name == "embedded_flash" {
+            drop(platform);
+            let reopened = StorePlatform::open(cfg).unwrap();
+            let after_reopen = reopened
+                .engine
+                .read_scoped_projection_with_transcript_blobs(&read_req, cap_both, true)
+                .unwrap();
+            assert_eq!(after_reopen.blobs.len(), 2);
+            assert_eq!(
+                reopened
+                    .engine
+                    .get_blob(CONVERSATION_TRANSCRIPT_BLOB_NAMESPACE, &old_a_blob.key)
+                    .unwrap()
+                    .as_deref(),
+                Some(old_a_blob.value.as_slice())
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn stale_transaction_read_set_rejects_post_new_mor_overwrite_mutation() {
+    use bm_core::memory::{
+        MemoryMutationAuditRecord, MemoryMutationEffect, MemoryMutationOperationIdentity,
+        MemoryMutationOperationKind, MemoryMutationReceipt, MEMORY_MUTATION_AUDIT_NAMESPACE,
+        MEMORY_MUTATION_RECEIPT_NAMESPACE,
+    };
+
+    let config =
+        StoreBackendConfig::in_memory(ProfileId::native_dev_full().expect("profile")).unwrap();
+    let platform = StorePlatform::open_in_memory(config).unwrap();
+    let admission = platform.current_store_transaction_admission().unwrap();
+
+    let id = MemoryMutationOperationIdentity::new(
+        "op-w0-2-stale-read-set-1",
+        "space-mor",
+        "subject-mor",
+        "actor-mor",
+        MemoryMutationOperationKind::FinishTurn,
+    )
+    .unwrap();
+    let key = id.storage_key();
+    let intent = format!("sha256:{}", "a".repeat(64));
+    let effect_digest = format!("sha256:{}", "b".repeat(64));
+    let tx_digest = format!("sha256:{}", "d".repeat(64));
+    let receipt = MemoryMutationReceipt::new(
+        id.clone(),
+        &intent,
+        &effect_digest,
+        &tx_digest,
+        MemoryMutationEffect::Changed,
+        1,
+        10,
+    )
+    .unwrap();
+    let audit = MemoryMutationAuditRecord::new(
+        id.clone(),
+        &intent,
+        &effect_digest,
+        &tx_digest,
+        MemoryMutationEffect::Changed,
+        1,
+        "actor-mor",
+        10,
+    )
+    .unwrap();
+    let receipt_val = serde_json::to_value(&receipt).unwrap();
+    let audit_val = serde_json::to_value(&audit).unwrap();
+
+    let commit_req = StoreTransactionRequest::new(
+        "tx-mor-seed",
+        Vec::new(),
+        vec![
+            StoreEngineMutation::PutJson {
+                namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
+                key: key.clone(),
+                value: receipt_val.clone(),
+            },
+            StoreEngineMutation::PutJson {
+                namespace: MEMORY_MUTATION_AUDIT_NAMESPACE.into(),
+                key: key.clone(),
+                value: audit_val.clone(),
+            },
+        ],
+        None,
+    );
+    platform
+        .engine
+        .commit_transaction_admitted(&commit_req, &admission)
+        .unwrap();
+
+    // Mutate `pub mutations` AFTER `StoreTransactionRequest::new(...)` so `read_set`
+    // is stale and omits the existing MOR keys. Engine MUST fail closed.
+    let forged_effect = format!("sha256:{}", "e".repeat(64));
+    let forged_receipt = MemoryMutationReceipt::new(
+        id.clone(),
+        &intent,
+        &forged_effect,
+        &tx_digest,
+        MemoryMutationEffect::Changed,
+        1,
+        20,
+    )
+    .unwrap();
+    let forged_audit = MemoryMutationAuditRecord::new(
+        id,
+        &intent,
+        &forged_effect,
+        &tx_digest,
+        MemoryMutationEffect::Changed,
+        1,
+        "actor-mor",
+        20,
+    )
+    .unwrap();
+    let mut attack_req = StoreTransactionRequest::new("tx-mor-stale-attack", vec![], vec![], None);
+    attack_req.mutations.push(StoreEngineMutation::PutJson {
+        namespace: MEMORY_MUTATION_RECEIPT_NAMESPACE.into(),
+        key: key.clone(),
+        value: serde_json::to_value(&forged_receipt).unwrap(),
+    });
+    attack_req.mutations.push(StoreEngineMutation::PutJson {
+        namespace: MEMORY_MUTATION_AUDIT_NAMESPACE.into(),
+        key: key.clone(),
+        value: serde_json::to_value(&forged_audit).unwrap(),
+    });
+    let err = platform
+        .engine
+        .commit_transaction_admitted(&attack_req, &admission)
+        .expect_err("stale read_set post-new MOR overwrite must fail closed");
+    assert_eq!(err.stage(), "memory_write_transaction_preflight_failed");
+    assert!(
+        err.to_string().contains("transaction_read_set_stale"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        platform
+            .engine
+            .get_json_value(MEMORY_MUTATION_RECEIPT_NAMESPACE, &key)
+            .unwrap(),
+        Some(receipt_val)
+    );
+    assert_eq!(
+        platform
+            .engine
+            .get_json_value(MEMORY_MUTATION_AUDIT_NAMESPACE, &key)
+            .unwrap(),
+        Some(audit_val)
+    );
+}

@@ -714,7 +714,7 @@ fn pfi2_store_rejects_resealed_terminal_skill_resurrection() {
                 key: doc.key.clone(),
                 value: value.clone(),
                 event_kind: crate::MemoryStoreEventKind::MemoryControl,
-                plane: "procedural_memory".into(),
+                plane: doc.namespace.clone(),
                 record_key: doc.key.clone(),
             })
             .collect();

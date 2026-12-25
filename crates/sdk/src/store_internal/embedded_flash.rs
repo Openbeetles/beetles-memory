@@ -35,6 +35,7 @@ use crate::{
 const MANIFEST_FILE: &str = "mf.j";
 const MANIFEST_STAGING_FILE: &str = "mf.t";
 const BLOB_LANE_DIR: &str = "b";
+const BLOB_STAGING_FILE: &str = "b/t.b";
 const PHYSICAL_DIGEST_HEX_CHARS: usize = 20;
 const BLOB_RECORD_MAGIC: &[u8; 5] = b"BMBL\x01";
 
@@ -56,6 +57,7 @@ pub(crate) struct EmbeddedFlashStore {
     io: Arc<dyn EmbeddedStorageIo + Send + Sync>,
     root_gate: Arc<Mutex<u64>>,
     generation: AtomicU64,
+    snapshot_epoch: AtomicU64,
     live_blobs: Mutex<LiveBlobMap>,
     pending_blob_redo: Mutex<Vec<EmbeddedRedoRecord>>,
     wal_stats: Mutex<(usize, usize)>,
@@ -243,7 +245,15 @@ impl EmbeddedFlashStore {
                     return Ok(true);
                 }
                 Err(_) if allow_torn_overwrite => {}
-                Err(error) => return Err(error),
+                Err(error) => {
+                    let is_live_rel =
+                        lock_mutex(&self.live_blobs, stage, "embedded_live_blobs_poisoned")?
+                            .values()
+                            .any(|(live_rel, _)| live_rel == rel);
+                    if is_live_rel {
+                        return Err(error);
+                    }
+                }
             }
         }
         Ok(false)
@@ -267,7 +277,8 @@ impl EmbeddedFlashStore {
             stage,
         )? {
             let raw = encode_blob_envelope(namespace, key, value)?;
-            self.io.write_file_durable(&rel, &raw, self.fsync)?;
+            let stg = self.check_rel(BLOB_STAGING_FILE)?;
+            self.io.write_file_atomic(stg, &rel, &raw, self.fsync)?;
         }
         Ok(rel)
     }
@@ -347,14 +358,20 @@ impl EmbeddedFlashStore {
         live_blobs: &LiveBlobMap,
         events: &[MemoryStoreEvent],
     ) -> Result<()> {
-        let snap_bytes = encode_compact_snapshot(json, live_blobs, events)?;
+        let next_epoch = self
+            .snapshot_epoch
+            .load(Ordering::Relaxed)
+            .checked_add(1)
+            .ok_or_else(|| Error::config_code("embedded_store_sync", "snapshot_epoch_overflow"))?;
+        let snap_bytes = encode_compact_snapshot(next_epoch, json, live_blobs, events)?;
         let stg = self.check_rel(SNAPSHOT_STAGING_FILE)?;
         let dst = self.check_rel(SNAPSHOT_FILE)?;
         let wal = self.check_rel(WAL_LOG_FILE)?;
         self.io
             .write_file_atomic(stg, dst, &snap_bytes, self.fsync)?;
-        // Invalidate stale generation immediately once `snap.b` is atomically switched.
+        // Invalidate stale generation and advance epoch immediately once `snap.b` is atomically switched.
         *guard += 1;
+        self.snapshot_epoch.store(next_epoch, Ordering::Relaxed);
         // Only publish the new generation to this handle after WAL removal succeeds.
         self.io.remove_file_if_present(wal)?;
         *lock_mutex(
@@ -475,11 +492,17 @@ impl EmbeddedFlashStore {
             }
             new_live_blobs.insert((ns.clone(), key.clone()), (rel, val.len()));
         }
+        let next_epoch = self
+            .snapshot_epoch
+            .load(Ordering::Relaxed)
+            .checked_add(1)
+            .ok_or_else(|| Error::config_code("embedded_store_sync", "snapshot_epoch_overflow"))?;
         // Pre-validate snapshot encoding before touching any blob files on disk.
-        let _ = encode_compact_snapshot(json, &new_live_blobs, events)?;
+        let _ = encode_compact_snapshot(next_epoch, json, &new_live_blobs, events)?;
 
+        let blob_stg = self.check_rel(BLOB_STAGING_FILE)?;
         for (rel, raw) in &encoded_blobs {
-            self.io.write_file_durable(rel, raw, self.fsync)?;
+            self.io.write_file_atomic(blob_stg, rel, raw, self.fsync)?;
         }
         self.write_snapshot_locked(&mut guard, json, &new_live_blobs, events)?;
 
@@ -528,6 +551,7 @@ impl EmbeddedFlashStore {
             io,
             root_gate,
             generation: AtomicU64::new(0),
+            snapshot_epoch: AtomicU64::new(0),
             live_blobs: Mutex::new(BTreeMap::new()),
             pending_blob_redo: Mutex::new(Vec::new()),
             wal_stats: Mutex::new((0, 0)),
@@ -654,47 +678,72 @@ impl EmbeddedFlashStore {
         }
 
         let max_snap = cap.snapshot_max_bytes.saturating_mul(4).max(128 * 1024);
-        let (mut json, mut live_blobs, mut events) =
+        let (snap_epoch, mut json, mut live_blobs, mut events) =
             if let Some(snap_bytes) = self.io.read_file_optional(snap_rel, max_snap)? {
                 decode_compact_snapshot(&snap_bytes, WAL_REPAIR_STAGE)?
             } else {
-                (BTreeMap::new(), BTreeMap::new(), Vec::new())
+                (0, BTreeMap::new(), BTreeMap::new(), Vec::new())
             };
+        self.snapshot_epoch.store(snap_epoch, Ordering::Relaxed);
 
         let max_wal = self.wal_read_limit();
         if let Some(raw_wal) = self.io.read_file_optional(wal_rel, max_wal)? {
             let replay = decode_wal_stream(&raw_wal)?;
-            for frame in &replay.frames {
-                apply_redo_to_ram(&mut json, &mut events, &frame.records);
-                for rec in &frame.records {
-                    match rec {
-                        EmbeddedRedoRecord::PutBlob {
-                            namespace,
-                            key,
-                            bytes,
-                        } => {
-                            let rel = self.write_blob_entry_locked(
+            let has_future = replay
+                .frames
+                .iter()
+                .any(|f| f.base_snapshot_epoch > snap_epoch);
+            let has_stale = replay
+                .frames
+                .iter()
+                .any(|f| f.base_snapshot_epoch < snap_epoch);
+            let has_current = replay
+                .frames
+                .iter()
+                .any(|f| f.base_snapshot_epoch == snap_epoch);
+            if has_future || (has_stale && has_current) {
+                return Err(Error::config_code(
+                    WAL_REPAIR_STAGE,
+                    "wal_snapshot_epoch_mismatch",
+                ));
+            }
+            if has_stale {
+                self.io.remove_file_if_present(wal_rel)?;
+                findings.push("discarded_stale_wal_after_snapshot_switch".to_string());
+            } else {
+                for frame in &replay.frames {
+                    apply_redo_to_ram(&mut json, &mut events, &frame.wal.records);
+                    for rec in &frame.wal.records {
+                        match rec {
+                            EmbeddedRedoRecord::PutBlob {
                                 namespace,
                                 key,
                                 bytes,
-                                true,
-                                "embedded_store_transaction_recovery",
-                            )?;
-                            live_blobs.insert((namespace.clone(), key.clone()), (rel, bytes.len()));
+                            } => {
+                                let rel = self.write_blob_entry_locked(
+                                    namespace,
+                                    key,
+                                    bytes,
+                                    true,
+                                    "embedded_store_transaction_recovery",
+                                )?;
+                                live_blobs
+                                    .insert((namespace.clone(), key.clone()), (rel, bytes.len()));
+                            }
+                            EmbeddedRedoRecord::DeleteBlob { namespace, key } => {
+                                live_blobs.remove(&(namespace.clone(), key.clone()));
+                            }
+                            _ => {}
                         }
-                        EmbeddedRedoRecord::DeleteBlob { namespace, key } => {
-                            live_blobs.remove(&(namespace.clone(), key.clone()));
-                        }
-                        _ => {}
                     }
                 }
-            }
-            if replay.truncated_tail {
-                findings.push("truncated_incomplete_wal_tail".to_string());
-                self.write_snapshot_locked(guard, &json, &live_blobs, &events)?;
-            } else {
-                *lock_mutex(&self.wal_stats, stage, "embedded_wal_stats_poisoned")? =
-                    (replay.frames.len(), replay.valid_bytes);
+                if replay.truncated_tail {
+                    findings.push("truncated_incomplete_wal_tail".to_string());
+                    self.write_snapshot_locked(guard, &json, &live_blobs, &events)?;
+                } else {
+                    *lock_mutex(&self.wal_stats, stage, "embedded_wal_stats_poisoned")? =
+                        (replay.frames.len(), replay.valid_bytes);
+                }
             }
         }
 
@@ -739,8 +788,8 @@ impl EmbeddedFlashStore {
 
         if let Some(preflight) = open_preflight {
             let target_max_events = self.capacity.event_log_max_items.max(1);
+            let mut trimmed = false;
             if events.len() >= target_max_events {
-                let mut trimmed = false;
                 while events.len() >= target_max_events {
                     if let Some(pos) = events
                         .iter()
@@ -752,10 +801,6 @@ impl EmbeddedFlashStore {
                         break;
                     }
                 }
-                if trimmed {
-                    self.write_snapshot_locked(guard, &json, &live_blobs, &events)?;
-                    findings.push("compacted_lifecycle_events_for_open".to_string());
-                }
             }
             let admit_cap = max_capacity(preflight.capacity(), cap);
             let snapshot = StoreSnapshot::new(
@@ -765,6 +810,10 @@ impl EmbeddedFlashStore {
                 events.clone(),
             );
             preflight.admit_snapshot_with_budget(&snapshot, admit_cap, stage)?;
+            if trimmed {
+                self.write_snapshot_locked(guard, &json, &live_blobs, &events)?;
+                findings.push("compacted_lifecycle_events_for_open".to_string());
+            }
         }
 
         let live_rels: BTreeSet<&str> = live_blobs.values().map(|(rel, _)| rel.as_str()).collect();

@@ -497,17 +497,7 @@ pub trait StoreEngine: StoreEventLog {
         request: &StoreScopedProjectionRequest,
         capacity: StoreCapacityBudget,
         include_visual_media: bool,
-    ) -> Result<StoreScopedVisualMediaProjection> {
-        if include_visual_media {
-            self.read_scoped_projection_with_visual_media(request, capacity)
-        } else {
-            let projection = self.read_scoped_projection(request, capacity)?;
-            Ok(StoreScopedVisualMediaProjection {
-                projection,
-                blobs: Vec::new(),
-            })
-        }
-    }
+    ) -> Result<StoreScopedVisualMediaProjection>;
     fn replace_scoped_projection(
         &self,
         request: &StoreScopedProjectionReplaceRequest,
