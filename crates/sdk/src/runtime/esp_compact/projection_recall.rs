@@ -4,7 +4,10 @@
 //! `LongTermMemoryEntry` recall, read-only `SKILL.md` package mounting, dynamic
 //! `RuntimeSkill` (`CompactTypedDirect`), and HMAC-signed `selection_receipt`.
 
+mod runtime_skills;
 mod selection;
+
+use self::runtime_skills::{EspGovernedProceduralSummary, EspRuntimeSkillEvaluation};
 
 use std::fmt::Write as _;
 
@@ -23,20 +26,19 @@ use bm_core::runtime::{
 };
 use bm_core::skills::{
     build_projected_agent_skill_hints, retrieve_agent_skill_hits, AgentToolExperienceStatusReport,
-    RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord,
+    RuntimeSkillOwnerLocator,
 };
 use bm_core::{Error, Result};
 use sha2::{Digest, Sha256};
 
 use crate::governed_report::{
-    domain_separated_sha256, empty_eligibility_counts, empty_premise_decision_counts,
-    empty_premise_source_counts, empty_reason_counts, GovernedCandidateSafeBindingV1,
-    GovernedDynamicStateSafeDecisionV1, GovernedLineageSafeSummaryV1, GovernedOwnerRevisionSafeRef,
-    GovernedRecallBudgetSafeCeilingsV1, GovernedRecallOperatorReportPayloadV1,
-    GovernedRecallOperatorReportV1, GovernedRecallPublicReportV1, PremiseSafeSummaryV1,
-    RecallOperationAuthoritySafeViewV1, RecallPrivateAdmissionCommitmentRef,
-    RecallStoreSnapshotReceiptRef, GOVERNED_RECALL_OPERATOR_REPORT_SCHEMA_V1,
-    GOVERNED_RECALL_PUBLIC_REPORT_SCHEMA_V1,
+    domain_separated_sha256, empty_eligibility_counts, empty_reason_counts,
+    GovernedCandidateSafeBindingV1, GovernedDynamicStateSafeDecisionV1,
+    GovernedLineageSafeSummaryV1, GovernedOwnerRevisionSafeRef, GovernedRecallBudgetSafeCeilingsV1,
+    GovernedRecallOperatorReportPayloadV1, GovernedRecallOperatorReportV1,
+    GovernedRecallPublicReportV1, RecallOperationAuthoritySafeViewV1,
+    RecallPrivateAdmissionCommitmentRef, RecallStoreSnapshotReceiptRef,
+    GOVERNED_RECALL_OPERATOR_REPORT_SCHEMA_V1, GOVERNED_RECALL_PUBLIC_REPORT_SCHEMA_V1,
 };
 use crate::ops::{
     MemoryBriefProjectionRequest, MemoryEvalRecallPrivacyReport, MemoryEvalRecallReport,
@@ -311,6 +313,7 @@ impl MemoryRuntime {
         temporal_operation: MemoryRecallTemporalOperation,
         selected_entries: &[LongTermMemoryEntry],
         procedural_delivery: &[ProceduralMemoryDeliveryView],
+        procedural_summary: EspGovernedProceduralSummary,
     ) -> Result<(
         Box<GovernedRecallPublicReportV1>,
         Box<GovernedRecallOperatorReportV1>,
@@ -320,6 +323,7 @@ impl MemoryRuntime {
             temporal_operation,
             selected_entries,
             procedural_delivery,
+            procedural_summary,
         );
         let operator_report = self.build_operator_governed_report_boxed(&public_report)?;
         Ok((public_report, operator_report))
@@ -353,6 +357,7 @@ impl MemoryRuntime {
         temporal_operation: MemoryRecallTemporalOperation,
         selected_entries: &[LongTermMemoryEntry],
         procedural_delivery: &[ProceduralMemoryDeliveryView],
+        procedural_summary: EspGovernedProceduralSummary,
     ) -> Box<GovernedRecallPublicReportV1> {
         let cat_json = bm_core::compact_runtime::json::to_vec(
             &crate::platform_capability_snapshot(&self.capabilities),
@@ -404,7 +409,8 @@ impl MemoryRuntime {
         let reason_counts = empty_reason_counts();
         let mut dynamic_state = Vec::new();
         let mut validity_candidate_bindings = Vec::new();
-        for entry in selected_entries {
+        let max_joins = budget.governed_state_budget.max_validity_joins.max(1);
+        for entry in selected_entries.iter().take(max_joins) {
             let rev_ref = GovernedOwnerRevisionSafeRef::derive(&[
                 self.config.memory_space_id.as_bytes(),
                 entry.id.as_bytes(),
@@ -449,16 +455,12 @@ impl MemoryRuntime {
                 depth_exceeded_count: 0,
                 complete: true,
             },
-            premise: PremiseSafeSummaryV1 {
-                source_counts: empty_premise_source_counts(),
-                decision_counts: empty_premise_decision_counts(),
-                required_failure_count: 0,
-            },
+            premise: procedural_summary.premise,
             procedural_delivery: procedural_delivery.to_vec(),
             validity_candidate_bindings,
-            privacy_suppression_count: 0,
-            profile_suppression_count: 0,
-            budget_suppression_count: 0,
+            privacy_suppression_count: procedural_summary.privacy_suppression_count,
+            profile_suppression_count: procedural_summary.profile_suppression_count,
+            budget_suppression_count: procedural_summary.budget_suppression_count,
             integrity_failures: Vec::new(),
         })
     }
@@ -518,11 +520,27 @@ impl MemoryRuntime {
         let (delivery_report, source_candidate_ids) =
             Self::recall_delivery(&entries, request.limit);
         let recall_budget = self.shared_runtime_budget();
+        let now_secs = self.config.clock.now_secs().max(1);
+        let rskill_eval =
+            self.evaluate_esp_runtime_skills(&request.query, &recall_budget, now_secs)?;
+        let mut procedural_delivery_reports: Vec<ProceduralMemoryDeliveryView> = rskill_eval
+            .items
+            .into_iter()
+            .map(|skill| ProceduralMemoryDeliveryView {
+                candidate_ref: skill.candidate_ref,
+                matched: skill.matched,
+                selected: skill.selected,
+                rendered: false,
+                drop_reasons: skill.drop_reasons,
+            })
+            .collect();
+        procedural_delivery_reports.compact_sort_by(|a, b| a.candidate_ref.cmp(&b.candidate_ref));
         let (pub_rep, op_rep) = self.build_governed_reports_boxed(
             &recall_budget,
             request.temporal_operation,
             &entries,
-            &[],
+            &procedural_delivery_reports,
+            rskill_eval.summary,
         )?;
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::Recall,
@@ -536,7 +554,7 @@ impl MemoryRuntime {
             shared_facts: Vec::new(),
             query: request.query,
             temporal_operation: request.temporal_operation,
-            procedural_delivery_reports: Vec::new(),
+            procedural_delivery_reports,
             agent_skill_hits: skill_hits,
             agent_tool_hints: Vec::new(),
             tool_experience_status: AgentToolExperienceStatusReport::no_experience(0, 0),
@@ -839,16 +857,28 @@ impl MemoryRuntime {
         } else {
             self.load_recent_session_messages(&key, after, request.recent_messages_limit)?
         };
+        let budget = self.shared_runtime_budget();
+        let include_proc = self.procedural_subject_active()
+            && brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
+        let rskill_eval = if include_proc {
+            let now_secs = self.config.clock.now_secs().max(1);
+            self.evaluate_esp_runtime_skills(&request.user_query, &budget, now_secs)?
+        } else {
+            Box::new(EspRuntimeSkillEvaluation::empty())
+        };
         self.project_with_recent(
             request,
             soul_selector,
             brief_spec,
             recent_messages,
             summary.as_deref(),
+            &budget,
+            rskill_eval,
         )
     }
 
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn project_with_recent(
         &self,
         request: &MemoryProjectionRequest,
@@ -856,14 +886,9 @@ impl MemoryRuntime {
         brief_spec: Option<(usize, usize, bool)>,
         recent_messages: Vec<SessionMessage>,
         summary: Option<&str>,
+        budget: &bm_core::budget::RuntimeBudgetReport,
+        rskill_eval: Box<EspRuntimeSkillEvaluation>,
     ) -> Result<Box<MemoryProjectionOutput>> {
-        let include_proc = self.procedural_subject_active()
-            && brief_spec.is_none_or(|(_, _, proc_hints)| proc_hints);
-        let active_rskills = if include_proc {
-            self.load_active_runtime_skills(4)?
-        } else {
-            Vec::new()
-        };
         let factual_cap = brief_spec.map_or(6, |(_, facts, _)| facts);
         let entries = if factual_cap == 0 {
             Vec::new()
@@ -890,11 +915,10 @@ impl MemoryRuntime {
             (max_len, system_block, safe_ui_block),
             entries,
             recent_messages,
-            &active_rskills,
+            rskill_eval,
         )?;
-        let budget = self.shared_runtime_budget();
         self.assemble_projection_output_boxed(
-            &budget,
+            budget,
             request.temporal_operation,
             request.mode_input,
             prep,
@@ -902,6 +926,7 @@ impl MemoryRuntime {
     }
 
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn prepare_esp_projection_parts(
         &self,
         request: &MemoryProjectionRequest,
@@ -910,7 +935,7 @@ impl MemoryRuntime {
         text: (usize, String, String),
         mut entries: Vec<LongTermMemoryEntry>,
         recent_messages: Vec<SessionMessage>,
-        active_rskills: &[(RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord)],
+        rskill_eval: Box<EspRuntimeSkillEvaluation>,
     ) -> Result<Box<PreparedEspProjection>> {
         let (max_len, mut system_block, mut safe_ui_block) = text;
         let include_proc = self.procedural_subject_active()
@@ -918,12 +943,16 @@ impl MemoryRuntime {
         let applicability = self.procedural_applicability_for_conversation(
             self.config.scope.conversation_id_or_chat_id(),
         )?;
+        let EspRuntimeSkillEvaluation {
+            items: evaluated_rskills,
+            summary: procedural_summary,
+        } = *rskill_eval;
         let selected = self.append_memory_and_skill_blocks(
             &request.user_query,
             max_len,
             include_proc.then_some(&applicability),
             &mut entries,
-            active_rskills,
+            &evaluated_rskills,
             (&mut system_block, &mut safe_ui_block),
         );
         let skill_hint_count = selected.standard.len();
@@ -965,6 +994,7 @@ impl MemoryRuntime {
             skill_hint_count,
             entries,
             procedural_delivery: selected.delivery,
+            procedural_summary,
             selection_receipt,
         }))
     }
@@ -1040,6 +1070,7 @@ impl MemoryRuntime {
             skill_hint_count,
             entries,
             procedural_delivery,
+            procedural_summary,
             selection_receipt,
         } = *prep;
         let entry_count = entries.len();
@@ -1049,6 +1080,7 @@ impl MemoryRuntime {
                 temporal_operation,
                 &entries,
                 &procedural_delivery,
+                procedural_summary,
             )?;
         let lifecycle_report = self.make_lifecycle_report(
             RuntimeLifecycleOperation::Project,
@@ -1224,6 +1256,7 @@ struct PreparedEspProjection {
     skill_hint_count: usize,
     entries: Vec<LongTermMemoryEntry>,
     procedural_delivery: Vec<ProceduralMemoryDeliveryView>,
+    procedural_summary: EspGovernedProceduralSummary,
     selection_receipt: Option<MemoryTurnProjectionReceiptV2>,
 }
 

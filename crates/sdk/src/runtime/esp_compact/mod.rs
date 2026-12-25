@@ -31,6 +31,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use bm_core::budget::{RuntimeBudgetAuthority, RuntimeBudgetReport, RuntimeRetentionQuotaReport};
+use bm_core::compact_runtime::CompactSortExt;
 use bm_core::feature_gate::{profile_capability_catalog, ProfileId};
 use bm_core::memory::{
     default_agent_subject_id, default_memory_space_id, PostTurnGovernanceExecutionBindingV1,
@@ -93,6 +94,8 @@ pub struct MemoryRuntimeConfig {
     pub(crate) runtime_budget_authority: Arc<RuntimeBudgetAuthority>,
     pub agent_skill_registry: Box<AgentSkillRegistrySnapshot>,
     pub(crate) procedural_applicability_context: ProceduralApplicabilityContextV1,
+    pub(crate) runtime_skill_applicability_context: RuntimeSkillApplicabilityContext,
+    pub(crate) runtime_skill_premise_observations: Vec<RuntimeSkillPremiseObservation>,
 }
 
 pub struct MemoryRuntime {
@@ -712,11 +715,26 @@ impl MemoryRuntimeBuilder {
     }
 
     #[inline(never)]
-    fn validate_builder_applicability(this: &Self) -> Result<()> {
+    fn validate_builder_applicability(this: &mut Self) -> Result<()> {
         if !this.procedural_applicability_context.validate_contract() {
             return Err(Error::config_code(
                 "memory_runtime_config",
                 "invalid_procedural_applicability",
+            ));
+        }
+        let canonical = RuntimeSkillApplicabilityContext::try_new(
+            this.runtime_skill_applicability_context.targets.clone(),
+        )
+        .map_err(|_| {
+            Error::config_code(
+                "runtime_skill_applicability_context",
+                "invalid_applicability_context",
+            )
+        })?;
+        if canonical != this.runtime_skill_applicability_context {
+            return Err(Error::config_code(
+                "runtime_skill_applicability_context",
+                "invalid_applicability_context",
             ));
         }
         if this
@@ -735,6 +753,36 @@ impl MemoryRuntimeBuilder {
             return Err(Error::config_code(
                 "procedural_applicability_context",
                 "invalid_target_scope",
+            ));
+        }
+        for obs in &this.runtime_skill_premise_observations {
+            if matches!(
+                obs,
+                RuntimeSkillPremiseObservation::GovernedEnvironmentEvidence { .. }
+                    | RuntimeSkillPremiseObservation::TaskEvidence { .. }
+            ) {
+                return Err(Error::config_code(
+                    "runtime_skill_premise_observations",
+                    "forbidden_observation_source",
+                ));
+            }
+            if !obs.validate_contract() {
+                return Err(Error::config_code(
+                    "runtime_skill_premise_observations",
+                    "invalid_observation",
+                ));
+            }
+        }
+        this.runtime_skill_premise_observations
+            .compact_sort_by_key(RuntimeSkillPremiseObservation::canonical_identity);
+        if this
+            .runtime_skill_premise_observations
+            .windows(2)
+            .any(|pair| pair[0].canonical_identity() == pair[1].canonical_identity())
+        {
+            return Err(Error::config_code(
+                "runtime_skill_premise_observations",
+                "duplicate_observation",
             ));
         }
         Ok(())
@@ -833,12 +881,16 @@ impl MemoryRuntimeBuilder {
             } else {
                 None
             };
-        let _ = (
-            RuntimeLifecycleEventKind::RuntimeLifecycle,
-            &this.runtime_skill_applicability_context,
-            &this.runtime_skill_premise_observations,
-        );
+        let _ = RuntimeLifecycleEventKind::RuntimeLifecycle;
         let tool_regs = std::mem::take(&mut this.agent_tool_registries);
+        let runtime_skill_applicability_context = std::mem::replace(
+            &mut this.runtime_skill_applicability_context,
+            RuntimeSkillApplicabilityContext {
+                targets: Vec::new(),
+            },
+        );
+        let runtime_skill_premise_observations =
+            std::mem::take(&mut this.runtime_skill_premise_observations);
         let config = Box::new(MemoryRuntimeConfig {
             names,
             fact_partition,
@@ -868,6 +920,8 @@ impl MemoryRuntimeBuilder {
             runtime_budget_authority,
             agent_skill_registry,
             procedural_applicability_context: this.procedural_applicability_context.clone(),
+            runtime_skill_applicability_context,
+            runtime_skill_premise_observations,
         });
         let governance_current_binding = config.store.governance_current_binding_arc();
         Ok(MemoryRuntime {
@@ -893,11 +947,12 @@ impl MemoryRuntimeBuilder {
             .find(|e| e.profile == profile)
             .copied()
             .ok_or_else(|| Error::config_code("memory_runtime_config", "unknown_profile"))?;
-        let transport = if entry.procedural_recall_allowed {
-            RuntimeSkillRecallTransport::CompactTypedDirect
-        } else {
-            RuntimeSkillRecallTransport::Unavailable
-        };
+        let transport =
+            if entry.compact_runtime_skill_recall_allowed && entry.procedural_recall_allowed {
+                RuntimeSkillRecallTransport::CompactTypedDirect
+            } else {
+                RuntimeSkillRecallTransport::Unavailable
+            };
         let caps = resolve_memory_capabilities_for_runtime(
             profile,
             capability_policy,

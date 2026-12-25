@@ -2102,3 +2102,54 @@ fn runtime_skill_supersede_rejects_cross_privacy_successor() {
         serde_json::from_value::<RuntimeSkillOwnerRecord>(encoded).expect("decode drifted owner");
     assert!(!decoded.validate_contract().accepted);
 }
+
+#[test]
+fn build_runtime_skill_recall_plan_boxed_matches_value_builder_exactly() {
+    let scope = RuntimeSkillOwningScope::Subject {
+        mounted_subject_id: "subject-1".into(),
+    };
+    let owner = owner_record(scope.clone());
+    let manifest = RuntimeSkillScopeManifest::build(
+        1,
+        "space-1",
+        scope,
+        [RuntimeSkillOwnerBinding::from_record(&owner).unwrap()],
+        16,
+    )
+    .unwrap();
+    let op = RuntimeSkillOperationAuthorityRef::try_new(format!(
+        "runtime_skill_operation:sha256:{}",
+        "a".repeat(64)
+    ))
+    .unwrap();
+    let query = RuntimeSkillRecallQuery::try_from_text("deploy").unwrap();
+    let app = RuntimeSkillApplicabilityContext::try_new(Vec::new()).unwrap();
+    let auth =
+        RuntimeSkillRecallAuthority::try_new(true, false, false, Some("subject-1".into())).unwrap();
+    let budget = RuntimeSkillRecallBudgetAuthority::try_new(16, 4, 4, 2, 2).unwrap();
+    let by_val = build_runtime_skill_recall_plan(
+        &owner,
+        &manifest,
+        op.clone(),
+        200,
+        query.clone(),
+        app.clone(),
+        Vec::new(),
+        auth.clone(),
+        budget,
+    )
+    .unwrap();
+    let boxed = bm_core::skills::build_runtime_skill_recall_plan_boxed(
+        &owner,
+        &manifest,
+        op,
+        200,
+        query,
+        app,
+        Vec::new(),
+        auth,
+        budget,
+    )
+    .unwrap();
+    assert!(boxed.as_ref() == &by_val);
+}

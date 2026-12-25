@@ -161,6 +161,7 @@ impl RuntimeSkillCreationRef {
     }
 }
 
+#[inline(never)]
 pub fn canonical_runtime_skill_owner_id(
     memory_space_id: &str,
     owning_scope: &RuntimeSkillOwningScope,
@@ -194,6 +195,7 @@ pub fn canonical_runtime_skill_owner_id(
     Ok(format!("runtime_skill:sha256:{:x}", hasher.finalize()))
 }
 
+#[inline(never)]
 pub fn canonical_runtime_skill_owner_key(
     memory_space_id: &str,
     owning_scope: &RuntimeSkillOwningScope,
@@ -217,6 +219,7 @@ pub fn canonical_runtime_skill_owner_key(
     ))
 }
 
+#[inline(never)]
 pub fn runtime_skill_scope_manifest_key(
     memory_space_id: &str,
     owning_scope: &RuntimeSkillOwningScope,
@@ -1106,6 +1109,7 @@ impl RuntimeSkillOwnerRecord {
         )
     }
 
+    #[inline(never)]
     pub fn canonical_content_digest(&self) -> crate::error::Result<String> {
         #[derive(Serialize)]
         struct DigestInput<'a> {
@@ -1142,6 +1146,7 @@ impl RuntimeSkillOwnerRecord {
         ))
     }
 
+    #[inline(never)]
     pub fn validate_contract(&self) -> RuntimeSkillOwnerContractValidation {
         let mut failures = Vec::new();
         if self.schema_version != RUNTIME_SKILL_OWNER_RECORD_SCHEMA_VERSION {
@@ -1326,6 +1331,16 @@ pub struct RuntimeSkillOwnerBinding {
 }
 
 impl RuntimeSkillOwnerBinding {
+    pub(super) fn from_validated_record(record: &RuntimeSkillOwnerRecord) -> Self {
+        Self {
+            owner_ref: record.owner_ref.clone(),
+            owner_revision: record.owner_revision,
+            owner_physical_key: record.physical_key.clone(),
+            privacy_class: record.privacy_class,
+            content_digest: record.content_digest.clone(),
+        }
+    }
+
     pub fn from_record(record: &RuntimeSkillOwnerRecord) -> crate::error::Result<Self> {
         if !record.validate_contract().accepted {
             return Err(crate::error::Error::config(
@@ -1333,13 +1348,7 @@ impl RuntimeSkillOwnerBinding {
                 "runtime skill owner record is invalid",
             ));
         }
-        Ok(Self {
-            owner_ref: record.owner_ref.clone(),
-            owner_revision: record.owner_revision,
-            owner_physical_key: record.physical_key.clone(),
-            privacy_class: record.privacy_class,
-            content_digest: record.content_digest.clone(),
-        })
+        Ok(Self::from_validated_record(record))
     }
 
     pub fn validate_for(
@@ -1374,6 +1383,7 @@ pub struct RuntimeSkillScopeManifest {
 }
 
 impl RuntimeSkillScopeManifest {
+    #[inline(never)]
     pub fn build(
         revision: u64,
         memory_space_id: &str,
@@ -1438,6 +1448,7 @@ impl RuntimeSkillScopeManifest {
         })
     }
 
+    #[inline(never)]
     pub fn validate_exact(
         &self,
         memory_space_id: &str,
@@ -1599,7 +1610,7 @@ pub enum RuntimeSkillPremiseObservation {
 }
 
 impl RuntimeSkillPremiseObservation {
-    pub(crate) fn validate_contract(&self) -> bool {
+    pub fn validate_contract(&self) -> bool {
         match self {
             Self::RegisteredCapability {
                 capability_id,
@@ -1623,7 +1634,7 @@ impl RuntimeSkillPremiseObservation {
         }
     }
 
-    pub(crate) fn canonical_identity(&self) -> Vec<u8> {
+    pub fn canonical_identity(&self) -> Vec<u8> {
         match self {
             Self::RegisteredCapability { capability_id, .. } => {
                 crate::compact_runtime::json::to_vec(&("registered_capability", capability_id))
@@ -1694,7 +1705,7 @@ impl RuntimeSkillRecallAuthority {
         self.task_evidence_allowed
     }
 
-    pub(crate) fn privacy_allows(
+    pub fn privacy_allows(
         &self,
         owning_scope: &RuntimeSkillOwningScope,
         privacy_class: MemoryPrivacyClass,
@@ -1828,6 +1839,8 @@ mod validation_ops;
 pub use self::validation_ops::build_runtime_skill_projection_material;
 #[allow(unused_imports)]
 pub use self::validation_ops::build_runtime_skill_recall_plan;
+#[allow(unused_imports)]
+pub use self::validation_ops::build_runtime_skill_recall_plan_boxed;
 #[allow(unused_imports)]
 use self::validation_ops::canonical_runtime_skill_terms;
 #[allow(unused_imports)]

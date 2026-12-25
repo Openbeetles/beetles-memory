@@ -332,6 +332,10 @@ impl PremiseSafeSummaryV1 {
     pub fn decision_counts(&self) -> &BTreeMap<PremiseEvaluationDecision, u64> {
         &self.decision_counts
     }
+
+    pub const fn required_failure_count(&self) -> u64 {
+        self.required_failure_count
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -383,6 +387,18 @@ impl GovernedRecallPublicReportV1 {
 
     pub fn premise(&self) -> &PremiseSafeSummaryV1 {
         &self.premise
+    }
+
+    pub const fn privacy_suppression_count(&self) -> u64 {
+        self.privacy_suppression_count
+    }
+
+    pub const fn profile_suppression_count(&self) -> u64 {
+        self.profile_suppression_count
+    }
+
+    pub const fn budget_suppression_count(&self) -> u64 {
+        self.budget_suppression_count
     }
 
     pub fn validate_contract(&self) -> Vec<GovernedRecallIntegrityFailureV1> {
@@ -486,17 +502,17 @@ impl GovernedRecallPublicReportV1 {
             failures.push(GovernedRecallIntegrityFailureV1::DeliveryMismatch);
         }
         if self.privacy_suppression_count
-            != *self
+            < *self
                 .reason_counts
                 .get(&GovernedRecallEligibilityReason::PrivacyBlocked)
                 .unwrap_or(&0)
             || self.profile_suppression_count
-                != *self
+                < *self
                     .reason_counts
                     .get(&GovernedRecallEligibilityReason::ProfileBlocked)
                     .unwrap_or(&0)
             || self.budget_suppression_count
-                != *self
+                < *self
                     .reason_counts
                     .get(&GovernedRecallEligibilityReason::BudgetBlocked)
                     .unwrap_or(&0)

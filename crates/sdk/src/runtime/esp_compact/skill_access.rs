@@ -90,7 +90,7 @@ impl MemoryRuntime {
         Ok(())
     }
 
-    fn skill_scopes(&self) -> [RuntimeSkillOwningScope; 2] {
+    pub(super) fn skill_scopes(&self) -> [RuntimeSkillOwningScope; 2] {
         [
             RuntimeSkillOwningScope::Subject {
                 mounted_subject_id: self.config.subject_id.clone(),
@@ -116,68 +116,45 @@ impl MemoryRuntime {
         }
     }
 
+    #[inline(never)]
+    pub(super) fn scope_records_raw_bounded(
+        &self,
+        scope: &RuntimeSkillOwningScope,
+        max_retained: usize,
+    ) -> Result<(Vec<Box<RuntimeSkillOwnerRecord>>, u64)> {
+        let prefix = self.skill_prefix(scope)?;
+        let limit = max_retained.max(1);
+        let total = self.config.store.count_namespace(NS_RSKILL, &prefix)?;
+        let rows = self
+            .config
+            .store
+            .list_json_prefix_boxed::<RuntimeSkillOwnerRecord>(NS_RSKILL, &prefix, limit)?;
+        let mut records = Vec::with_capacity(rows.len());
+        for (key, record) in rows {
+            self.check_skill_row(&prefix, &key, scope, &record)?;
+            records.push(record);
+        }
+        let excess = total.saturating_sub(records.len()) as u64;
+        Ok((records, excess))
+    }
+
     fn scope_records(
         &self,
         scope: &RuntimeSkillOwningScope,
     ) -> Result<Vec<RuntimeSkillOwnerRecord>> {
-        let prefix = self.skill_prefix(scope)?;
         let limit = self
             .shared_runtime_budget()
             .governed_state_budget
-            .max_retained_runtime_skill_owners_per_scope;
-        let rows = self
-            .config
-            .store
-            .list_json_prefix::<RuntimeSkillOwnerRecord>(
-                NS_RSKILL,
-                &prefix,
-                limit.saturating_add(1),
-            )?;
-        if rows.len() > limit {
-            return Err(Error::config_code(
-                "runtime_skill",
-                "scope_capacity_exceeded",
-            ));
-        }
+            .max_retained_runtime_skill_owners_per_scope
+            .max(1);
+        let (rows, _) = self.scope_records_raw_bounded(scope, limit)?;
         let mut visible = Vec::new();
-        for (key, record) in rows {
-            self.check_skill_row(&prefix, &key, scope, &record)?;
+        for record in rows {
             if Self::skill_visible(&record) {
-                visible.push(record);
+                visible.push(*record);
             }
         }
         Ok(visible)
-    }
-
-    pub(super) fn load_active_runtime_skills(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<(RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord)>> {
-        let mut out = Vec::new();
-        if limit == 0
-            || !self.capabilities.governed_state.procedural_recall.visible
-            || !self.procedural_subject_active()
-        {
-            return Ok(out);
-        }
-        for scope in self.skill_scopes() {
-            for record in self.scope_records(&scope)? {
-                let contract = &record.intrinsic_contract;
-                if record.lifecycle.state != RuntimeSkillLifecycleState::Active
-                    || record.lifecycle.availability != RuntimeSkillAvailability::Enabled
-                    || !contract.projection_policy.model_projection_allowed
-                    || !contract.applicability.required_targets().is_empty()
-                    || contract.premises.iter().any(|p| p.required)
-                {
-                    continue;
-                }
-                out.push((RuntimeSkillOwnerLocator::from_record(&record), record));
-                if out.len() >= limit {
-                    return Ok(out);
-                }
-            }
-        }
-        Ok(out)
     }
 
     pub fn list_runtime_skills(
@@ -333,7 +310,7 @@ impl MemoryRuntime {
             return Err(Error::config_code("runtime_skill", "edit_reason_required"));
         }
         self.revise_skill(request.locator, "runtime_skill.edit", |record| {
-            record.revise_procedural_content(
+            let next = record.revise_procedural_content(
                 RuntimeSkillProceduralContent {
                     title: request.title,
                     topic: request.topic,
@@ -341,7 +318,14 @@ impl MemoryRuntime {
                     procedure: request.procedure,
                 },
                 request.observed_at,
-            )
+            )?;
+            if next.owner_revision > 4 {
+                return Err(Error::config_code(
+                    "runtime_skill",
+                    "lineage_depth_exceeded",
+                ));
+            }
+            Ok(next)
         })
     }
     pub fn set_runtime_skill_enabled(

@@ -205,7 +205,7 @@ impl RuntimeSkillRecallPlan {
         owner: &RuntimeSkillOwnerRecord,
         manifest: &RuntimeSkillScopeManifest,
     ) -> RuntimeSkillRecallPlanValidation {
-        let expected = build_runtime_skill_recall_plan(
+        let expected = build_runtime_skill_recall_plan_boxed(
             owner,
             manifest,
             self.operation_authority_ref.clone(),
@@ -217,7 +217,7 @@ impl RuntimeSkillRecallPlan {
             self.budget,
         );
         match expected {
-            Ok(expected) if self == &expected => validation_from_failures(Vec::new()),
+            Ok(expected) if self == expected.as_ref() => validation_from_failures(Vec::new()),
             Ok(expected) => {
                 let mut failures = Vec::new();
                 if self.owner_binding != expected.owner_binding
@@ -272,6 +272,7 @@ pub fn build_runtime_skill_projection_material(
     }))
 }
 
+#[inline(never)]
 pub fn runtime_skill_projection_candidate_ref(
     plan: &RuntimeSkillRecallPlan,
 ) -> crate::error::Result<String> {
@@ -282,18 +283,15 @@ pub fn runtime_skill_projection_candidate_ref(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn build_runtime_skill_recall_plan(
+#[inline(never)]
+fn validate_recall_plan_inputs(
     owner: &RuntimeSkillOwnerRecord,
     manifest: &RuntimeSkillScopeManifest,
-    operation_authority_ref: RuntimeSkillOperationAuthorityRef,
     query_time: u64,
-    query: RuntimeSkillRecallQuery,
-    applicability_context: RuntimeSkillApplicabilityContext,
-    mut premise_observations: Vec<RuntimeSkillPremiseObservation>,
-    authority: RuntimeSkillRecallAuthority,
+    query: &RuntimeSkillRecallQuery,
+    applicability_context: &RuntimeSkillApplicabilityContext,
     budget: RuntimeSkillRecallBudgetAuthority,
-) -> crate::error::Result<RuntimeSkillRecallPlan> {
+) -> crate::error::Result<(usize, RuntimeSkillOwnerBinding)> {
     let materialized_lineage_depth = usize::try_from(owner.owner_revision).map_err(|_| {
         crate::error::Error::config(
             "runtime_skill_recall_plan",
@@ -323,7 +321,7 @@ pub fn build_runtime_skill_recall_plan(
             "owner closure, query, applicability, lineage, or budget authority is invalid",
         ));
     }
-    let owner_binding = RuntimeSkillOwnerBinding::from_record(owner)?;
+    let owner_binding = RuntimeSkillOwnerBinding::from_validated_record(owner);
     if manifest.memory_space_id != owner.memory_space_id
         || manifest.owning_scope != owner.owning_scope
         || manifest
@@ -338,7 +336,15 @@ pub fn build_runtime_skill_recall_plan(
             "manifest does not contain the exact owner binding",
         ));
     }
+    Ok((materialized_lineage_depth, owner_binding))
+}
 
+#[inline(never)]
+fn normalize_and_validate_premise_observations(
+    premise_observations: &mut Vec<RuntimeSkillPremiseObservation>,
+    authority: &RuntimeSkillRecallAuthority,
+    budget: RuntimeSkillRecallBudgetAuthority,
+) -> crate::error::Result<()> {
     premise_observations.compact_sort_by_key(RuntimeSkillPremiseObservation::canonical_identity);
     if premise_observations
         .windows(2)
@@ -364,6 +370,56 @@ pub fn build_runtime_skill_recall_plan(
             "premise observations are duplicate, forbidden, or over budget",
         ));
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_runtime_skill_recall_plan(
+    owner: &RuntimeSkillOwnerRecord,
+    manifest: &RuntimeSkillScopeManifest,
+    operation_authority_ref: RuntimeSkillOperationAuthorityRef,
+    query_time: u64,
+    query: RuntimeSkillRecallQuery,
+    applicability_context: RuntimeSkillApplicabilityContext,
+    premise_observations: Vec<RuntimeSkillPremiseObservation>,
+    authority: RuntimeSkillRecallAuthority,
+    budget: RuntimeSkillRecallBudgetAuthority,
+) -> crate::error::Result<RuntimeSkillRecallPlan> {
+    Ok(*build_runtime_skill_recall_plan_boxed(
+        owner,
+        manifest,
+        operation_authority_ref,
+        query_time,
+        query,
+        applicability_context,
+        premise_observations,
+        authority,
+        budget,
+    )?)
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn build_runtime_skill_recall_plan_boxed(
+    owner: &RuntimeSkillOwnerRecord,
+    manifest: &RuntimeSkillScopeManifest,
+    operation_authority_ref: RuntimeSkillOperationAuthorityRef,
+    query_time: u64,
+    query: RuntimeSkillRecallQuery,
+    applicability_context: RuntimeSkillApplicabilityContext,
+    mut premise_observations: Vec<RuntimeSkillPremiseObservation>,
+    authority: RuntimeSkillRecallAuthority,
+    budget: RuntimeSkillRecallBudgetAuthority,
+) -> crate::error::Result<Box<RuntimeSkillRecallPlan>> {
+    let (materialized_lineage_depth, owner_binding) = validate_recall_plan_inputs(
+        owner,
+        manifest,
+        query_time,
+        &query,
+        &applicability_context,
+        budget,
+    )?;
+    normalize_and_validate_premise_observations(&mut premise_observations, &authority, budget)?;
 
     let premise_report = build_runtime_skill_premise_evaluation_report(
         &owner.intrinsic_contract.premises,
@@ -426,7 +482,7 @@ pub fn build_runtime_skill_recall_plan(
         &query,
     )?;
     let selected = drop_reasons.is_empty();
-    Ok(RuntimeSkillRecallPlan {
+    Ok(Box::new(RuntimeSkillRecallPlan {
         schema_version: RUNTIME_SKILL_GOVERNED_CONTRACT_SCHEMA_VERSION,
         memory_space_id: owner.memory_space_id.clone(),
         owning_scope: owner.owning_scope.clone(),
@@ -447,7 +503,7 @@ pub fn build_runtime_skill_recall_plan(
         matched,
         selected,
         drop_reasons,
-    })
+    }))
 }
 
 pub(super) fn validate_intrinsic_contract_fields(
@@ -636,6 +692,7 @@ pub(super) fn canonicalize_intrinsic_contract(
     Ok(())
 }
 
+#[inline(never)]
 pub(super) fn runtime_skill_scope_bindings_digest(
     revision: u64,
     memory_space_id: &str,
@@ -657,6 +714,7 @@ pub(super) fn runtime_skill_scope_bindings_digest(
     Ok(format!("sha256:{:x}", hasher.finalize()))
 }
 
+#[inline(never)]
 pub(super) fn derive_runtime_skill_projection_candidate_ref(
     plan: &RuntimeSkillRecallPlan,
     owner_binding: &RuntimeSkillOwnerBinding,
@@ -715,6 +773,7 @@ pub(super) fn hash_owning_scope(hasher: &mut Sha256, owning_scope: &RuntimeSkill
     }
 }
 
+#[inline(never)]
 pub(super) fn domain_separated_sha256(domain: &str, fields: &[&[u8]]) -> String {
     let mut hasher = Sha256::new();
     hash_field(&mut hasher, domain.as_bytes());
@@ -724,6 +783,7 @@ pub(super) fn domain_separated_sha256(domain: &str, fields: &[&[u8]]) -> String 
     format!("sha256:{:x}", hasher.finalize())
 }
 
+#[inline(never)]
 pub(super) fn derive_runtime_skill_materialized_view_ref(
     operation_authority_ref: &RuntimeSkillOperationAuthorityRef,
     manifest: &RuntimeSkillScopeManifest,
@@ -745,6 +805,7 @@ pub(super) fn derive_runtime_skill_materialized_view_ref(
     RuntimeSkillMaterializedViewRef::try_new(format!("runtime_skill_view:{digest}"))
 }
 
+#[inline(never)]
 pub(super) fn runtime_skill_query_matches(
     owner: &RuntimeSkillOwnerRecord,
     query: &RuntimeSkillRecallQuery,

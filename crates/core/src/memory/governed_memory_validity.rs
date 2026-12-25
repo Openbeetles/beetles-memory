@@ -1051,6 +1051,7 @@ impl PremiseEvaluationReport {
     }
 }
 
+#[inline(never)]
 pub fn build_runtime_skill_premise_evaluation_report(
     requirements: &[RuntimeSkillPremiseRequirement],
     observations: &[RuntimeSkillPremiseObservation],

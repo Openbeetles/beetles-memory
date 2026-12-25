@@ -1,4 +1,5 @@
 //! Admit complete items into the provider block before publishing any delivery evidence.
+use super::runtime_skills::EspEvaluatedRuntimeSkill;
 use super::*;
 use bm_core::skills::{RuntimeSkillDeliveryDropReason, RuntimeSkillProceduralContent};
 
@@ -35,7 +36,7 @@ impl MemoryRuntime {
         max_len: usize,
         applicability: Option<&bm_core::memory::ProceduralApplicabilityContextV1>,
         entries: &mut Vec<LongTermMemoryEntry>,
-        rskills: &[(RuntimeSkillOwnerLocator, RuntimeSkillOwnerRecord)],
+        rskills: &[EspEvaluatedRuntimeSkill],
         blocks: (&mut String, &mut String),
     ) -> Box<Selection> {
         let (system, ui) = blocks;
@@ -97,33 +98,44 @@ impl MemoryRuntime {
             out.dropped += hits.len() - out.standard.len();
         }
         let mut header = "Methods I have learned:\n";
-        // Scope order is stable (subject first). Before sorting, delivery
-        // retains exactly one row per input including budget drops.
-        for (index, (locator, rec)) in rskills.iter().enumerate() {
-            let duplicate =
-                rskills[..index]
-                    .iter()
-                    .zip(&out.delivery)
-                    .any(|((_, prior), delivery)| {
-                        delivery.rendered
-                            && skill_bytes(&prior.procedural_content)
-                                .eq(skill_bytes(&rec.procedural_content))
-                    });
+        let mut rendered_contents: Vec<&RuntimeSkillProceduralContent> = Vec::new();
+        // Scope order is stable (subject first). Non-selected skills pass straight
+        // into delivery without rendering, deduplication, receipt binding, or render drops.
+        for skill in rskills {
+            if !skill.selected {
+                out.delivery.push(ProceduralMemoryDeliveryView {
+                    candidate_ref: skill.candidate_ref.clone(),
+                    matched: skill.matched,
+                    selected: false,
+                    rendered: false,
+                    drop_reasons: skill.drop_reasons.clone(),
+                });
+                continue;
+            }
+            let Some(content) = skill.procedural_content.as_ref() else {
+                continue;
+            };
+            let duplicate = rendered_contents
+                .iter()
+                .any(|prior| skill_bytes(prior).eq(skill_bytes(content)));
             if duplicate {
-                out.record_delivery(
-                    &rec.content_digest,
+                out.record_selected_delivery(
+                    skill.candidate_ref.clone(),
                     Some(RuntimeSkillDeliveryDropReason::DuplicateProviderContent),
                 );
                 continue;
             }
-            out.append_runtime_skill(
+            if out.append_runtime_skill(
                 system,
                 &mut room,
                 &mut header,
-                locator,
-                &rec.procedural_content,
-                &rec.content_digest,
-            );
+                &skill.locator,
+                content,
+                &skill.content_digest,
+                skill.candidate_ref.clone(),
+            ) {
+                rendered_contents.push(content);
+            }
         }
         out.delivery
             .compact_sort_by(|a, b| a.candidate_ref.cmp(&b.candidate_ref));
@@ -146,6 +158,7 @@ fn skill_bytes(content: &RuntimeSkillProceduralContent) -> impl Iterator<Item = 
 }
 
 impl Selection {
+    #[allow(clippy::too_many_arguments)]
     fn append_runtime_skill(
         &mut self,
         system: &mut String,
@@ -154,7 +167,8 @@ impl Selection {
         locator: &RuntimeSkillOwnerLocator,
         content: &RuntimeSkillProceduralContent,
         digest: &str,
-    ) {
+        candidate_ref: String,
+    ) -> bool {
         let dropped = if append_item(system, room, header, &skill_parts(content)) {
             self.runtime.push(RuntimeSkillSelectionV1 {
                 locator: locator.clone(),
@@ -165,16 +179,19 @@ impl Selection {
             self.truncated = true;
             Some(RuntimeSkillDeliveryDropReason::RenderBudgetExceeded)
         };
-        self.record_delivery(digest, dropped);
+        let rendered = dropped.is_none();
+        self.record_selected_delivery(candidate_ref, dropped);
+        rendered
     }
 
-    fn record_delivery(&mut self, digest: &str, dropped: Option<RuntimeSkillDeliveryDropReason>) {
+    fn record_selected_delivery(
+        &mut self,
+        candidate_ref: String,
+        dropped: Option<RuntimeSkillDeliveryDropReason>,
+    ) {
         self.dropped += usize::from(dropped.is_some());
         self.delivery.push(ProceduralMemoryDeliveryView {
-            candidate_ref: format!(
-                "runtime_skill_projection_candidate:sha256:{}",
-                domain_separated_sha256("esp_rskill_cand_v1", &[digest.as_bytes()])
-            ),
+            candidate_ref,
             matched: true,
             selected: true,
             rendered: dropped.is_none(),
@@ -193,6 +210,10 @@ fn projection_budget_admits_runtime_skill_only_as_a_whole() {
     )
     .unwrap();
     let digest = format!("sha256:{}", "b".repeat(64));
+    let candidate_ref = format!(
+        "runtime_skill_projection_candidate:sha256:{}",
+        "c".repeat(64)
+    );
     let content = RuntimeSkillProceduralContent {
         title: "marker".into(),
         topic: "sensor".into(),
@@ -202,17 +223,19 @@ fn projection_budget_admits_runtime_skill_only_as_a_whole() {
     let mut block = String::new();
     let mut room = 64;
     let mut header = "Methods I have learned:\n";
-    selected.append_runtime_skill(
+    assert!(!selected.append_runtime_skill(
         &mut block,
         &mut room,
         &mut header,
         &locator,
         &content,
         &digest,
-    );
+        candidate_ref.clone(),
+    ));
     assert!(block.is_empty());
     assert!(selected.runtime.is_empty());
     assert!(!selected.delivery[0].rendered);
+    assert_eq!(selected.delivery[0].candidate_ref, candidate_ref);
     assert_eq!(
         selected.delivery[0].drop_reasons,
         [RuntimeSkillDeliveryDropReason::RenderBudgetExceeded]
@@ -220,17 +243,19 @@ fn projection_budget_admits_runtime_skill_only_as_a_whole() {
     assert_eq!(selected.dropped, 1);
     let mut selected = Selection::default();
     room = 128;
-    selected.append_runtime_skill(
+    assert!(selected.append_runtime_skill(
         &mut block,
         &mut room,
         &mut header,
         &locator,
         &content,
         &digest,
-    );
+        candidate_ref.clone(),
+    ));
     assert!(block.contains(&content.procedure));
     assert_eq!(selected.runtime[0].locator, locator);
     assert_eq!(selected.runtime[0].content_digest, digest);
+    assert_eq!(selected.delivery[0].candidate_ref, candidate_ref);
     assert!(selected.delivery[0].rendered);
     assert_eq!(selected.dropped, 0);
 }
