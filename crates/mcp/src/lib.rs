@@ -18,17 +18,16 @@ use bm_adapter::{
 };
 #[cfg(feature = "server-stdio")]
 use bm_entry::{
-    ensure_loopback_origin, read_authorized_http_request, EntryAcceptedTcpStream,
-    EntryAuthDecision, EntryHttpAuthorization, EntryHttpIngressErrorKind, EntryHttpIngressLimits,
-    EntryLocalTransport, EntryOperationCapability, EntryResponse, EntryRuntime,
-    EntryRuntimeBudgetLease, EntryTransportContext,
+    ensure_loopback_origin, is_json_content_type, read_authorized_http_request,
+    EntryAcceptedTcpStream, EntryAuthDecision, EntryHttpAuthorization, EntryHttpIngressError,
+    EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryLocalTransport,
+    EntryOperationCapability, EntryResponse, EntryRuntime, EntryRuntimeBudgetLease,
+    EntryTransportContext,
 };
 #[cfg(feature = "server-stdio")]
 use bm_sdk::{MemoryCapabilityCatalog, RuntimeBudgetReport};
 #[cfg(feature = "server-stdio")]
 use serde_json::{json, Value};
-#[cfg(feature = "server-stdio")]
-use std::collections::BTreeMap;
 #[cfg(feature = "server-stdio")]
 use std::io::{BufRead, Write};
 #[cfg(feature = "server-stdio")]
@@ -759,125 +758,130 @@ pub fn serve_mcp_streamable_http_accepted_stream(
         )
         .map_err(|error| bm_sdk::Error::config("mcp_http_read", error.to_string()))?,
         |accepted, head| {
+            // 1. Origin (403)
             ensure_loopback_origin(head)?;
+            // 2. Auth & capability (401 / 403)
             let auth = runtime.authenticate_accepted_tcp_stream(
                 accepted,
                 head.header("authorization"),
                 &server.local_principal,
             );
-            EntryHttpAuthorization::require(auth, EntryOperationCapability::McpProtocol)
+            let authorization =
+                EntryHttpAuthorization::require(auth, EntryOperationCapability::McpProtocol)?;
+            // 3. Path (404)
+            if head.target() != "/mcp" {
+                return Err(EntryHttpIngressError::not_found(
+                    "unsupported MCP HTTP path",
+                ));
+            }
+            // 4. Method (405, checked before content-type so GET /mcp returns 405 not 415)
+            if head.method() != "POST" {
+                return Err(EntryHttpIngressError::method_not_allowed(
+                    "MCP Streamable HTTP requires POST",
+                ));
+            }
+            // 5. Content-Type (415)
+            if !head
+                .header("content-type")
+                .is_some_and(is_json_content_type)
+            {
+                return Err(EntryHttpIngressError::unsupported_media_type(
+                    "MCP Streamable HTTP requires application/json",
+                ));
+            }
+            // 6. MCP protocol version header (400)
+            if head
+                .header("mcp-protocol-version")
+                .is_some_and(|version| version != MCP_PROTOCOL_VERSION)
+            {
+                return Err(EntryHttpIngressError::bad_request(
+                    "unsupported MCP protocol version header",
+                ));
+            }
+            // 7. Content-Length framing rule (InvalidRequest -> silent disconnect)
+            if head.header("content-length").is_none() {
+                return Err(EntryHttpIngressError::invalid_request(
+                    "content-length is required for MCP Streamable HTTP",
+                ));
+            }
+            Ok(authorization)
         },
     );
     let ingress = match ingress {
         Ok(ingress) => ingress,
-        Err(error) if error.kind() == EntryHttpIngressErrorKind::Unauthorized => {
-            return write_http_json_rejection_response(
-                stream,
-                401,
-                mcp_auth_error(-32001, error.message()),
-                budget_report.report_id.as_str(),
-            );
-        }
-        Err(error) if error.kind() == EntryHttpIngressErrorKind::Forbidden => {
-            let (code, message) = if error.required_capability().is_none() {
-                (-32600, "invalid MCP Origin")
-            } else {
-                (-32003, error.message())
-            };
-            return write_http_json_rejection_response(
-                stream,
-                403,
-                mcp_auth_error(code, message),
-                budget_report.report_id.as_str(),
-            );
-        }
-        Err(error) => {
-            if error.kind() == EntryHttpIngressErrorKind::PayloadTooLarge {
+        Err(error) => match error.kind() {
+            EntryHttpIngressErrorKind::Unauthorized => {
+                return write_http_json_rejection_response(
+                    stream,
+                    401,
+                    mcp_auth_error(-32001, error.message()),
+                    budget_report.report_id.as_str(),
+                );
+            }
+            EntryHttpIngressErrorKind::Forbidden => {
+                let (code, message) = if error.required_capability().is_none() {
+                    (-32600, "invalid MCP Origin")
+                } else {
+                    (-32003, error.message())
+                };
+                return write_http_json_rejection_response(
+                    stream,
+                    403,
+                    mcp_auth_error(code, message),
+                    budget_report.report_id.as_str(),
+                );
+            }
+            EntryHttpIngressErrorKind::NotFound => {
+                return write_http_json_rejection_response(
+                    stream,
+                    404,
+                    mcp_auth_error(-32601, error.message()),
+                    budget_report.report_id.as_str(),
+                );
+            }
+            EntryHttpIngressErrorKind::MethodNotAllowed => {
+                return write_http_json_rejection_response(
+                    stream,
+                    405,
+                    mcp_auth_error(-32600, error.message()),
+                    budget_report.report_id.as_str(),
+                );
+            }
+            EntryHttpIngressErrorKind::UnsupportedMediaType => {
+                return write_http_json_rejection_response(
+                    stream,
+                    415,
+                    mcp_auth_error(-32600, error.message()),
+                    budget_report.report_id.as_str(),
+                );
+            }
+            EntryHttpIngressErrorKind::BadRequest => {
+                return write_http_json_rejection_response(
+                    stream,
+                    400,
+                    mcp_auth_error(-32600, error.message()),
+                    budget_report.report_id.as_str(),
+                );
+            }
+            EntryHttpIngressErrorKind::PayloadTooLarge => {
                 return Err(bm_sdk::Error::config(
                     "mcp_http_read",
                     "HTTP body exceeds pinned runtime adapter budget",
                 ));
             }
-            return Err(bm_sdk::Error::config("mcp_http_read", error.to_string()));
-        }
+            EntryHttpIngressErrorKind::InvalidRequest | EntryHttpIngressErrorKind::Io => {
+                return Err(bm_sdk::Error::config("mcp_http_read", error.to_string()));
+            }
+        },
     };
-    let (head, body_bytes, auth) = ingress.into_parts();
-    let request = HttpRequest {
-        method: head.method().to_string(),
-        path: head.target().to_string(),
-        headers: head.headers().clone(),
-        body: String::from_utf8(body_bytes)
-            .map_err(|error| bm_sdk::Error::config("mcp_http_read", error.to_string()))?,
-    };
-    if request.method == "POST" && !request.headers.contains_key("content-length") {
-        return Err(bm_sdk::Error::config(
-            "mcp_http_read",
-            "content-length is required for MCP Streamable HTTP",
-        ));
-    }
-    if request
-        .headers
-        .get("content-type")
-        .and_then(|value| value.split(';').next())
-        .map(str::trim)
-        != Some("application/json")
-    {
-        return write_http_json_response(
-            stream,
-            415,
-            mcp_auth_error(-32600, "MCP Streamable HTTP requires application/json"),
-            budget_report.report_id.as_str(),
-        );
-    }
-    if request
-        .headers
-        .get("mcp-protocol-version")
-        .is_some_and(|version| version != MCP_PROTOCOL_VERSION)
-    {
-        return write_http_json_response(
-            stream,
-            400,
-            mcp_auth_error(-32600, "unsupported MCP protocol version header"),
-            budget_report.report_id.as_str(),
-        );
-    }
-    if request.method != "POST" {
-        return write_http_json_response(
-            stream,
-            405,
-            json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": {
-                    "code": -32600,
-                    "message": "MCP Streamable HTTP requires POST",
-                }
-            })
-            .to_string(),
-            budget_report.report_id.as_str(),
-        );
-    }
-    if request.path != "/mcp" {
-        return write_http_json_response(
-            stream,
-            404,
-            json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": {
-                    "code": -32601,
-                    "message": "unsupported MCP HTTP path",
-                }
-            })
-            .to_string(),
-            budget_report.report_id.as_str(),
-        );
-    }
+    let (_head, body_bytes, auth) = ingress.into_parts();
+    let body = String::from_utf8(body_bytes)
+        .map_err(|error| bm_sdk::Error::config("mcp_http_read", error.to_string()))?;
     let response = runtime.execute_with_budget_lease(&lease, || {
         handle_mcp_streamable_http_in_process_request_with_budget_lease(
             server,
             runtime,
-            &request.body,
+            &body,
             &lease,
             &auth,
             McpRequestTransport::StreamableHttp,
@@ -1041,13 +1045,22 @@ fn handle_mcp_json_rpc_request(
                     format!("Unknown resource: {uri}"),
                 )));
             }
-            let resource = server.read_resource_with_budget_lease(
+            let resource = match server.read_resource_with_budget_lease(
                 runtime,
                 McpResourceRead::new(uri),
                 lease,
                 auth,
                 &snapshot,
-            )?;
+            ) {
+                Ok(resource) => resource,
+                Err(error) => {
+                    return Ok(Some(mcp_error(
+                        id,
+                        -32603,
+                        format!("resource read failed at stage {}", error.stage()),
+                    )));
+                }
+            };
             json!({
                 "contents": [{
                     "uri": resource.uri,
@@ -1073,30 +1086,6 @@ fn handle_mcp_json_rpc_request(
         "id": id,
         "result": result,
     })))
-}
-
-#[cfg(feature = "server-stdio")]
-struct HttpRequest {
-    method: String,
-    path: String,
-    headers: BTreeMap<String, String>,
-    body: String,
-}
-
-#[cfg(feature = "server-stdio")]
-fn write_http_json_response(
-    stream: &mut impl Write,
-    status: u16,
-    body: String,
-    budget_report_id: &str,
-) -> bm_sdk::Result<()> {
-    write_http_response(
-        stream,
-        status,
-        "application/json",
-        body.as_str(),
-        budget_report_id,
-    )
 }
 
 #[cfg(feature = "server-stdio")]

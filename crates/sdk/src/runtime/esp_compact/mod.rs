@@ -238,6 +238,7 @@ impl MemoryRuntime {
         &self,
         registry: AgentToolRegistrySnapshot,
     ) -> Result<AgentToolRegistryReport> {
+        let _lease = self.ensure_active_runtime_budget_lease()?;
         validate_agent_tool_registry_snapshot(self.config.profile, &registry)
             .map_err(|e| Error::config(e.stage(), e.to_string()))?;
         let mut regs = self
@@ -257,6 +258,7 @@ impl MemoryRuntime {
     }
 
     pub fn delete_agent_tool_registry(&self, registry_id: &str) -> Result<AgentToolRegistryReport> {
+        let _lease = self.ensure_active_runtime_budget_lease()?;
         self.agent_tool_registries
             .lock()
             .unwrap_or_else(|e| e.into_inner())

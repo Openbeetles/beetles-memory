@@ -379,3 +379,42 @@ fn stdio_tools_list_publishes_governed_schemas_and_preserves_long_term_view() {
         .expect_err("unknown field must be rejected");
     assert_eq!(unknown_err.stage(), "adapter_json_command");
 }
+
+#[test]
+fn stdio_resources_read_internal_error_writes_json_rpc_32603_and_continues_loop() {
+    let runtime = runtime();
+    let server = McpToolServer::new("", "mcp-stdio-client");
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":"res-err-stdio","method":"resources/read","params":{"uri":"memory://projection-preview"}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":"after-err","method":"ping"}"#,
+        "\n"
+    );
+    let mut reader = Cursor::new(input.as_bytes());
+    let mut writer = Vec::new();
+
+    bm_mcp::serve_mcp_stdio(&server, &runtime, &mut reader, &mut writer)
+        .expect("stdio loop must survive resources/read internal error");
+
+    let text = String::from_utf8(writer).expect("utf8 stdout");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "expected 2 JSON-RPC responses, got: {text}");
+    let first: serde_json::Value = serde_json::from_str(lines[0]).expect("first json");
+    assert_eq!(first["id"], "res-err-stdio");
+    assert_eq!(first["error"]["code"], -32603);
+    assert!(
+        first["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("resource read failed at stage mcp_request_identity")),
+        "{first}"
+    );
+    assert!(
+        first["_meta"]["runtimeBudgetReportId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("rtb-v2-")),
+        "{first}"
+    );
+    let second: serde_json::Value = serde_json::from_str(lines[1]).expect("second json");
+    assert_eq!(second["id"], "after-err");
+    assert!(second.get("result").is_some(), "{second}");
+}

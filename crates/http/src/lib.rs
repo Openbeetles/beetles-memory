@@ -9,6 +9,18 @@
 ))]
 compile_error!("bm-http server-std is forbidden for ESP profiles; use bm-sdk or a compact client transport instead.");
 
+#[cfg(feature = "server-std")]
+mod agent_tool_registry;
+#[cfg(feature = "server-std")]
+mod ingress;
+
+#[cfg(feature = "server-std")]
+pub use ingress::{
+    serve_http_accepted_stream, serve_http_listener_once,
+    serve_http_listener_once_with_console_services, validate_http_bind_security,
+    validate_http_listener_security,
+};
+
 use bm_adapter::{AdapterErrorKey, AdapterOperation, TransportKind};
 
 #[cfg(feature = "server-std")]
@@ -18,26 +30,19 @@ use bm_adapter::{
 };
 #[cfg(feature = "server-std")]
 use bm_entry::{
-    ensure_loopback_origin, percent_decode_path_segment, percent_decode_query,
-    read_authorized_http_request, EntryAcceptedTcpStream, EntryAuthDecision,
-    EntryConsoleDeviceCreate, EntryConsoleDeviceUpdate, EntryConsoleRuntimeSkillEdit,
-    EntryConsoleSkillSetEnabled, EntryConsoleTransportUpdate, EntryHttpAuthorization,
-    EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryHttpRequestHead, EntryLocalTransport,
-    EntryOperationCapability, EntryRuntime, EntryRuntimeBudgetLease, EntryTransportContext,
-    GovernanceModelConnectionProbe,
+    percent_decode_path_segment, percent_decode_query, EntryAuthDecision, EntryConsoleDeviceCreate,
+    EntryConsoleDeviceUpdate, EntryConsoleRuntimeSkillEdit, EntryConsoleSkillSetEnabled,
+    EntryConsoleTransportUpdate, EntryOperationCapability, EntryRuntime, EntryRuntimeBudgetLease,
+    EntryTransportContext, GovernanceModelConnectionProbe,
 };
 #[cfg(feature = "server-std")]
 use bm_ollama_transparent::{
     DisableOllamaTransparentRequest, EnableOllamaTransparentRequest, OllamaTransparentController,
 };
 #[cfg(feature = "server-std")]
-use bm_sdk::{AgentToolRegistrySnapshot, RuntimeBudgetReport, RuntimeSkillOwnerLocator};
+use bm_sdk::{RuntimeBudgetReport, RuntimeSkillOwnerLocator};
 #[cfg(feature = "server-std")]
 use serde_json::json;
-#[cfg(feature = "server-std")]
-use std::io::Write;
-#[cfg(feature = "server-std")]
-use std::net::{SocketAddr, TcpListener};
 #[cfg(feature = "server-std")]
 use std::path::PathBuf;
 #[cfg(feature = "server-std")]
@@ -437,12 +442,14 @@ pub struct HttpRuntimeResponse {
 }
 
 #[cfg(feature = "server-std")]
-fn acquire_runtime_budget_lease(runtime: &EntryRuntime) -> bm_sdk::Result<EntryRuntimeBudgetLease> {
+pub(crate) fn acquire_runtime_budget_lease(
+    runtime: &EntryRuntime,
+) -> bm_sdk::Result<EntryRuntimeBudgetLease> {
     runtime.acquire_budget_lease()
 }
 
 #[cfg(feature = "server-std")]
-fn bind_http_response_budget(
+pub(crate) fn bind_http_response_budget(
     mut response: HttpRuntimeResponse,
     report: &RuntimeBudgetReport,
 ) -> bm_sdk::Result<HttpRuntimeResponse> {
@@ -550,7 +557,7 @@ pub fn handle_http_in_process_request_with_console_services(
     console_services: HttpConsoleServices<'_>,
 ) -> bm_sdk::Result<HttpRuntimeResponse> {
     let lease = acquire_runtime_budget_lease(runtime)?;
-    let auth = resolve_in_process_http_auth(runtime, &request);
+    let auth = ingress::resolve_in_process_http_auth(runtime, &request);
     let response = runtime.execute_with_budget_lease(&lease, || {
         handle_http_in_process_request_with_budget_lease(
             runtime,
@@ -565,7 +572,7 @@ pub fn handle_http_in_process_request_with_console_services(
 }
 
 #[cfg(feature = "server-std")]
-fn handle_http_in_process_request_with_budget_lease(
+pub(crate) fn handle_http_in_process_request_with_budget_lease(
     runtime: &EntryRuntime,
     request: HttpRuntimeRequest,
     services: AdapterRuntimeServices<'_>,
@@ -581,11 +588,11 @@ fn handle_http_in_process_request_with_budget_lease(
         ));
     }
     if !auth.is_authenticated() {
-        return Ok(unauthorized_http_response(&auth));
+        return Ok(ingress::unauthorized_http_response(&auth));
     }
     let principal = auth.principal_id();
     if principal.is_empty() {
-        return Ok(unauthorized_http_response(&auth));
+        return Ok(ingress::unauthorized_http_response(&auth));
     }
     let request_identity =
         AdapterRequestIdentityOwner::new(TransportKind::Http, "bm-http-runtime", principal)
@@ -601,7 +608,7 @@ fn handle_http_in_process_request_with_budget_lease(
             EntryOperationCapability::ConsoleWrite
         };
         if !auth.allows(required) {
-            return Ok(forbidden_capability_response(required));
+            return Ok(ingress::forbidden_capability_response(required));
         }
         return handle_console_request(runtime, request, console_services);
     }
@@ -613,14 +620,16 @@ fn handle_http_in_process_request_with_budget_lease(
             EntryOperationCapability::ConsoleWrite
         };
         if !auth.allows(required) {
-            return Ok(forbidden_capability_response(required));
+            return Ok(ingress::forbidden_capability_response(required));
         }
         let route_path = route_path.to_string();
-        return handle_agent_tool_registry_request(runtime, request, route_path);
+        return agent_tool_registry::handle_agent_tool_registry_request(
+            runtime, request, route_path, lease,
+        );
     }
     let route = route_specs()
         .iter()
-        .find(|route| route.method == request.method && route.path == request.path)
+        .find(|route| route.method == request.method && route.path == route_path)
         .copied()
         .ok_or_else(|| bm_sdk::Error::config("http_runtime", "unknown route"))?;
     let command = decode_json_adapter_command(route.operation, &request.body)?;
@@ -647,420 +656,6 @@ fn handle_http_in_process_request_with_budget_lease(
         ));
     }
     render_http_response(response.adapter)
-}
-
-#[cfg(feature = "server-std")]
-fn resolve_in_process_http_auth(
-    runtime: &EntryRuntime,
-    request: &HttpRuntimeRequest,
-) -> EntryAuthDecision {
-    if runtime.uses_local_default_scope_policy() {
-        runtime.authenticate_local_transport(EntryLocalTransport::InProcess, "http-in-process")
-    } else {
-        runtime.authenticate_remote_bearer(request.authorization.as_deref())
-    }
-}
-
-#[cfg(feature = "server-std")]
-fn unauthorized_http_response(auth: &EntryAuthDecision) -> HttpRuntimeResponse {
-    json_response(
-        401,
-        json!({
-            "status": "rejected",
-            "error_key": AdapterErrorKey::Unauthorized.as_str(),
-            "reason": auth.rejection_reason().unwrap_or("unauthenticated"),
-        }),
-    )
-}
-
-#[cfg(feature = "server-std")]
-fn forbidden_capability_response(capability: EntryOperationCapability) -> HttpRuntimeResponse {
-    json_response(
-        403,
-        json!({
-            "status": "rejected",
-            "error_key": AdapterErrorKey::Forbidden.as_str(),
-            "reason": format!("principal lacks required capability: {}", capability.as_str()),
-        }),
-    )
-}
-
-#[cfg(feature = "server-std")]
-fn forbidden_origin_response(reason: &str) -> HttpRuntimeResponse {
-    json_response(
-        403,
-        json!({
-            "status": "rejected",
-            "error_key": AdapterErrorKey::Forbidden.as_str(),
-            "reason": reason,
-        }),
-    )
-}
-
-#[cfg(feature = "server-std")]
-pub fn serve_http_listener_once(
-    runtime: &EntryRuntime,
-    listener: &TcpListener,
-    timeouts: HttpConnectionTimeouts,
-) -> bm_sdk::Result<()> {
-    serve_http_listener_once_with_console_services(
-        runtime,
-        listener,
-        timeouts,
-        HttpConsoleServices::none(),
-    )
-}
-
-#[cfg(feature = "server-std")]
-pub fn serve_http_listener_once_with_console_services(
-    runtime: &EntryRuntime,
-    listener: &TcpListener,
-    timeouts: HttpConnectionTimeouts,
-    console_services: HttpConsoleServices<'_>,
-) -> bm_sdk::Result<()> {
-    validate_http_listener_security(runtime, listener)?;
-    let mut stream = EntryAcceptedTcpStream::accept(listener)
-        .map_err(|err| bm_sdk::Error::config("http_listener_accept", err.to_string()))?;
-    configure_http_stream_timeouts(&stream, timeouts)?;
-    serve_http_accepted_stream(runtime, &mut stream, console_services)
-}
-
-#[cfg(feature = "server-std")]
-pub fn validate_http_listener_security(
-    runtime: &EntryRuntime,
-    listener: &TcpListener,
-) -> bm_sdk::Result<()> {
-    let local_addr = listener
-        .local_addr()
-        .map_err(|error| bm_sdk::Error::config("http_listener_addr", error.to_string()))?;
-    validate_http_bind_security(runtime, local_addr)
-}
-
-#[cfg(feature = "server-std")]
-pub fn validate_http_bind_security(
-    runtime: &EntryRuntime,
-    local_addr: SocketAddr,
-) -> bm_sdk::Result<()> {
-    if !local_addr.ip().is_loopback() && !runtime.has_bearer_verifier() {
-        return Err(bm_sdk::Error::config(
-            "http_listener_auth",
-            "non-loopback HTTP bind requires a configured bearer verifier",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(feature = "server-std")]
-fn configure_http_stream_timeouts(
-    stream: &EntryAcceptedTcpStream,
-    timeouts: HttpConnectionTimeouts,
-) -> bm_sdk::Result<()> {
-    stream
-        .set_read_timeout(Some(timeouts.read))
-        .map_err(|error| bm_sdk::Error::config("http_read_timeout", error.to_string()))?;
-    stream
-        .set_write_timeout(Some(timeouts.write))
-        .map_err(|error| bm_sdk::Error::config("http_write_timeout", error.to_string()))
-}
-
-#[cfg(feature = "server-std")]
-pub fn serve_http_accepted_stream(
-    runtime: &EntryRuntime,
-    stream: &mut EntryAcceptedTcpStream,
-    console_services: HttpConsoleServices<'_>,
-) -> bm_sdk::Result<()> {
-    let lease = acquire_runtime_budget_lease(runtime)?;
-    let budget_report = lease.report();
-    let ingress = read_authorized_http_request(
-        stream,
-        EntryHttpIngressLimits::new(
-            budget_report.adapter_budget.http_header_max_bytes,
-            budget_report.adapter_budget.http_body_max_bytes,
-        )
-        .map_err(|error| bm_sdk::Error::config("http_ingress", error.to_string()))?,
-        |accepted, head| {
-            ensure_loopback_origin(head)?;
-            let required = http_head_required_capability(head)?;
-            let auth = runtime.authenticate_accepted_tcp_stream(
-                accepted,
-                head.header("authorization"),
-                "http-loopback",
-            );
-            EntryHttpAuthorization::require(auth, required)
-        },
-    );
-    let ingress = match ingress {
-        Ok(ingress) => ingress,
-        Err(error) if error.kind() == EntryHttpIngressErrorKind::Unauthorized => {
-            let auth = error.auth_decision().ok_or_else(|| {
-                bm_sdk::Error::config("http_auth", "missing ingress auth decision")
-            })?;
-            let response =
-                bind_http_response_budget(unauthorized_http_response(auth), budget_report)?;
-            return write_http_rejection_response(stream, response);
-        }
-        Err(error) if error.kind() == EntryHttpIngressErrorKind::Forbidden => {
-            let body = if let Some(capability) = error.required_capability() {
-                forbidden_capability_response(capability)
-            } else {
-                forbidden_origin_response(error.message())
-            };
-            let response = bind_http_response_budget(body, budget_report)?;
-            return write_http_rejection_response(stream, response);
-        }
-        Err(error) => return Err(map_http_ingress_error(error)),
-    };
-    let request = http_runtime_request_from_ingress(ingress)?;
-    let auth = request.1;
-    let request = request.0;
-    let is_console_mapped = is_console_error_mapped_path(&request.path);
-    let response = runtime.execute_with_budget_lease(&lease, || {
-        handle_http_in_process_request_with_budget_lease(
-            runtime,
-            request,
-            AdapterRuntimeServices::none(),
-            console_services,
-            &lease,
-            auth,
-        )
-    });
-    let response = match response {
-        Ok(response) => response,
-        Err(error) if is_console_mapped => console_typed_error_response(error)?,
-        Err(error) => return Err(error),
-    };
-    let response = bind_http_response_budget(response, budget_report)?;
-    write_http_response(stream, response)
-}
-
-#[cfg(feature = "server-std")]
-fn map_http_ingress_error(error: bm_entry::EntryHttpIngressError) -> bm_sdk::Error {
-    let stage = if error.kind() == EntryHttpIngressErrorKind::PayloadTooLarge
-        || error.message().contains("content-length")
-        || error.message().contains("HTTP body")
-    {
-        "http_body"
-    } else {
-        "http_headers"
-    };
-    bm_sdk::Error::config(stage, error.to_string())
-}
-
-#[cfg(feature = "server-std")]
-fn http_runtime_request_from_ingress(
-    ingress: bm_entry::EntryAuthorizedHttpRequest,
-) -> bm_sdk::Result<(HttpRuntimeRequest, EntryAuthDecision)> {
-    let (head, body_bytes, auth) = ingress.into_parts();
-    let method = parse_http_method(head.method())?;
-    let headers = head.headers();
-    let content_length = head.content_length();
-    if matches!(
-        method,
-        HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
-    ) && !headers.contains_key("content-length")
-    {
-        return Err(bm_sdk::Error::config(
-            "http_body",
-            "content-length is required for request bodies",
-        ));
-    }
-    if matches!(method, HttpMethod::Get | HttpMethod::Delete) && content_length != 0 {
-        return Err(bm_sdk::Error::config(
-            "http_body",
-            "GET and DELETE requests must not carry a body",
-        ));
-    }
-    if matches!(
-        method,
-        HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch
-    ) && headers
-        .get("content-type")
-        .and_then(|value| value.split(';').next())
-        .map(str::trim)
-        != Some("application/json")
-    {
-        return Err(bm_sdk::Error::config(
-            "http_headers",
-            "request body requires application/json content-type",
-        ));
-    }
-
-    let body = String::from_utf8(body_bytes)
-        .map_err(|err| bm_sdk::Error::config("http_body", err.to_string()))?;
-
-    Ok((
-        HttpRuntimeRequest {
-            method,
-            path: head.target().to_string(),
-            body,
-            request_id: String::new(),
-            idempotency_key: headers
-                .get("x-idempotency-key")
-                .cloned()
-                .unwrap_or_default(),
-            audit_id: String::new(),
-            authorization: headers.get("authorization").cloned(),
-        },
-        auth,
-    ))
-}
-
-#[cfg(feature = "server-std")]
-fn parse_http_method(method: &str) -> bm_sdk::Result<HttpMethod> {
-    match method {
-        "GET" => Ok(HttpMethod::Get),
-        "PUT" => Ok(HttpMethod::Put),
-        "POST" => Ok(HttpMethod::Post),
-        "PATCH" => Ok(HttpMethod::Patch),
-        "DELETE" => Ok(HttpMethod::Delete),
-        other => Err(bm_sdk::Error::config(
-            "http_headers",
-            format!("unsupported HTTP method: {other}"),
-        )),
-    }
-}
-
-#[cfg(feature = "server-std")]
-fn http_head_required_capability(
-    head: &EntryHttpRequestHead,
-) -> Result<EntryOperationCapability, bm_entry::EntryHttpIngressError> {
-    let method = parse_http_method(head.method())
-        .map_err(|error| bm_entry::EntryHttpIngressError::invalid_request(error.to_string()))?;
-    let (route_path, _) = split_query_path(head.target());
-    if route_path.starts_with("/console/") {
-        return Ok(if method == HttpMethod::Get {
-            EntryOperationCapability::ConsoleRead
-        } else {
-            EntryOperationCapability::ConsoleWrite
-        });
-    }
-    if route_path == "/agent-tool-registries" || route_path.starts_with("/agent-tool-registries/") {
-        return Ok(if method == HttpMethod::Get {
-            EntryOperationCapability::ConsoleRead
-        } else {
-            EntryOperationCapability::ConsoleWrite
-        });
-    }
-    route_specs()
-        .iter()
-        .find(|route| route.method == method && route.path == head.target())
-        .map(|route| EntryOperationCapability::for_adapter_operation(route.operation))
-        .ok_or_else(|| bm_entry::EntryHttpIngressError::invalid_request("unknown HTTP route"))
-}
-
-#[cfg(feature = "server-std")]
-fn write_http_response(
-    stream: &mut impl Write,
-    response: HttpRuntimeResponse,
-) -> bm_sdk::Result<()> {
-    bm_entry::write_http_response(
-        stream,
-        bm_entry::EntryHttpResponse::json(response.status_code, response.body.as_bytes())
-            .with_budget_report_id(Some(response.budget_report_id.as_str())),
-    )
-    .map_err(|err| bm_sdk::Error::config("http_write", err.to_string()))
-}
-
-#[cfg(feature = "server-std")]
-fn write_http_rejection_response(
-    stream: &mut EntryAcceptedTcpStream,
-    response: HttpRuntimeResponse,
-) -> bm_sdk::Result<()> {
-    bm_entry::write_http_rejection_and_close(
-        stream,
-        bm_entry::EntryHttpResponse::json(response.status_code, response.body.as_bytes())
-            .with_budget_report_id(Some(response.budget_report_id.as_str())),
-    )
-    .map_err(|error| bm_sdk::Error::config("http_rejection_close", error.to_string()))
-}
-
-#[cfg(feature = "server-std")]
-fn handle_agent_tool_registry_request(
-    runtime: &EntryRuntime,
-    request: HttpRuntimeRequest,
-    route_path: String,
-) -> bm_sdk::Result<HttpRuntimeResponse> {
-    match (request.method, route_path.as_str()) {
-        (HttpMethod::Get, "/agent-tool-registries") => {
-            let registries = runtime.agent_tool_registries();
-            Ok(json_response(
-                200,
-                json!({
-                    "status": "accepted",
-                    "registries": registries,
-                    "report": runtime.agent_tool_registry_report()?,
-                }),
-            ))
-        }
-        (HttpMethod::Get, path) if route_pattern_matches("/agent-tool-registries/{id}", path) => {
-            let registry_id =
-                percent_decode_path_segment(trim_suffix_path(path, "/agent-tool-registries/"));
-            match runtime.agent_tool_registry(&registry_id) {
-                Some(registry) => Ok(json_response(
-                    200,
-                    json!({
-                        "status": "accepted",
-                        "registry": registry,
-                        "report": runtime.agent_tool_registry_report()?,
-                    }),
-                )),
-                None => Ok(not_found("agent tool registry not found")),
-            }
-        }
-        (HttpMethod::Put, path) if route_pattern_matches("/agent-tool-registries/{id}", path) => {
-            let registry_id =
-                percent_decode_path_segment(trim_suffix_path(path, "/agent-tool-registries/"));
-            let registry: AgentToolRegistrySnapshot = parse_console_json(&request.body)?;
-            if registry.registry_id != registry_id {
-                return Ok(json_response(
-                    422,
-                    json!({
-                        "status": "rejected",
-                        "error_key": "RuntimeRejected",
-                        "reason": "agent tool registry path id does not match payload registry_id",
-                    }),
-                ));
-            }
-            Ok(json_response(
-                200,
-                json!({
-                    "status": "accepted",
-                    "registry": registry,
-                    "report": runtime.upsert_agent_tool_registry(registry)?,
-                }),
-            ))
-        }
-        (HttpMethod::Delete, path)
-            if route_pattern_matches("/agent-tool-registries/{id}", path) =>
-        {
-            let registry_id =
-                percent_decode_path_segment(trim_suffix_path(path, "/agent-tool-registries/"));
-            match runtime.delete_agent_tool_registry(&registry_id)? {
-                Some(report) => Ok(json_response(
-                    200,
-                    json!({
-                        "status": "accepted",
-                        "deleted": registry_id,
-                        "report": report,
-                    }),
-                )),
-                None => Ok(not_found("agent tool registry not found")),
-            }
-        }
-        _ if route_path == "/agent-tool-registries"
-            || route_pattern_matches("/agent-tool-registries/{id}", &route_path) =>
-        {
-            Ok(json_response(
-                405,
-                json!({
-                    "status": "rejected",
-                    "error_key": "UnsupportedOperation",
-                    "reason": "agent tool registry method is not allowed for route",
-                }),
-            ))
-        }
-        _ => Ok(not_found("agent tool registry route not found")),
-    }
 }
 
 #[cfg(feature = "server-std")]
@@ -1400,7 +995,7 @@ fn handle_console_request(
 }
 
 #[cfg(feature = "server-std")]
-fn parse_console_json<T: serde::de::DeserializeOwned>(body: &str) -> bm_sdk::Result<T> {
+pub(crate) fn parse_console_json<T: serde::de::DeserializeOwned>(body: &str) -> bm_sdk::Result<T> {
     serde_json::from_str(body)
         .map_err(|error| bm_sdk::Error::invalid_input("console_json", error.to_string()))
 }
@@ -1461,7 +1056,7 @@ fn map_transparent_error(error: bm_ollama_transparent::OllamaTransparentError) -
 }
 
 #[cfg(feature = "server-std")]
-fn route_pattern_matches(pattern: &str, path: &str) -> bool {
+pub(crate) fn route_pattern_matches(pattern: &str, path: &str) -> bool {
     if pattern == path {
         return true;
     }
@@ -1478,12 +1073,12 @@ fn route_pattern_matches(pattern: &str, path: &str) -> bool {
 }
 
 #[cfg(feature = "server-std")]
-fn trim_suffix_path<'a>(path: &'a str, prefix: &str) -> &'a str {
+pub(crate) fn trim_suffix_path<'a>(path: &'a str, prefix: &str) -> &'a str {
     path.strip_prefix(prefix).unwrap_or(path).trim_matches('/')
 }
 
 #[cfg(feature = "server-std")]
-fn split_query_path(path: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_query_path(path: &str) -> (&str, Option<&str>) {
     path.split_once('?')
         .map(|(route, query)| (route, Some(query)))
         .unwrap_or((path, None))
@@ -1503,7 +1098,7 @@ fn query_param(query_string: Option<&str>, key: &str) -> Option<String> {
 }
 
 #[cfg(feature = "server-std")]
-fn is_known_console_path(path: &str) -> bool {
+pub(crate) fn is_known_console_path(path: &str) -> bool {
     matches!(
         path,
         "/console/overview"
@@ -1529,7 +1124,7 @@ fn is_known_console_path(path: &str) -> bool {
 }
 
 #[cfg(feature = "server-std")]
-fn not_found(reason: &str) -> HttpRuntimeResponse {
+pub(crate) fn not_found(reason: &str) -> HttpRuntimeResponse {
     json_response(
         404,
         json!({
@@ -1765,7 +1360,9 @@ pub fn console_error_to_http_response(error: bm_sdk::Error) -> HttpRuntimeRespon
 }
 
 #[cfg(feature = "server-std")]
-fn console_typed_error_response(error: bm_sdk::Error) -> bm_sdk::Result<HttpRuntimeResponse> {
+pub(crate) fn console_typed_error_response(
+    error: bm_sdk::Error,
+) -> bm_sdk::Result<HttpRuntimeResponse> {
     Ok(console_error_to_http_response(error))
 }
 
@@ -1787,7 +1384,7 @@ fn governance_model_config_error_response(
 }
 
 #[cfg(feature = "server-std")]
-fn json_response(status_code: u16, body: serde_json::Value) -> HttpRuntimeResponse {
+pub(crate) fn json_response(status_code: u16, body: serde_json::Value) -> HttpRuntimeResponse {
     HttpRuntimeResponse {
         status_code,
         body: body.to_string(),

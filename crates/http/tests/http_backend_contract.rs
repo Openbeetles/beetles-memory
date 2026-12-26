@@ -876,3 +876,70 @@ fn http_wire_returns_502_bad_gateway_and_400_422_without_disconnect() {
         serde_json::from_str(nf_wire.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(nf_json["error_key"], "NotFound");
 }
+
+#[test]
+fn http_ingress_checks_auth_before_route_and_rejects_404_405_415_before_body_read() {
+    // 1. Unauthenticated remote client probing nonexistent path receives 401 (no route enumeration).
+    let remote = remote_runtime([EntryOperationCapability::Recall]);
+    let (unauth_res, unauth_wire) = serve_memory_request_result(
+        &remote,
+        "GET /definitely-not-a-route HTTP/1.1\r\nHost: localhost\r\n\r\n".to_string(),
+    );
+    unauth_res.expect("unauthenticated probe writes 401");
+    assert!(
+        unauth_wire.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+        "expected 401 before 404, got: {unauth_wire}"
+    );
+    assert!(
+        unauth_wire.contains("x-bm-runtime-budget-report-id: rtb-v2-"),
+        "{unauth_wire}"
+    );
+
+    // 2. Pre-body 404 / 405 (including OPTIONS) / 415 with stalled Content-Length: 4096 (no body sent).
+    let local = runtime();
+    let cases = [
+        (
+            "POST /no-such-route HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 4096\r\n\r\n",
+            "HTTP/1.1 404 Not Found\r\n",
+        ),
+        (
+            "OPTIONS /memory/recall HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4096\r\n\r\n",
+            "HTTP/1.1 405 Method Not Allowed\r\n",
+        ),
+        (
+            "DELETE /console/overview HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4096\r\n\r\n",
+            "HTTP/1.1 405 Method Not Allowed\r\n",
+        ),
+        (
+            "POST /memory/recall HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 4096\r\n\r\n",
+            "HTTP/1.1 415 Unsupported Media Type\r\n",
+        ),
+    ];
+    for (req, expected_status) in cases {
+        let (res, wire) = serve_memory_request_result(&local, req.to_string());
+        res.expect("pre-body rejection must write structured HTTP response");
+        assert!(
+            wire.starts_with(expected_status),
+            "req={req:?} expected {expected_status:?}, got: {wire}"
+        );
+        assert!(
+            wire.contains("x-bm-runtime-budget-report-id: rtb-v2-"),
+            "{wire}"
+        );
+    }
+
+    // 3. Case-insensitive Application/JSON; charset=utf-8 is accepted.
+    let body = r#"{"temporal_operation":{"kind":"current"},"query":"mixed-case"}"#;
+    let mixed_ct = serve_memory_request(
+        &local,
+        format!(
+            "POST /memory/recall HTTP/1.1\r\nHost: localhost\r\nContent-Type: Application/JSON; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        ),
+    );
+    assert!(
+        mixed_ct.starts_with("HTTP/1.1 200 OK\r\n"),
+        "mixed-case application/json must succeed, got: {mixed_ct}"
+    );
+}

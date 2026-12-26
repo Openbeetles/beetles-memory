@@ -886,3 +886,91 @@ fn audio_profile_status_fact_uses_generic_hygiene_without_forced_stale_override(
         "unavailable forge must not advertise inspect_memory_forge"
     );
 }
+
+#[test]
+fn agent_tool_registry_mutations_acquire_budget_lease_before_mutating_memory() {
+    use bm_core::resource::{RuntimeResourceObservation, RuntimeResourceProbe};
+    use bm_sdk::{AgentToolDescriptor, AgentToolRegistrySnapshot};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct ToggleSlowExpiryProbe(Arc<AtomicBool>);
+    impl RuntimeResourceProbe for ToggleSlowExpiryProbe {
+        fn probe(&self, now_secs: u64) -> bm_core::Result<RuntimeResourceObservation> {
+            if self.0.load(Ordering::SeqCst) {
+                // Advance wall clock past the 1s TTL while returning observed_at == now_secs,
+                // so RuntimeBudgetLease::enter_scope fails admission before any registry mutation.
+                std::thread::sleep(std::time::Duration::from_millis(1_100));
+            }
+            Ok(RuntimeResourceObservation {
+                observed_at_unix_secs: now_secs,
+                ttl_ms: 1_000,
+                stale: false,
+                pressure: PressureLevel::Normal,
+                available_parallelism: Some(2),
+                memory_total_bytes: Some(512 * 1024 * 1024),
+                memory_available_bytes: Some(256 * 1024 * 1024),
+                internal_heap_free_bytes: None,
+                internal_heap_minimum_free_bytes: None,
+                internal_heap_largest_block_bytes: None,
+                psram_total_bytes: None,
+                psram_free_bytes: None,
+                psram_largest_block_bytes: None,
+                storage_total_bytes: Some(4 * 1024 * 1024 * 1024),
+                storage_available_bytes: Some(2 * 1024 * 1024 * 1024),
+                unavailable_reason: None,
+                unavailable_detail: None,
+            })
+        }
+    }
+
+    let existing = AgentToolRegistrySnapshot::compact(
+        "existing-reg",
+        "host",
+        vec![AgentToolDescriptor::compact(
+            "pdf.extract",
+            "Extract PDF",
+            "schema-v1",
+        )],
+        1_800_000_000,
+    );
+    let candidate = AgentToolRegistrySnapshot::compact(
+        "new-reg",
+        "host",
+        vec![AgentToolDescriptor::compact(
+            "img.ocr",
+            "OCR image",
+            "schema-v1",
+        )],
+        1_800_000_001,
+    );
+
+    let slow_expiry_flag = Arc::new(AtomicBool::new(false));
+    let store = MemoryStoreHandle::open_with_firmware_resource_probe(
+        StoreBackendConfig::in_memory(support::host_test_profile()).expect("host config"),
+        Arc::new(ToggleSlowExpiryProbe(Arc::clone(&slow_expiry_flag))),
+    )
+    .expect("store with toggleable firmware probe");
+    let runtime = MemoryRuntime::builder()
+        .identity(MemoryIdentity::new("agent-main", "owner-default").expect("identity"))
+        .scope(MemoryScope::new("local", "chat-1").expect("scope"))
+        .store(store)
+        .agent_tool_registries(vec![existing.clone()])
+        .build()
+        .expect("runtime with toggleable probe");
+
+    slow_expiry_flag.store(true, Ordering::SeqCst);
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+
+    let upsert_err = runtime
+        .upsert_agent_tool_registry(candidate)
+        .expect_err("expired budget admission must reject upsert before mutating registries");
+    assert_eq!(upsert_err.stage(), "runtime_budget_admission");
+    assert_eq!(runtime.agent_tool_registries(), vec![existing.clone()]);
+
+    let delete_err = runtime
+        .delete_agent_tool_registry("existing-reg")
+        .expect_err("expired budget admission must reject delete before mutating registries");
+    assert_eq!(delete_err.stage(), "runtime_budget_admission");
+    assert_eq!(runtime.agent_tool_registries(), vec![existing]);
+}

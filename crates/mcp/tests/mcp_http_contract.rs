@@ -715,3 +715,98 @@ fn non_loopback_mcp_bind_without_bearer_verifier_fails_before_accept() {
 
     assert_eq!(error.stage(), "mcp_http_listener_auth");
 }
+
+#[test]
+fn streamable_http_rejects_path_method_content_type_and_version_before_body_and_accepts_mixed_case_json(
+) {
+    let runtime = runtime();
+    let server = McpToolServer::new("mcp-http-prebody", "mcp-http-local");
+
+    // 1. GET /mcp without Content-Type must return 405 (NOT 415).
+    let (res, wire) = serve_mcp_request(
+        &server,
+        &runtime,
+        "GET /mcp HTTP/1.1\r\nHost: localhost\r\n\r\n".to_string(),
+    );
+    res.expect("GET /mcp writes 405");
+    assert!(
+        wire.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
+        "GET /mcp must return 405 not 415, got: {wire}"
+    );
+    assert!(wire.contains("x-bm-runtime-budget-report-id: rtb-v2-"));
+
+    // 2. Pre-body 404, 415, 400 with stalled Content-Length: 4096 (no body bytes sent).
+    for (req, expected_status) in [
+        (
+            "POST /wrong HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 4096\r\n\r\n",
+            "HTTP/1.1 404 Not Found\r\n",
+        ),
+        (
+            "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 4096\r\n\r\n",
+            "HTTP/1.1 415 Unsupported Media Type\r\n",
+        ),
+        (
+            "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nMCP-Protocol-Version: 1999-01-01\r\nContent-Length: 4096\r\n\r\n",
+            "HTTP/1.1 400 Bad Request\r\n",
+        ),
+    ] {
+        let (res, wire) = serve_mcp_request(&server, &runtime, req.to_string());
+        res.expect("pre-body rejection must write structured JSON-RPC response");
+        assert!(
+            wire.starts_with(expected_status),
+            "req={req:?} expected {expected_status:?}, got: {wire}"
+        );
+        assert!(wire.contains("x-bm-runtime-budget-report-id: rtb-v2-"));
+    }
+
+    // 3. Mixed-case Application/JSON; charset=utf-8 succeeds.
+    let ping = r#"{"jsonrpc":"2.0","id":"ct-case","method":"ping"}"#;
+    let (res, wire) = serve_mcp_request(
+        &server,
+        &runtime,
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: Application/JSON; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+            ping.len(),
+            ping
+        ),
+    );
+    res.expect("mixed-case JSON succeeds");
+    assert!(wire.starts_with("HTTP/1.1 200 OK\r\n"), "{wire}");
+    assert_eq!(response_json(&wire)["id"], "ct-case");
+}
+
+#[test]
+fn streamable_http_resources_read_internal_error_returns_structured_json_rpc_error() {
+    let runtime = runtime();
+    // Empty server_id causes AdapterRequestIdentityOwner::issue to fail at stage mcp_request_identity
+    // during memory://projection-preview read.
+    let server = McpToolServer::new("", "mcp-http-local");
+    let body = r#"{"jsonrpc":"2.0","id":"res-err-http","method":"resources/read","params":{"uri":"memory://projection-preview"}}"#;
+    let (res, wire) = serve_mcp_request(
+        &server,
+        &runtime,
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        ),
+    );
+    res.expect("resources/read internal error must write structured JSON-RPC error instead of disconnecting");
+    assert!(wire.starts_with("HTTP/1.1 200 OK\r\n"), "{wire}");
+    assert!(wire.contains("x-bm-runtime-budget-report-id: rtb-v2-"));
+    let payload = response_json(&wire);
+    assert_eq!(payload["id"], "res-err-http");
+    assert_eq!(payload["error"]["code"], -32603);
+    assert!(
+        payload["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("resource read failed at stage mcp_request_identity")),
+        "{payload}"
+    );
+    assert!(
+        payload["_meta"]["runtimeBudgetReportId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("rtb-v2-")),
+        "{payload}"
+    );
+}
