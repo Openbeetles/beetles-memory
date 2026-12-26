@@ -64,12 +64,7 @@ impl MemoryRuntime {
         request: MemoryGovernanceClaimedJobYieldRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_yield",
-                "claimed governance yield requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let before =
             read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
                 Error::not_found("post_turn_governance_yield", "governance job not found")
@@ -96,9 +91,7 @@ impl MemoryRuntime {
         lease_epoch: u64,
     ) -> Result<bool> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let Some(store_platform) = self.config.store_platform.as_ref() else {
-            return Ok(false);
-        };
+        let store_platform = &self.config.store_platform;
         let Some(before) = read_governance_job(store_platform, job_id.trim())? else {
             return Ok(false);
         };
@@ -251,12 +244,7 @@ impl MemoryRuntime {
 
     fn governance_discovery_store(&self) -> Result<&crate::store_internal::StorePlatform> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_job_discovery",
-                "governance discovery requires StorePlatform",
-            )
-        })
+        Ok(&self.config.store_platform)
     }
 
     fn observe_governance_scope(
@@ -470,9 +458,6 @@ impl MemoryRuntime {
             .config
             .store_platform
             .clone()
-            .ok_or_else(|| {
-                Error::config("post_turn_governance_scope", "StorePlatform is unavailable")
-            })?
             .with_runtime_event_scope(event_scope);
         let tool_regs = self
             .agent_tool_registries
@@ -505,7 +490,7 @@ impl MemoryRuntime {
                 subject_model_transport: None,
                 scope: next_scope,
                 platform: store.clone().into_arc(),
-                store_platform: Some(store),
+                store_platform: store,
                 ..config
             },
             capabilities: self.capabilities.clone(),
@@ -639,7 +624,7 @@ fn cross_scope_governance_keeps_committed_relationship_and_worker_principal() {
         Some("explicit-source-relation")
     );
     assert_eq!(rebound.scope().chat_id, "source-chat");
-    let rebound_store = rebound.config.store_platform.as_ref().unwrap();
+    let rebound_store = &rebound.config.store_platform;
     let event_scope = rebound_store.config().event_scope();
     assert_eq!(event_scope.channel, "web");
     assert_eq!(event_scope.chat_id, "source-chat");

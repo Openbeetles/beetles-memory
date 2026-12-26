@@ -197,56 +197,53 @@ impl MemoryRuntime {
             TranscriptReplayView::HostUi | TranscriptReplayView::RawOwnerOnly
         );
         if expose_meta && !conversations.is_empty() {
-            if let Some(store_platform) = self.config.store_platform.as_ref() {
-                let meta_keys: Vec<String> = conversations
-                    .iter()
-                    .map(|entry| {
-                        bm_core::memory::ConversationMeta::storage_key_for(
-                            &entry.key,
-                            mounted_subject_id,
-                        )
-                    })
-                    .collect();
-                let docs = store_platform.read_json_docs_by_keys(
-                    crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE,
-                    &meta_keys,
-                )?;
-                let mut by_key: std::collections::BTreeMap<
-                    String,
-                    bm_core::memory::ConversationMeta,
-                > = std::collections::BTreeMap::new();
-                for doc in docs {
-                    let meta: bm_core::memory::ConversationMeta =
-                        bm_core::compact_runtime::json::from_value(doc.value).map_err(|error| {
-                            Error::config("query.transcript.catalog", error.to_string())
-                        })?;
-                    by_key.insert(doc.key, meta);
-                }
-                for (entry, meta_key) in conversations.iter_mut().zip(meta_keys.iter()) {
-                    if let Some(meta) = by_key.get(meta_key) {
-                        if meta.key != entry.key || meta.mounted_subject_id != *mounted_subject_id {
-                            return Err(Error::config_code(
-                                "query.transcript.catalog",
-                                "directory_meta_owner_mismatch",
-                            ));
-                        }
-                        if !meta.permits_metadata(&scope) {
-                            continue;
-                        }
-                        entry.title = meta.title.clone();
-                        if let Some(active) = &meta.active_turn_id {
-                            let header = store_platform
-                                .v32_read_turn_items_page(
-                                    mounted_subject_id,
-                                    &entry.key,
-                                    active,
-                                    None,
-                                    0,
-                                )?
-                                .header;
-                            if scope.permits_turn_header(&header) {
-                                entry.active_turn_id = Some(active.clone());
-                            }
+            let store_platform = &self.config.store_platform;
+            let meta_keys: Vec<String> = conversations
+                .iter()
+                .map(|entry| {
+                    bm_core::memory::ConversationMeta::storage_key_for(
+                        &entry.key,
+                        mounted_subject_id,
+                    )
+                })
+                .collect();
+            let docs = store_platform.read_json_docs_by_keys(
+                crate::store_internal::unified_transcript::CONVERSATION_META_NAMESPACE,
+                &meta_keys,
+            )?;
+            let mut by_key: std::collections::BTreeMap<String, bm_core::memory::ConversationMeta> =
+                std::collections::BTreeMap::new();
+            for doc in docs {
+                let meta: bm_core::memory::ConversationMeta =
+                    bm_core::compact_runtime::json::from_value(doc.value).map_err(|error| {
+                        Error::config("query.transcript.catalog", error.to_string())
+                    })?;
+                by_key.insert(doc.key, meta);
+            }
+            for (entry, meta_key) in conversations.iter_mut().zip(meta_keys.iter()) {
+                if let Some(meta) = by_key.get(meta_key) {
+                    if meta.key != entry.key || meta.mounted_subject_id != *mounted_subject_id {
+                        return Err(Error::config_code(
+                            "query.transcript.catalog",
+                            "directory_meta_owner_mismatch",
+                        ));
+                    }
+                    if !meta.permits_metadata(&scope) {
+                        continue;
+                    }
+                    entry.title = meta.title.clone();
+                    if let Some(active) = &meta.active_turn_id {
+                        let header = store_platform
+                            .v32_read_turn_items_page(
+                                mounted_subject_id,
+                                &entry.key,
+                                active,
+                                None,
+                                0,
+                            )?
+                            .header;
+                        if scope.permits_turn_header(&header) {
+                            entry.active_turn_id = Some(active.clone());
                         }
                     }
                 }
@@ -255,64 +252,62 @@ impl MemoryRuntime {
         // Surface blank v32 conversations created via `create_conversation` (0 settled turns)
         // when listing the first page without a UTC activity range filter.
         if query.cursor.is_none() && range.is_none() && conversations.len() < query.limit {
-            if let Some(store_platform) = self.config.store_platform.as_ref() {
-                let existing_keys: std::collections::BTreeSet<String> =
-                    conversations.iter().map(|e| e.key.storage_key()).collect();
-                let metas = store_platform.v32_list_blank_conversation_metas(
-                    &scope,
-                    &self.config.memory_space_id,
-                    query.channel_id.as_deref(),
-                    include_archived,
-                    query.limit.saturating_sub(conversations.len()),
-                )?;
-                for meta in metas {
-                    if existing_keys.contains(&meta.key.storage_key()) {
-                        continue;
-                    }
-                    let mut entry = bm_core::memory::ConversationCatalogEntry {
-                        key: meta.key.clone(),
-                        title: if expose_meta {
-                            meta.title.clone()
-                        } else {
-                            None
+            let store_platform = &self.config.store_platform;
+            let existing_keys: std::collections::BTreeSet<String> =
+                conversations.iter().map(|e| e.key.storage_key()).collect();
+            let metas = store_platform.v32_list_blank_conversation_metas(
+                &scope,
+                &self.config.memory_space_id,
+                query.channel_id.as_deref(),
+                include_archived,
+                query.limit.saturating_sub(conversations.len()),
+            )?;
+            for meta in metas {
+                if existing_keys.contains(&meta.key.storage_key()) {
+                    continue;
+                }
+                let mut entry = bm_core::memory::ConversationCatalogEntry {
+                    key: meta.key.clone(),
+                    title: if expose_meta {
+                        meta.title.clone()
+                    } else {
+                        None
+                    },
+                    active_turn_id: if expose_meta {
+                        meta.active_turn_id.clone()
+                    } else {
+                        None
+                    },
+                    preview: None,
+                    visible_turn_count: 0,
+                    visible_message_count: 0,
+                    first_visible_observed_at: None,
+                    last_visible_observed_at: Some(meta.updated_at),
+                    archived: meta.lifecycle
+                        == bm_core::memory::ConversationLifecycleState::Archived,
+                    head_revision: meta.revision,
+                    head_digest: format!("meta:rev:{}", meta.revision),
+                };
+                if let Some(title) = entry.title.as_deref().filter(|t| !t.trim().is_empty()) {
+                    entry.preview = Some(Box::new(bm_core::memory::ConversationCatalogPreview {
+                        anchor: bm_core::memory::TranscriptAnchor {
+                            locator: bm_core::memory::TranscriptLocator {
+                                key: meta.key.clone(),
+                                mounted_subject_id: mounted_subject_id.clone(),
+                                turn_id: "meta".to_string(),
+                                message_id: None,
+                                turn_sequence: 0,
+                                observed_at: meta.updated_at,
+                            },
+                            head_revision: meta.revision,
+                            head_digest: entry.head_digest.clone(),
                         },
-                        active_turn_id: if expose_meta {
-                            meta.active_turn_id.clone()
-                        } else {
-                            None
-                        },
-                        preview: None,
-                        visible_turn_count: 0,
-                        visible_message_count: 0,
-                        first_visible_observed_at: None,
-                        last_visible_observed_at: Some(meta.updated_at),
-                        archived: meta.lifecycle
-                            == bm_core::memory::ConversationLifecycleState::Archived,
-                        head_revision: meta.revision,
-                        head_digest: format!("meta:rev:{}", meta.revision),
-                    };
-                    if let Some(title) = entry.title.as_deref().filter(|t| !t.trim().is_empty()) {
-                        entry.preview =
-                            Some(Box::new(bm_core::memory::ConversationCatalogPreview {
-                                anchor: bm_core::memory::TranscriptAnchor {
-                                    locator: bm_core::memory::TranscriptLocator {
-                                        key: meta.key.clone(),
-                                        mounted_subject_id: mounted_subject_id.clone(),
-                                        turn_id: "meta".to_string(),
-                                        message_id: None,
-                                        turn_sequence: 0,
-                                        observed_at: meta.updated_at,
-                                    },
-                                    head_revision: meta.revision,
-                                    head_digest: entry.head_digest.clone(),
-                                },
-                                text: title.to_string(),
-                            }));
-                    }
-                    conversations.push(entry);
-                    if conversations.len() >= query.limit {
-                        break;
-                    }
+                        text: title.to_string(),
+                    }));
+                }
+                conversations.push(entry);
+                if conversations.len() >= query.limit {
+                    break;
                 }
             }
         }

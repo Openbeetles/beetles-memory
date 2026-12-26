@@ -110,12 +110,7 @@ impl MemoryRuntime {
                 "evidence_document_memory_space_scope_mismatch",
             ));
         }
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "evidence_document_list",
-                "governed_recall_snapshot_unavailable",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
         let viewer = self
             .config
@@ -262,12 +257,7 @@ impl MemoryRuntime {
                     })?
             }
         };
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "evidence_document_replace_logical",
-                "governed_recall_snapshot_unavailable",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let logical_document_id = request.logical_document_id.trim().to_string();
         if request.memory_space_id.trim() != self.config.memory_space_id
             || logical_document_id.is_empty()
@@ -554,12 +544,7 @@ impl MemoryRuntime {
             "maintain.evidence_dependents",
             self.capabilities.maintenance,
         )?;
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "evidence_dependent_reconcile",
-                "governed_recall_snapshot_unavailable",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let scope_key = long_term_version_scope_manifest_key(
             &self.config.memory_space_id,
             &self.config.memory_space_id,

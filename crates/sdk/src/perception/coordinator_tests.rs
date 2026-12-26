@@ -379,7 +379,7 @@ fn v10_store_failure_across_all_six_ops_leaves_ram_state_unmodified() {
 
     // Corrupt the Store turn-taint entry for `turn-fail` so Phase-2 `mark_visual_turn_taint`
     // fails AFTER Phase-1 validation succeeds for BOTH `submit_visual_input` and `prepare_visual_delivery_with_taint`.
-    let platform = runtime.config.store_platform.as_ref().unwrap();
+    let platform = &runtime.config.store_platform;
     let bad_taint_key = perception_turn_taint_key(
         &runtime.config.memory_space_id,
         &mounted.mounted_subject_id,

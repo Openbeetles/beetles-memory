@@ -517,7 +517,7 @@ pub struct MemoryRuntimeConfig {
     pub(crate) platform: Arc<dyn Platform>,
     long_term_memory_read_store: Arc<dyn LongTermMemoryReadStore>,
     long_term_memory_control_store: Arc<dyn LongTermMemoryControlReadStore>,
-    pub(crate) store_platform: Option<StorePlatform>,
+    pub(crate) store_platform: StorePlatform,
     procedural_selection_signer: Arc<
         std::sync::OnceLock<crate::store_internal::procedural_selection::ProceduralSelectionSigner>,
     >,
@@ -593,7 +593,7 @@ impl MemoryRuntime {
         let governed_store = GovernedLongTermMemoryReadView {
             runtime: self,
             inner: store.as_ref(),
-            facet_store: self.config.store_platform.as_ref(),
+            facet_store: Some(&self.config.store_platform),
         };
         let control_store = self.config.long_term_memory_control_store.clone();
         let core_plan = self.long_term_sources(None).plan_control_mutation(
@@ -613,9 +613,7 @@ impl MemoryRuntime {
                     expected_actor_subject_id: &self.config.scoped_runtime.actor_subject_id,
                     sources: self.long_term_sources(None),
                     human_confirmation_authority: human_confirmation_authority.as_ref(),
-                    store_platform: self.config.store_platform.as_ref().ok_or_else(|| {
-                        Error::config("long_term_version_plan", "store platform is required")
-                    })?,
+                    store_platform: &self.config.store_platform,
                     max_retained_revisions_per_owner: self
                         .runtime_budget()
                         .governed_state_budget
@@ -798,9 +796,7 @@ impl MemoryRuntime {
         if delete_keys.is_empty() {
             return Ok(affected);
         }
-        let Some(store_platform) = self.config.store_platform.as_ref() else {
-            return Ok(affected);
-        };
+        let store_platform = &self.config.store_platform;
         let docs = store_platform
             .read_json_docs_by_keys(MEMORY_FACET_INDEX_NAMESPACE, &delete_keys)
             .map_err(|error| {
@@ -862,10 +858,7 @@ impl MemoryRuntime {
         }
         self.runtime_skill_transaction_scope(locator.owning_scope())?;
         read_runtime_skill_scope_snapshot(
-            self.config
-                .store_platform
-                .as_ref()
-                .ok_or_else(|| Error::config(stage, "store platform is required"))?,
+            &self.config.store_platform,
             &self.config.memory_space_id,
             locator.owning_scope(),
             self.runtime_budget()
@@ -880,9 +873,7 @@ impl MemoryRuntime {
         records: Vec<RuntimeSkillOwnerRecord>,
     ) -> Result<MemoryStoreMutationPlan> {
         plan_runtime_skill_owner_upserts(
-            self.config.store_platform.as_ref().ok_or_else(|| {
-                Error::config("runtime_skill_owner_plan", "store platform is required")
-            })?,
+            &self.config.store_platform,
             &self.config.memory_space_id,
             owning_scope,
             records,
@@ -912,9 +903,7 @@ impl MemoryRuntime {
             ));
         }
         let budget = self.runtime_budget();
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config("runtime_skill_inspection", "store platform is required")
-        })?;
+        let store = &self.config.store_platform;
         let outcome = store.with_recall_immutable_read_session(&budget, |context| {
             context.materialize_runtime_skill_scope(
                 &self.config.memory_space_id,

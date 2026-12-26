@@ -143,8 +143,6 @@ impl MemoryRuntime {
             Some(
                 self.config
                     .store_platform
-                    .as_ref()
-                    .ok_or_else(|| feedback_error(Key::RepairRequired))?
                     .post_turn_learning_input_commitment(
                         &self.config.memory_space_id,
                         &request.turn,
@@ -196,11 +194,7 @@ impl MemoryRuntime {
                 )
                 .map_err(|_| feedback_error(Key::ProducerAuthorityDenied))?;
         }
-        let store = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| feedback_error(Key::RepairRequired))?;
+        let store = &self.config.store_platform;
         if let Some(receipt) = &evidence.selection_receipt {
             store
                 .verify_procedural_selection_receipt(receipt)
@@ -371,11 +365,7 @@ impl MemoryRuntime {
                 return Err(feedback_error(Key::EvidenceConflict));
             }
         }
-        let store = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| feedback_error(Key::RepairRequired))?;
+        let store = &self.config.store_platform;
         if let Some(receipt) = &evidence.selection_receipt {
             let scope = AgentToolExperienceOwningScopeV1::Subject {
                 mounted_subject_id: evidence.mounted_subject_id.clone(),
@@ -504,9 +494,7 @@ impl MemoryRuntime {
         }
         let producer =
             crate::store_internal::procedural_feedback::read_authorized_procedural_evidence(
-                self.config.store_platform.as_ref().ok_or_else(|| {
-                    feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                })?,
+                &self.config.store_platform,
                 evidence,
                 &bm_core::memory::ProceduralProducerScopeV1 {
                     memory_space_id: job.feedback_source()?.identity.memory_space_id.clone(),
@@ -534,8 +522,6 @@ impl MemoryRuntime {
         if let Some(receipt) = &evidence.selection_receipt {
             self.config
                 .store_platform
-                .as_ref()
-                .ok_or_else(|| feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired))?
                 .verify_procedural_selection_receipt(receipt)
                 .map_err(|_| feedback_error(crate::ProceduralLearningErrorKeyV1::ReceiptInvalid))?;
         }
@@ -584,12 +570,7 @@ impl MemoryRuntime {
                 })?,
             }],
         )?;
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "procedural_feedback_complete",
-                "durable procedural completion requires StorePlatform",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let turn_fence =
             crate::store_internal::unified_transcript_cas::TranscriptTurnCasFence::load_settled(
                 store,
@@ -668,12 +649,7 @@ impl MemoryRuntime {
         let owning_scope = AgentToolExperienceOwningScopeV1::Subject {
             mounted_subject_id: identity.mounted_subject_id.clone(),
         };
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "procedural_feedback_planning",
-                "procedural feedback planning requires StorePlatform",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let registries = self.agent_tool_registries();
         let mut collected = self.collect_agent_tool_feedback_updates(
             store,

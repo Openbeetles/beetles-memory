@@ -78,9 +78,7 @@ impl MemoryRuntime {
         turn: &CanonicalTurnDelta,
         sequence: u64,
     ) -> Result<bool> {
-        let Some(store) = self.config.store_platform.as_ref() else {
-            return Ok(false);
-        };
+        let store = &self.config.store_platform;
         let key = ConversationKey::from_delta(&self.config.memory_space_id, turn)?;
         let rel_id = self.active_continuity_relationship_id();
         let now = self.config.clock.now_secs().max(1);
@@ -205,9 +203,7 @@ impl MemoryRuntime {
     pub(super) fn load_subject_working_continuity(
         &self,
     ) -> Result<Option<SubjectWorkingContinuityV1>> {
-        let Some(store) = self.config.store_platform.as_ref() else {
-            return Ok(None);
-        };
+        let store = &self.config.store_platform;
         let swc_key =
             subject_working_continuity_key(&self.config.memory_space_id, &self.config.subject_id);
         let Some(doc) = store
@@ -246,9 +242,7 @@ impl MemoryRuntime {
         read: &mut dyn FnMut(&str, &str) -> Result<Option<serde_json::Value>>,
     ) -> Result<Option<SubjectWorkingContinuityV1>> {
         let Some(mut swc) = swc else { return Ok(None) };
-        let Some(store) = self.config.store_platform.as_ref() else {
-            return Ok(None);
-        };
+        let store = &self.config.store_platform;
         let scope = self.compaction_source_scope()?;
         let rel = self.active_continuity_relationship_id();
         let actor = self.active_human_actor_id();
@@ -362,9 +356,7 @@ impl MemoryRuntime {
         }
         self.ensure_visible("write.turn", self.capabilities.write)?;
         let _lease = self.ensure_active_runtime_budget_lease()?;
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config("finalize_turn_batch", "transactional store is required")
-        })?;
+        let store = &self.config.store_platform;
         let _ = self.resolve_current_governance_binding()?;
         // One logical timestamp for the batch. Never call a host clock while
         // the physical writer is held. Store admission checks its own expiry.
@@ -432,7 +424,7 @@ impl MemoryRuntime {
             long_term_memory_control_store: store
                 .memory_space_long_term_memory_control_read_store(&self.config.memory_space_id)?,
             platform: store.clone().into_arc(),
-            store_platform: Some(store),
+            store_platform: store,
             audit_sink: observers.clone(),
             clock,
             ..self.config.clone()

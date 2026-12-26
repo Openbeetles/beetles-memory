@@ -187,7 +187,7 @@ impl MemoryRuntime {
             return self
                 .execute_with_runtime_budget_lease(&lease, || self.list_memory_graph(request));
         }
-        let store = self.store_platform_for_memory_space(STAGE)?;
+        let store = &self.config.store_platform;
         let report = self.runtime_budget();
         let budget = Budget {
             report: &report,

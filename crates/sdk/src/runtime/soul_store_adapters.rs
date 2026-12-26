@@ -746,7 +746,7 @@ impl MemoryRuntime {
         GovernedLongTermMemoryReadView {
             runtime: self,
             inner: self.config.long_term_memory_read_store.as_ref(),
-            facet_store: self.config.store_platform.as_ref(),
+            facet_store: Some(&self.config.store_platform),
         }
     }
 }

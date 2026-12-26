@@ -95,8 +95,6 @@ fn snapshot(
         .soul_id;
     rt.config()
         .store_platform
-        .as_ref()
-        .unwrap()
         .read_verified_subject_soul(
             rt.memory_space_id(),
             soul,
@@ -261,7 +259,7 @@ fn transaction_post_image_checks_the_exact_version_even_after_runtime_validation
             crate::store_internal::subject_soul::SubjectSoulStoreMutationAuthority::issue_for_test(
             ),
         );
-        let platform = rt.config().store_platform.as_ref().unwrap();
+        let platform = &rt.config().store_platform;
         let admission = platform
             .store_transaction_admission_for_report(&rt.runtime_budget())
             .unwrap();

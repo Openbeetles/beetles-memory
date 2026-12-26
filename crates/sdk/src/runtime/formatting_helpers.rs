@@ -40,12 +40,7 @@ impl MemoryRuntime {
         let governance_llm = llm.ok_or_else(|| {
             Error::config("post_turn_governance_run", "governance llm is unavailable")
         })?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_run",
-                "governance execution requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let leased =
             read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
                 Error::not_found("post_turn_governance_run", "governance job not found")
@@ -423,12 +418,7 @@ impl MemoryRuntime {
     }
 
     pub(crate) fn learning_wake_identity(&self) -> Result<crate::MemoryLearningAttachmentIdentity> {
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "memory_learning_attachment",
-                "StorePlatform authority is unavailable",
-            )
-        })?;
+        let store = &self.config.store_platform;
         Ok(crate::MemoryLearningAttachmentIdentity::new(
             store.learning_store_authority_digest(),
             format!(
@@ -555,12 +545,7 @@ impl MemoryRuntime {
         lease_owner: &str,
         lease_epoch: u64,
     ) -> Result<()> {
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_disclosure",
-                "StorePlatform authority is unavailable",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let job = read_governance_job(store_platform, job_id)?.ok_or_else(|| {
             Error::not_found(
                 "post_turn_governance_disclosure",
@@ -788,9 +773,7 @@ impl MemoryRuntime {
         let mut mutation_plan = planning_long_term.into_plan(
             &self.config.memory_space_id,
             &self.config.memory_space_id,
-            self.config.store_platform.as_ref().ok_or_else(|| {
-                Error::config("long_term_version_plan", "store platform is required")
-            })?,
+            &self.config.store_platform,
             self.runtime_budget()
                 .governed_state_budget
                 .max_retained_long_term_revisions_per_owner,

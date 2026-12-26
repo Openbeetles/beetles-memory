@@ -217,7 +217,7 @@ impl MemoryRuntime {
                     crate::ProceduralLearningErrorKeyV1::ProducerAuthorityDenied,
                 ));
             }
-            let store = self.config.store_platform.as_ref().ok_or_else(repair)?;
+            let store = &self.config.store_platform;
             let outcome =
                 store.with_recall_immutable_read_session(&self.runtime_budget(), |context| {
                     let mut report = crate::MemoryProceduralReconciliationStatusReport {
@@ -331,7 +331,7 @@ impl MemoryRuntime {
                 governor,
                 bm_core::memory::MemoryMutationOperationKind::ProceduralLearning,
             )?;
-            let store = self.config.store_platform.as_ref().ok_or_else(repair)?;
+            let store = &self.config.store_platform;
             let report = owner::resume_reconciliation_capacity(
                 store,
                 self.memory_write_transaction_scope(),
@@ -368,7 +368,7 @@ impl MemoryRuntime {
         let ProceduralLearningWorkV1::Reconcile { source: work } = &job.work else {
             return Err(repair());
         };
-        let store = self.config.store_platform.as_ref().ok_or_else(repair)?;
+        let store = &self.config.store_platform;
         if let Some(replay) = owner::replay_reconciliation_page(
             store,
             &self.memory_write_transaction_scope(),
@@ -939,7 +939,7 @@ impl MemoryRuntime {
         if sources.contains_key(job_id) {
             return Ok(());
         }
-        let store = self.config.store_platform.as_ref().ok_or_else(repair)?;
+        let store = &self.config.store_platform;
         let ledger: ProceduralFeedbackApplicationLedgerV3 = read(
             store,
             PROCEDURAL_FEEDBACK_APPLICATION_LEDGER_NAMESPACE,
@@ -1114,7 +1114,7 @@ impl MemoryRuntime {
             PostTurnGovernanceJob, PostTurnGovernanceJobStatusV2,
             POST_TURN_GOVERNANCE_BINDING_SNAPSHOT_NAMESPACE, POST_TURN_GOVERNANCE_JOB_NAMESPACE,
         };
-        let store = self.config.store_platform.as_ref().ok_or_else(repair)?;
+        let store = &self.config.store_platform;
         let job: PostTurnGovernanceJob = read(
             store,
             POST_TURN_GOVERNANCE_JOB_NAMESPACE,
@@ -1281,7 +1281,7 @@ impl MemoryRuntime {
             valid_tasks.push(task.clone());
         }
         let (retained_tasks, task_conditions) = owner::reconciliation_retained_task_refs(
-            self.config.store_platform.as_ref().ok_or_else(repair)?,
+            &self.config.store_platform,
             material,
             applied_body,
             dependencies,
@@ -1533,7 +1533,7 @@ impl MemoryRuntime {
         dependencies: &[Dependency],
         conditions: &mut Vec<StoreJsonPrecondition>,
     ) -> Result<()> {
-        let store = self.config.store_platform.as_ref().ok_or_else(repair)?;
+        let store = &self.config.store_platform;
         for dependency in dependencies {
             match dependency {
                 Dependency::Producer {

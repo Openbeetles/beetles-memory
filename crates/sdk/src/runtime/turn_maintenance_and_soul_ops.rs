@@ -27,15 +27,13 @@ impl MemoryRuntime {
             crate::MemoryRecallTemporalOperation::HistoricalAsOf { as_of_time } => Some(as_of_time),
         };
         let window = if checkpoint.is_some() || as_of.is_some() {
-            self.config.store_platform.clone().map(|platform| {
-                (
-                    platform,
-                    crate::store_internal::compaction::SessionWindow::Projection {
-                        through: checkpoint.map_or(0, |p| p.checkpoint.through_sequence),
-                        as_of,
-                    },
-                )
-            })
+            Some((
+                self.config.store_platform.clone(),
+                crate::store_internal::compaction::SessionWindow::Projection {
+                    through: checkpoint.map_or(0, |p| p.checkpoint.through_sequence),
+                    as_of,
+                },
+            ))
         } else {
             None
         };
@@ -47,14 +45,11 @@ impl MemoryRuntime {
         let memory_store = platform.memory_store();
         // The bounded window's automatic summary has no proven prefix. A checked checkpoint
         // occupies exactly one conversation-history slot after the other context is assembled.
-        // When backed by `StorePlatform`, `visible_compaction_with_reader` is the sole authorized
-        // gate for `compaction::CHECKPOINT` (verifying soul generation, privacy, and revisions).
+        // `StorePlatform` is always mounted, so `visible_compaction_with_reader` is the sole
+        // authorized gate for `compaction::CHECKPOINT` (verifying soul generation, privacy, and
+        // revisions).
         let session_summary_store: Arc<dyn SessionSummaryStore> =
-            if self.config.store_platform.is_some() || checkpoint.is_some() || as_of.is_some() {
-                Arc::new(super::conversation_compaction::ReadOnlyEmptyCompactionSummary)
-            } else {
-                platform.session_summary_store()
-            };
+            Arc::new(super::conversation_compaction::ReadOnlyEmptyCompactionSummary);
         let long_term_memory_store = self.governed_fact_view();
         let execution_state_store = platform.execution_state_store();
         let active_work_store = platform.active_work_store();
@@ -263,12 +258,7 @@ impl MemoryRuntime {
                 .execute_with_runtime_budget_lease(&lease, || self.maintain(http, llm, request));
         }
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "maintain",
-                "governed Store is required for perception taint check",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         if store_platform.has_perception_taint_in_session(
             &self.config.memory_space_id,
             &self.config.subject_id,
@@ -446,9 +436,7 @@ impl MemoryRuntime {
         let mut mutation_plan = planning_long_term.into_plan(
             &self.config.memory_space_id,
             &self.config.memory_space_id,
-            self.config.store_platform.as_ref().ok_or_else(|| {
-                Error::config("long_term_version_plan", "store platform is required")
-            })?,
+            &self.config.store_platform,
             self.runtime_budget()
                 .governed_state_budget
                 .max_retained_long_term_revisions_per_owner,
@@ -561,8 +549,10 @@ impl MemoryRuntime {
         // A prior visual reply may be replayed through recent_messages. Until
         // exact replay lineage is attached to this turn, derived text cannot
         // enter the durable text-learning path without its visual source.
-        let prior_visual_session = if let Some(store) = self.config.store_platform.as_ref() {
-            store.has_other_perception_taint_in_session(
+        let prior_visual_session = self
+            .config
+            .store_platform
+            .has_other_perception_taint_in_session(
                 &self.config.memory_space_id,
                 &self.config.subject_id,
                 self.subject_registry()
@@ -570,10 +560,7 @@ impl MemoryRuntime {
                     .incarnation,
                 self.config.scope.conversation_id_or_chat_id(),
                 &request.turn.turn_id,
-            )?
-        } else {
-            false
-        };
+            )?;
         let exact_visual_replay =
             visual_replay
                 .as_ref()
@@ -684,14 +671,10 @@ impl MemoryRuntime {
                     store_authority_digest: self
                         .config
                         .store_platform
-                        .as_ref()
-                        .expect("evidence requires StorePlatform")
                         .learning_store_authority_digest(),
                     store_incarnation: self
                         .config
                         .store_platform
-                        .as_ref()
-                        .expect("evidence requires StorePlatform")
                         .procedural_store_incarnation(&self.config.memory_space_id)?,
                     current_head: context.head.clone(),
                     evidence: learning_evidence.clone(),
@@ -735,8 +718,6 @@ impl MemoryRuntime {
             if let Some(authority) = intake_authority.as_ref() {
                 self.config
                     .store_platform
-                    .as_ref()
-                    .expect("evidence requires StorePlatform")
                     .append_authorized_canonical_turn_with_perception(
                         intent,
                         authority,
@@ -745,8 +726,6 @@ impl MemoryRuntime {
             } else if !perception_episodes.is_empty() || has_visual_source_uses {
                 self.config
                     .store_platform
-                    .as_ref()
-                    .expect("visual episode requires StorePlatform")
                     .append_canonical_turn_with_perception(intent, &perception_episodes)
             } else {
                 transcript_store.append_canonical_turn_intent(intent)
@@ -925,9 +904,7 @@ impl MemoryRuntime {
         let owner = self
             .subject_soul_owner_for_mounted(SubjectSoulSdkOperation::EvidenceUpdate)
             .map_err(|error| Error::config(stage, error.to_string()))?;
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(stage, "autonomous Soul governance requires StorePlatform")
-        })?;
+        let store = &self.config.store_platform;
         let active_relationship_id = self
             .config
             .scoped_runtime
@@ -1010,9 +987,7 @@ impl MemoryRuntime {
         let Some(source) = &receipt.soul_source_admission else {
             return Ok(false);
         };
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config("post_turn.soul_source", "Store authority is unavailable")
-        })?;
+        let store = &self.config.store_platform;
         store.verify_procedural_selection_receipt(receipt)?;
         if receipt.identity.memory_space_id != self.config.memory_space_id
             || receipt.identity.mounted_subject_id != request.turn.subject
@@ -1506,12 +1481,7 @@ impl MemoryRuntime {
         effects: &[SelfRuntimePlannedEffectV1],
         planned_at: u64,
     ) -> Result<MemoryStoreMutationPlan> {
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn.self_runtime_owner_plan",
-                "self-runtime owner planning requires StorePlatform",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let relationship_scope_id = self_runtime_relationship_scope_id(
             &self.config.scoped_runtime,
             &self.config.scope.channel,

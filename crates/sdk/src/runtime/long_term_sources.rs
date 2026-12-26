@@ -27,7 +27,7 @@ impl MemoryRuntime {
         LongTermSourceContext {
             registry: &self.config.subject_registry,
             runtime,
-            platform: self.config.store_platform.as_ref(),
+            platform: Some(&self.config.store_platform),
             memory_space_id: &self.config.memory_space_id,
             mounted_subject_id: &runtime.mounted_subject_id,
             mounted_relationship_id: runtime

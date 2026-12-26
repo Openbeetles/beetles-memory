@@ -217,7 +217,7 @@ impl MemoryRuntime {
         if write {
             self.ensure_visible(STAGE, self.capabilities.subject_erasure)?;
         }
-        self.store_platform_for_memory_space(STAGE)
+        Ok(&self.config.store_platform)
     }
     fn self_maintenance_scope(&self) -> Result<bm_core::memory::PrivateFactScope> {
         let scope = self.transcript_access_scope()?;

@@ -442,11 +442,7 @@ impl MemoryRuntime {
             .map(|scope| scope.relationship_id.clone());
         let mut visual_observations = Vec::<VisualPersonaObservationV1>::new();
         let (content, system) = if visual {
-            let store = self
-                .config
-                .store_platform
-                .as_ref()
-                .ok_or_else(|| invalid("visual persona requires the Store"))?;
+            let store = &self.config.store_platform;
             for usage in &transcript.perception_source_uses {
                 let Some(observation) =
                     store.assert_perception_episode_replay_allowed_observation(&usage.source)?

@@ -59,12 +59,7 @@ impl MemoryRuntime {
             &request.structured_query_facets,
             runtime_budget.facet_recall_budget.max_query_facets,
         )?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "production_recall_read_session",
-                "production recall requires StorePlatform immutable read authority",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         // Resolve the mounted owner before entering the immutable read. Looking
         // up the live authority through the engine inside this session would
         // recursively acquire its reader lock.
@@ -1432,7 +1427,7 @@ impl MemoryRuntime {
                     let governed = GovernedLongTermMemoryReadView {
                         runtime: self,
                         inner: self.config.long_term_memory_read_store.as_ref(),
-                        facet_store: self.config.store_platform.as_ref(),
+                        facet_store: Some(&self.config.store_platform),
                     };
                     owner_bindings.push(MemoryGraphOwnerBinding {
                         node_id: node.node_id.clone(),
@@ -1532,10 +1527,7 @@ impl MemoryRuntime {
         &self,
         document_id: &str,
     ) -> Result<Option<GovernedEvidenceDocument>> {
-        let Some(store) = self.config.store_platform.as_ref() else {
-            return Ok(None);
-        };
-        self.read_evidence_document_from_platform(store, document_id)
+        self.read_evidence_document_from_platform(&self.config.store_platform, document_id)
     }
 
     pub(super) fn read_evidence_document_from_platform(
@@ -1646,7 +1638,7 @@ impl MemoryRuntime {
     ) -> Result<Vec<MemoryGraphOwnerBinding>> {
         self.graph_owner_bindings_from_store_for_subject(
             self.config.long_term_memory_read_store.as_ref(),
-            self.config.store_platform.as_ref(),
+            Some(&self.config.store_platform),
             memberships,
             &self.config.scoped_runtime.mounted_subject_id,
         )

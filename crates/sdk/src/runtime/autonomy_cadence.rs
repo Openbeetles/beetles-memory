@@ -458,12 +458,7 @@ impl MemoryRuntime {
                         "autonomous idle effects produced no typed owner plan",
                     )
                 })?;
-            let store = self.config.store_platform.as_ref().ok_or_else(|| {
-                Error::config(
-                    "idle_self_runtime.subject_soul",
-                    "autonomous Soul governance requires StorePlatform",
-                )
-            })?;
+            let store = &self.config.store_platform;
             let outcome = crate::learning::commit_under_governance_authority(authority, || {
                 store
                     .commit_subject_soul_mutation_with_runtime_budget(

@@ -44,13 +44,7 @@ impl MemoryRuntime {
                     SoulGovernanceSdkErrorDisposition::OperationConflict,
                 )
             })?;
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            relationship_source_sdk_error(
-                operation,
-                RelationshipSourceControlErrorKeyV1::RepairRequired,
-                SoulGovernanceSdkErrorDisposition::RepairRequired,
-            )
-        })?;
+        let store = &self.config.store_platform;
         let runtime_budget = self.runtime_budget();
         if let Some(report) = store
             .preflight_relationship_source_operation(&identity, &intent_digest, &runtime_budget)
@@ -519,13 +513,7 @@ impl MemoryRuntime {
             RelationshipSourceReadSelectorV1::Current => None,
             RelationshipSourceReadSelectorV1::Exact { revision, .. } => Some(*revision),
         };
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            relationship_source_sdk_error(
-                operation,
-                RelationshipSourceControlErrorKeyV1::RepairRequired,
-                SoulGovernanceSdkErrorDisposition::RepairRequired,
-            )
-        })?;
+        let store = &self.config.store_platform;
         let read = store
             .read_verified_relationship_source(
                 &request.memory_space_id,
@@ -848,7 +836,7 @@ impl MemoryRuntime {
     }
 
     pub fn refresh_runtime_resource_snapshot(&self) -> Result<RuntimeResourceSnapshot> {
-        let store = self.store_platform_for_memory_space("runtime_resource_snapshot_refresh")?;
+        let store = &self.config.store_platform;
         let report = store.refresh_runtime_resource_snapshot(current_resource_unix_secs())?;
         if self
             .capabilities
@@ -949,7 +937,7 @@ impl MemoryRuntime {
                 self.long_term_inspection_detail(record_id)
             });
         }
-        let platform = self.store_platform_for_memory_space("long_term_control.inspect")?;
+        let platform = &self.config.store_platform;
         let budget = self.runtime_budget();
         let snapshot = platform.with_recall_immutable_read_session(&budget, |context| {
             let entries = record_id
@@ -991,7 +979,7 @@ impl MemoryRuntime {
             return self
                 .execute_with_runtime_budget_lease(&lease, || self.list_long_term_memory(request));
         }
-        let platform = self.store_platform_for_memory_space("long_term_control.inspect")?;
+        let platform = &self.config.store_platform;
         let budget = self.runtime_budget();
         let space = &self.config.memory_space_id;
         let retention = budget
@@ -1177,12 +1165,7 @@ impl MemoryRuntime {
                 "evidence_document_memory_space_scope_mismatch",
             ));
         }
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "evidence_document_inspect",
-                "governed_recall_snapshot_unavailable",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let runtime_budget = self.runtime_budget();
         let read_limit = runtime_budget
             .evidence_document_budget
@@ -1605,12 +1588,7 @@ impl MemoryRuntime {
                 "Forget preview did not produce its exact confirmation token",
             )
         })?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "p8_forgetting_pre_operation",
-                "P8 forgetting evidence requires the transactional StorePlatform owner",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let committed = self.mutate_long_term_memory_internal(
             MemoryLongTermMutationRequest {
                 operation: crate::MemoryLongTermMutation::ForgetByQuery {

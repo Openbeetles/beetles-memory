@@ -613,13 +613,7 @@ impl MemoryRuntime {
                     SoulGovernanceSdkErrorDisposition::OperationConflict,
                 )
             })?;
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            subject_soul_sdk_error(
-                operation,
-                SubjectSoulLifecycleErrorKey::RepairRequired,
-                SoulGovernanceSdkErrorDisposition::RepairRequired,
-            )
-        })?;
+        let store = &self.config.store_platform;
         let runtime_budget = self.runtime_budget();
         if let Some(report) = store
             .preflight_subject_soul_operation(&identity, &intent_digest, &runtime_budget)
@@ -1020,13 +1014,7 @@ impl MemoryRuntime {
                 SoulGovernanceSdkErrorDisposition::ContractRejected,
             ));
         }
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            relationship_source_sdk_error(
-                operation,
-                RelationshipSourceControlErrorKeyV1::RepairRequired,
-                SoulGovernanceSdkErrorDisposition::RepairRequired,
-            )
-        })?;
+        let store = &self.config.store_platform;
         let certificate = store.subject_soul_open_closure_certificate();
         if !certificate
             .proves_zero_relationship_artifacts(&self.config.memory_space_id, relationship_id)

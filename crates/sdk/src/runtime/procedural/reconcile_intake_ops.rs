@@ -38,10 +38,7 @@ impl MemoryRuntime {
         if materials.is_empty() {
             return Ok(Vec::new());
         }
-        let store =
-            self.config.store_platform.as_ref().ok_or_else(|| {
-                feedback_error(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-            })?;
+        let store = &self.config.store_platform;
         let runtime_budget = self.runtime_budget();
         let limits = &runtime_budget.governed_state_budget;
         let scope = RuntimeSkillOwningScope::Subject {
@@ -475,12 +472,7 @@ impl MemoryRuntime {
         if !self.procedural_subject_active() {
             return Ok(false);
         }
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "procedural_feedback_discover",
-                "durable procedural discovery requires StorePlatform",
-            )
-        })?;
+        let store = &self.config.store_platform;
         crate::store_internal::procedural_feedback::discover_subject_procedural_feedback_step(
             store,
             &bm_core::memory::ProceduralSubjectScopeV1 {
@@ -502,12 +494,7 @@ impl MemoryRuntime {
         if !self.procedural_subject_active() {
             return Ok(Default::default());
         }
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "procedural_feedback_discover",
-                "durable procedural discovery requires StorePlatform",
-            )
-        })?;
+        let store = &self.config.store_platform;
         discover_procedural_feedback_jobs(
             store,
             exact_scope,
@@ -535,12 +522,7 @@ impl MemoryRuntime {
                 "procedural feedback job subject differs from the mounted runtime",
             ));
         }
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "procedural_feedback_scope",
-                "procedural feedback scope requires StorePlatform",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let relationship =
             crate::store_internal::procedural_feedback::procedural_feedback_mounted_relationship(
                 store, job,
@@ -584,12 +566,7 @@ impl MemoryRuntime {
                 "mounted subject no longer permits learning",
             ));
         }
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "procedural_feedback_claim",
-                "durable procedural claim requires StorePlatform",
-            )
-        })?;
+        let store = &self.config.store_platform;
         claim_procedural_feedback_job(
             store,
             self.memory_write_transaction_scope(),
@@ -607,12 +584,7 @@ impl MemoryRuntime {
         lease_owner: &str,
         error_class: bm_core::memory::ProceduralFeedbackErrorClassV1,
     ) -> Result<ProceduralFeedbackJobV2> {
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "procedural_feedback_retry",
-                "durable procedural retry requires StorePlatform",
-            )
-        })?;
+        let store = &self.config.store_platform;
         retry_procedural_feedback_job(
             store,
             self.memory_write_transaction_scope(),
@@ -631,12 +603,7 @@ impl MemoryRuntime {
         lease_owner: &str,
         error_class: bm_core::memory::ProceduralFeedbackErrorClassV1,
     ) -> Result<ProceduralFeedbackJobV2> {
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "procedural_feedback_repair_required",
-                "durable procedural terminal transition requires StorePlatform",
-            )
-        })?;
+        let store = &self.config.store_platform;
         terminate_procedural_feedback_job(
             store,
             self.memory_write_transaction_scope(),

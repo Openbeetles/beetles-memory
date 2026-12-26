@@ -70,11 +70,7 @@ impl SqliteFixture {
             .store(store)
             .build()
             .expect("runtime");
-        let mounted = runtime
-            .config
-            .store_platform
-            .clone()
-            .expect("mounted Store");
+        let mounted = runtime.config.store_platform.clone();
         (MemoryStoreHandle::from_platform(mounted), runtime)
     }
 }

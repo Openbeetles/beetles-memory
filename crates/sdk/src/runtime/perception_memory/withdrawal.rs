@@ -68,11 +68,7 @@ impl MemoryRuntime {
             identity,
             format!("sha256:{:x}", Sha256::digest(intent)),
         )?;
-        let platform = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual memory requires a transactional Store"))?;
+        let platform = &self.config.store_platform;
         let read_result = |replayed| -> Result<Option<VisualMemoryDeleteReport>> {
             let existing = platform.preflight_memory_mutation_operation(&preflight);
             // A different handle may revoke this mount while the receipt pair

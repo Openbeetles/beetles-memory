@@ -60,7 +60,7 @@ impl Attester for SubjectCognitionTurn<'_> {
                 return Err(denied());
             }
             let aad = rt.deferred_binding(effect, self.scope.generation)?;
-            let store = rt.config.store_platform.as_ref().ok_or_else(denied)?;
+            let store = &rt.config.store_platform;
             let lineage = Lineage {
                 issued_at: now,
                 sources: self.lineage.read_sources()?,
@@ -164,7 +164,7 @@ impl MemoryRuntime {
         if !self.allows_private_review(&base, now) {
             return Err(denied());
         }
-        let store = self.config.store_platform.as_ref().ok_or_else(denied)?;
+        let store = &self.config.store_platform;
         let aad = self.deferred_binding(effect, base.generation)?;
         let bytes = store.open_deferred_sources(self.memory_space_id(), proof.as_bytes(), &aad)?;
         let lineage: Lineage = serde_json::from_slice(&bytes).map_err(|_| denied())?;

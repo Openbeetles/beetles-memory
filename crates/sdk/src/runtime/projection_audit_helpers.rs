@@ -124,7 +124,7 @@ impl MemoryRuntime {
         node_owners: Vec<TemporalMemoryGraphNodeOwnerRef>,
     ) -> Result<Vec<MemoryGraphOwnerBinding>> {
         let inner = self.config.long_term_memory_read_store.as_ref();
-        let facet_store = self.config.store_platform.as_ref();
+        let facet_store = Some(&self.config.store_platform);
         let governed = GovernedLongTermMemoryReadView {
             runtime: self,
             inner,
@@ -195,11 +195,7 @@ impl MemoryRuntime {
         &self,
         mounted_subject_id: &str,
     ) -> std::result::Result<Option<LoadedMemoryGraphClosure>, Vec<String>> {
-        let store = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| vec!["memory_graph_transactional_store_unavailable".to_string()])?;
+        let store = &self.config.store_platform;
         let memory_space_id = self.config.memory_space_id.as_str();
         let mounted_subject_id = mounted_subject_id.trim();
         let Some(manifest) =
@@ -341,7 +337,7 @@ impl MemoryRuntime {
             .collect::<Vec<_>>();
         let owner_bindings = self.graph_owner_bindings_from_store_for_subject(
             self.config.long_term_memory_read_store.as_ref(),
-            self.config.store_platform.as_ref(),
+            Some(&self.config.store_platform),
             &retained_memberships,
             mounted_subject_id,
         )?;
@@ -404,7 +400,7 @@ impl MemoryRuntime {
         let current = self
             .graph_owner_bindings_from_store_for_subject(
                 self.config.long_term_memory_read_store.as_ref(),
-                self.config.store_platform.as_ref(),
+                Some(&self.config.store_platform),
                 &closure.node_memberships,
                 mounted_subject_id,
             )?
@@ -595,12 +591,7 @@ impl MemoryRuntime {
             RuntimeLifecycleTrigger::SdkCall,
             RuntimeLifecycleModeInput::default(),
         );
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "memory_write_transaction_unavailable",
-                "graph maintenance requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let memory_space_id = self.config.memory_space_id.as_str();
         let mounted_subject_id = self.config.scoped_runtime.mounted_subject_id.trim();
         let scope_digest = memory_graph_scope_digest(memory_space_id, mounted_subject_id);

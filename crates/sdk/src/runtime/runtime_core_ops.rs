@@ -347,12 +347,7 @@ pub(super) fn render_governed_subject_soul_summary(
 impl MemoryRuntime {
     #[cfg(feature = "nonproduction-replay-harness")]
     pub fn replay_harness(&self) -> crate::store::ReplayStoreHarness<'_> {
-        crate::store::ReplayStoreHarness::new(
-            self.config
-                .store_platform
-                .as_ref()
-                .expect("configured MemoryRuntime always owns its scoped store platform"),
-        )
+        crate::store::ReplayStoreHarness::new(&self.config.store_platform)
     }
 
     pub fn builder() -> MemoryRuntimeBuilder {
@@ -693,13 +688,7 @@ impl MemoryRuntime {
                 subject_soul_error_disposition(error.key),
             )
         })?;
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            subject_soul_sdk_error(
-                operation,
-                SubjectSoulLifecycleErrorKey::RepairRequired,
-                SoulGovernanceSdkErrorDisposition::RepairRequired,
-            )
-        })?;
+        let store = &self.config.store_platform;
         store
             .read_verified_subject_soul(
                 &self.config.memory_space_id,
@@ -1034,13 +1023,7 @@ impl MemoryRuntime {
             )
         })?;
         let owner = self.subject_soul_owner_for_mounted(operation)?;
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            subject_soul_sdk_error(
-                operation,
-                SubjectSoulLifecycleErrorKey::RepairRequired,
-                SoulGovernanceSdkErrorDisposition::RepairRequired,
-            )
-        })?;
+        let store = &self.config.store_platform;
         let founding_operation = match &intent {
             SubjectSoulProvisionIntentV1::Unseeded => None,
             SubjectSoulProvisionIntentV1::Founding {

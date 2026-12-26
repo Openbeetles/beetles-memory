@@ -108,11 +108,7 @@ impl MemoryRuntime {
     }
 
     pub(crate) fn ensure_subject_authority(&self) -> Result<()> {
-        self.config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| Error::config_code(STAGE, "store_unavailable"))?
-            .check_mounted_authority()
+        self.config.store_platform.check_mounted_authority()
     }
 }
 

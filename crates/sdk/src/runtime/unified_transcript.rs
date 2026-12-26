@@ -48,7 +48,7 @@ impl MemoryRuntime {
         if intent.now_secs == 0 {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         let meta = platform.v32_create_conversation(
             &self.config.subject_id,
             &intent,
@@ -68,7 +68,7 @@ impl MemoryRuntime {
         if intent.now_secs == 0 {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         let meta = platform.v32_update_conversation_meta(
             &self.config.subject_id,
             &intent,
@@ -86,7 +86,7 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let budget = self.runtime_budget().transcript_governance_budget;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         let (source_scope, learning_ceiling) =
             self.resolve_v32_turn_governance_scope(&mut intent.mounted_relationship_id)?;
         let (report, stale_without_visual_uses) = platform.v32_begin_turn_with_scope(
@@ -125,7 +125,7 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let budget = self.runtime_budget().transcript_governance_budget;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         self.authorize_unified_turn(platform, &intent.key, &intent.turn_id)?;
         self.attach_live_visual_and_external_taint(platform, &mut intent)?;
         let report = platform.v32_append_turn_items(&self.config.subject_id, &intent, &budget)?;
@@ -153,7 +153,7 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let budget = self.runtime_budget().transcript_governance_budget;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         self.authorize_unified_turn(platform, &intent.key, &intent.turn_id)?;
         let fallback_chat_id = (intent.key.channel_id == self.config.scope.channel)
             .then_some(self.config.scope.chat_id.as_str());
@@ -216,7 +216,7 @@ impl MemoryRuntime {
         if intent.now_secs == 0 {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         let exec = platform.v32_create_conversation_durable(
             &self.config.subject_id,
             &intent,
@@ -253,7 +253,7 @@ impl MemoryRuntime {
         if intent.now_secs == 0 {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         let exec = platform.v32_update_conversation_meta_durable(
             &self.config.subject_id,
             &intent,
@@ -289,7 +289,7 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let budget = self.runtime_budget().transcript_governance_budget;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         let (source_scope, learning_ceiling) =
             self.resolve_v32_turn_governance_scope(&mut intent.mounted_relationship_id)?;
         let (exec, stale_without_visual_uses) = platform.v32_begin_turn_durable_with_scope(
@@ -347,7 +347,7 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let budget = self.runtime_budget().transcript_governance_budget;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         self.authorize_unified_turn(platform, &intent.key, &intent.turn_id)?;
         self.attach_live_visual_and_external_taint(platform, &mut intent)?;
         let exec = platform.v32_append_turn_items_durable(
@@ -393,7 +393,7 @@ impl MemoryRuntime {
             intent.now_secs = self.config.clock.now_secs().max(1);
         }
         let budget = self.runtime_budget().transcript_governance_budget;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         self.authorize_unified_turn(platform, &intent.key, &intent.turn_id)?;
         let fallback_chat_id = (intent.key.channel_id == self.config.scope.channel)
             .then_some(self.config.scope.chat_id.as_str());
@@ -497,7 +497,7 @@ impl MemoryRuntime {
         };
         begin.now_secs = now_secs;
         let budget = self.runtime_budget().transcript_governance_budget;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         let (source_scope, learning_ceiling) =
             self.resolve_v32_turn_governance_scope(&mut begin.mounted_relationship_id)?;
         let fallback_chat_id = (begin.key.channel_id == self.config.scope.channel)
@@ -771,7 +771,7 @@ impl MemoryRuntime {
         const OP: &str = "query.conversation.meta";
         self.ensure_visible(OP, self.capabilities.transcript_replay)?;
         self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         let meta = platform.v32_read_conversation_meta(&self.config.subject_id, key)?;
         if let Some(meta) = &meta {
             platform.check_metadata_access(meta, Some(&self.transcript_access_scope()?))?;
@@ -788,7 +788,7 @@ impl MemoryRuntime {
         const OP: &str = "write.gateway.response_turn_map";
         self.ensure_visible(OP, self.capabilities.write)?;
         self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         let now_secs = self.config.clock.now_secs().max(1);
         platform.v32_bind_gateway_response_turn(
             &self.transcript_access_scope()?,
@@ -805,7 +805,7 @@ impl MemoryRuntime {
     ) -> Result<Option<(ConversationKey, String)>> {
         const OP: &str = "query.gateway.response_turn_map";
         self.ensure_visible(OP, self.capabilities.transcript_replay)?;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         platform.v32_lookup_gateway_response_turn(&self.transcript_access_scope()?, response_id)
     }
 
@@ -844,7 +844,7 @@ impl MemoryRuntime {
         } else {
             page_size.min(max_batch)
         };
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         let mut turn_view = platform.v32_read_turn_items_page(
             &self.config.subject_id,
             key,
@@ -879,7 +879,7 @@ impl MemoryRuntime {
         const OP: &str = "query.transcript.blob";
         self.ensure_transcript_query_visible(OP, self.capabilities.transcript_replay, query.view)?;
         self.enforce_v32_memory_space(OP, &query.key.memory_space_id)?;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         self.authorize_unified_turn(platform, &query.key, &query.turn_id)?;
         platform.v32_read_transcript_blob(&self.config.subject_id, query)
     }
@@ -895,7 +895,7 @@ impl MemoryRuntime {
         self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
         let now_secs = self.config.clock.now_secs().max(1);
         let budget = self.runtime_budget().transcript_governance_budget;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         let report = platform.transition_in_scope(
             &self.config.subject_id,
             key,
@@ -920,7 +920,7 @@ impl MemoryRuntime {
         const OP: &str = "query.transcript.verify_raw_deleted";
         self.ensure_visible(OP, self.capabilities.inspection)?;
         self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         self.authorize_unified_turn(platform, key, turn_id)?;
         platform.v32_verify_raw_deleted(&self.config.subject_id, key, turn_id)
     }
@@ -934,7 +934,7 @@ impl MemoryRuntime {
         if let TurnExecutionObservationQuery::ByConversation { key, .. } = query {
             self.enforce_v32_memory_space(OP, &key.memory_space_id)?;
         }
-        let platform = self.store_platform_for_memory_space(OP)?;
+        let platform = &self.config.store_platform;
         platform.scoped_execution_observations(
             &self.config.subject_id,
             query,

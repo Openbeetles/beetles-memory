@@ -1076,7 +1076,7 @@ impl MemoryRuntimeBuilder {
             platform,
             long_term_memory_read_store,
             long_term_memory_control_store,
-            store_platform: Some(store_platform),
+            store_platform,
             procedural_selection_signer,
             llm: self.llm,
             subject_model_transport: self.subject_model_transport,
@@ -1099,10 +1099,8 @@ impl MemoryRuntimeBuilder {
             procedural_applicability_context: self.procedural_applicability_context,
             runtime_skill_premise_observations: self.runtime_skill_premise_observations,
         };
-        let governance_current_binding = config
-            .store_platform
-            .as_ref()
-            .map_or_else(Arc::default, |s| Arc::clone(&s.governance_current_binding));
+        let governance_current_binding =
+            Arc::clone(&config.store_platform.governance_current_binding);
         let runtime = MemoryRuntime {
             config,
             capabilities,

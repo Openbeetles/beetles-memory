@@ -89,7 +89,7 @@ impl MemoryRuntime {
         if visual {
             crate::require_visual_archive_scope(&request)?;
         }
-        let platform = self.store_platform_for_memory_space(operation)?;
+        let platform = &self.config.store_platform;
         let source = platform.sqlite_archive_source()?;
         let budget = self.runtime_budget();
         let capacity = StoreCapacityBudget::from_runtime_budget(budget.store_budget);
@@ -204,7 +204,7 @@ impl MemoryRuntime {
     ) -> Result<MemorySpaceArchiveStreamReport> {
         self.ensure_visible(IMPORT, self.capabilities.import)?;
         let scope = self.ensure_runtime_archive_scope(IMPORT, &scope, policy)?;
-        let platform = self.store_platform_for_memory_space(IMPORT)?;
+        let platform = &self.config.store_platform;
         let native = platform.sqlite_archive_source()?;
         let store_scope = crate::store_scoped_projection_scope(&scope)?;
         let (id, generation) = native.archive_target_stamp(&store_scope)?;
@@ -309,7 +309,7 @@ impl MemoryRuntime {
     ) -> Result<MemorySpaceArchiveStreamReport> {
         self.ensure_visible(IMPORT, self.capabilities.import)?;
         let scope = self.ensure_runtime_archive_scope(IMPORT, &scope, policy)?;
-        let platform = self.store_platform_for_memory_space(IMPORT)?;
+        let platform = &self.config.store_platform;
         platform.sqlite_archive_source()?;
         let budget = self.runtime_budget();
         let capacity = StoreCapacityBudget::from_runtime_budget(budget.store_budget);

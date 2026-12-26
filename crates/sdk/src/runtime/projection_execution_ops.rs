@@ -878,12 +878,7 @@ impl MemoryRuntime {
             mut plan,
             changed_count,
         } = commit;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "memory_write_transaction_unavailable",
-                "transactional memory writes require StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let transaction_timestamp = self.config.clock.now_secs();
         let mutation_operation_plan = mutation_operation
             .map(|context| {
@@ -1054,12 +1049,7 @@ impl MemoryRuntime {
             u64,
         ) -> Result<StoreMutationBatchReport>,
     ) -> Result<StoreMutationBatchReport> {
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "memory_write_transaction_unavailable",
-                "transactional memory writes require StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let transaction_timestamp = self.config.clock.now_secs();
         let transaction_id = format!(
             "memory_write_txn_{}",
@@ -1374,12 +1364,7 @@ impl MemoryRuntime {
         if owner_refs.is_empty() {
             return Ok(());
         }
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "memory_graph_owner_precondition",
-                "graph owner closure requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let mut owner_preconditions = Vec::new();
         let mut manifest_cache: BTreeMap<String, Option<GovernedEvidenceSourceClaimManifest>> =
             BTreeMap::new();
@@ -1548,7 +1533,7 @@ impl MemoryRuntime {
         let governed = GovernedLongTermMemoryReadView {
             runtime: self,
             inner: ctx.long_term_memory_store,
-            facet_store: self.config.store_platform.as_ref(),
+            facet_store: Some(&self.config.store_platform),
         };
         let planning_long_term = PlanningLongTermMemoryStore::new(
             &governed,
@@ -1636,9 +1621,7 @@ impl MemoryRuntime {
                 let long_term_plan = planning_long_term.into_plan(
                     &self.config.memory_space_id,
                     &self.config.memory_space_id,
-                    self.config.store_platform.as_ref().ok_or_else(|| {
-                        Error::config("long_term_version_plan", "store platform is required")
-                    })?,
+                    &self.config.store_platform,
                     self.runtime_budget()
                         .governed_state_budget
                         .max_retained_long_term_revisions_per_owner,
@@ -1731,9 +1714,7 @@ impl MemoryRuntime {
         let owner_plan = planning_store.into_plan(
             &self.config.memory_space_id,
             &self.config.memory_space_id,
-            self.config.store_platform.as_ref().ok_or_else(|| {
-                Error::config("long_term_version_plan", "store platform is required")
-            })?,
+            &self.config.store_platform,
             self.runtime_budget()
                 .governed_state_budget
                 .max_retained_long_term_revisions_per_owner,

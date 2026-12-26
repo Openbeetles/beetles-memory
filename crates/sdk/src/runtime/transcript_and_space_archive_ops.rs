@@ -231,7 +231,8 @@ impl MemoryRuntime {
             request.channel_id,
             request.conversation_id,
         )?;
-        self.store_platform_for_memory_space("conversation_transcript")?
+        self.config
+            .store_platform
             .require_conversation_owner(&key, &self.transcript_access_scope()?)?;
         let transcript_store = self.config.platform.conversation_transcript_store();
         let transcript = if request.dry_run {
@@ -362,7 +363,8 @@ impl MemoryRuntime {
         )?;
         let access = self.transcript_access_scope()?;
         let (mut transcript, _, _, batch) = self
-            .store_platform_for_memory_space("transcript.lifecycle")?
+            .config
+            .store_platform
             .apply_scoped_transcript_lifecycle(
                 &self.config.scoped_runtime.mounted_subject_id,
                 &CoreTranscriptLifecycleRequest {
@@ -421,7 +423,8 @@ impl MemoryRuntime {
             request.channel_id,
             request.conversation_id,
         )?;
-        self.store_platform_for_memory_space("conversation_transcript")?
+        self.config
+            .store_platform
             .require_conversation_owner(&key, &self.transcript_access_scope()?)?;
         let transcript_store = self.config.platform.conversation_transcript_store();
         let mut transcript =
@@ -454,7 +457,7 @@ impl MemoryRuntime {
             &request.scope,
             request.private_material_policy,
         )?;
-        let platform = self.store_platform_for_memory_space("export.memory_space")?;
+        let platform = &self.config.store_platform;
         let runtime_budget = self.runtime_budget();
         let report = crate::export_memory_space_from_platform_with_budget(
             platform,
@@ -475,7 +478,7 @@ impl MemoryRuntime {
             &request.scope,
             request.private_material_policy,
         )?;
-        let platform = self.store_platform_for_memory_space("export.memory_space.visual_media")?;
+        let platform = &self.config.store_platform;
         let runtime_budget = self.runtime_budget();
         let report = crate::export_memory_space_with_visual_media_from_platform_with_budget(
             platform,
@@ -500,7 +503,7 @@ impl MemoryRuntime {
             &request.scope,
             request.expected_private_material_policy,
         )?;
-        let platform = self.store_platform_for_memory_space("import.memory_space")?;
+        let platform = &self.config.store_platform;
         let runtime_budget = self.runtime_budget();
         let report = crate::import_memory_space_from_platform_with_budget(
             platform,
@@ -548,12 +551,7 @@ impl MemoryRuntime {
             });
         }
 
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "memory_write_transaction_unavailable",
-                "soul kernel recovery requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let platform = self.config.platform.as_ref();
         let facts = self.governed_fact_view();
         let planning_long_term = PlanningLongTermMemoryStore::new(
@@ -614,9 +612,7 @@ impl MemoryRuntime {
         let mut mutation_plan = planning_long_term.into_plan(
             &self.config.memory_space_id,
             &self.config.memory_space_id,
-            self.config.store_platform.as_ref().ok_or_else(|| {
-                Error::config("long_term_version_plan", "store platform is required")
-            })?,
+            &self.config.store_platform,
             self.runtime_budget()
                 .governed_state_budget
                 .max_retained_long_term_revisions_per_owner,
@@ -752,18 +748,6 @@ impl MemoryRuntime {
         input.profile = self.config.profile;
         input.pressure = max_pressure(pressure, self.runtime_resource_snapshot().pressure);
         input
-    }
-
-    pub(super) fn store_platform_for_memory_space(
-        &self,
-        operation: &'static str,
-    ) -> Result<&StorePlatform> {
-        self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                operation,
-                "memory-space snapshot operations require StorePlatform-backed runtime",
-            )
-        })
     }
 
     pub(super) fn ensure_runtime_archive_scope(
@@ -905,9 +889,7 @@ impl MemoryRuntime {
                     | RuntimeLifecycleOperation::Replay
                     | RuntimeLifecycleOperation::Export
             )
-            && self.config.store_platform.as_ref().is_some_and(|platform| {
-                platform.config().backend() == crate::StoreBackendKind::Sqlite
-            });
+            && self.config.store_platform.config().backend() == crate::StoreBackendKind::Sqlite;
         if capacity_limited_read
             && self
                 .runtime_budget()

@@ -104,12 +104,7 @@ impl<'a> AuthorizedModel<'a> {
 
     pub(in crate::runtime) fn check(&self) -> Result<()> {
         if let Some(job) = self.job {
-            let store = self
-                .runtime
-                .config
-                .store_platform
-                .as_ref()
-                .ok_or_else(|| Error::config_code(STAGE, "missing_store"))?;
+            let store = &self.runtime.config.store_platform;
             self.runtime
                 .ensure_governance_disclosure_authority(store, job)?;
             self.runtime.revalidate_method_extraction_egress(job)?;

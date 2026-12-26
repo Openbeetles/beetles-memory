@@ -156,11 +156,7 @@ impl MemoryRuntime {
                             conversation_id,
                         )
                         .map_err(|_| feedback_error(Key::EvidenceConflict))?;
-                        let platform = self
-                            .config
-                            .store_platform
-                            .as_ref()
-                            .ok_or_else(|| feedback_error(Key::EvidenceConflict))?;
+                        let platform = &self.config.store_platform;
                         let turn_view = platform
                             .v32_read_turn_items_page(
                                 &self.config.subject_id,
@@ -393,11 +389,7 @@ impl MemoryRuntime {
             &reference.tool_id,
             &reference.schema_fingerprint,
         )?;
-        let store = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| feedback_error(Key::RepairRequired))?;
+        let store = &self.config.store_platform;
         let scope = AgentToolExperienceOwningScopeV1::Subject {
             mounted_subject_id: reference.mounted_subject_id.clone(),
         };
@@ -576,7 +568,7 @@ impl MemoryRuntime {
             Source::GovernedSource { source_revision } => source_revision,
         };
         let _lease_scope = self.ensure_active_runtime_budget_lease()?;
-        let store = self.config.store_platform.as_ref().ok_or_else(|| feedback_error(Key::RepairRequired))?;
+        let store = &self.config.store_platform;
         let budget = self.runtime_budget();
         let (source_root, source_conditions) = crate::store_internal::procedural_feedback::source_dependents::read_verified(
             store, &self.config.memory_space_id, &source_revision.owner_ref,
@@ -714,11 +706,7 @@ impl MemoryRuntime {
                     crate::ProceduralLearningErrorKeyV1::ProducerAuthorityDenied,
                 ));
             }
-            let store = self
-                .config
-                .store_platform
-                .as_ref()
-                .ok_or_else(|| reject(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
+            let store = &self.config.store_platform;
             let verified =
                 crate::store_internal::procedural_feedback::read_verified_procedural_producer(
                     store, reference,
@@ -809,11 +797,7 @@ impl MemoryRuntime {
         {
             return Err(feedback_error(Key::ScopeMismatch));
         }
-        let store = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| feedback_error(Key::RepairRequired))?;
+        let store = &self.config.store_platform;
         if capability.store_incarnation
             != store.procedural_store_incarnation(&self.config.memory_space_id)?
         {
@@ -902,8 +886,6 @@ impl MemoryRuntime {
         let submitted = self
             .config
             .store_platform
-            .as_ref()
-            .ok_or_else(|| feedback_error(Key::RepairRequired))?
             .post_turn_learning_input_commitment(
                 &self.config.memory_space_id,
                 &request.turn,
@@ -925,11 +907,7 @@ impl MemoryRuntime {
             &record.key.conversation_id,
             &record.turn_id,
         )?;
-        let store = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| feedback_error(Key::RepairRequired))?;
+        let store = &self.config.store_platform;
         let mut semantic_job = read_governance_job(store, &semantic_identity.job_id())?;
         let transcript_digest = post_turn_governance_transcript_digest(&record)?;
         if semantic_job.as_ref().is_some_and(|job| {
@@ -1168,10 +1146,7 @@ impl MemoryRuntime {
                     .expected_revision
                     .as_ref()
                     .ok_or_else(|| reject(crate::ProceduralLearningErrorKeyV1::EvidenceConflict))?;
-                let store =
-                    self.config.store_platform.as_ref().ok_or_else(|| {
-                        reject(crate::ProceduralLearningErrorKeyV1::RepairRequired)
-                    })?;
+                let store = &self.config.store_platform;
                 let existing =
                     crate::store_internal::procedural_feedback::read_verified_procedural_producer(
                         store, reference,
@@ -1205,11 +1180,7 @@ impl MemoryRuntime {
                 governor,
                 bm_core::memory::MemoryMutationOperationKind::ProceduralProducerControl,
             )?;
-            let store = self
-                .config
-                .store_platform
-                .as_ref()
-                .ok_or_else(|| reject(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
+            let store = &self.config.store_platform;
             let (binding, receipt, queued_reconciliation) =
                 crate::store_internal::procedural_feedback::control_procedural_producer(
                     store,
@@ -1260,11 +1231,7 @@ impl MemoryRuntime {
             scope
                 .binding_key_for(binding_id)
                 .map_err(|_| reject(crate::ProceduralLearningErrorKeyV1::ScopeMismatch))?;
-            let store = self
-                .config
-                .store_platform
-                .as_ref()
-                .ok_or_else(|| reject(crate::ProceduralLearningErrorKeyV1::RepairRequired))?;
+            let store = &self.config.store_platform;
             let verified =
                 crate::store_internal::procedural_feedback::read_current_verified_procedural_producer(
                     store,

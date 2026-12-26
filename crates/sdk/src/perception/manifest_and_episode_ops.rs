@@ -24,8 +24,6 @@ impl MemoryRuntime {
     ) -> Result<()> {
         self.config
             .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual source generation check requires the Store"))?
             .assert_perception_source_live(scope, source, revoke_epoch)
     }
 
@@ -48,8 +46,6 @@ impl MemoryRuntime {
         }
         self.config
             .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual source authorization requires the Store"))?
             .assert_perception_source_authorized(
                 scope,
                 source,
@@ -94,8 +90,6 @@ impl MemoryRuntime {
         );
         self.config
             .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual authorization requires the Store"))?
             .register_perception_source_authorization(
                 &scope,
                 &authorization.source_key,
@@ -189,11 +183,7 @@ impl MemoryRuntime {
             &owner_ref,
             *owner_revision,
         )?;
-        let store = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual replay requires Store"))?;
+        let store = &self.config.store_platform;
         let Some(document) = store
             .read_json_docs_by_keys(
                 crate::store_internal::schema::LONG_TERM_VERSION_MATERIAL_NAMESPACE,
@@ -287,8 +277,6 @@ impl MemoryRuntime {
             }
             self.config
                 .store_platform
-                .as_ref()
-                .ok_or_else(|| invalid("visual replay requires Store"))?
                 .assert_perception_episode_replay_allowed(&use_.source)?;
             let scope = self.visual_authorization_scope(Some(turn_id));
             self.mark_visual_turn_taint(
@@ -317,7 +305,7 @@ impl MemoryRuntime {
                 self.config.clock.now_secs(),
             )?;
         }
-        if !ephemeral_source_keys.is_empty() && self.config.store_platform.is_some() {
+        if !ephemeral_source_keys.is_empty() {
             let mut sorted_ephemeral = ephemeral_source_keys.to_vec();
             sorted_ephemeral.compact_sort_by(|left, right| {
                 (
@@ -698,9 +686,7 @@ impl MemoryRuntime {
         if !self.visual_sdk_profile_supported() {
             return Ok(false);
         }
-        let Some(platform) = self.config.store_platform.as_ref() else {
-            return Ok(false);
-        };
+        let platform = &self.config.store_platform;
         let scope = self.visual_authorization_scope(Some(turn_id));
         let subject_incarnation = self
             .subject_registry()
@@ -1086,24 +1072,20 @@ impl MemoryRuntime {
                 source_id: prepared.identity.source_id,
                 source_generation: prepared.prior_generation,
             };
-            self.config
-                .store_platform
-                .as_ref()
-                .ok_or_else(|| invalid("visual revocation requires the Store"))?
-                .advance_perception_source_fence(
-                    &scope,
-                    &key,
-                    prepared.new_epoch,
-                    self.visual_event_scope(),
-                    format!(
-                        "visual-revoke:sha256:{:x}",
-                        Sha256::digest(
-                            bm_core::compact_runtime::json::to_vec(&(&key, prepared.new_epoch))
-                                .map_err(|error| invalid(error.to_string()))?
-                        )
-                    ),
-                    self.config.clock.now_secs(),
-                )?;
+            self.config.store_platform.advance_perception_source_fence(
+                &scope,
+                &key,
+                prepared.new_epoch,
+                self.visual_event_scope(),
+                format!(
+                    "visual-revoke:sha256:{:x}",
+                    Sha256::digest(
+                        bm_core::compact_runtime::json::to_vec(&(&key, prepared.new_epoch))
+                            .map_err(|error| invalid(error.to_string()))?
+                    )
+                ),
+                self.config.clock.now_secs(),
+            )?;
         }
         self.perception_state_raw()?
             .revoke_source(handle, source_id)
@@ -1129,8 +1111,6 @@ impl MemoryRuntime {
         let fence = self
             .config
             .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual withdrawal has no Store"))?
             .read_perception_source_fence(&self.visual_authorization_scope(None), key)?
             .ok_or_else(|| invalid("visual withdrawal did not persist a fence"))?;
         let revoked = (fence.revoked_source_generation, fence.revoked_epoch);
@@ -1259,8 +1239,6 @@ impl MemoryRuntime {
         );
         self.config
             .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual revocation requires the Store"))?
             .advance_perception_source_fences(
                 &fences,
                 self.visual_event_scope(),
@@ -1482,11 +1460,7 @@ impl MemoryRuntime {
         &self,
         turn_id: &str,
     ) -> Result<Option<PerceptionTurnTaintV1>> {
-        let platform = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual taint verification requires the Store"))?;
+        let platform = &self.config.store_platform;
         platform.read_perception_turn_taint(
             &self.config.memory_space_id,
             &self.config.subject_id,
@@ -1551,11 +1525,7 @@ impl MemoryRuntime {
         retention: PerceptionRetentionCeiling,
         now_secs: u64,
     ) -> Result<()> {
-        let platform = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual turn taint requires the governed Store"))?;
+        let platform = &self.config.store_platform;
         platform.mark_perception_turn_taint(
             scope,
             PerceptionTurnTaintInput {

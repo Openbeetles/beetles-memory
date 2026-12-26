@@ -68,9 +68,7 @@ impl MemoryRuntime {
                 "visual episode escapes mounted subject or relationship",
             ));
         }
-        let platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config("visual_long_term_source", "transactional Store is required")
-        })?;
+        let platform = &self.config.store_platform;
         let key = perception_episode_storage_key(
             &source.memory_space_id,
             &source.subject_id,

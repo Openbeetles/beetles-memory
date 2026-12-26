@@ -52,9 +52,7 @@ impl MemoryRuntime {
             });
         }
         let budget = self.runtime_budget();
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            read_experience_error(crate::ProceduralLearningErrorKeyV1::StoreUnavailable)
-        })?;
+        let store = &self.config.store_platform;
         let scope = AgentToolExperienceOwningScopeV1::Subject {
             mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
         };
@@ -150,7 +148,7 @@ impl MemoryRuntime {
             return Ok(MethodExtractionInputs::default());
         }
         let invalid = || feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict);
-        let store = self.config.store_platform.as_ref().ok_or_else(invalid)?;
+        let store = &self.config.store_platform;
         let producer =
             crate::store_internal::procedural_feedback::read_authorized_procedural_evidence(
                 store,
@@ -251,7 +249,7 @@ impl MemoryRuntime {
             return Ok(MemoryStoreMutationPlan::default());
         }
         let invalid = || feedback_error(crate::ProceduralLearningErrorKeyV1::EvidenceConflict);
-        let store = self.config.store_platform.as_ref().ok_or_else(invalid)?;
+        let store = &self.config.store_platform;
         let MethodExtractionInputs {
             admitted,
             preconditions: mut conditions,

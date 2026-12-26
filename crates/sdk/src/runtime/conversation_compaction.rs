@@ -85,9 +85,7 @@ impl MemoryRuntime {
         {
             return Ok(None);
         }
-        let Some(platform) = self.config.store_platform.as_ref() else {
-            return Ok(None);
-        };
+        let platform = &self.config.store_platform;
         let as_of = match temporal {
             crate::MemoryRecallTemporalOperation::Current => None,
             crate::MemoryRecallTemporalOperation::HistoricalAsOf { as_of_time } => Some(as_of_time),
@@ -128,7 +126,7 @@ impl MemoryRuntime {
             .bind_runtime_subjects(self.scoped_runtime(), &self.compaction_source_scope()?)?;
         self.authorize_compaction(&req)?;
         let budget = self.runtime_budget();
-        let platform = self.store_platform_for_memory_space(STAGE)?;
+        let platform = &self.config.store_platform;
         let subject = self.config.subject_id.as_str();
         let source = platform.compaction_source(&req.key, subject)?;
         let source_scope = self.compaction_source_scope()?;
@@ -470,7 +468,7 @@ impl MemoryRuntime {
         receipt: bm_core::memory::MemoryMutationReceipt,
         budget: &RuntimeBudgetReport,
     ) -> Result<MemoryConversationCompactionReport> {
-        let platform = self.store_platform_for_memory_space(STAGE)?;
+        let platform = &self.config.store_platform;
         let mut governance_requested = false;
         if req.request_governance
             && self

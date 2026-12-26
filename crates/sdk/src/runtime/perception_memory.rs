@@ -282,10 +282,7 @@ impl MemoryRuntime {
     }
 
     fn persist_independent_visual_observation(&self, input_id: &str) -> Result<()> {
-        let platform =
-            self.config.store_platform.as_ref().ok_or_else(|| {
-                invalid("independent visual memory requires a transactional Store")
-            })?;
+        let platform = &self.config.store_platform;
         let intake = self.independent_visual_episode_intake(input_id)?;
         let episode_key = intake.episode.key()?;
         let episode_value = bm_core::compact_runtime::json::to_value(&intake.episode)
@@ -428,11 +425,7 @@ impl MemoryRuntime {
         &self,
         source: &PerceptionEpisodeSourceRef,
     ) -> Result<PerceptionEpisodeEvidenceV1> {
-        let platform = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual memory requires a transactional Store"))?;
+        let platform = &self.config.store_platform;
         let key = perception_episode_storage_key(
             &source.memory_space_id,
             &source.subject_id,
@@ -474,11 +467,7 @@ impl MemoryRuntime {
             self.capabilities.long_term_control_inspect,
         )?;
         self.require_visual_memory_requester(requester_subject_id)?;
-        let platform = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual memory requires a transactional Store"))?;
+        let platform = &self.config.store_platform;
         let mounted = self.subject_registry().active_ref(self.subject_id())?;
         platform.list_visual_memory_entries(
             &self.config.memory_space_id,
@@ -510,11 +499,7 @@ impl MemoryRuntime {
         let Some(media) = episode.media else {
             return Ok(None);
         };
-        let platform = self
-            .config
-            .store_platform
-            .as_ref()
-            .ok_or_else(|| invalid("visual memory requires a transactional Store"))?;
+        let platform = &self.config.store_platform;
         let bytes = platform
             .read_owned_perception_media_blob(&media.key)?
             .ok_or_else(|| invalid("visual media owner is missing its bytes"))?;

@@ -540,8 +540,6 @@ impl MemoryRuntime {
         self.ensure_subject_authority()?;
         self.config
             .store_platform
-            .as_ref()
-            .ok_or_else(unavailable)?
             .commit_subject_soul_mutation_with_runtime_budget(plan, &self.runtime_budget())
             .map_err(|_| {
                 if driver.is_some() {

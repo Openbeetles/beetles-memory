@@ -79,9 +79,7 @@ impl MemoryRuntime {
             let owner_plan = planning_store.into_plan(
                 &self.config.memory_space_id,
                 &self.config.memory_space_id,
-                self.config.store_platform.as_ref().ok_or_else(|| {
-                    Error::config("long_term_version_plan", "store platform is required")
-                })?,
+                &self.config.store_platform,
                 self.runtime_budget()
                     .governed_state_budget
                     .max_retained_long_term_revisions_per_owner,
@@ -866,11 +864,8 @@ impl MemoryRuntime {
         &self,
         entry: &LongTermMemoryEntry,
     ) -> Result<MemoryFacetIndexDoc> {
-        let projected = if let Some(store) = self.config.store_platform.as_ref() {
-            governed_indexes::project_long_term_evidence(store, entry, &[])?
-        } else {
-            entry.project_transcript_evidence(|_| false)
-        };
+        let projected =
+            governed_indexes::project_long_term_evidence(&self.config.store_platform, entry, &[])?;
         build_long_term_memory_facet_index_doc(
             &projected,
             self.config.memory_space_id.clone(),
@@ -885,12 +880,7 @@ impl MemoryRuntime {
         changes: BTreeMap<GovernedMemoryOwnerRef, Option<Box<MemoryFacetIndexDoc>>>,
         facet_scope_id: &str,
     ) -> Result<MemoryStoreMutationPlan> {
-        let platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "memory_facet_index_plan",
-                "facet transactions require StorePlatform",
-            )
-        })?;
+        let platform = &self.config.store_platform;
         governed_indexes::plan_governed_owner_facet_index_changes(
             platform,
             &self.config.memory_space_id,

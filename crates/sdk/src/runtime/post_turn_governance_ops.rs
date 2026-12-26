@@ -149,12 +149,7 @@ impl MemoryRuntime {
                         "autonomous Soul effects produced no typed owner plan",
                     )
                 })?;
-            let store = self.config.store_platform.as_ref().ok_or_else(|| {
-                Error::config(
-                    "post_turn.subject_soul",
-                    "autonomous Soul governance requires StorePlatform",
-                )
-            })?;
+            let store = &self.config.store_platform;
             let outcome = store
                 .commit_subject_soul_mutation_with_runtime_budget(soul_plan, &self.runtime_budget())
                 .map_err(|error| {
@@ -187,10 +182,7 @@ impl MemoryRuntime {
                 .as_deref()
                 .is_some_and(|content| !content.trim().is_empty());
         let long_term_refresh = if semantic_refresh_allowed {
-            let store =
-                self.config.store_platform.as_ref().ok_or_else(|| {
-                    Error::config_code("long_term_source_authority", "missing_store")
-                })?;
+            let store = &self.config.store_platform;
             let session_store = long_term_sources::GovernanceTurnSession::new(
                 &self.config.scope.chat_id,
                 &transcript,
@@ -357,12 +349,7 @@ impl MemoryRuntime {
                 now_secs,
             )?
         };
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_intent",
-                "durable governance intent requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let scope = self
             .memory_write_transaction_scope()
             .with_conversation(key.conversation_id.clone());
@@ -487,12 +474,7 @@ impl MemoryRuntime {
         request: crate::MemoryGovernanceBindingInstallRequest,
     ) -> Result<crate::MemoryGovernanceBindingInstallReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_binding_snapshot",
-                "binding installation requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let now_secs = self.config.clock.now_secs();
         let snapshot = PostTurnGovernanceBindingSnapshotV1::new(
             request.source_owner_id,
@@ -563,46 +545,45 @@ impl MemoryRuntime {
                 self.clear_governance_binding();
                 return Ok(None);
             };
-            if let Some(store_platform) = self.config.store_platform.as_ref() {
-                let now_secs = self.config.clock.now_secs().max(1);
-                let snapshot = PostTurnGovernanceBindingSnapshotV1::new(
-                    request.source_owner_id,
-                    request.source_config_id,
-                    request.source_revision,
-                    request.protocol,
-                    request.endpoint,
-                    request.model_id,
-                    request.credential_reference,
-                    request.request_timeout_ms,
-                    request.max_input_tokens,
-                    request.max_output_tokens,
-                    request.provider_permission_generation,
-                    now_secs,
-                )?;
-                let snapshot = match read_binding_snapshot(
+            let store_platform = &self.config.store_platform;
+            let now_secs = self.config.clock.now_secs().max(1);
+            let snapshot = PostTurnGovernanceBindingSnapshotV1::new(
+                request.source_owner_id,
+                request.source_config_id,
+                request.source_revision,
+                request.protocol,
+                request.endpoint,
+                request.model_id,
+                request.credential_reference,
+                request.request_timeout_ms,
+                request.max_input_tokens,
+                request.max_output_tokens,
+                request.provider_permission_generation,
+                now_secs,
+            )?;
+            let snapshot = match read_binding_snapshot(
+                store_platform,
+                &snapshot.binding_id,
+                snapshot.binding_revision,
+            )? {
+                Some(existing) => existing,
+                None => ensure_binding_snapshot(
                     store_platform,
-                    &snapshot.binding_id,
-                    snapshot.binding_revision,
-                )? {
-                    Some(existing) => existing,
-                    None => ensure_binding_snapshot(
-                        store_platform,
-                        self.memory_write_transaction_scope(),
-                        &self.runtime_budget(),
-                        &snapshot,
-                        now_secs,
-                    )?,
-                };
-                let installed = PostTurnGovernanceExecutionBindingV1::Bound {
-                    binding_id: snapshot.binding_id,
-                    binding_revision: snapshot.binding_revision,
-                };
-                *self
-                    .governance_current_binding
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(installed.clone());
-                return Ok(Some(installed));
-            }
+                    self.memory_write_transaction_scope(),
+                    &self.runtime_budget(),
+                    &snapshot,
+                    now_secs,
+                )?,
+            };
+            let installed = PostTurnGovernanceExecutionBindingV1::Bound {
+                binding_id: snapshot.binding_id,
+                binding_revision: snapshot.binding_revision,
+            };
+            *self
+                .governance_current_binding
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(installed.clone());
+            return Ok(Some(installed));
         }
         Ok(self
             .governance_current_binding
@@ -628,28 +609,17 @@ impl MemoryRuntime {
         else {
             return Ok(None);
         };
-        read_binding_snapshot(
-            self.config.store_platform.as_ref().ok_or_else(|| {
-                Error::config(
-                    "post_turn_governance_binding_snapshot",
-                    "binding resolution requires StorePlatform-backed runtime",
-                )
-            })?,
-            &binding_id,
-            binding_revision,
-        )
+        read_binding_snapshot(&self.config.store_platform, &binding_id, binding_revision)
     }
 
     pub fn register_learning_wake_sink(&self, sink: Arc<dyn crate::MemoryLearningWakeSink>) {
-        if let Some(store) = &self.config.store_platform {
-            if let Ok(identity) = self.learning_wake_identity() {
-                store.learning_wake_registry.register(
-                    identity,
-                    crate::learning_wake::LearningWakeScopeMode::ExactScope,
-                    sink,
-                );
-                return;
-            }
+        if let Ok(identity) = self.learning_wake_identity() {
+            self.config.store_platform.learning_wake_registry.register(
+                identity,
+                crate::learning_wake::LearningWakeScopeMode::ExactScope,
+                sink,
+            );
+            return;
         }
         let weak = Arc::downgrade(&sink);
         let mut sinks = self
@@ -663,11 +633,10 @@ impl MemoryRuntime {
     }
 
     pub(super) fn notify_learning_wake_sinks(&self) {
-        if let Some(store) = &self.config.store_platform {
-            store
-                .learning_wake_registry
-                .notify(|| self.learning_wake_identity());
-        }
+        self.config
+            .store_platform
+            .learning_wake_registry
+            .notify(|| self.learning_wake_identity());
         let live = {
             let mut sinks = self
                 .learning_wake_sinks
@@ -686,12 +655,7 @@ impl MemoryRuntime {
         &self,
         sink: Arc<dyn crate::MemoryLearningWakeSink>,
     ) -> Result<()> {
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "memory_learning_attachment",
-                "StorePlatform authority is unavailable",
-            )
-        })?;
+        let store = &self.config.store_platform;
         store.learning_wake_registry.register(
             self.governance_attachment_identity()?,
             crate::learning_wake::LearningWakeScopeMode::SubjectWide,
@@ -702,9 +666,7 @@ impl MemoryRuntime {
 
     pub fn deferred_governance_report(&self) -> Result<DeferredGovernanceQueueReport> {
         self.ensure_visible("inspect.deferred_governance", self.capabilities.inspection)?;
-        let Some(store_platform) = self.config.store_platform.as_ref() else {
-            return Ok(DeferredGovernanceQueueReport::default());
-        };
+        let store_platform = &self.config.store_platform;
         let conversation_id = self
             .last_conversation_id
             .lock()
@@ -769,12 +731,7 @@ impl MemoryRuntime {
                 "active governance job limit must be between 1 and 32",
             ));
         }
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_active_jobs",
-                "active governance jobs require StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let identity = PostTurnGovernanceIdentityV2::new(
             &self.config.memory_space_id,
             &self.config.subject_id,
@@ -829,12 +786,7 @@ impl MemoryRuntime {
         request: MemoryGovernanceAttemptAuthorityRequest,
     ) -> Result<MemoryGovernanceAttemptAuthorityReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_attempt_authority",
-                "attempt authority requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let job = read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
             Error::not_found(
                 "post_turn_governance_attempt_authority",
@@ -906,12 +858,7 @@ impl MemoryRuntime {
         request: MemoryGovernanceJobBlockRequest,
     ) -> Result<MemoryGovernanceJobBlockReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_block",
-                "governance job block requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let before =
             read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
                 Error::not_found("post_turn_governance_block", "governance job not found")
@@ -955,12 +902,7 @@ impl MemoryRuntime {
         request: MemoryGovernanceJobResumeRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_resume",
-                "governance job resume requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let before =
             read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
                 Error::not_found("post_turn_governance_resume", "governance job not found")
@@ -996,12 +938,7 @@ impl MemoryRuntime {
                 "canonical safe credential identity, generation, and operation id are required",
             ));
         }
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_credential_resume",
-                "credential recovery requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         self.recover_governance_credentials_in_scopes(store_platform, request, false)
     }
 
@@ -1026,12 +963,7 @@ impl MemoryRuntime {
                 "canonical safe credential identity, generation, and operation id are required",
             ));
         }
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_credential_resume",
-                "credential recovery requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         self.recover_governance_credentials_in_scopes(store_platform, request, true)
     }
 
@@ -1133,12 +1065,7 @@ impl MemoryRuntime {
                 "exact binding, advanced permission generation, and operation id are required",
             ));
         }
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_permission_resume",
-                "permission recovery requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let recovery_actor_subject_id = self.governance_recovery_actor_subject_id(
             &request.authority,
             crate::MemoryLearningServiceControlOperation::ProviderPermissionRecovery,
@@ -1332,12 +1259,7 @@ impl MemoryRuntime {
         request: MemoryGovernanceClaimedJobBlockRequest,
     ) -> Result<MemoryGovernanceClaimedJobBlockReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_block_claimed",
-                "claimed governance block requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let before =
             read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
                 Error::not_found(
@@ -1376,12 +1298,7 @@ impl MemoryRuntime {
         request: MemoryGovernanceJobFailRequest,
     ) -> Result<MemoryGovernanceJobFailReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_fail",
-                "governance job failure requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let before =
             read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
                 Error::not_found("post_turn_governance_fail", "governance job not found")
@@ -1427,12 +1344,7 @@ impl MemoryRuntime {
                 "reconciliation limit must be between 1 and 32 turns",
             ));
         }
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_reconcile",
-                "governance reconciliation requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let conversation_id = self
             .last_conversation_id
             .lock()
@@ -1645,12 +1557,7 @@ impl MemoryRuntime {
         request: MemoryGovernanceJobStatusRequest,
     ) -> Result<MemoryGovernanceJobStatusReport> {
         self.ensure_visible("inspect.governance_job", self.capabilities.inspection)?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_status",
-                "governance job status requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let job = read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
             Error::not_found("post_turn_governance_status", "governance job not found")
         })?;
@@ -1673,12 +1580,7 @@ impl MemoryRuntime {
     ) -> Result<MemoryGovernanceJobClaimReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
         reject_legacy_governance_queue(self.config.platform.as_ref())?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_claim",
-                "governance job claim requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let before =
             read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
                 Error::not_found("post_turn_governance_claim", "governance job not found")
@@ -1719,12 +1621,7 @@ impl MemoryRuntime {
         request: MemoryGovernanceJobRetryRequest,
     ) -> Result<Box<PostTurnGovernanceJob>> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_retry",
-                "governance job retry requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let before =
             read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
                 Error::not_found("post_turn_governance_retry", "governance job not found")
@@ -1753,12 +1650,7 @@ impl MemoryRuntime {
         request: MemoryGovernanceJobRenewRequest,
     ) -> Result<MemoryGovernanceJobRenewReport> {
         self.ensure_visible("maintain", self.capabilities.maintenance)?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "post_turn_governance_renew",
-                "governance lease renewal requires StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let before =
             read_governance_job(store_platform, request.job_id.trim())?.ok_or_else(|| {
                 Error::not_found("post_turn_governance_renew", "governance job not found")

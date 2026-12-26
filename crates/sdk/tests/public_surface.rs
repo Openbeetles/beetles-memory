@@ -736,6 +736,11 @@ fn sdk_enforces_private_interfaces_gates_test_mods_and_prunes_ghost_surface() {
         sdk_runtime.contains("#[cfg(test)]\nmod runtime_unit_tests;"),
         "runtime_unit_tests must be gated behind #[cfg(test)]"
     );
+    assert!(
+        sdk_runtime.contains("pub(crate) store_platform: StorePlatform,")
+            && !sdk_runtime.contains("store_platform: Option<StorePlatform>"),
+        "MemoryRuntimeConfig.store_platform must be non-optional StorePlatform"
+    );
     let subject_soul = include_str!("../src/store_internal/subject_soul.rs");
     assert!(
         subject_soul.contains(

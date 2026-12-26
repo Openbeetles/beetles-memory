@@ -442,7 +442,7 @@ mod projection_budget_truncation_tests {
         let view = GovernedLongTermMemoryReadView {
             runtime: &runtime,
             inner: &inner,
-            facet_store: runtime.config.store_platform.as_ref(),
+            facet_store: Some(&runtime.config.store_platform),
         };
 
         assert_eq!(view.count().expect("governed count"), 1);

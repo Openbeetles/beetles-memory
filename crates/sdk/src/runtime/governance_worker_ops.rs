@@ -249,12 +249,7 @@ impl MemoryRuntime {
             report.stale_experiences = None;
             return Ok(report);
         }
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "agent_tool_registry_report",
-                "typed experience inspection requires StorePlatform",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let budget = self.runtime_budget();
         let scope = AgentToolExperienceOwningScopeV1::Subject {
             mounted_subject_id: self.config.scoped_runtime.mounted_subject_id.clone(),
@@ -414,12 +409,7 @@ impl MemoryRuntime {
         query: RuntimeMetricsQuery,
         external_sqlite_paths: &[PathBuf],
     ) -> Result<RuntimeMetricsReport> {
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "runtime_metrics_unavailable",
-                "runtime metrics require a StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         let runtime_budget = self.runtime_budget();
         let acquisition = crate::store::acquire_runtime_metric_events(
             store_platform,
@@ -620,12 +610,7 @@ impl MemoryRuntime {
         context: &MemoryMutationExecutionContext,
     ) -> Result<Option<MemoryMutationReceipt>> {
         self.ensure_subject_authority()?;
-        let store_platform = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "memory_mutation_operation_unavailable",
-                "operation-aware mutations require StorePlatform-backed runtime",
-            )
-        })?;
+        let store_platform = &self.config.store_platform;
         store_platform.preflight_memory_mutation_operation(&StoreMutationOperationPreflight::new(
             context.identity.clone(),
             context.intent_digest.clone(),
@@ -899,12 +884,7 @@ impl MemoryRuntime {
         mutation_operation: Option<MemoryMutationExecutionContext>,
         fence: Option<&mut ReplacementFence>,
     ) -> Result<MemoryWriteReport> {
-        let store = self.config.store_platform.as_ref().ok_or_else(|| {
-            Error::config(
-                "evidence_document_write",
-                "transactional evidence writes require StorePlatform-backed runtime",
-            )
-        })?;
+        let store = &self.config.store_platform;
         let runtime_budget = self.runtime_budget();
         let budget = runtime_budget.evidence_document_budget;
         let prepared = self.prepare_evidence_document_batch(&mut mutations, &budget)?;
