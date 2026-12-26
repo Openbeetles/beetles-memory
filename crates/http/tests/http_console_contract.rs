@@ -1360,7 +1360,7 @@ fn legacy_name_based_console_skill_route_is_not_available() {
         },
     )
     .expect("delete");
-    assert_eq!(response.status_code, 405);
+    assert_eq!(response.status_code, 404);
 }
 
 #[test]

@@ -324,3 +324,55 @@ fn a2a_http_rejects_null_file_and_remote_origins_with_uniform_forbidden_schema()
         );
     }
 }
+
+#[test]
+fn a2a_http_local_mode_blocks_dns_rebinding_and_remote_bearer_allows_external_host() {
+    let profile = native_runtime_profile();
+    let mut capability = MemoryCapabilityPolicy::strict_profile();
+    capability.communication_adapter_enabled = true;
+    let local = EntryRuntime::open(EntryRuntimeConfig {
+        identity: EntryIdentity {
+            agent_id: "a2a-local-agent".to_string(),
+            owner_id: "owner-default".to_string(),
+        },
+        scope: EntryScope {
+            conversation_id: None,
+            channel: "a2a-http".to_string(),
+            chat_id: "chat-1".to_string(),
+        },
+        store: StoreBackendConfig::in_memory(profile)
+            .expect("store config")
+            .with_fsync(false),
+        transports: EntryTransportConfig {
+            cli: false,
+            http_server: false,
+            wss_client: false,
+            wss_server: false,
+            mcp_server: false,
+            a2a_bridge: true,
+            llm_gateway_server: false,
+        },
+        auth: EntryAuthConfig::disabled_for_local(),
+        idempotency: EntryIdempotencyConfig { max_keys: 64 },
+        privacy: MemoryPrivacyPolicy::standard_private_boundary(),
+        capability,
+    })
+    .expect("local a2a runtime");
+
+    let (rebind_wire, rebind_res) = send_request(
+        local,
+        "POST /a2a/message HTTP/1.1\r\nHost: attacker.example:8790\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+            .to_string(),
+    );
+    rebind_res.expect("local DNS rebinding writes 403");
+    assert!(
+        rebind_wire.starts_with("HTTP/1.1 403 Forbidden"),
+        "{rebind_wire}"
+    );
+
+    let remote_req = recall_request(Some(TEST_BEARER))
+        .replace("Host: localhost\r\n", "Host: a2a.example.com:8443\r\n");
+    let (remote_wire, remote_res) = send_request(runtime(), remote_req);
+    remote_res.expect("remote bearer with external Host succeeds");
+    assert!(remote_wire.starts_with("HTTP/1.1 200 OK"), "{remote_wire}");
+}

@@ -326,10 +326,11 @@ pub fn is_json_content_type(header_value: &str) -> bool {
     if !is_clean_http_header_ascii(header_value) {
         return false;
     }
-    header_value
-        .split(';')
-        .next()
-        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"))
+    header_value.split(';').next().is_some_and(|media_type| {
+        media_type
+            .trim_matches([' ', '\t'])
+            .eq_ignore_ascii_case("application/json")
+    })
 }
 
 fn is_clean_http_header_ascii(value: &str) -> bool {
@@ -619,8 +620,10 @@ fn parse_http_head_bytes(
         .ok_or_else(|| EntryHttpIngressError::invalid_request("invalid HTTP method"))?;
     let target = request_parts
         .next()
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| EntryHttpIngressError::invalid_request("missing HTTP request target"))?;
+        .filter(|value| {
+            !value.is_empty() && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+        })
+        .ok_or_else(|| EntryHttpIngressError::invalid_request("invalid HTTP request target"))?;
     if request_parts.next() != Some("HTTP/1.1") || request_parts.next().is_some() {
         return Err(EntryHttpIngressError::invalid_request(
             "request line must use exact HTTP/1.1 framing",
@@ -645,9 +648,14 @@ fn parse_http_head_bytes(
                 "invalid HTTP header name",
             ));
         }
+        if !is_clean_http_header_ascii(value) {
+            return Err(EntryHttpIngressError::invalid_request(
+                "invalid HTTP header value",
+            ));
+        }
         let name = name.to_ascii_lowercase();
         if headers
-            .insert(name.clone(), value.trim().to_string())
+            .insert(name.clone(), value.trim_matches([' ', '\t']).to_string())
             .is_some()
         {
             return Err(EntryHttpIngressError::invalid_request(format!(

@@ -19,8 +19,9 @@ use bm_adapter::{
 };
 #[cfg(feature = "bridge-http")]
 use bm_entry::{
-    ensure_loopback_origin, read_authorized_http_request, EntryAcceptedTcpStream,
-    EntryAuthDecision, EntryHttpAuthorization, EntryHttpIngressError, EntryHttpIngressErrorKind,
+    ensure_loopback_host, ensure_loopback_origin, is_json_content_type,
+    read_authorized_http_request, EntryAcceptedTcpStream, EntryAuthDecision,
+    EntryHttpAuthorization, EntryHttpIngressError, EntryHttpIngressErrorKind,
     EntryHttpIngressLimits, EntryLocalTransport, EntryRuntime, EntryRuntimeBudgetLease,
     EntryTransportContext,
 };
@@ -271,6 +272,9 @@ pub fn serve_a2a_http_accepted_stream(
     )
     .map_err(|err| bm_sdk::Error::config("a2a_http_read", err.to_string()))?;
     let ingress = read_authorized_http_request(stream, limits, |accepted, head| {
+        if runtime.uses_local_default_scope_policy() {
+            ensure_loopback_host(head)?;
+        }
         ensure_loopback_origin(head)?;
         let auth = runtime.authenticate_accepted_tcp_stream(
             accepted,
@@ -293,12 +297,10 @@ pub fn serve_a2a_http_accepted_stream(
                 "missing A2A HTTP content-length",
             ));
         }
-        let content_type_ok = head
+        if !head
             .header("content-type")
-            .and_then(|value| value.split(';').next())
-            .map(str::trim)
-            .is_some_and(|mime| mime.eq_ignore_ascii_case("application/json"));
-        if !content_type_ok {
+            .is_some_and(is_json_content_type)
+        {
             return Err(EntryHttpIngressError::invalid_request(
                 "A2A HTTP requires application/json content-type",
             ));

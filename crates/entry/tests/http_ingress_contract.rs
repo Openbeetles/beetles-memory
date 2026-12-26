@@ -301,3 +301,61 @@ fn two_phase_deadlines_allow_slow_body_kill_slowloris_and_cap_by_request_deadlin
         "{zero_err}"
     );
 }
+
+#[test]
+fn http_head_rejects_bare_cr_lf_control_bytes_and_invalid_targets() {
+    let limits = EntryHttpIngressLimits::new(4096, 1024).expect("limits");
+    let invalid_heads: &[&[u8]] = &[
+        b"GET /v1/models HTTP/1.1\r\nHost: localhost\r\nX-Benign: foo\nTransfer-Encoding: chunked\r\n\r\n",
+        b"GET /v1/models HTTP/1.1\r\nHost: localhost\r\nX-Bare-Cr: foo\rbar\r\n\r\n",
+        b"GET /v1/models HTTP/1.1\r\nHost: localhost\r\nX-Vt: \x0bvalue\r\n\r\n",
+        b"GET /v1/models HTTP/1.1\r\nHost: localhost\r\nX-Ff: value\x0c\r\n\r\n",
+        b"GET /v1/models\nInjected HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        b"GET /v1/models\x7f HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    ];
+    for raw in invalid_heads {
+        let mut cursor = std::io::Cursor::new(*raw);
+        let err = read_http_request_head(&mut cursor, limits)
+            .expect_err("malformed header or target must be rejected");
+        assert_eq!(err.kind(), EntryHttpIngressErrorKind::InvalidRequest);
+    }
+
+    let mut valid_ows =
+        std::io::Cursor::new(b"GET /v1/models HTTP/1.1\r\nHost: \t localhost:8787 \t\r\n\r\n");
+    let head = read_http_request_head(&mut valid_ows, limits).expect("OWS spaces/tabs allowed");
+    assert_eq!(head.header("host"), Some("localhost:8787"));
+}
+
+#[test]
+fn discard_currently_buffered_input_is_bounded_for_streaming_peer() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_writer = std::sync::Arc::clone(&stop);
+    let client = std::thread::spawn(move || {
+        let mut s = TcpStream::connect(addr).expect("connect");
+        let chunk = [b'A'; 16 * 1024];
+        for _ in 0..32 {
+            if stop_writer.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            if s.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+    });
+    let mut accepted = EntryAcceptedTcpStream::accept(&listener).expect("accept");
+    std::thread::sleep(Duration::from_millis(20));
+    let started = Instant::now();
+    accepted
+        .discard_currently_buffered_input()
+        .expect("bounded discard must return promptly");
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "discard took too long: {:?}",
+        started.elapsed()
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    drop(accepted);
+    client.join().expect("client");
+}

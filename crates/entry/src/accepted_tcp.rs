@@ -73,20 +73,26 @@ impl EntryAcceptedTcpStream {
     }
 
     /// Discards only bytes already queued by the kernel without waiting for a
-    /// peer. HTTP ingress uses this after writing an early auth rejection so a
-    /// close does not turn the response into a reset because of unread input.
+    /// peer, bounded to a fixed cap so a streaming peer cannot pin a worker.
+    /// HTTP ingress uses this after writing an early auth rejection so a close
+    /// does not turn the response into a reset because of unread input.
     pub fn discard_currently_buffered_input(&mut self) -> io::Result<()> {
+        const MAX_DISCARD_BYTES: usize = 64 * 1024;
         self.stream.set_nonblocking(true)?;
         let result = (|| {
             let mut buffer = [0_u8; 8192];
-            loop {
-                match self.stream.read(&mut buffer) {
+            let mut discarded = 0_usize;
+            while discarded < MAX_DISCARD_BYTES {
+                let to_read = buffer.len().min(MAX_DISCARD_BYTES - discarded);
+                match self.stream.read(&mut buffer[..to_read]) {
                     Ok(0) => return Ok(()),
-                    Ok(_) => {}
+                    Ok(read) => discarded += read,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
                     Err(error) => return Err(error),
                 }
             }
+            Ok(())
         })();
         let restore = self.stream.set_nonblocking(false);
         result.and(restore)

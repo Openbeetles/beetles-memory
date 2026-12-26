@@ -18,11 +18,11 @@ use bm_adapter::{
 };
 #[cfg(feature = "server-stdio")]
 use bm_entry::{
-    ensure_loopback_origin, is_json_content_type, read_authorized_http_request,
-    EntryAcceptedTcpStream, EntryAuthDecision, EntryHttpAuthorization, EntryHttpIngressError,
-    EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryLocalTransport,
-    EntryOperationCapability, EntryResponse, EntryRuntime, EntryRuntimeBudgetLease,
-    EntryTransportContext,
+    ensure_loopback_host, ensure_loopback_origin, is_json_content_type,
+    read_authorized_http_request, EntryAcceptedTcpStream, EntryAuthDecision,
+    EntryHttpAuthorization, EntryHttpIngressError, EntryHttpIngressErrorKind,
+    EntryHttpIngressLimits, EntryLocalTransport, EntryOperationCapability, EntryResponse,
+    EntryRuntime, EntryRuntimeBudgetLease, EntryTransportContext,
 };
 #[cfg(feature = "server-stdio")]
 use bm_sdk::{MemoryCapabilityCatalog, RuntimeBudgetReport};
@@ -758,7 +758,10 @@ pub fn serve_mcp_streamable_http_accepted_stream(
         )
         .map_err(|error| bm_sdk::Error::config("mcp_http_read", error.to_string()))?,
         |accepted, head| {
-            // 1. Origin (403)
+            // 1. Host (local no-auth DNS rebinding guard) & Origin (403)
+            if runtime.uses_local_default_scope_policy() {
+                ensure_loopback_host(head)?;
+            }
             ensure_loopback_origin(head)?;
             // 2. Auth & capability (401 / 403)
             let auth = runtime.authenticate_accepted_tcp_stream(
@@ -820,7 +823,11 @@ pub fn serve_mcp_streamable_http_accepted_stream(
             }
             EntryHttpIngressErrorKind::Forbidden => {
                 let (code, message) = if error.required_capability().is_none() {
-                    (-32600, "invalid MCP Origin")
+                    if error.message().contains("Origin") {
+                        (-32600, "invalid MCP Origin")
+                    } else {
+                        (-32600, error.message())
+                    }
                 } else {
                     (-32003, error.message())
                 };

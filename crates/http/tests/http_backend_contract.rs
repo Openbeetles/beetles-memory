@@ -943,3 +943,69 @@ fn http_ingress_checks_auth_before_route_and_rejects_404_405_415_before_body_rea
         "mixed-case application/json must succeed, got: {mixed_ct}"
     );
 }
+
+#[test]
+fn http_local_mode_blocks_dns_rebinding_while_remote_bearer_allows_external_host_and_console_routes_align(
+) {
+    let local = runtime();
+    let (rebind_res, rebind_wire) = serve_memory_request_result(
+        &local,
+        "GET /console/overview HTTP/1.1\r\nHost: attacker.example:8787\r\n\r\n".to_string(),
+    );
+    rebind_res.expect("local DNS rebinding writes 403");
+    assert!(
+        rebind_wire.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+        "{rebind_wire}"
+    );
+    assert!(
+        rebind_wire.contains("HTTP Host must be a loopback authority"),
+        "{rebind_wire}"
+    );
+
+    let remote = remote_runtime([EntryOperationCapability::Capabilities]);
+    let (remote_res, remote_wire) = serve_memory_request_result(
+        &remote,
+        "GET /memory/profile/capabilities HTTP/1.1\r\nHost: memory.example.com:8443\r\nAuthorization: Bearer secret-token\r\n\r\n"
+            .to_string(),
+    );
+    remote_res.expect("remote bearer with external Host succeeds");
+    assert!(
+        remote_wire.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{remote_wire}"
+    );
+
+    // Wire and in-process agree on 405 for PATCH /console/devices/{id}/rotate-key and 404 for unknown subpath.
+    let (wire_405_res, wire_405) = serve_memory_request_result(
+        &local,
+        "PATCH /console/devices/foo/rotate-key HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+            .to_string(),
+    );
+    wire_405_res.expect("wire 405");
+    assert!(
+        wire_405.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
+        "{wire_405}"
+    );
+    let inproc_405 = bm_http::handle_http_in_process_request(
+        &local,
+        bm_http::HttpRuntimeRequest::patch_json("/console/devices/foo/rotate-key", "{}"),
+    )
+    .expect("in-process 405");
+    assert_eq!(inproc_405.status_code, 405);
+
+    let (wire_404_res, wire_404) = serve_memory_request_result(
+        &local,
+        "PATCH /console/devices/foo/unknown HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+            .to_string(),
+    );
+    wire_404_res.expect("wire 404");
+    assert!(
+        wire_404.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{wire_404}"
+    );
+    let inproc_404 = bm_http::handle_http_in_process_request(
+        &local,
+        bm_http::HttpRuntimeRequest::patch_json("/console/devices/foo/unknown", "{}"),
+    )
+    .expect("in-process 404");
+    assert_eq!(inproc_404.status_code, 404);
+}

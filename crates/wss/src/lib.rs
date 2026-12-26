@@ -29,8 +29,9 @@ use bm_adapter::{
 };
 #[cfg(feature = "server-std")]
 use bm_entry::{
-    read_accepted_tcp_http_request_head, validate_loopback_origin, EntryAcceptedTcpStream,
-    EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryHttpRequestHead,
+    is_loopback_authority, read_accepted_tcp_http_request_head, validate_loopback_origin,
+    EntryAcceptedTcpStream, EntryHttpIngressErrorKind, EntryHttpIngressLimits,
+    EntryHttpRequestHead,
 };
 #[cfg(any(feature = "server-std", feature = "client-compact"))]
 use bm_entry::{
@@ -377,6 +378,12 @@ pub fn serve_wss_accepted_stream(
     let budget_report = lease.report();
     let adapter_budget = &budget_report.adapter_budget;
     let handshake = read_websocket_handshake(stream, adapter_budget.http_header_max_bytes)?;
+    if runtime.uses_local_default_scope_policy() && !is_loopback_authority(&handshake.host) {
+        return Err(bm_sdk::Error::config(
+            "wss_handshake_host",
+            "websocket Host must be a loopback authority",
+        ));
+    }
     if !wss_origin_allowed(handshake.origin.as_deref(), &handshake.host) {
         return Err(bm_sdk::Error::config(
             "wss_handshake_origin",

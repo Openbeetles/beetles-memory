@@ -795,12 +795,12 @@ fn handle_console_request(
             ))
         }
         (HttpMethod::Post, path)
-            if path.starts_with("/console/llm-gateway/smoke-checks/") && path.ends_with("/run") =>
+            if console_route_matches_suffix("/console/llm-gateway/smoke-checks/", "/run", path) =>
         {
-            let raw_id = trim_suffix_path(path, "/console/llm-gateway/smoke-checks/")
-                .strip_suffix("/run")
-                .unwrap_or("")
-                .trim_matches('/');
+            let raw_id = path
+                .strip_prefix("/console/llm-gateway/smoke-checks/")
+                .and_then(|value| value.strip_suffix("/run"))
+                .unwrap_or("");
             let id = percent_decode_path_segment(raw_id);
             if id.is_empty() {
                 return Ok(not_found("console llm gateway smoke check not found"));
@@ -921,7 +921,7 @@ fn handle_console_request(
                 )),
             }
         }
-        (HttpMethod::Patch, path) if path.starts_with("/console/transports/") => {
+        (HttpMethod::Patch, path) if route_pattern_matches("/console/transports/{id}", path) => {
             let id = percent_decode_path_segment(trim_suffix_path(path, "/console/transports/"));
             let payload: EntryConsoleTransportUpdate = parse_console_json(&request.body)?;
             match runtime.console_update_transport(&id, payload) {
@@ -935,7 +935,7 @@ fn handle_console_request(
                 Err(error) => console_typed_error_response(error),
             }
         }
-        (HttpMethod::Patch, path) if path.starts_with("/console/devices/") => {
+        (HttpMethod::Patch, path) if route_pattern_matches("/console/devices/{id}", path) => {
             let device_id =
                 percent_decode_path_segment(trim_suffix_path(path, "/console/devices/"));
             let payload: EntryConsoleDeviceUpdate = parse_console_json(&request.body)?;
@@ -954,12 +954,11 @@ fn handle_console_request(
             }
         }
         (HttpMethod::Post, path)
-            if path.starts_with("/console/devices/") && path.ends_with("/rotate-key") =>
+            if console_route_matches_suffix("/console/devices/", "/rotate-key", path) =>
         {
             let raw_device_id = path
                 .strip_prefix("/console/devices/")
                 .and_then(|value| value.strip_suffix("/rotate-key"))
-                .map(|value| value.trim_matches('/'))
                 .unwrap_or_default();
             let device_id = percent_decode_path_segment(raw_device_id);
             match runtime.console_rotate_device_key(&device_id) {
@@ -1098,6 +1097,17 @@ fn query_param(query_string: Option<&str>, key: &str) -> Option<String> {
 }
 
 #[cfg(feature = "server-std")]
+pub(crate) fn console_route_matches_suffix(prefix: &str, suffix: &str, path: &str) -> bool {
+    let Some(id) = path
+        .strip_prefix(prefix)
+        .and_then(|value| value.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    !id.trim().is_empty() && !id.contains('/')
+}
+
+#[cfg(feature = "server-std")]
 pub(crate) fn is_known_console_path(path: &str) -> bool {
     matches!(
         path,
@@ -1106,6 +1116,9 @@ pub(crate) fn is_known_console_path(path: &str) -> bool {
             | "/console/workbench/api-map"
             | "/console/workbench/report"
             | "/console/skills"
+            | "/console/skills/detail"
+            | "/console/skills/enabled"
+            | "/console/skills/retire"
             | "/console/llm-gateway"
             | "/console/ollama-transparent/status"
             | "/console/ollama-transparent/preflight"
@@ -1117,10 +1130,10 @@ pub(crate) fn is_known_console_path(path: &str) -> bool {
             | "/console/session"
             | "/console/governance-model"
             | "/console/governance-model/test-connection"
-    ) || path.starts_with("/console/skills/")
-        || path.starts_with("/console/llm-gateway/smoke-checks/")
-        || path.starts_with("/console/transports/")
-        || path.starts_with("/console/devices/")
+    ) || route_pattern_matches("/console/transports/{id}", path)
+        || route_pattern_matches("/console/devices/{id}", path)
+        || console_route_matches_suffix("/console/devices/", "/rotate-key", path)
+        || console_route_matches_suffix("/console/llm-gateway/smoke-checks/", "/run", path)
 }
 
 #[cfg(feature = "server-std")]

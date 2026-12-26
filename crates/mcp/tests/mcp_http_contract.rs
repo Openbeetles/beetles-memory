@@ -810,3 +810,56 @@ fn streamable_http_resources_read_internal_error_returns_structured_json_rpc_err
         "{payload}"
     );
 }
+
+#[test]
+fn streamable_http_local_mode_blocks_dns_rebinding_and_remote_bearer_allows_external_host() {
+    let local = runtime();
+    let server = McpToolServer::new("mcp-http-dns-rebind", "mcp-http-local");
+    let ping = r#"{"jsonrpc":"2.0","id":"rebind","method":"ping"}"#;
+    let (res, wire) = serve_mcp_request(
+        &server,
+        &local,
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: attacker.example:8788\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            ping.len(),
+            ping
+        ),
+    );
+    res.expect("local DNS rebinding writes 403");
+    assert!(wire.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{wire}");
+    assert!(
+        wire.contains("HTTP Host must be a loopback authority"),
+        "{wire}"
+    );
+
+    let (origin_res, origin_wire) = serve_mcp_request(
+        &server,
+        &local,
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: localhost:8788\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            ping.len(),
+            ping
+        ),
+    );
+    origin_res.expect("bad origin writes 403");
+    assert!(
+        origin_wire.contains("invalid MCP Origin"),
+        "origin rejection must preserve exact message, got: {origin_wire}"
+    );
+
+    let remote = remote_runtime([EntryOperationCapability::McpProtocol]);
+    let (remote_res, remote_wire) = serve_mcp_request(
+        &server,
+        &remote,
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: mcp.example.com:8443\r\nAuthorization: Bearer secret-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            ping.len(),
+            ping
+        ),
+    );
+    remote_res.expect("remote bearer with external Host succeeds");
+    assert!(
+        remote_wire.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{remote_wire}"
+    );
+}

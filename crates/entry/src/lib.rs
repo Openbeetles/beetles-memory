@@ -12,6 +12,18 @@ compile_error!(
     "bm-entry governance-model-client-reqwest is forbidden for ESP profiles; disable reqwest/std governance client features or use bm-sdk directly."
 );
 
+#[cfg(all(
+    any(feature = "tls-ring", feature = "tls-aws-lc"),
+    any(
+        feature = "profile-esp-standalone-memory",
+        feature = "profile-esp-embedded-sdk",
+        target_os = "espidf"
+    )
+))]
+compile_error!(
+    "bm-entry tls-ring and tls-aws-lc are forbidden for ESP profiles; disable desktop/server TLS features or use bm-sdk directly."
+);
+
 mod accepted_tcp;
 mod auth;
 mod config;

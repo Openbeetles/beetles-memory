@@ -3,19 +3,20 @@ use std::net::{SocketAddr, TcpListener};
 
 use bm_adapter::{AdapterErrorKey, AdapterRuntimeServices};
 use bm_entry::{
-    ensure_loopback_origin, is_json_content_type, read_authorized_http_request,
-    EntryAcceptedTcpStream, EntryAuthDecision, EntryHttpAuthorization, EntryHttpIngressError,
-    EntryHttpIngressErrorKind, EntryHttpIngressLimits, EntryHttpRequestHead, EntryLocalTransport,
-    EntryOperationCapability, EntryRuntime,
+    ensure_loopback_host, ensure_loopback_origin, is_json_content_type,
+    read_authorized_http_request, EntryAcceptedTcpStream, EntryAuthDecision,
+    EntryHttpAuthorization, EntryHttpIngressError, EntryHttpIngressErrorKind,
+    EntryHttpIngressLimits, EntryHttpRequestHead, EntryLocalTransport, EntryOperationCapability,
+    EntryRuntime,
 };
 use serde_json::json;
 
 use crate::{
-    acquire_runtime_budget_lease, bind_http_response_budget, console_typed_error_response,
-    handle_http_in_process_request_with_budget_lease, is_console_error_mapped_path,
-    is_known_console_path, json_response, not_found, route_pattern_matches, route_specs,
-    split_query_path, HttpConnectionTimeouts, HttpConsoleServices, HttpMethod, HttpRuntimeRequest,
-    HttpRuntimeResponse,
+    acquire_runtime_budget_lease, bind_http_response_budget, console_route_matches_suffix,
+    console_typed_error_response, handle_http_in_process_request_with_budget_lease,
+    is_console_error_mapped_path, is_known_console_path, json_response, not_found,
+    route_pattern_matches, route_specs, split_query_path, HttpConnectionTimeouts,
+    HttpConsoleServices, HttpMethod, HttpRuntimeRequest, HttpRuntimeResponse,
 };
 
 pub(crate) fn resolve_in_process_http_auth(
@@ -225,7 +226,10 @@ fn authorize_http_ingress(
     accepted: &EntryAcceptedTcpStream,
     head: &EntryHttpRequestHead,
 ) -> Result<EntryHttpAuthorization, EntryHttpIngressError> {
-    // 1. Origin check (403)
+    // 1. Host (local no-auth DNS rebinding guard) & Origin check (403)
+    if runtime.uses_local_default_scope_policy() {
+        ensure_loopback_host(head)?;
+    }
     ensure_loopback_origin(head)?;
     // 2. Authentication BEFORE route classification (401, prevents unauthenticated route enumeration)
     let auth = runtime.authenticate_accepted_tcp_stream(
@@ -326,8 +330,8 @@ fn classify_console_route(
             "/console/governance-model" | "/console/skills/enabled" | "/console/skills",
         ) => Some((HttpMethod::Patch, EntryOperationCapability::ConsoleWrite)),
         (Some(HttpMethod::Patch), path)
-            if path.starts_with("/console/transports/")
-                || (path.starts_with("/console/devices/") && !path.ends_with("/rotate-key")) =>
+            if route_pattern_matches("/console/transports/{id}", path)
+                || route_pattern_matches("/console/devices/{id}", path) =>
         {
             Some((HttpMethod::Patch, EntryOperationCapability::ConsoleWrite))
         }
@@ -343,9 +347,8 @@ fn classify_console_route(
             | "/console/devices",
         ) => Some((HttpMethod::Post, EntryOperationCapability::ConsoleWrite)),
         (Some(HttpMethod::Post), path)
-            if (path.starts_with("/console/llm-gateway/smoke-checks/")
-                && path.ends_with("/run"))
-                || (path.starts_with("/console/devices/") && path.ends_with("/rotate-key")) =>
+            if console_route_matches_suffix("/console/llm-gateway/smoke-checks/", "/run", path)
+                || console_route_matches_suffix("/console/devices/", "/rotate-key", path) =>
         {
             Some((HttpMethod::Post, EntryOperationCapability::ConsoleWrite))
         }
